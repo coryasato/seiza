@@ -1115,9 +1115,24 @@ fn a_drag_on_the_footer_moves_nothing(cx: &mut TestAppContext) {
 #[cfg(feature = "popover")]
 #[gpui_kit::test]
 fn no_cue_target_reaches_under_the_footer(cx: &mut TestAppContext) {
+    no_cue_target_reaches_past_the_body(cx, true);
+}
+
+/// With `popover` and no footer set: the same at the body's own bottom,
+/// over the horizontal scrollbar's strip, as a build without `footer` does.
+#[cfg(feature = "popover")]
+#[gpui_kit::test]
+fn no_cue_target_reaches_past_the_body_without_a_footer(cx: &mut TestAppContext) {
+    no_cue_target_reaches_past_the_body(cx, false);
+}
+
+#[cfg(feature = "popover")]
+fn no_cue_target_reaches_past_the_body(cx: &mut TestAppContext, footer: bool) {
     let mut sheet = Sheet::open(cx, columns(), ROWS);
     sheet.update(|table, cx| {
-        table.set_footer(Some(values()), cx);
+        if footer {
+            table.set_footer(Some(values()), cx);
+        }
         table.set_popover_cue(Some(crate::PopoverCue::expand()), cx);
         // A button: every hovered cell cues.
         table.set_popover_button(Some(crate::PopoverButton::label("Show row")), cx);
@@ -1135,7 +1150,7 @@ fn no_cue_target_reaches_under_the_footer(cx: &mut TestAppContext) {
     });
     assert!(
         (foot - last_top - row_h / 2.0).abs() < 0.5,
-        "half a row over the footer"
+        "half a row past the body"
     );
     // Its long text hovered, in the part shown: a cue placed there.
     let at = sheet.read(|table| {
@@ -1147,8 +1162,8 @@ fn no_cue_target_reaches_under_the_footer(cx: &mut TestAppContext) {
             )
     });
     sheet.rest(at);
-    // The case: the hovered cell's cue, placed as any, would reach under
-    // the footer.
+    // The case: the hovered cell's cue, placed as any, would reach past
+    // the body.
     let (hovered, reaches) = sheet.read(|table| {
         let hover = table.hover.as_ref().map(|hover| (hover.row, hover.column));
         let reaches = hover
@@ -1161,7 +1176,7 @@ fn no_cue_target_reaches_under_the_footer(cx: &mut TestAppContext) {
     });
     assert!(
         hovered.is_some_and(|(_, place)| place == 3) && reaches,
-        "the case: {hovered:?} cued under the footer"
+        "the case: {hovered:?} cued past the body"
     );
     // None placed: no target, no mark painted, none on the probe.
     let (placed, probe) =
@@ -1173,7 +1188,7 @@ fn no_cue_target_reaches_under_the_footer(cx: &mut TestAppContext) {
     let drawn = sheet
         .cx
         .update(|window, cx| table.update(cx, |table, cx| table.render_cues(window, cx).len()));
-    assert_eq!(drawn, 0, "no target under the footer");
+    assert_eq!(drawn, 0, "no target past the body");
     // A row wholly in view still cues.
     let above = sheet.body_cell(1.5, 3);
     sheet.rest(above);

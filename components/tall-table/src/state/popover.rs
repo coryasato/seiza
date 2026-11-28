@@ -774,11 +774,11 @@ impl<D: TallTableDelegate> TallTableState<D> {
                     bounds.right() - px(CUE_INSET + side),
                     bounds.origin.y + px(CUE_INSET),
                 );
-                // None reaching under the footer, on a row it half covers
-                // (`footer`): its target would take the footer's press, and
-                // every reader of the placed cues (the paint, the closer,
-                // the probe) takes it as drawn.
-                #[cfg(feature = "footer")]
+                // None reaching past the body's bottom, on a row half
+                // covered by the horizontal scrollbar's strip or the footer
+                // (`footer`): its target would take their press, and every
+                // reader of the placed cues (the paint, the closer, the
+                // probe) takes it as drawn.
                 if origin.y + px(side) > self.body.origin.y + self.viewport().height {
                     continue;
                 }
