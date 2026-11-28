@@ -1880,3 +1880,109 @@ Nothing: the setting reaches no paging, no cache, and no state a step keeps, and
 - **A sideways scroll over the header** (wheel or pan): the follow-up above.
 - **A finger's drags** (a touch drag claimed on a band or a header): when a host asks, each with its own answer to a pan that starts there.
 - **A tap that opens the popover** (`popover`'s cue under a finger): the host's, through `open_popover` from the `Clicked` it hears.
+
+---
+
+## Column summaries in the header, and the footer row (`footer`)
+
+Researched 2026-11-27 for both rows together, as Tycho asked them: the strip under each header (its column profile drawn small) and the footer row under the body (its pivot's totals). Read from the header's and the body's drawing (`src/state.rs`'s `render_header`, `render_body`, `render`'s root, a flex column of the header and the body), the body's measure and the viewport (`set_body`, `viewport`, `fit_viewport`), `group-headers`' rows over the names (`src/state/groups.rs`: `group_rows`, `in_names_row`) and the header's hit tests (`src/state/hit.rs`: `header_place_at`, `group_row_at`), the scrollbars (`report_scrollbar`), `clicks`' targets (`src/click.rs`'s `ClickTarget`), `header-icon`'s press (its own event), gpui-kit 0.10.0's tables (`gpui-component`'s `src/table/`), Tycho's profile (`apps/tycho/crate/src/profile.rs`) and its decisions (its `docs/DECISIONS.md`, "Scope", 2026-11-27), and its design canvas (the Columns page's Headers B, the Profile page's Strip 1 to 3, the Pivot page's totals board), read from the boards' generator. One spike, of the host's real case, on Tycho's release build (below); thrown away.
+
+### What asks for it
+
+- **Tycho, the strip:** its column profile's shape under each header (a histogram for a number or a time, a bar of shares for a text column with few values, a note for one with many), in the profile's three stages. Asked 2026-11-27, once the panel's profile proved fast enough, on a condition: it ships only if a full row of strips on `drop/asteroids-x27.parquet` (42 M rows) settles in a few seconds without slowing the panel's profile or the table.
+- **Tycho, the footer:** its pivot's totals row, the view's totals kept in view under the rows; never a selection's (a selection's summary is a line in its status bar). A total of an average is the average of every row, which is the host's query: the table draws the values it's given.
+- **No observatory scenario** asks for either.
+
+### The prior art
+
+- **TanStack Table:** a column def's `footer` is a render slot (`getFooterGroups`, one footer row a header group), drawn by the app with nothing of the rows in it: a total is the app's to compute. The table offers no summary of its own. Its row pinning (`row.pin('bottom')`) is the other way to keep a row under the body, a data row by its id.
+- **gpui-kit's `DataTable`** (0.10.0) has no footer and no header summary. Its plain `Table` (no virtual scroll) has `TableFooter`, a row with a top border in `table_row_border` on the theme's `table_foot` and `table_foot_foreground`: tokens the footer can draw with.
+- **Quak, Observable's table, Mosaic, Rill, Positron:** a summary under each header (a histogram, a share bar, a distinct count), from a binned query per column sent as the column comes into view, or from the rows in memory. Each owns its data layer; the table's dividing line puts the queries with the host ("Candidates") and the drawing with the table.
+
+### The host's case, timed (the strip's condition)
+
+Timed 2026-11-27 on Tycho's release build in headless Chromium (1440×900 at DPR 2), through `?bench`'s bridge, `drop/asteroids-x27.parquet` (42,323,121 rows, 1,378 row groups, 18 columns) picked as a visitor picks it; an Apple M1, one run of each but the narrow pass (three). The 1440 px view is the columns that start within 1,400 px with the panels closed: 10 (`spkid`, `full_name`, `pdes`, `name`, `neo`, `pha`, `class`, `H`, `diameter`, `albedo`: four numbers, three text columns with few values, three with many). The filter is `class = 'MCA'`, as a `CASE` (the engine's rule). The numbers, and the ×3 runs beside them, are kept where Tycho's profile costs are (root [`docs/research/tycho-workbench.md`](tycho-workbench.md), "The column profile's cost"); in short:
+
+| What | The 10 columns in view | All 18 |
+|---|---|---|
+| The footer's range and nulls, every column | 0.10–0.26 s | 0.26 s |
+| Row-group statistics as a rough histogram | 0.09 s, but off: total variation 0.03 for `spkid` (the file's order), 0.13–0.64 for the rest | 0.11 s; 0.05–0.89 |
+| A sample's shape, a query a column, in turn | 20.5 s (a number 1.1–1.7 s, a text column with many values 5.3–6.0 s) | 29.0 s |
+| The same, one pass for every column | 17.2 s | 24.7 s |
+| One pass over the sample, the many-valued text left out | 5.8 s (7 columns); filtered 5.8 s | 12.5 s (15); filtered 12.7 s |
+| Which text columns have few values, from the first 102,400 rows | 0.29 s (the same kinds as the sample's) | 0.29 s |
+| Every row's shape, a query a column / one pass | 26.7 s / 31.9 s | 59.6 s / 71.1 s |
+| Tycho's own profile of every column, its background lane | every sample at 42.1 s, every row at 58.7 s | 82.1 s; past 100 s |
+| A page read alone / beside a background one pass | 0.50 s / 0.54–0.73 s | 0.49–0.53 s / 0.50–0.66 s |
+
+What it says:
+
+- **The strip as Tycho's profile fails its condition by an order:** 42 s to every sample of the view's columns, against "a few seconds". The cost is the columns, not the rows: a sample still decodes every string of a text column with many values (the engine's gotcha), and every query pays the row groups' setup.
+- **One pass barely helps** (17.2 s against 20.5 s) until the many-valued text columns leave it: 5.8 s for the view's seven others, filtered or not.
+- **What's free is the footer's range and nulls,** at once. Row-group statistics are a histogram only of a column the file is written in order of (`spkid`, 0.03); in this file every other column's groups span its range. A Parquet dictionary's values can't be read through SQL (`parquet_metadata` says which columns have one, not what it holds), and here the many-valued text columns are `PLAIN`. An approximate distinct count costs what an exact one does on these columns (5.7 s against 7.1 s for `full_name`) and is 4–13% off, which the engine's gotcha already rules out as "about".
+- **The background lane holds:** a page read beside a 35 s one pass took 0.54–0.73 s against 0.50 s alone. The table isn't slowed. The panel's profile would be: a strip's pass ahead of it in the lane holds it for up to the pass.
+- **A narrower form gets close:** placeholders and the range at 0.25 s, each text column's kind at 0.3 s (a note with no count for one with many), every shape in the view at ~6 s, muted, never exact on a large file.
+
+**The verdict (the owner's, 2026-11-27): the strip is ended.** The narrower form was put to the owner beside a build for small files only, and the owner chose to end the strip: nothing of it is built, and the footer row goes on alone. The profile stays in Tycho's columns panel. The table's half was never the cost (it draws what it's given); a host that asks for a header summary again starts from these numbers, and from the design questions below, which were settled before the verdict and are kept for it.
+
+**Settled for the strip before the verdict, kept for a later ask:** its own Cargo feature, apart from the footer's; its press stopped and reported on release as an event of its own, as `header-icon`'s (the column by index, the strip's bounds, the modifiers), so a host opens the column's profile; no null share drawn (the design draws none, and Tycho's column list shows it). Its shape would have been: the host's values as kinds the table draws (bins as weights, shares as weights, a note as text), each with its stage (waiting, estimated at 45% of its strength, exact) and its color a `Stop`, set by index with no `set_columns`; a row under the names at the design's 18 px with 7 px under it, the names' row moved up for it in `in_names_row` and the hit tests, as `group-headers`' rows move it down.
+
+### One feature: `footer`
+
+**The owner chose a feature for each row** (before the verdict): a host that wants the totals pays nothing for the strip, and the two share little code (the strip is a header row, the footer a body row). With the strip ended, `footer` is the milestone's one feature.
+
+### What the host gives
+
+- **A value a column, by index:** `set_footer(Option<Vec<CellValue<'static>>>)`, `None` taking the row away. The values are by the columns' indices (as `set_columns`' list), so a move or a hide needs no call; a list shorter than the columns leaves the rest blank, a longer one is cut. A value is drawn as its column's cells are: a `Float` through its column's digits and `format`, a `Text` cut to its column with its line breaks as `¶`, `Null` as the muted `NULL`. The first column's label ("All 122 groups") is a `Text` in its place: the host's words, so the table needs no label of its own.
+- **Kept across** a sort, `replace_rows`, `set_rows`, a move, a hide, a resize, and `set_columns` (the host's values outlive the rows they total; the host sets new ones when the view changes, since only it knows when its totals are stale). A `set_columns` with fewer columns cuts what's past them at draw. A reader, `footer()`, gives back what was set.
+- **No event** when it's set: the host set it.
+- **Rejected:** a footer value per column on `TallTableColumn` (it would ride on `set_columns`, which resets what's kept by column, and a total changes far more often than a column); a delegate call the table makes for the totals (the table would ask a source for a sum, which isn't the table's: "The dividing line").
+
+### Where it's drawn
+
+- **In the body, under its last visible row and over the horizontal scrollbar,** as the design draws it (the Pivot page's totals board: the row's bottom 12 px above the table's, the scrollbar's): a row at the row height (`sizes()`), full width, the gutter's cell empty. The vertical scrollbar's track ends at its top.
+- **The body's rows end at its top:** `viewport()` subtracts the footer's height, so `fit_viewport` fits the rows to what's left and every reader of the viewport (the visible rows, `jump_to`'s placement, `select`'s least scroll, the page plan) reads the shorter body. At the end of the scroll the last row sits right on the footer; nothing scrolls under it.
+- **Its look:** the theme's `table_foot` behind it and `table_foot_foreground` for its text, a 1 px top border in `border` (a step stronger than the row lines' `table_row_border`, as the design's), each value at weight 500 (medium), its column's alignment. A host's theme maps the design's `bg1` onto `table_foot`, as Tycho's token file maps the rest. A pinned column's value stays with its run and the rest scroll sideways under it, at the cells' places (`pin`'s `Place`), with the run's edge line through it.
+- **Its text** is drawn by `cells_text` (one canvas a region, as the body's cells are), so a value costs no element.
+
+### The footer and the f64 scroll
+
+The scroll model knows only the viewport's rows (`RowScroll::set_viewport_rows`), so the footer is a smaller viewport and nothing else: no row index changes, no page is read for it, the last row stays reachable (the scroll's end is the rows less the viewport's), and the thumb's track is the body's height less the footer's. **`follow`:** the tail is pinned to the viewport's bottom, the footer's top, so the last row stays in sight above it; adding or removing the footer while following keeps the bottom where it was, as a resize does (`fit_viewport`'s follow branch). A footer set or removed moves the viewport's height, which is the paging's input (rule 5 of the table's `CLAUDE.md` names the settles and `pin_to_tail`): the build soaks.
+
+### Its presses and its text
+
+**The owner chose a tooltip and a press, and nothing else** (no `select`, no `copy`, no `popover`): the totals aren't a row.
+
+- **The tooltip:** a cut value's exact text after the rest, as a body cell's (`hover_at` learns the footer's cells; the one tooltip stays one). A whole value shows none, as a cell's.
+- **The press, with `clicks`:** `ClickTarget::Footer(place)`, a new target, reported as any (a press, a double press, a context press); its gutter cell is `Blank`. Gated on both features (`pairs`). A host opens a menu there ("Show rows" for a total) or ignores it.
+- **`select`:** a press on the footer selects nothing and starts no drag; a selection's tint stops at the body (a `Columns` range doesn't tint the footer's cell). A drag-select that reaches the footer clamps at the last visible row, as it clamps at the body's edge.
+- **`copy`:** writes the rows', never the footer's. **`find`:** searches the rows, not the footer (the host's own text).
+- **`reorder`, `resize`, `hide`, `pin`, `density`, `group-headers`:** the footer follows the columns' places and widths; a hidden column's value isn't drawn; a press on the footer starts no move and no resize; the row height is the density's.
+
+### Frame-work risk
+
+One row of cells more, drawn by the same canvas as the body's: at the wide shape's 500 columns only the visible ones are shaped, as a body row's are (each value shaped when it changes or its column's width does). The body draws a row fewer. Read at the close: the protocol's scroll and a fling at the wide shape with the footer on, against off.
+
+### Canvas gaps
+
+- **A screen reader** hears none of the footer's values, as none of the cells' (the README's canvas tradeoffs). A host says its totals in its own DOM if they matter (Tycho's log answers a total in words).
+- **Ctrl+F** finds no total: the browser's find doesn't reach the canvas, and the table's `find` searches rows. Said in the README.
+
+### Is the footer row pinning's stand-in?
+
+**For a summary, yes; for a data row, no.** The footer holds the host's values, not a row of the source: it has no index, no page, no identity, and none of a row's features (selection, copy, popover). A host that wants one row kept in view at the bottom (a reference row, the total of a grouped view) can give its values to the footer, its tooltip and press included; that covers TanStack's bottom-pinned *summary* row. Row pinning as TanStack has it (any data row by id, top or bottom, several, `keepPinnedRows` across a filter, selectable as a row) still needs the row identity the table lacks, so its candidate stays, with the footer named as what a host uses meanwhile.
+
+### What a DOM contender does
+
+No observatory level. No fixture: the layout probe gains the footer's box (`TallTableLayout::footer`, its top and height in the body), and the cell probe its drawn values (as `CellProbe`s with a footer flag), which the window tests and `smoke` read.
+
+### What the random test gains
+
+A step that sets or removes the footer, from a stream of its own placed after the last one's, so no case's draw changes. Invariants: the viewport's rows never include a row under the footer's top; at the scroll's end the last row's bottom is the footer's top; with `follow` on and following, the tail row is drawn after the step. Its control: a viewport that doesn't subtract the footer (the last row is under it at the end). The soak runs, since the step moves the viewport's height (above).
+
+### What it leaves out
+
+- **A footer of several rows** (TanStack's footer groups, a subtotal and a total): when a host asks; the value list becomes a list of rows.
+- **A header strip:** ended (above).
+- **A footer at the top** (a totals row under the header): the design draws it at the bottom.
+- **Totals that select or copy:** the owner's choice above; a host copies them from its own source.

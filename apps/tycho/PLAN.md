@@ -36,6 +36,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | — | Design session: grouping's and the pivot's boards, and the task component | Done 2026-11-27, on [the design canvas](https://claude.ai/artifact/CR8skvUDrUsVxE4zXJtRmK): the Grouping page's Grouping 3 and 4, Duplicates 1 and 2, the profile's lead, and Task 1 to 4; the new Pivot page; Views 5, Columns 1, Phone 4, and Export 4 redrawn (`docs/DECISIONS.md`, "Scope", 2026-11-27) |
 | — | Planning session: everyday features a spreadsheet's user expects | Done 2026-11-27: "The selection's summary" and "How a CSV was read" join the first release, before "Export"; comparing two files, a shaded column, unpivot, and messy inputs are named after it; replay is the view link's; and editing cells, cell formulas, workbooks, and collaboration are out (`docs/DECISIONS.md`, "Scope", 2026-11-27) |
 | — | Design session: the selection's summary and a CSV read again | Done 2026-11-27, on [the design canvas](https://claude.ai/artifact/CR8skvUDrUsVxE4zXJtRmK): the new Selection page (Selection 1 to 3, Density) and "Reading a CSV" page (Read 1 to 6, and the refusal of a file that isn't UTF-8). Decided from option boards: a range across columns is summed, no summary at a phone, a column that starts with zeros is kept as text, a correction is a step in the log with the views kept, and `density` comes with the summary (`docs/DECISIONS.md`, "Scope", 2026-11-27) |
+| — | Design sync: the header strip's boards taken off | Next, before "Views and grouping": the strip was ended (`docs/DECISIONS.md`, "Scope", 2026-11-27), so on [the design canvas](https://claude.ai/artifact/CR8skvUDrUsVxE4zXJtRmK) its boards are no longer the spec. Through the generator (`docs/private/design-canvas/gen.cjs`), as every sync: remove Strip 1 to 3 (the Profile page) and Headers B (the Columns page), their files in the publish's `remove`; the Profile page's title ("in the panel first and the header strip later") and its built note's "Not yet: Strip 1 to 3", and the Columns page's "Not yet: the header strip", say the strip was ended and the profile stays in the panel; the Pivot page's totals board's cost ("a candidate not yet researched") says the footer row is spec'd in tall-table M27. Checked with `shot.cjs` before the publish |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -44,8 +45,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 | Needs | For | Status |
 |---|---|---|
-| The tall table's column summaries in the header | The column profile's strip, drawn by the table from numbers Tycho gives it. Asked 2026-11-27, once the panel's profile proved fast enough (M16's F2); it ships only if a full row of strips on ×27 settles in a few seconds without slowing the panel or the table (`docs/DECISIONS.md`, "Scope", 2026-11-27) | *Not ready* (asked 2026-11-27: its research first, [tall-table M27](../../components/tall-table/PLAN.md)) |
-| The tall table's footer row | The pivot's totals row, kept in view under the rows (the Pivot page's totals board). Asked 2026-11-27 with the strip, so the two are researched once (`docs/DECISIONS.md`, "Scope", 2026-11-27); the totals row is a small milestone of its own once it's *Ready* | *Not ready* (asked 2026-11-27: researched with the strip, [tall-table M27](../../components/tall-table/PLAN.md)) |
+| The tall table's footer row | The pivot's totals row, kept in view under the rows (the Pivot page's totals board). Asked 2026-11-27 with the strip, so the two are researched once (`docs/DECISIONS.md`, "Scope", 2026-11-27); the totals row is a small milestone of its own once it's *Ready* | *Not ready* (spec'd 2026-11-27 in [tall-table M27](../../components/tall-table/PLAN.md)'s research, the header strip ended there: `docs/DECISIONS.md`, "Scope", 2026-11-27; built in its parts C and D) |
 | The tall table's sort by several columns | The sort's editor as a list; after the first release | *Not ready* |
 | The tall table's row marks | The investigator's bookmarks and tags ([`docs/personas.md`](docs/personas.md)); no roadmap item holds them yet | *Not ready* |
 | The tall table's sort arrow's color, set by the host ([its PLAN](../../components/tall-table/PLAN.md), "The sort arrow's color") | Headers A's sorted arrow in the accent, as the design draws it (the table draws it in the header's text color: `docs/DECISIONS.md`, "Scope", 2026-11-26). Not urgent; adopted once *Ready* in a small milestone of its own, before "Ship the rebuild" | *Not ready* (asked 2026-11-26) |
@@ -54,7 +54,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None open. The next is the roadmap's first item, "Views and grouping".
+None open. The next is the design sync in "Status" (the header strip's boards taken off), then the roadmap's first item, "Views and grouping".
 
 ---
 

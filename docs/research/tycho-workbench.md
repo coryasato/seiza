@@ -168,7 +168,7 @@ What follows from it:
 
 - **Decided (2026-11-20):** an exact profile of every column is ruled out for the files Tycho exists for: half a minute or more on open, about 20 s after each filter.
 - **Decided (2026-11-20):** the profile is drawn in three stages, each replacing the last in place: at once, the range and null count from the footer over placeholder bars; soon, the shape from a sample, muted and marked as sampled; then every row, for a column the visitor opens (2.5 s on 1 GB) or a small file. A filter change waits for a pause, cancels what's in flight, and starts again from the sample. Only columns in sight are profiled.
-- **Decided (2026-11-20):** it is built in the columns panel first. The strip under the headers is the same numbers drawn smaller, and is asked of the tall table only once the panel's profile proves fast enough in use.
+- **Decided (2026-11-20):** it is built in the columns panel first. The strip under the headers is the same numbers drawn smaller, and is asked of the tall table only once the panel's profile proves fast enough in use. *The strip was asked on 2026-11-27 and ended the same day, timed (below).*
 - **Decided (2026-11-20):** before the graphic is given up as too slow, a session of its own tries to make the sample faster and smarter; only if that fails does the graphic leave the panel, the figures staying. The profile is closer to an infographic than a measurement, so an estimate that is quick beats an exact shape that is late.
 - **Answered (2026-11-27): the session wasn't needed for the panel.** Judged on the build: an estimate from a ~200k-row sample in ~2 s and every row's figures in ~5 s on 42 M rows, GCAT exact at once (`apps/tycho/docs/DECISIONS.md`, "Scope", 2026-11-27). The starting points below stay for the header strip, whose every column at once is the costly case, and for a file where the sample proves slow.
 - **Starting points**, none tested:
@@ -180,6 +180,26 @@ What follows from it:
   - A CSV held in memory has no footer and no row groups: what its first stage shows.
 - **Answered by the build (2026-11-27):** a profile query and the table's page reads share one engine, so a profile runs in the engine's background lane, polled only while no page read is out, in short slices; a page beside it reads about as fast as one alone (the engine's `docs/DECISIONS.md`, "Engine and bridge", 2026-11-27).
 - How others do it (from memory, 2026-11-20, not checked): Hugging Face's dataset viewer and Kaggle profile on a server when a dataset is uploaded; Observable's table summarizes rows already in memory; Quak, Mosaic, Positron's data explorer, and Rill push a binned query per column to a database as columns come into view. Tycho, with no server, is in the last group.
+
+**The header strip's case, timed 2026-11-27** (the tall table's research for its column summaries, root [`docs/research/tall-table-features.md`](tall-table-features.md), "Column summaries in the header, and the footer row"): every column in a 1440 px view at once, on Tycho's release build in headless Chromium, through `?bench`'s bridge, an Apple M1, one run each but the narrow pass's three. The view is the ten columns that start within 1,400 px with the panels closed (four numbers, three text columns with few values, three with many); "all" is the file's 18. The filter is `class = 'MCA'`, as a `CASE`. Bins are 16, over the footer's range (a time's by a scan: 1.5–1.7 s each on ×27).
+
+| What | ×3 (4.7 M rows, 154 row groups), all 18 | ×27 (42.3 M rows, 1,378 row groups), the 10 in view | ×27, all 18 |
+|---|---|---|---|
+| The footer's range and nulls, every column | 18 ms | 0.10 s (0.26 s in a second run) | 0.26 s |
+| Row-group statistics, the number columns | 17 ms | 93 ms | 0.11 s |
+| Their rough histogram against every row's (total variation: 0 the same, 1 disjoint) | 0.03 `spkid`, 0.05 `per_y`, 0.10–0.26 four more, 0.63–0.89 `H`, `e`, `i`, `q` | the same | the same |
+| A sample's shape, a query a column, in turn | 3.4 s | 20.5 s | 29.0 s |
+| The same, one pass for every column | 2.8 s | 17.2 s | 24.7 s |
+| The same with the filter: in turn / one pass | 4.1 s / 3.1 s | 24.6 s / 16.8 s | 39.9 s / 23.8 s |
+| One pass over the sample without the many-valued text columns (median of three; the first run 7.7 s and 17.9 s) | not run | 5.8 s, 7 columns; filtered 5.8 s | 12.5 s, 15 columns; filtered 12.7 s |
+| Each text column's distinct values in the first 102,400 rows (`file_row_number`), one query | not run | 0.29 s | 0.29 s |
+| Every row's shape: in turn / one pass / one pass filtered | 6.7 s / 8.0 s / 6.4 s | 26.7 s / 31.9 s / 23.9 s | 59.6 s / 71.1 s / 55.0 s |
+| `approx_count_distinct` against `count(DISTINCT …)`, every row: `full_name`, `pdes`, `name` | `full_name` +13% (1,776,470 against 1,567,523), 0.65 s against 1.1 s; `pdes` +4%; `name` +9% | 5.7 s against 7.1 s; 5.3 against 6.2 s; 0.8 against 0.9 s | the same |
+| Tycho's own profile of every column (`__tychoProfileAsk`, its background lane): every sample / every row | 10.0 s / 15.0 s | 42.1 s / 58.7 s | 82.1 s / past 100 s |
+| A page read alone, then beside the exact one pass in the background | 4–36 ms; 35–150 ms | 0.50–0.51 s; 0.54–0.73 s | 0.49–0.53 s; 0.50–0.66 s |
+
+- **What the starting points above came to:** row-group statistics make a histogram only of a column the file is written in order of (`spkid` here; a time-ordered file's time); every other column's groups span its range. A dictionary's values can't be read through SQL (`parquet_metadata` says which columns have one), and the many-valued text columns are `PLAIN` here. The approximate distinct count costs most of an exact one on these columns, 4–13% off. The time budget wasn't needed to see it: a sample of a many-valued text column is 5–6 s alone.
+- **Decided (2026-11-27): the header strip is ended,** by the owner, with these numbers: as the panel's profile it takes 42 s to every sample in view, and a narrower form (the many-valued text columns a note from the first rows, one pass for the rest) ~6 s. The profile stays in the columns panel (`apps/tycho/docs/DECISIONS.md`, "Scope", 2026-11-27).
 
 ### 4. The thread
 

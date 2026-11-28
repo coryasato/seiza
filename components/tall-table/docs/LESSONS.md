@@ -988,3 +988,13 @@ Results: [`perf/results/2026-11-17-late-frames.md`](../perf/results/2026-11-17-l
 - **One guard can't be tested in a test build:** a selection of a kind that's off is refused by `set_selection`'s debug assertion before the new call's own guard is reached, so the guard against scrolling to the old selection runs only in a release build. A guard that sits behind another call's debug assertion needs its reason written beside it, since no test will.
 - **The popover had to be told:** a key's move closes the popover in the keys' path, not in `set_selection`, so a host's move left it open on a cell the reader had left. A call made from a gesture's path takes the gesture's side effects with it, or names why not.
 - **The bare host reads the call as free because it never calls it:** the optimizer strips an unused public function, so `size` measures what turning the feature on costs, not what a new call costs a host that uses it. A call no host in the repo but an app makes is read in that app's size, or the bare host gets a hook that calls it.
+
+## M27: column summaries in the header, and the footer row (part A, 2026-11-27)
+
+**Results:** no `perf/results/` note: the timings are research's, in root [`docs/research/tycho-workbench.md`](../../../docs/research/tycho-workbench.md), "The column profile's cost" (the header strip's case), and the verdict is in [`docs/DECISIONS.md`](DECISIONS.md), "Features", 2026-11-27.
+
+**Surprises:**
+- **The strip's cost was its columns, not its rows.** The condition was set from the panel's profile of one column (a sample in ~2 s), but a row of strips holds every kind at once, and a sample of a text column with many values still decodes every string: 5–6 s each on 42 M rows, two of them in a 1440 px view. A condition set on one column's cost is timed on the mix of columns a screen holds.
+- **One pass over every column barely helped** (17 s against 20 s one at a time): what a query pays is decoding, not each query's row-group setup. It paid off only once the costly columns left it (5.8 s).
+- **"The columns in view" depends on the host's panels:** at 1440 px with Tycho's panels open the table is 603 px wide and shows 4 columns; closed, 10. A timing of what's on screen names the layout it was taken at.
+- **A query's Arrow bytes carry its column's name, which is its expression unless aliased,** so a marker read from the bytes (`<<…>>`) found the SQL's own text first. Alias the value (`AS v`), as `perf/`'s checks of Tycho do.
