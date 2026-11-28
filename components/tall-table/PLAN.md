@@ -15,8 +15,9 @@ M1–M26, the two hardenings (between M7 and M8, and after M17), and the public 
 | Milestone | Title | Status |
 |---|---|---|
 | M26 | The selection in view, as a call | Done 2026-11-24 |
+| M27 | Column summaries in the header, and the footer row | Active, opened 2026-11-27: part A, the research |
 
-Next: none; every candidate waits for a host ("Candidates").
+Next: none after it; every other candidate waits for a host ("Candidates").
 
 **Closing a milestone:** every "done when" check passes; a milestone that changed the paging has passed `just tall-table soak` on its final build (`CLAUDE.md`, rule 5); the numbers are in `perf/results/` with a note; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry links the note; the README's Features table has the feature's row and cost, and its comparison tables the feature's row; and the spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. For a feature, also flip its row in each app's "Waiting on" table (listed under "Who's waiting", below) to *Ready* (the date and the milestone); each app adopts it in a milestone of its own.
 
@@ -35,22 +36,11 @@ Next: none; every candidate waits for a host ("Candidates").
 
 ### Drafted
 
-Spec rows with research questions, not specs yet; each one's research settles them, and may end it ("How a candidate is assessed", above). Tycho's four asks for its first release are milestones: the header icon (M22), the popover for cut text (M23), touch presses (M24), and the fit as a call (M25) are built; Column summaries in the header, Tycho's ask of 2026-11-27, is drafted below; every other candidate waits for a host ("Notes").
-
-#### Column summaries in the header
-
-A strip under each column's header: a small histogram, a null share.
-
-- **Table's part:** The strip drawn under the header, at the header's widths, from values the host gives (bins, shares), with a placeholder and a muted look for a summary still being read, and its press through `clicks`
-- **Engine's or host's part:** The profile's queries (Tycho's: a Parquet footer's range and nulls, a sample, every row in view) and when they rerun as the rows change
-- **Asked:** by Tycho 2026-11-27, once its columns panel's profile proved fast enough (Tycho M16, F2: on a 42 M-row file a sample's estimate in ~2 s, every row's figures in ~5 s; [its research](../../docs/research/tycho-workbench.md), "The column profile's cost": the queries are the cost, not the drawing).
-- **Research questions:** the research times the real case before anything's built: every column on screen at once on a 42 M-row file (`drop/asteroids-x27.parquet`), while a filter runs, where one sample costs ~0.8 s a number column and ~5.3 s a text column with many values. Most of its questions are the host's: whether one query over the sample reads every visible column's shape in one pass, not one query a column; whether each column starts with what's free (the footer's range and null share) and adds its shape later; whether a text column with many values shows a distinct estimate alone, with no bars; and whether the strip profiles only the columns on screen and cancels as they scroll away. The table's: what the strip costs a frame and a fling at a wide file's column count, and a column's type label as the simplest thing it could show.
-- **Ships only if** a full row of strips on that file settles in a few seconds without slowing Tycho's panel profile or the table; else the research ends it, with a decision.
-- **Notes:** the footer row's sibling (a row outside the body's index, drawn from the host's values), so if both are asked for, research them together; Tycho asks for the footer row when its "Pivot" opens
+Spec rows with research questions, not specs yet; each one's research settles them, and may end it ("How a candidate is assessed", above). None is drafted now: Tycho's asks for its first release are milestones (the header icon M22, the popover for cut text M23, touch presses M24, the fit as a call M25), and column summaries in the header, with the footer row, is the active one (M27); every other candidate waits for a host ("Notes").
 
 ### Notes
 
-Not planned; each waits for a host to ask, and is researched as any candidate is. None is built past what its note says: a candidate leaves this list when its milestone opens (Tycho's header icon was M22, its popover for cut text M23, and touch presses M24, all built). Global filtering left it built: its table's part was `replace_rows` alone (M18), and the README's "TanStack Table's features" has its row.
+Not planned; each waits for a host to ask, and is researched as any candidate is. None is built past what its note says: a candidate leaves this list when its milestone opens (Tycho's header icon was M22, its popover for cut text M23, and touch presses M24, all built; the footer row is M27's). Global filtering left it built: its table's part was `replace_rows` alone (M18), and the README's "TanStack Table's features" has its row.
 
 #### Reading the shown columns only
 
@@ -90,15 +80,7 @@ Data rows kept at the top or bottom while the rest scroll.
 
 - **Table's part:** Rows drawn above or below the body, outside the scroll, read apart from the pages
 - **Engine's or host's part:** Which rows are pinned, held by an identity the source gives, since the table knows only indices and `sort` (or `replace_rows`) changes what an index means
-- **Notes:** TanStack's (`row.pin('top' | 'bottom')`, state `{ top, bottom }` of row ids, `getTopRows`/`getCenterRows`/`getBottomRows`; `keepPinnedRows`, on by default, keeps a pinned row in view when a filter drops it) pins rows by id. The table has no row identity: research first, against the footer below
-
-#### Footer row
-
-A row under the body, a cell per column.
-
-- **Table's part:** The row drawn under the body, outside the f64 index, its cells formatted as their columns' (`format`)
-- **Engine's or host's part:** Its values (totals, averages: an aggregate query, run again as the rows change)
-- **Notes:** TanStack's column `footer` is a render slot with no access to the rows: the app computes what it shows. Suggested as row pinning's stand-in; whether it is one is part of the research, since the two answer different asks (a summary, against a row kept in view)
+- **Notes:** TanStack's (`row.pin('top' | 'bottom')`, state `{ top, bottom }` of row ids, `getTopRows`/`getCenterRows`/`getBottomRows`; `keepPinnedRows`, on by default, keeps a pinned row in view when a filter drops it) pins rows by id. The table has no row identity: research first. Whether the footer row stands in for it is M27's question ("Active milestone", A3)
 
 #### Tree rows
 
@@ -133,7 +115,8 @@ In the order they're built:
 | App | Asks for | Why | Built in | Status |
 |---|---|---|---|---|
 | Tycho ([its PLAN](../../apps/tycho/PLAN.md), "Waiting on") | Multi-column sort | Its sort editor as a list, after its first release | Not planned ("Notes") | *Not ready* |
-| Tycho | Column summaries in the header | Its column profile's strip, asked 2026-11-27 once its panel's profile proved fast enough; ships only if a full row of strips on a 42 M-row file settles in a few seconds | Drafted ("Drafted"): its research first | *Not ready* |
+| Tycho | Column summaries in the header | Its column profile's strip, asked 2026-11-27 once its panel's profile proved fast enough; ships only if a full row of strips on a 42 M-row file settles in a few seconds | M27 ("Active milestone"): its research first | *Not ready* |
+| Tycho | The footer row | Its pivot's totals row, a view's totals kept in view; asked 2026-11-27 so it's researched with the strip (the owner's choice), ahead of its "Pivot" | M27, with the strip | *Not ready* |
 | Tycho | Row marks | The investigator's bookmarks and tags, after its first release | Not planned ("Notes"), with row pinning's research | *Not ready* |
 | Tycho | The sort arrow's color, set by the host | Headers A draws the sorted column's arrow in the accent; the table draws it in the header's text color. Not urgent, but before Tycho's first release ships | "Follow-ups to built features" ("The sort arrow's color") | *Not ready* |
 
@@ -143,7 +126,37 @@ Every earlier ask is built and *Ready* in its app's PLAN.
 
 ## Active milestone
 
-None. Every candidate waits for a host ("Candidates").
+### M27: column summaries in the header, and the footer row (opened 2026-11-27)
+
+**What it adds** (two Cargo features, off by default; their names settled in part A, proposed `header-strip` and `footer`): two rows outside the body's f64 index, drawn at the columns' widths from values the host gives. **The strip**, under each column's header: a small histogram, a bar of shares, or a short note, with a placeholder and a muted look for a summary still being read, and its press through `clicks`. **The footer row**, under the body and kept in view as the rows scroll: a cell per column, formatted as its column's (`format`). Asked by Tycho: the strip on 2026-11-27, once its columns panel's profile proved fast enough (Tycho's `docs/DECISIONS.md`, "Scope", 2026-11-27); the footer row for its pivot's totals, asked in the same session so the two siblings are researched once (the owner's choice, 2026-11-27, which brings forward Tycho's plan to ask when its "Pivot" opens). The table draws; it never reads a profile or a total: what the strip and the footer hold, and when they're read again, are the host's ("The dividing line").
+
+**What the design draws** (Tycho's [design canvas](https://claude.ai/artifact/CR8skvUDrUsVxE4zXJtRmK); the table follows it, a gap spec'd and decided in part A, never silent):
+- **The strip** (the Columns page's Headers B; the Profile page's Strip 1 to 3): 18 px under the header's 30 px row, the header's bottom padding 7 px, inside the cell's 10 px side padding. Three kinds by column: a **histogram** for a number or a time (12 to 16 bins, bars 1 px apart with 1 px corners, heights to 18 px, the column's type color at 60%); a **bar of shares** for a text column with few values (one 6 px bar of up to five segments 1 px apart, 2 px corners, the type color from 75% down by 16% a segment, the last "the rest"); a **note** for a text column with many values ("28,694 distinct", "unique"; 10.5 px, `muted_foreground`). **Stages:** at once, placeholders (a histogram's 12 bars or a share bar at 5–6 px in a border color); a sample's, the same marks at 45% of their strength, a note prefixed "about"; every row's, full strength. While the view itself loads, one 6 px bar in the border color. The design draws no null share in the strip: the candidate's "a null share" is part A's question, settled with the owner if kept.
+- **The footer row** (the Pivot page's "Later: a totals row" board): 28 px, as a body row; `background` one step up (the board's `bg1`), a top border a step stronger than the row lines; the gutter's cell empty; each cell its column's alignment and format at weight 500; the first column a label ("All 122 groups"). Pinned to the table's bottom, over the horizontal scrollbar, wherever the rows are scrolled.
+
+**What Tycho has settled, which the research takes as given:** the profile's three stages and their costs (root [`docs/research/tycho-workbench.md`](../../docs/research/tycho-workbench.md), "The column profile's cost"); the strip "ships only if a full row of strips on `drop/asteroids-x27.parquet` (42 M rows) settles in a few seconds without slowing Tycho's panel profile or the table"; the footer is the view's totals and never a selection's (a selection's summary is a line in Tycho's status bar), and a total of an average is the average of every row ("Grouping and the pivot").
+
+**Split into parts,** one session each, in order. Each part ends with its notes in `perf/results/` (where it measures) and `docs/LESSONS.md`. The milestone closes after part D; part A may end either row (or both) with a decision, and the parts for a row it ends are dropped.
+
+- **A. Research and spec** (no shipped code). The research section for both rows together, the host's real case timed, the decisions, this spec's API and checks tightened. Checks A1–A3.
+- **B. The strip, built and tested,** if part A keeps it. Checks B1–B4.
+- **C. The footer row, built and tested,** if part A keeps it; built on what B shares with it (the row outside the index, its layout by place), or B on C's if A orders them the other way. Checks C1–C3.
+- **D. The cost and the close.** Checks D1–D3.
+
+**Done when:**
+- [ ] **A1. The host's case, timed:** in DuckDB-Wasm on Tycho's release build in Chromium, the strip's queries on `drop/asteroids-x27.parquet` for every column in a 1440 px view at once, unfiltered and while a filter runs: one query a column against one pass over the sample for every visible column; what's free first (the footer's range and nulls, Parquet's row-group statistics as a rough histogram, a dictionary's values); a text column with many values as a distinct estimate alone (DuckDB's approximate count); a time budget a query; and a page read and Tycho's panel profile beside them (A2's background lane). The verdict on "ships only if", with the owner: kept, kept in a narrower form, or ended with a decision (and the footer row goes on alone). The timings are research's, in root [`docs/research/tycho-workbench.md`](../../docs/research/tycho-workbench.md), "The column profile's cost", not a Tycho measurement (Tycho records none).
+- [ ] **A2. The research and the spec:** a section in root [`docs/research/tall-table-features.md`](../../docs/research/tall-table-features.md) for both rows: the prior art (TanStack's column `footer`, a render slot with no rows; `DataTable`'s; Quak's and Observable's header summaries); one feature or two, and what they share (a row outside the index at the header's widths, `pin`'s run, `reorder`'s and `hide`'s places, `resize`'s drag, `group-headers`' rows over them, `density`'s sizes); what the host gives (a summary's kinds as data the table draws, its stage, its color, `Stop`s as `custom-cells`' and `header-icon`'s come in) and how it changes one column without `set_columns`; what a summary does across a sort, `replace_rows`, `set_columns`, a move, and a hide; the strip's press (`clicks`, with `header-icon`'s and `sort`'s presses beside it) and a footer cell's (`select`? `copy`? `popover`?); the footer and the f64 scroll (the body's height less the footer's, the last row reachable, `follow`'s tail); the frame-work risk at the wide shape's 500 columns; the canvas gaps (a strip's shape and a total said to a screen reader, Ctrl+F); and the design's gaps above. Its decisions in `docs/DECISIONS.md`, "Features"; this spec's API, rules, and checks B and C tightened; Tycho told of each decision that reaches its side.
+- [ ] **A3. Row pinning read against it:** whether the footer row is row pinning's stand-in ("Notes", "Row pinning"), answered by the research, its note revised to say so either way.
+- [ ] **B1. The base unchanged:** `just tall-table test`, `lint`, and `pairs` pass; `size` shows none of the strip's symbols in the base, and `size --against <A's commit>` reports the base unchanged.
+- [ ] **B2. The strip, natively:** window tests for each rule the spec settles (each kind drawn at its column's width; each stage; a column with no summary; the values set and changed for one column; across a sort, `replace_rows`, `set_columns`, a move, a hide, `pin`'s run, `resize`'s drag, `group-headers`, `density`; its press reported, and none for a press that's another feature's), each guard's test failing without it.
+- [ ] **B3. The random test:** its step after the last one's, no existing case's draw changed, a planted bug failing its invariant; the soak only if B touches the paging (CLAUDE.md, rule 5).
+- [ ] **B4. The host draws it:** the bare host's switch and hooks (the strip at each stage, a summary changed, its press read), so `size`, `perf`, and `smoke` measure it.
+- [ ] **C1. The base unchanged,** as B1, for the footer.
+- [ ] **C2. The footer, natively:** window tests for each rule the spec settles (kept in view at every scroll, the last body row reachable above it, `follow`'s tail with it on, its cells formatted as their columns', a label in the first column, across the same changes as B2), each guard's test failing without it; the random test's step as B3, the soak if the footer changes the body's height in the paging.
+- [ ] **C3. The host draws it,** as B4.
+- [ ] **D1. Its cost:** each feature's bytes alone and with every feature, against the base, in a `perf/results/` note, and each app that builds the table in its own `perf/results/` (root `CLAUDE.md`, rule 1); frame work in the protocol's scroll and a fling at the wide shape with a strip on every column and the footer on, against neither, within the spread (else a decision on what's cached).
+- [ ] **D2. In the browsers:** `just tall-table smoke` draws the strip at each stage and the footer at the bottom while scrolling, and presses what's pressable, in Chromium, Firefox, and WebKit; the reference screens saved.
+- [ ] **D3. The README and waiting apps:** the README's sections, API lines, Features rows and costs, the `DataTable` and TanStack tables' rows, the Canvas tradeoffs; Tycho's "Waiting on" rows flipped to *Ready* (2026-…, tall-table M27).
 
 ---
 
