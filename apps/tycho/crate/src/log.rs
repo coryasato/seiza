@@ -1089,6 +1089,7 @@ mod tests {
         let mut filtered = open.clone();
         filtered
             .add_filter(Filter {
+                period: None,
                 column: "mag".into(),
                 op: Op::IsNull,
                 value: Values::None,

@@ -145,8 +145,10 @@ export interface FilterFacts {
   column: number;
   /** As the grammar spells it: `>=`. */
   op: string;
-  /** In words for its column's type: `is at least`. */
+  /** In words for its column's type (its period's, with one): `is at least`. */
   words: string;
+  /** The period of the column it compares, if any: `year`. */
+  period: string | null;
   /** Its values as a command writes them. */
   values: string[];
   /** The command that adds it. */

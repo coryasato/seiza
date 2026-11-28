@@ -10,11 +10,11 @@
 //! `distinct` (`docs/DECISIONS.md`, "Scope", 2026-11-21), each exact over
 //! every row in view: the view's filters reach the query as the profile's
 //! `CASE` ([`Scan::kept`]), never a `WHERE`, every name quoted by
-//! `quote_identifier`. `group` will be an entry with several columns and a
-//! view for its answer ("Views and grouping").
+//! `quote_identifier`. `duplicates` is `crate::group`'s (`group::DUPLICATES`),
+//! its answer in the log and a grouped view.
 
 use seiza_duckdb::arrow::QueryResult;
-use seiza_duckdb::sql::{ColumnInfo, quote_identifier};
+use seiza_duckdb::sql::{ColumnInfo, quote_identifier, string_literal};
 use serde::Serialize;
 
 use crate::dataset::format_count;
@@ -29,6 +29,8 @@ pub enum Which {
     Top,
     Nulls,
     Distinct,
+    /// `crate::group::DUPLICATES`.
+    Duplicates,
 }
 
 /// What a part of an entry takes.
@@ -198,6 +200,7 @@ impl Entry {
             },
             Which::Nulls => format!("Count the nulls in {shown}"),
             Which::Distinct => format!("Count the distinct values of {shown}"),
+            Which::Duplicates => format!("Find the repeated values of {shown}"),
         }
     }
 
@@ -207,6 +210,7 @@ impl Entry {
             Which::Top => format!("Reading the most common values of {shown}…"),
             Which::Nulls => format!("Counting the nulls in {shown}…"),
             Which::Distinct => format!("Counting the distinct values of {shown}…"),
+            Which::Duplicates => format!("Finding the repeated values of {shown}…"),
         }
     }
 
@@ -216,8 +220,19 @@ impl Entry {
     /// `count` at most (`n`, `present`, `distinct_values`, `v`, `c`), or
     /// one with no value when there's none.
     pub fn sql(&self, scan: &Scan, column: &ColumnInfo, count: u64) -> String {
+        if self.which == Which::Duplicates {
+            // One column's, over the rows in view; a refusal fails the
+            // query with its words.
+            return crate::group::duplicates_sql(
+                std::slice::from_ref(&column.name),
+                scan.clone(),
+                std::slice::from_ref(column),
+            )
+            .unwrap_or_else(|why| format!("SELECT error({})", string_literal(&why.to_string())));
+        }
         let rows = scan.kept(&quote_identifier(&column.name));
         match self.which {
+            Which::Duplicates => unreachable!("answered above"),
             Which::Nulls => {
                 let nonfinite = match Kind::of(column) {
                     kind @ (Kind::Number | Kind::Time) => format!(
@@ -253,6 +268,10 @@ impl Entry {
         let unreadable = |Unreadable(why): Unreadable| format!("Its answer isn't readable: {why}.");
         if result.num_rows() == 0 {
             return Err("It answered nothing.".into());
+        }
+        if self.which == Which::Duplicates {
+            let repeated = crate::group::Repeated::read(result).map_err(unreadable)?;
+            return Ok(Answer::text(repeated.words(&[shown])));
         }
         let rows = count(result, 0, 0).map_err(unreadable)?;
         if rows == 0 {
@@ -292,6 +311,7 @@ impl Entry {
                     nulls_besides(rows - present)
                 ))
             }
+            Which::Duplicates => unreachable!("answered above"),
             Which::Top => {
                 let present = count(result, 0, 1).map_err(unreadable)?;
                 let distinct = count(result, 0, 2).map_err(unreadable)?;

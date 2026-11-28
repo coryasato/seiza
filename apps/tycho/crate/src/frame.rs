@@ -89,8 +89,11 @@ pub struct FilterFacts {
     pub column: usize,
     /// As the grammar spells it: `>=`.
     pub op: &'static str,
-    /// In words, for the column's type: `is at least`.
+    /// In words, for the column's type (its period's, with one): `is at
+    /// least`.
     pub words: &'static str,
+    /// The period of the column it compares, if any: `year`.
+    pub period: Option<&'static str>,
     /// Its values as a command writes them.
     pub values: Vec<String>,
     /// The command that adds it.
@@ -138,7 +141,13 @@ impl Tools {
             .enumerate()
             .filter_map(|(at, filter)| {
                 let column = index_of(&filter.column)?;
-                let kind = Kind::of(&columns[column]);
+                let kind = match filter.period {
+                    Some(period) => Kind::of(&seiza_duckdb::sql::ColumnInfo::new(
+                        filter.column.clone(),
+                        period.result_type(),
+                    )),
+                    None => Kind::of(&columns[column]),
+                };
                 let values = written(filter);
                 let shown = quote(&filter.column);
                 let others: Vec<_> = view
@@ -160,8 +169,12 @@ impl Tools {
                     column,
                     op: filter.op.as_str(),
                     words: filter.op.words(kind),
+                    period: filter.period.map(|period| period.as_str()),
                     line: format!(
-                        "filter {shown} {}{}",
+                        "filter {shown}{} {}{}",
+                        filter
+                            .period
+                            .map_or(String::new(), |period| format!(" by {period}")),
                         filter.op,
                         values_written(filter.op, &values)
                     ),
@@ -898,6 +911,7 @@ mod tests {
         value: serde_json::Value,
     ) -> crate::filter::Filter {
         crate::filter::Filter {
+            period: None,
             column: column.into(),
             op,
             value: serde_json::from_value(value).unwrap(),

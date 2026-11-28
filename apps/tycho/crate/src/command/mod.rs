@@ -29,6 +29,7 @@ pub use plan::{Catalog, Checked, Plan, Refusal, plan};
 
 use crate::catalog::{self, Entry};
 use crate::filter::{Arity, Direction, Op, Value, Values};
+use crate::group::Period;
 
 /// A verb the bar runs now, with what it does (completion's hint).
 pub const VERBS: &[(&str, &str)] = &[
@@ -71,9 +72,11 @@ pub enum Step {
     ShowAll,
     /// The row's number as written (`jump.rs` reads it against the rows).
     Jump(String),
-    /// A filter: its column, its operator, and its value or values.
+    /// A filter: its column, a period of it if written (`by year`), its
+    /// operator, and its value or values.
     Filter {
         column: Name,
+        period: Option<Period>,
         op: Op,
         value: Given,
     },
@@ -143,9 +146,15 @@ impl Step {
             Self::Show(names) => format!("Show {}", spoken(names)),
             Self::ShowAll => "Show all hidden columns".into(),
             Self::Jump(row) => format!("Jump to row {}", row.trim()),
-            Self::Filter { column, op, value } => format!(
-                "Keep rows where {} {op}{}",
+            Self::Filter {
+                column,
+                period,
+                op,
+                value,
+            } => format!(
+                "Keep rows where {}{} {op}{}",
                 quote(&column.text),
+                period.map_or(String::new(), |period| format!(" ({period})")),
                 given(*op, value)
             ),
             Self::Sort { column, direction } => format!(
@@ -181,9 +190,17 @@ impl Step {
             Self::Show(names) => format!("show {}", listed(names)),
             Self::ShowAll => "show all".into(),
             Self::Jump(row) => format!("jump {}", row.trim()),
-            Self::Filter { column, op, value } => {
-                format!("filter {} {op}{}", quote(&column.text), given(*op, value))
-            }
+            Self::Filter {
+                column,
+                period,
+                op,
+                value,
+            } => format!(
+                "filter {}{} {op}{}",
+                quote(&column.text),
+                period.map_or(String::new(), |period| format!(" by {period}")),
+                given(*op, value)
+            ),
             Self::Sort { column, direction } => format!(
                 "sort {}{}",
                 quote(&column.text),
@@ -678,6 +695,11 @@ pub(crate) fn split_filter(rest: &[Token]) -> FilterLine {
     }
 }
 
+/// Every period, as a reason lists them.
+fn periods() -> String {
+    list(Period::ALL.iter().map(|period| period.as_str()), "or")
+}
+
 /// Every operator, as a reason lists them.
 fn operators() -> String {
     list(Op::ALL.iter().map(|op| op.as_str()), "or")
@@ -701,7 +723,29 @@ fn filter_step(rest: &[Token]) -> Result<Step, String> {
             "filter takes a column before its operator: {EXAMPLE}."
         ));
     }
-    let column = column_step(&line.column, "filter")?;
+    // `by <period>` after the column's words, bare: a column named so is
+    // written in quotes.
+    let (column_words, period) = match line.column.as_slice() {
+        [words @ .., by, period]
+            if !words.is_empty()
+                && !by.quoted
+                && !period.quoted
+                && by.text.eq_ignore_ascii_case("by") =>
+        {
+            match Period::read(&period.text) {
+                Some(period) => (words, Some(period)),
+                None => {
+                    return Err(format!(
+                        "Tycho has no period {}. A date or a time takes {}.",
+                        period.text,
+                        periods()
+                    ));
+                }
+            }
+        }
+        words => (words, None),
+    };
+    let column = column_step(column_words, "filter")?;
     let op = Op::read(&op.text).ok_or_else(|| match op.text.as_str() {
         "is" | "not" | "is not" => "is takes null: filter mag is null, or not null.".to_owned(),
         other => format!(
@@ -764,6 +808,7 @@ fn filter_step(rest: &[Token]) -> Result<Step, String> {
     };
     Ok(Step::Filter {
         column,
+        period,
         op,
         value: Given::Typed(words),
     })
@@ -982,8 +1027,20 @@ fn json_step(
     };
     match built(verb) {
         Some("filter") => {
-            let fields = fields(&["column", "op", "value"])?;
+            let fields = fields(&["column", "period", "op", "value"])?;
             let column = column(fields)?;
+            let period = match fields.get("period") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(period)) => Some(Period::read(period).ok_or_else(|| {
+                    format!(
+                        "Tycho has no period {period}. A date or a time takes {}.",
+                        periods()
+                    )
+                })?),
+                Some(_) => {
+                    return Err("filter's \"period\" is a period in quotes, like \"year\".".into());
+                }
+            };
             let op = match fields.get("op") {
                 Some(Value::String(op)) => Op::read(op).ok_or_else(|| {
                     format!(
@@ -1005,6 +1062,7 @@ fn json_step(
             };
             Ok(Ok(Step::Filter {
                 column,
+                period,
                 op,
                 value: Given::Json(value),
             }))
@@ -1475,6 +1533,7 @@ mod tests {
 
     fn filter(column: &str, op: Op, words: &[&str]) -> Step {
         Step::Filter {
+            period: None,
             column: Name::bare(column),
             op,
             value: Given::Typed(words.iter().map(|word| (*word).to_owned()).collect()),
@@ -1506,6 +1565,7 @@ mod tests {
         assert_eq!(
             typed("filter launch date > 1990-01-01"),
             Step::Filter {
+                period: None,
                 column: Name {
                     text: "launch date".into(),
                     spaced: true
@@ -1606,6 +1666,64 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_takes_a_period_after_its_column() {
+        let by = |column: Name, period, op, words: &[&str]| Step::Filter {
+            column,
+            period: Some(period),
+            op,
+            value: Given::Typed(words.iter().map(|word| (*word).to_owned()).collect()),
+        };
+        let year = typed("filter launch_date by year = 1999-01-01");
+        assert_eq!(
+            year,
+            by(
+                Name::bare("launch_date"),
+                Period::Year,
+                Op::Eq,
+                &["1999-01-01"]
+            )
+        );
+        assert_eq!(year.written(), "filter launch_date by year = 1999-01-01");
+        assert_eq!(
+            typed("filter launch date BY Weekday = 3"),
+            by(
+                Name {
+                    text: "launch date".into(),
+                    spaced: true
+                },
+                Period::Weekday,
+                Op::Eq,
+                &["3"]
+            )
+        );
+        // A column named so is written in quotes; `by` alone is a word of it.
+        assert_eq!(
+            typed(r#"filter "a by year" = 1"#),
+            filter("a by year", Op::Eq, &["1"])
+        );
+        assert_eq!(typed("filter by = 1"), filter("by", Op::Eq, &["1"]));
+        assert!(
+            error("filter launch_date by fortnight = 1").starts_with(
+                "Tycho has no period fortnight. A date or a time takes year, quarter,"
+            )
+        );
+        let pasted =
+            r#"{"filter": {"column": "launch_date", "period": "hour", "op": "=", "value": 12}}"#;
+        match parse(pasted) {
+            Parsed::Action { steps, .. } => assert_eq!(
+                steps,
+                [Step::Filter {
+                    column: Name::bare("launch_date"),
+                    period: Some(Period::Hour),
+                    op: Op::Eq,
+                    value: Given::Json(Values::One(Value::Number(12.into()))),
+                }]
+            ),
+            other => panic!("{pasted} read as {other:?}"),
+        }
+    }
+
+    #[test]
     fn sort_clear_and_find_lines() {
         let sort = |name: &str, direction| Step::Sort {
             column: Name::bare(name),
@@ -1677,6 +1795,7 @@ mod tests {
         assert_eq!(
             json(r#"{"filter": {"column": "inclination_deg", "op": ">=", "value": 90}}"#),
             [Step::Filter {
+                period: None,
                 column: Name::bare("inclination_deg"),
                 op: Op::Ge,
                 value: Given::Json(Values::One(Value::Number(90.into())))
@@ -1685,6 +1804,7 @@ mod tests {
         assert_eq!(
             json(r#"{"filter": {"column": "name", "op": "is null"}}"#),
             [Step::Filter {
+                period: None,
                 column: Name::bare("name"),
                 op: Op::IsNull,
                 value: Given::Json(Values::None)
@@ -1693,6 +1813,7 @@ mod tests {
         assert_eq!(
             json(r#"{"filter": {"column": "t", "op": "in", "value": ["a", "b"]}}"#),
             [Step::Filter {
+                period: None,
                 column: Name::bare("t"),
                 op: Op::In,
                 value: Given::Json(Values::Many(vec![

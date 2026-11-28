@@ -554,3 +554,15 @@ No results note: Tycho records no measurements; F2's timings are the parts' befo
 - **GCAT has no sample at all.** A file of 2 M rows or fewer is read whole, so "back to a sample" under a filter can't happen on the sample: the stage is checked on a 4.7 M-row test file, and a filtered view of it still samples, since a sample's share is set from the file's rows, not the rows in view.
 - **The live region stopped one stage short.** It spoke when the stage changed, but every row's shape comes after the figures, whose stage is already `exact`, so a screen reader's last word was "reading its shape…". Part C's own evidence recorded that line as the last one said, and nobody read it as a fault.
 - **An empty bin is never marked.** A bar with no rows is drawn as a hairline with no `data-kept`, so `>= 90` marks bins 11 to 19 without 17.
+
+## M17 part A: the grouping's engine half, timed, in Rust (2026-11-28)
+
+No results note: Tycho records no measurements; the timings are in `docs/DECISIONS.md`, "Scope", 2026-11-28.
+
+**Surprises:**
+- **DuckDB-Wasm grouped a period wrong, and said nothing:** on a Parquet file, `date_trunc` of a NULL date reads as NULL but leaves a value under it, and `GROUP BY` groups by that value, so each NULL row became a group of its own (x3's 175 years read 10,881 groups; x27's took 25.7 s). Native DuckDB and a CSV's in-memory table group it right, so only the browser on a Parquet file shows it. The guard, a `CASE` around the `date_trunc`, is also 2.5× faster.
+- **The test files can't run out of memory:** x27 is one file 27 times, so no grouping of it has more than 1.57 M groups, and every one stored (four at once in 334 MiB). Finding the limit took a file of 30 M distinct keys built for it, and even there DuckDB failed cleanly with its own error, never storing short and never stopping the worker, so two of the three ways A2 named weren't met.
+- **The background lane makes the foreground gotcha moot:** a query sent during a `CREATE TABLE … AS` waits for it in the foreground (x27's page reads to 1.3 s), but in the background lane's 10 ms slices it barely waits (522 ms against 507 idle), so a grouping can be a stored table without holding the other views.
+- **No ICU:** every function of a zoned timestamp failed, which settled "which time zone" before it was asked: UTC is the only one there is.
+- **A day with no launch made a case fail:** the check's 1999-04-07 had no group, so its count was no row rather than a mismatch; the runner fails a case that counts nothing for that reason.
+

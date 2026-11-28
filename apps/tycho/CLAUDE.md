@@ -65,7 +65,7 @@ apps/tycho/
 One line each; each recipe's line is in its folder's `CLAUDE.md` (in brackets), what it covers and its flags in its script's header and the justfile.
 
 ```
-just tycho data | data-deps | drop-files               # the sample, data/'s native DuckDB, the test files (data)
+just tycho data | data-deps | drop-files | group-check   # the sample, data/'s native DuckDB, the test files, a grouping's counts on native DuckDB (data)
 just tycho extensions                                   # the DuckDB extensions the engine pins, into web/public/duckdb-ext/ (web)
 just tycho worker-check | deploy | pause | resume       # the Worker's checks, the deploy, production's pause switch (worker)
 just tycho smoke [url] | lockdown [url] | engine [url] | view [url] | command [url] | table [url] | filter [url] | profile [url] | home-paths   # checks (perf)

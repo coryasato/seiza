@@ -8,7 +8,7 @@ The sample's build, the test files, and their manifest. Claude Code loads this f
 ## Files
 
 ```
-data/             # gcat.ts (the sample's build) with gcat-dates.ts (+ .test.ts) and gcat-codes.ts; drop_files.ts (the test files), fixtures-src/ (tricky_rows.csv, hand-written), MANIFEST.json (committed: each file's rows, bytes, SHA-256, source); gcat.parquet, raw/, fixtures/, and drop/ gitignored
+data/             # gcat.ts (the sample's build) with gcat-dates.ts (+ .test.ts) and gcat-codes.ts; drop_files.ts (the test files); group-check.ts (a grouping's counts on native DuckDB, over the crate's SQL), fixtures-src/ (tricky_rows.csv, hand-written), MANIFEST.json (committed: each file's rows, bytes, SHA-256, source); gcat.parquet, raw/, fixtures/, and drop/ gitignored
 ```
 
 ## Commands
@@ -18,5 +18,6 @@ What each builds, and its flags, are in its script's header (`data/gcat.ts`, `da
 ```
 just tycho data [--refresh]   # the sample, data/gcat.parquet, and its MANIFEST.json entry; GCAT's files are reused from data/raw/gcat/ unless --refresh
 just tycho drop-files [names] # the CSV fixture (fixtures/asteroids.csv) and the test files in data/drop/: ~55 GB in all, so pass names; needs `just observatory data --only asteroids` first
+just tycho group-check        # a grouping's counts on native DuckDB over the sample: each key's group against its rows, "Show all rows", `duplicates` (needs data/gcat.parquet)
 just tycho data-deps          # data/'s native DuckDB (its own lockfile; not an npm workspace, so `just setup` skips it)
 ```

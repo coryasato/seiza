@@ -254,20 +254,38 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     Err(refusal) => return Err(refuse(refusal.message(), true)),
                 }
             }
-            Step::Filter { column, op, value } => {
+            Step::Filter {
+                column,
+                period,
+                op,
+                value,
+            } => {
                 if catalog.loading {
                     return Err(refuse(loading(), false));
                 }
                 let index = resolve(column, view.columns()).map_err(|why| refuse(why, true))?;
                 let info = view.columns()[index].clone();
-                let kind = Kind::of(&info);
+                // With a period, its values are the period's: a year's
+                // start a date, a weekday a number.
+                let typed_as = match period {
+                    Some(period) => {
+                        if !period.takes(&info) {
+                            return Err(refuse(sentence(&period.refusal(&info)), true));
+                        }
+                        seiza_duckdb::sql::ColumnInfo::new(info.name.clone(), period.result_type())
+                    }
+                    None => info.clone(),
+                };
+                let kind = Kind::of(&typed_as);
                 let shown = quote(&info.name);
+                let by = period.map_or(String::new(), |period| format!(" by {period}"));
+                let of = period.map_or(String::new(), |period| format!(" ({period})"));
                 let value = match value {
                     Given::Json(values) => values.clone(),
                     Given::Typed(words) => {
                         let mut values = words
                             .iter()
-                            .map(|word| crate::filter::typed_value(&info, word));
+                            .map(|word| crate::filter::typed_value(&typed_as, word));
                         match op.arity() {
                             Arity::None => Values::None,
                             Arity::One => values.next().map_or(Values::None, Values::One),
@@ -276,6 +294,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     }
                 };
                 let filter = Filter {
+                    period: *period,
                     column: info.name.clone(),
                     op: *op,
                     value,
@@ -297,8 +316,8 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     (_, values) => format!(" {}", values.join(", ")),
                 };
                 checked.push(Checked {
-                    line: format!("filter {shown} {op}{}", values_written(*op, &values)),
-                    words: format!("Keep rows where {shown} {}{spoken}", op.words(kind)),
+                    line: format!("filter {shown}{by} {op}{}", values_written(*op, &values)),
+                    words: format!("Keep rows where {shown}{of} {}{spoken}", op.words(kind)),
                     json: serde_json::json!({ "filter": filter }),
                     pins: None,
                 });
@@ -566,6 +585,7 @@ fn filter_refused(why: &FilterRefused, shown: &str, kind: Kind) -> String {
             Kind::Text => format!("{shown} holds text: write the value in quotes."),
         },
         FilterRefused::Nul => "A value can't hold a NUL character.".into(),
+        FilterRefused::Period(why) => sentence(why),
     }
 }
 
@@ -934,6 +954,45 @@ mod tests {
         // Each step on the view the ones before it leave.
         let both = r#"{"actions": [{"hide": ["mag"]}, {"show": ["mag"]}]}"#;
         assert!(!run(both, &catalog).unwrap().changed);
+    }
+
+    #[test]
+    fn a_filter_with_a_period_reads_its_values_as_the_periods() {
+        let catalog = catalog(false);
+        let plan = run(r#"filter "launch date" by year = 1999-01-01"#, &catalog).unwrap();
+        let step = &plan.steps[0];
+        assert_eq!(step.line, "filter \"launch date\" by year = 1999-01-01");
+        assert_eq!(
+            step.words,
+            "Keep rows where \"launch date\" (year) is 1999-01-01"
+        );
+        assert_eq!(
+            plan.json(),
+            r#"{"filter":{"column":"launch date","period":"year","op":"=","value":"1999-01-01"}}"#
+        );
+        // A weekday is a number, and the JSON reads back to the same plan.
+        let weekday = run(r#"filter "launch date" by weekday = 3"#, &catalog).unwrap();
+        assert_eq!(
+            weekday.view.filters()[0].value,
+            crate::filter::Values::One(crate::filter::Value::Number(3.into()))
+        );
+        assert_eq!(
+            run(&weekday.json(), &catalog).unwrap().json(),
+            weekday.json()
+        );
+        // A period the column doesn't take.
+        assert_eq!(
+            run("filter mag by year = 1999-01-01", &catalog)
+                .unwrap_err()
+                .to_string(),
+            "Year applies to a date or a time, and mag holds a number."
+        );
+        assert_eq!(
+            run(r#"filter "launch date" by hour = 3"#, &catalog)
+                .unwrap_err()
+                .to_string(),
+            "Hour applies to a timestamp, and launch date is a date."
+        );
     }
 
     #[test]

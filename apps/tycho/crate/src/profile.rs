@@ -133,6 +133,28 @@ impl Scan {
         }
     }
 
+    /// Several values for every row in view, each an expression over the
+    /// source and its alias, as [`Scan::kept`] reads one: a grouping's keys
+    /// and the columns its summaries read (`crate::group`).
+    pub(crate) fn kept_columns(&self, columns: &[(String, String)]) -> String {
+        let list = columns
+            .iter()
+            .map(|(expression, alias)| format!("{expression} AS {alias}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let names = columns
+            .iter()
+            .map(|(_, alias)| alias.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let inner = format!("SELECT {list}, {} AS k FROM {}", self.keep(), self.from);
+        if self.unfiltered() {
+            format!("SELECT {names} FROM ({inner})")
+        } else {
+            format!("SELECT {names} FROM ({inner}) WHERE k")
+        }
+    }
+
     /// Whether a row is in view, as a value the scan can't push down.
     fn keep(&self) -> String {
         match &self.condition {

@@ -10,6 +10,7 @@ mod files;
 pub mod filter;
 pub mod find;
 pub mod frame;
+pub mod group;
 pub mod jump;
 pub mod limits;
 pub mod log;

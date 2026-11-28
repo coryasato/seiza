@@ -75,6 +75,13 @@ data *args: data-deps
 drop-files *args: data-deps
     node {{app_dir}}/data/drop_files.ts {{args}}
 
+# A grouping's counts on native DuckDB over the sample: each kind of key's
+# group against its "Show rows" rows, "Show all rows", and `duplicates`
+# (the crate's SQL, printed by group.rs's ignored test, run by
+# data/group-check.ts). Needs data/gcat.parquet (`just tycho data`).
+group-check: data-deps
+    set -o pipefail; cd {{root}} && TYCHO_GROUP_FILE={{app_dir}}/data/gcat.parquet cargo test -q -p tycho print_group_checks -- --ignored --nocapture | node {{app_dir}}/data/group-check.ts
+
 # Install drop-files' dependencies (native DuckDB, tens of MB).
 data-deps:
     npm install --prefix {{app_dir}}/data --no-audit --no-fund --silent

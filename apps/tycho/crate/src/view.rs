@@ -1009,6 +1009,7 @@ mod tests {
 
     fn filter(column: &str, op: crate::filter::Op, value: serde_json::Value) -> Filter {
         Filter {
+            period: None,
             column: column.into(),
             op,
             value: serde_json::from_value(value).unwrap(),

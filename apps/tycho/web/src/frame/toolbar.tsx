@@ -306,16 +306,18 @@ const spoken = (filter: FilterFacts) => (filter.op === 'between' ? filter.values
 function FilterRow({ filter, column, phone }: { filter: FilterFacts; column: ColumnFacts | undefined; phone: boolean }) {
   if (!column) return null;
   const values = spoken(filter);
+  // A group's rows compare a period of the column: `launch_date (year)`.
+  const name = filter.period ? `${column.name} (${filter.period})` : column.name;
   return (
     <li className={`flex items-center gap-2 pr-0.5 pl-1.5 ${phone ? 'h-11' : 'h-8'}`}>
       <Badge kind={column.type} />
-      <span className="min-w-0 flex-1 truncate text-[12.5px]" title={`${column.name} ${filter.words}${values ? ` ${values}` : ''}`}>
-        <span className="text-foreground">{column.name}</span> <span className="text-foreground-subtle">{filter.words}</span>
+      <span className="min-w-0 flex-1 truncate text-[12.5px]" title={`${name} ${filter.words}${values ? ` ${values}` : ''}`}>
+        <span className="text-foreground">{name}</span> <span className="text-foreground-subtle">{filter.words}</span>
         {values && <span className="font-mono text-xs text-foreground"> {values}</span>}
       </span>
       <button
         type="button"
-        aria-label={`Remove the filter: ${column.name} ${filter.words}${values ? ` ${values}` : ''}`}
+        aria-label={`Remove the filter: ${name} ${filter.words}${values ? ` ${values}` : ''}`}
         onClick={() => act(filter.remove)}
         className={`flex shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-foreground-subtle hover:bg-surface-raised hover:text-foreground ${phone ? 'size-9' : 'size-6'}`}
       >

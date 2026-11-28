@@ -11,12 +11,19 @@ use seiza_duckdb::sql::{ColumnInfo, quote_identifier, string_literal};
 use seiza_tall_table::ColumnKind;
 use serde::{Deserialize, Serialize};
 
+use crate::group::Period;
+
 /// A filter as the view state writes it: on GCAT,
 /// `{"column": "inclination_deg", "op": ">=", "value": 90}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
     pub column: String,
+    /// A period of a date or a timestamp the filter compares in place of
+    /// the column's value (`launch_date (year) = 1999`): a group's rows
+    /// (`crate::group`), whose SQL is the grouping's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period: Option<Period>,
     pub op: Op,
     /// None for `is null` and `not null`; a list for `in` and `between`.
     #[serde(default, skip_serializing_if = "Values::is_none")]
@@ -261,6 +268,8 @@ pub enum FilterRefused {
     Value { value: String, kind: Kind },
     /// Text with a NUL character, which a SQL string can't hold.
     Nul,
+    /// A period its column doesn't take, and why.
+    Period(String),
 }
 
 impl fmt::Display for FilterRefused {
@@ -275,6 +284,7 @@ impl fmt::Display for FilterRefused {
             },
             Self::Value { value, kind } => write!(f, "{value} isn't {}", kind.name()),
             Self::Nul => f.write_str("a value can't hold a NUL character"),
+            Self::Period(why) => f.write_str(why),
         }
     }
 }
@@ -285,7 +295,23 @@ impl Filter {
     /// `contains` and `starts` ignore case (both sides through DuckDB's
     /// `lower`); `=` and `in` don't. `!=` keeps the column's NULLs, as
     /// leaving a value out of the rows would (`IS DISTINCT FROM`).
+    /// With a period, it compares the period of the column's value, as the
+    /// grouping writes it (`Period::sql`), each value read as the period's
+    /// type: a year's start a date or a timestamp, a weekday or an hour a
+    /// number.
     pub fn sql(&self, column: &ColumnInfo) -> Result<String, FilterRefused> {
+        let Some(period) = self.period else {
+            return self.sql_of(column, quote_identifier(&column.name));
+        };
+        if !period.takes(column) {
+            return Err(FilterRefused::Period(period.refusal(column)));
+        }
+        let shown = ColumnInfo::new(column.name.clone(), period.result_type());
+        self.sql_of(&shown, period.sql(&quote_identifier(&column.name), column))
+    }
+
+    /// The filter over `name`, a value of `column`.
+    fn sql_of(&self, column: &ColumnInfo, name: String) -> Result<String, FilterRefused> {
         let kind = Kind::of(column);
         if !self.op.takes(kind) {
             return Err(FilterRefused::Op { op: self.op, kind });
@@ -303,7 +329,6 @@ impl Filter {
             .into_iter()
             .map(|value| literal(column, value))
             .collect::<Result<Vec<_>, _>>()?;
-        let name = quote_identifier(&column.name);
         // A text kind DuckDB doesn't store as VARCHAR (a UUID, a list) is
         // compared as the text the table shows.
         let operand = if kind == Kind::Text && column.data_type != "VARCHAR" {
@@ -542,6 +567,7 @@ mod tests {
 
     fn filter(column: &str, op: Op, value: Values) -> Filter {
         Filter {
+            period: None,
             column: column.into(),
             op,
             value,
