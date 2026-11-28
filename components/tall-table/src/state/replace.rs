@@ -134,7 +134,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
         }
         #[cfg(all(feature = "live", feature = "custom-cells"))]
         self.flashes.clear();
-        self.hover = None;
+        // A row's hover; the footer's cell stays (`footer`).
+        self.forget_row_hover();
         self.marked = None;
         // A find out and the current match name rows of the old order
         // (`find`).

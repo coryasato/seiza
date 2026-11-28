@@ -95,3 +95,7 @@ popover = []
 # with the icon's bounds, for the host's menu (`TallTableColumn::icon`,
 # `TallTableState::set_column_icon`, `TallTableEvent::HeaderIconPressed`).
 header-icon = []
+# A row of the host's values under the body, kept in view as the rows
+# scroll, a cell per column drawn as its column's cells (a view's totals);
+# the viewport is the body less it (`TallTableState::set_footer`).
+footer = []

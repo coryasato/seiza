@@ -7329,6 +7329,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "gpui-kit",
+ "js-sys",
  "seiza",
  "seiza-tall-table",
  "serde_json",

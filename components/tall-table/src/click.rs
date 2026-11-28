@@ -59,6 +59,10 @@ pub enum ClickTarget {
         /// One past the run's last place.
         end: usize,
     },
+    /// A cell of the footer row (`footer`): its column's place. The
+    /// footer's gutter cell is `Blank`.
+    #[cfg(feature = "footer")]
+    Footer(usize),
 }
 
 /// A press on the table: its kind, what it's on, and where.

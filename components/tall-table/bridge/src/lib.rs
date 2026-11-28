@@ -476,7 +476,8 @@ pub mod js {
     /// `format`, also `advances`: `{char: px}`, each character a format
     /// writes and its advance at the text in effect. With `group-headers`,
     /// also `headerRows`: the header's rows, each `rowHeight`, the names'
-    /// the bottom one.
+    /// the bottom one. With `footer`, also `footer`: its box, `{top,
+    /// height}` in CSS px from `top`, or `null` with none set.
     pub fn layout(layout: &TallTableLayout) -> JsValue {
         let object = Object::new();
         set(&object, "left", number(layout.left));
@@ -496,6 +497,17 @@ pub mod js {
         }
         #[cfg(feature = "group-headers")]
         set(&object, "headerRows", number(layout.header_rows as f64));
+        #[cfg(feature = "footer")]
+        set(
+            &object,
+            "footer",
+            layout.footer.map_or(JsValue::NULL, |footer| {
+                let object = Object::new();
+                set(&object, "top", number(footer.top));
+                set(&object, "height", number(footer.height));
+                object.into()
+            }),
+        );
         object.into()
     }
 
@@ -611,7 +623,8 @@ pub mod js {
     /// `{kind, target, row, column, level, start, end, x, y, modifiers,
     /// count}` (`clicks`): `kind` `press`, `double`, or `context`; `target`
     /// `cell`, `row`, `column`, `corner`, `blank`, `group`
-    /// (`group-headers`), or `unknown` (a target this bridge doesn't know),
+    /// (`group-headers`), `footer` (`footer`, with its `column`), or
+    /// `unknown` (a target this bridge doesn't know),
     /// with `row` and `column` (its place) where it has one, else `null`; a
     /// group's `level` and its run's places `start` and `end` (`null` for
     /// another target); `x` and `y` the pointer in CSS px of
@@ -634,6 +647,8 @@ pub mod js {
             ClickTarget::Blank => ("blank", None, None),
             #[cfg(feature = "group-headers")]
             ClickTarget::Group { .. } => ("group", None, None),
+            #[cfg(feature = "footer")]
+            ClickTarget::Footer(column) => ("footer", None, Some(column)),
             _ => ("unknown", None, None),
         };
         #[cfg(feature = "group-headers")]
@@ -752,7 +767,8 @@ pub mod js {
     /// alpha, or null). With `find`, `found` (null where nothing's drawn
     /// of the find, `"cell"` for the cell tinted whole, or `[[start, end]]`,
     /// each range in UTF-8 bytes of the drawn text, after the cut) and
-    /// `current` (the current match, edged).
+    /// `current` (the current match, edged). With `footer`, `footer`: the
+    /// footer row's value at its column (`row` 0), after the body's cells.
     pub fn cells(cells: &[CellProbe]) -> JsValue {
         let list: Array = cells
             .iter()
@@ -762,6 +778,8 @@ pub mod js {
                 set(&object, "column", number(cell.column as f64));
                 set(&object, "exact", JsValue::from_str(&cell.exact));
                 set(&object, "shown", JsValue::from_str(&cell.shown));
+                #[cfg(feature = "footer")]
+                set(&object, "footer", JsValue::from_bool(cell.footer));
                 #[cfg(feature = "custom-cells")]
                 {
                     let color = |rgba: Option<[u8; 4]>| {

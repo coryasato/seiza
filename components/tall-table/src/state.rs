@@ -410,6 +410,9 @@ struct Hover {
     decided: bool,
     tooltip: Option<(SharedString, AnyView)>,
     _rest: Option<Task<()>>,
+    /// It's the footer's cell at `column`'s place, `row` 0 (`footer`).
+    #[cfg(feature = "footer")]
+    footer: bool,
 }
 
 const ROW_SIZE: KitSize = KitSize::Small;
@@ -823,6 +826,9 @@ pub struct TallTableState<D: TallTableDelegate> {
     /// The icon hovered and the one pressed (`header-icon`).
     #[cfg(feature = "header-icon")]
     pub(crate) icon_state: header_icon::IconState,
+    /// The host's values under the body (`footer`).
+    #[cfg(feature = "footer")]
+    pub(crate) footer_state: footer::FooterState,
     /// The paint fixture's negative controls.
     #[cfg(all(test, feature = "custom-cells"))]
     pub(crate) paint_control: paint::Control,
@@ -960,6 +966,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
             popover_state: popover::PopoverState::new(cx.weak_entity()),
             #[cfg(feature = "header-icon")]
             icon_state: header_icon::IconState::default(),
+            #[cfg(feature = "footer")]
+            footer_state: footer::FooterState::default(),
             #[cfg(all(test, feature = "custom-cells"))]
             paint_control: paint::Control::None,
             #[cfg(all(test, feature = "follow"))]
@@ -1096,7 +1104,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
         // What's kept by row goes when its row does: the hover and the
         // jump's mark at or past the new end.
         if self.scroll.top() != top || self.hover.as_ref().is_some_and(|hover| hover.row >= rows) {
-            self.hover = None;
+            self.forget_row_hover();
         }
         #[cfg(test)]
         let keep_mark = self.keep_mark;
@@ -1406,12 +1414,18 @@ impl<D: TallTableDelegate> TallTableState<D> {
         Sizes
     }
 
-    /// The part of the body rows are drawn in: the body minus the scrollbars.
+    /// The part of the body rows are drawn in: the body minus the
+    /// scrollbars (with `footer`, and the footer row over the horizontal
+    /// one's strip).
     fn viewport(&self) -> Size<Pixels> {
         let bar = Scrollbar::width();
+        #[cfg(feature = "footer")]
+        let bar_y = bar + px(self.footer_subtracted());
+        #[cfg(not(feature = "footer"))]
+        let bar_y = bar;
         size(
             (self.body.size.width - bar).max(px(0.)),
-            (self.body.size.height - bar).max(px(0.)),
+            (self.body.size.height - bar_y).max(px(0.)),
         )
     }
 
@@ -1502,10 +1516,31 @@ impl<D: TallTableDelegate> TallTableState<D> {
             self.rows_moved(cx);
         }
         if moved || moved_x {
-            // The cells moved under the pointer.
-            self.hover = None;
+            // The cells moved under the pointer (with `footer`, its cells
+            // only sideways).
+            #[cfg(feature = "footer")]
+            if moved_x {
+                self.hover = None;
+            } else {
+                self.forget_row_hover();
+            }
+            #[cfg(not(feature = "footer"))]
+            {
+                self.hover = None;
+            }
             cx.notify();
         }
+    }
+
+    /// The rows moved under a still pointer: a row's hover goes; with
+    /// `footer`, the footer's stays, its cell where it was.
+    #[inline(always)]
+    pub(super) fn forget_row_hover(&mut self) {
+        #[cfg(feature = "footer")]
+        if self.hover.as_ref().is_some_and(|hover| hover.footer) {
+            return;
+        }
+        self.hover = None;
     }
 
     /// Home, End, and the thumb dragged or pressed to `fraction`: a drag
@@ -1529,7 +1564,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
     fn move_top_to(&mut self, top: f64, cx: &mut Context<Self>) {
         let before = self.scroll.top();
         if self.scroll.set_top(top) {
-            self.hover = None;
+            self.forget_row_hover();
             self.direction = if self.scroll.top() > before {
                 Direction::Down
             } else {
@@ -2001,7 +2036,26 @@ impl<D: TallTableDelegate> TallTableState<D> {
             return;
         }
         let cell = self.cell_at(position);
-        if cell == self.hover.as_ref().map(|hover| (hover.row, hover.column)) {
+        // Off the rows, the footer's cell (`footer`).
+        #[cfg(feature = "footer")]
+        let (cell, footer) = match cell {
+            Some(cell) => (Some(cell), false),
+            None => (
+                self.footer_place_at(position)
+                    .flatten()
+                    .map(|place| (0, place)),
+                true,
+            ),
+        };
+        #[cfg(feature = "footer")]
+        let same = cell.map(|cell| (cell, footer))
+            == self
+                .hover
+                .as_ref()
+                .map(|hover| ((hover.row, hover.column), hover.footer));
+        #[cfg(not(feature = "footer"))]
+        let same = cell == self.hover.as_ref().map(|hover| (hover.row, hover.column));
+        if same {
             return;
         }
         let showing = self
@@ -2020,6 +2074,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
             decided: false,
             tooltip: None,
             _rest: None,
+            #[cfg(feature = "footer")]
+            footer,
         };
         if warm {
             cx.notify();
@@ -2074,6 +2130,13 @@ impl<D: TallTableDelegate> TallTableState<D> {
         // The open popover's text and the cues there too (`popover`).
         #[cfg(feature = "popover")]
         self.undecide_popover(&rows);
+        // The footer's cell is no row's (`footer`).
+        #[cfg(feature = "footer")]
+        let rows = if self.hover.as_ref().is_some_and(|hover| hover.footer) {
+            0..0
+        } else {
+            rows
+        };
         if let Some(hover) = self
             .hover
             .as_mut()
@@ -2102,13 +2165,25 @@ impl<D: TallTableDelegate> TallTableState<D> {
         if !hover.rested || hover.decided {
             return;
         }
-        if !matches!(self.cache.row(hover.row), RowState::Loaded(..)) {
+        // The footer's values have no page (`footer`).
+        #[cfg(feature = "footer")]
+        let on_row = !hover.footer;
+        #[cfg(not(feature = "footer"))]
+        let on_row = true;
+        if on_row && !matches!(self.cache.row(hover.row), RowState::Loaded(..)) {
             hover.tooltip = None;
             return;
         }
         let Some(hover) = self.hover.as_ref() else {
             return;
         };
+        #[cfg(feature = "footer")]
+        let text = if hover.footer {
+            self.footer_tooltip_text(hover.column, window)
+        } else {
+            self.tooltip_text(hover.row, hover.column, window)
+        };
+        #[cfg(not(feature = "footer"))]
         let text = self.tooltip_text(hover.row, hover.column, window);
         let shown = hover.tooltip.as_ref().map(|(text, _)| text);
         let tooltip = match text {
@@ -2297,6 +2372,10 @@ impl<D: TallTableDelegate> TallTableState<D> {
     #[inline(always)]
     fn tooltip_cell(&self) -> Option<Bounds<Pixels>> {
         let hover = self.hover.as_ref()?;
+        #[cfg(feature = "footer")]
+        if hover.footer {
+            return self.footer_cell_bounds(hover.column);
+        }
         let column = self.columns.get(hover.column)?;
         if !self.scroll.visible().contains(&hover.row) {
             return None;
@@ -2865,6 +2944,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
                                     }),
                                     #[cfg(feature = "find")]
                                     current: mark == crate::find::Mark::Current,
+                                    #[cfg(feature = "footer")]
+                                    footer: false,
                                 });
                             }
                             let cell = CellText {
@@ -3038,6 +3119,11 @@ impl<D: TallTableDelegate> TallTableState<D> {
                     advances: self.glyphs.advances.each().collect(),
                     #[cfg(feature = "group-headers")]
                     header_rows: self.group_rows() + 1,
+                    #[cfg(feature = "footer")]
+                    footer: self.footer().is_some().then(|| crate::FooterProbe {
+                        top: f32::from(self.viewport().height),
+                        height: f32::from(row_h),
+                    }),
                 }));
             }
             // The group cells, which follow the sideways scroll, on their
@@ -3047,6 +3133,9 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 cx.emit(TallTableEvent::Groups(self.group_probes()));
             }
         }
+        // The footer row and its values' probes (`footer`).
+        #[cfg(feature = "footer")]
+        let footer = self.render_footer(cell_probes.as_mut(), window, cx);
         if let Some(probes) = cell_probes {
             cx.emit(TallTableEvent::Cells(probes));
         }
@@ -3056,12 +3145,17 @@ impl<D: TallTableDelegate> TallTableState<D> {
         let vertical = self.vertical_thumb();
         let horizontal = self.horizontal_thumb();
         let wide = self.max_scroll_x() > 0.0;
+        // The rows' layers end at the footer's top (`footer`).
+        #[cfg(feature = "footer")]
+        let rows_bottom = bar + px(self.footer_height());
+        #[cfg(not(feature = "footer"))]
+        let rows_bottom = bar;
         let theme = cx.theme();
         let cells_layer = div()
             .id("tall-table-cells")
             .absolute()
             .top_0()
-            .bottom(bar)
+            .bottom(rows_bottom)
             .left(px(gutter))
             .right(bar)
             .overflow_hidden()
@@ -3069,7 +3163,12 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 this.hover_at(event.position, cx);
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !*hovered {
+                // Not the footer's hover, which its own row ends (`footer`).
+                #[cfg(feature = "footer")]
+                let hovered = *hovered || this.hover.as_ref().is_some_and(|hover| hover.footer);
+                #[cfg(not(feature = "footer"))]
+                let hovered = *hovered;
+                if !hovered {
                     this.hide_tooltip(cx);
                 }
             }));
@@ -3281,7 +3380,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 div()
                     .absolute()
                     .top_0()
-                    .bottom(bar)
+                    .bottom(rows_bottom)
                     .left_0()
                     .w(px(gutter))
                     .overflow_hidden()
@@ -3294,7 +3393,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
                     .id("tall-table-vscroll")
                     .absolute()
                     .top_0()
-                    .bottom(bar)
+                    .bottom(rows_bottom)
                     .right_0()
                     .w(bar)
                     .bg(theme.scrollbar)
@@ -3364,6 +3463,9 @@ impl<D: TallTableDelegate> TallTableState<D> {
                         ),
                 )
             });
+        // Over the horizontal scrollbar's strip, under the edge (`footer`).
+        #[cfg(feature = "footer")]
+        let body = body.children(footer);
         // The run's edge, over the cells (`pin`).
         #[cfg(feature = "pin")]
         let body = body.children(self.edge_line(place, true, cx));
@@ -3464,9 +3566,14 @@ impl<D: TallTableDelegate> TallTableState<D> {
     /// ([`TallTableEvent::Scrollbar`]).
     fn report_scrollbar(&mut self, body: Bounds<Pixels>, cx: &mut Context<Self>) {
         let bar = Scrollbar::width();
+        // The track ends at the footer's top (`footer`).
+        #[cfg(feature = "footer")]
+        let bar_y = bar + px(self.footer_subtracted());
+        #[cfg(not(feature = "footer"))]
+        let bar_y = bar;
         let track = Bounds::new(
             point(body.origin.x + body.size.width - bar, body.origin.y),
-            size(bar, (body.size.height - bar).max(px(0.))),
+            size(bar, (body.size.height - bar_y).max(px(0.))),
         );
         let thumb = self.vertical_thumb();
         let thumb = Bounds::new(
@@ -3715,6 +3822,10 @@ pub(crate) mod popover;
 /// `header-icon`: the icons, their hover and press, and the setter.
 #[cfg(feature = "header-icon")]
 pub(crate) mod header_icon;
+
+/// The host's row under the body (`footer`).
+#[cfg(feature = "footer")]
+pub(crate) mod footer;
 
 #[cfg(test)]
 mod tests {

@@ -84,6 +84,9 @@ export interface Layout {
   /** With `group-headers`: the header's rows, each `rowHeight`: the
    *  groups' levels and the names' row, at the bottom. */
   headerRows?: number;
+  /** With `footer`: the footer row's box, `top` in CSS px from `top`
+   *  (the rows end there) and its `height`; `null` with none set. */
+  footer?: { top: number; height: number } | null;
 }
 
 /** With `group-headers`, a group cell drawn, as `tall-table-bridge`'s
@@ -110,7 +113,7 @@ export interface GroupCell {
  *  the pointer in CSS px of the window; `count` one more at each press. */
 export interface Click {
   kind: 'press' | 'double' | 'context' | 'unknown';
-  target: 'cell' | 'row' | 'column' | 'corner' | 'blank' | 'group' | 'unknown';
+  target: 'cell' | 'row' | 'column' | 'corner' | 'blank' | 'group' | 'footer' | 'unknown';
   row: number | null;
   column: number | null;
   level: number | null;
@@ -152,6 +155,8 @@ export interface Cell {
   flash?: number[] | null;
   found?: 'cell' | [number, number][] | null;
   current?: boolean;
+  /** With `footer`: the footer row's value at its column (`row` 0). */
+  footer?: boolean;
 }
 
 /** With `copy`, what became of the last copy, as `tall-table-bridge`'s

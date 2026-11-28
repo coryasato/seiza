@@ -93,6 +93,11 @@
 //! feature with none; each press is published (`__tallTableIconPress`),
 //! the layout probe carries each badge's box, and with `?perf` the scripts
 //! get the table's `set_column_icon` (`__tallTableIcon(column, name)`).
+//! With `footer`, `?footer` sets the footer row before the first frame
+//! (`rows::footer_values`: a label, each float column's total, each later
+//! text column a text its cell cuts, `NULL` for the rest), the layout probe
+//! carries its box and the drawn cells its values, and with `?perf` the
+//! scripts get the table's `set_footer` (`__tallTableFooter(values)`).
 //!
 //! The script hooks enter GPUI through its foreground executor; one that
 //! sends a column, a count, a density, or an order answers `false`, sending

@@ -16,7 +16,7 @@ use crate::delegate::{CellValue, TallTableDelegate, TallTablePage as _};
 use crate::pages::RowState;
 
 /// The band's reach on each side of its 1 px hairline.
-const BAND_PADDING: f32 = 4.0;
+pub(super) const BAND_PADDING: f32 = 4.0;
 
 /// The bands' hover group: each hairline lights up with its own band.
 const BAND_GROUP: &str = "tall-table-band";

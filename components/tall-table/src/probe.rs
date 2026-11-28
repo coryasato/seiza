@@ -150,6 +150,23 @@ pub struct TallTableLayout {
     /// ([`TallTableEvent::Groups`](crate::TallTableEvent)).
     #[cfg(feature = "group-headers")]
     pub header_rows: usize,
+    /// The footer row's box in the body (`footer`), none while the host
+    /// has set none.
+    #[cfg(feature = "footer")]
+    pub footer: Option<FooterProbe>,
+}
+
+/// The footer row's box (`footer`), on [`TallTableLayout`]: its top from
+/// the cells area's top (`TallTableLayout::top`), and its height. The rows
+/// end at its top; under it is the horizontal scrollbar's strip.
+#[cfg(feature = "footer")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct FooterProbe {
+    /// Its top, in CSS px from the cells area's top.
+    pub top: f32,
+    /// Its height: the row height in effect.
+    pub height: f32,
 }
 
 /// A group's cell as drawn (`group-headers`): one a region where `pin`'s
@@ -238,6 +255,10 @@ pub struct CellProbe {
     /// It's the current match (`find`), edged.
     #[cfg(feature = "find")]
     pub current: bool,
+    /// It's the footer row's (`footer`): the host's value at its column,
+    /// its `row` 0 and no row's.
+    #[cfg(feature = "footer")]
+    pub footer: bool,
 }
 
 /// A drawn cell's paint: each `None` where it drew none.

@@ -78,6 +78,8 @@ const FEATURES: Record<string, string | string[]> = {
   // The header icon: its types' and geometry's module and the state's
   // `header_icon` module.
   'header-icon': ['seiza_tall_table11header_icon', 'seiza_tall_table5state11header_icon'],
+  // The footer row: the state's `footer` module.
+  footer: 'seiza_tall_table5state6footer',
 };
 
 /** A feature that turns on another is measured against it too, and the

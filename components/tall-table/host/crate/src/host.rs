@@ -169,7 +169,11 @@ pub const COPY_WRITTEN_MARK: &str = "tall-table:copy-written";
 /// With `header-icon`: `__tallTableIcon(column, name)`, the table's
 /// `set_column_icon` on a column's index: `text`, `number`, or `time`
 /// (the host's three, each with its fill), or `null` to clear it; `false`,
-/// sending nothing, for a column out of range or another name.
+/// sending nothing, for a column out of range or another name. With
+/// `footer`: `__tallTableFooter(values)`, the table's `set_footer`: an
+/// array of a value a column by index (a string a text, a number a float,
+/// `null` a NULL), or `null` to take the row away; `false`, sending
+/// nothing, for anything else.
 #[cfg(all(
     any(feature = "copy", feature = "sort", feature = "reorder"),
     target_family = "wasm"
@@ -209,6 +213,8 @@ const FIND_NEXT_HOOK: &str = "__tallTableFindNext";
 const FIND_PREVIOUS_HOOK: &str = "__tallTableFindPrevious";
 #[cfg(all(feature = "header-icon", target_family = "wasm"))]
 const ICON_HOOK: &str = "__tallTableIcon";
+#[cfg(all(feature = "footer", target_family = "wasm"))]
+const FOOTER_HOOK: &str = "__tallTableFooter";
 #[cfg(all(feature = "popover", target_family = "wasm"))]
 const POPOVER_OPEN_HOOK: &str = "__tallTablePopoverOpen";
 #[cfg(all(feature = "popover", target_family = "wasm"))]
@@ -637,7 +643,8 @@ impl Host {
                 feature = "hide",
                 feature = "find",
                 feature = "popover",
-                feature = "header-icon"
+                feature = "header-icon",
+                feature = "footer"
             ),
             target_family = "wasm"
         ))]
@@ -714,6 +721,21 @@ impl Host {
         #[cfg(all(feature = "clicks", target_family = "wasm"))]
         if seiza::url::has_param("header-tap") {
             table.update(cx, |table, _| table.set_header_tap_is_press(true));
+        }
+        // The footer row (`footer`, `?footer`) from the first frame: the
+        // shape's totals, a label, a long text cut (`rows::footer_values`).
+        #[cfg(feature = "footer")]
+        {
+            #[cfg(target_family = "wasm")]
+            let footer = seiza::url::has_param("footer");
+            #[cfg(not(target_family = "wasm"))]
+            let footer = true;
+            if footer {
+                table.update(cx, |table, cx| {
+                    let values = crate::rows::footer_values(table.columns());
+                    table.set_footer(Some(values), cx);
+                });
+            }
         }
         // A term set before the first frame (`find`, `?find=<term>`): its
         // matches drawn; a step is a script's.
@@ -1035,7 +1057,8 @@ fn replace_hook(window: &mut Window, cx: &mut Context<Host>) {
         feature = "hide",
         feature = "find",
         feature = "popover",
-        feature = "header-icon"
+        feature = "header-icon",
+        feature = "footer"
     ),
     target_family = "wasm"
 ))]
@@ -1066,7 +1089,7 @@ struct Source {
 /// `reorder` [`MOVE_HOOK`] and [`ORDER_HOOK`], with `clicks`
 /// [`CTRL_CONTEXT_HOOK`], with `hide` [`HIDE_HOOK`], with `find`
 /// [`FIND_HOOK`], [`FIND_NEXT_HOOK`], and [`FIND_PREVIOUS_HOOK`], with
-/// `header-icon` [`ICON_HOOK`].
+/// `header-icon` [`ICON_HOOK`], with `footer` [`FOOTER_HOOK`].
 /// Those that change the table enter GPUI through its foreground executor,
 /// so they've happened by the next turn.
 #[cfg(all(
@@ -1081,7 +1104,8 @@ struct Source {
         feature = "hide",
         feature = "find",
         feature = "popover",
-        feature = "header-icon"
+        feature = "header-icon",
+        feature = "footer"
     ),
     target_family = "wasm"
 ))]
@@ -1351,6 +1375,45 @@ fn script_hooks(source: Source, window: &mut Window, cx: &mut Context<Host>) {
                 .into_js_value(),
             );
         }
+    }
+    #[cfg(feature = "footer")]
+    {
+        let on_footer = enter.clone();
+        set(
+            FOOTER_HOOK,
+            Closure::<dyn Fn(wasm_bindgen::JsValue) -> bool>::new(
+                move |values: wasm_bindgen::JsValue| {
+                    use seiza_tall_table::CellValue;
+                    // An array or `null`: anything else (`undefined`, a
+                    // string, an object) is refused, not reshaped.
+                    let values = if values.is_null() {
+                        None
+                    } else if js_sys::Array::is_array(&values) {
+                        let mut cells = Vec::new();
+                        for value in js_sys::Array::from(&values).iter() {
+                            cells.push(if let Some(text) = value.as_string() {
+                                CellValue::Text(text.into())
+                            } else if let Some(number) = value.as_f64() {
+                                CellValue::Float(number)
+                            } else if value.is_null() {
+                                CellValue::Null
+                            } else {
+                                return false;
+                            });
+                        }
+                        Some(cells)
+                    } else {
+                        return false;
+                    };
+                    on_footer(Box::new(move |host, _, cx| {
+                        host.table
+                            .update(cx, |table, cx| table.set_footer(values, cx));
+                    }));
+                    true
+                },
+            )
+            .into_js_value(),
+        );
     }
     #[cfg(feature = "popover")]
     {

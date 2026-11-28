@@ -1282,6 +1282,26 @@ fn column_order(
     order.into()
 }
 
+/// The bare host's footer row (`footer`, `?footer`): the first column's a
+/// label, each float column a total of its own (its index's, rounded by
+/// its digits), each text column after the first a text too long for its
+/// cell, which the table cuts; every other kind `Null`.
+#[cfg(feature = "footer")]
+pub fn footer_values(columns: &[TallTableColumn]) -> Vec<CellValue<'static>> {
+    columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| match column.kind() {
+            _ if index == 0 => CellValue::Text("All rows".into()),
+            ColumnKind::Float => CellValue::Float((index as f64 + 1.0) * 12_345.678_9 / 7.0),
+            ColumnKind::Text => {
+                CellValue::Text("the total of every row, longer than its column".into())
+            }
+            _ => CellValue::Null,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MemoryPage, MemoryRows, ROWS, Shape, WIDE_COLUMNS, date_text};
@@ -1299,6 +1319,30 @@ mod tests {
     }
     use gpui_kit::TestAppContext;
     use seiza_tall_table::{CellValue, PageError, TallTableDelegate, TallTablePage};
+
+    /// The footer's values (`footer`): a value a column, the label first,
+    /// each float column a number, each later text one longer than its
+    /// cell, the rest `NULL`.
+    #[cfg(feature = "footer")]
+    #[test]
+    fn the_footer_has_a_value_a_column() {
+        use seiza_tall_table::ColumnKind;
+        for shape in [Shape::Narrow, Shape::Wide] {
+            let columns = shape.columns();
+            let values = super::footer_values(&columns);
+            assert_eq!(values.len(), columns.len());
+            assert_eq!(values[0], CellValue::Text("All rows".into()));
+            for (column, value) in columns.iter().zip(&values).skip(1) {
+                match column.kind() {
+                    ColumnKind::Float => assert!(matches!(value, CellValue::Float(_))),
+                    ColumnKind::Text => {
+                        assert!(matches!(value, CellValue::Text(text) if text.len() > 40))
+                    }
+                    _ => assert_eq!(*value, CellValue::Null),
+                }
+            }
+        }
+    }
 
     #[cfg(feature = "copy")]
     #[test]

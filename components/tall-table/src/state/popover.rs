@@ -97,7 +97,7 @@ pub(super) struct PopoverState<D: TallTableDelegate> {
     decided_scale: f32,
     /// The cues this frame draws, in window pixels: a press on one is the
     /// cue's, not a press outside.
-    cues: Rc<RefCell<Vec<DrawnCue>>>,
+    pub(super) cues: Rc<RefCell<Vec<DrawnCue>>>,
     /// Where the last frame placed the popover.
     placed: Rc<RefCell<Placed>>,
     /// The table, for `close`'s event, which `close` can't emit.
@@ -694,7 +694,12 @@ impl<D: TallTableDelegate> TallTableState<D> {
     /// cell, then, with an open mark, the open popover's, by row and place.
     fn cue_cells(&self) -> Vec<(u64, usize)> {
         let mut cells = Vec::with_capacity(3);
-        if let Some(hover) = self.hover.as_ref() {
+        // Never the footer's cell, which no cue opens (`footer`).
+        #[cfg(feature = "footer")]
+        let hover = self.hover.as_ref().filter(|hover| !hover.footer);
+        #[cfg(not(feature = "footer"))]
+        let hover = self.hover.as_ref();
+        if let Some(hover) = hover {
             cells.push((hover.row, hover.column));
         }
         #[cfg(feature = "select")]
@@ -772,6 +777,14 @@ impl<D: TallTableDelegate> TallTableState<D> {
                     bounds.right() - px(CUE_INSET + side),
                     bounds.origin.y + px(CUE_INSET),
                 );
+                // None reaching under the footer, on a row it half covers
+                // (`footer`): its target would take the footer's press, and
+                // every reader of the placed cues (the paint, the closer,
+                // the probe) takes it as drawn.
+                #[cfg(feature = "footer")]
+                if origin.y + px(side) > self.body.origin.y + self.viewport().height {
+                    continue;
+                }
                 placed.push((cell, Bounds::new(origin, size(px(side), px(side)))));
             }
         }
@@ -779,7 +792,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
     }
 
     /// A cue's side: the row's height less its insets.
-    fn cue_side(&self) -> f32 {
+    pub(super) fn cue_side(&self) -> f32 {
         (f32::from(self.sizes().row()) - 2.0 * CUE_INSET).max(0.0)
     }
 

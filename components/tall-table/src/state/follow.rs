@@ -158,7 +158,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
             return false;
         }
         // The cells moved under the pointer.
-        self.hover = None;
+        self.forget_row_hover();
         cx.notify();
         true
     }

@@ -52,6 +52,8 @@ popover = ["seiza-tall-table/popover"]
 # Each press of a header's icon (`HeaderIconPressed`) on a global, and
 # `icon` on the layout's columns.
 header-icon = ["seiza-tall-table/header-icon"]
+# The footer's box on the layout probe, and `footer` on each drawn cell.
+footer = ["seiza-tall-table/footer"]
 
 # The JS values are web-only; the crate compiles natively, as no-ops, for
 # its hosts' clippy and tests.

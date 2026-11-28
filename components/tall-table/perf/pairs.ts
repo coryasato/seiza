@@ -9,8 +9,8 @@
 // third (an import gated on one feature, used under two) reaches neither.
 //
 // About a second a clippy build, 19 s a pair's tests, and a second and a
-// half a set's rustdoc: ~47 minutes in all at 17 features (2,810 s on
-// 2026-11-24, perf/results/2026-11-24-m25-a.md; ~24 at the API review's
+// half a set's rustdoc: ~54 minutes in all at 18 features (3,244 s on
+// 2026-11-28, perf/results/2026-11-28-m27-c.md; ~24 at the API review's
 // count, perf/results/2026-11-17-api-review-b.md), a few each for
 // `--only clippy` and `--only doc`. Those two run before a code review;
 // the whole run is over 20 minutes, so it runs once, after the review's

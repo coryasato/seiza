@@ -17,7 +17,7 @@ target_dir := root / "target/wasm32-unknown-unknown"
 # `?hidden=<n>`; `find`: `?find=<term>`; `popover`: `?popover=<label>`,
 # `?popover-fill`, `?popover-cue=off`, `?popover-icons`, `?popover-fade`,
 # `?popover-cells=cut`, `?popover-long=<chars>`; `header-icon`: `?icons=off`;
-# `clicks`: `?header-tap`; the rest:
+# `clicks`: `?header-tap`; `footer`: `?footer`; the rest:
 # host/crate/src/lib.rs).
 dev features="": (wasm "debug" features)
     npm run dev --workspace @seiza/tall-table-host
@@ -243,7 +243,9 @@ smoke *args:
 # windowed find; `popover`: its text, the opening and closing, the button,
 # the cue, the placing, and a part of its text copied, in a window;
 # `header-icon`: the badge, the raised look, the press and its event, the
-# setter, and each built feature's rule, in a window), and all
+# setter, and each built feature's rule, in a window; `footer`: the row
+# drawn under the body, the viewport less it, its tooltip and press, each
+# built feature's rule, in a window, and the host's values), and all
 # on (`copy`'s with `live` among them, `pin` with `resize`, `select`,
 # `sort`, and `custom-cells`, and `density` with `follow`, `resize`,
 # `sort`, and `select`, the fixtures pinned without it unchanged,
@@ -251,7 +253,8 @@ smoke *args:
 # `clicks` with `select`, `reorder`, `resize`, and `sort`, and
 # `group-headers` with `pin`, `select`, `resize`, `sort`, `density`,
 # `reorder`, and `copy`, and `hide` with each, the fixtures' `hidden`
-# cases among them, and `find`, `popover`, and `header-icon` with each); in
+# cases among them, and `find`, `popover`, `header-icon`, and `footer` with
+# each); in
 # each, the random test of the paging and of what the features keep,
 # with that run's features, its gestures in the zones they have (16 cases; 48 all on, with its controls). The bridge has none: its
 # JS values are wasm-only, and the observatory's cell fixture and `smoke`
@@ -278,16 +281,17 @@ test:
     cargo test -p seiza-tall-table -p tall-table-host --features tall-table-host/find
     cargo test -p seiza-tall-table -p tall-table-host --features tall-table-host/popover
     cargo test -p seiza-tall-table -p tall-table-host --features tall-table-host/header-icon
-    cargo test -p seiza-tall-table -p tall-table-host --features tall-table-host/custom-cells,tall-table-host/follow,tall-table-host/resize,tall-table-host/select,tall-table-host/copy,tall-table-host/sort,tall-table-host/pin,tall-table-host/density,tall-table-host/format,tall-table-host/reorder,tall-table-host/clicks,tall-table-host/group-headers,tall-table-host/hide,tall-table-host/find,tall-table-host/popover,tall-table-host/header-icon
+    cargo test -p seiza-tall-table -p tall-table-host --features tall-table-host/footer
+    cargo test -p seiza-tall-table -p tall-table-host --features tall-table-host/custom-cells,tall-table-host/follow,tall-table-host/resize,tall-table-host/select,tall-table-host/copy,tall-table-host/sort,tall-table-host/pin,tall-table-host/density,tall-table-host/format,tall-table-host/reorder,tall-table-host/clicks,tall-table-host/group-headers,tall-table-host/hide,tall-table-host/find,tall-table-host/popover,tall-table-host/header-icon,tall-table-host/footer
 
-# Every feature alone and every pair (17 and 136), one build a set: clippy
+# Every feature alone and every pair (18 and 153), one build a set: clippy
 # (wasm32, -D warnings) for the table, the bridge, and the host, then the
 # native tests on the pairs with code gated on both, which the script
 # finds in the sources, then the table's rustdoc at every set, its links
 # checked (`--list` prints them and runs nothing; `--only
 # clippy|test|doc` one part; `--from <n>` from the nth build). `test` runs
 # each feature alone and all on, and `lint` clippies none and all: a pair
-# that needs a third to compile reaches neither. Not in `lint`: ~24 min
+# that needs a third to compile reaches neither. Not in `lint`: ~54 min
 # whole, ~2 min for `--only clippy` or `--only doc` (perf/pairs.ts's
 # header).
 pairs *args:
@@ -303,7 +307,7 @@ soak seeds="1 2 3 4" cases="500":
     for seed in {{seeds}}; do \
         SEED=$seed PROPTEST_CASES={{cases}} \
         CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true \
-        cargo test -p seiza-tall-table --release --features custom-cells,follow,resize,copy,sort,pin,density,reorder,clicks,group-headers,hide,find,popover,header-icon state::random::random_paging || exit 1; \
+        cargo test -p seiza-tall-table --release --features custom-cells,follow,resize,copy,sort,pin,density,reorder,clicks,group-headers,hide,find,popover,header-icon,footer state::random::random_paging || exit 1; \
     done
 
 # Writes fixtures/paint.json's expected colors from Chromium's

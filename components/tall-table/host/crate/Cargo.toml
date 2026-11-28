@@ -79,6 +79,10 @@ popover = ["seiza-tall-table/popover", "tall-table-bridge/popover"]
 # press is published; with `?perf`, `__tallTableIcon(column, name)` sets
 # one column's (`text`, `number`, `time`) or clears it (`null`).
 header-icon = ["seiza-tall-table/header-icon", "tall-table-bridge/header-icon"]
+# The footer row: `?footer` sets the shape's totals before the first frame
+# (a label, each float column's, a long text cut); with `?perf`,
+# `__tallTableFooter(values)` sets, changes, or (`null`) takes it away.
+footer = ["seiza-tall-table/footer", "tall-table-bridge/footer"]
 
 [dependencies]
 gpui-kit.workspace = true
@@ -94,6 +98,9 @@ tall-table-bridge.workspace = true
 # it: the host carries nothing but the table.
 seiza.workspace = true
 wasm-bindgen.workspace = true
+# A hook's array argument checked as one (`footer`'s); the bridge links it
+# already.
+js-sys.workspace = true
 
 [dev-dependencies]
 # The rows' tests: GPUI's test app, a read's answer, and the sort fixture.

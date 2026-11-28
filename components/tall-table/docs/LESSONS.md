@@ -998,3 +998,15 @@ Results: [`perf/results/2026-11-17-late-frames.md`](../perf/results/2026-11-17-l
 - **One pass over every column barely helped** (17 s against 20 s one at a time): what a query pays is decoding, not each query's row-group setup. It paid off only once the costly columns left it (5.8 s).
 - **"The columns in view" depends on the host's panels:** at 1440 px with Tycho's panels open the table is 603 px wide and shows 4 columns; closed, 10. A timing of what's on screen names the layout it was taken at.
 - **A query's Arrow bytes carry its column's name, which is its expression unless aliased,** so a marker read from the bytes (`<<…>>`) found the SQL's own text first. Alias the value (`AS v`), as `perf/`'s checks of Tycho do.
+
+## M27: the footer row, built (part C, 2026-11-27)
+
+**Results:** [`perf/results/2026-11-28-m27-c.md`](../perf/results/2026-11-28-m27-c.md) (the base against part A's commit, `footer`'s bytes alone, `pairs`' time, the soak, the controls).
+
+**Surprises:**
+- **The first soak with a feature's steps in it can be the first soak of an older one's.** `header-icon`'s milestone changed no paging, so its random steps were never soaked; this part's soak failed its invariant 27 on the first seed, with no footer in the case. The table was right (a band is drawn over an icon slid under `pin`'s edge, and takes its press) and the zone was wrong. A feature whose build skips the soak still has its steps soaked by the next one that doesn't, so a soak's failure is read for whose it is before it's taken as the new code's.
+- **One hover reused for a cell that isn't a row's needs every by-row reader told.** Three places read a hover's row as a row (a page landing deciding the tooltip again, `popover`'s cue cells, `set_rows`' cut), and `popover`'s would have put a cue on row 0's cell. A flag on the one hover was less code than a second hover, but the list of readers came from a grep, not from the type.
+- **An element placed from a cell's bounds isn't clipped by the cells layer.** Every row layer was ended at the footer's top, but `popover`'s cue target is a child of the body, so on a row the footer half covers it reached under the footer and would take its press. A layer added over the body is checked against every element the body draws, not only the ones in the cells layer.
+- **Weight 500 was one line, and draws nothing in this repo.** `cells_text` draws in the inherited style, so asking for the design's weight cost a `font_weight`; the code review asked which face that finds, and the repo ships Regular alone, so every app here draws the footer Regular. A weight in a design is a font to load, and the font budget (rule 1) decides it before the code does; the native tests can't tell, since the test font gives every weight one advance.
+- **The review's important finding was the first fix, half done.** Leaving the half-covered row's cue out of its press target left it in the placed list that three other readers use (the closer, the paint, the probe). A filter belongs where the list is made, not at one of its readers.
+

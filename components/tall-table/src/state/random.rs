@@ -73,7 +73,8 @@ const ALL_ON: bool = cfg!(all(
     feature = "hide",
     feature = "find",
     feature = "popover",
-    feature = "header-icon"
+    feature = "header-icon",
+    feature = "footer"
 ));
 
 /// The most steps a case takes (a range from none, so its length shrinks).
@@ -534,6 +535,11 @@ enum Step {
     /// eight a path that doesn't load) or (one in four) none.
     #[cfg(feature = "header-icon")]
     Icon(u64),
+    /// `set_footer` (`footer`), placed, never drawn ([`with_footers`]):
+    /// one in three none, else a value list from the number, of up to two
+    /// more than the columns ([`Run::footer`]).
+    #[cfg(feature = "footer")]
+    Footer(u64),
     /// `replace_rows`, placed, never drawn ([`with_replaces`]): the source
     /// swapped for its rows permuted, every row's era new, and a count and
     /// a target from the number ([`Run::replace`]).
@@ -806,7 +812,7 @@ impl Violation {
     }
 }
 
-const INVARIANTS: [&str; 29] = [
+const INVARIANTS: [&str; 30] = [
     "places",
     "one read a page",
     "nothing after close",
@@ -836,6 +842,7 @@ const INVARIANTS: [&str; 29] = [
     "a press on an icon is the icon's alone",
     "an icon pressed, held or reported, is a shown column's",
     "Enter opens a popover on the active cell, under CutText a cut text's alone",
+    "the rows end at the footer's top",
 ];
 
 /// A zone a press lands in.
@@ -1030,6 +1037,9 @@ enum Control {
     /// An icon's press that isn't stopped (`header-icon`).
     #[cfg(feature = "header-icon")]
     Icon(super::header_icon::Control),
+    /// A viewport that doesn't subtract the footer (`footer`).
+    #[cfg(feature = "footer")]
+    Footer(super::footer::Control),
 }
 
 /// A case's table in a window, its source, and what the test knows.
@@ -1196,6 +1206,8 @@ impl Run {
                 Some(Control::Popover(control)) => table.popover_state.control = control,
                 #[cfg(feature = "header-icon")]
                 Some(Control::Icon(control)) => table.icon_state.control = control,
+                #[cfg(feature = "footer")]
+                Some(Control::Footer(control)) => table.footer_state.control = control,
                 None => {}
             }
             // The test app's asset source loads nothing (`header-icon`).
@@ -1562,7 +1574,7 @@ impl Run {
                     ),
                 ));
             }
-            if table.hover.is_some() || table.marked.is_some() {
+            if row_hover(table).is_some() || table.marked.is_some() {
                 return Err(Violation::new(19, "the hover or the jump's mark kept"));
             }
             // Its row means another: kept by row, so 19's (`popover`).
@@ -1779,15 +1791,28 @@ impl Run {
                     target.origin + point(target.size.width / 2.0, target.size.height / 2.0)
                 }
                 // One whose target's middle shows: not under `pin`'s run
-                // or past the cells' edges.
+                // or past the cells' edges, nor under a band (`resize`),
+                // which is drawn over the icons and takes its press (an
+                // icon scrolled under the run's edge, by the last pinned
+                // column's band).
                 #[cfg(feature = "header-icon")]
                 Zone::Icon => {
                     let place = table.place();
+                    #[cfg(feature = "resize")]
+                    let bands = table.bands_drawn.borrow();
                     let shown: Vec<_> = table
                         .icon_state
                         .drawn
                         .iter()
                         .filter(|icon| {
+                            #[cfg(feature = "resize")]
+                            if bands.iter().any(|band| {
+                                band.shown
+                                    && (f32::from(icon.target.center().x) - band.x).abs()
+                                        <= super::resize::BAND_PADDING + 1.0
+                            }) {
+                                return false;
+                            }
                             let middle = f32::from(icon.target.center().x - origin.x) - gutter;
                             let pinned = table
                                 .place_of(icon.column)
@@ -2257,7 +2282,7 @@ impl Run {
                     ));
                 }
             }
-            if let Some(hover) = table.hover.as_ref().filter(|hover| hover.row >= rows) {
+            if let Some(hover) = row_hover(table).filter(|hover| hover.row >= rows) {
                 return Err(Violation::new(
                     17,
                     format!("row {} hovered with {rows} rows", hover.row),
@@ -2456,6 +2481,8 @@ impl Run {
             tinted_by_the_rule(table)?;
             #[cfg(feature = "popover")]
             popover_in_view(table)?;
+            #[cfg(feature = "footer")]
+            rows_end_at_the_footer(table)?;
             #[cfg(any(feature = "select", feature = "reorder", feature = "clicks"))]
             let row_h = table.sizes().row();
             let texts = table.drawn_text.borrow();
@@ -2586,8 +2613,27 @@ impl Run {
                     }
                 }
             }
+            // The footer's tooltip is its value's exact text (`footer`).
+            #[cfg(feature = "footer")]
+            if let Some(hover) = table.hover.as_ref().filter(|hover| hover.footer)
+                && let Some((text, _)) = &hover.tooltip
+            {
+                let exact = table.columns.get(hover.column).and_then(|column| {
+                    let value = table.footer()?.get(column.index(hover.column))?;
+                    Some(value.to_string())
+                });
+                if exact.as_deref() != Some(text.as_ref()) {
+                    return Err(Violation::new(
+                        17,
+                        format!(
+                            "the tooltip over the footer's place {} says {text:?}, its value is {exact:?}",
+                            hover.column
+                        ),
+                    ));
+                }
+            }
             // The tooltip is the exact text of the value its cell draws.
-            if let Some(hover) = &table.hover
+            if let Some(hover) = row_hover(table)
                 && let Some((text, _)) = &hover.tooltip
             {
                 let exact = match table.cache.row(hover.row) {
@@ -2867,6 +2913,8 @@ impl Run {
             Step::PopoverRule(pick) => self.popover_rule(pick)?,
             #[cfg(feature = "header-icon")]
             Step::Icon(pick) => self.icon(pick)?,
+            #[cfg(feature = "footer")]
+            Step::Footer(pick) => self.footer(pick),
             Step::Close => {
                 if self.closed_at.is_none() {
                     self.closed_at = Some(sent);
@@ -3107,6 +3155,26 @@ impl Run {
             let (index, hidden) = ((pick >> 1) as usize % columns, pick & 1 == 1);
             self.update(|table, cx| table.set_column_hidden(index, hidden, cx));
         }
+    }
+
+    /// `Step::Footer`: one in three the footer taken away, else values
+    /// set, a text, a float, or `Null` each, as many as the columns less
+    /// one to two more, from the number.
+    #[cfg(feature = "footer")]
+    fn footer(&mut self, pick: u64) {
+        let columns = self.read(|table| table.columns().len()) as u64;
+        let values = (!pick.is_multiple_of(3)).then(|| {
+            let pick = pick / 3;
+            let count = (pick % 4 + columns).saturating_sub(1);
+            (0..count)
+                .map(|index| match (pick >> (2 + index % 60)) % 3 {
+                    0 => CellValue::Null,
+                    1 => CellValue::Float(index as f64 / 3.0),
+                    _ => CellValue::Text(format!("total {index}").into()),
+                })
+                .collect()
+        });
+        self.update(|table, cx| table.set_footer(values, cx));
     }
 
     /// Answers the open read `pick % open`, `how` it says.
@@ -3759,6 +3827,73 @@ fn hidden_nowhere(table: &TallTableState<Source>) -> Checked {
     Ok(())
 }
 
+/// 30 (`footer`): with a footer, the viewport is the body less the
+/// scrollbar and a row, worked out apart from `viewport()`: its rows fit
+/// it, none starts under it, at the scroll's end the last row's bottom is
+/// its top, and no body text is drawn under it.
+#[cfg(feature = "footer")]
+fn rows_end_at_the_footer(table: &TallTableState<Source>) -> Checked {
+    if table.footer().is_none() || table.body.size.height <= px(0.) {
+        return Ok(());
+    }
+    let row_h = f64::from(f32::from(table.sizes().row()));
+    let top = f64::from(f32::from(
+        (table.body.size.height - Scrollbar::width()).max(px(0.)),
+    )) - row_h;
+    let top = top.max(0.0);
+    let fitted = table.scroll.viewport_rows() * row_h;
+    if (fitted - top).abs() > 0.01 {
+        return Err(Violation::new(
+            30,
+            format!("the viewport holds {fitted} px of rows, the footer's top is at {top}"),
+        ));
+    }
+    let rows = table.scroll.rows();
+    for row in table.scroll.visible() {
+        let at = table.scroll.offset_of(row) * row_h;
+        if at >= top - 0.01 {
+            return Err(Violation::new(
+                30,
+                format!("row {row} starts at {at}, under the footer's top at {top}"),
+            ));
+        }
+    }
+    if rows > 0
+        && table.scroll.top() >= table.scroll.max_top()
+        && rows as f64 >= table.scroll.viewport_rows()
+    {
+        let bottom = (table.scroll.offset_of(rows - 1) + 1.0) * row_h;
+        if (bottom - top).abs() > 0.01 {
+            return Err(Violation::new(
+                30,
+                format!("at the end, the last row ends at {bottom}, the footer's top at {top}"),
+            ));
+        }
+    }
+    let foot = f32::from(table.body.origin.y) + top as f32;
+    if let Some(cell) = table.drawn_text.borrow().iter().find(|cell| {
+        f32::from(cell.visible.origin.y) >= foot + 0.01 && cell.visible.size.height > px(0.)
+    }) {
+        return Err(Violation::new(
+            30,
+            format!(
+                "row {}, column {} drawn at {:?}, under the footer's top at {foot}",
+                cell.row, cell.column, cell.visible
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The hover, if it's a row's (with `footer`, not the footer's cell,
+/// which no row keeps).
+fn row_hover(table: &TallTableState<Source>) -> Option<&super::Hover> {
+    let hover = table.hover.as_ref();
+    #[cfg(feature = "footer")]
+    let hover = hover.filter(|hover| !hover.footer);
+    hover
+}
+
 fn following(table: &TallTableState<Source>) -> bool {
     #[cfg(feature = "follow")]
     return table.is_following();
@@ -4088,6 +4223,14 @@ fn with_popover_rules(seed: u64, steps: &mut Vec<Step>) {
     place_steps(seed ^ 0x9b05_688c_2b3e_6c1f, steps, Step::PopoverRule);
 }
 
+/// `footer`'s steps, up to eight, placed as `pin`'s are ([`with_pins`]),
+/// after every other feature's, so every other step's place stays what it
+/// was. Its constant is SHA-384's first word.
+#[cfg(feature = "footer")]
+fn with_footers(seed: u64, steps: &mut Vec<Step>) {
+    place_steps(seed ^ 0xcbbb_9d5d_c105_9ed8, steps, Step::Footer);
+}
+
 /// `header-icon`'s steps, from the scheduler seed by streams of their own,
 /// placed after `popover`'s, so every other step's place stays what it
 /// was: up to 16 `set_column_icon`s (two streams of up to eight, placed as
@@ -4291,6 +4434,8 @@ fn run(control: Option<Control>) -> Result<(), String> {
                 with_icons(seed, &mut case.steps);
                 #[cfg(feature = "popover")]
                 with_popover_rules(seed, &mut case.steps);
+                #[cfg(feature = "footer")]
+                with_footers(seed, &mut case.steps);
                 case
             };
             run_case(seed, &case, control).map_err(|failure| {
@@ -4991,6 +5136,16 @@ mod controls {
         fails(
             Control::Icon(crate::state::header_icon::Control::Unstopped),
             &[27],
+        );
+    }
+
+    /// 30: a viewport that doesn't subtract the footer.
+    #[cfg(feature = "footer")]
+    #[test]
+    fn the_footer_not_subtracted() {
+        fails(
+            Control::Footer(crate::state::footer::Control::Unsubtracted),
+            &[30],
         );
     }
 

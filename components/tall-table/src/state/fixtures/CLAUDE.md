@@ -19,11 +19,12 @@ A file a feature, each built with its feature (`flash.rs` with `live` and `custo
 - **A popover covers the rows under its cell:** a hover there is the popover's, not a cell's, so `popover.rs` hovers a row above the open one.
 - **`DrawnText::glyphs` (with `popover`) is each painted glyph's x and alpha,** what the fade's tests read; a cell's whole record compared with its record at rest is the check that nothing else moved.
 - **A value planted in `find.rs`'s source after the first page is read isn't drawn** until a page is read again: a drawing test plants, then reloads (`replace_rows`); its finds answer only when the test calls `answer`, so a test can leave one out across a cancel.
+- **The footer's text is drawn by a canvas of its own:** its record is `footer_state.drawn` (each value at `row` 0), apart from the body's `drawn_text`, so a test reads which is which; `footer.rs` opens the table at no rows and gives it its rows once sized, so only its first pages are read.
 
 ## Files
 
 ```
-src/state/fixtures/ # paint.rs, live.rs, flash.rs, follow.rs, resize.rs, select.rs, sort.rs, pin.rs, density.rs, format.rs, copy.rs, reorder.rs, groups.rs, click.rs, hide.rs, find.rs, popover.rs, header_icon.rs, header_tap.rs (`clicks`' header tap, with `sort`, `resize`, `select`, and `header-icon`) and replace.rs (no fixture of their own: the window's checks only; `hide`'s `hidden` cases run in each fixture's own file; `replace.rs` in every build, its reads pinned by `paging.json`)
+src/state/fixtures/ # paint.rs, live.rs, flash.rs, follow.rs, resize.rs, select.rs, sort.rs, pin.rs, density.rs, format.rs, copy.rs, reorder.rs, groups.rs, click.rs, hide.rs, find.rs, popover.rs, header_icon.rs, footer.rs, header_tap.rs (`clicks`' header tap, with `sort`, `resize`, `select`, and `header-icon`) and replace.rs (no fixture of their own: the window's checks only; `hide`'s `hidden` cases run in each fixture's own file; `replace.rs` in every build, its reads pinned by `paging.json`)
 ```
 
 ## Commands

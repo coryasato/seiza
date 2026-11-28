@@ -113,6 +113,11 @@ mod header_icon;
 ))]
 mod header_tap;
 
+/// `footer`: no fixture; the host's row drawn under the body, the
+/// viewport less it, its tooltip and press, and each built feature's rule.
+#[cfg(feature = "footer")]
+mod footer;
+
 /// `replace_rows`, in every build: what it clears and keeps, the targets,
 /// the swap, and its meeting with each feature built.
 mod replace;

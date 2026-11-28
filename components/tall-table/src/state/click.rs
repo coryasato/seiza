@@ -253,6 +253,11 @@ impl<D: TallTableDelegate> TallTableState<D> {
             Some(Target::Corner) => ClickTarget::Corner,
             #[cfg(feature = "group-headers")]
             Some(Target::Group { level, start, end }) => ClickTarget::Group { level, start, end },
+            // The footer's cell, or its gutter's a blank (`footer`).
+            #[cfg(feature = "footer")]
+            None if let Some(place) = self.footer_place_at(position) => {
+                place.map_or(ClickTarget::Blank, ClickTarget::Footer)
+            }
             // A header with no rows (`target_at` reads a header's cell).
             None => self
                 .header_place_at(position)

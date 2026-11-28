@@ -121,6 +121,12 @@
 // code's cost from the drawing's), checked at open against the layout
 // probe. The pointer rests over the cells, so none is raised.
 //
+// Built with `footer`, the host's footer row is set from the first frame
+// (`?footer`: a label, each float column's total, a long text cut), so
+// every frame draws a row of values more and a row of cells fewer; or
+// with `--footer off` none (the control), checked at open against the
+// layout probe.
+//
 // Each segment is traced on its own: per-frame work is the trace's
 // `ProxyMain::BeginMainFrame` (`frameWork`), cross-checked by
 // `workRecorder` (each rAF that drew); late frames and intervals come from
@@ -154,7 +160,7 @@
 //          [--profile reference|throttled] [--cells <style>] [--pin <n>]
 //          [--density <row>,<text>[,<width>]] [--format off] [--order reverse]
 //          [--groups 0] [--hidden <n>] [--find <term>] [--popover <chars>]
-//          [--cue built|faded|all] [--icons off] [--label <name>]
+//          [--cue built|faded|all] [--icons off] [--footer off] [--label <name>]
 // --label writes perf/results/<date>-<label>.json. Run `just tall-table build` first.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -232,7 +238,11 @@ const ICONS = features.includes('header-icon');
 const ICONS_OPTION = option('icons');
 if (ICONS_OPTION !== undefined && !ICONS) throw new Error('--icons needs the host built with header-icon: `just tall-table build header-icon`');
 if (ICONS_OPTION !== undefined && ICONS_OPTION !== 'off') throw new Error(`--icons ${ICONS_OPTION}: only \`off\` (the control)`);
-console.log(`build: ${BUILD}${CELLS ? `, cells: ${CELLS}` : ''}${PIN ? `, pin: ${PIN_OPTION ?? 'default'}` : ''}${DENSITY ? `, density: ${DENSITY_OPTION ?? 'default'}` : ''}${FORMAT ? `, format: ${FORMAT_OPTION ?? 'on'}` : ''}${REORDER ? `, order: ${ORDER_OPTION ?? 'own'}` : ''}${GROUPS ? `, groups: ${GROUPS_OPTION ?? 'default'}` : ''}${HIDE ? `, hidden: ${HIDDEN_OPTION ? `1 column in ${HIDDEN_OPTION}` : 'none'}` : ''}${FIND ? `, find: ${FIND_OPTION === undefined ? 'none' : JSON.stringify(FIND_OPTION)}` : ''}${POPOVER ? `, popover: ${POPOVER_OPTION === undefined ? 'none opened' : `${POPOVER_OPTION} characters`}` : ''}${CUE_OPTION ? `, cue: ${CUE_OPTION}` : ''}${ICONS ? `, icons: ${ICONS_OPTION ?? 'on'}` : ''}`);
+const FOOTER = features.includes('footer');
+const FOOTER_OPTION = option('footer');
+if (FOOTER_OPTION !== undefined && !FOOTER) throw new Error('--footer needs the host built with footer: `just tall-table build footer`');
+if (FOOTER_OPTION !== undefined && FOOTER_OPTION !== 'off') throw new Error(`--footer ${FOOTER_OPTION}: only \`off\` (the control)`);
+console.log(`build: ${BUILD}${CELLS ? `, cells: ${CELLS}` : ''}${PIN ? `, pin: ${PIN_OPTION ?? 'default'}` : ''}${DENSITY ? `, density: ${DENSITY_OPTION ?? 'default'}` : ''}${FORMAT ? `, format: ${FORMAT_OPTION ?? 'on'}` : ''}${REORDER ? `, order: ${ORDER_OPTION ?? 'own'}` : ''}${GROUPS ? `, groups: ${GROUPS_OPTION ?? 'default'}` : ''}${HIDE ? `, hidden: ${HIDDEN_OPTION ? `1 column in ${HIDDEN_OPTION}` : 'none'}` : ''}${FIND ? `, find: ${FIND_OPTION === undefined ? 'none' : JSON.stringify(FIND_OPTION)}` : ''}${POPOVER ? `, popover: ${POPOVER_OPTION === undefined ? 'none opened' : `${POPOVER_OPTION} characters`}` : ''}${CUE_OPTION ? `, cue: ${CUE_OPTION}` : ''}${ICONS ? `, icons: ${ICONS_OPTION ?? 'on'}` : ''}${FOOTER ? `, footer: ${FOOTER_OPTION ?? 'on'}` : ''}`);
 /** The steady scroll: this many px every `SCROLL_EVERY_MS`, for `SCROLL_STEPS`. */
 const SCROLL_PX = 300;
 const SCROLL_EVERY_MS = 16;
@@ -543,6 +553,7 @@ async function run(url: string, shape: Shape, profile: Profile): Promise<{ readi
     if (CUE_OPTION === 'faded' || CUE_OPTION === 'all') params['popover-fade'] = '';
     if (CUE_OPTION === 'all') Object.assign(params, { 'popover-icons': '', 'popover-cells': 'cut', 'popover-fill': '' });
     if (ICONS_OPTION !== undefined) params.icons = ICONS_OPTION;
+    if (FOOTER && FOOTER_OPTION !== 'off') params.footer = '';
     session = await open(chromium, url, { profile, params, init: [workRecorder, frameRecorder] });
     const { page } = session;
     const browser = session.context.browser()!;
@@ -562,6 +573,7 @@ async function run(url: string, shape: Shape, profile: Profile): Promise<{ readi
       const wrong = layout.columns.findIndex((column) => !column.hidden && Boolean(column.icon) !== (ICONS_OPTION !== 'off'));
       if (wrong >= 0) throw new Error(`column ${order[wrong]} ${layout.columns[wrong]!.icon ? 'has' : 'has no'} icon at open (--icons ${ICONS_OPTION ?? 'unset'})`);
     }
+    if (FOOTER && Boolean(layout.footer) !== (FOOTER_OPTION !== 'off')) throw new Error(`the footer ${layout.footer ? 'set' : 'unset'} at open (--footer ${FOOTER_OPTION ?? 'unset'})`);
     if (FIND && (start.find?.term ?? null) !== (FIND_OPTION ?? null)) throw new Error(`the term ${JSON.stringify(start.find?.term)} at open, not ${JSON.stringify(FIND_OPTION ?? null)}`);
     if (REORDER && JSON.stringify(order) !== JSON.stringify(ORDER_OPTION === 'reverse' ? order.map((_, place) => order.length - 1 - place) : order.map((_, place) => place))) throw new Error(`the columns at open in the order ${JSON.stringify(order.slice(0, 12))}…, not ${ORDER_OPTION ?? "the list's own"}`);
     // Over the cells, clear of the scrollbar.
@@ -820,7 +832,7 @@ if (label) {
   // A `--cue` run is the cue's segments alone (its `cue-scroll` is the
   // steady scroll's wheels): no fling, no select-all or select drag, no
   // wheels over the popover, so none of those is recorded as run.
-  const protocol = { browser: 'chromium headless=new', viewport: '1440x900', dpr: 2, runs: RUNS, cold: true, scroll: { px: SCROLL_PX, everyMs: SCROLL_EVERY_MS, steps: SCROLL_STEPS }, ...(CUE_OPTION ? {} : { flingMs: FLING_MS }), ...(RESIZE ? { resizeDrag: { px: DRAG_PX, trips: DRAG_TRIPS, movesEachWay: DRAG_MOVES, everyMs: DRAG_EVERY_MS } } : {}), ...(SELECT && !CUE_OPTION ? { selectAllStanding: true, selectDrag: { ...selectDrags, everyMs: DRAG_EVERY_MS } } : {}), ...(SORT ? { sorted: SORTED } : {}), ...(PIN ? { pinned: Object.fromEntries(shapes.map((shape) => [shape, pinned(shape)])) } : {}), ...(DENSITY ? { density: DENSITY_OPTION ?? `${DEFAULT_DENSITY.row},${DEFAULT_DENSITY.text},${DEFAULT_DENSITY.width}` } : {}), ...(FORMAT ? { format: FORMAT_OPTION ?? 'on' } : {}), ...(REORDER ? { order: ORDER_OPTION ?? 'own', reorderDrag: { px: MOVE_PX, trips: DRAG_TRIPS, movesEachWay: DRAG_MOVES, everyMs: DRAG_EVERY_MS } } : {}), ...(GROUPS ? { groups: GROUPS_OPTION ?? 'default', headerRows: HEADER_ROWS } : {}), ...(HIDE ? { hiddenEvery: HIDDEN_OPTION === undefined ? null : Number(HIDDEN_OPTION) } : {}), ...(FIND ? { find: FIND_OPTION ?? null } : {}), ...(POPOVER ? { popoverLong: POPOVER_OPTION === undefined ? null : Number(POPOVER_OPTION), ...(POPOVER_OPTION === undefined || CUE_OPTION ? {} : { popoverWheels: { ...popoverWheels, px: POPOVER_WHEEL_PX, everyMs: SCROLL_EVERY_MS } }) } : {}), ...(CUE_OPTION ? { cue: CUE_OPTION, cueLabel: CUE_LABEL, cueActiveRow: CUE_ACTIVE_ROW, cueHover: { ...cueMoves, fromRow: CUE_HOVER_ROW, everyMs: DRAG_EVERY_MS } } : {}), ...(ICONS ? { icons: ICONS_OPTION ?? 'on' } : {}), restSliceMs: REST_SLICE_MS, tailMs: TAIL_MS, build: BUILD, cells: CELLS ?? null };
+  const protocol = { browser: 'chromium headless=new', viewport: '1440x900', dpr: 2, runs: RUNS, cold: true, scroll: { px: SCROLL_PX, everyMs: SCROLL_EVERY_MS, steps: SCROLL_STEPS }, ...(CUE_OPTION ? {} : { flingMs: FLING_MS }), ...(RESIZE ? { resizeDrag: { px: DRAG_PX, trips: DRAG_TRIPS, movesEachWay: DRAG_MOVES, everyMs: DRAG_EVERY_MS } } : {}), ...(SELECT && !CUE_OPTION ? { selectAllStanding: true, selectDrag: { ...selectDrags, everyMs: DRAG_EVERY_MS } } : {}), ...(SORT ? { sorted: SORTED } : {}), ...(PIN ? { pinned: Object.fromEntries(shapes.map((shape) => [shape, pinned(shape)])) } : {}), ...(DENSITY ? { density: DENSITY_OPTION ?? `${DEFAULT_DENSITY.row},${DEFAULT_DENSITY.text},${DEFAULT_DENSITY.width}` } : {}), ...(FORMAT ? { format: FORMAT_OPTION ?? 'on' } : {}), ...(REORDER ? { order: ORDER_OPTION ?? 'own', reorderDrag: { px: MOVE_PX, trips: DRAG_TRIPS, movesEachWay: DRAG_MOVES, everyMs: DRAG_EVERY_MS } } : {}), ...(GROUPS ? { groups: GROUPS_OPTION ?? 'default', headerRows: HEADER_ROWS } : {}), ...(HIDE ? { hiddenEvery: HIDDEN_OPTION === undefined ? null : Number(HIDDEN_OPTION) } : {}), ...(FIND ? { find: FIND_OPTION ?? null } : {}), ...(POPOVER ? { popoverLong: POPOVER_OPTION === undefined ? null : Number(POPOVER_OPTION), ...(POPOVER_OPTION === undefined || CUE_OPTION ? {} : { popoverWheels: { ...popoverWheels, px: POPOVER_WHEEL_PX, everyMs: SCROLL_EVERY_MS } }) } : {}), ...(CUE_OPTION ? { cue: CUE_OPTION, cueLabel: CUE_LABEL, cueActiveRow: CUE_ACTIVE_ROW, cueHover: { ...cueMoves, fromRow: CUE_HOVER_ROW, everyMs: DRAG_EVERY_MS } } : {}), ...(ICONS ? { icons: ICONS_OPTION ?? 'on' } : {}), ...(FOOTER ? { footer: FOOTER_OPTION ?? 'on' } : {}), restSliceMs: REST_SLICE_MS, tailMs: TAIL_MS, build: BUILD, cells: CELLS ?? null };
   writeFileSync(out, `${JSON.stringify({ date, label, ...machineInfo(), protocol, results, failures }, null, 2)}\n`);
   console.log(`wrote ${out}`);
 }

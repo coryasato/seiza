@@ -76,6 +76,8 @@ pub use header_icon::{HeaderIcon, HeaderIconPress};
 pub use paint::{Bar, CellPaint, Domain, Ramp, Stop};
 #[cfg(feature = "popover")]
 pub use popover::{PopoverButton, PopoverCell, PopoverCells, PopoverCue};
+#[cfg(feature = "footer")]
+pub use probe::FooterProbe;
 #[cfg(feature = "group-headers")]
 pub use probe::GroupProbe;
 #[cfg(feature = "custom-cells")]
