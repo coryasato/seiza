@@ -35,7 +35,18 @@ Next: none; every candidate waits for a host ("Candidates").
 
 ### Drafted
 
-Spec rows with research questions, not specs yet; each one's research settles them, and may end it ("How a candidate is assessed", above). Tycho's four asks for its first release are milestones: the header icon (M22), the popover for cut text (M23), touch presses (M24), and the fit as a call (M25) are built; no other row is drafted, and every other candidate waits for a host ("Notes").
+Spec rows with research questions, not specs yet; each one's research settles them, and may end it ("How a candidate is assessed", above). Tycho's four asks for its first release are milestones: the header icon (M22), the popover for cut text (M23), touch presses (M24), and the fit as a call (M25) are built; Column summaries in the header, Tycho's ask of 2026-11-27, is drafted below; every other candidate waits for a host ("Notes").
+
+#### Column summaries in the header
+
+A strip under each column's header: a small histogram, a null share.
+
+- **Table's part:** The strip drawn under the header, at the header's widths, from values the host gives (bins, shares), with a placeholder and a muted look for a summary still being read, and its press through `clicks`
+- **Engine's or host's part:** The profile's queries (Tycho's: a Parquet footer's range and nulls, a sample, every row in view) and when they rerun as the rows change
+- **Asked:** by Tycho 2026-11-27, once its columns panel's profile proved fast enough (Tycho M16, F2: on a 42 M-row file a sample's estimate in ~2 s, every row's figures in ~5 s; [its research](../../docs/research/tycho-workbench.md), "The column profile's cost": the queries are the cost, not the drawing).
+- **Research questions:** the research times the real case before anything's built: every column on screen at once on a 42 M-row file (`drop/asteroids-x27.parquet`), while a filter runs, where one sample costs ~0.8 s a number column and ~5.3 s a text column with many values. Most of its questions are the host's: whether one query over the sample reads every visible column's shape in one pass, not one query a column; whether each column starts with what's free (the footer's range and null share) and adds its shape later; whether a text column with many values shows a distinct estimate alone, with no bars; and whether the strip profiles only the columns on screen and cancels as they scroll away. The table's: what the strip costs a frame and a fling at a wide file's column count, and a column's type label as the simplest thing it could show.
+- **Ships only if** a full row of strips on that file settles in a few seconds without slowing Tycho's panel profile or the table; else the research ends it, with a decision.
+- **Notes:** the footer row's sibling (a row outside the body's index, drawn from the host's values), so if both are asked for, research them together; Tycho asks for the footer row when its "Pivot" opens
 
 ### Notes
 
@@ -105,14 +116,6 @@ Bookmarks or tags on rows, drawn in the row-number gutter.
 - **Engine's or host's part:** Which rows are marked, held by an identity the source gives, and what a mark means (a tag, a note)
 - **Notes:** Tycho's ask, after its first release. The same gap as row pinning: the table knows only indices, and `sort` or `replace_rows` changes what an index means. Researched with row pinning, so row identity is settled once for both
 
-#### Column summaries in the header
-
-A strip under each column's header: a small histogram, a null share.
-
-- **Table's part:** The strip drawn under the header, at the header's widths, from values the host gives (bins, shares), and its press through `clicks`
-- **Engine's or host's part:** The profile's query (`SUMMARIZE`, a histogram); when it reruns as the rows change
-- **Notes:** Not asked yet (2026-11-20): Tycho's design puts the profile in its columns panel first, and asks for the strip only once that proves fast enough ([its research](../../docs/research/tycho-workbench.md), "The column profile's cost": the queries are the cost, not the drawing). If asked, the table draws from the host's numbers, with a placeholder and a muted look for a summary still being read. Advice for that research: it's the footer row's sibling (a row outside the body's index, drawn from the host's values), so if both are asked for, research them together; a column's type label is the simplest thing the strip could show
-
 ### Not the table's, not listed, and editing
 
 **Not the table's:** faceting (each column's distinct values, or its min and max, for a filter's UI) is aggregate queries and a host's UI; the table has no part in it.
@@ -130,7 +133,7 @@ In the order they're built:
 | App | Asks for | Why | Built in | Status |
 |---|---|---|---|---|
 | Tycho ([its PLAN](../../apps/tycho/PLAN.md), "Waiting on") | Multi-column sort | Its sort editor as a list, after its first release | Not planned ("Notes") | *Not ready* |
-| Tycho | Column summaries in the header | Its column profile's strip, only once its panel's profile proves fast enough | Not planned ("Notes"): not asked yet | *Not ready* |
+| Tycho | Column summaries in the header | Its column profile's strip, asked 2026-11-27 once its panel's profile proved fast enough; ships only if a full row of strips on a 42 M-row file settles in a few seconds | Drafted ("Drafted"): its research first | *Not ready* |
 | Tycho | Row marks | The investigator's bookmarks and tags, after its first release | Not planned ("Notes"), with row pinning's research | *Not ready* |
 | Tycho | The sort arrow's color, set by the host | Headers A draws the sorted column's arrow in the accent; the table draws it in the header's text color. Not urgent, but before Tycho's first release ships | "Follow-ups to built features" ("The sort arrow's color") | *Not ready* |
 

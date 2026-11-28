@@ -544,3 +544,13 @@ No results note: Tycho records no measurements; the timings are the engine's dec
 - **A bin's edge isn't where the SQL cuts it.** The preview put the whole numbers from `ceil(lo + i·w)` in bin i, but `15 × 16.6` is 249.00000000000003 while DuckDB's `floor(249 / 332 * 20)` is 15: computing edges and computing a value's bin round apart. The preview now asks the SQL's own sum of each value near an edge.
 - **DuckDB writes a timestamp before year 1 with its era in the middle,** `0044-03-15 (BC) 12:30:00`, so cutting at the first space kept the date and lost the era.
 - **Native clippy doesn't see the workbench:** it's wasm-only, so a borrow error in `ask` passed `cargo clippy` and the native tests and failed only `just tycho check`'s wasm build.
+
+## M16 part F: the browser check, the docs, and the close (2026-11-27)
+
+No results note: Tycho records no measurements; F2's timings are the parts' before it, judged in `docs/DECISIONS.md`, "Scope", 2026-11-27.
+
+**Surprises:**
+- **Polling can't see GCAT's stages.** The sample is read whole, and its footer and every row's figures are each drawn for a frame or two, so a check that polled the probe every 50 ms saw only the end. The check records `data-stage` with a MutationObserver in the page instead.
+- **GCAT has no sample at all.** A file of 2 M rows or fewer is read whole, so "back to a sample" under a filter can't happen on the sample: the stage is checked on a 4.7 M-row test file, and a filtered view of it still samples, since a sample's share is set from the file's rows, not the rows in view.
+- **The live region stopped one stage short.** It spoke when the stage changed, but every row's shape comes after the figures, whose stage is already `exact`, so a screen reader's last word was "reading its shape…". Part C's own evidence recorded that line as the last one said, and nobody read it as a fault.
+- **An empty bin is never marked.** A bar with no rows is drawn as a hairline with no `data-kept`, so `>= 90` marks bins 11 to 19 without 17.

@@ -177,7 +177,7 @@ function Bars({ profile, type }: { profile: PanelProfile | undefined; type: Colu
         )}
       </div>
       {profile?.range && (
-        <div className="flex justify-between gap-2 text-[10.5px] text-foreground-subtle tabular-nums">
+        <div data-range className="flex justify-between gap-2 text-[10.5px] text-foreground-subtle tabular-nums">
           <span className="truncate">{profile.range[0]}</span>
           <span className="truncate">{profile.range[1]}</span>
         </div>
@@ -195,7 +195,7 @@ function TopValues({ profile, type }: { profile: PanelProfile; type: ColumnType 
     <div className="flex flex-col gap-[5px]">
       {top.map((value) => (
         <div key={value.value} className="flex items-center gap-2 text-[11.5px]">
-          <span title={value.value} className="w-[84px] shrink-0 truncate text-foreground">
+          <span data-top title={value.value} className="w-[84px] shrink-0 truncate text-foreground">
             {value.value}
           </span>
           <span aria-hidden="true" className="flex h-1.5 min-w-0 flex-1">
@@ -204,7 +204,11 @@ function TopValues({ profile, type }: { profile: PanelProfile; type: ColumnType 
           <span className="shrink-0 text-right text-foreground-subtle tabular-nums">{value.words}</span>
         </div>
       ))}
-      {profile.topLine && <span className="text-[10.5px] text-foreground-subtle">{profile.topLine}</span>}
+      {profile.topLine && (
+        <span data-top-line className="text-[10.5px] text-foreground-subtle">
+          {profile.topLine}
+        </span>
+      )}
     </div>
   );
 }
@@ -358,11 +362,13 @@ export function ColumnList({ state }: { state: FrameState }) {
     if (focusAsk !== null && query && !matching(columns, query).some((column) => column.name === openColumn)) setQuery('');
   }, [focusAsk]);
   // Its stage, said once as it changes: not every bar, nor every wait.
+  // Every row's shape is a stage of its own (Panel 3), though the figures'
+  // stage is `exact` already: `reading` ending says it's done.
   const profile = state.profiles.find((profile) => profile.column === openColumn);
   const [said, setSaid] = useState('');
   useEffect(() => {
     if (profile) setSaid(`${profile.column}'s profile: ${profile.line}`);
-  }, [openColumn, profile?.stage]);
+  }, [openColumn, profile?.stage, profile?.reading]);
   useEffect(() => {
     if (!openColumn) setSaid('');
   }, [openColumn]);

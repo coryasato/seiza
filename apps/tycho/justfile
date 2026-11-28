@@ -178,3 +178,16 @@ table url="http://localhost:5173/" *args:
 # names browsers.
 filter url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/filter.ts {{url}} {{args}}
+
+# The column profile, the catalog's questions, and the filter editor's
+# preview in Chromium, Firefox, and WebKit, on the sample: a row's press
+# through the stages (read back from `__tychoProfile` and the DOM), a text
+# column's values, the infinities counted, a filter reading it again, the
+# profile's keys, `top`, `nulls`, and `distinct` typed and as JSON and
+# `undo` over them, the editor's bars and Filter 2's checklist; at 390×760
+# the sheet's profile; in Chromium, with data/drop/asteroids-x3.parquet
+# built, a large file's footer, sample, and exact stages and a filter back
+# to a sample. Against the dev server by default; pass the preview's URL
+# for the release build; --only names browsers.
+profile url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/profile.ts {{url}} {{args}}
