@@ -695,10 +695,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
     fn cue_cells(&self) -> Vec<(u64, usize)> {
         let mut cells = Vec::with_capacity(3);
         // Never the footer's cell, which no cue opens (`footer`).
-        #[cfg(feature = "footer")]
-        let hover = self.hover.as_ref().filter(|hover| !hover.footer);
-        #[cfg(not(feature = "footer"))]
-        let hover = self.hover.as_ref();
+        let hover = self.hover.as_ref().filter(|hover| !hover.is_footer());
         if let Some(hover) = hover {
             cells.push((hover.row, hover.column));
         }

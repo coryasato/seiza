@@ -405,7 +405,7 @@ impl Host {
     /// columns painted `cells`' way (`custom-cells`). With
     /// `probing`, the table reports its probes and the host publishes them
     /// (`__tallTable`, `__tallTableLayout`, and with `custom-cells`,
-    /// `sort`, `format`, or `reorder` and `?probe-cells` the drawn cells,
+    /// `sort`, `format`, `reorder`, `find`, or `footer` and `?probe-cells` the drawn cells,
     /// `__tallTableCells`). With `live`,
     /// `live`'s feed and flash, and with `follow` the tail feed ([`Live`]).
     pub fn new(
@@ -422,15 +422,17 @@ impl Host {
         // (`?probe-cells`), never in a perf run: building them costs every
         // frame. Only with the feature, so the base host is unchanged.
         // With `sort` too, whose smoke check reads the drawn order,
-        // `format`, whose smoke check reads the drawn text, and `reorder`,
-        // whose smoke check reads each place's column.
+        // `format`, whose smoke check reads the drawn text, `reorder`,
+        // whose smoke check reads each place's column, `find`, its marks,
+        // and `footer`, its values.
         #[cfg(not(all(
             any(
                 feature = "custom-cells",
                 feature = "sort",
                 feature = "format",
                 feature = "reorder",
-                feature = "find"
+                feature = "find",
+                feature = "footer"
             ),
             target_family = "wasm"
         )))]
@@ -441,7 +443,8 @@ impl Host {
                 feature = "sort",
                 feature = "format",
                 feature = "reorder",
-                feature = "find"
+                feature = "find",
+                feature = "footer"
             ),
             target_family = "wasm"
         ))]

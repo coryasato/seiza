@@ -201,6 +201,20 @@
 // them selecting (`select`), sorting (`sort`), or reported (`clicks`); a
 // right press no icon press, and with `clicks` its header's context
 // press; and the pointer away, the screen as at rest.
+// Built with `footer`, it runs both shapes again with the host's footer
+// (`?footer`, the cells probed): its box on the layout, the vertical track
+// ending at its top; each drawn value the host's at its column's index, one
+// at each column the body draws, the gutter's cell blank and the label
+// inked; the footer the same on screen after a wheel down, and in the wide
+// shape its values following a sideways scroll; at the scroll's end (the
+// thumb dragged past its track's foot), the last row ending at its top and
+// the footer as before; a cut or rounded value's tooltip its exact text, on
+// the probe and on screen, and none over the label; with `clicks`, a press
+// on it reported as the footer's at its place and on its gutter cell as a
+// blank; with `select`, the press selecting nothing. Its last rows and the
+// footer at the end are kept (`perf/results/raw/smoke-footer/`) for the
+// weight it's drawn at, read by eye. With `footer` built, the reference
+// screens are drawn with the footer set.
 // Chromium is granted
 // `clipboard-read` and
 // `clipboard-write` (a real Chrome grants a focused page the write);
@@ -264,6 +278,7 @@ const hide = builtFeatures().includes('hide');
 const find = builtFeatures().includes('find');
 const popover = builtFeatures().includes('popover');
 const headerIcon = builtFeatures().includes('header-icon');
+const footerBuilt = builtFeatures().includes('footer');
 /** The touch runs need every header target a finger meets. */
 const tapping = clicks && sort && resize && headerIcon;
 /** The popover runs' button label and long text (`?popover=`,
@@ -1884,6 +1899,207 @@ async function checkIcons(page: Page, label: string, opened: Layout, view: Shown
   return `, ${notes.join('; ')}`;
 }
 
+/** The footer's screens, a clip of its last rows and the footer at the
+ *  scroll's end, a browser and shape each: the weight it's drawn at is read
+ *  off them. Gitignored. */
+const FOOTER_SCREENS = join(perfDir, 'results/raw/smoke-footer');
+/** The host's footer values (`rows::footer_values`), by column index and
+ *  kind: what each drawn footer cell's exact text must be. The layout
+ *  calls a boolean or a date `text` too, so the host's text columns are
+ *  named (`rows.rs`' narrow shape). */
+const FOOTER_LABEL = 'All rows';
+const FOOTER_TEXT = 'the total of every row, longer than its column';
+const TEXT_COLUMNS = ['full_name', 'class'];
+function footerExact(index: number, column: Layout['columns'][number]): string | number {
+  if (index === 0) return FOOTER_LABEL;
+  if (column.kind === 'float') return ((index + 1) * 12_345.678_9) / 7;
+  if (TEXT_COLUMNS.includes(column.name)) return FOOTER_TEXT;
+  return 'NULL';
+}
+/** A tooltip's wait: the table's delay is 500 ms. */
+const TOOLTIP_WAIT_MS = 3_000;
+
+/** With `footer` (`?footer`, the cells probed): the footer's box on the
+ *  layout, the rows and the vertical track ending at its top; its values
+ *  drawn (each the host's at its column, the gutter's cell blank); the
+ *  footer the same on screen after a wheel down, its values following a
+ *  sideways scroll in the wide shape; at the scroll's end (the thumb
+ *  dragged past its track), the last row ending at its top; a cut value's
+ *  tooltip and none on the label; and a press there reported as the
+ *  footer's (`clicks`), selecting nothing (`select`). */
+async function checkFooter(page: Page, label: string, opened: Layout, browser: string, shape: Shape): Promise<string> {
+  const step = { at: 'at open' };
+  try {
+    return await footerSteps(page, label, opened, browser, shape, step);
+  } catch (error) {
+    throw new Error(`${step.at}: ${(error as Error).message.split('\n')[0]}`);
+  }
+}
+async function footerSteps(page: Page, label: string, opened: Layout, browser: string, shape: Shape, step: { at: string }): Promise<string> {
+  const notes: string[] = [];
+  const box = opened.footer;
+  if (!box) return failed(`${label}: no footer on the layout with \`?footer\``) ?? '';
+  const rowHeight = opened.rowHeight;
+  const footerTop = opened.top + box.top;
+  if (Math.abs(box.height - rowHeight) > 0.01) failed(`${label}: the footer ${box.height} px tall, the rows ${rowHeight}`);
+  const track = (await page.evaluate(() => (globalThis as { __seizaTargets?: Record<string, number[]> }).__seizaTargets?.['table-scroll-track'])) ?? [];
+  if (track[1] === undefined || Math.abs(track[1] + track[3]! - footerTop) > 0.5) failed(`${label}: the vertical track ends at ${track[1] === undefined ? 'nothing' : (track[1] + track[3]!).toFixed(1)} px, the footer's top at ${footerTop.toFixed(1)}`);
+  notes.push(`its box at ${footerTop.toFixed(1)} px, ${box.height} tall, the track ending there`);
+  const strip = { x: 0, y: Math.floor(footerTop) + 1, width: Math.floor(opened.left + opened.cellsWidth), height: Math.floor(box.height) - 1 };
+  const corner = cornerAt(opened);
+
+  /** The footer's drawn cells, each checked against the host's value; one
+   *  for each shown column the body draws. */
+  const values = async (what: string, view: Shown): Promise<Cell[]> => {
+    const cells = await drawnCells(page);
+    const footer = cells.filter((cell) => cell.footer);
+    const bodyColumns = new Set(cells.filter((cell) => !cell.footer).map((cell) => cell.column));
+    const footerColumns = new Set(footer.map((cell) => cell.column));
+    if (!footer.length) return failed(`${label}: ${what}: no footer cell drawn`) ?? [];
+    const missing = [...bodyColumns].filter((column) => !footerColumns.has(column));
+    if (missing.length) failed(`${label}: ${what}: no footer value at places ${missing.slice(0, 5).join(', ')} (the body draws them)`);
+    for (const cell of footer) {
+      const column = opened.columns[cell.column]!;
+      if (column.hidden) failed(`${label}: ${what}: a footer value drawn at hidden place ${cell.column}`);
+      const want = footerExact(column.index ?? cell.column, column);
+      const right = typeof want === 'number' ? Math.abs(Number(cell.exact) - want) <= Math.abs(want) * 1e-12 : cell.exact === want;
+      if (cell.row !== 0 || !right) failed(`${label}: ${what}: the footer's value at place ${cell.column} (${column.kind}) is ${JSON.stringify(cell.exact)}, row ${cell.row}; the host's ${JSON.stringify(want)}`);
+    }
+    if (view.scrollX === 0 && !footer.some((cell) => cell.exact === FOOTER_LABEL && cell.shown === FOOTER_LABEL)) failed(`${label}: ${what}: the label not drawn whole`);
+    return footer;
+  };
+
+  await page.mouse.move(corner.x, corner.y);
+  const { shown: start } = await shown(page);
+  const atOpen = await values('at open', start);
+  const cut = atOpen.filter((cell) => cell.shown !== cell.exact).length;
+  notes.push(`${atOpen.length} values drawn at open, each the host's (${cut} cut or rounded)`);
+  // The gutter's cell: nothing drawn (its right half, clear of the
+  // window's edge line). The label's: ink.
+  const gutterLeft = Math.ceil(opened.left / 2);
+  const gutter = await inkIn(page, { x: gutterLeft, y: strip.y + 1, width: Math.floor(opened.left) - gutterLeft - 2, height: strip.height - 2 });
+  if (gutter.x.some(Boolean)) failed(`${label}: ink in the footer's gutter cell`);
+  const labelInk = await inkIn(page, { x: Math.ceil(opened.left) + 1, y: strip.y + 1, width: Math.floor(opened.columns[0]!.width) - 2, height: strip.height - 2 });
+  if (!labelInk.x.some(Boolean)) failed(`${label}: no ink in the footer's first cell, where the label is`);
+  else notes.push('the gutter blank, the label inked');
+  const openStrip = await settledScreen(page, strip);
+
+  step.at = 'a wheel down';
+  // A wheel down: the rows move, the footer stays.
+  await page.mouse.move(opened.left + 200, opened.top + 200);
+  await wheel(page, 40 * rowHeight);
+  const down = await filledWhere(page, `s.first >= ${start.first + 30}`);
+  await page.mouse.move(corner.x, corner.y);
+  const downStrip = await settledScreen(page, strip);
+  const moved = await differingPixels(page, openStrip, downStrip, 0);
+  if (moved) failed(`${label}: ${moved} px of the footer differ after a wheel down of 40 rows`);
+  else notes.push(`the same on screen at row ${down.first}`);
+  await values('after a wheel down', down);
+  let reference = downStrip;
+
+  step.at = 'sideways';
+  if (shape === 'wide') {
+    await page.mouse.move(opened.left + 200, opened.top + 200);
+    await wheel(page, 0, 3_000);
+    const right = await filledWhere(page, 's.scrollX >= 2000');
+    await page.mouse.move(corner.x, corner.y);
+    const sideways = await values('scrolled sideways', right);
+    reference = await settledScreen(page, strip);
+    if (!(await differingPixels(page, openStrip, reference, 0))) failed(`${label}: the footer draws the same after a sideways scroll of ${right.scrollX.toFixed(0)} px`);
+    else notes.push(`its values following a sideways scroll to ${right.scrollX.toFixed(0)} px (${sideways.length} drawn)`);
+  }
+
+  step.at = "the scroll's end";
+  // The scroll's end: the thumb dragged past its track's foot.
+  const thumb = (await page.evaluate(() => (globalThis as { __seizaTargets?: Record<string, number[]> }).__seizaTargets?.['table-scroll-thumb'])) ?? [];
+  if (thumb[0] === undefined) return failed(`${label}: no scroll thumb published`) ?? '';
+  const [tx, ty, tw, th] = thumb as [number, number, number, number];
+  await page.mouse.move(tx + tw / 2, ty + th / 2);
+  await page.waitForTimeout(50);
+  await page.mouse.down();
+  // Past the track's foot, inside the window: Firefox drops a move past it.
+  await page.mouse.move(tx + tw / 2, footerTop + box.height, { steps: 10 });
+  await page.mouse.up();
+  const end = await filledWhere(page, 's.end === s.rows');
+  await page.mouse.move(corner.x, corner.y);
+  const lastBottom = (end.rows - end.top) * rowHeight;
+  if (Math.abs(lastBottom - box.top) > 0.5) failed(`${label}: at the end, the last row ends ${lastBottom.toFixed(2)} px below the body's top, the footer's top at ${box.top.toFixed(2)}`);
+  else notes.push(`at the end (top ${end.top.toFixed(2)}), the last row ending at its top`);
+  const endStrip = await settledScreen(page, strip);
+  const atEnd = await differingPixels(page, reference, endStrip, 0);
+  if (atEnd) failed(`${label}: ${atEnd} px of the footer differ at the scroll's end`);
+  await values('at the end', end);
+  // For the weight, read by eye: the last rows and the footer.
+  mkdirSync(FOOTER_SCREENS, { recursive: true });
+  const tail = { x: 0, y: Math.floor(footerTop - 3 * rowHeight), width: strip.width, height: Math.ceil(3 * rowHeight + box.height) };
+  writeFileSync(join(FOOTER_SCREENS, `${browser}-${shape}.png`), Buffer.from(await settledScreen(page, tail), 'base64'));
+  writeFileSync(join(FOOTER_SCREENS, `${browser}-${shape}.json`), fromHere);
+
+  step.at = 'the tooltip';
+  // The tooltip: a cut or rounded value's exact text; none on the label.
+  const footer = (await drawnCells(page)).filter((cell) => cell.footer);
+  const inView = (place: number) => {
+    const left = screenLeft(opened, place, end.scrollX);
+    return left >= pinEdgeOr0(opened, place) && left + opened.columns[place]!.width <= opened.cellsWidth;
+  };
+  const tipped = footer.find((cell) => cell.shown !== cell.exact && inView(cell.column));
+  const middleOf = (place: number) => ({ x: opened.left + screenLeft(opened, place, end.scrollX) + opened.columns[place]!.width / 2, y: footerTop + box.height / 2 });
+  const before = await settledScreen(page);
+  if (!tipped) failed(`${label}: no cut or rounded footer value wholly in view for a tooltip`);
+  else {
+    const at = middleOf(tipped.column);
+    await page.mouse.move(at.x, at.y);
+    const tip = await page
+      .waitForFunction((exact) => ((globalThis as { __tallTable?: Shown }).__tallTable?.tooltip === exact ? true : false), tipped.exact, { timeout: TOOLTIP_WAIT_MS, polling: 20 })
+      .then(() => true)
+      .catch(() => false);
+    if (!tip) failed(`${label}: no tooltip of ${JSON.stringify(tipped.exact)} over the footer's value at place ${tipped.column} (${JSON.stringify((await shown(page)).shown.tooltip)})`);
+    else {
+      const drawn = await differingPixels(page, before, await settledScreen(page), 0);
+      if (!drawn) failed(`${label}: the footer's tooltip on the probe, nothing new on screen`);
+      else notes.push(`the tooltip of ${JSON.stringify(tipped.shown)} its exact text (${drawn} px drawn)`);
+    }
+  }
+  const labelCell = footer.find((cell) => cell.exact === FOOTER_LABEL && inView(cell.column));
+  if (labelCell) {
+    await page.mouse.move(corner.x, corner.y);
+    await page.waitForTimeout(400);
+    const at = middleOf(labelCell.column);
+    await page.mouse.move(at.x, at.y);
+    await page.waitForTimeout(1_000);
+    const now = (await shown(page)).shown.tooltip;
+    if (now) failed(`${label}: a tooltip ${JSON.stringify(now)} over the footer's label`);
+    else notes.push('none over the label');
+  }
+
+  step.at = 'the press';
+  // A press: the footer's with `clicks`, and with `select` nothing selected.
+  const pressed = labelCell ?? tipped ?? footer[0];
+  if (pressed) {
+    const selectionBefore = select ? JSON.stringify((await shown(page)).shown.selection ?? null) : '';
+    const count = clicks ? await clickCount(page) : 0;
+    await page.waitForTimeout(APART_MS);
+    await pressAt(page, middleOf(pressed.column));
+    if (clicks) {
+      const click = await clickAfter(page, count);
+      if (!click || click.kind !== 'press' || click.target !== 'footer' || click.column !== pressed.column) failed(`${label}: a press on the footer at place ${pressed.column} reported ${JSON.stringify(click)}`);
+      else notes.push(`a press there reported as the footer's at place ${click.column}`);
+      await page.waitForTimeout(APART_MS);
+      await pressAt(page, { x: opened.left - 6, y: footerTop + box.height / 2 });
+      const blank = await clickAfter(page, count + 1);
+      if (!blank || blank.target !== 'blank') failed(`${label}: a press on the footer's gutter cell reported ${JSON.stringify(blank)}, not a blank`);
+      else notes.push('its gutter cell a blank');
+    }
+    if (select) {
+      await page.waitForTimeout(200);
+      const after = JSON.stringify((await shown(page)).shown.selection ?? null);
+      if (after !== selectionBefore) failed(`${label}: a press on the footer selected ${after}`);
+      else notes.push('selecting nothing');
+    }
+  }
+  return `, ${notes.join('; ')}`;
+}
+
 /** The left edge a scrolled column must clear to be wholly in view, CSS px
  *  from the cells' left: `pin`'s run's edge for a scrolled column, 0 for a
  *  pinned one (or without `pin`). */
@@ -3159,6 +3375,7 @@ async function referenceScreens(against: string | null): Promise<void> {
         const label = `${name} ${shape}${cells ? ` ${cells}` : ''}`;
         const params: Record<string, string> = { shape };
         if (cells) params.cells = cells;
+        if (footerBuilt) params.footer = '';
         let session: Awaited<ReturnType<typeof open>> | null = null;
         try {
           session = await open(engine, server.url, { params, init: [firstDrawProbe] });
@@ -3304,7 +3521,7 @@ try {
       failures.push(`unknown browser ${name}`);
       continue;
     }
-    const quiet = { cells: undefined as CellStyle | undefined, feed: false, flash: false, tail: false, resizing: false, selecting: false, copying: undefined as CopyRun | undefined, sorting: undefined as SortRun | undefined, pinning: false, densities: undefined as DensityRun | undefined, formatting: undefined as FormatRun | undefined, reordering: undefined as ReorderRun | undefined, clicking: false, grouping: false, replacing: false, hiding: false, finding: false, popping: false, setting: undefined as 'stripe' | 'fill' | undefined, iconing: false, touching: undefined as 'on' | 'off' | undefined };
+    const quiet = { cells: undefined as CellStyle | undefined, feed: false, flash: false, tail: false, resizing: false, selecting: false, copying: undefined as CopyRun | undefined, sorting: undefined as SortRun | undefined, pinning: false, densities: undefined as DensityRun | undefined, formatting: undefined as FormatRun | undefined, reordering: undefined as ReorderRun | undefined, clicking: false, grouping: false, replacing: false, hiding: false, finding: false, popping: false, setting: undefined as 'stripe' | 'fill' | undefined, iconing: false, touching: undefined as 'on' | 'off' | undefined, footing: false };
     const runs = SHAPES.flatMap((shape) => [{ ...quiet, shape }, ...painted.map((cells) => ({ ...quiet, shape, cells }))]);
     if (live) runs.push({ ...quiet, shape: 'narrow', feed: true });
     if (flashing) runs.push({ ...quiet, shape: 'narrow', feed: true, flash: true });
@@ -3334,11 +3551,12 @@ try {
     // Its settings, over a striped row and (`custom-cells`) over a fill.
     if (popover) runs.push(...SHAPES.flatMap((shape) => (painted.length ? (['stripe', 'fill'] as const) : (['stripe'] as const)).map((setting) => ({ ...quiet, shape, setting }))));
     if (headerIcon) runs.push(...SHAPES.map((shape) => ({ ...quiet, shape, iconing: true })));
+    if (footerBuilt) runs.push(...SHAPES.map((shape) => ({ ...quiet, shape, footing: true })));
     if (tapping) runs.push(...(['on', 'off'] as const).map((touching) => ({ ...quiet, shape: 'narrow' as const, touching })));
     // In every build: the base's `replace_rows`.
     runs.push(...SHAPES.map((shape) => ({ ...quiet, shape, replacing: true })));
-    for (const { shape, cells, feed, flash, tail, resizing, selecting, copying, sorting, pinning, densities, formatting, reordering, clicking, grouping, replacing, hiding, finding, popping, setting, iconing, touching } of runs) {
-      const label = `${name} ${shape}${cells ? ` ${cells}` : ''}${feed ? ` live=${LIVE_RATE}` : ''}${flash ? ' flash' : ''}${tail ? ` append=${TAIL_RATE}` : ''}${resizing ? ' resize' : ''}${selecting ? ' select' : ''}${copying ? ` copy ${copying}` : ''}${sorting ? ` sort ${sorting}` : ''}${pinning ? ' pin' : ''}${densities ? ` density ${densities}` : ''}${formatting ? ` format ${formatting}` : ''}${reordering ? ` reorder ${reordering}` : ''}${clicking ? ' clicks' : ''}${grouping ? ' groups' : ''}${replacing ? ' replace' : ''}${hiding ? ' hide' : ''}${finding ? ' find' : ''}${popping ? ' popover' : ''}${setting ? ` popover settings ${setting}` : ''}${iconing ? ' icons' : ''}${touching ? ` touch ${touching === 'on' ? 'header-tap' : 'control'}` : ''}`;
+    for (const { shape, cells, feed, flash, tail, resizing, selecting, copying, sorting, pinning, densities, formatting, reordering, clicking, grouping, replacing, hiding, finding, popping, setting, iconing, touching, footing } of runs) {
+      const label = `${name} ${shape}${cells ? ` ${cells}` : ''}${feed ? ` live=${LIVE_RATE}` : ''}${flash ? ' flash' : ''}${tail ? ` append=${TAIL_RATE}` : ''}${resizing ? ' resize' : ''}${selecting ? ' select' : ''}${copying ? ` copy ${copying}` : ''}${sorting ? ` sort ${sorting}` : ''}${pinning ? ' pin' : ''}${densities ? ` density ${densities}` : ''}${formatting ? ` format ${formatting}` : ''}${reordering ? ` reorder ${reordering}` : ''}${clicking ? ' clicks' : ''}${grouping ? ' groups' : ''}${replacing ? ' replace' : ''}${hiding ? ' hide' : ''}${finding ? ' find' : ''}${popping ? ' popover' : ''}${setting ? ` popover settings ${setting}` : ''}${iconing ? ' icons' : ''}${touching ? ` touch ${touching === 'on' ? 'header-tap' : 'control'}` : ''}${footing ? ' footer' : ''}`;
       if (only !== undefined && !label.includes(only)) continue;
       ran++;
       const params: Record<string, string> = { shape };
@@ -3356,6 +3574,7 @@ try {
       // The settings runs read the fade's lengths at the base's 14 px text.
       if (setting) Object.assign(params, { popover: POPOVER_LABEL, 'popover-long': String(POPOVER_LONG), 'popover-cells': 'cut', 'popover-fade': '', 'popover-icons': '', 'popover-fill': '', ...(setting === 'fill' ? { cells: 'heat' } : {}), ...(density ? { density: '30,14' } : {}) });
       if (touching === 'on') params['header-tap'] = '';
+      if (footing) Object.assign(params, { footer: '', 'probe-cells': '' });
       if (reordering === 'reverse') params.order = 'reverse';
       // A drag is held to its group (`group-headers`): the reorder runs'
       // moves are the ungrouped table's; the group runs drag groups.
@@ -3395,6 +3614,13 @@ try {
           const touched = await checkHeaderTap(page, label, layout, start, touching === 'on', engine === chromium);
           if (session.problems.length) failures.push(`${label}: ${session.problems.join('; ')}`);
           console.log(`${label}: first frame ${first.toFixed(0)} ms, filled ${filled.toFixed(0)} ms (${api})${touched}`);
+          continue;
+        }
+        // The footer runs check their own, from the first screen.
+        if (footing) {
+          const footed = await checkFooter(page, label, layout, name, shape);
+          if (session.problems.length) failures.push(`${label}: ${session.problems.join('; ')}`);
+          console.log(`${label}: first frame ${first.toFixed(0)} ms, filled ${filled.toFixed(0)} ms (${api})${footed}`);
           continue;
         }
         // The icon runs check their own, from the first screen.

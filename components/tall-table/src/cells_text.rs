@@ -59,6 +59,9 @@ pub(crate) struct DrawnText {
     /// The part of `cell` its region shows: the cell cut by the clip it
     /// was painted under (with `pin`, the run's edge).
     pub(crate) visible: Bounds<Pixels>,
+    /// It was drawn whole, never cut (`format`'s fitted text).
+    #[cfg(feature = "format")]
+    pub(crate) whole: bool,
     /// The cue's mark it painted (`popover`), in window pixels.
     #[cfg(feature = "popover")]
     pub(crate) mark: Option<Bounds<Pixels>>,
@@ -371,6 +374,8 @@ fn paint(
                 color: cell.color,
                 cell: clip,
                 visible: clip.intersect(&window.content_mask().bounds),
+                #[cfg(feature = "format")]
+                whole: cell.whole,
                 #[cfg(feature = "popover")]
                 mark: mark.as_ref().map(|(_, bounds)| *bounds),
                 #[cfg(feature = "popover")]

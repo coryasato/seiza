@@ -12,6 +12,8 @@ export interface Shown {
   /** The last visible row's first cell, if loaded. */
   lastCell?: string | null;
   scrollX: number;
+  /** The shown tooltip's text, or null. */
+  tooltip?: string | null;
   /** With `select`: what's selected. */
   selection?: Selection | null;
   /** With `sort`: the order the rows are read in. */

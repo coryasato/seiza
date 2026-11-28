@@ -1,0 +1,395 @@
+{
+  "date": "2026-11-28",
+  "label": "m27-follow-up-size",
+  "machine": "local",
+  "cpu": "Apple M1",
+  "os": "Darwin 25.6.0 arm64",
+  "versions": {
+    "gpui-kit": "0.10.0",
+    "react": "19.3.1",
+    "@tanstack/react-virtual": "3.14.19",
+    "apache-arrow": "17.0.0",
+    "@duckdb/duckdb-wasm": "1.32.0",
+    "chromium": "153.0.8010.12"
+  },
+  "build": "base",
+  "cargo": {
+    "engine": false,
+    "panel": false
+  },
+  "host": {
+    "rawKiB": 13340.4,
+    "optKiB": 9849.2,
+    "brotliKiB": 2763.4
+  },
+  "homePaths": {
+    "host": 0,
+    "untrimmedControl": 995
+  },
+  "features": {
+    "custom-cells": {
+      "rawKiB": 13352.4,
+      "optKiB": 9859.3,
+      "brotliKiB": 2768,
+      "moreOptKiB": 10.1,
+      "moreBrotliKiB": 4.6
+    },
+    "live": {
+      "rawKiB": 13357,
+      "optKiB": 9863.4,
+      "brotliKiB": 2768.5,
+      "moreOptKiB": 14.2,
+      "moreBrotliKiB": 5.1
+    },
+    "live,custom-cells": {
+      "rawKiB": 13383.8,
+      "optKiB": 9884,
+      "brotliKiB": 2775.1,
+      "moreOptKiB": 34.8,
+      "moreBrotliKiB": 11.7,
+      "against": {
+        "live": {
+          "moreOptKiB": 20.6,
+          "moreBrotliKiB": 6.6
+        },
+        "custom-cells": {
+          "moreOptKiB": 24.7,
+          "moreBrotliKiB": 7.1
+        }
+      }
+    },
+    "follow": {
+      "rawKiB": 13370.1,
+      "optKiB": 9874.6,
+      "brotliKiB": 2770.7,
+      "moreOptKiB": 25.4,
+      "moreBrotliKiB": 7.3,
+      "against": {
+        "live": {
+          "moreOptKiB": 11.2,
+          "moreBrotliKiB": 2.2
+        }
+      }
+    },
+    "resize": {
+      "rawKiB": 13346.8,
+      "optKiB": 9854.4,
+      "brotliKiB": 2764.7,
+      "moreOptKiB": 5.2,
+      "moreBrotliKiB": 1.3
+    },
+    "select": {
+      "rawKiB": 13379.9,
+      "optKiB": 9871.5,
+      "brotliKiB": 2769.6,
+      "moreOptKiB": 22.3,
+      "moreBrotliKiB": 6.2
+    },
+    "copy": {
+      "rawKiB": 13422.5,
+      "optKiB": 9905.5,
+      "brotliKiB": 2780.5,
+      "moreOptKiB": 56.3,
+      "moreBrotliKiB": 17.1,
+      "against": {
+        "select": {
+          "moreOptKiB": 34,
+          "moreBrotliKiB": 10.9
+        }
+      }
+    },
+    "sort": {
+      "rawKiB": 13435.9,
+      "optKiB": 9933.9,
+      "brotliKiB": 2784.6,
+      "moreOptKiB": 84.7,
+      "moreBrotliKiB": 21.2
+    },
+    "pin": {
+      "rawKiB": 13352.2,
+      "optKiB": 9859,
+      "brotliKiB": 2766.8,
+      "moreOptKiB": 9.8,
+      "moreBrotliKiB": 3.4
+    },
+    "density": {
+      "rawKiB": 13347.5,
+      "optKiB": 9854.9,
+      "brotliKiB": 2766.7,
+      "moreOptKiB": 5.7,
+      "moreBrotliKiB": 3.3
+    },
+    "format": {
+      "rawKiB": 13351.8,
+      "optKiB": 9858,
+      "brotliKiB": 2767.3,
+      "moreOptKiB": 8.8,
+      "moreBrotliKiB": 3.9
+    },
+    "reorder": {
+      "rawKiB": 13364.5,
+      "optKiB": 9867.4,
+      "brotliKiB": 2769.1,
+      "moreOptKiB": 18.2,
+      "moreBrotliKiB": 5.7
+    },
+    "clicks": {
+      "rawKiB": 13355.3,
+      "optKiB": 9860.9,
+      "brotliKiB": 2766.5,
+      "moreOptKiB": 11.7,
+      "moreBrotliKiB": 3.1
+    },
+    "group-headers": {
+      "rawKiB": 13351.1,
+      "optKiB": 9857.1,
+      "brotliKiB": 2767.9,
+      "moreOptKiB": 7.9,
+      "moreBrotliKiB": 4.5
+    },
+    "hide": {
+      "rawKiB": 13347.4,
+      "optKiB": 9854.5,
+      "brotliKiB": 2763.9,
+      "moreOptKiB": 5.3,
+      "moreBrotliKiB": 0.5
+    },
+    "find": {
+      "rawKiB": 13369.9,
+      "optKiB": 9872.3,
+      "brotliKiB": 2770.9,
+      "moreOptKiB": 23.1,
+      "moreBrotliKiB": 7.5
+    },
+    "popover": {
+      "rawKiB": 13459.7,
+      "optKiB": 9952.3,
+      "brotliKiB": 2793.1,
+      "moreOptKiB": 103.1,
+      "moreBrotliKiB": 29.7
+    },
+    "header-icon": {
+      "rawKiB": 13406.7,
+      "optKiB": 9911.6,
+      "brotliKiB": 2777.4,
+      "moreOptKiB": 62.4,
+      "moreBrotliKiB": 14
+    },
+    "footer": {
+      "rawKiB": 13351.2,
+      "optKiB": 9857.7,
+      "brotliKiB": 2765.7,
+      "moreOptKiB": 8.5,
+      "moreBrotliKiB": 2.3
+    }
+  },
+  "symbols": {
+    "custom-cells": {
+      "base": 0,
+      "feature": 28
+    },
+    "live": {
+      "base": 0,
+      "feature": 4
+    },
+    "live,custom-cells": {
+      "base": 0,
+      "feature": 29,
+      "alone": {
+        "live": 0,
+        "custom-cells": 0
+      }
+    },
+    "follow": {
+      "base": 0,
+      "feature": 25,
+      "alone": {
+        "live": 0
+      }
+    },
+    "resize": {
+      "base": 0,
+      "feature": 11
+    },
+    "select": {
+      "markers": {
+        "seiza_tall_table9selection": {
+          "base": 0,
+          "feature": 9
+        },
+        "seiza_tall_table5state6select": {
+          "base": 0,
+          "feature": 205
+        },
+        "seiza_tall_table5state3hit": {
+          "base": 0,
+          "feature": 2
+        }
+      }
+    },
+    "copy": {
+      "markers": {
+        "seiza_tall_table4copy": {
+          "base": 0,
+          "feature": 5,
+          "alone": {
+            "select": 0
+          }
+        },
+        "seiza_tall_table5state4copy": {
+          "base": 0,
+          "feature": 51,
+          "alone": {
+            "select": 0
+          }
+        }
+      }
+    },
+    "sort": {
+      "markers": {
+        "seiza_tall_table4sort": {
+          "base": 0,
+          "feature": 11
+        },
+        "seiza_tall_table5state4sort": {
+          "base": 0,
+          "feature": 14
+        }
+      }
+    },
+    "pin": {
+      "markers": {
+        "seiza_tall_table3pin": {
+          "base": 0,
+          "feature": 3
+        },
+        "seiza_tall_table5state3pin": {
+          "base": 0,
+          "feature": 8
+        }
+      }
+    },
+    "density": {
+      "markers": {
+        "seiza_tall_table7density": {
+          "base": 0,
+          "feature": 4
+        },
+        "seiza_tall_table5state7density": {
+          "base": 0,
+          "feature": 4
+        }
+      }
+    },
+    "format": {
+      "base": 0,
+      "feature": 19
+    },
+    "reorder": {
+      "markers": {
+        "seiza_tall_table7reorder": {
+          "base": 0,
+          "feature": 12
+        },
+        "seiza_tall_table5state7reorder": {
+          "base": 0,
+          "feature": 32
+        },
+        "seiza_tall_table5state3hit": {
+          "base": 0,
+          "feature": 1
+        }
+      }
+    },
+    "clicks": {
+      "markers": {
+        "seiza_tall_table5state5click": {
+          "base": 0,
+          "feature": 28
+        },
+        "seiza_tall_table5state3hit": {
+          "base": 0,
+          "feature": 3
+        }
+      }
+    },
+    "group-headers": {
+      "markers": {
+        "seiza_tall_table6groups": {
+          "base": 0,
+          "feature": 16
+        },
+        "seiza_tall_table5state6groups": {
+          "base": 0,
+          "feature": 10
+        }
+      }
+    },
+    "hide": {
+      "base": 0,
+      "feature": 3
+    },
+    "find": {
+      "markers": {
+        "seiza_tall_table4find": {
+          "base": 0,
+          "feature": 19
+        },
+        "seiza_tall_table5state4find": {
+          "base": 0,
+          "feature": 19
+        }
+      }
+    },
+    "popover": {
+      "markers": {
+        "seiza_tall_table7popover": {
+          "base": 0,
+          "feature": 29
+        },
+        "seiza_tall_table5state7popover": {
+          "base": 0,
+          "feature": 98
+        }
+      }
+    },
+    "header-icon": {
+      "markers": {
+        "seiza_tall_table11header_icon": {
+          "base": 0,
+          "feature": 10
+        },
+        "seiza_tall_table5state11header_icon": {
+          "base": 0,
+          "feature": 19
+        }
+      }
+    },
+    "footer": {
+      "base": 0,
+      "feature": 10
+    }
+  },
+  "against": {
+    "commit": "6a4827d",
+    "then": {
+      "rawKiB": 13340.5,
+      "optKiB": 9849.3,
+      "brotliKiB": 2763.1
+    },
+    "now": {
+      "rawKiB": 13340.4,
+      "optKiB": 9849.2,
+      "brotliKiB": 2763.4
+    },
+    "moreOptKiB": -0.1,
+    "moreBrotliKiB": 0.3
+  },
+  "contender": {
+    "file": "tall_table_gpui_bg-DUfiQmu7.wasm",
+    "optKiB": 9906.5,
+    "brotliKiB": 2783,
+    "moreBrotliKiB": 19.6
+  },
+  "failures": []
+}

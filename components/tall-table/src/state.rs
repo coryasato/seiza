@@ -415,6 +415,23 @@ struct Hover {
     footer: bool,
 }
 
+impl Hover {
+    /// It's the footer's cell (`footer`).
+    #[cfg(feature = "footer")]
+    #[inline(always)]
+    fn is_footer(&self) -> bool {
+        self.footer
+    }
+
+    /// It's never the footer's without `footer`: a stand-in, so each site
+    /// that asks is written once.
+    #[cfg(not(feature = "footer"))]
+    #[inline(always)]
+    fn is_footer(&self) -> bool {
+        false
+    }
+}
+
 const ROW_SIZE: KitSize = KitSize::Small;
 const MIN_THUMB: f32 = 24.0;
 
@@ -1419,10 +1436,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
     /// one's strip).
     fn viewport(&self) -> Size<Pixels> {
         let bar = Scrollbar::width();
-        #[cfg(feature = "footer")]
         let bar_y = bar + px(self.footer_subtracted());
-        #[cfg(not(feature = "footer"))]
-        let bar_y = bar;
         size(
             (self.body.size.width - bar).max(px(0.)),
             (self.body.size.height - bar_y).max(px(0.)),
@@ -1517,16 +1531,11 @@ impl<D: TallTableDelegate> TallTableState<D> {
         }
         if moved || moved_x {
             // The cells moved under the pointer (with `footer`, its cells
-            // only sideways).
-            #[cfg(feature = "footer")]
+            // only sideways: `forget_row_hover` keeps its hover).
             if moved_x {
                 self.hover = None;
             } else {
                 self.forget_row_hover();
-            }
-            #[cfg(not(feature = "footer"))]
-            {
-                self.hover = None;
             }
             cx.notify();
         }
@@ -2036,8 +2045,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
             return;
         }
         let cell = self.cell_at(position);
-        // Off the rows, the footer's cell (`footer`).
-        #[cfg(feature = "footer")]
+        // Off the rows, the footer's cell (`footer`; none without it).
         let (cell, footer) = match cell {
             Some(cell) => (Some(cell), false),
             None => (
@@ -2047,14 +2055,11 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 true,
             ),
         };
-        #[cfg(feature = "footer")]
         let same = cell.map(|cell| (cell, footer))
             == self
                 .hover
                 .as_ref()
-                .map(|hover| ((hover.row, hover.column), hover.footer));
-        #[cfg(not(feature = "footer"))]
-        let same = cell == self.hover.as_ref().map(|hover| (hover.row, hover.column));
+                .map(|hover| ((hover.row, hover.column), hover.is_footer()));
         if same {
             return;
         }
@@ -2166,10 +2171,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
             return;
         }
         // The footer's values have no page (`footer`).
-        #[cfg(feature = "footer")]
-        let on_row = !hover.footer;
-        #[cfg(not(feature = "footer"))]
-        let on_row = true;
+        let on_row = !hover.is_footer();
         if on_row && !matches!(self.cache.row(hover.row), RowState::Loaded(..)) {
             hover.tooltip = None;
             return;
@@ -2177,14 +2179,11 @@ impl<D: TallTableDelegate> TallTableState<D> {
         let Some(hover) = self.hover.as_ref() else {
             return;
         };
-        #[cfg(feature = "footer")]
-        let text = if hover.footer {
+        let text = if hover.is_footer() {
             self.footer_tooltip_text(hover.column, window)
         } else {
             self.tooltip_text(hover.row, hover.column, window)
         };
-        #[cfg(not(feature = "footer"))]
-        let text = self.tooltip_text(hover.row, hover.column, window);
         let shown = hover.tooltip.as_ref().map(|(text, _)| text);
         let tooltip = match text {
             Some(text) if shown == Some(&text) => hover.tooltip.clone(),
@@ -2423,6 +2422,37 @@ impl<D: TallTableDelegate> TallTableState<D> {
     #[inline(always)]
     fn place(&self) -> Place {
         Place
+    }
+
+    /// The footer row's height: none without `footer`. A stand-in for
+    /// `footer`'s, so each site that ends the rows at its top is written
+    /// once.
+    #[cfg(not(feature = "footer"))]
+    #[inline(always)]
+    fn footer_height(&self) -> f32 {
+        0.0
+    }
+
+    /// The viewport's height less the footer: nothing without `footer`
+    /// (its stand-in, as `footer_height`).
+    #[cfg(not(feature = "footer"))]
+    #[inline(always)]
+    fn footer_subtracted(&self) -> f32 {
+        0.0
+    }
+
+    /// Off the footer everywhere without `footer` (its stand-in).
+    #[cfg(not(feature = "footer"))]
+    #[inline(always)]
+    fn footer_place_at(&self, _: Point<Pixels>) -> Option<Option<usize>> {
+        None
+    }
+
+    /// No footer value's tooltip without `footer` (its stand-in).
+    #[cfg(not(feature = "footer"))]
+    #[inline(always)]
+    fn footer_tooltip_text(&self, _: usize, _: &Window) -> Option<SharedString> {
+        None
     }
 
     /// Visible columns: those overlapping the cells area at `scroll_x`
@@ -3146,10 +3176,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
         let horizontal = self.horizontal_thumb();
         let wide = self.max_scroll_x() > 0.0;
         // The rows' layers end at the footer's top (`footer`).
-        #[cfg(feature = "footer")]
         let rows_bottom = bar + px(self.footer_height());
-        #[cfg(not(feature = "footer"))]
-        let rows_bottom = bar;
         let theme = cx.theme();
         let cells_layer = div()
             .id("tall-table-cells")
@@ -3164,10 +3191,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 // Not the footer's hover, which its own row ends (`footer`).
-                #[cfg(feature = "footer")]
-                let hovered = *hovered || this.hover.as_ref().is_some_and(|hover| hover.footer);
-                #[cfg(not(feature = "footer"))]
-                let hovered = *hovered;
+                let hovered =
+                    *hovered || this.hover.as_ref().is_some_and(|hover| hover.is_footer());
                 if !hovered {
                     this.hide_tooltip(cx);
                 }
@@ -3567,10 +3592,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
     fn report_scrollbar(&mut self, body: Bounds<Pixels>, cx: &mut Context<Self>) {
         let bar = Scrollbar::width();
         // The track ends at the footer's top (`footer`).
-        #[cfg(feature = "footer")]
         let bar_y = bar + px(self.footer_subtracted());
-        #[cfg(not(feature = "footer"))]
-        let bar_y = bar;
         let track = Bounds::new(
             point(body.origin.x + body.size.width - bar, body.origin.y),
             size(bar, (body.size.height - bar_y).max(px(0.))),

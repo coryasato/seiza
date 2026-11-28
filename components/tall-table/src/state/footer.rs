@@ -1,7 +1,7 @@
 //! `footer`: a row of the host's values under the body, kept in view as
 //! the rows scroll, a cell per column drawn as its column's cells (its
-//! digits, `format`, and alignment), at weight 500 on the theme's
-//! `table_foot`. The values are the host's, by column index, kept across
+//! digits, `format`, and alignment; a text at the left, cut at its end, in
+//! any column), at weight 500 on the theme's `table_foot`. The values are the host's, by column index, kept across
 //! everything but [`TallTableState::set_footer`]: the table never reads
 //! a total ("The dividing line", `PLAN.md`). The footer is a shorter
 //! viewport and nothing else (`viewport()` subtracts it): no row index
@@ -58,8 +58,9 @@ impl<D: TallTableDelegate> TallTableState<D> {
     /// (`None`). A list shorter than the columns leaves the rest blank;
     /// one longer is cut where it's drawn. Each value is drawn as its
     /// column's cells are (a float through its column's digits and
-    /// `format`, a text cut to its column, `Null` a muted `NULL`); the
-    /// first column's label, if the host wants one, is a `Text` there.
+    /// `format`, `Null` a muted `NULL`), but a text, in any column, at the
+    /// left and cut at its end; the first column's label, if the host
+    /// wants one, is a `Text` there.
     ///
     /// The values are kept until this is called again: across a sort,
     /// `replace_rows`, `set_rows`, `set_columns` (a value past the new
@@ -175,18 +176,16 @@ impl<D: TallTableDelegate> TallTableState<D> {
         }
         let exact = value.to_string();
         let (fitted, whole) = self.footer_text(column, value);
-        // A formatted text that fits opens only where it rounded (`format`).
-        #[cfg(feature = "format")]
-        if whole {
-            let rounded = column
-                .format
-                .as_ref()
-                .is_some_and(|format| format.rounded(&fitted, value));
-            return rounded.then(|| clipped(exact));
-        }
         #[cfg(not(feature = "format"))]
-        let _ = (fitted, whole);
-        let shown = cell_text(column, value.clone());
+        let _ = whole;
+        // A formatted text is fitted by the cells' regular measures and
+        // drawn at weight 500, so it's shaped in the footer's font here as
+        // its paint cuts it (`render_footer`).
+        let shown = if whole {
+            fitted
+        } else {
+            cell_text(column, value.clone())
+        };
         let run = TextRun {
             len: shown.len(),
             font: self.footer_font(),
@@ -199,13 +198,25 @@ impl<D: TallTableDelegate> TallTableState<D> {
             .text_system()
             .shape_line(shown.clone().into(), self.glyphs.font_size, &[run], None)
             .width;
-        let cut = shown == exact && f32::from(width) > column.width - self.sizes().padding();
+        let wide = f32::from(width) > column.width - self.sizes().padding();
+        // A formatted text opens where it rounded or its paint cut it.
+        #[cfg(feature = "format")]
+        if whole {
+            let rounded = column
+                .format
+                .as_ref()
+                .is_some_and(|format| format.rounded(&shown, value));
+            return (rounded || wide).then(|| clipped(exact));
+        }
+        let cut = shown == exact && wide;
         (shown != exact || cut).then(|| clipped(exact))
     }
 
     /// The hovered footer cell, in window pixels, as the tooltip is placed
     /// beside it (with `pin`, a scrolled cell's part right of the run).
+    /// None while there's no footer, so no tooltip is placed beside it.
     pub(super) fn footer_cell_bounds(&self, place: usize) -> Option<Bounds<Pixels>> {
+        self.footer_state.values.as_ref()?;
         let column = self.columns.get(place)?;
         #[cfg(feature = "pin")]
         let (left, width) = {
@@ -253,8 +264,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 continue;
             };
             let (shown, whole) = self.footer_text(column, value);
-            #[cfg(not(feature = "format"))]
-            let _ = whole;
+            let is_number = !matches!(value, CellValue::Text(_));
             // A long text from its start alone, as a body cell's (its cut
             // proved by the regular weight's measures, which a heavier face
             // only passes sooner).
@@ -285,16 +295,23 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 left: place.layer_left(at, column.x, self.scroll_x),
                 top: 0.0,
                 width: column.width,
-                right: column.kind.numeric(),
-                middle: matches!(column.kind, CellKind::Integer | CellKind::Decimal),
+                // A text (the host's label) as text, in any column: at the
+                // left, cut at its end (`docs/DECISIONS.md`, "Features",
+                // 2026-11-28).
+                right: is_number && column.kind.numeric(),
+                middle: is_number && matches!(column.kind, CellKind::Integer | CellKind::Decimal),
                 text: text.into(),
                 color: if matches!(value, CellValue::Null) {
                     theme.muted_foreground
                 } else {
                     theme.table_foot_foreground
                 },
+                // Never whole: a formatted text is fitted by the cells'
+                // regular measures and drawn at weight 500, so it's cut
+                // where a medium face makes it wider than its cell (its
+                // slack keeps a regular face's whole).
                 #[cfg(feature = "format")]
-                whole,
+                whole: false,
                 #[cfg(feature = "find")]
                 mark: crate::find::Mark::None,
                 #[cfg(test)]

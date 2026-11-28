@@ -1010,3 +1010,22 @@ Results: [`perf/results/2026-11-17-late-frames.md`](../perf/results/2026-11-17-l
 - **Weight 500 was one line, and draws nothing in this repo.** `cells_text` draws in the inherited style, so asking for the design's weight cost a `font_weight`; the code review asked which face that finds, and the repo ships Regular alone, so every app here draws the footer Regular. A weight in a design is a font to load, and the font budget (rule 1) decides it before the code does; the native tests can't tell, since the test font gives every weight one advance.
 - **The review's important finding was the first fix, half done.** Leaving the half-covered row's cue out of its press target left it in the placed list that three other readers use (the closer, the paint, the probe). A filter belongs where the list is made, not at one of its readers.
 
+
+## M27: the footer row's cost and the close (part D, 2026-11-28)
+
+**Results:** [`perf/results/2026-11-28-m27-d.md`](../perf/results/2026-11-28-m27-d.md) (the bytes alone and with every feature, each app's, the frame work set and built with none set, the smoke check in three browsers, the weight read off the screens).
+
+**Surprises:**
+- **A probe field written by the bridge reached no page.** Part C's bridge writes each cell's `footer` flag and its doc said the cells carry the values, but the bare host publishes the drawn cells only for the features whose smoke checks read them, and `footer` wasn't one: a build of the feature alone published nothing, and no native test can see that gate. A feature that adds a probe field adds itself to the host's gate in the same part, and its first browser check reads the field before it builds on it.
+- **Firefox drops a scripted drag's moves outside the window.** A thumb dragged "well past" its track's foot, 200 px below the footer, ended at 1,037 px of a 900 px window: Chromium and WebKit followed it and clamped, Firefox stopped short and never reached the end. A drag past an edge ends just past it, inside the window.
+- **The layout's `kind` isn't the column's kind:** a boolean, a date, and a text all read `text` (the kind's drawing class), so a check that wants the source's text columns names them.
+- **A footer costs a row of the body, not a row more.** The rows fit what's above it, so a frame draws about the same number of cells (297 and 11 or 12 values against 308), and its frame work reads inside the base's spread with nothing cached. A row kept in view over a fixed viewport is read against the cells it displaces, not added to them.
+
+## M27 follow-up: the footer row's review findings (2026-11-28)
+
+**Results:** [`perf/results/2026-11-28-m27-follow-up.md`](../perf/results/2026-11-28-m27-follow-up.md) (the base against part C's commit, the footer's bytes, the native runs, the smoke check).
+
+**Surprises:**
+- **A cell drawn in its own weight is measured in it too.** The footer asked for a weight the tooltip's "is it cut" never heard of, so the two disagreed exactly where a medium face is loaded, which no app here does and the native tests' font can't show. A style set on a row's text goes to every reader that shapes that text, not only to its paint.
+- **Stand-ins cost the base nothing, and read 19 bytes smaller.** The fear behind the `cfg` pairs was bytes; `#[inline(always)]` constants folded into the sites, and writing one pair back read 4 bytes more. Under the rule's exception, a stand-in is weighed by a `size --against`, not assumed.
+- **A text in a numbers column is the label's case, not an edge case.** The label sits in the first column's place whatever its kind, so the first host with a number first right-aligned it. A value's kind decides its drawing in a row that holds mixed kinds, not its column's.

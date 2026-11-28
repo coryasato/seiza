@@ -676,6 +676,49 @@ fn the_footer_is_painted_where_it_is_hit(cx: &mut TestAppContext) {
     }
 }
 
+/// A footer value's tooltip goes with the footer, also in a body with no
+/// room for a row, where taking the footer away refits no rows (the code
+/// review's case, 2026-11-28), and no cell of it is placed.
+#[gpui_kit::test]
+fn the_footer_tooltip_goes_with_the_footer(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(), ROWS);
+    sheet.update(|table, cx| table.set_footer(Some(values()), cx));
+    sheet.cx.simulate_resize(size(px(1440.), px(64.)));
+    sheet.draw();
+    assert_eq!(sheet.footer_top(), 0.0, "the case: no room for a row");
+    let cut = sheet.footer_cell(3);
+    sheet.rest(cut);
+    assert!(sheet.tooltip().is_some());
+    sheet.update(|table, cx| table.set_footer(None, cx));
+    assert_eq!(sheet.tooltip(), None);
+    assert!(sheet.read(|table| table.render_tooltip().is_none()));
+    assert!(sheet.read(|table| table.footer_cell_bounds(3).is_none()));
+}
+
+/// A text value (the host's label) is drawn as text in any column: at its
+/// left and cut at its end, in a number's column too.
+#[gpui_kit::test]
+fn a_footer_text_is_drawn_as_text_in_a_numbers_column(cx: &mut TestAppContext) {
+    let mut columns = columns();
+    columns[0] = TallTableColumn::new("id", ColumnKind::Integer { max_chars: 6 });
+    let mut sheet = Sheet::open(cx, columns, ROWS);
+    sheet.update(|table, cx| table.set_footer(Some(values()), cx));
+    let drawn = sheet.footer_drawn();
+    let label = at(&drawn, 0).unwrap();
+    assert!(
+        label.text.starts_with("All") && label.text.ends_with('…'),
+        "cut at its end: {:?}",
+        label.text
+    );
+    assert!(
+        label.x < f32::from(label.cell.origin.x) + 16.0,
+        "at its left"
+    );
+    let cell = sheet.footer_cell(0);
+    sheet.rest(cell);
+    assert_eq!(sheet.tooltip().as_deref(), Some("All 122 groups"));
+}
+
 /// A footer value's tooltip stays while the rows scroll under a still
 /// pointer (its cell didn't move), and across `set_rows` and
 /// `replace_rows`; a sideways scroll, which moves its cell, ends it.
@@ -930,6 +973,14 @@ fn a_formatted_columns_footer_value(cx: &mut TestAppContext) {
     let mut sheet = Sheet::open(cx, columns, ROWS);
     sheet.update(|table, cx| table.set_footer(Some(values()), cx));
     assert_eq!(at(&sheet.footer_drawn(), 1).unwrap().text, "1,234.57");
+    // Fitted by the cells' regular measures, drawn at weight 500: never
+    // drawn whole, so a medium face wider than its cell is cut (the test
+    // font's every weight is one advance, so its fit, uncut, is all a
+    // window shows).
+    assert!(
+        !at(&sheet.footer_drawn(), 1).unwrap().whole,
+        "a formatted footer value may be cut"
+    );
     let float = sheet.footer_cell(1);
     sheet.rest(float);
     assert_eq!(sheet.tooltip().as_deref(), Some("1234.567890123"));

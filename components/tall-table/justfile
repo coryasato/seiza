@@ -207,7 +207,10 @@ late *args:
 # it, the raised look under the pointer, its press published at the
 # release with its bounds over the drawn badge, a press on its ring, a
 # release off it, and a right press, with `clicks` its header's context
-# press).
+# press; with `footer`, in both, the host's footer: its box and values,
+# kept in view through a wheel, a sideways scroll, and the scroll's end,
+# a cut value's tooltip, and with `clicks` its press; the reference
+# screens drawn with it).
 # --browsers. `--screens save` runs only the reference screens and keeps
 # them under this tree's commit; `--screens <commit>` compares them with
 # that commit's, pixel for pixel (smoke.ts's header). Run `just
