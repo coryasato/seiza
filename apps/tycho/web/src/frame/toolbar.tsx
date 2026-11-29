@@ -31,7 +31,7 @@
 import { Drawer } from '@base-ui/react/drawer';
 import { Popover } from '@base-ui/react/popover';
 import { Select } from '@base-ui/react/select';
-import { createContext, type ReactNode, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, Fragment, type ReactNode, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { ShowHideList, SHOW_HIDE_POPUP } from './columns.tsx';
 import { act, appNow, askProfileFor, canvasKeys, closeFind, getFind, setLogOpen, setSheetTab, subscribeFind } from './core.ts';
 import { FindBar, FindButton, useFind } from './find.tsx';
@@ -400,33 +400,51 @@ function FilterRow({ filter, column, phone }: { filter: FilterFacts; column: Col
   );
 }
 
+/** An item of an editor's select: `detail` said beside it (a period's
+ *  range), `separate` drawn after a line (a period's cycles). */
+export interface ChoiceItem<T> {
+  value: T;
+  label: string;
+  badge?: ColumnFacts['type'];
+  detail?: string;
+  separate?: boolean;
+}
+
 /** A select of the editors: a column (its badge and name), an operator, a
- *  direction. */
-function Choice<T extends string | number>({
+ *  direction, a key's period, a value's function; `big` a finger's
+ *  height (a phone's sheet), `empty` what it reads with nothing chosen. */
+export function Choice<T extends string | number>({
   label,
   value,
   items,
   onChange,
   width,
   disabled,
+  big,
+  empty,
+  triggerRef,
 }: {
   label: string;
-  value: T;
-  items: { value: T; label: string; badge?: ColumnFacts['type'] }[];
+  value: T | null;
+  items: ChoiceItem<T>[];
   onChange: (value: T) => void;
   width?: number;
   disabled?: boolean;
+  big?: boolean;
+  empty?: string;
+  triggerRef?: (element: HTMLButtonElement | null) => void;
 }) {
   const shown = items.find((item) => item.value === value);
   return (
     <Select.Root value={value} onValueChange={(next) => next !== null && onChange(next as T)} disabled={disabled}>
       <Select.Trigger
+        ref={triggerRef}
         aria-label={label}
         style={width ? { width } : undefined}
-        className={`flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border-strong bg-surface-raised pr-1.5 pl-2 text-[12.5px] whitespace-nowrap text-foreground outline-none focus-visible:border-accent data-[disabled]:cursor-default data-[disabled]:opacity-60 ${width ? 'shrink-0' : 'min-w-0 flex-1'}`}
+        className={`flex cursor-pointer items-center gap-1.5 rounded-md border border-border-strong bg-surface-raised pr-1.5 pl-2 whitespace-nowrap text-foreground outline-none focus-visible:border-accent data-[disabled]:cursor-default data-[disabled]:opacity-60 ${big ? 'h-10 text-sm' : 'h-7 text-[12.5px]'} ${width ? 'shrink-0' : 'min-w-0 flex-1'}`}
       >
         {shown?.badge && <Badge kind={shown.badge} />}
-        <span className="min-w-0 flex-1 truncate text-left">{shown?.label ?? ''}</span>
+        <span className={`min-w-0 flex-1 truncate text-left ${shown ? '' : 'text-foreground-subtle'}`}>{shown?.label ?? empty ?? ''}</span>
         <Icon name="chevd" size={11} className="text-foreground-muted" />
       </Select.Trigger>
       <Select.Portal>
@@ -434,14 +452,17 @@ function Choice<T extends string | number>({
           <Select.Popup className="max-h-[min(320px,var(--available-height))] min-w-[var(--anchor-width)] overflow-y-auto rounded-[10px] border border-border-strong bg-surface p-1 shadow-[0_16px_40px_var(--shadow)] outline-none select-none">
             <Select.List>
               {items.map((item) => (
-                <Select.Item
-                  key={item.value}
-                  value={item.value}
-                  className="flex h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-[12.5px] text-foreground outline-none data-[highlighted]:bg-surface-active data-[selected]:text-accent"
-                >
-                  {item.badge && <Badge kind={item.badge} />}
-                  <Select.ItemText className="whitespace-nowrap">{item.label}</Select.ItemText>
-                </Select.Item>
+                <Fragment key={item.value}>
+                  {item.separate && <Select.Separator className="mx-1 my-[5px] h-px bg-border" />}
+                  <Select.Item
+                    value={item.value}
+                    className={`flex cursor-pointer items-center gap-2 rounded-md px-2 text-foreground outline-none data-[highlighted]:bg-surface-active data-[selected]:text-accent ${big ? 'h-11 text-sm' : 'h-7 text-[12.5px]'}`}
+                  >
+                    {item.badge && <Badge kind={item.badge} />}
+                    <Select.ItemText className="whitespace-nowrap">{item.label}</Select.ItemText>
+                    {item.detail && <span className="ml-auto pl-4 text-[11.5px] whitespace-nowrap text-foreground-subtle">{item.detail}</span>}
+                  </Select.Item>
+                </Fragment>
               ))}
             </Select.List>
           </Select.Popup>
@@ -453,11 +474,11 @@ function Choice<T extends string | number>({
 
 /** The crate's completion of `line`, its caret at the end; null before
  *  the app. */
-const completion = (line: string): Completion | null => appNow()?.complete(line, line.length) ?? null;
+export const completion = (line: string): Completion | null => appNow()?.complete(line, line.length) ?? null;
 
 /** The column an editor starts on: the table's active cell's, else the
  *  first one shown. */
-function startColumn(state: FrameState): ColumnFacts | undefined {
+export function startColumn(state: FrameState): ColumnFacts | undefined {
   const shown = state.columns.filter((column) => !column.hidden);
   return shown.find((column) => column.index === state.active?.column) ?? shown[0];
 }
@@ -476,7 +497,7 @@ function Foot({ line, children }: { line: string; children: ReactNode }) {
   );
 }
 
-const QUIET = 'h-[26px] cursor-pointer rounded-md px-2.5 text-[12.5px] text-foreground-muted hover:bg-surface-raised hover:text-foreground';
+export const QUIET = 'h-[26px] cursor-pointer rounded-md px-2.5 text-[12.5px] text-foreground-muted hover:bg-surface-raised hover:text-foreground';
 
 /** The operator a column's editor starts on, by its type, as Filter 1
  *  to 3 draw them: a number's `is at least`, text's `is any of`, a time's

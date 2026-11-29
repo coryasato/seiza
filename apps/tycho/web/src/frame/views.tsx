@@ -15,9 +15,10 @@
  *   with the panel closed a button opening the same list as a dropdown, each
  *   row with its line (Views 2); at a phone the button in the file's place,
  *   its dropdown headed by the file's facts (Views at a phone).
- * - **"+"** (Views 5): "Group or pivot this view…" and "Find duplicates…"
- *   open the command bar on `group ` and `duplicates ` until the group
- *   editor is built (`docs/DECISIONS.md`, "Scope", 2026-11-28),
+ * - **"+"** (Views 5): "Group or pivot this view…" opens the group editor
+ *   (`group.tsx`), "Find duplicates…" the command bar on `duplicates `
+ *   until the editor's duplicates form (`docs/DECISIONS.md`, "Scope",
+ *   2026-11-28 and 2026-11-29),
  *   "Duplicate this view", and "New view of all rows". The dropdown's "New
  *   view" opens the same menu.
  *
@@ -30,6 +31,7 @@ import { Menu } from '@base-ui/react/menu';
 import { Popover } from '@base-ui/react/popover';
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
 import { canvasKeys, openBarWith, viewCalls } from './core.ts';
+import { openGroupEditor } from './group.tsx';
 import { Icon, type IconName } from './icons.tsx';
 import type { FrameState, ViewFacts } from './state.ts';
 
@@ -224,18 +226,22 @@ function ViewRow({ view, wide, lands, chosen }: { view: ViewFacts; wide: boolean
  *  goes, so a dropdown it's in closes leaving focus there. */
 export function PlusMenu({ state, label, className, children, acted }: { state: FrameState; label?: string; className: string; children: ReactNode; acted?: (focus: 'bar' | 'table') => void }) {
   const current = state.views.find((view) => view.current);
-  // The bar takes focus after the items that open it; the table after the
+  // The bar or the group editor takes focus after the items that open
+  // them (`bar`: the item places focus itself); the table after the
   // others; Escape gives it back to the trigger.
   const focus = useRef<'bar' | 'table' | null>(null);
+  // Where the group editor's Escape gives focus: this trigger while it's
+  // drawn (a dropdown's closes with it: then the table).
+  const trigger = useRef<HTMLButtonElement | null>(null);
   const items: { icon: IconName; head: string; sub: string; focus: 'bar' | 'table'; run: () => void }[] = [
-    { icon: 'group', head: 'Group or pivot this view…', sub: 'A new table: one row for each value of a column', focus: 'bar', run: () => openBarWith('group ') },
+    { icon: 'group', head: 'Group or pivot this view…', sub: 'A new table: one row for each value of a column', focus: 'bar', run: () => openGroupEditor(null, trigger.current) },
     { icon: 'search', head: 'Find duplicates…', sub: 'The values of a column that appear more than once', focus: 'bar', run: () => openBarWith('duplicates ') },
     { icon: 'copy', head: 'Duplicate this view', sub: 'The same rows, to filter or sort another way', focus: 'table', run: () => current && viewCalls.duplicate(current.id) },
     { icon: 'rows', head: 'New view of all rows', sub: "No filters, the file's own order", focus: 'table', run: () => viewCalls.fresh() },
   ];
   return (
     <Menu.Root onOpenChange={(open) => open && (focus.current = null)}>
-      <Menu.Trigger aria-label={label} title={label} className={className}>
+      <Menu.Trigger ref={trigger} aria-label={label} title={label} className={className}>
         {children}
       </Menu.Trigger>
       <Menu.Portal>

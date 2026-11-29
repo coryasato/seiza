@@ -134,6 +134,13 @@ impl Preview {
     }
 }
 
+/// What Enter would do with `text` read whole, never as a part still being
+/// typed: an editor's line (the group editor's), which is whole as made,
+/// so a refusal the bar holds back while a name is typed is said.
+pub fn verdict(text: &str, catalog: Option<&Catalog>) -> Preview {
+    preview(text, catalog, false, false)
+}
+
 /// The completion of `text` with its caret at `caret` (UTF-16), against
 /// the open file (`None`: none is open).
 pub fn complete(text: &str, caret: usize, catalog: Option<&Catalog>) -> Completion {
@@ -1205,6 +1212,17 @@ mod tests {
 
     fn at_end(text: &str) -> Completion {
         complete(text, text.encode_utf16().count(), Some(&catalog()))
+    }
+
+    #[test]
+    fn a_line_read_whole_says_what_the_bar_holds_back() {
+        // `ma` could still become `mag`: the bar waits, read whole it's no
+        // column the file has.
+        assert_eq!(at_end("group ma").preview.kind, "typing");
+        let whole = verdict("group ma", Some(&catalog()));
+        assert_eq!(whole.kind, "refused");
+        assert!(whole.text.is_some());
+        assert_eq!(verdict("group magType", Some(&catalog())).kind, "command");
     }
 
     fn labels(completion: &Completion) -> Vec<&str> {

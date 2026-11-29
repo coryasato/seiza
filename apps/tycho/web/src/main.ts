@@ -9,6 +9,10 @@ import init, {
   complete,
   filter_line,
   filter_bins,
+  group_line,
+  group_periods,
+  group_words,
+  line_preview,
   copy,
   find,
   find_step,
@@ -41,7 +45,7 @@ import { createBridge } from '@seiza/duckdb/bridge';
 // when its row is pressed.
 import sampleUrl from '../../data/gcat.parquet?url';
 import { askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, slotCanvas } from './frame/core.ts';
-import { type Completion, frameSink, type RowValues } from './frame/state.ts';
+import { type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues } from './frame/state.ts';
 // The page's other weights (the canvas draws Regular alone), the same
 // release of Plex Sans as the UI face; fetched after the first frame.
 import mediumUrl from './fonts/IBMPlexSans-Medium.woff2?url';
@@ -119,6 +123,11 @@ const hydrate = () => {
     complete: (text, caret) => complete(text, caret) as Completion,
     filter_line: (column, op, values) => filter_line(column, op, values) ?? null,
     filter_bins: (column, op, values) => filter_bins(column, op, values) ?? null,
+    group_line: (keys, periods, functions, of) => group_line(keys, periods, functions, of) ?? null,
+    // Typed by the crate (`group_editor::PeriodWords`, `EditorWords`).
+    line_preview: (text) => line_preview(text) as Completion['preview'],
+    group_periods: (column) => group_periods(column) as PeriodWords[] | null,
+    group_words: (rows) => group_words(rows ?? undefined) as GroupWords,
     back_to,
     cancel_question,
     // Typed by the crate (`row::RowValues`).

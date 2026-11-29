@@ -23,10 +23,10 @@
 //! [`plan`] checks the steps against the open file, all or none;
 //! [`complete`] says what's being typed and what matches.
 
-mod complete;
+pub(crate) mod complete;
 pub mod plan;
 
-pub use complete::{Completion, Item, Part, Preview, complete};
+pub use complete::{Completion, Item, Part, Preview, complete, verdict};
 pub use plan::{Catalog, Checked, Plan, Refusal, plan};
 
 use crate::catalog::{self, Entry};
@@ -398,6 +398,54 @@ pub fn filter_line(
         quote(&info.name),
         values_written(op, &values)
     ))
+}
+
+/// The command a group editor's fields make (Grouping 4): its keys, each
+/// column `columns`' index and its period as the grammar spells it, and its
+/// values beside the count, each a function and its column's index. The
+/// count is always a grouping's first value: written first when others
+/// follow it (`group launch_date by year, country count sum(mass_kg)`),
+/// left out alone (`group country`). None with no key, or a column, a
+/// period, or a function the grammar hasn't; the plan checks the rest (a
+/// period a column doesn't take, a function its column's type doesn't).
+pub fn group_editor_line(
+    columns: &[seiza_duckdb::sql::ColumnInfo],
+    keys: &[(usize, Option<&str>)],
+    values: &[(&str, usize)],
+) -> Option<String> {
+    if keys.is_empty() {
+        return None;
+    }
+    let keys = keys
+        .iter()
+        .map(|&(column, period)| {
+            let name = &columns.get(column)?.name;
+            let period = match period {
+                Some(period) => Some(Period::read(period)?),
+                None => None,
+            };
+            Some(key_written(name, period, " by "))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut summaries = Vec::new();
+    for &(function, column) in values {
+        let function = function.to_ascii_lowercase();
+        if !crate::group::Summary::FUNCTIONS.contains(&function.as_str()) {
+            return None;
+        }
+        let name = &columns.get(column)?.name;
+        summaries.push(
+            SummaryWritten {
+                function,
+                column: Some(Name::bare(name.clone())),
+            }
+            .written(),
+        );
+    }
+    if !summaries.is_empty() {
+        summaries.insert(0, "count".into());
+    }
+    Some(group_line(&keys, &summaries))
 }
 
 /// A value as a command writes it: text quoted where it needs to be
@@ -1771,6 +1819,8 @@ pub fn quote(name: &str) -> String {
             .any(|c| c.is_whitespace() || c == '"' || c == ',' || OP_SYMBOLS.contains(&c))
         || name.starts_with('{')
         || name.ends_with('?')
+        // `weight(kg)` or `count` bare opens `group`'s summaries.
+        || starts_summary(name)
         || word(WORDS)
         || runs().any(|verb| verb.eq_ignore_ascii_case(name))
         || LATER
@@ -2231,6 +2281,48 @@ mod tests {
     }
 
     #[test]
+    fn the_group_editors_lines_read_back_as_its_fields() {
+        let key = |column: &str, period: Option<Period>| KeyWritten {
+            column: Name::bare(column),
+            period,
+        };
+        let summary = |function: &str, column: Option<&str>| SummaryWritten {
+            function: function.into(),
+            column: column.map(Name::bare),
+        };
+        let columns = [
+            seiza_duckdb::sql::ColumnInfo::new("launch_date", "DATE"),
+            seiza_duckdb::sql::ColumnInfo::new("country", "VARCHAR"),
+            seiza_duckdb::sql::ColumnInfo::new("mass kg", "DOUBLE"),
+        ];
+        let line = |keys: &[(usize, Option<&str>)], values: &[(&str, usize)]| {
+            group_editor_line(&columns, keys, values)
+        };
+        // Grouping 4's, and Pivot 2's with the count alone.
+        assert_eq!(
+            line(&[(0, Some("year")), (1, None)], &[("sum", 2)]).as_deref(),
+            Some(r#"group launch_date by year, country count sum("mass kg")"#)
+        );
+        assert_eq!(line(&[(1, None)], &[]).as_deref(), Some("group country"));
+        assert_eq!(
+            typed(&line(&[(0, Some("year")), (1, None)], &[("sum", 2), ("count", 1)]).unwrap()),
+            Step::Group {
+                keys: vec![key("launch_date", Some(Period::Year)), key("country", None)],
+                summaries: vec![
+                    summary("count", None),
+                    summary("sum", Some("mass kg")),
+                    summary("count", Some("country")),
+                ],
+            }
+        );
+        // Nothing to group by, or what the grammar hasn't.
+        assert_eq!(line(&[], &[]), None);
+        assert_eq!(line(&[(3, None)], &[]), None);
+        assert_eq!(line(&[(0, Some("decade"))], &[]), None);
+        assert_eq!(line(&[(1, None)], &[("mode", 2)]), None);
+    }
+
+    #[test]
     fn filter_lines() {
         assert_eq!(typed("filter mag >= 4.5"), filter("mag", Op::Ge, &["4.5"]));
         // The operator against its column, or its value, or both.
@@ -2660,10 +2752,28 @@ mod tests {
             "a,b",
             "日付",
             "a>=b",
+            "weight(kg)",
+            "count",
         ] {
             assert_eq!(
                 parse(&format!("pin {}", quote(name))),
                 pin(name),
+                "{name:?}"
+            );
+        }
+        // A name a summary's shape is a key once quoted, never a summary.
+        assert_eq!(quote("weight(kg)"), "\"weight(kg)\"");
+        assert_eq!(quote("count"), "\"count\"");
+        for name in ["weight(kg)", "count", "sum(x)"] {
+            assert_eq!(
+                typed(&format!("group {}", quote(name))),
+                Step::Group {
+                    keys: vec![KeyWritten {
+                        column: Name::bare(name),
+                        period: None,
+                    }],
+                    summaries: Vec::new(),
+                },
                 "{name:?}"
             );
         }

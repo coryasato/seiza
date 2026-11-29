@@ -22,6 +22,7 @@ import { ColumnsButton, ColumnsPanel, useColumnsOpen } from './columns.tsx';
 import { Icon, Logo } from './icons.tsx';
 import { LogButton, LogPanel } from './log.tsx';
 import { Menus } from './menus.tsx';
+import { GroupEditor } from './group.tsx';
 import { Toolbar } from './toolbar.tsx';
 import { getState, INITIAL, subscribe, type FrameState, type Line } from './state.ts';
 import { TopBarViews } from './views.tsx';
@@ -290,6 +291,7 @@ export function Frame() {
       <ColumnsPanel state={state} />
       <LogPanel state={state} />
       <Menus state={state} />
+      <GroupEditor state={state} />
       <StatusBar state={state} />
       <Haze />
     </>

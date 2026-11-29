@@ -323,6 +323,32 @@ export interface FrameState {
   tasks: TaskFacts[];
 }
 
+/** A period in a group editor key's list (`crate/src/group_editor.rs`,
+ *  `PeriodWords`). */
+export interface PeriodWords {
+  /** As the grammar spells it: `year`. */
+  period: string;
+  /** `by year`. */
+  label: string;
+  /** Beside it: why the suggested one is first, or a cycle's range; empty
+   *  for none. */
+  detail: string;
+  /** A weekday or an hour, after a separator. */
+  cyclic: boolean;
+  /** The one the column's range suggests: a key starts on it. */
+  suggested: boolean;
+}
+
+/** The group editor's words (`crate/src/group_editor.rs`, `EditorWords`). */
+export interface GroupWords {
+  /** The count's row: "count of rows". */
+  count: string;
+  /** The functions a value takes beside the count. */
+  functions: { function: string; label: string; takes: ColumnType[] }[];
+  /** "Reads the 29,118 rows in view, and opens as a view of its own." */
+  reads: string;
+}
+
 /** What `App.complete` returns (`crate/src/command/complete.rs`). */
 export interface Completion {
   /** What the caret is in: a filter's `operator` and `value`, a sort's

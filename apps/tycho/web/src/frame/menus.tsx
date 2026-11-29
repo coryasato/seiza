@@ -35,10 +35,11 @@
 import { Drawer } from '@base-ui/react/drawer';
 import { Menu } from '@base-ui/react/menu';
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, groupRows, openBarWith, openRow, rowValues, showProfile, subscribeFind } from './core.ts';
+import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, groupRows, openRow, rowValues, showProfile, subscribeFind } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
 import { type ColumnFacts, type FrameState, subscribePress, type TablePress } from './state.ts';
+import { openGroupEditor } from './group.tsx';
 import { openFilterEditor } from './toolbar.tsx';
 
 /** What a menu is anchored to: an element (a row of the column list), or a
@@ -189,7 +190,7 @@ function sortItems(column: ColumnFacts, sortable: boolean): Item[] {
 
 /** A column's items, in Columns 1's places: its sort either way, "Filter
  *  this column" (the filter editor on it, which takes focus), "Group by
- *  this column" (the command bar on `group <column>`), and "Find
+ *  this column" (the group editor on it, which takes focus), and "Find
  *  duplicates" (`duplicates <column>`), then Pin or
  *  Unpin, Hide, and Fit, then "Show its profile" (the column list opened on
  *  it, focus on its row); a hidden column's only Show and its profile (it
@@ -205,9 +206,7 @@ function columnItems(column: ColumnFacts, sortable: boolean, anchor: Anchor, fil
     ...(sorts.length ? [sorts] : []),
     [
       { icon: 'filter', label: 'Filter this column…', focuses: true, run: () => openFilterEditor(column.index, back()) },
-      // The bar on `group <column>` until the group editor (its board,
-      // Grouping 4) is built: it asks for the rest, as the editor will.
-      { icon: 'group', label: 'Group by this column…', focuses: true, run: () => openBarWith(`group ${column.typed} `) },
+      { icon: 'group', label: 'Group by this column…', focuses: true, run: () => openGroupEditor(column.index, back()) },
       { icon: 'search', label: 'Find duplicates', run: () => act(`duplicates ${column.typed}`) },
     ],
     [

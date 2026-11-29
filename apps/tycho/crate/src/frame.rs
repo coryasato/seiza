@@ -755,6 +755,77 @@ mod web {
         })
     }
 
+    /// The group editor's command (`crate::command::group_editor_line`):
+    /// its keys, each column `keys[i]` (its index) by `periods[i]` (empty
+    /// for none), and its values beside the count, each `functions[i]` of
+    /// column `of[i]`; null with no file open, no key, or what the grammar
+    /// hasn't. At once, as `filter_line` is.
+    #[wasm_bindgen]
+    pub fn group_line(
+        keys: Vec<u32>,
+        periods: Vec<String>,
+        functions: Vec<String>,
+        of: Vec<u32>,
+    ) -> Option<String> {
+        CATALOG.with_borrow(|catalog| {
+            let view = &catalog.as_ref()?.view;
+            let keys: Vec<(usize, Option<&str>)> = keys
+                .iter()
+                .enumerate()
+                .map(|(at, &column)| {
+                    let period = periods
+                        .get(at)
+                        .map(String::as_str)
+                        .filter(|p| !p.is_empty());
+                    (column as usize, period)
+                })
+                .collect();
+            let values: Vec<(&str, usize)> = functions
+                .iter()
+                .zip(&of)
+                .map(|(function, &column)| (function.as_str(), column as usize))
+                .collect();
+            crate::command::group_editor_line(view.columns(), &keys, &values)
+        })
+    }
+
+    /// What Enter would do with `text` read whole (`crate::command::verdict`):
+    /// an editor's line, made whole, whose refusal is said rather than held
+    /// back as the bar's is while its last name is typed. At once.
+    #[wasm_bindgen]
+    pub fn line_preview(text: String) -> JsValue {
+        CATALOG.with_borrow(|catalog| json(&crate::command::verdict(&text, catalog.as_ref())))
+    }
+
+    /// The periods column `column` (its index) takes, as a group editor's
+    /// key lists them (`crate::group_editor::PeriodWords`): the one its
+    /// profiled range suggests first; empty for a column that isn't a date
+    /// or a time, or none with no file open. At once.
+    #[wasm_bindgen]
+    pub fn group_periods(column: u32) -> JsValue {
+        CATALOG.with_borrow(|catalog| {
+            let Some(catalog) = catalog.as_ref() else {
+                return JsValue::NULL;
+            };
+            let Some(info) = catalog.view.columns().get(column as usize) else {
+                return JsValue::NULL;
+            };
+            let span = catalog.spans.get(&info.name).copied();
+            json(&crate::group_editor::periods(info, span))
+        })
+    }
+
+    /// The group editor's words (`crate::group_editor::EditorWords`): its
+    /// count's row, its values' functions, and what it reads, `rows` the
+    /// rows in view where they're counted. At once.
+    #[wasm_bindgen]
+    pub fn group_words(rows: Option<f64>) -> JsValue {
+        json(&crate::group_editor::EditorWords::of(
+            rows.filter(|rows| rows.is_finite() && *rows >= 0.0)
+                .map(|rows| rows as u64),
+        ))
+    }
+
     /// The filter editor's bars: for each of the profile's bins of column
     /// `column` (its index), 1 where the filter `op` `values` (as typed)
     /// keeps some of it, else 0 (`crate::preview::keeps`); null with no

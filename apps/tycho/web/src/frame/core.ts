@@ -1,4 +1,4 @@
-import { type Completion, getState, type RowValues, subscribe } from './state.ts';
+import { type Completion, getState, type GroupWords, type PeriodWords, type RowValues, subscribe } from './state.ts';
 
 /**
  * What the frame does before React and without it: plain TypeScript in the
@@ -29,6 +29,20 @@ export interface App {
    *  the filter `op` `values` (as typed) keeps some of it; null with no
    *  bins read of the rows in view, or nothing yet to mark. */
   filter_bins(column: number, op: string, values: string[]): Uint8Array | null;
+  /** At once: the group editor's command, its keys each column `keys[i]`
+   *  (its index) by `periods[i]` (empty for none), its values beside the
+   *  count each `functions[i]` of column `of[i]`; null with no file open,
+   *  no key, or what the grammar hasn't. */
+  group_line(keys: Uint32Array, periods: string[], functions: string[], of: Uint32Array): string | null;
+  /** At once: what Enter would do with `text` read whole (an editor's
+   *  line), its refusal said where the bar would hold it back. */
+  line_preview(text: string): Completion['preview'];
+  /** At once: the periods column `column` (its index) takes, as a key's
+   *  list reads them, the suggested one first; null with no file open. */
+  group_periods(column: number): PeriodWords[] | null;
+  /** At once: the group editor's words, `rows` the rows in view where
+   *  they're counted. */
+  group_words(rows: number | null | undefined): GroupWords;
   /** The log's way back on an entry. */
   back_to(entry: number): void;
   /** Escape in the bar while a question is out: it's canceled. */

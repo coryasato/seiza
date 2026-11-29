@@ -585,3 +585,11 @@ No results note: Tycho records no measurements.
 - **A grouping leaves the command bar open:** it answers as a question does (`asking`, then `answer`), so the bar stays on its answer after `group`, and a check that types the next command must close it first. Whether it closes once the view opens is the task component's (Task 1).
 - **Firefox's smoke fails on master too:** a hydration mismatch on the first screen's input (`caret-color: transparent` on it before React hydrates), 3 of 3 on the dev server, so the views list didn't cause it.
 
+
+## M17 part D: the grouped view, the group editor, and duplicates, in the DOM (2026-11-29)
+
+No results note: Tycho records no measurements.
+
+**Surprises:**
+- **The bar's preview hides a refusal an editor needs to say:** it reads a line whose caret ends in a name that more typing could change (`group ma`, `group "launch_date (year)"`) as still being typed and says nothing, so the group editor, opened in a grouped view, greyed out Group without a reason. An editor's line is whole as made, so it's read with the plan's verdict instead (`App.line_preview`); the filter editor never met it, since its line ends in a value the completion lists nothing for. (D2)
+- **A grouping's count can't be one of its values:** Grouping 4 draws "count of rows" as a value with a select and a remove, but every grouping stores its count first whatever is asked, so the editor's count is a fixed row; the board was drawn before the grouping's SQL was. (D2)
