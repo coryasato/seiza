@@ -361,6 +361,9 @@ const ALL_ROWS_KEY: &str = "__tycho_g";
 /// subquery's name: under [`ALL_ROWS_KEY`]'s prefix, so no key or column
 /// of the source's can be named alike (a key named `k` or `g` would be).
 const ALL_ROWS_KEEP: &str = "__tycho_gk";
+/// What a grouping's stored table is paged by (`crate::table::Stored`): no
+/// column of it may be named so.
+const STORED_ROW: &str = "rowid";
 const ALL_ROWS_GROUPS: &str = "__tycho_gs";
 
 /// A grouping: `group launch_date by year, orbit sum(mass_kg)` over the
@@ -459,6 +462,14 @@ impl Grouping {
         }
         let condition =
             where_sql(&self.filters, source).map_err(|(_, why)| GroupRefused::Filter(why))?;
+        // A stored table's `rowid` is how its groups are paged: a column
+        // of that name would hide it.
+        if let Some(name) = names
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(STORED_ROW))
+        {
+            return Err(GroupRefused::Reserved(name.clone()));
+        }
         Ok(Checked {
             keys,
             summaries,
@@ -497,9 +508,25 @@ impl Grouping {
         ))
     }
 
-    /// Its stored table's count of the rows it grouped, to check against
-    /// the rows in view: past about 2.1 GiB of in-memory tables DuckDB-Wasm
-    /// can store fewer rows than it was given and say nothing.
+    /// The count of the rows it groups (`n`): the rows in view of `scan`
+    /// under its filters, read when the view it's made of hasn't counted
+    /// them yet (its filters' index still being built), so its stored
+    /// count is checked all the same.
+    pub fn rows_sql(&self, scan: Scan, source: &[ColumnInfo]) -> Result<String, GroupRefused> {
+        let checked = self.check(source)?;
+        let scan = match &checked.condition {
+            Some(condition) => scan.filtered(Some(condition.clone())),
+            None => scan,
+        };
+        Ok(format!("SELECT count(*) AS n FROM ({})", scan.kept("1")))
+    }
+
+    /// What its stored table holds, in one row: its groups (`groups`),
+    /// the rows it grouped (`n`, to check against the rows in view: past
+    /// about 2.1 GiB of in-memory tables DuckDB-Wasm can store fewer rows
+    /// than it was given and say nothing), and the groups of more than one
+    /// row and their rows (`keys`, `repeated`: `duplicates`' answer, read
+    /// by [`Stored::read`]).
     pub fn stored_rows_sql(
         &self,
         table: &str,
@@ -507,7 +534,9 @@ impl Grouping {
     ) -> Result<String, GroupRefused> {
         let count = quote_identifier(&self.count_column(source)?);
         Ok(format!(
-            "SELECT CAST(coalesce(sum({count}), 0) AS BIGINT) AS n FROM {table}"
+            "SELECT count(*) AS groups, CAST(coalesce(sum({count}), 0) AS BIGINT) AS n, \
+             count(*) FILTER ({count} > 1) AS keys, \
+             CAST(coalesce(sum({count}) FILTER ({count} > 1), 0) AS BIGINT) AS repeated FROM {table}"
         ))
     }
 
@@ -690,8 +719,8 @@ fn unique(names: Vec<String>) -> Vec<String> {
 }
 
 /// The catalog's `duplicates`: the keys of one or more columns that
-/// repeat. Listed in `catalog::ENTRIES` once the grammar reads a part of
-/// several columns.
+/// repeat, listed in `catalog::ENTRIES`; the grammar reads it as a step of
+/// its own (`command::Step::Duplicates`), since it takes several columns.
 pub const DUPLICATES: Entry = Entry {
     which: Which::Duplicates,
     name: "duplicates",
@@ -750,6 +779,29 @@ pub fn duplicates_sql(
          FROM ({}) WHERE {count} > 1",
         grouped_sql(&checked, scan)
     ))
+}
+
+/// What a stored grouping holds ([`Grouping::stored_rows_sql`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stored {
+    pub groups: u64,
+    /// The rows it grouped.
+    pub rows: u64,
+    /// Its groups of more than one row, and their rows.
+    pub repeated: Repeated,
+}
+
+impl Stored {
+    pub fn read(result: &QueryResult) -> Result<Self, Unreadable> {
+        Ok(Self {
+            groups: count(result, 0, 0)?,
+            rows: count(result, 0, 1)?,
+            repeated: Repeated {
+                keys: count(result, 0, 2)?,
+                rows: count(result, 0, 3)?,
+            },
+        })
+    }
 }
 
 /// What `duplicates` found.
@@ -966,6 +1018,38 @@ mod tests {
         let zoned = vec![column("t", "TIMESTAMP WITH TIME ZONE")];
         let grouping = Grouping::new(vec![Key::by("t", Period::Hour)], Vec::new(), Vec::new());
         assert_eq!(grouping.columns(&zoned).unwrap()[0].name, "t (hour, UTC)");
+    }
+
+    #[test]
+    fn a_column_named_rowid_is_refused_and_the_rows_are_counted() {
+        let mut source = gcat();
+        source.push(column("RowId", "BIGINT"));
+        let grouping = Grouping::new(vec![Key::column("RowId")], Vec::new(), Vec::new());
+        assert_eq!(
+            grouping.columns(&source).unwrap_err().to_string(),
+            "Its column RowId has a name the grouping keeps for itself."
+        );
+        // A summary of it is named for its function: no clash.
+        let summed = Grouping::new(
+            vec![Key::column("orbit")],
+            vec![Summary::Sum("RowId".into())],
+            Vec::new(),
+        );
+        assert!(summed.columns(&source).is_ok());
+        let filtered = Grouping::new(
+            vec![Key::column("orbit")],
+            Vec::new(),
+            vec![filter(
+                "object_type",
+                Op::Eq,
+                Values::One(Value::Text("Payload".into())),
+            )],
+        );
+        let sql = filtered
+            .rows_sql(Scan::parquet("tycho/gcat.parquet", 71_431), &source)
+            .unwrap();
+        assert!(sql.starts_with("SELECT count(*) AS n FROM ("), "{sql}");
+        assert!(sql.contains("Payload"), "{sql}");
     }
 
     #[test]

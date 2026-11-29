@@ -61,6 +61,11 @@ pub struct FrameView {
     /// Each column's null share, by name, where it has nulls and the share
     /// is known of every row in view: "0.3% null".
     pub null_shares: std::rc::Rc<std::collections::BTreeMap<String, String>>,
+    /// The open file's views, the list's order (`crate::views`); empty with
+    /// none open.
+    pub views: Vec<crate::views::ViewFacts>,
+    /// The slow tasks, the running one first (`crate::task`).
+    pub tasks: Vec<crate::task::TaskFacts>,
 }
 
 /// What the toolbar shows of the view (`web/src/frame/state.ts`,
@@ -595,6 +600,8 @@ mod web {
             ("find", json(&view.find)),
             ("profiles", json(&view.profiles.as_ref())),
             ("nullShares", json(&*view.null_shares)),
+            ("views", json(&view.views)),
+            ("tasks", json(&view.tasks)),
         ])
     }
 
@@ -839,6 +846,54 @@ mod web {
         }));
     }
 
+    /// The views list's row: view `id` shown.
+    #[wasm_bindgen]
+    pub fn view_show(id: u32) {
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.switch_view(id, window, cx);
+        }));
+    }
+
+    /// The views list's rename, in the row: view `id` named `name`.
+    #[wasm_bindgen]
+    pub fn view_rename(id: u32, name: String) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.rename_view(id, &name, cx)
+        }));
+    }
+
+    /// The views list's duplicate of view `id`, shown.
+    #[wasm_bindgen]
+    pub fn view_duplicate(id: u32) {
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.duplicate_view(id, window, cx)
+        }));
+    }
+
+    /// The views list's "+": a new view of all rows, shown.
+    #[wasm_bindgen]
+    pub fn view_new() {
+        send(on_workbench(|workbench, window, cx| {
+            workbench.new_rows_view(window, cx)
+        }));
+    }
+
+    /// The views list's close of view `id`.
+    #[wasm_bindgen]
+    pub fn view_close(id: u32) {
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.close_view(id, window, cx)
+        }));
+    }
+
+    /// A task's Stop: task `id` cancelled, a new view's closed with it.
+    #[wasm_bindgen]
+    pub fn task_stop(id: u32) {
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.stop_task(id, window, cx)
+        }));
+    }
+
     /// The first screen's sample row, pressed at `at`.
     #[wasm_bindgen]
     pub fn open_sample(at: f64) {
@@ -929,6 +984,7 @@ mod tests {
             loading: false,
             lines: Default::default(),
             spans: Default::default(),
+            building: None,
         };
         plan(&steps, &catalog)
             .unwrap_or_else(|why| panic!("{line}: {why:?}"))

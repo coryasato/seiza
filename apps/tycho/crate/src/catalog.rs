@@ -138,6 +138,7 @@ pub const ENTRIES: &[Entry] = &[
         answers: Answers::Log,
         example: "distinct owner",
     },
+    crate::group::DUPLICATES,
 ];
 
 /// The entry named `word`, without regard to case.
@@ -443,12 +444,17 @@ mod tests {
     #[test]
     fn the_first_entries_are_named_and_typed() {
         let names: Vec<&str> = ENTRIES.iter().map(|entry| entry.name).collect();
-        assert_eq!(names, ["top", "nulls", "distinct"]);
+        assert_eq!(names, ["top", "nulls", "distinct", "duplicates"]);
         assert_eq!(entry("TOP").map(|entry| entry.which), Some(Which::Top));
         assert_eq!(entry("group"), None);
         assert_eq!(named("top").count_part(), Some((5, 50)));
         assert_eq!(named("nulls").count_part(), None);
-        assert!(ENTRIES.iter().all(|entry| entry.answers == Answers::Log));
+        assert!(
+            ENTRIES
+                .iter()
+                .all(|entry| entry.answers == Answers::Log || entry.which == Which::Duplicates)
+        );
+        assert_eq!(named("duplicates").answers, Answers::LogAndView);
         assert!(ENTRIES.iter().all(|entry| entry.takes(Kind::Boolean)));
         assert_eq!(
             named("nulls").refusal("mag", Kind::Number),

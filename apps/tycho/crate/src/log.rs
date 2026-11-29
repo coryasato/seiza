@@ -11,6 +11,13 @@
 //! A drag in the table is an entry in words with no command line ("Moved
 //! mag after time"), a run of resizes of one column one entry; a pin the
 //! table made is the entry `pin x`, from a click.
+//!
+//! The log is one list across the file's views (`crate::views`), each
+//! entry in the view its step was taken in, and each view with a current
+//! entry of its own: `undo` goes back through the shown view's steps, and
+//! `undo` of the step that opened a view closes it, back to the view it
+//! came from (`docs/DECISIONS.md`, "Scope", 2026-11-27). An entry of a view
+//! closed since has no way back.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,6 +27,7 @@ use serde::Serialize;
 use crate::command::{list, quote};
 use crate::dataset::format_count;
 use crate::view::{Controller, ViewState};
+use crate::views::{ALL_ROWS, ViewId};
 
 /// Wall-clock ms since the epoch, an entry's time; 0 natively.
 pub fn now() -> f64 {
@@ -162,10 +170,15 @@ pub struct Entry {
     /// back (a refusal, an answer).
     pub view: Option<ViewState>,
     /// The entry current when it was taken, whose state it started from:
-    /// where `undo` goes from it. None for the opening and for an entry
-    /// with no state.
+    /// where `undo` goes from it. None for the opening, for a view's first
+    /// entry, and for an entry with no state.
     from: Option<usize>,
     kind: Kind,
+    /// The view its step was taken in (or opened).
+    pub view_id: ViewId,
+    /// For the step that opened its view, the view it came from: `undo`
+    /// of it closes its view and goes back there.
+    pub came_from: Option<ViewId>,
 }
 
 /// Where `undo` or the way back would go: an entry with a state. Nothing
@@ -175,6 +188,22 @@ pub struct Target {
     pub index: usize,
     pub view: ViewState,
     pub words: String,
+    /// The view whose state it is: shown before it's given back.
+    pub view_id: ViewId,
+}
+
+/// What `undo` does in the shown view.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Undo {
+    /// Gives an entry's state back.
+    To(Box<Target>),
+    /// The shown view's first step opened it: it closes, and `to`, the
+    /// view it came from, is shown. `words` are the step's.
+    Close {
+        view: ViewId,
+        to: ViewId,
+        words: String,
+    },
 }
 
 /// An entry as the page draws it (`web/src/frame/state.ts`, `LogEntry`).
@@ -193,6 +222,8 @@ pub struct EntryView {
     pub at: f64,
     /// It has a way back.
     pub back: bool,
+    /// The view its step was taken in.
+    pub view: ViewId,
 }
 
 /// The log as the page draws it, compared by its revision.
@@ -212,8 +243,14 @@ impl PartialEq for LogView {
 #[derive(Debug, Default)]
 pub struct Log {
     entries: Vec<Entry>,
-    /// The entry whose state is shown.
-    current: Option<usize>,
+    /// Each open view's entry whose state it shows.
+    currents: Vec<(ViewId, usize)>,
+    /// The view shown: whose current entry [`Log::current`] is, and where
+    /// a step is taken.
+    showing: ViewId,
+    /// The views closed since the file opened: their entries have no way
+    /// back.
+    closed: Vec<ViewId>,
     next_id: u32,
     revision: u64,
     shown: RefCell<Option<LogView>>,
@@ -223,7 +260,9 @@ impl Log {
     /// Starts again with a file's opening: `open <name>`, as a record.
     pub fn open(&mut self, name: &str, view: &Controller, origin: Origin, at: f64) {
         self.entries.clear();
-        self.current = None;
+        self.currents.clear();
+        self.closed.clear();
+        self.showing = ALL_ROWS;
         self.push(
             Some(format!("open {}", quote(name))),
             format!("Opened {name}"),
@@ -261,8 +300,96 @@ impl Log {
     pub fn clear(&mut self) {
         if !self.entries.is_empty() {
             self.entries.clear();
-            self.current = None;
+            self.currents.clear();
+            self.closed.clear();
+            self.showing = ALL_ROWS;
             self.changed();
+        }
+    }
+
+    /// View `id` is shown: its entries are current from now on.
+    pub fn show(&mut self, id: ViewId) {
+        if self.showing != id {
+            self.showing = id;
+            self.changed();
+        }
+    }
+
+    /// The view shown.
+    pub fn shown(&self) -> ViewId {
+        self.showing
+    }
+
+    /// The step that opened view `id`, made from view `came_from`, whose
+    /// state is `view`: the view's first entry, current there, and shown.
+    /// Its id.
+    #[expect(clippy::too_many_arguments, reason = "an entry's every field")]
+    pub fn opened(
+        &mut self,
+        id: ViewId,
+        came_from: ViewId,
+        command: Option<String>,
+        words: String,
+        reply: Reply,
+        origin: Origin,
+        at: f64,
+        view: ViewState,
+    ) -> u32 {
+        self.showing = id;
+        self.push(command, words, reply, origin, at, Some(view));
+        if let Some(last) = self.entries.last_mut() {
+            last.came_from = Some(came_from);
+            last.from = None;
+        }
+        self.next_id - 1
+    }
+
+    /// Entry `id`, a note asked in view `came_from` (`duplicates`'), opened
+    /// view `view` once its answer came: it moves into that view with
+    /// `state` and `reply`, its first entry and current there, where it
+    /// is in the list.
+    pub fn adopt(
+        &mut self,
+        id: u32,
+        view: ViewId,
+        came_from: ViewId,
+        state: ViewState,
+        reply: Reply,
+    ) {
+        let Some(index) = self.entries.iter().position(|entry| entry.id == id) else {
+            return;
+        };
+        let entry = &mut self.entries[index];
+        entry.view_id = view;
+        entry.came_from = Some(came_from);
+        entry.from = None;
+        entry.view = Some(state);
+        entry.reply = reply;
+        self.set_current(view, index);
+        self.changed();
+    }
+
+    /// View `id` closed: its entries keep their words, with no way back.
+    pub fn close_view(&mut self, id: ViewId) {
+        self.currents.retain(|&(view, _)| view != id);
+        if !self.closed.contains(&id) {
+            self.closed.push(id);
+        }
+        self.changed();
+    }
+
+    /// The shown view's current entry's index.
+    fn current_index(&self) -> Option<usize> {
+        self.currents
+            .iter()
+            .find(|&&(view, _)| view == self.showing)
+            .map(|&(_, index)| index)
+    }
+
+    fn set_current(&mut self, view: ViewId, index: usize) {
+        match self.currents.iter_mut().find(|(id, _)| *id == view) {
+            Some(current) => current.1 = index,
+            None => self.currents.push((view, index)),
         }
     }
 
@@ -328,7 +455,7 @@ impl Log {
                 changed = true;
             }
         }
-        // Where `undo` and the current entry go: past the refused ones.
+        // Where `undo` and the current entries go: past the refused ones.
         let past = |entries: &[Entry], mut at: Option<usize>| {
             while let Some(index) = at
                 && entries[index].view.is_none()
@@ -341,7 +468,11 @@ impl Log {
             let from = past(&self.entries, self.entries[index].from);
             self.entries[index].from = from;
         }
-        self.current = past(&self.entries, self.current);
+        let currents = std::mem::take(&mut self.currents);
+        self.currents = currents
+            .into_iter()
+            .filter_map(|(view, index)| Some((view, past(&self.entries, Some(index))?)))
+            .collect();
         if changed {
             self.changed();
         }
@@ -370,9 +501,10 @@ impl Log {
         at: f64,
         view: Option<ViewState>,
     ) {
-        let from = view.as_ref().and(self.current);
+        let from = view.as_ref().and(self.current_index());
         if view.is_some() {
-            self.current = Some(self.entries.len());
+            let index = self.entries.len();
+            self.set_current(self.showing, index);
         }
         self.entries.push(Entry {
             id: self.next_id,
@@ -384,6 +516,8 @@ impl Log {
             view,
             from,
             kind: Kind::Step,
+            view_id: self.showing,
+            came_from: None,
         });
         self.next_id += 1;
         self.changed();
@@ -426,7 +560,9 @@ impl Log {
         }
         if let Some(index) = resized(before, after) {
             // A run of resizes of one column, nothing after it: one entry.
-            let last_is_current = self.current.is_some_and(|at| at + 1 == self.entries.len());
+            let last_is_current = self
+                .current_index()
+                .is_some_and(|at| at + 1 == self.entries.len());
             if let Some(last) = self.entries.last_mut()
                 && let Kind::Width { index: run, from } = last.kind
                 && run == index
@@ -476,31 +612,56 @@ impl Log {
         }
     }
 
-    /// Where `undo` goes: the entry the current one was taken from. None
-    /// if there's none (the opening is current).
+    /// Where `undo` goes in the shown view: the entry its current one was
+    /// taken from. None if there's none (the opening is current, or a
+    /// view's first step, which [`Log::undo`] closes).
     pub fn undo_target(&self) -> Option<Target> {
-        let current = self.current?;
-        self.target(self.entries[current].from?)
+        match self.undo()? {
+            Undo::To(target) => Some(*target),
+            Undo::Close { .. } => None,
+        }
     }
 
-    /// Where the way back on entry `id` goes. None if it has no state (or
-    /// isn't this file's).
+    /// What `undo` does in the shown view: the state its current entry
+    /// was taken from, or, for the step that opened it, the view closed.
+    /// None at the file's opening.
+    pub fn undo(&self) -> Option<Undo> {
+        let current = &self.entries[self.current_index()?];
+        match (current.from, current.came_from) {
+            (Some(from), _) => self.target(from).map(|target| Undo::To(Box::new(target))),
+            (None, Some(to)) => Some(Undo::Close {
+                view: current.view_id,
+                to,
+                words: current.words.clone(),
+            }),
+            (None, None) => None,
+        }
+    }
+
+    /// Where the way back on entry `id` goes. None if it has no state, its
+    /// view is closed, or it isn't this file's.
     pub fn back_target(&self, id: u32) -> Option<Target> {
         self.target(self.entries.iter().position(|entry| entry.id == id)?)
     }
 
     fn target(&self, index: usize) -> Option<Target> {
         let entry = &self.entries[index];
+        if self.closed.contains(&entry.view_id) {
+            return None;
+        }
         Some(Target {
             index,
             view: entry.view.clone()?,
             words: entry.words.clone(),
+            view_id: entry.view_id,
         })
     }
 
-    /// `target`'s entry is current: its state was given back. Adds no entry.
+    /// `target`'s entry is current in its view, and its view shown: its
+    /// state was given back. Adds no entry.
     pub fn go(&mut self, target: &Target) {
-        self.current = Some(target.index);
+        self.showing = target.view_id;
+        self.set_current(target.view_id, target.index);
         self.changed();
     }
 
@@ -508,8 +669,17 @@ impl Log {
         &self.entries
     }
 
+    /// The shown view's current entry.
     pub fn current(&self) -> Option<&Entry> {
-        self.current.map(|index| &self.entries[index])
+        self.current_index().map(|index| &self.entries[index])
+    }
+
+    /// View `id`'s current entry.
+    pub fn current_of(&self, id: ViewId) -> Option<&Entry> {
+        self.currents
+            .iter()
+            .find(|&&(view, _)| view == id)
+            .map(|&(_, index)| &self.entries[index])
     }
 
     fn changed(&mut self) {
@@ -520,8 +690,9 @@ impl Log {
     /// The log as the page draws it: built again only when it changed.
     pub fn view(&self) -> LogView {
         let revision = self.revision;
-        let current = self.current.map(|index| self.entries[index].id);
+        let current = self.current_index().map(|index| self.entries[index].id);
         let entries = &self.entries;
+        let closed = &self.closed;
         self.shown
             .borrow_mut()
             .get_or_insert_with(|| LogView {
@@ -546,7 +717,8 @@ impl Log {
                             },
                             origin: entry.origin,
                             at: entry.at,
-                            back: entry.view.is_some(),
+                            back: entry.view.is_some() && !closed.contains(&entry.view_id),
+                            view: entry.view_id,
                         })
                         .collect(),
                 ),
@@ -1203,5 +1375,130 @@ mod tests {
         // from it to the opening.
         assert_eq!(log.current_id(), Some(pin));
         assert_eq!(log.undo_target().unwrap().index, 0);
+    }
+
+    #[test]
+    fn one_list_across_views_and_undo_in_each() {
+        let mut log = Log::default();
+        let open = file();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        let pinned = arranged(&[1, 0, 2, 3], 1);
+        let pin = log.step(
+            Some("pin mag".into()),
+            "Pin mag".into(),
+            Reply::of(&pinned),
+            Origin::Typed,
+            1.0,
+            pinned.view(),
+        );
+        // `group place` opens view 1, from All rows.
+        let grouped = file();
+        let group = log.opened(
+            1,
+            ALL_ROWS,
+            Some("group place".into()),
+            "Group by place".into(),
+            Reply::Counting,
+            Origin::Typed,
+            2.0,
+            grouped.view(),
+        );
+        assert_eq!(log.shown(), 1);
+        assert_eq!(log.current_id(), Some(group));
+        let sorted = arranged(&[0, 1, 2, 3], 0);
+        let sort = log.step(
+            Some("sort mag".into()),
+            "Sort by mag".into(),
+            Reply::of(&sorted),
+            Origin::Typed,
+            3.0,
+            sorted.view(),
+        );
+        assert_eq!(log.entries()[3].view_id, 1);
+        // Back in All rows, its own current entry is the pin.
+        log.show(ALL_ROWS);
+        assert_eq!(log.current_id(), Some(pin));
+        assert_eq!(log.view().current, Some(pin));
+        assert_eq!(log.current_of(1).map(|entry| entry.id), Some(sort));
+        // A step in All rows goes from the pin, not from the grouped view.
+        assert_eq!(log.undo_target().unwrap().index, 0);
+        // In the grouped view, undo goes back through its own steps, then
+        // closes it.
+        log.show(1);
+        let target = log.undo_target().unwrap();
+        assert_eq!(target.view_id, 1);
+        log.go(&target);
+        assert_eq!(log.current_id(), Some(group));
+        assert_eq!(
+            log.undo(),
+            Some(Undo::Close {
+                view: 1,
+                to: ALL_ROWS,
+                words: "Group by place".into()
+            })
+        );
+        log.close_view(1);
+        log.show(ALL_ROWS);
+        assert_eq!(log.current_id(), Some(pin));
+        // Its entries stay, with no way back.
+        let entries = log.view().entries;
+        assert_eq!(entries.len(), 4);
+        assert!(!entries[2].back && !entries[3].back);
+        assert_eq!(entries[3].view, 1);
+        assert!(log.back_target(sort).is_none());
+        // The way back on another view's entry shows that view.
+        let other = log.opened(
+            2,
+            ALL_ROWS,
+            None,
+            "Duplicate All rows".into(),
+            Reply::of(&open),
+            Origin::Click,
+            4.0,
+            open.view(),
+        );
+        log.show(ALL_ROWS);
+        let target = log.back_target(other).unwrap();
+        log.go(&target);
+        assert_eq!(log.shown(), 2);
+        assert_eq!(log.current_id(), Some(other));
+        // A note that opened a view once answered (`duplicates`) is that
+        // view's first entry, where it is in the list.
+        log.show(ALL_ROWS);
+        let asked = log.note(
+            Some("duplicates place".into()),
+            "Find the repeated values of place".into(),
+            Reply::Asking("Finding…".into()),
+            Origin::Typed,
+            5.0,
+        );
+        log.adopt(
+            asked,
+            3,
+            ALL_ROWS,
+            open.view(),
+            Reply::Answer("2 values repeat".into()),
+        );
+        log.show(3);
+        assert_eq!(log.current_id(), Some(asked));
+        assert!(matches!(
+            log.undo(),
+            Some(Undo::Close {
+                view: 3,
+                to: ALL_ROWS,
+                ..
+            })
+        ));
+        assert!(
+            log.view()
+                .entries
+                .iter()
+                .any(|entry| entry.id == asked && entry.back && entry.view == 3)
+        );
+        // At the file's opening there's nothing to undo.
+        log.show(ALL_ROWS);
+        let target = log.undo_target().unwrap();
+        log.go(&target);
+        assert_eq!(log.undo(), None);
     }
 }

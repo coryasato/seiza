@@ -23,6 +23,10 @@
 //! clipboard through the bridge's writer, and a row's values are read for
 //! the Row tab (`Workbench::row_values`).
 
+#[cfg(target_family = "wasm")]
+mod tasks;
+mod viewing;
+
 use std::rc::Rc;
 
 use gpui_kit::*;
@@ -195,6 +199,10 @@ enum Load {
         view: Box<Controller>,
         /// A CSV's load, which runs on after its first rows show.
         csv: Option<CsvLoad>,
+        /// The file's views: the shown one's table and controller are
+        /// `table` and `view`, the others parked in theirs
+        /// (`viewing::Slot`).
+        views: crate::views::Views<viewing::Slot>,
     },
     Failed {
         name: SharedString,
@@ -571,6 +579,26 @@ pub struct Workbench {
     /// with nothing new does nothing (`sync_profile`).
     #[cfg(target_family = "wasm")]
     profile_seen: Option<ProfileSeen>,
+    /// The slow tasks, one running across views (`crate::task`), and what
+    /// each sends (`tasks::Works`).
+    tasks: crate::task::Tasks,
+    #[cfg(target_family = "wasm")]
+    works: tasks::Works,
+    /// The views and tasks last published to `globalThis.__tychoViews`.
+    #[cfg(target_family = "wasm")]
+    shown_views: Option<String>,
+    /// The open file's number, which names its tables, and the groupings
+    /// stored for it.
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        expect(dead_code, reason = "only the web build opens files")
+    )]
+    file_open: u64,
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        expect(dead_code, reason = "only the web build stores groupings")
+    )]
+    stored_count: u64,
     _engine_status: Subscription,
     /// The panel's visibility is part of the frame's state.
     _panel: Subscription,
@@ -684,6 +712,13 @@ impl Workbench {
             shown_profile: None,
             #[cfg(target_family = "wasm")]
             profile_seen: None,
+            tasks: Default::default(),
+            #[cfg(target_family = "wasm")]
+            works: Default::default(),
+            #[cfg(target_family = "wasm")]
+            shown_views: None,
+            file_open: 0,
+            stored_count: 0,
             // The outcome on a global while measuring, for the checks.
             clipboard: tall_table_bridge::clipboard::Clipboard::new(
                 crate::targets::measuring().then_some("__tychoCopy"),
@@ -916,14 +951,30 @@ impl Workbench {
                     csv.stop(&engine);
                 }
             }
-            Load::Open { table, csv, .. } => {
+            Load::Open {
+                table, csv, views, ..
+            } => {
                 // The columns asked were this file's (an ask made while the
                 // next opens is kept).
                 self.profiling.forget();
+                self.stop_tasks();
                 table.update(cx, |table, cx| {
                     table.delegate_mut().view_mut().close();
                     table.close(cx);
                 });
+                // Every other view's table too; each grouping's table goes
+                // with the last view reading it.
+                for view in views.into_list() {
+                    if let Some(parked) = view.payload.parked {
+                        if let Some(filtering) = parked.filtering {
+                            filtering.stop();
+                        }
+                        parked.table.update(cx, |table, cx| {
+                            table.delegate_mut().view_mut().close();
+                            table.close(cx);
+                        });
+                    }
+                }
                 match csv {
                     // Still loading: the load task drops the tables once its
                     // query answers.
@@ -992,6 +1043,8 @@ impl Workbench {
         self.close_current(window, cx);
         // Names its view's tables: a later open has another.
         let open = self.opens;
+        self.file_open = open;
+        self.stored_count = 0;
         let marks = FILE_MARKS;
         self.opened_at = started_at;
         seiza::marks::mark_at(marks.start, started_at);
@@ -1040,13 +1093,14 @@ impl Workbench {
                                         bytes: summary.bytes,
                                     }),
                                     open,
+                                    crate::views::ALL_ROWS,
                                     summary.rows,
                                     view.calls(),
                                     engine,
                                     cx,
                                 )
                             });
-                            this.watch_table(&table, marks, started_at, cx);
+                            this.watch_table(&table, Some(marks), started_at, cx);
                             let focus = table.read(cx).focus_handle().clone();
                             window.focus(&focus, cx);
                             Load::Open {
@@ -1055,6 +1109,7 @@ impl Workbench {
                                 table,
                                 view: Box::new(view),
                                 csv: None,
+                                views: crate::views::Views::new(viewing::Slot::default()),
                             }
                         }
                         Err(error) => {
@@ -1254,15 +1309,18 @@ impl Workbench {
             crate::table::new(
                 crate::table::Source::Csv(chunks),
                 open,
+                crate::views::ALL_ROWS,
                 summary.rows,
                 view.calls(),
                 engine,
                 cx,
             )
         });
-        self.watch_table(&table, marks, started_at, cx);
+        self.watch_table(&table, Some(marks), started_at, cx);
         let focus = table.read(cx).focus_handle().clone();
         window.focus(&focus, cx);
+        self.file_open = open;
+        self.stored_count = 0;
         let mut load = CsvLoad {
             state: IngestState::Loading,
             bytes: ingest.size() as u64,
@@ -1287,6 +1345,7 @@ impl Workbench {
             table,
             view: Box::new(view),
             csv: Some(load),
+            views: crate::views::Views::new(viewing::Slot::default()),
         };
         self.start_log();
         self.show_csv_stats(cx);
@@ -1441,7 +1500,7 @@ impl Workbench {
     fn watch_table(
         &mut self,
         table: &Entity<RowTable>,
-        marks: Marks,
+        marks: Option<Marks>,
         started_at: f64,
         cx: &mut Context<Self>,
     ) {
@@ -1518,6 +1577,10 @@ impl Workbench {
                     if current {
                         this.drawn = drawn_widths(&table, cx);
                     }
+                    // A view's table opened later marks nothing of the file's.
+                    let Some(marks) = marks else {
+                        return;
+                    };
                     let first_rows = seiza::mark_after_current_task(crate::table::FIRST_ROWS_MARK);
                     cx.spawn(async move |this, cx| {
                         let shown_ms = first_rows.await;
@@ -1939,7 +2002,30 @@ impl Workbench {
                 }
                 // The failures that scheduled it are being retried now.
                 this.reregister_later = None;
-                table.update(cx, |table, cx| crate::table::read_from(table, name, cx));
+                table.update(cx, |table, cx| {
+                    crate::table::read_from(table, name.clone(), cx)
+                });
+                // Every other view of the file's rows reads it there too.
+                let others: Vec<Entity<RowTable>> = match &this.load {
+                    Load::Open { views, .. } => views
+                        .list()
+                        .iter()
+                        .filter_map(|view| view.payload.parked.as_ref())
+                        .map(|parked| parked.table.clone())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                for other in others {
+                    let parquet = matches!(
+                        other.read(cx).delegate().view().query(),
+                        crate::table::Source::Parquet(_)
+                    );
+                    if parquet {
+                        other.update(cx, |other, cx| {
+                            crate::table::read_from(other, name.clone(), cx)
+                        });
+                    }
+                }
             });
         })
         .detach();
@@ -2171,7 +2257,8 @@ impl Workbench {
                 sample: *sample,
                 facts: crate::frame::facts(
                     summary,
-                    (!self.rows_applied.is_empty()).then(|| table.read(cx).rows()),
+                    (!self.rows_applied.is_empty() || table.read(cx).delegate().view().filtered())
+                        .then(|| table.read(cx).rows()),
                 ),
                 rows: summary.rows,
                 load: csv.as_ref().map(|load| {
@@ -2236,13 +2323,16 @@ impl Workbench {
             tools: match &self.load {
                 Load::Open { view, table, .. } => crate::frame::Tools::of(
                     view,
-                    (!self.rows_applied.is_empty()).then(|| table.read(cx).rows()),
+                    (!self.rows_applied.is_empty() || table.read(cx).delegate().view().filtered())
+                        .then(|| table.read(cx).rows()),
                     self.filtering_now(),
                 ),
                 _ => crate::frame::Tools::default(),
             },
             profiles: panel.profiles,
             null_shares: panel.null_shares,
+            views: self.view_facts(),
+            tasks: self.tasks.facts(),
         }
     }
 
@@ -2438,6 +2528,7 @@ impl Workbench {
                 .is_some_and(|load| load.state == IngestState::Loading),
             lines: self.profiling.lines(view.columns()),
             spans: self.profiling.spans(),
+            building: self.rows_wait(),
         })
     }
 
@@ -2448,6 +2539,7 @@ impl Workbench {
         let same = match (&self.shown_catalog, &self.load) {
             (Some(Some(shown)), Load::Open { view, csv, .. }) => {
                 self.catalog_lines == lines
+                    && shown.building == self.rows_wait()
                     && shown.view == **view
                     && shown.loading
                         == csv
@@ -2637,21 +2729,48 @@ impl Workbench {
     #[cfg(target_family = "wasm")]
     fn run(
         &mut self,
-        plan: crate::command::Plan,
+        mut plan: crate::command::Plan,
         origin: Origin,
         at: f64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A step that opens a view is the action's last: the steps before
+        // it change the view it's taken in, then it opens its own.
+        if let Some(opening) = plan.opens.take() {
+            let Some(step) = plan.steps.pop() else {
+                return;
+            };
+            if !plan.steps.is_empty() && !self.run_steps(plan, origin, at, false, window, cx) {
+                return;
+            }
+            self.open_view(opening, step, origin, at, window, cx);
+            return;
+        }
+        self.run_steps(plan, origin, at, true, window, cx);
+    }
+
+    /// Runs a checked action's steps on the shown view, said in the bar if
+    /// `say`: whether it ran (none of it did if not).
+    #[cfg(target_family = "wasm")]
+    fn run_steps(
+        &mut self,
+        plan: crate::command::Plan,
+        origin: Origin,
+        at: f64,
+        say: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         use crate::log::Reply;
 
         if let Some(ask) = plan.ask.clone() {
             let step = &plan.steps[0];
             self.ask(ask, step.line.clone(), step.words.clone(), origin, at, cx);
-            return;
+            return true;
         }
         let Load::Open { table, view, .. } = &mut self.load else {
-            return;
+            return false;
         };
         let table = table.clone();
         let laid_out = self.laid_out == Some(table.entity_id());
@@ -2697,7 +2816,7 @@ impl Workbench {
                 });
                 view.set_pinned(pinned);
                 self.refused(lines, words, &refusal, origin, at, cx);
-                return;
+                return false;
             }
             // The rows and the sort first: what they refuse at once gives
             // the whole action back, all or none, and is said in the bar.
@@ -2712,7 +2831,7 @@ impl Workbench {
                 };
                 self.notice = rows_notice;
                 let Load::Open { view, .. } = &mut self.load else {
-                    return;
+                    return false;
                 };
                 **view = before;
                 let calls = view.calls();
@@ -2730,11 +2849,11 @@ impl Workbench {
                     error: true,
                 };
                 self.refused(lines, words, &refusal, origin, at, cx);
-                return;
+                return false;
             }
             let reply = self.rows_reply(cx);
             let Load::Open { view, .. } = &self.load else {
-                return;
+                return false;
             };
             self.log
                 .step(Some(lines), words, reply.clone(), origin, at, view.view());
@@ -2764,7 +2883,10 @@ impl Workbench {
         }
         let focus = table.read(cx).focus_handle().clone();
         window.focus(&focus, cx);
-        self.say("done", reply.text(), steps, false, cx);
+        if say {
+            self.say("done", reply.text(), steps, false, cx);
+        }
+        true
     }
 
     /// An action refused, nothing of it run: a log entry, and the bar's
@@ -2803,6 +2925,11 @@ impl Workbench {
     /// its failure said when it comes).
     #[cfg(target_family = "wasm")]
     fn sync_rows(&mut self, cx: &mut Context<Self>) -> bool {
+        // A view whose rows a task is still making is filtered once
+        // they're in.
+        if self.shown_building() {
+            return true;
+        }
         let Load::Open { table, view, .. } = &mut self.load else {
             return true;
         };
@@ -2812,14 +2939,26 @@ impl Workbench {
             .filtering
             .as_ref()
             .map_or(&self.rows_applied, |filtering| &filtering.filters);
+        // Every group's rows keep a condition of their own, filters or
+        // none: a table not given its index yet (a duplicate of the view)
+        // builds it, whatever the filters say.
+        let all_rows = matches!(view.of(), Some(crate::view::Of::AllRows { .. }));
+        let unbuilt =
+            all_rows && self.filtering.is_none() && !table.read(cx).delegate().view().filtered();
         let mut applied = true;
-        if wanted != *target {
+        if wanted != *target || unbuilt {
             if let Some(mut filtering) = self.filtering.take() {
                 // Its entries aren't counted, unless an index for the same
                 // filters is built again (an action refused, given back).
                 let entries = std::mem::take(&mut filtering.entries);
                 for &(id, asked) in &entries {
-                    if asked != Asked::Restored {
+                    // One given back keeps its count, but a view's opening,
+                    // still counting, has none to keep.
+                    let counting =
+                        self.log.entries().iter().any(|entry| {
+                            entry.id == id && entry.reply == crate::log::Reply::Counting
+                        });
+                    if asked != Asked::Restored || counting {
                         self.log
                             .settle(id, crate::log::Reply::Answer(NOT_COUNTED.into()));
                     }
@@ -2827,9 +2966,9 @@ impl Workbench {
                 self.uncounted = Some((filtering.filters.clone(), entries));
                 filtering.stop();
             }
-            if wanted == self.rows_applied {
+            if wanted == self.rows_applied && !unbuilt {
                 // Back to the rows in effect: nothing to build.
-            } else if wanted.is_empty() {
+            } else if wanted.is_empty() && !all_rows {
                 let (keys, sortable) = (view.sort_keys(), view.is_sortable());
                 let rows = {
                     use seiza_duckdb::view::RowSource as _;
@@ -2846,15 +2985,16 @@ impl Workbench {
                 cx.notify();
                 return sorted;
             } else {
-                let job = view
-                    .where_sql()
-                    .map_err(|why| why.to_string())
-                    .and_then(|where_sql| {
-                        // Filters that compile to nothing keep every row:
-                        // there are some, so that can't be.
-                        let where_sql = where_sql.ok_or("no filter compiled")?;
-                        table.read(cx).delegate().view().filter_job(where_sql)
-                    });
+                let condition = self.rows_condition(&wanted, cx);
+                let job = condition.and_then(|where_sql| {
+                    // Filters that compile to nothing keep every row:
+                    // there are some, so that can't be.
+                    let where_sql = where_sql.ok_or("no filter compiled")?;
+                    table.read(cx).delegate().view().filter_job(where_sql)
+                });
+                let Load::Open { view, .. } = &mut self.load else {
+                    return true;
+                };
                 match job {
                     Err(why) => {
                         // The rows stay as they are; the sort still goes on.
@@ -2910,6 +3050,37 @@ impl Workbench {
         applied
     }
 
+    /// The condition the shown view's rows are kept by under `filters`:
+    /// theirs, and for every group's rows ("Show all rows") their
+    /// grouping's, written by the one function that writes each. None
+    /// keeps every row.
+    #[cfg(target_family = "wasm")]
+    fn rows_condition(
+        &self,
+        filters: &[crate::filter::Filter],
+        cx: &App,
+    ) -> Result<Option<String>, String> {
+        let Load::Open { view, .. } = &self.load else {
+            return Ok(None);
+        };
+        let own = crate::filter::where_sql(filters, view.columns()).map_err(|(_, why)| why)?;
+        let Some(crate::view::Of::AllRows {
+            grouping,
+            filters: grouped,
+        }) = view.of()
+        else {
+            return Ok(own);
+        };
+        let (source, _) = self.file_parts(cx).ok_or("the file is closed")?;
+        let groups = grouping
+            .all_rows_sql(tasks::scan_of(&source), view.columns(), grouped)
+            .map_err(|why| why.to_string())?;
+        Ok(Some(match own {
+            Some(own) => format!("({own}) AND {groups}"),
+            None => groups,
+        }))
+    }
+
     /// A filter's index came back: the source takes it and the table its
     /// count, the sort with it, in one update.
     #[cfg(target_family = "wasm")]
@@ -2921,16 +3092,41 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Load::Open {
-            table: shown, view, ..
+            table: shown,
+            views,
+            ..
         } = &mut self.load
         else {
             return;
         };
+        // A parked view's: given to its table when it's shown again.
+        if shown != table {
+            let parked = views.iter_mut().find_map(|view| {
+                view.payload
+                    .parked
+                    .as_mut()
+                    .filter(|parked| parked.table == *table)
+            });
+            if let Some(parked) = parked
+                && parked
+                    .filtering
+                    .as_ref()
+                    .is_some_and(|filtering| filtering.filters == filters)
+                && let Some(filtering) = parked.filtering.take()
+            {
+                parked.finished = Some(viewing::Finished {
+                    filters,
+                    result,
+                    entries: filtering.entries,
+                });
+            }
+            return;
+        }
         let current = self
             .filtering
             .as_ref()
             .is_some_and(|filtering| filtering.filters == filters);
-        if shown != table || !current {
+        if !current {
             return;
         }
         let entries = self
@@ -2938,6 +3134,24 @@ impl Workbench {
             .take()
             .map(|filtering| filtering.entries)
             .unwrap_or_default();
+        self.apply_filtered(table, filters, result, entries, cx);
+    }
+
+    /// A filter's index for the shown table, built or not: the source
+    /// takes it and the table its count, the sort with it, in one update;
+    /// its entries counted, or failed.
+    #[cfg(target_family = "wasm")]
+    fn apply_filtered(
+        &mut self,
+        table: &Entity<RowTable>,
+        filters: Vec<crate::filter::Filter>,
+        result: Result<Option<seiza_duckdb::view::Filtered>, String>,
+        entries: Waiting,
+        cx: &mut Context<Self>,
+    ) {
+        let Load::Open { view, .. } = &mut self.load else {
+            return;
+        };
         match result {
             Ok(Some(filtered)) => {
                 let rows = filtered.rows();
@@ -3071,7 +3285,8 @@ impl Workbench {
         let Load::Open { table, .. } = &self.load else {
             return None;
         };
-        (!self.rows_applied.is_empty()).then(|| table.read(cx).rows())
+        (!self.rows_applied.is_empty() || table.read(cx).delegate().view().filtered())
+            .then(|| table.read(cx).rows())
     }
 
     /// The reply to a step that left the view as it is: its rows, or
@@ -3147,8 +3362,10 @@ impl Workbench {
     /// from, current once it's given back. It adds no entry.
     #[cfg(target_family = "wasm")]
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.log.undo_target() {
-            Some(target) => match self.restore(&target.view, window, cx) {
+        use crate::log::Undo;
+
+        match self.log.undo() {
+            Some(Undo::To(target)) => match self.restore(&target.view, window, cx) {
                 Ok(true) => {
                     self.log.go(&target);
                     self.count_current(Asked::Restored);
@@ -3158,6 +3375,20 @@ impl Workbench {
                 Ok(false) => {}
                 Err(text) => self.say("refused", text, Vec::new(), true, cx),
             },
+            // The step that opened the view: it closes, back to the view
+            // it came from.
+            Some(Undo::Close { view, to, words }) => {
+                self.close_view(view, window, cx);
+                // The view it came from, or, closed since, the one closing
+                // went back to.
+                self.switch_view(to, window, cx);
+                let name = self
+                    .views()
+                    .map(|views| views.shown().name.text())
+                    .unwrap_or_default();
+                let text = format!("Undid {}: back to {name}", lowercase_first(&words));
+                self.say("undone", text, Vec::new(), false, cx);
+            }
             None => self.say("nothing", "Nothing to undo.".into(), Vec::new(), false, cx),
         }
     }
@@ -3170,6 +3401,10 @@ impl Workbench {
         let Some(target) = self.log.back_target(id) else {
             return;
         };
+        // Another view's entry: that view first.
+        if !self.switch_view(target.view_id, window, cx) {
+            return;
+        }
         match self.restore(&target.view, window, cx) {
             Ok(true) => {
                 self.log.go(&target);
@@ -3289,9 +3524,10 @@ impl Workbench {
             return;
         };
         let columns = view.columns().to_vec();
-        let scan = match crate::filter::where_sql(view.filters(), &columns) {
+        let filters = view.filters().to_vec();
+        let scan = match self.rows_condition(&filters, cx) {
             Ok(condition) => scan.filtered(condition),
-            Err((_, why)) => {
+            Err(why) => {
                 let why = format!("The filters can't be read: {why}.");
                 self.log
                     .note(Some(line), words, Reply::Error(why.clone()), origin, at);
@@ -3301,7 +3537,6 @@ impl Workbench {
         };
         let sql = ask.entry.sql(&scan, &columns[ask.column], ask.count);
         let asking = ask.entry.asking(&ask.shown);
-        let filters = view.filters().to_vec();
         // One question at a time: another still out is canceled, and said.
         self.cancel_question();
         let entry = self.log.note(
@@ -3415,19 +3650,14 @@ impl Workbench {
     }
 
     /// The shown table's source as the profile and the catalog read it,
-    /// unfiltered: a Parquet file by its SQL name, a CSV's tables.
+    /// unfiltered: a Parquet file by its SQL name, a CSV's tables, a
+    /// grouping's table.
     #[cfg(target_family = "wasm")]
     fn source_scan(&self, cx: &App) -> Option<crate::profile::Scan> {
-        use crate::profile::Scan;
-        use crate::table::Source;
-
         let Load::Open { table, .. } = &self.load else {
             return None;
         };
-        Some(match table.read(cx).delegate().view().query() {
-            Source::Parquet(parquet) => Scan::parquet(parquet.file.name(), parquet.rows),
-            Source::Csv(chunks) => Scan::relation(&chunks.numbered_sql(None), chunks.rows()),
-        })
+        Some(tasks::scan_of(table.read(cx).delegate().view().query()))
     }
 
     /// Publishes the open file's view to `globalThis.__tychoView` when it
@@ -3518,6 +3748,7 @@ impl Workbench {
                     table: table.entity_id().as_u64(),
                     file: match source {
                         Source::Parquet(parquet) => Some(parquet.file.name().to_string()),
+                        Source::Stored(stored) => Some(stored.table.clone()),
                         Source::Csv(_) => None,
                     },
                     rows: source.rows(),
@@ -3541,20 +3772,19 @@ impl Workbench {
         let loading = source.busy().is_some();
         let parquet = match source {
             Source::Parquet(parquet) => Some(parquet.file.name().to_string()),
-            Source::Csv(_) => None,
+            Source::Csv(_) | Source::Stored(_) => None,
         };
         let Some(scan) = self.source_scan(cx) else {
-            return;
-        };
-        let Load::Open { table, .. } = &self.load else {
             return;
         };
         // The filters applied, as the table's rows are: written by the one
         // function that writes them for the index. Filters the columns
         // can't write (a column retyped since) read nothing until they can
         // (`Profiling::key_of`).
-        let condition =
-            crate::filter::where_sql(&self.rows_applied, &columns).map_err(|(_, why)| why);
+        let condition = self.rows_condition(&self.rows_applied, cx);
+        let Load::Open { table, .. } = &self.load else {
+            return;
+        };
         let key = self
             .profiling
             .key_of(table.entity_id().as_u64(), scan, condition);
@@ -3690,6 +3920,17 @@ fn drawn_widths(table: &Entity<RowTable>, cx: &App) -> Vec<f32> {
 #[cfg(target_family = "wasm")]
 const NOT_COUNTED: &str = "Not counted: a later step changed the filters first.";
 
+/// `text` with its first letter lowercased: a step's words inside a
+/// sentence.
+#[cfg(target_family = "wasm")]
+fn lowercase_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_lowercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
 /// A line kept in the log as written, cut at 200 characters (a pasted
 /// text can be long).
 #[cfg(target_family = "wasm")]
@@ -3716,6 +3957,7 @@ impl Render for Workbench {
             self.sync_find(cx);
             self.sync_profile(cx);
             self.publish_profile();
+            self.publish_views();
         }
         // After the profiles' sync: the bar's column lines are of the rows
         // it has just read for.

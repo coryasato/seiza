@@ -5,7 +5,9 @@
 //! A typed line is a verb, then its parts: `filter inclination_deg >= 90`,
 //! `filter owner in US, CN`, `sort launch_date desc`, `clear filters`,
 //! `find starlink`, `pin mag`, `unpin "launch date"`, `hide nst, dmin, rms`,
-//! `show all`, `jump 1,204`, `undo`. A column's name is bare, or in double
+//! `show all`, `jump 1,204`, `undo`; `group launch_date by year, owner
+//! sum(mass_kg)`, `rows Geosynchronous` and `rows all` in a grouped view,
+//! `duplicates name, launch_date`. A column's name is bare, or in double
 //! quotes with a quote inside written twice; it's matched without regard
 //! to case ([`plan`]). A filter's value is read as its column's type once
 //! the column is known ([`plan`]): text in double quotes when it holds a
@@ -42,22 +44,19 @@ pub const VERBS: &[(&str, &str)] = &[
     ("show", "Show hidden columns"),
     ("jump", "Jump to a row"),
     ("clear", "Clear filters or the sort"),
+    ("group", "Group the rows by columns"),
+    ("rows", "Open a group's rows"),
     ("undo", "Go back one step"),
 ];
 
 /// The grammar's other verbs, each with the goal that builds it (`PLAN.md`).
-pub const LATER: &[(&str, &str)] = &[
-    ("group", "views and grouping"),
-    ("rows", "views and grouping"),
-    ("sql", "export"),
-    ("export", "export"),
-];
+pub const LATER: &[(&str, &str)] = &[("sql", "export"), ("export", "export")];
 
 /// The grammar's own words besides its verbs: a column named one is
 /// written in quotes (`sort "desc"`).
 const WORDS: &[&str] = &[
     "asc", "desc", "all", "filters", "and", "is", "null", "not", "between", "contains", "starts",
-    "in", "count", "sum", "avg", "min", "max", "open",
+    "in", "count", "sum", "avg", "min", "max", "open", "by",
 ];
 
 /// One step of an action, as written: names not yet matched to columns.
@@ -95,7 +94,63 @@ pub enum Step {
         column: Name,
         count: Option<String>,
     },
+    /// `group`: its keys, then its summaries beside the count.
+    Group {
+        keys: Vec<KeyWritten>,
+        summaries: Vec<SummaryWritten>,
+    },
+    /// `rows`: a group's value for each of the grouped view's keys.
+    Rows(Vec<RowValue>),
+    /// `rows all`: every group's rows.
+    RowsAll,
+    /// `duplicates`: the columns whose values repeat together.
+    Duplicates(Vec<Name>),
     Undo,
+}
+
+/// A grouping's key as written: its column, and its period if written
+/// (`launch_date by year`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyWritten {
+    pub column: Name,
+    pub period: Option<Period>,
+}
+
+/// A summary as written: its function (`sum`), and its column, none for
+/// `count`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SummaryWritten {
+    pub function: String,
+    pub column: Option<Name>,
+}
+
+impl SummaryWritten {
+    /// As a command writes it: `count`, `sum(mass_kg)`.
+    fn written(&self) -> String {
+        match &self.column {
+            None => self.function.clone(),
+            Some(column) => format!("{}({})", self.function, quote(&column.text)),
+        }
+    }
+}
+
+/// A group's value as given to `rows`: a typed word (read as its key's
+/// type once the grouped view is known), JSON's, or a null group.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RowValue {
+    Typed(String),
+    Json(Value),
+    Null,
+}
+
+impl RowValue {
+    fn written(&self) -> String {
+        match self {
+            Self::Typed(word) => quote(word),
+            Self::Json(value) => value_written(value),
+            Self::Null => "null".into(),
+        }
+    }
 }
 
 /// A filter's value or values as given: a typed line's words, read as the
@@ -177,6 +232,21 @@ impl Step {
                 column,
                 count,
             } => entry.words(&quote(&column.text), entry.count_of(count.as_deref())),
+            Self::Group { keys, summaries } => group_words(
+                &keys
+                    .iter()
+                    .map(|key| key_written(&key.column.text, key.period, " "))
+                    .collect::<Vec<_>>(),
+                &summaries
+                    .iter()
+                    .map(SummaryWritten::written)
+                    .collect::<Vec<_>>(),
+            ),
+            Self::Rows(values) => {
+                rows_words(&values.iter().map(RowValue::written).collect::<Vec<_>>())
+            }
+            Self::RowsAll => ROWS_ALL_WORDS.into(),
+            Self::Duplicates(names) => format!("Find the repeated values of {}", spoken(names)),
             Self::Undo => "Undo".into(),
         }
     }
@@ -226,9 +296,72 @@ impl Step {
                     .as_deref()
                     .map_or(String::new(), |count| format!(" {}", count.trim()))
             ),
+            Self::Group { keys, summaries } => group_line(
+                &keys
+                    .iter()
+                    .map(|key| key_written(&key.column.text, key.period, " by "))
+                    .collect::<Vec<_>>(),
+                &summaries
+                    .iter()
+                    .map(SummaryWritten::written)
+                    .collect::<Vec<_>>(),
+            ),
+            Self::Rows(values) => format!(
+                "rows {}",
+                values
+                    .iter()
+                    .map(RowValue::written)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::RowsAll => "rows all".into(),
+            Self::Duplicates(names) => format!("duplicates {}", listed(names)),
             Self::Undo => "undo".into(),
         }
     }
+}
+
+/// `rows all`'s words.
+pub const ROWS_ALL_WORDS: &str = "Show every row of the groups in view";
+
+/// A key as a command writes it, its period after `between`: `launch_date
+/// by year` (the line) or `launch_date (year)`'s words, `launch_date year`.
+fn key_written(column: &str, period: Option<Period>, between: &str) -> String {
+    match period {
+        Some(period) if between == " " => format!("{} ({period})", quote(column)),
+        Some(period) => format!("{}{between}{period}", quote(column)),
+        None => quote(column),
+    }
+}
+
+/// `group`'s line: its keys between commas, then its summaries.
+pub(crate) fn group_line(keys: &[String], summaries: &[String]) -> String {
+    let mut line = format!("group {}", keys.join(", "));
+    for summary in summaries {
+        line.push(' ');
+        line.push_str(summary);
+    }
+    line
+}
+
+/// `group`'s words: "Group by orbit and owner, with sum(mass_kg)".
+pub(crate) fn group_words(keys: &[String], summaries: &[String]) -> String {
+    let mut words = format!("Group by {}", list(keys.iter().map(String::as_str), "and"));
+    if !summaries.is_empty() {
+        words.push_str(&format!(
+            ", with {}",
+            list(summaries.iter().map(String::as_str), "and")
+        ));
+    }
+    words
+}
+
+/// `rows`' words: "Show the rows of the group Geosynchronous".
+pub(crate) fn rows_words(values: &[String]) -> String {
+    format!(
+        "Show the rows of the group {}",
+        list(values.iter().map(String::as_str), "and")
+    )
 }
 
 /// A filter's values as a command writes them after its operator, with
@@ -499,6 +632,8 @@ fn parse_line(text: &str) -> Parsed {
                 action(Step::Jump(text[rest[0].start..].to_owned()))
             }
         }
+        Some("group") => group_step(text, rest).map_or_else(Parsed::Error, action),
+        Some("rows") => rows_step(rest).map_or_else(Parsed::Error, action),
         Some(_) => {
             if rest.is_empty() {
                 action(Step::Undo)
@@ -507,6 +642,22 @@ fn parse_line(text: &str) -> Parsed {
             }
         }
         None if first.text.eq_ignore_ascii_case("open") => Parsed::Open,
+        None if let Some(entry) = catalog::entry(&first.text)
+            && entry.which == catalog::Which::Duplicates =>
+        {
+            names_step(rest, entry.name)
+                .map_err(|why| {
+                    if rest.is_empty() {
+                        format!(
+                            "{} takes one or more columns: {}.",
+                            entry.name, entry.example
+                        )
+                    } else {
+                        why
+                    }
+                })
+                .map_or_else(Parsed::Error, |names| action(Step::Duplicates(names)))
+        }
         None if let Some(entry) = catalog::entry(&first.text) => {
             ask_step(entry, rest).map_or_else(Parsed::Error, action)
         }
@@ -812,6 +963,231 @@ fn filter_step(rest: &[Token]) -> Result<Step, String> {
         op,
         value: Given::Typed(words),
     })
+}
+
+/// Whether `word` opens `group`'s summaries: `count`, or a function and
+/// its parenthesis (`sum(`), without regard to case.
+/// A function's parenthesis opens one even if it's no function Tycho has
+/// (`total(mass_kg)`), so it's refused as a summary, not read as a column.
+pub(crate) fn starts_summary(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    lower == "count"
+        || lower.starts_with("count,")
+        || lower.split_once('(').is_some_and(|(function, _)| {
+            !function.is_empty() && function.chars().all(|c| c.is_alphanumeric() || c == '_')
+        })
+}
+
+const GROUP_EXAMPLE: &str = "group orbit sum(mass_kg)";
+
+/// `group`'s keys and summaries: the keys between commas, each a column
+/// and a bare `by <period>` after it; then, from the first word that opens
+/// one, the summaries, a space or a comma between them.
+fn group_step(text: &str, rest: &[Token]) -> Result<Step, String> {
+    let start = rest
+        .iter()
+        .position(|token| !token.quoted && starts_summary(&token.text));
+    let (keys, summaries) = match start {
+        Some(at) => (&rest[..at], summaries(&text[rest[at].start..])?),
+        None => (rest, Vec::new()),
+    };
+    let mut written = Vec::new();
+    for group in groups(keys) {
+        let words = group.words.as_slice();
+        let (words, period) = match words {
+            [column @ .., (by, false), (period, false)]
+                if !column.is_empty() && by.eq_ignore_ascii_case("by") =>
+            {
+                let period = Period::read(period).ok_or_else(|| {
+                    format!(
+                        "Tycho has no period {period}. A date or a time takes {}.",
+                        periods()
+                    )
+                })?;
+                (column, Some(period))
+            }
+            words => (words, None),
+        };
+        let column = match words {
+            [] => continue,
+            [(text, _)] => Name::bare(text.clone()),
+            words if words.iter().all(|(_, quoted)| !quoted) => Name {
+                text: words
+                    .iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                spaced: true,
+            },
+            _ => {
+                return Err(
+                    "group takes columns between commas; a name with a space goes in double quotes."
+                        .into(),
+                );
+            }
+        };
+        written.push(KeyWritten { column, period });
+    }
+    if written.is_empty() {
+        return Err(format!(
+            "group takes one or more columns to group by, then its summaries: {GROUP_EXAMPLE}."
+        ));
+    }
+    Ok(Step::Group {
+        keys: written,
+        summaries,
+    })
+}
+
+/// `group`'s summaries in `text`: `count`, or a function and its column in
+/// parentheses (`sum(mass_kg)`, `median("launch mass")`), a space or a
+/// comma between them.
+fn summaries(text: &str) -> Result<Vec<SummaryWritten>, String> {
+    let functions = || {
+        list(
+            std::iter::once("count").chain(crate::group::Summary::FUNCTIONS.iter().map(
+                |function| match *function {
+                    "sum" => "sum(col)",
+                    "avg" => "avg(col)",
+                    "min" => "min(col)",
+                    "max" => "max(col)",
+                    "count" => "count(col)",
+                    "distinct" => "distinct(col)",
+                    _ => "median(col)",
+                },
+            )),
+            "or",
+        )
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let mut at = 0;
+    let mut out = Vec::new();
+    let skip = |at: &mut usize, also_comma: bool| {
+        while *at < chars.len() && (chars[*at].is_whitespace() || (also_comma && chars[*at] == ','))
+        {
+            *at += 1;
+        }
+    };
+    loop {
+        skip(&mut at, true);
+        if at >= chars.len() {
+            break;
+        }
+        let begun = at;
+        while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+            at += 1;
+        }
+        let word: String = chars[begun..at].iter().collect();
+        let function = word.to_lowercase();
+        skip(&mut at, false);
+        if chars.get(at) != Some(&'(') {
+            if function == "count" {
+                out.push(SummaryWritten {
+                    function,
+                    column: None,
+                });
+                continue;
+            }
+            let shown: String = chars[begun..]
+                .iter()
+                .take_while(|c| !c.is_whitespace())
+                .collect();
+            return Err(format!(
+                "{shown} isn't a summary: group takes {} after its columns.",
+                functions()
+            ));
+        }
+        if !crate::group::Summary::FUNCTIONS.contains(&function.as_str()) {
+            return Err(format!(
+                "Tycho has no summary {word}: group takes {}.",
+                functions()
+            ));
+        }
+        at += 1;
+        skip(&mut at, false);
+        let column = if chars.get(at) == Some(&'"') {
+            at += 1;
+            let mut name = String::new();
+            loop {
+                match chars.get(at) {
+                    None => {
+                        return Err("A quote isn't closed: a name in quotes ends with one.".into());
+                    }
+                    Some('"') if chars.get(at + 1) == Some(&'"') => {
+                        name.push('"');
+                        at += 2;
+                    }
+                    Some('"') => {
+                        at += 1;
+                        break;
+                    }
+                    Some(&c) => {
+                        name.push(c);
+                        at += 1;
+                    }
+                }
+            }
+            Name::bare(name)
+        } else {
+            let begun = at;
+            while at < chars.len() && chars[at] != ')' {
+                at += 1;
+            }
+            let name: String = chars[begun..at]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .to_owned();
+            Name {
+                spaced: name.contains(char::is_whitespace),
+                text: name,
+            }
+        };
+        skip(&mut at, false);
+        if chars.get(at) != Some(&')') {
+            return Err(format!(
+                "{function}( takes a column and a closing parenthesis: {function}(mass_kg)."
+            ));
+        }
+        at += 1;
+        if column.text.is_empty() {
+            return Err(format!(
+                "{function}() takes a column between its parentheses: {function}(mass_kg)."
+            ));
+        }
+        out.push(SummaryWritten {
+            function,
+            column: Some(column),
+        });
+    }
+    Ok(out)
+}
+
+/// `rows`' values, one a key between commas (a value with a space in
+/// quotes, a bare `null` for a null group), or `rows all`.
+fn rows_step(rest: &[Token]) -> Result<Step, String> {
+    const HOW: &str = "rows takes the group's value for each key, between commas: rows Geosynchronous. rows all opens every group's rows.";
+    if is_all(rest) {
+        return Ok(Step::RowsAll);
+    }
+    let mut values = Vec::new();
+    for group in groups(rest) {
+        match group.words.as_slice() {
+            [] => {}
+            [(word, false)] if word.eq_ignore_ascii_case("null") => values.push(RowValue::Null),
+            [(word, _)] => values.push(RowValue::Typed(word.clone())),
+            _ => {
+                return Err(
+                    "rows takes one value a key; a value with a space goes in double quotes: rows \"Low Earth\"."
+                        .into(),
+                );
+            }
+        }
+    }
+    if values.is_empty() {
+        return Err(HOW.into());
+    }
+    Ok(Step::Rows(values))
 }
 
 /// `show all`'s one word, bare: a column named `all` is written in quotes.
@@ -1156,6 +1532,97 @@ fn json_step(
                 _ => Err(format!("hide takes a list of columns' names: {example}.")),
             }
         }
+        Some("group") => {
+            const FORM: &str = r#"{"group": {"keys": ["orbit", {"column": "launch_date", "period": "year"}], "summaries": ["sum(mass_kg)"]}}"#;
+            let fields = fields(&["keys", "summaries"])?;
+            let keys = match fields.get("keys") {
+                Some(Value::Array(keys)) if !keys.is_empty() => keys,
+                Some(Value::String(key)) => {
+                    return Ok(Ok(Step::Group {
+                        keys: vec![KeyWritten {
+                            column: Name::bare(key.clone()),
+                            period: None,
+                        }],
+                        summaries: json_summaries(fields.get("summaries"), FORM)?,
+                    }));
+                }
+                _ => return Err(format!("group needs \"keys\", a list of columns: {FORM}.")),
+            };
+            let keys = keys
+                .iter()
+                .map(|key| match key {
+                    Value::String(name) => Ok(KeyWritten {
+                        column: Name::bare(name.clone()),
+                        period: None,
+                    }),
+                    Value::Object(key) => {
+                        if let Some(unknown) = key
+                            .keys()
+                            .find(|field| !["column", "period"].contains(&field.as_str()))
+                        {
+                            return Err(format!("A key has no part \"{unknown}\": {FORM}."));
+                        }
+                        let column = match key.get("column") {
+                            Some(Value::String(name)) => Name::bare(name.clone()),
+                            _ => return Err(format!("A key needs a \"column\": {FORM}.")),
+                        };
+                        let period = match key.get("period") {
+                            None | Some(Value::Null) => None,
+                            Some(Value::String(period)) => {
+                                Some(Period::read(period).ok_or_else(|| {
+                                    format!(
+                                        "Tycho has no period {period}. A date or a time takes {}.",
+                                        periods()
+                                    )
+                                })?)
+                            }
+                            Some(_) => {
+                                return Err(
+                                    "A key's \"period\" is a period in quotes, like \"year\"."
+                                        .into(),
+                                );
+                            }
+                        };
+                        Ok(KeyWritten { column, period })
+                    }
+                    _ => Err(format!(
+                        "A key is a column's name, or a column and its period: {FORM}."
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Ok(Step::Group {
+                keys,
+                summaries: json_summaries(fields.get("summaries"), FORM)?,
+            }))
+        }
+        Some("rows") => {
+            const FORM: &str = r#"{"rows": ["Geosynchronous"]}, or {"rows": "all"}"#;
+            let values = match parts {
+                Value::String(all) if all.eq_ignore_ascii_case("all") => {
+                    return Ok(Ok(Step::RowsAll));
+                }
+                Value::Array(values) if !values.is_empty() => values,
+                Value::Object(_) => match fields(&["values"])?.get("values") {
+                    Some(Value::Array(values)) if !values.is_empty() => values,
+                    _ => return Err(format!("rows takes a group's values: {FORM}.")),
+                },
+                _ => return Err(format!("rows takes a group's values: {FORM}.")),
+            };
+            let values = values
+                .iter()
+                .map(|value| match value {
+                    Value::Null => Ok(RowValue::Null),
+                    value => serde_json::from_value(value.clone())
+                        .map(RowValue::Json)
+                        .map_err(|_| {
+                            format!(
+                                "A group's value is a number, text, true or false, or null: {FORM}."
+                            )
+                        }),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Ok(Step::Rows(values)))
+        }
         Some("jump") => match fields(&["row"])?.get("row") {
             // A whole number an agent wrote as a float (`1204.0`, `1e3`) is
             // that row; any other is refused as `jump.rs` refuses it.
@@ -1177,6 +1644,46 @@ fn json_step(
             Value::Object(fields) if fields.is_empty() => Ok(Ok(Step::Undo)),
             _ => Err("undo takes nothing: {\"undo\": {}}.".into()),
         },
+        None if let Some(entry) = catalog::entry(verb)
+            && entry.which == catalog::Which::Duplicates =>
+        {
+            const FORM: &str = r#"{"duplicates": ["name", "launch_date"]}"#;
+            let names = match parts {
+                Value::String(name) => vec![name.clone()],
+                Value::Array(names) => names
+                    .iter()
+                    .map(|name| match name {
+                        Value::String(name) => Ok(name.clone()),
+                        _ => Err(format!(
+                            "duplicates takes a list of columns' names: {FORM}."
+                        )),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                Value::Object(_) => match fields(&["columns"])?.get("columns") {
+                    Some(Value::Array(names)) => names
+                        .iter()
+                        .map(|name| match name {
+                            Value::String(name) => Ok(name.clone()),
+                            _ => Err(format!(
+                                "duplicates takes a list of columns' names: {FORM}."
+                            )),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                    _ => return Err(format!("duplicates needs \"columns\": {FORM}.")),
+                },
+                _ => {
+                    return Err(format!(
+                        "duplicates takes a list of columns' names: {FORM}."
+                    ));
+                }
+            };
+            if names.is_empty() {
+                return Err(format!("duplicates takes one or more columns: {FORM}."));
+            }
+            Ok(Ok(Step::Duplicates(
+                names.into_iter().map(Name::bare).collect(),
+            )))
+        }
         None if let Some(entry) = catalog::entry(verb) => {
             let allowed: Vec<&str> = entry.parts.iter().map(|part| part.name).collect();
             let fields = fields(&allowed)?;
@@ -1206,6 +1713,48 @@ fn json_step(
             Some(later) => Ok(Err(later)),
             None => Err(format!("Tycho has no command {verb}.")),
         },
+    }
+}
+
+/// JSON's `group` summaries: a list of them as typed (`"sum(mass_kg)"`),
+/// none left out.
+fn json_summaries(
+    value: Option<&serde_json::Value>,
+    form: &str,
+) -> Result<Vec<SummaryWritten>, String> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                let serde_json::Value::String(text) = item else {
+                    return Err(format!("A summary is text, as typed: {form}."));
+                };
+                // A JSON name is never quoted: read between its parentheses.
+                match text.split_once('(') {
+                    Some((function, rest)) if rest.ends_with(')') => {
+                        let column = rest[..rest.len() - 1].trim();
+                        let function = function.trim().to_lowercase();
+                        if !crate::group::Summary::FUNCTIONS.contains(&function.as_str())
+                            || column.is_empty()
+                        {
+                            return Err(format!("{text} isn't a summary: {form}."));
+                        }
+                        out.push(SummaryWritten {
+                            function,
+                            column: Some(Name::bare(column)),
+                        });
+                    }
+                    None if text.trim().eq_ignore_ascii_case("count") => out.push(SummaryWritten {
+                        function: "count".into(),
+                        column: None,
+                    }),
+                    _ => return Err(format!("{text} isn't a summary: {form}.")),
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(format!("group's \"summaries\" is a list: {form}.")),
     }
 }
 
@@ -1333,7 +1882,7 @@ mod tests {
         );
         assert_eq!(
             error("42"),
-            "Tycho has no command 42. It runs filter, sort, find, pin, unpin, hide, show, jump, clear, undo, top, nulls, and distinct."
+            "Tycho has no command 42. It runs filter, sort, find, pin, unpin, hide, show, jump, clear, group, rows, undo, top, nulls, distinct, and duplicates."
         );
         assert_eq!(
             error("hide"),
@@ -1351,14 +1900,6 @@ mod tests {
 
     #[test]
     fn later_verbs_meet_their_goal() {
-        assert_eq!(
-            parse("group mag"),
-            Parsed::Later {
-                verb: "group",
-                goal: "views and grouping",
-                step: None
-            }
-        );
         assert!(matches!(
             parse("export csv"),
             Parsed::Later { verb: "export", .. }
@@ -1429,6 +1970,125 @@ mod tests {
     }
 
     #[test]
+    fn group_takes_keys_their_periods_and_summaries() {
+        let key = |column: &str, period: Option<Period>| KeyWritten {
+            column: Name::bare(column),
+            period,
+        };
+        let summary = |function: &str, column: Option<&str>| SummaryWritten {
+            function: function.into(),
+            column: column.map(Name::bare),
+        };
+        assert_eq!(
+            typed("group orbit"),
+            Step::Group {
+                keys: vec![key("orbit", None)],
+                summaries: Vec::new()
+            }
+        );
+        let step = typed(
+            r#"group launch_date by Year, "launch site" SUM(mass_kg), median("dry mass") count"#,
+        );
+        assert_eq!(
+            step,
+            Step::Group {
+                keys: vec![
+                    key("launch_date", Some(Period::Year)),
+                    key("launch site", None)
+                ],
+                summaries: vec![
+                    summary("sum", Some("mass_kg")),
+                    summary("median", Some("dry mass")),
+                    summary("count", None),
+                ]
+            }
+        );
+        assert_eq!(
+            step.written(),
+            r#"group launch_date by year, "launch site" sum(mass_kg) median("dry mass") count"#
+        );
+        assert_eq!(
+            step.words(),
+            r#"Group by launch_date (year) and "launch site", with sum(mass_kg), median("dry mass"), and count"#
+        );
+        // Summaries between commas too, and a column's bare words as one.
+        assert_eq!(
+            typed("group launch site sum(mass_kg), avg( mass_kg )"),
+            Step::Group {
+                keys: vec![KeyWritten {
+                    column: Name {
+                        text: "launch site".into(),
+                        spaced: true
+                    },
+                    period: None
+                }],
+                summaries: vec![
+                    summary("sum", Some("mass_kg")),
+                    summary("avg", Some("mass_kg"))
+                ]
+            }
+        );
+        assert_eq!(
+            error("group"),
+            "group takes one or more columns to group by, then its summaries: group orbit sum(mass_kg)."
+        );
+        assert_eq!(
+            error("group orbit sum(mass_kg"),
+            "sum( takes a column and a closing parenthesis: sum(mass_kg)."
+        );
+        assert_eq!(
+            error("group orbit total(mass_kg)"),
+            "Tycho has no summary total: group takes count, sum(col), avg(col), min(col), max(col), count(col), distinct(col), or median(col)."
+        );
+        // `count` then a word: the word isn't a summary.
+        assert_eq!(
+            error("group orbit count total"),
+            "total isn't a summary: group takes count, sum(col), avg(col), min(col), max(col), count(col), distinct(col), or median(col) after its columns."
+        );
+        assert_eq!(
+            error("group launch_date by decade"),
+            "Tycho has no period decade. A date or a time takes year, quarter, month, week, day, weekday, or hour."
+        );
+        assert_eq!(
+            error("group orbit sum()"),
+            "sum() takes a column between its parentheses: sum(mass_kg)."
+        );
+    }
+
+    #[test]
+    fn rows_and_duplicates_lines() {
+        assert_eq!(
+            typed(r#"rows Geosynchronous, "Low Earth", null, "null""#),
+            Step::Rows(vec![
+                RowValue::Typed("Geosynchronous".into()),
+                RowValue::Typed("Low Earth".into()),
+                RowValue::Null,
+                RowValue::Typed("null".into()),
+            ])
+        );
+        assert_eq!(typed("rows all"), Step::RowsAll);
+        assert_eq!(
+            typed(r#"rows "all""#),
+            Step::Rows(vec![RowValue::Typed("all".into())])
+        );
+        assert!(error("rows").starts_with("rows takes the group's value for each key"));
+        assert_eq!(
+            error("rows Low Earth"),
+            "rows takes one value a key; a value with a space goes in double quotes: rows \"Low Earth\"."
+        );
+        let step = typed(r#"duplicates name, "launch date""#);
+        assert_eq!(
+            step,
+            Step::Duplicates(vec![Name::bare("name"), Name::bare("launch date")])
+        );
+        assert_eq!(step.written(), r#"duplicates name, "launch date""#);
+        assert_eq!(
+            error("duplicates"),
+            "duplicates takes one or more columns: duplicates name, launch_date."
+        );
+    }
+
+    #[test]
     fn json_and_typed_alike() {
         let json = |text| match parse(text) {
             Parsed::Action { steps, form } => {
@@ -1460,6 +2120,36 @@ mod tests {
             typed("hide nst, dmin, rms")
         );
         assert_eq!(json(r#"{"hide": "nst"}"#), typed("hide nst"));
+        assert_eq!(
+            json(
+                r#"{"group": {"keys": ["orbit", {"column": "launch_date", "period": "year"}], "summaries": ["sum(mass_kg)", "count"]}}"#
+            ),
+            typed("group orbit, launch_date by year sum(mass_kg) count")
+        );
+        assert_eq!(
+            json(r#"{"group": {"keys": "orbit"}}"#),
+            typed("group orbit")
+        );
+        assert_eq!(json(r#"{"rows": "all"}"#), typed("rows all"));
+        assert_eq!(
+            json(r#"{"rows": ["mww", null]}"#),
+            [Step::Rows(vec![
+                RowValue::Json(Value::Text("mww".into())),
+                RowValue::Null
+            ])]
+        );
+        assert_eq!(
+            json(r#"{"rows": {"values": [null]}}"#),
+            [Step::Rows(vec![RowValue::Null])]
+        );
+        assert_eq!(
+            json(r#"{"duplicates": {"columns": ["name", "launch date"]}}"#),
+            typed(r#"duplicates name, "launch date""#)
+        );
+        assert_eq!(
+            json(r#"{"duplicates": ["name"]}"#),
+            typed("duplicates name")
+        );
         assert_eq!(
             json(r#"{"show": ["launch date"]}"#),
             typed(r#"show "launch date""#)
@@ -1505,10 +2195,10 @@ mod tests {
             "a step is an object with one verb."
         );
         assert_eq!(
-            parse(r#"{"actions": [{"pin": {"column": "a"}}, {"group": {"column": "a"}}]}"#),
+            parse(r#"{"actions": [{"pin": {"column": "a"}}, {"export": {"as": "csv"}}]}"#),
             Parsed::Later {
-                verb: "group",
-                goal: "views and grouping",
+                verb: "export",
+                goal: "export",
                 step: Some(1)
             }
         );

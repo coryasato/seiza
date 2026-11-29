@@ -347,6 +347,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             budget: self.settings.memory_budget,
             building: Rc::new(Cell::new(None)),
             cancelled: Rc::new(Cell::new(false)),
+            background: false,
         })
     }
 
@@ -588,6 +589,8 @@ pub struct FilterJob<R: Runner> {
     budget: u64,
     building: Rc<Cell<Option<R::Id>>>,
     cancelled: Rc<Cell<bool>>,
+    /// Its `CREATE` sent in the background lane ([`FilterJob::in_background`]).
+    background: bool,
 }
 
 /// Cancels a [`FilterJob`] from outside it.
@@ -619,6 +622,14 @@ impl<R: Runner> FilterJob<R> {
         )
     }
 
+    /// Sends its `CREATE` in the background lane
+    /// ([`Runner::query_background`]), so page reads go ahead of it: for a
+    /// host's long task, never a view's own filter.
+    pub fn in_background(mut self) -> Self {
+        self.background = true;
+        self
+    }
+
     pub fn handle(&self) -> FilterHandle<R> {
         FilterHandle {
             runner: self.runner.clone(),
@@ -637,7 +648,11 @@ impl<R: Runner> FilterJob<R> {
         if memory >= self.budget {
             return Err(full(memory));
         }
-        let (id, created) = self.runner.query(&self.create_sql());
+        let (id, created) = if self.background {
+            self.runner.query_background(&self.create_sql())
+        } else {
+            self.runner.query(&self.create_sql())
+        };
         self.building.set(Some(id));
         let created = created.await;
         self.building.set(None);

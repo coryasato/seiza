@@ -8,9 +8,11 @@ use serde::Serialize;
 
 use super::plan::{self, Catalog};
 use super::{
-    FilterLine, LATER, Parsed, Token, VERBS, groups, parse, quote, split_filter, tokenize,
+    FilterLine, LATER, Parsed, Token, VERBS, groups, parse, quote, split_filter, starts_summary,
+    tokenize,
 };
 use crate::filter::{Arity, Direction, Kind, Op};
+use crate::group::{Period, Summary};
 
 /// The most items a completion lists.
 const MOST: usize = 100;
@@ -63,6 +65,12 @@ pub enum Part {
     Text,
     /// A catalog entry's count, after its column (`top orbit 10`).
     Count,
+    /// A grouping key's period, after its `by` (`group launch_date by
+    /// year`).
+    Period,
+    /// A grouping's summaries, after its keys (`sum(mass_kg)`), or what
+    /// may follow a key (`by`, a summary).
+    Summary,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -240,6 +248,42 @@ fn part_at(
             });
             (Part::Column, span, items)
         }
+        "group" => group_part(text, rest, caret, catalog),
+        "rows" => {
+            let at = rest
+                .iter()
+                .position(|token| token.start <= caret && caret <= token.end);
+            let span = at.map_or(caret..caret, |at| rest[at].start..rest[at].end);
+            let typed = text[span.start..caret].to_lowercase();
+            let first = rest.iter().all(|token| token.start >= span.start);
+            let grouped = catalog.is_some_and(|catalog| {
+                matches!(catalog.view.of(), Some(crate::view::Of::Grouping(_)))
+            });
+            let mut items = Vec::new();
+            if grouped {
+                if first && "all".starts_with(&typed) {
+                    items.push(Item::word("all", "Every row of the groups in view", false));
+                }
+                if "null".starts_with(&typed) && !typed.is_empty() {
+                    items.push(Item::word("null", "The group with no value", false));
+                }
+            }
+            (Part::Value, span, items)
+        }
+        word if crate::catalog::entry(word)
+            .is_some_and(|entry| entry.which == crate::catalog::Which::Duplicates) =>
+        {
+            let (span, others) = name_at(text, rest, caret);
+            let typed = typed_part(text, span.start, caret);
+            let items = catalog.map_or_else(Vec::new, |catalog| {
+                let view = &catalog.view;
+                columns(&typed, catalog, false, |index| {
+                    let name = view.columns()[index].name.to_lowercase();
+                    !others.iter().any(|other| other.to_lowercase() == name)
+                })
+            });
+            (Part::Column, span, items)
+        }
         word if let Some(entry) = crate::catalog::entry(word) => {
             ask_part(text, entry, rest, caret, catalog)
         }
@@ -253,6 +297,212 @@ fn part_at(
         }
         _ => (Part::None, caret..caret, Vec::new()),
     }
+}
+
+/// A grouping's parts: its keys between commas (each a column, then `by`
+/// and a period for a date or a time), then its summaries.
+fn group_part(
+    text: &str,
+    rest: &[Token],
+    caret: usize,
+    catalog: Option<&Catalog>,
+) -> (Part, std::ops::Range<usize>, Vec<Item>) {
+    let start = rest
+        .iter()
+        .position(|token| !token.quoted && starts_summary(&token.text));
+    if let Some(at) = start
+        && caret >= rest[at].start
+    {
+        return summary_part(text, &rest[at..], caret, catalog);
+    }
+    let keys = &rest[..start.unwrap_or(rest.len())];
+    // The key the caret is in: the words after the last comma before it.
+    let from = keys
+        .iter()
+        .rposition(|token| !token.quoted && token.text.contains(',') && token.end <= caret)
+        .map_or(0, |at| at + 1);
+    let current: Vec<Token> = keys[from..]
+        .iter()
+        .filter(|token| token.start <= caret)
+        .cloned()
+        .collect();
+    let bare_by = |token: &Token| !token.quoted && token.text.eq_ignore_ascii_case("by");
+    if let Some(catalog) = catalog {
+        // `by` written: its period.
+        if let Some(by) = current.iter().rposition(bare_by)
+            && by > 0
+            && caret > current[by].end
+            && current.len() <= by + 2
+            && let Some(column) = column_of(&current[..by], catalog)
+        {
+            let span = current
+                .get(by + 1)
+                .map_or(caret..caret, |period| period.start..period.end);
+            let typed = text[span.start..caret].to_lowercase();
+            return (Part::Period, span, periods(catalog, column, &typed));
+        }
+        // A whole key, a space after it: `by` for a date or a time, and the
+        // summaries.
+        if let Some(last) = current.last()
+            && caret > last.end
+            && !last.text.ends_with(',')
+            && let Some(column) = column_of(&current, catalog)
+        {
+            let mut items = Vec::new();
+            if Kind::of(&catalog.view.columns()[column]) == Kind::Time {
+                items.push(Item::word("by", "Group it by a period", true));
+            }
+            items.extend(summary_starts(""));
+            return (Part::Summary, caret..caret, items);
+        }
+        // A whole key, then the start of `by` or of a summary being typed.
+        if let Some((last, names)) = current.split_last()
+            && !last.quoted
+            && !names.is_empty()
+            && caret >= last.start
+            && let Some(column) = column_of(names, catalog)
+        {
+            let typed = text[last.start..caret].to_lowercase();
+            let mut items = Vec::new();
+            if Kind::of(&catalog.view.columns()[column]) == Kind::Time && "by".starts_with(&typed) {
+                items.push(Item::word("by", "Group it by a period", true));
+            }
+            items.extend(summary_starts(&typed));
+            if !items.is_empty() {
+                return (Part::Summary, last.start..last.end, items);
+            }
+        }
+    }
+    let (span, others) = name_at(text, keys, caret);
+    let typed = typed_part(text, span.start, caret);
+    let items = catalog.map_or_else(Vec::new, |catalog| {
+        let view = &catalog.view;
+        columns(&typed, catalog, true, |index| {
+            let name = view.columns()[index].name.to_lowercase();
+            !others.iter().any(|other| {
+                let other = other.to_lowercase();
+                other == name || other.starts_with(&format!("{name} by "))
+            })
+        })
+    });
+    (Part::Column, span, items)
+}
+
+/// The periods column `column` takes, starting with what's typed: the one
+/// its range in the profile suggests first (60 years: `year`; three
+/// weeks: `day`), then the rest in their order.
+fn periods(catalog: &Catalog, column: usize, typed: &str) -> Vec<Item> {
+    let info = &catalog.view.columns()[column];
+    let mut periods: Vec<Period> = Period::ALL
+        .into_iter()
+        .filter(|period| period.takes(info))
+        .collect();
+    if let Some(first) = catalog
+        .spans
+        .get(&info.name)
+        .and_then(|&(low, high)| first_period(high - low, info))
+        && let Some(at) = periods.iter().position(|period| *period == first)
+    {
+        let first = periods.remove(at);
+        periods.insert(0, first);
+    }
+    periods
+        .into_iter()
+        .filter(|period| period.as_str().starts_with(typed))
+        .map(|period| {
+            let detail = match period {
+                Period::Weekday => "Monday to Sunday, 1 to 7",
+                Period::Hour => "0 to 23",
+                _ => "Each period's start",
+            };
+            Item::word(period.as_str(), detail, false)
+        })
+        .collect()
+}
+
+/// The period a range of `seconds` suggests: about three or more of it
+/// across the range, the coarsest that has that.
+pub(crate) fn first_period(seconds: f64, column: &seiza_duckdb::sql::ColumnInfo) -> Option<Period> {
+    const DAY: f64 = 86_400.0;
+    if !seconds.is_finite() || seconds < 0.0 {
+        return None;
+    }
+    Some(if seconds >= 3.0 * 365.0 * DAY {
+        Period::Year
+    } else if seconds >= 3.0 * 30.0 * DAY {
+        Period::Month
+    } else if seconds >= 3.0 * 7.0 * DAY {
+        Period::Week
+    } else if seconds >= 3.0 * DAY || !Period::Hour.takes(column) {
+        Period::Day
+    } else {
+        Period::Hour
+    })
+}
+
+/// The words a summary starts with: `count`, then each function and its
+/// parenthesis, those starting with what's typed.
+fn summary_starts(typed: &str) -> Vec<Item> {
+    let typed = typed.to_lowercase();
+    std::iter::once(Item::word("count", "The rows in each group", true))
+        .chain(Summary::FUNCTIONS.iter().map(|function| {
+            let detail = match *function {
+                "sum" => "The sum of a number column",
+                "avg" => "The average of a number column",
+                "min" => "The least value of a column",
+                "max" => "The greatest value of a column",
+                "count" => "A column's values that aren't null",
+                "distinct" => "A column's distinct values",
+                _ => "The middle value of a column",
+            };
+            Item::word(&format!("{function}("), detail, false)
+        }))
+        .filter(|item| item.text.starts_with(&typed))
+        .collect()
+}
+
+/// A grouping's summary the caret is in: a function's words, or, after its
+/// parenthesis, the whole summary of each column it takes (`sum(mass_kg)`,
+/// the hardest part to type).
+fn summary_part(
+    text: &str,
+    summaries: &[Token],
+    caret: usize,
+    catalog: Option<&Catalog>,
+) -> (Part, std::ops::Range<usize>, Vec<Item>) {
+    let at = summaries
+        .iter()
+        .position(|token| token.start <= caret && caret <= token.end);
+    let span = at.map_or(caret..caret, |at| summaries[at].start..summaries[at].end);
+    let typed = text[span.start..caret].trim_start_matches(',').to_owned();
+    let span = if span.end > span.start && text[span.start..].starts_with(',') {
+        span.start + 1..span.end
+    } else {
+        span
+    };
+    let Some((function, column)) = typed.split_once('(') else {
+        return (Part::Summary, span, summary_starts(&typed));
+    };
+    let function = function.to_lowercase();
+    let Some(summary) = Summary::read(&format!("{function}(x)")) else {
+        return (Part::Summary, span, Vec::new());
+    };
+    let typed_column = column.trim_start_matches('"');
+    let items = catalog.map_or_else(Vec::new, |catalog| {
+        columns(typed_column, catalog, true, |index| {
+            summary
+                .takes()
+                .contains(&Kind::of(&catalog.view.columns()[index]))
+        })
+        .into_iter()
+        .map(|item| Item {
+            text: format!("{function}({})", item.text),
+            label: format!("{function}({})", item.label),
+            ..item
+        })
+        .collect()
+    });
+    (Part::Summary, span, items)
 }
 
 /// A bare count, as `parse` reads one after an entry's column.
@@ -790,6 +1040,24 @@ fn slots(text: &str, part: Part, preview: &Preview) -> Vec<Slot> {
         "jump" => (&["row"], vec![all]),
         "find" => (&["text"], vec![all]),
         "undo" => (&[], Vec::new()),
+        "rows" => (&["values"], vec![all]),
+        "group" => {
+            let at = rest
+                .iter()
+                .position(|token| !token.quoted && starts_summary(&token.text));
+            match at {
+                Some(at) => (
+                    &["columns", "summaries"],
+                    vec![span(&rest[..at]), span(&rest[at..])],
+                ),
+                None => (&["columns", "summaries"], vec![all, None]),
+            }
+        }
+        word if crate::catalog::entry(word)
+            .is_some_and(|entry| entry.which == crate::catalog::Which::Duplicates) =>
+        {
+            (&["columns"], vec![all])
+        }
         word if let Some(entry) = crate::catalog::entry(word) => match rest.split_last() {
             Some((last, names))
                 if entry.count_part().is_some() && !names.is_empty() && is_count(last) =>
@@ -839,7 +1107,9 @@ fn slots(text: &str, part: Part, preview: &Preview) -> Vec<Slot> {
     let whole = preview.kind == "command";
     let now = match part {
         Part::Column => names.iter().position(|name| name.starts_with("column")),
-        Part::Row | Part::Clear | Part::Text => Some(0),
+        Part::Row | Part::Clear | Part::Text | Part::Period => Some(0),
+        Part::Value if names == ["values"] => Some(0),
+        Part::Summary => Some(1),
         Part::Operator | Part::Direction | Part::Count => Some(1),
         Part::Value => Some(2),
         Part::Verb | Part::None => None,
@@ -929,6 +1199,7 @@ mod tests {
             loading: false,
             lines: Default::default(),
             spans: Default::default(),
+            building: None,
         }
     }
 
@@ -945,14 +1216,145 @@ mod tests {
     }
 
     #[test]
+    fn group_completes_its_keys_periods_and_summaries() {
+        // Its keys: every column, the space after one.
+        let keys = at_end("group ma");
+        assert_eq!(keys.part, Part::Column);
+        assert_eq!(labels(&keys), ["mag", "magType"]);
+        assert!(keys.items.iter().all(|item| item.space));
+        // A column named already isn't offered again.
+        assert_eq!(labels(&at_end("group magType, ma")), ["mag"]);
+        // After a date: `by`, then the summaries; after a number, the
+        // summaries alone.
+        let after = at_end(r#"group "launch date" "#);
+        assert_eq!(after.part, Part::Summary);
+        assert_eq!(labels(&after)[..3], ["by", "count", "sum("]);
+        assert_eq!(labels(&at_end("group mag "))[0], "count");
+        // `by`'s periods: a date has no hour.
+        let periods = at_end(r#"group "launch date" by "#);
+        assert_eq!(periods.part, Part::Period);
+        assert_eq!(
+            labels(&periods),
+            ["year", "quarter", "month", "week", "day", "weekday"]
+        );
+        assert_eq!(
+            labels(&at_end(r#"group "launch date" by w"#)),
+            ["week", "weekday"]
+        );
+        // The profile's range puts its period first: three weeks, `day`.
+        let mut ranged = catalog();
+        ranged
+            .spans
+            .insert("launch date".into(), (0.0, 21.0 * 86_400.0));
+        let first = complete(
+            r#"group "launch date" by "#,
+            r#"group "launch date" by "#.len(),
+            Some(&ranged),
+        );
+        assert_eq!(labels(&first)[0], "week");
+        ranged
+            .spans
+            .insert("launch date".into(), (0.0, 60.0 * 365.0 * 86_400.0));
+        let first = complete(
+            r#"group "launch date" by "#,
+            r#"group "launch date" by "#.len(),
+            Some(&ranged),
+        );
+        assert_eq!(labels(&first)[0], "year");
+        // A summary's function, then its whole form for each column it
+        // takes: `sum(` of a number.
+        let functions = at_end("group magType su");
+        assert_eq!(labels(&functions), ["sum("]);
+        assert!(!functions.items[0].space);
+        let forms = at_end("group magType sum(");
+        assert_eq!(forms.part, Part::Summary);
+        assert_eq!(labels(&forms), ["sum(id)", "sum(mag)"]);
+        assert_eq!(
+            labels(&at_end(r#"group magType median(l"#)),
+            ["median(launch date)"]
+        );
+        assert_eq!(
+            at_end(r#"group magType median(l"#).items[0].text,
+            r#"median("launch date")"#
+        );
+        let second = at_end("group magType sum(mag) ma");
+        assert_eq!(labels(&second), ["max("]);
+        assert_eq!(
+            at_end("group magType sum(mag) count").preview.kind,
+            "command"
+        );
+    }
+
+    #[test]
+    fn period_follows_the_range() {
+        let date = ColumnInfo::new("d", "DATE");
+        let time = ColumnInfo::new("t", "TIMESTAMP");
+        let day = 86_400.0;
+        assert_eq!(first_period(60.0 * 365.0 * day, &date), Some(Period::Year));
+        assert_eq!(first_period(200.0 * day, &date), Some(Period::Month));
+        assert_eq!(first_period(21.0 * day, &date), Some(Period::Week));
+        assert_eq!(first_period(5.0 * day, &date), Some(Period::Day));
+        assert_eq!(first_period(day, &date), Some(Period::Day));
+        assert_eq!(first_period(day, &time), Some(Period::Hour));
+        assert_eq!(first_period(f64::NAN, &time), None);
+    }
+
+    #[test]
+    fn rows_and_duplicates_complete() {
+        // Not in a grouped view: nothing offered.
+        assert!(at_end("rows ").items.is_empty());
+        let mut grouped = catalog();
+        let grouping = crate::group::Grouping::new(
+            vec![crate::group::Key::column("magType")],
+            Vec::new(),
+            Vec::new(),
+        );
+        grouped.view = Controller::made_of(
+            grouped.view.view().source,
+            &grouping.columns(grouped.view.columns()).unwrap(),
+            crate::view::Of::Grouping(grouping),
+        );
+        let rows = complete("rows ", 5, Some(&grouped));
+        assert_eq!(rows.part, Part::Value);
+        assert_eq!(labels(&rows), ["all"]);
+        assert_eq!(labels(&complete("rows n", 6, Some(&grouped))), ["null"]);
+        assert_eq!(
+            complete("rows ", 5, Some(&grouped)).slots[1],
+            Slot {
+                text: "values".into(),
+                state: "now"
+            }
+        );
+        // `duplicates` takes columns between commas, as `hide` does.
+        let columns = at_end("duplicates magType, ma");
+        assert_eq!(columns.part, Part::Column);
+        assert_eq!(labels(&columns), ["mag"]);
+        assert_eq!(at_end("duplicates magType").preview.kind, "command");
+    }
+
+    #[test]
     fn verbs_first() {
         let empty = at_end("");
         assert_eq!(empty.part, Part::Verb);
         assert_eq!(
             labels(&empty),
             [
-                "filter", "sort", "find", "pin", "unpin", "hide", "show", "jump", "clear", "undo",
-                "top", "nulls", "distinct"
+                "filter",
+                "sort",
+                "find",
+                "pin",
+                "unpin",
+                "hide",
+                "show",
+                "jump",
+                "clear",
+                "group",
+                "rows",
+                "undo",
+                "top",
+                "nulls",
+                "distinct",
+                "duplicates"
             ]
         );
         // A verb takes a space after it, ready for its part; undo none.
@@ -1150,6 +1552,7 @@ mod tests {
             loading: false,
             lines: Default::default(),
             spans: Default::default(),
+            building: None,
         };
         let at = |text: &str| complete(text, text.encode_utf16().count(), Some(&catalog));
         assert_eq!(
@@ -1186,6 +1589,7 @@ mod tests {
             loading: false,
             lines: Default::default(),
             spans: Default::default(),
+            building: None,
         };
         let refused = complete("sort ", 5, Some(&large));
         assert!(refused.items.is_empty());
@@ -1347,7 +1751,7 @@ mod tests {
         assert_eq!(action.preview.kind, "action");
         assert_eq!(action.preview.steps, ["Pin mag", "Jump to row 3"]);
         assert_eq!(at_end("which rows are big").preview.kind, "sentence");
-        assert_eq!(at_end("group mag").preview.kind, "later");
+        assert_eq!(at_end("export csv").preview.kind, "later");
         assert_eq!(at_end("jump 12").part, Part::Row);
         assert_eq!(at_end("jump 12").preview.steps, ["Jump to row 12"]);
         assert_eq!(complete("pin mag", 7, None).preview.kind, "nofile");
@@ -1402,7 +1806,15 @@ mod tests {
             slots("hide nst"),
             [("hide".into(), "done"), ("columns".into(), "now")]
         );
-        assert!(slots("group mag").is_empty());
+        assert_eq!(
+            slots("group mag sum(id)"),
+            [
+                ("group".into(), "done"),
+                ("mag".into(), "done"),
+                ("sum(id)".into(), "done")
+            ]
+        );
+        assert!(slots("export csv").is_empty());
         assert!(slots("how many").is_empty());
         let kinds: Vec<_> = at_end("pin ")
             .items

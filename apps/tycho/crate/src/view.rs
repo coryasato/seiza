@@ -37,6 +37,7 @@ use seiza_tall_table::{
 use serde::{Deserialize, Serialize};
 
 use crate::filter::{Direction, Filter, SortView};
+use crate::group::Grouping;
 
 /// A view of a file, as it's written down: what a probe publishes, and what
 /// a link or a kept view will hold.
@@ -57,6 +58,36 @@ pub struct ViewState {
     /// The order the rows are read in; none for the file's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort: Option<SortView>,
+    /// What the rows are, if not the file's own: a grouping's groups, or
+    /// every row of a grouping's groups (`crate::views`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<Of>,
+}
+
+/// What a view's rows are made of, beside the file's own: its columns are
+/// a grouping's (its keys, `count`, its summaries), or the file's with
+/// every row of a grouping's groups kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum Of {
+    /// A grouping's groups, one row a group.
+    Grouping(Grouping),
+    /// "Show all rows": every row of the groups `filters` keep of
+    /// `grouping`'s table, the filters of the grouped view it came from.
+    AllRows {
+        grouping: Grouping,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        filters: Vec<Filter>,
+    },
+}
+
+impl Of {
+    /// The grouping it's made of.
+    pub fn grouping(&self) -> &Grouping {
+        match self {
+            Self::Grouping(grouping) | Self::AllRows { grouping, .. } => grouping,
+        }
+    }
 }
 
 /// Where the rows come from: never a URL or the data.
@@ -284,6 +315,8 @@ pub struct Controller {
     /// draws its arrow. Not the view's: a file's own
     /// (`crate::table::SORT_LIMIT`).
     unsortable: Option<String>,
+    /// What its rows are made of, if not the file's own.
+    of: Option<Of>,
 }
 
 impl Controller {
@@ -301,7 +334,21 @@ impl Controller {
             filters: Vec::new(),
             sort: None,
             unsortable: None,
+            of: None,
         }
+    }
+
+    /// A view made of `of` over `columns`: a grouping's, its columns its
+    /// table's; every group's rows, the file's.
+    pub fn made_of(source: SourceView, columns: &[ColumnInfo], of: Of) -> Self {
+        let mut view = Self::of_file(source, columns);
+        view.of = Some(of);
+        view
+    }
+
+    /// What its rows are made of, if not the file's own.
+    pub fn of(&self) -> Option<&Of> {
+        self.of.as_ref()
     }
 
     /// `view` over `file`'s columns, or why not. Its columns are found by
@@ -403,6 +450,7 @@ impl Controller {
             filters: view.filters.clone(),
             sort,
             unsortable: None,
+            of: view.of.clone(),
         })
     }
 
@@ -510,6 +558,8 @@ impl Controller {
         let mut restored = Self::new(view, &self.file)?;
         restored.source.rows = self.source.rows;
         restored.unsortable.clone_from(&self.unsortable);
+        // What a view is made of is its own: a state of it is the same.
+        restored.of.clone_from(&self.of);
         *self = restored;
         Ok(())
     }
@@ -535,6 +585,7 @@ impl Controller {
                 column: self.file[index].name.clone(),
                 direction,
             }),
+            of: self.of.clone(),
         }
     }
 
@@ -791,7 +842,7 @@ mod tests {
         TallTableState,
     };
 
-    use super::{ColumnView, Controller, Format, Refused, SourceKind, SourceView, ViewState};
+    use super::{ColumnView, Controller, Format, Of, Refused, SourceKind, SourceView, ViewState};
     use crate::filter::Filter;
 
     fn file() -> Vec<ColumnInfo> {
@@ -850,7 +901,41 @@ mod tests {
             pinned: 1,
             filters: Vec::new(),
             sort: None,
+            of: None,
         }
+    }
+
+    #[test]
+    fn a_grouped_view_says_what_its_made_of() {
+        use crate::group::{Grouping, Key, Summary};
+
+        let grouping = Grouping::new(
+            vec![Key::by("launched", crate::group::Period::Year)],
+            vec![Summary::Sum("mass".into())],
+            Vec::new(),
+        );
+        let columns = grouping.columns(&file()).unwrap();
+        let mut view = Controller::made_of(source(), &columns, Of::Grouping(grouping.clone()));
+        let state = view.view();
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["of"]["grouping"]["keys"][0]["period"], "year");
+        assert_eq!(json["columns"][0]["name"], "launched (year)");
+        assert_eq!(serde_json::from_value::<ViewState>(json).unwrap(), state);
+        // A state given back keeps what the view is made of.
+        let mut sorted = state.clone();
+        sorted.of = None;
+        sorted.pinned = 1;
+        view.restore(&sorted).unwrap();
+        assert_eq!(view.of().map(Of::grouping), Some(&grouping));
+        assert_eq!(view.pinned(), 1);
+        let all = Of::AllRows {
+            grouping: grouping.clone(),
+            filters: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(&all).unwrap(),
+            serde_json::json!({ "allRows": { "grouping": { "keys": [{ "column": "launched", "period": "year" }], "summaries": ["sum(mass)"] } } })
+        );
     }
 
     #[test]
@@ -1355,6 +1440,7 @@ mod tests {
             loading: false,
             lines: Default::default(),
             spans: Default::default(),
+            building: None,
         };
         let plan = plan(&steps, &catalog).unwrap();
         let columns = !catalog.view.same_columns(&plan.view);

@@ -566,3 +566,13 @@ No results note: Tycho records no measurements; the timings are in `docs/DECISIO
 - **No ICU:** every function of a zoned timestamp failed, which settled "which time zone" before it was asked: UTC is the only one there is.
 - **A day with no launch made a case fail:** the check's 1999-04-07 had no group, so its count was no row rather than a mismatch; the runner fails a case that counts nothing for that reason.
 
+## M17 part B: views and grouped views in the controller (2026-11-28)
+
+No results note: Tycho records no measurements.
+
+**Surprises:**
+- **One shown view needed no rewrite of what reads it:** the workbench reads its table and controller everywhere it reads the file, all of it about the one on screen; keeping the shown view's pair where the file's was and parking the rest made views a swap, not a change to every reader. What each place kept for the shown table alone (the filters applied, an index being built, the widths drawn) had to travel with the swap.
+- **A view's table published nothing on a switch until it drew:** `__tychoTable` was still the last table's (one row, a grouped view's) when the next view was shown, so a check reads a view's rows only once its own table has reported.
+- **The engine's filter job had no background lane:** "Show all rows" as a task needed its `CREATE` sent behind page reads, the engine's first opt-in for that (`FilterJob::in_background`).
+- **A grouping by orbit filtered `count > 1000` kept 5 of 10 groups and 70,699 of 71,431 rows:** the file's long tail is a few orbits, so "Show all rows" of the big groups is nearly the file, which is why it's a task and not a filter.
+

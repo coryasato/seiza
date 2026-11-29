@@ -33,6 +33,14 @@ export interface App {
   back_to(entry: number): void;
   /** Escape in the bar while a question is out: it's canceled. */
   cancel_question(): void;
+  /** The views list (`crate/src/views.rs`): show, rename, duplicate, a
+   *  new view of all rows, close; and a task's Stop. */
+  view_show(id: number): void;
+  view_rename(id: number, name: string): void;
+  view_duplicate(id: number): void;
+  view_new(): void;
+  view_close(id: number): void;
+  task_stop(id: number): void;
   /** Find's text as typed: the table's highlight and the count; empty
    *  (find closed) is no find. */
   find(term: string): void;

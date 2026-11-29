@@ -30,6 +30,46 @@ pub enum Source {
     Parquet(Parquet),
     /// A CSV file's chunk tables, growing while it loads.
     Csv(crate::csv::Chunks),
+    /// A table Tycho stored in [`VIEW_DATABASE`]: a grouping's groups,
+    /// read by `rowid` in the order they were stored.
+    Stored(Stored),
+}
+
+/// A table in [`VIEW_DATABASE`], and its rows; no table while it's being
+/// made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stored {
+    /// Its qualified name; empty while it's being made.
+    pub table: String,
+    pub rows: u64,
+}
+
+/// Why a stored table being made isn't filtered or sorted yet.
+pub const MAKING: &str = "The groups are still being read: filter and sort them once they're in";
+
+impl Stored {
+    fn page_sql(&self, rows: Range<u64>) -> String {
+        if self.table.is_empty() {
+            return "SELECT NULL LIMIT 0".into();
+        }
+        format!(
+            "SELECT * FROM {} WHERE rowid >= {} AND rowid < {} ORDER BY rowid",
+            self.table, rows.start, rows.end
+        )
+    }
+
+    fn numbered_sql(&self, rows: Option<Range<u64>>) -> String {
+        use seiza_duckdb::view::ROW;
+
+        let mut sql = format!("SELECT rowid AS {ROW}, * FROM {}", self.table);
+        if let Some(rows) = rows {
+            sql.push_str(&format!(
+                " WHERE rowid >= {} AND rowid < {}",
+                rows.start, rows.end
+            ));
+        }
+        sql
+    }
 }
 
 /// A registered Parquet file, with what its footer said.
@@ -74,6 +114,7 @@ impl PageQuery for Source {
         match self {
             Self::Parquet(parquet) => parquet.file.page_sql(rows),
             Self::Csv(chunks) => chunks.page_sql(rows),
+            Self::Stored(stored) => stored.page_sql(rows),
         }
     }
 }
@@ -83,6 +124,7 @@ impl RowSource for Source {
         match self {
             Self::Parquet(parquet) => parquet.file.numbered_sql(rows),
             Self::Csv(chunks) => chunks.numbered_sql(rows),
+            Self::Stored(stored) => stored.numbered_sql(rows),
         }
     }
 
@@ -90,12 +132,14 @@ impl RowSource for Source {
         match self {
             Self::Parquet(parquet) => parquet.rows,
             Self::Csv(chunks) => chunks.rows(),
+            Self::Stored(stored) => stored.rows,
         }
     }
 
     fn busy(&self) -> Option<String> {
         match self {
             Self::Csv(chunks) if chunks.loading() => Some(LOADING.into()),
+            Self::Stored(stored) if stored.table.is_empty() => Some(MAKING.into()),
             _ => None,
         }
     }
@@ -117,19 +161,32 @@ impl RowSource for Source {
                     )
                 })
             }
+            // A grouping's groups are few beside its rows: the engine's
+            // memory budget still stops a copy too large.
+            Self::Stored(_) => None,
         }
     }
 }
 
-/// The view's settings for open `open`: its database, its tables' names
-/// its own (`f<open>_v<n>`, as a CSV's tables are its schema `f<open>`),
-/// and the memory past which nothing more is built (a CSV's own budget).
-pub fn view_settings(open: u64) -> ViewSettings {
+/// The view's settings for view `view` of open `open`: its database, its
+/// tables' names its own (`f<open>_v<n>` for All rows, `f<open>_w<view>_v<n>`
+/// for another view, as a CSV's tables are its schema `f<open>`), and the
+/// memory past which nothing more is built (a CSV's own budget).
+pub fn view_settings(open: u64, view: crate::views::ViewId) -> ViewSettings {
     ViewSettings {
         database: VIEW_DATABASE.into(),
-        prefix: format!("f{open}_"),
+        prefix: if view == crate::views::ALL_ROWS {
+            format!("f{open}_")
+        } else {
+            format!("f{open}_w{view}_")
+        },
         memory_budget: crate::csv::MEMORY_BUDGET,
     }
+}
+
+/// The name of grouping `n` of open `open`, stored in [`VIEW_DATABASE`].
+pub fn stored_name(open: u64, n: u64) -> String {
+    format!("{VIEW_DATABASE}.f{open}_g{n}")
 }
 
 /// The table's source: the file's rows through DuckDB, each page the table
@@ -278,13 +335,15 @@ fn paging() -> seiza_tall_table::Paging {
     paging
 }
 
-/// A table over `rows` rows of `source`, the file of open `open` (its
-/// view's tables are named for it). It records its scrolling while the
-/// observation panel is open, and reports its probes while measuring.
+/// A table over `rows` rows of `source`, view `view` of the file of open
+/// `open` (its view's tables are named for both). It records its scrolling
+/// while the observation panel is open, and reports its probes while
+/// measuring.
 #[cfg(target_family = "wasm")]
 pub fn new(
     source: Source,
     open: u64,
+    view_id: crate::views::ViewId,
     rows: u64,
     view: crate::view::TableCalls,
     engine: seiza_duckdb::Engine,
@@ -301,7 +360,12 @@ pub fn new(
         .map(|column| column.name().to_string())
         .collect();
     let mut table = RowTable::new(
-        Rows::new(ViewRows::new(engine, source, names, view_settings(open))),
+        Rows::new(ViewRows::new(
+            engine,
+            source,
+            names,
+            view_settings(open, view_id),
+        )),
         columns,
         rows,
         paging(),

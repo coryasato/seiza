@@ -8,10 +8,14 @@ use std::fmt;
 
 use seiza_duckdb::sql::ColumnInfo;
 
-use super::{Clear, Given, Name, Step, list, quote, value_written, values_written};
+use super::{
+    Clear, Given, Name, RowValue, Step, group_line, group_words, list, quote, rows_words,
+    value_written, values_written,
+};
 use crate::dataset::format_count;
 use crate::filter::{Arity, Filter, FilterRefused, Kind, Op, Values};
-use crate::view::{Controller, HideRefused, PinRefused};
+use crate::group::{Grouping, Key, Summary};
+use crate::view::{Controller, HideRefused, Of, PinRefused};
 
 /// What an action is checked against: the open file's view, and whether
 /// its rows are still loading (a CSV).
@@ -25,6 +29,22 @@ pub struct Catalog {
     /// Each column's bins' range where the profile has bins of the rows in
     /// view (`Profiling::spans`), by name: the filter editor's bars.
     pub spans: std::collections::HashMap<String, (f64, f64)>,
+    /// Why the view's rows can't be read yet, if so: still being made (a
+    /// grouping's groups, "Show all rows"), or never made (a grouping out
+    /// of memory).
+    pub building: Option<String>,
+}
+
+impl Catalog {
+    /// Why a step that reads the rows in view can't run yet, if so: a CSV
+    /// loading, or a view's rows being made.
+    pub fn waiting(&self) -> Option<String> {
+        if self.loading {
+            Some(loading())
+        } else {
+            self.building.clone()
+        }
+    }
 }
 
 /// A step that will run: its command line, the file's names in it, and its
@@ -56,7 +76,32 @@ pub struct Plan {
     /// A catalog entry's question, asked on its own: the workbench reads
     /// its answer.
     pub ask: Option<Ask>,
+    /// The view the action's last step opens: the workbench makes it once
+    /// the steps before it have changed the view they're taken in.
+    pub opens: Option<Opening>,
     pub steps: Vec<Checked>,
+}
+
+/// A view a step opens (`crate::views`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Opening {
+    /// `group`: a grouping, made of the filters of the view it's taken in
+    /// as the steps before it leave them.
+    Group(Grouping),
+    /// `rows`, in a grouped view: a group's rows, the grouping's filters
+    /// then the group's keys' (`keys`, which name the view).
+    Rows {
+        filters: Vec<Filter>,
+        keys: Vec<Filter>,
+    },
+    /// `rows all`, in a grouped view: every row of the groups it keeps.
+    AllRows,
+    /// `duplicates`: its columns (the file's names), and as written; its
+    /// answer comes first, and its view opens if any repeat.
+    Duplicates {
+        columns: Vec<String>,
+        shown: Vec<String>,
+    },
 }
 
 /// A catalog entry's question of one column, checked.
@@ -106,6 +151,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
     let mut jump = None;
     let mut find = None;
     let mut ask = None;
+    let mut opens = None;
     let mut checked = Vec::with_capacity(steps.len());
     let several = steps.len() > 1;
     for (index, step) in steps.iter().enumerate() {
@@ -115,7 +161,203 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
             why,
             error,
         };
+        let last = index + 1 == steps.len();
         match step {
+            Step::Group { .. } | Step::Rows(_) | Step::RowsAll if !last => {
+                return Err(refuse(
+                    "It opens a view of its own, so it's an action's last step.".into(),
+                    true,
+                ));
+            }
+            Step::Group { keys, summaries } => {
+                if let Some(why) = catalog.waiting() {
+                    return Err(refuse(why, false));
+                }
+                if view.of().is_some() {
+                    return Err(refuse(not_the_files_rows("group"), false));
+                }
+                let mut resolved = Vec::with_capacity(keys.len());
+                let mut shown = Vec::with_capacity(keys.len());
+                for key in keys {
+                    let index =
+                        resolve(&key.column, view.columns()).map_err(|why| refuse(why, true))?;
+                    let info = &view.columns()[index];
+                    if let Some(period) = key.period
+                        && !period.takes(info)
+                    {
+                        return Err(refuse(sentence(&period.refusal(info)), true));
+                    }
+                    let key = Key {
+                        column: info.name.clone(),
+                        period: key.period,
+                    };
+                    let written = match key.period {
+                        Some(period) => format!("{} by {period}", quote(&info.name)),
+                        None => quote(&info.name),
+                    };
+                    if resolved.contains(&key) {
+                        return Err(refuse(format!("{written} is a key twice."), true));
+                    }
+                    resolved.push(key);
+                    shown.push(written);
+                }
+                let mut read = Vec::with_capacity(summaries.len());
+                for summary in summaries {
+                    let read_one = match &summary.column {
+                        None => Summary::Count,
+                        Some(name) => {
+                            let index =
+                                resolve(name, view.columns()).map_err(|why| refuse(why, true))?;
+                            let column = view.columns()[index].name.clone();
+                            Summary::read(&format!("{}({column})", summary.function)).ok_or_else(
+                                || refuse(format!("{} isn't a summary.", summary.written()), true),
+                            )?
+                        }
+                    };
+                    if !read.contains(&read_one) {
+                        read.push(read_one);
+                    }
+                }
+                let grouping = Grouping::new(resolved, read, view.filters().to_vec());
+                grouping
+                    .columns(view.columns())
+                    .map_err(|why| refuse(why.to_string(), true))?;
+                // `count` is always there: written only beside others.
+                let written: Vec<String> = grouping
+                    .summaries
+                    .iter()
+                    .map(|summary| match summary.column() {
+                        Some(column) => format!("{}({})", summary.function(), quote(column)),
+                        None => "count".into(),
+                    })
+                    .collect();
+                let spoken: Vec<String> = grouping
+                    .keys
+                    .iter()
+                    .map(|key| match key.period {
+                        Some(period) => format!("{} ({period})", quote(&key.column)),
+                        None => quote(&key.column),
+                    })
+                    .collect();
+                let mut json = serde_json::json!({ "keys": grouping.keys });
+                if !grouping.summaries.is_empty() {
+                    json["summaries"] = serde_json::json!(grouping.summaries);
+                }
+                checked.push(Checked {
+                    line: group_line(&shown, &written),
+                    words: group_words(&spoken, &written),
+                    json: serde_json::json!({ "group": json }),
+                    pins: None,
+                });
+                opens = Some(Opening::Group(grouping));
+            }
+            Step::Rows(values) => {
+                let Some(Of::Grouping(grouping)) = view.of() else {
+                    return Err(refuse(not_grouped("rows"), false));
+                };
+                let keys = grouping.keys.len();
+                if values.len() != keys {
+                    let s = if keys == 1 { "" } else { "s" };
+                    return Err(refuse(
+                        format!(
+                            "rows takes a value for each of the grouping's {keys} key{s}, between commas, in its order: {}.",
+                            list(
+                                view.columns()[..keys]
+                                    .iter()
+                                    .map(|column| column.name.as_str()),
+                                "then"
+                            )
+                        ),
+                        true,
+                    ));
+                }
+                let mut read = Vec::with_capacity(keys);
+                for (value, column) in values.iter().zip(view.columns()) {
+                    let value = match value {
+                        RowValue::Null => None,
+                        RowValue::Json(value) => Some(value.clone()),
+                        RowValue::Typed(word) => Some(crate::filter::typed_value(column, word)),
+                    };
+                    // Checked against the grouped table's key column.
+                    if let Some(value) = &value {
+                        let check = Filter {
+                            column: column.name.clone(),
+                            period: None,
+                            op: Op::Eq,
+                            value: Values::One(value.clone()),
+                        };
+                        if let Err(why) = check.sql(column) {
+                            return Err(refuse(
+                                filter_refused(&why, &quote(&column.name), Kind::of(column)),
+                                true,
+                            ));
+                        }
+                    }
+                    read.push(value);
+                }
+                let filters = grouping
+                    .group_rows(&read)
+                    .ok_or_else(|| refuse("Its values aren't the grouping's keys.".into(), true))?;
+                let written: Vec<String> = read
+                    .iter()
+                    .map(|value| value.as_ref().map_or_else(|| "null".into(), value_written))
+                    .collect();
+                checked.push(Checked {
+                    line: format!("rows {}", written.join(", ")),
+                    words: rows_words(&written),
+                    json: serde_json::json!({ "rows": read }),
+                    pins: None,
+                });
+                let keys = filters[grouping.filters.len()..].to_vec();
+                opens = Some(Opening::Rows { filters, keys });
+            }
+            Step::RowsAll => {
+                if !matches!(view.of(), Some(Of::Grouping(_))) {
+                    return Err(refuse(not_grouped("rows all"), false));
+                }
+                checked.push(Checked {
+                    line: "rows all".into(),
+                    words: super::ROWS_ALL_WORDS.into(),
+                    json: serde_json::json!({ "rows": "all" }),
+                    pins: None,
+                });
+                opens = Some(Opening::AllRows);
+            }
+            Step::Duplicates(_) if several => {
+                return Err(refuse(
+                    "duplicates runs on its own, not in an action of several: its answer goes in the log.".into(),
+                    true,
+                ));
+            }
+            Step::Duplicates(names) => {
+                if let Some(why) = catalog.waiting() {
+                    return Err(refuse(why, false));
+                }
+                if view.of().is_some() {
+                    return Err(refuse(not_the_files_rows("duplicates"), false));
+                }
+                let mut columns: Vec<String> = Vec::with_capacity(names.len());
+                for name in names {
+                    let index = resolve(name, view.columns()).map_err(|why| refuse(why, true))?;
+                    let column = view.columns()[index].name.clone();
+                    if !columns.contains(&column) {
+                        columns.push(column);
+                    }
+                }
+                crate::group::duplicates(&columns, view.filters().to_vec(), view.columns())
+                    .map_err(|why| refuse(why.to_string(), true))?;
+                let shown: Vec<String> = columns.iter().map(|column| quote(column)).collect();
+                checked.push(Checked {
+                    line: format!("duplicates {}", shown.join(", ")),
+                    words: format!(
+                        "Find the repeated values of {}",
+                        list(shown.iter().map(String::as_str), "and")
+                    ),
+                    json: serde_json::json!({ "duplicates": columns }),
+                    pins: None,
+                });
+                opens = Some(Opening::Duplicates { columns, shown });
+            }
             Step::Pin(name) | Step::Unpin(name) => {
                 let pin = matches!(step, Step::Pin(_));
                 let column = resolve(name, view.columns()).map_err(|why| refuse(why, true))?;
@@ -260,8 +502,8 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 op,
                 value,
             } => {
-                if catalog.loading {
-                    return Err(refuse(loading(), false));
+                if let Some(why) = catalog.waiting() {
+                    return Err(refuse(why, false));
                 }
                 let index = resolve(column, view.columns()).map_err(|why| refuse(why, true))?;
                 let info = view.columns()[index].clone();
@@ -323,8 +565,8 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 });
             }
             Step::Sort { column, direction } => {
-                if catalog.loading {
-                    return Err(refuse(loading(), false));
+                if let Some(why) = catalog.waiting() {
+                    return Err(refuse(why, false));
                 }
                 if let Some(why) = view.sort_refusal() {
                     return Err(refuse(sentence(why), false));
@@ -452,8 +694,8 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 column,
                 count,
             } => {
-                if catalog.loading {
-                    return Err(refuse(loading(), false));
+                if let Some(why) = catalog.waiting() {
+                    return Err(refuse(why, false));
                 }
                 let index = resolve(column, view.columns()).map_err(|why| {
                     // `top launch 2` of a column named `launch 2`: the
@@ -538,8 +780,21 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
         jump,
         find,
         ask,
+        opens,
         steps: checked,
     })
+}
+
+/// Why `verb` isn't taken in a view not of the file's own rows.
+fn not_the_files_rows(verb: &str) -> String {
+    format!(
+        "{verb} reads a view of the file's own rows, and this one's are a grouping's: switch to All rows, or a view of its rows."
+    )
+}
+
+/// Why `verb` is taken in a grouped view only.
+fn not_grouped(verb: &str) -> String {
+    format!("{verb} opens a group's rows, in a grouped view: group the rows first.")
 }
 
 /// What a filter or a sort of a CSV still loading is answered.
@@ -727,6 +982,7 @@ mod tests {
             loading,
             lines: Default::default(),
             spans: Default::default(),
+            building: None,
         }
     }
 
@@ -735,6 +991,192 @@ mod tests {
             Parsed::Action { steps, .. } => plan(&steps, catalog),
             other => panic!("{text:?} read as {other:?}"),
         }
+    }
+
+    /// A grouped view of `catalog`'s file by `group`.
+    fn grouped(catalog: &Catalog, group: &str) -> Catalog {
+        let Some(Opening::Group(grouping)) = run(group, catalog).unwrap().opens else {
+            panic!("{group} opens no grouping");
+        };
+        let columns = grouping.columns(catalog.view.columns()).unwrap();
+        Catalog {
+            view: Controller::made_of(catalog.view.view().source, &columns, Of::Grouping(grouping)),
+            ..catalog.clone()
+        }
+    }
+
+    #[test]
+    fn group_is_checked_against_the_file_and_opens_a_view() {
+        let catalog = catalog(false);
+        let plan = run(
+            r#"group "launch date" by year, magType avg(mag) count avg(MAG)"#,
+            &catalog,
+        )
+        .unwrap();
+        assert!(!plan.changed, "the view it's taken in is as it was");
+        let Some(Opening::Group(grouping)) = &plan.opens else {
+            panic!("{:?}", plan.opens);
+        };
+        assert_eq!(
+            grouping.keys,
+            [
+                Key::by("launch date", crate::group::Period::Year),
+                Key::column("magType")
+            ]
+        );
+        // Each summary once, its column as the file names it.
+        assert_eq!(
+            grouping.summaries,
+            [Summary::Avg("mag".into()), Summary::Count]
+        );
+        assert_eq!(
+            plan.steps[0].line,
+            r#"group "launch date" by year, magType avg(mag) count"#
+        );
+        assert_eq!(
+            plan.steps[0].words,
+            r#"Group by "launch date" (year) and magType, with avg(mag) and count"#
+        );
+        assert_eq!(
+            plan.json(),
+            r#"{"group":{"keys":[{"column":"launch date","period":"year"},{"column":"magType"}],"summaries":["avg(mag)","count"]}}"#
+        );
+        // Made of the filters the steps before it leave.
+        let plan = run(
+            r#"{"actions": [{"filter": {"column": "mag", "op": ">=", "value": 4}}, {"group": {"keys": ["place"]}}]}"#,
+            &catalog,
+        )
+        .unwrap();
+        assert!(plan.changed);
+        let Some(Opening::Group(grouping)) = &plan.opens else {
+            panic!();
+        };
+        assert_eq!(grouping.filters.len(), 1);
+        let refused = |text: &str| run(text, &catalog).unwrap_err().to_string();
+        assert_eq!(
+            refused("group mag by year"),
+            "Year applies to a date or a time, and mag holds a number."
+        );
+        assert_eq!(refused("group nope"), "No column nope in this file.");
+        assert_eq!(refused("group place, place"), "place is a key twice.");
+        assert_eq!(
+            refused("group place avg(place)"),
+            "avg(place) doesn't apply to a column that holds text."
+        );
+        assert_eq!(
+            run(
+                r#"{"actions": [{"group": {"keys": ["place"]}}, {"pin": {"column": "mag"}}]}"#,
+                &catalog
+            )
+            .unwrap_err()
+            .to_string(),
+            r#"Step 1 of 2, group place: It opens a view of its own, so it's an action's last step. Nothing ran."#
+        );
+        // Not while a CSV loads, and not of a grouping's groups.
+        assert!(
+            run("group place", &super::tests::catalog(true))
+                .unwrap_err()
+                .why
+                .contains("still loading")
+        );
+        let grouped = grouped(&catalog, "group place");
+        assert!(
+            run(r#"group "count""#, &grouped)
+                .unwrap_err()
+                .why
+                .starts_with("group reads a view of the file's own rows")
+        );
+        assert!(
+            run("duplicates place", &grouped)
+                .unwrap_err()
+                .why
+                .starts_with("duplicates reads")
+        );
+    }
+
+    #[test]
+    fn rows_reads_its_values_as_the_keys_types() {
+        let catalog = catalog(false);
+        let refused = |text: &str, catalog: &Catalog| run(text, catalog).unwrap_err().to_string();
+        assert_eq!(
+            refused("rows mww", &catalog),
+            "rows opens a group's rows, in a grouped view: group the rows first."
+        );
+        let by_type = grouped(&catalog, "group magType");
+        let plan = run("rows mww", &by_type).unwrap();
+        let Some(Opening::Rows { filters, keys }) = &plan.opens else {
+            panic!("{:?}", plan.opens);
+        };
+        assert_eq!(filters, keys);
+        assert_eq!(
+            serde_json::to_value(&keys[0]).unwrap(),
+            serde_json::json!({ "column": "magType", "op": "=", "value": "mww" })
+        );
+        assert_eq!(plan.steps[0].words, "Show the rows of the group mww");
+        // A null group, typed and as JSON alike.
+        let null = run("rows null", &by_type).unwrap();
+        assert_eq!(
+            null.opens,
+            run(r#"{"rows": [null]}"#, &by_type).unwrap().opens
+        );
+        assert_eq!(null.steps[0].line, "rows null");
+        // A period's value is its start, a date; a number key's a number.
+        let filtered = run("filter mag >= 4", &catalog).unwrap();
+        let catalog = Catalog {
+            view: filtered.view,
+            ..catalog
+        };
+        let by_year = grouped(&catalog, r#"group "launch date" by year, id"#);
+        let plan = run("rows 1999-01-01, 7", &by_year).unwrap();
+        let Some(Opening::Rows { filters, keys }) = &plan.opens else {
+            panic!();
+        };
+        assert_eq!(filters.len(), 3, "the grouping's filter, then a key's each");
+        assert_eq!(keys[0].period, Some(crate::group::Period::Year));
+        assert_eq!(
+            serde_json::to_value(&keys[1]).unwrap()["value"],
+            serde_json::json!(7)
+        );
+        assert_eq!(
+            refused("rows 1999-01-01", &by_year),
+            "rows takes a value for each of the grouping's 2 keys, between commas, in its order: launch date (year) then id."
+        );
+        assert_eq!(
+            refused("rows soon, 7", &by_year),
+            r#"soon isn't a time "launch date (year)" holds: write a date as 1990-01-31, a time as 1990-01-31T12:30."#
+        );
+        // `rows all` in a grouped view only, as `rows` is.
+        assert_eq!(
+            run("rows all", &by_year).unwrap().opens,
+            Some(Opening::AllRows)
+        );
+        assert!(refused("rows all", &catalog).starts_with("rows all opens a group's rows"));
+    }
+
+    #[test]
+    fn duplicates_runs_alone_over_the_rows_in_view() {
+        let catalog = catalog(false);
+        let plan = run(r#"duplicates place, "launch date", PLACE"#, &catalog).unwrap();
+        assert_eq!(
+            plan.opens,
+            Some(Opening::Duplicates {
+                columns: vec!["place".into(), "launch date".into()],
+                shown: vec!["place".into(), "\"launch date\"".into()],
+            })
+        );
+        assert!(!plan.changed);
+        assert_eq!(plan.steps[0].line, r#"duplicates place, "launch date""#);
+        assert_eq!(plan.json(), r#"{"duplicates":["place","launch date"]}"#);
+        assert!(
+            run(
+                r#"{"actions": [{"pin": {"column": "mag"}}, {"duplicates": ["place"]}]}"#,
+                &catalog
+            )
+            .unwrap_err()
+            .why
+            .starts_with("duplicates runs on its own")
+        );
+        assert!(run("duplicates place", &super::tests::catalog(true)).is_err());
     }
 
     fn names(view: &Controller) -> Vec<&str> {
@@ -1297,6 +1739,7 @@ mod tests {
             loading: false,
             lines: Default::default(),
             spans: Default::default(),
+            building: None,
         };
         let refusal = run("top launch 2", &catalog).unwrap_err();
         assert_eq!(

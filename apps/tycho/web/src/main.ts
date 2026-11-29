@@ -12,6 +12,12 @@ import init, {
   copy,
   find,
   find_step,
+  view_show,
+  view_rename,
+  view_duplicate,
+  view_new,
+  view_close,
+  task_stop,
   profile,
   fit,
   open_file,
@@ -124,6 +130,12 @@ const hydrate = () => {
     find,
     find_step,
     profile,
+    view_show,
+    view_rename,
+    view_duplicate,
+    view_new,
+    view_close,
+    task_stop,
   });
   // GPUI took focus for its own input as its window opened.
   focusFirstScreen();

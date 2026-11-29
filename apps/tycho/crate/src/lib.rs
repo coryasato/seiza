@@ -22,8 +22,10 @@ pub mod row;
 mod selftest;
 pub mod table;
 mod targets;
+pub mod task;
 pub mod theme;
 pub mod view;
+pub mod views;
 mod workbench;
 
 pub use workbench::Workbench;

@@ -47,6 +47,41 @@ export interface LogEntry {
   at: number;
   /** It has a way back. */
   back: boolean;
+  /** The view its step was taken in (`ViewFacts.id`). */
+  view: number;
+}
+
+/** One of the open file's views (`crate/src/views.rs`, `ViewFacts`). */
+export interface ViewFacts {
+  id: number;
+  /** As the list draws it: cut at 40 characters, a number never cut. */
+  name: string;
+  kind: 'rows' | 'group';
+  /** All rows: never renamed or closed. */
+  fixed: boolean;
+  renamed: boolean;
+  current: boolean;
+  /** The view it was made from, while that's open. */
+  from: number | null;
+  /** Why its rows couldn't be made. */
+  error: string | null;
+  /** A task is reading its rows. */
+  reading: boolean;
+}
+
+/** A slow task (`crate/src/task.rs`, `TaskFacts`). */
+export interface TaskFacts {
+  id: number;
+  kind: 'group' | 'allRows' | 'duplicates';
+  view: number;
+  label: string;
+  /** The rows it reads, where they're known. */
+  rows: number | null;
+  running: boolean;
+  /** ms from `timeOrigin` it started; null while it waits. */
+  started: number | null;
+  /** What a waiting task waits for. */
+  waiting: string | null;
 }
 
 /** One of `top`'s values, its count and its share of the rows in view
@@ -253,13 +288,17 @@ export interface FrameState {
   /** Each column's null share by name, where it has nulls and the share is
    *  known of every row in view: "0.3% null". */
   nullShares: Record<string, string>;
+  /** The open file's views, in the list's order; empty with none open. */
+  views: ViewFacts[];
+  /** The slow tasks, the running one first. */
+  tasks: TaskFacts[];
 }
 
 /** What `App.complete` returns (`crate/src/command/complete.rs`). */
 export interface Completion {
   /** What the caret is in: a filter's `operator` and `value`, a sort's
    *  `direction`, what `clear` removes, find's `text`. */
-  part: 'none' | 'verb' | 'column' | 'row' | 'operator' | 'value' | 'direction' | 'clear' | 'text' | 'count';
+  part: 'none' | 'verb' | 'column' | 'row' | 'operator' | 'value' | 'direction' | 'clear' | 'text' | 'count' | 'period' | 'summary';
   /** The text an item replaces, in UTF-16 offsets. */
   from: number;
   to: number;
@@ -308,6 +347,8 @@ export const INITIAL: FrameState = {
   find: { term: null, text: null, error: false, stepping: false, landed: false, opens: 0 },
   profiles: [],
   nullShares: {},
+  views: [],
+  tasks: [],
 };
 
 let state = INITIAL;

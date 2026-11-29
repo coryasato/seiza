@@ -1,0 +1,629 @@
+//! The open file's views in the workbench (`crate::views`): each a table
+//! and a controller of its own. The shown view's are `Load::Open`'s
+//! `table` and `view`, as they were before there were views, so everything
+//! that reads the shown table reads it there; the others are parked in
+//! their [`Slot`], with the shown table's state the workbench keeps beside
+//! it (the filters applied, a filter's index being built, the widths
+//! drawn), and swapped in when shown ([`Workbench::switch_view`]).
+//!
+//! A view's rows come from the file (All rows, a duplicate, a group's
+//! rows, every group's rows) or from a table a grouping stored
+//! ([`Stored`]), read by `rowid`, dropped with the last view that reads
+//! it. Making a view's rows from a grouping is a task (`super::tasks`).
+
+#[cfg(target_family = "wasm")]
+use std::rc::Rc;
+
+use gpui_kit::*;
+
+use super::{Load, Workbench};
+use crate::table::RowTable;
+use crate::view::Controller;
+#[cfg(target_family = "wasm")]
+use crate::views::ViewId;
+use crate::views::Views;
+
+/// What the workbench keeps for each of the file's views.
+#[derive(Default)]
+#[cfg_attr(
+    not(target_family = "wasm"),
+    expect(dead_code, reason = "only the web build opens files")
+)]
+pub(super) struct Slot {
+    /// A view not shown: its table, its controller, and the state the
+    /// workbench keeps for the shown table. None while it's shown.
+    pub(super) parked: Option<Parked>,
+    /// The grouping's table its rows are read from, shared with any
+    /// duplicate of it: dropped in DuckDB with the last view reading it.
+    #[cfg(target_family = "wasm")]
+    pub(super) stored: Option<Rc<Stored>>,
+    /// Why its rows couldn't be made (a grouping out of memory), said on
+    /// its view; it stays, with no rows.
+    pub(super) failed: Option<String>,
+}
+
+/// A view not shown.
+#[cfg_attr(
+    not(target_family = "wasm"),
+    expect(dead_code, reason = "only the web build opens files")
+)]
+pub(super) struct Parked {
+    pub(super) table: Entity<RowTable>,
+    pub(super) view: Box<Controller>,
+    /// The filters its table's rows are chosen by (`Workbench::rows_applied`).
+    pub(super) rows_applied: Vec<crate::filter::Filter>,
+    /// Each column's width as drawn (`Workbench::drawn`).
+    pub(super) drawn: Vec<f32>,
+    /// Its table has been laid out (`Workbench::laid_out`).
+    pub(super) laid_out: bool,
+    /// A filter's index being built when it was parked: built on, and
+    /// given to its table when it's shown again.
+    #[cfg(target_family = "wasm")]
+    pub(super) filtering: Option<super::Filtering>,
+    #[cfg(target_family = "wasm")]
+    pub(super) finished: Option<Finished>,
+}
+
+/// A parked view's filter's index, built: given to its table when it's
+/// shown again (`Workbench::filtered`).
+#[cfg(target_family = "wasm")]
+pub(super) struct Finished {
+    pub(super) filters: Vec<crate::filter::Filter>,
+    pub(super) result: Result<Option<seiza_duckdb::view::Filtered>, String>,
+    pub(super) entries: super::Waiting,
+}
+
+/// A grouping's table in `tycho_view`: dropped in DuckDB when the last
+/// view reading it goes.
+#[cfg(target_family = "wasm")]
+pub(super) struct Stored {
+    pub(super) name: String,
+    pub(super) engine: seiza_duckdb::Engine,
+}
+
+#[cfg(target_family = "wasm")]
+impl Drop for Stored {
+    fn drop(&mut self) {
+        // Sent now, behind any read DuckDB already started on it.
+        drop(
+            self.engine
+                .query(&format!("DROP TABLE IF EXISTS {}", self.name))
+                .1,
+        );
+    }
+}
+
+/// What a view is made as: its name, its kind, and what it reads.
+#[cfg(target_family = "wasm")]
+pub(super) struct Making {
+    pub(super) base: String,
+    pub(super) kind: crate::views::Kind,
+    pub(super) view: Controller,
+    pub(super) source: crate::table::Source,
+    pub(super) rows: u64,
+    pub(super) stored: Option<Rc<Stored>>,
+}
+
+impl Workbench {
+    /// The open file's views.
+    pub(super) fn views(&self) -> Option<&Views<Slot>> {
+        match &self.load {
+            Load::Open { views, .. } => Some(views),
+            _ => None,
+        }
+    }
+
+    /// The list as the page draws it, each view's error and task said.
+    pub(super) fn view_facts(&self) -> Vec<crate::views::ViewFacts> {
+        let Some(views) = self.views() else {
+            return Vec::new();
+        };
+        views
+            .facts()
+            .into_iter()
+            .map(|mut facts| {
+                if let Some(view) = views.get(facts.id) {
+                    facts.error.clone_from(&view.payload.failed);
+                }
+                facts.reading = self.tasks.list().iter().any(|task| {
+                    task.view == facts.id && task.kind != crate::task::Kind::Duplicates
+                });
+                facts
+            })
+            .collect()
+    }
+
+    /// Why the shown view's rows can't be read yet, if so: still being
+    /// made by a task, or never made (its grouping failed), as the catalog
+    /// refuses a step that reads them.
+    pub(super) fn rows_wait(&self) -> Option<String> {
+        if self.shown_building() {
+            return Some(format!("{}.", crate::table::MAKING));
+        }
+        let why = self.views()?.shown().payload.failed.as_ref()?;
+        Some(format!("{why} Group again for a fresh view of its groups."))
+    }
+
+    /// Whether the shown view's rows are still being made by a task: it's
+    /// read by nothing until they are.
+    pub(super) fn shown_building(&self) -> bool {
+        self.views().is_some_and(|views| {
+            self.tasks.list().iter().any(|task| {
+                task.view == views.current() && task.kind != crate::task::Kind::Duplicates
+            })
+        })
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl Workbench {
+    /// View `id`'s table and controller, shown or parked.
+    pub(super) fn view_parts(&self, id: ViewId) -> Option<(&Entity<RowTable>, &Controller)> {
+        let Load::Open {
+            views, table, view, ..
+        } = &self.load
+        else {
+            return None;
+        };
+        if views.current() == id {
+            return Some((table, view));
+        }
+        let parked = views.get(id)?.payload.parked.as_ref()?;
+        Some((&parked.table, &parked.view))
+    }
+
+    /// View `id`'s table and controller to change, shown or parked.
+    pub(super) fn view_parts_mut(
+        &mut self,
+        id: ViewId,
+    ) -> Option<(Entity<RowTable>, &mut Controller)> {
+        let Load::Open {
+            views, table, view, ..
+        } = &mut self.load
+        else {
+            return None;
+        };
+        if views.current() == id {
+            return Some((table.clone(), view));
+        }
+        let parked = views.get_mut(id)?.payload.parked.as_mut()?;
+        Some((parked.table.clone(), &mut parked.view))
+    }
+
+    /// The file's source and its own view (All rows', its filters and sort
+    /// aside): what a new view of the file's rows starts from.
+    pub(super) fn file_parts(&self, cx: &App) -> Option<(crate::table::Source, Controller)> {
+        let (table, view) = self.view_parts(crate::views::ALL_ROWS)?;
+        let source = table.read(cx).delegate().view().query().clone();
+        let mut own = Controller::of_file(view.view().source, view.columns());
+        if let Some(why) = view.sort_refusal() {
+            own = own.unsortable(why.to_owned());
+        }
+        Some((source, own))
+    }
+
+    /// Shows view `id`: the shown one is parked as it is, and `id`'s table
+    /// and controller take its place, with focus. Whether it's shown.
+    pub(crate) fn switch_view(
+        &mut self,
+        id: ViewId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Load::Open {
+            views, table, view, ..
+        } = &mut self.load
+        else {
+            return false;
+        };
+        if views.current() == id {
+            return true;
+        }
+        let Some(target) = views
+            .get_mut(id)
+            .and_then(|target| target.payload.parked.take())
+        else {
+            return false;
+        };
+        let laid_out = target.laid_out.then(|| target.table.entity_id());
+        let old_table = std::mem::replace(table, target.table);
+        let old_view = std::mem::replace(view, target.view);
+        let parked = Parked {
+            laid_out: self.laid_out == Some(old_table.entity_id()),
+            table: old_table,
+            view: old_view,
+            rows_applied: std::mem::replace(&mut self.rows_applied, target.rows_applied),
+            drawn: std::mem::replace(&mut self.drawn, target.drawn),
+            filtering: std::mem::replace(&mut self.filtering, target.filtering),
+            finished: None,
+        };
+        let current = views.current();
+        if let Some(slot) = views.get_mut(current) {
+            slot.payload.parked = Some(parked);
+        }
+        views.switch(id);
+        self.laid_out = laid_out;
+        self.log.show(id);
+        // What's the shown table's alone starts again with it.
+        self.uncounted = None;
+        self.active = None;
+        self.cancel_question();
+        if self.find.term.is_some() {
+            if let Some(parked) = self
+                .views()
+                .and_then(|views| views.get(current))
+                .and_then(|slot| slot.payload.parked.as_ref())
+            {
+                let old = parked.table.clone();
+                old.update(cx, |table, cx| table.set_find(None, cx));
+            }
+            self.find.set_term(None);
+        }
+        // An index built while it was parked, or the filters asked of it
+        // (`duplicates`' count, a group's rows) still to build.
+        if let Some(finished) = target.finished {
+            let table = match &self.load {
+                Load::Open { table, .. } => table.clone(),
+                _ => return false,
+            };
+            self.apply_filtered(
+                &table,
+                finished.filters,
+                finished.result,
+                finished.entries,
+                cx,
+            );
+        } else if !self.shown_building() {
+            self.sync_rows(cx);
+        }
+        if let Load::Open { table, .. } = &self.load {
+            let focus = table.read(cx).focus_handle().clone();
+            window.focus(&focus, cx);
+        }
+        self.publish_view();
+        cx.notify();
+        true
+    }
+
+    /// A view made as `making`, from view `from`, parked after the last:
+    /// its id, or why not (the list is full, a CSV loading).
+    pub(super) fn add_view(
+        &mut self,
+        making: Making,
+        from: ViewId,
+        cx: &mut Context<Self>,
+    ) -> Result<ViewId, String> {
+        if let Load::Open {
+            csv: Some(load), ..
+        } = &self.load
+            && load.state == super::IngestState::Loading
+        {
+            return Err(format!("{}.", crate::table::LOADING));
+        }
+        let open = self.opens_of_file();
+        let Load::Open { views, .. } = &mut self.load else {
+            return Err("No file is open.".into());
+        };
+        views.room().map_err(|why| why.to_string())?;
+        let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        let id = views
+            .add(making.base, making.kind, from, Slot::default())
+            .map_err(|why| why.to_string())?;
+        let view = making.view;
+        let calls = view.calls();
+        let table =
+            cx.new(|cx| crate::table::new(making.source, open, id, making.rows, calls, engine, cx));
+        self.watch_view_table(&table, cx);
+        if let Load::Open { views, .. } = &mut self.load
+            && let Some(slot) = views.get_mut(id)
+        {
+            slot.payload.stored = making.stored;
+            slot.payload.parked = Some(Parked {
+                table,
+                view: Box::new(view),
+                rows_applied: Vec::new(),
+                drawn: Vec::new(),
+                laid_out: false,
+                filtering: None,
+                finished: None,
+            });
+        }
+        Ok(id)
+    }
+
+    /// Renames view `id` (the list's rename, in its row), or says why not.
+    pub(crate) fn rename_view(&mut self, id: ViewId, text: &str, cx: &mut Context<Self>) {
+        let Load::Open { views, .. } = &mut self.load else {
+            return;
+        };
+        if let Err(why) = views.rename(id, text) {
+            self.click_notice(why.to_string());
+        }
+        self.publish_views();
+        cx.notify();
+    }
+
+    /// A duplicate of view `id`, shown: its state, its rows read again (a
+    /// grouping's from the same table), right after it in the list.
+    pub(crate) fn duplicate_view(
+        &mut self,
+        id: ViewId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Its rows still being made: the copy would never get them.
+        if self
+            .tasks
+            .list()
+            .iter()
+            .any(|task| task.view == id && task.kind != crate::task::Kind::Duplicates)
+        {
+            self.click_notice(
+                "Its rows are still being read: duplicate it once they're in.".into(),
+            );
+            cx.notify();
+            return;
+        }
+        let Some((table, view)) = self.view_parts(id) else {
+            return;
+        };
+        let source = table.read(cx).delegate().view().query().clone();
+        let rows = {
+            use seiza_duckdb::view::RowSource as _;
+            source.rows()
+        };
+        let copy = view.clone();
+        if let Load::Open {
+            csv: Some(load), ..
+        } = &self.load
+            && load.state == super::IngestState::Loading
+        {
+            self.click_notice(format!("{}.", crate::table::LOADING));
+            cx.notify();
+            return;
+        }
+        let Load::Open { views, .. } = &mut self.load else {
+            return;
+        };
+        if let Err(why) = views.room() {
+            self.click_notice(why.to_string());
+            cx.notify();
+            return;
+        }
+        let stored = views.get(id).and_then(|slot| slot.payload.stored.clone());
+        let failed = views.get(id).and_then(|slot| slot.payload.failed.clone());
+        // Added through the list's own duplicate, so it's numbered and
+        // placed after its view; its table is made here.
+        let open = self.opens_of_file();
+        let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        let Load::Open { views, .. } = &mut self.load else {
+            return;
+        };
+        let Ok(new) = views.duplicate(id, Slot::default()) else {
+            return;
+        };
+        let calls = copy.calls();
+        let table = cx.new(|cx| crate::table::new(source, open, new, rows, calls, engine, cx));
+        self.watch_view_table(&table, cx);
+        let state = copy.view();
+        let name = self
+            .views()
+            .and_then(|views| views.get(new))
+            .map(|view| view.name.text())
+            .unwrap_or_default();
+        if let Load::Open { views, .. } = &mut self.load
+            && let Some(slot) = views.get_mut(new)
+        {
+            slot.payload.stored = stored;
+            slot.payload.failed = failed;
+            slot.payload.parked = Some(Parked {
+                table,
+                view: Box::new(copy),
+                rows_applied: Vec::new(),
+                drawn: Vec::new(),
+                laid_out: false,
+                filtering: None,
+                finished: None,
+            });
+        }
+        self.opened_view(
+            new,
+            id,
+            None,
+            format!("Duplicated the view as {name}"),
+            crate::log::Origin::Click,
+            state,
+            window,
+            cx,
+        );
+    }
+
+    /// A new view of every row of the file, shown.
+    pub(crate) fn new_rows_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((source, view)) = self.file_parts(cx) else {
+            return;
+        };
+        let from = self.views().map_or(crate::views::ALL_ROWS, Views::current);
+        let rows = view.view().source.rows;
+        let state = view.view();
+        let making = Making {
+            base: "All rows".into(),
+            kind: crate::views::Kind::Rows,
+            view,
+            source,
+            rows,
+            stored: None,
+        };
+        match self.add_view(making, from, cx) {
+            Ok(id) => {
+                self.opened_view(
+                    id,
+                    from,
+                    None,
+                    "A new view of all rows".into(),
+                    crate::log::Origin::Click,
+                    state,
+                    window,
+                    cx,
+                );
+            }
+            Err(why) => {
+                self.click_notice(why);
+                cx.notify();
+            }
+        }
+    }
+
+    /// View `id` opened from view `from`: its first entry in the log, and
+    /// it shown. The entry's id.
+    #[expect(clippy::too_many_arguments, reason = "an opening's every part")]
+    pub(super) fn opened_view(
+        &mut self,
+        id: ViewId,
+        from: ViewId,
+        command: Option<String>,
+        words: String,
+        origin: crate::log::Origin,
+        state: crate::view::ViewState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u32 {
+        self.switch_view(id, window, cx);
+        let reply = self.rows_reply(cx);
+        let entry = self.log.opened(
+            id,
+            from,
+            command,
+            words,
+            reply,
+            origin,
+            crate::log::now(),
+            state,
+        );
+        self.count_current(super::Asked::Restored);
+        self.publish_views();
+        cx.notify();
+        entry
+    }
+
+    /// Closes view `id` (the list's close, a task's Stop, `undo` of the
+    /// step that opened it): its tasks stopped, its table closed, its
+    /// grouping's table dropped with the last view reading it, its
+    /// entries' ways back gone. If it was shown, the view it came from is.
+    pub(crate) fn close_view(&mut self, id: ViewId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(views) = self.views() else {
+            return;
+        };
+        if id == crate::views::ALL_ROWS {
+            self.click_notice(crate::views::Refused::Fixed.to_string());
+            cx.notify();
+            return;
+        }
+        if !views.is_open(id) {
+            return;
+        }
+        // Shown: the view it goes back to is shown first, so it's parked.
+        if views.current() == id {
+            let Some(view) = views.get(id) else {
+                return;
+            };
+            let back = view
+                .from
+                .filter(|from| views.is_open(*from))
+                .or_else(|| {
+                    let list = views.list();
+                    let at = list.iter().position(|view| view.id == id)?;
+                    Some(list[at - 1].id)
+                })
+                .unwrap_or(crate::views::ALL_ROWS);
+            if !self.switch_view(back, window, cx) {
+                return;
+            }
+        }
+        self.stop_view_tasks(id, cx);
+        let Load::Open { views, .. } = &mut self.load else {
+            return;
+        };
+        if let Ok(slot) = views.close(id)
+            && let Some(parked) = slot.parked
+        {
+            // Entries still counting its rows never will.
+            const CLOSED: &str = "Not counted: its view closed first.";
+            let mut counting = Vec::new();
+            if let Some(filtering) = parked.filtering {
+                counting.extend(filtering.entries.iter().map(|&(id, _)| id));
+                filtering.stop();
+            }
+            if let Some(finished) = parked.finished {
+                counting.extend(finished.entries.iter().map(|&(id, _)| id));
+            }
+            for entry in counting {
+                if self
+                    .log
+                    .entries()
+                    .iter()
+                    .any(|logged| logged.id == entry && logged.reply == crate::log::Reply::Counting)
+                {
+                    self.log
+                        .settle(entry, crate::log::Reply::Answer(CLOSED.into()));
+                }
+            }
+            parked.table.update(cx, |table, cx| {
+                table.delegate_mut().view_mut().close();
+                table.close(cx);
+            });
+        }
+        self.log.close_view(id);
+        self.publish_views();
+        cx.notify();
+    }
+
+    /// The open's number, which names its tables.
+    pub(super) fn opens_of_file(&self) -> u64 {
+        self.file_open
+    }
+
+    /// A press in the list refused: said in the frame's line, as a menu's
+    /// refused command is.
+    pub(super) fn click_notice(&mut self, text: String) {
+        self.notice = Some(super::Notice {
+            text: text.into(),
+            error: false,
+            about: super::About::Click,
+        });
+    }
+
+    /// Hears a view's table as the file's first table is heard
+    /// (`Workbench::watch_table`), its first-rows step left to the file's.
+    pub(super) fn watch_view_table(&mut self, table: &Entity<RowTable>, cx: &mut Context<Self>) {
+        let started_at = self.opened_at;
+        self.watch_table(table, None, started_at, cx);
+    }
+
+    /// Publishes the views and the tasks to `globalThis.__tychoViews`
+    /// when they changed, while measuring: read-only, for the checks.
+    pub(super) fn publish_views(&mut self) {
+        if !crate::targets::measuring() {
+            return;
+        }
+        let views = self.view_facts();
+        let tasks = self.tasks.facts();
+        let json = serde_json::json!({
+            "views": views,
+            "tasks": tasks,
+            "current": self.views().map(Views::current),
+        })
+        .to_string();
+        if self.shown_views.as_deref() == Some(json.as_str()) {
+            return;
+        }
+        let value = js_sys::JSON::parse(&json).unwrap_or(wasm_bindgen::JsValue::NULL);
+        crate::view::freeze(&value);
+        let _ = js_sys::Reflect::set(
+            &js_sys::global(),
+            &wasm_bindgen::JsValue::from_str("__tychoViews"),
+            &value,
+        );
+        self.shown_views = Some(json);
+    }
+}

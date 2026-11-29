@@ -1,0 +1,623 @@
+//! A file's views: the list the left panel draws (Views 1 to 5 on the
+//! design canvas), each a table of its own with its own filters, sort,
+//! scroll, and columns (`docs/DECISIONS.md`, "Scope", 2026-11-20 and
+//! 2026-11-21).
+//!
+//! - **"All rows"** is the first view, fixed: never renamed or closed, so
+//!   the file's rows are always one press away.
+//! - **The cap is 20,** the list's own: whatever makes a view says the list
+//!   is full ([`FULL`]).
+//! - **A name is automatic until it's renamed:** a grouping's is "by " and
+//!   its keys (`by orbit`, `by launch_date (year), country`), a group's
+//!   rows' its keys' values (`orbit = Geosynchronous`, `orbit is null`),
+//!   every group's rows' "rows of " and its grouping's name, `duplicates`'
+//!   "duplicates of " and its columns. A name met before takes a number
+//!   (`by orbit 2`), and so does a duplicate of a view. A name is 40
+//!   characters at most ([`NAME_MOST`]), the number and its space counted:
+//!   the name is cut with an ellipsis, its number never is.
+//!
+//! What a view shows (its controller and its table) is the workbench's:
+//! [`Views`] holds each view's payload `P` beside its name, so the list's
+//! rules are tested natively over any payload.
+
+use serde::Serialize;
+
+use crate::command::value_written;
+use crate::filter::{Filter, Op, Values};
+
+/// A view's id: counts across the file's views, never reused while the
+/// file is open, so a press on a view closed since finds nothing.
+pub type ViewId = u32;
+
+/// "All rows": the file's rows, the first view.
+pub const ALL_ROWS: ViewId = 0;
+
+/// The most views a file has (`docs/DECISIONS.md`, "Scope", 2026-11-21).
+pub const MOST: usize = 20;
+
+/// The most characters a view's name has, its number and its space
+/// counted.
+pub const NAME_MOST: usize = 40;
+
+/// What a view that can't be made because the list is full says.
+pub const FULL: &str = "The views list is full at 20: close a view first.";
+
+/// What a view is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// The file's rows (All rows, a duplicate, a group's rows, every
+    /// group's rows).
+    Rows,
+    /// A grouping's groups.
+    Group,
+}
+
+/// A view's name: its automatic text or the visitor's, and its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name {
+    base: String,
+    /// A name met before's number (`by orbit 2`); never cut.
+    number: Option<u32>,
+    renamed: bool,
+}
+
+impl Name {
+    fn automatic(base: impl Into<String>, number: Option<u32>) -> Self {
+        Self {
+            base: base.into(),
+            number,
+            renamed: false,
+        }
+    }
+
+    /// As the list draws it: the base cut with an ellipsis so the whole
+    /// is [`NAME_MOST`] characters at most, then its number.
+    pub fn text(&self) -> String {
+        let number = self.number.map_or(String::new(), |n| format!(" {n}"));
+        let room = NAME_MOST - number.chars().count();
+        let base = if self.base.chars().count() > room {
+            let cut: String = self.base.chars().take(room - 1).collect();
+            format!("{}…", cut.trim_end())
+        } else {
+            self.base.clone()
+        };
+        format!("{base}{number}")
+    }
+
+    /// Whether the visitor named it.
+    pub fn renamed(&self) -> bool {
+        self.renamed
+    }
+}
+
+/// One view of the list.
+#[derive(Debug, Clone)]
+pub struct View<P> {
+    pub id: ViewId,
+    pub name: Name,
+    pub kind: Kind,
+    /// The view it was made from, where closing it goes back to while
+    /// it's open; none for All rows.
+    pub from: Option<ViewId>,
+    /// The workbench's: what the view shows.
+    pub payload: P,
+}
+
+/// Why a view's name can't be what was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// All rows is fixed.
+    Fixed,
+    /// No view of that id (closed since).
+    NoView,
+    /// A name with nothing in it.
+    Empty,
+    /// The list is full ([`FULL`]).
+    Full,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Fixed => "All rows is the file's own view: it's never renamed or closed.",
+            Self::NoView => "That view is closed.",
+            Self::Empty => "A view's name needs a letter or a number.",
+            Self::Full => FULL,
+        })
+    }
+}
+
+/// A file's views, the shown one among them.
+#[derive(Debug, Clone)]
+pub struct Views<P> {
+    list: Vec<View<P>>,
+    current: ViewId,
+    next: ViewId,
+}
+
+impl<P> Views<P> {
+    /// A file's views when it opens: All rows alone, shown.
+    pub fn new(payload: P) -> Self {
+        Self {
+            list: vec![View {
+                id: ALL_ROWS,
+                name: Name::automatic("All rows", None),
+                kind: Kind::Rows,
+                from: None,
+                payload,
+            }],
+            current: ALL_ROWS,
+            next: ALL_ROWS + 1,
+        }
+    }
+
+    /// The views, in the list's order.
+    pub fn list(&self) -> &[View<P>] {
+        &self.list
+    }
+
+    /// The views, given up: the file is closing.
+    pub fn into_list(self) -> Vec<View<P>> {
+        self.list
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut View<P>> {
+        self.list.iter_mut()
+    }
+
+    /// The shown view's id.
+    pub fn current(&self) -> ViewId {
+        self.current
+    }
+
+    pub fn get(&self, id: ViewId) -> Option<&View<P>> {
+        self.list.iter().find(|view| view.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: ViewId) -> Option<&mut View<P>> {
+        self.list.iter_mut().find(|view| view.id == id)
+    }
+
+    pub fn shown(&self) -> &View<P> {
+        self.get(self.current)
+            .expect("the shown view is in the list")
+    }
+
+    pub fn shown_mut(&mut self) -> &mut View<P> {
+        let current = self.current;
+        self.get_mut(current)
+            .expect("the shown view is in the list")
+    }
+
+    /// Whether another view can be made, or why not.
+    pub fn room(&self) -> Result<(), Refused> {
+        if self.list.len() >= MOST {
+            Err(Refused::Full)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The number a new view named `base` takes: none if no view has that
+    /// name, else the least from 2 no view of that name has.
+    fn number_for(&self, base: &str) -> Option<u32> {
+        let taken = |number: Option<u32>| {
+            self.list
+                .iter()
+                .any(|view| view.name.base == base && view.name.number == number)
+        };
+        if !taken(None) {
+            return None;
+        }
+        (2..).find(|&n| !taken(Some(n)))
+    }
+
+    /// Adds a view named `base` (numbered if the name is met before), made
+    /// from `from`, after the last: its id. Not shown until
+    /// [`Views::switch`].
+    pub fn add(
+        &mut self,
+        base: impl Into<String>,
+        kind: Kind,
+        from: ViewId,
+        payload: P,
+    ) -> Result<ViewId, Refused> {
+        self.room()?;
+        let base = base.into();
+        let number = self.number_for(&base);
+        let id = self.next;
+        self.next += 1;
+        self.list.push(View {
+            id,
+            name: Name::automatic(base, number),
+            kind,
+            from: Some(from),
+            payload,
+        });
+        Ok(id)
+    }
+
+    /// A duplicate of view `id`: its name with the next number (a renamed
+    /// view's name too), its kind, made from it, right after it in the
+    /// list. Its id.
+    pub fn duplicate(&mut self, id: ViewId, payload: P) -> Result<ViewId, Refused> {
+        self.room()?;
+        let at = self
+            .list
+            .iter()
+            .position(|view| view.id == id)
+            .ok_or(Refused::NoView)?;
+        let base = self.list[at].name.base.clone();
+        let kind = self.list[at].kind;
+        let number = self.number_for(&base).or(Some(2));
+        let new = self.next;
+        self.next += 1;
+        self.list.insert(
+            at + 1,
+            View {
+                id: new,
+                name: Name::automatic(base, number),
+                kind,
+                from: Some(id),
+                payload,
+            },
+        );
+        Ok(new)
+    }
+
+    /// Renames view `id` to `text`, trimmed and cut at [`NAME_MOST`]
+    /// characters: the visitor's name has no number.
+    pub fn rename(&mut self, id: ViewId, text: &str) -> Result<(), Refused> {
+        if id == ALL_ROWS {
+            return Err(Refused::Fixed);
+        }
+        let text = text.trim();
+        if !text.chars().any(char::is_alphanumeric) {
+            return Err(Refused::Empty);
+        }
+        let view = self.get_mut(id).ok_or(Refused::NoView)?;
+        view.name = Name {
+            base: text
+                .chars()
+                .take(NAME_MOST)
+                .collect::<String>()
+                .trim_end()
+                .to_owned(),
+            number: None,
+            renamed: true,
+        };
+        Ok(())
+    }
+
+    /// Shows view `id`: whether it's in the list.
+    pub fn switch(&mut self, id: ViewId) -> bool {
+        if self.get(id).is_some() {
+            self.current = id;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Closes view `id`, giving its payload back. If it was shown, the
+    /// view it was made from is, if it's still open, else the one before
+    /// it in the list.
+    pub fn close(&mut self, id: ViewId) -> Result<P, Refused> {
+        if id == ALL_ROWS {
+            return Err(Refused::Fixed);
+        }
+        let at = self
+            .list
+            .iter()
+            .position(|view| view.id == id)
+            .ok_or(Refused::NoView)?;
+        let view = self.list.remove(at);
+        if self.current == id {
+            self.current = view
+                .from
+                .filter(|from| self.get(*from).is_some())
+                .unwrap_or(self.list[at - 1].id);
+        }
+        Ok(view.payload)
+    }
+
+    /// The views' ids but the shown one's.
+    pub fn others(&self) -> Vec<ViewId> {
+        self.list
+            .iter()
+            .map(|view| view.id)
+            .filter(|&id| id != self.current)
+            .collect()
+    }
+
+    /// Whether view `id` is open.
+    pub fn is_open(&self, id: ViewId) -> bool {
+        self.get(id).is_some()
+    }
+}
+
+/// A grouping's view's name: "by " and its keys as the grouped table
+/// names them (`by launch_date (year), country`).
+pub fn group_name(keys: &[String]) -> String {
+    format!("by {}", keys.join(", "))
+}
+
+/// `duplicates`' view's name: "duplicates of " and its columns.
+pub fn duplicates_name(columns: &[String]) -> String {
+    format!(
+        "duplicates of {}",
+        crate::command::list(columns.iter().map(String::as_str), "and")
+    )
+}
+
+/// "Show all rows"' view's name: "rows of " and its grouping's view's.
+pub fn all_rows_name(grouped: &str) -> String {
+    format!("rows of {grouped}")
+}
+
+/// A group's rows' view's name: each key's filter as its chip reads it
+/// (`orbit = Geosynchronous`, `launch_date (year) = 1999-01-01`,
+/// `orbit is null`), between commas.
+pub fn rows_name(keys: &[Filter]) -> String {
+    keys.iter()
+        .map(|filter| {
+            let column = match filter.period {
+                Some(period) => format!("{} ({period})", filter.column),
+                None => filter.column.clone(),
+            };
+            match (&filter.op, &filter.value) {
+                (Op::IsNull, _) => format!("{column} is null"),
+                (op, Values::One(value)) => format!("{column} {op} {}", value_written(value)),
+                (op, _) => format!("{column} {op}"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether `a` and `b` keep the same rows: the same filters, whatever
+/// their order (a "Show rows" view of a group already open is switched
+/// to, not made again).
+pub fn same_filters(a: &[Filter], b: &[Filter]) -> bool {
+    a.len() == b.len()
+        && a.iter().all(|filter| b.contains(filter))
+        && b.iter().all(|filter| a.contains(filter))
+}
+
+/// The list as the page will draw it and the probe publishes it
+/// (`globalThis.__tychoViews`, while measuring).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewFacts {
+    pub id: ViewId,
+    /// Its name as the list draws it.
+    pub name: String,
+    pub kind: Kind,
+    /// All rows: never renamed or closed.
+    pub fixed: bool,
+    pub renamed: bool,
+    /// It's shown.
+    pub current: bool,
+    /// The view it was made from, while that's open.
+    pub from: Option<ViewId>,
+    /// Why its rows couldn't be made (a grouping out of memory), said on
+    /// it.
+    pub error: Option<String>,
+    /// A task is reading its rows (`crate::task`): its row shows a ring.
+    pub reading: bool,
+}
+
+impl<P> Views<P> {
+    /// Each view as the page reads it.
+    pub fn facts(&self) -> Vec<ViewFacts> {
+        self.list
+            .iter()
+            .map(|view| ViewFacts {
+                id: view.id,
+                name: view.name.text(),
+                kind: view.kind,
+                fixed: view.id == ALL_ROWS,
+                renamed: view.name.renamed,
+                current: view.id == self.current,
+                from: view.from.filter(|from| self.is_open(*from)),
+                error: None,
+                reading: false,
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filter::Value;
+
+    fn names(views: &Views<()>) -> Vec<String> {
+        views.list().iter().map(|view| view.name.text()).collect()
+    }
+
+    #[test]
+    fn all_rows_is_fixed_and_first() {
+        let mut views = Views::new(());
+        assert_eq!(names(&views), ["All rows"]);
+        assert_eq!(views.current(), ALL_ROWS);
+        assert_eq!(views.rename(ALL_ROWS, "mine"), Err(Refused::Fixed));
+        assert!(matches!(views.close(ALL_ROWS), Err(Refused::Fixed)));
+    }
+
+    #[test]
+    fn a_name_met_before_takes_a_number() {
+        let mut views = Views::new(());
+        let a = views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        let b = views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        views.add("by owner", Kind::Group, ALL_ROWS, ()).unwrap();
+        assert_eq!(
+            names(&views),
+            ["All rows", "by orbit", "by orbit 2", "by owner"]
+        );
+        // A duplicate takes the next free number, right after its view.
+        views.duplicate(a, ()).unwrap();
+        assert_eq!(
+            names(&views),
+            [
+                "All rows",
+                "by orbit",
+                "by orbit 3",
+                "by orbit 2",
+                "by owner"
+            ]
+        );
+        // A number freed is taken again; a duplicate of All rows too.
+        views.close(b).unwrap();
+        views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        assert!(names(&views).contains(&"by orbit 2".to_owned()));
+        let all = views.duplicate(ALL_ROWS, ()).unwrap();
+        assert_eq!(views.get(all).unwrap().name.text(), "All rows 2");
+        assert_eq!(views.get(all).unwrap().kind, Kind::Rows);
+    }
+
+    #[test]
+    fn a_name_is_cut_and_its_number_never_is() {
+        let mut views = Views::new(());
+        let long = "orbit = Geosynchronous, owner = \"Intelsat Corporation\"";
+        let a = views.add(long, Kind::Rows, ALL_ROWS, ()).unwrap();
+        let b = views.add(long, Kind::Rows, ALL_ROWS, ()).unwrap();
+        let first = views.get(a).unwrap().name.text();
+        let second = views.get(b).unwrap().name.text();
+        assert_eq!(first.chars().count(), NAME_MOST);
+        assert!(first.ends_with('…'), "{first}");
+        assert_eq!(second.chars().count(), NAME_MOST);
+        assert!(second.ends_with("… 2"), "{second}");
+    }
+
+    #[test]
+    fn renaming_takes_forty_characters_and_drops_the_number() {
+        let mut views = Views::new(());
+        views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        let b = views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        views.rename(b, "  Geostationary pioneers  ").unwrap();
+        assert_eq!(views.get(b).unwrap().name.text(), "Geostationary pioneers");
+        assert!(views.get(b).unwrap().name.renamed());
+        views.rename(b, &"x".repeat(60)).unwrap();
+        assert_eq!(views.get(b).unwrap().name.text(), "x".repeat(NAME_MOST));
+        assert_eq!(views.rename(b, "  "), Err(Refused::Empty));
+        assert_eq!(views.rename(99, "a"), Err(Refused::NoView));
+        // A renamed view's duplicate takes its name and a number.
+        let c = views.duplicate(b, ()).unwrap();
+        assert_eq!(views.get(c).unwrap().name.text().chars().count(), NAME_MOST);
+        assert!(views.get(c).unwrap().name.text().ends_with(" 2"));
+    }
+
+    #[test]
+    fn the_cap_is_twenty() {
+        let mut views = Views::new(());
+        for n in 1..MOST {
+            views
+                .add(format!("view {n}"), Kind::Rows, ALL_ROWS, ())
+                .unwrap();
+        }
+        assert_eq!(views.list().len(), MOST);
+        assert_eq!(
+            views.add("one more", Kind::Rows, ALL_ROWS, ()),
+            Err(Refused::Full)
+        );
+        assert_eq!(views.duplicate(ALL_ROWS, ()), Err(Refused::Full));
+        assert_eq!(Refused::Full.to_string(), FULL);
+    }
+
+    #[test]
+    fn closing_goes_back_to_the_view_it_came_from() {
+        let mut views = Views::new(());
+        let group = views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        let rows = views
+            .add("orbit = Geosynchronous", Kind::Rows, group, ())
+            .unwrap();
+        let other = views.add("by owner", Kind::Group, ALL_ROWS, ()).unwrap();
+        assert!(views.switch(rows));
+        views.close(rows).unwrap();
+        assert_eq!(views.current(), group);
+        // Its view closed since: the one before it in the list.
+        let rows = views
+            .add("orbit = Geosynchronous", Kind::Rows, group, ())
+            .unwrap();
+        views.close(group).unwrap();
+        views.switch(rows);
+        views.close(rows).unwrap();
+        assert_eq!(views.current(), other);
+        // A view not shown closes with nothing switched.
+        views.close(other).unwrap();
+        assert_eq!(views.current(), ALL_ROWS);
+        assert!(!views.switch(rows));
+        assert!(matches!(views.close(rows), Err(Refused::NoView)));
+    }
+
+    #[test]
+    fn names_of_groupings_and_their_rows() {
+        assert_eq!(
+            group_name(&["launch_date (year)".into(), "country".into()]),
+            "by launch_date (year), country"
+        );
+        assert_eq!(duplicates_name(&["name".into()]), "duplicates of name");
+        assert_eq!(
+            all_rows_name("duplicates of name"),
+            "rows of duplicates of name"
+        );
+        let key = |column: &str, value: Option<&str>| Filter {
+            column: column.into(),
+            period: None,
+            op: if value.is_some() { Op::Eq } else { Op::IsNull },
+            value: value.map_or(Values::None, |value| Values::One(Value::Text(value.into()))),
+        };
+        assert_eq!(
+            rows_name(&[key("orbit", Some("Geosynchronous"))]),
+            "orbit = Geosynchronous"
+        );
+        assert_eq!(rows_name(&[key("orbit", None)]), "orbit is null");
+        let year = Filter {
+            period: Some(crate::group::Period::Year),
+            ..key("launch_date", Some("1999-01-01"))
+        };
+        assert_eq!(
+            rows_name(&[year, key("owner", Some("Intelsat Corp"))]),
+            "launch_date (year) = 1999-01-01, owner = \"Intelsat Corp\""
+        );
+    }
+
+    #[test]
+    fn the_same_filters_in_any_order() {
+        let a = Filter {
+            column: "orbit".into(),
+            period: None,
+            op: Op::IsNull,
+            value: Values::None,
+        };
+        let b = Filter {
+            column: "owner".into(),
+            period: None,
+            op: Op::IsNull,
+            value: Values::None,
+        };
+        assert!(same_filters(
+            &[a.clone(), b.clone()],
+            &[b.clone(), a.clone()]
+        ));
+        assert!(!same_filters(std::slice::from_ref(&a), &[a.clone(), b]));
+        assert!(same_filters(&[], &[]));
+    }
+
+    #[test]
+    fn the_facts_say_what_the_list_draws() {
+        let mut views = Views::new(());
+        let group = views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        views.switch(group);
+        let facts = views.facts();
+        assert_eq!(facts.len(), 2);
+        assert!(facts[0].fixed && !facts[0].current);
+        assert!(facts[1].current && facts[1].kind == Kind::Group);
+        assert_eq!(facts[1].from, Some(ALL_ROWS));
+        let json = serde_json::to_value(&facts[1]).unwrap();
+        assert_eq!(json["kind"], "group");
+        assert_eq!(json["name"], "by orbit");
+    }
+}
