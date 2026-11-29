@@ -26,6 +26,7 @@ import init, {
   retry_engine,
   row,
   row_text,
+  group_rows,
   select,
   set_theme,
   start,
@@ -125,6 +126,8 @@ const hydrate = () => {
     fit,
     copy,
     row_text: (index, column) => row_text(index, column) as Promise<string | null>,
+    // Typed by the crate (`group::GroupRows`).
+    group_rows: (index) => group_rows(index) as Promise<{ line: string; rows: number } | null>,
     select,
     open_row,
     find,

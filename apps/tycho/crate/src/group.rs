@@ -378,6 +378,30 @@ pub struct Grouping {
     /// The filters of the view it was made of, as they were.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<Filter>,
+    /// Whether its table has a `share` column after the count: each
+    /// group's count as a percent of the rows it grouped (Grouping 1). A
+    /// grouping's, not `duplicates`' (Duplicates 1 draws none).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub share: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(on: &bool) -> bool {
+    *on
+}
+
+/// What a grouped table's column is, in [`Grouping::columns`]' order
+/// ([`Grouping::shown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown<'a> {
+    Key,
+    Count,
+    /// The count as a percent of the rows grouped.
+    Share,
+    Summary(&'a Summary),
 }
 
 /// A grouping checked against a source's columns.
@@ -389,6 +413,15 @@ struct Checked<'a> {
     columns: Vec<ColumnInfo>,
     /// The filters as one condition.
     condition: Option<String>,
+    /// Whether `share` follows the count.
+    share: bool,
+}
+
+impl Checked<'_> {
+    /// The place of its first summary's column.
+    fn first_summary(&self) -> usize {
+        self.keys.len() + 1 + usize::from(self.share)
+    }
 }
 
 impl Grouping {
@@ -397,7 +430,32 @@ impl Grouping {
             keys,
             summaries,
             filters,
+            share: true,
         }
+    }
+
+    /// Its summaries as its table has them: `count`, always its own column
+    /// first, and a summary met before left out.
+    fn summaries_shown(&self) -> Vec<&Summary> {
+        let mut shown: Vec<&Summary> = Vec::new();
+        for summary in &self.summaries {
+            if *summary != Summary::Count && !shown.contains(&summary) {
+                shown.push(summary);
+            }
+        }
+        shown
+    }
+
+    /// What each of its table's columns is, in [`Grouping::columns`]'
+    /// order.
+    pub fn shown(&self) -> Vec<Shown<'_>> {
+        let mut shown = vec![Shown::Key; self.keys.len()];
+        shown.push(Shown::Count);
+        if self.share {
+            shown.push(Shown::Share);
+        }
+        shown.extend(self.summaries_shown().into_iter().map(Shown::Summary));
+        shown
     }
 
     fn check<'a>(&'a self, source: &'a [ColumnInfo]) -> Result<Checked<'a>, GroupRefused> {
@@ -441,11 +499,12 @@ impl Grouping {
         }
         names.push("count".to_owned());
         types.push("BIGINT".to_owned());
+        if self.share {
+            names.push("share".to_owned());
+            types.push("DOUBLE".to_owned());
+        }
         let mut summaries: Vec<(&Summary, Option<&ColumnInfo>)> = Vec::new();
-        for summary in &self.summaries {
-            if *summary == Summary::Count || summaries.iter().any(|(seen, _)| *seen == summary) {
-                continue;
-            }
+        for summary in self.summaries_shown() {
             let column = summary.column().map(find).transpose()?;
             if let Some(column) = column {
                 let kind = Kind::of(column);
@@ -479,6 +538,7 @@ impl Grouping {
                 .map(|(name, data_type)| ColumnInfo::new(name, data_type))
                 .collect(),
             condition,
+            share: self.share,
         })
     }
 
@@ -526,7 +586,8 @@ impl Grouping {
     /// about 2.1 GiB of in-memory tables DuckDB-Wasm can store fewer rows
     /// than it was given and say nothing), and the groups of more than one
     /// row and their rows (`keys`, `repeated`: `duplicates`' answer, read
-    /// by [`Stored::read`]).
+    /// by [`Stored::read`]), and the largest count (`most`, the count's
+    /// bars' whole range).
     pub fn stored_rows_sql(
         &self,
         table: &str,
@@ -536,7 +597,8 @@ impl Grouping {
         Ok(format!(
             "SELECT count(*) AS groups, CAST(coalesce(sum({count}), 0) AS BIGINT) AS n, \
              count(*) FILTER ({count} > 1) AS keys, \
-             CAST(coalesce(sum({count}) FILTER ({count} > 1), 0) AS BIGINT) AS repeated FROM {table}"
+             CAST(coalesce(sum({count}) FILTER ({count} > 1), 0) AS BIGINT) AS repeated, \
+             coalesce(max({count}), 0) AS most FROM {table}"
         ))
     }
 
@@ -650,6 +712,15 @@ fn grouped_sql(checked: &Checked, scan: Scan) -> String {
         "count(*) AS {}",
         quote_identifier(&checked.columns[named].name)
     ));
+    // Of the rows grouped: the window runs over the groups, after the
+    // `GROUP BY`, so a grouped view's own filter leaves it as it was.
+    if checked.share {
+        select.push(format!(
+            "CAST(count(*) AS DOUBLE) * 100 / sum(count(*)) OVER () AS {}",
+            quote_identifier(&checked.columns[named + 1].name)
+        ));
+    }
+    let first = checked.first_summary();
     for (at, (summary, column)) in checked.summaries.iter().enumerate() {
         let operand = column
             .map(|column| alias(&mut read, column))
@@ -657,7 +728,7 @@ fn grouped_sql(checked: &Checked, scan: Scan) -> String {
         select.push(format!(
             "{} AS {}",
             summary.sql(&operand),
-            quote_identifier(&checked.columns[named + 1 + at].name)
+            quote_identifier(&checked.columns[first + at].name)
         ));
     }
     let columns: Vec<(String, String)> = read
@@ -745,11 +816,14 @@ pub fn duplicates(
     filters: Vec<Filter>,
     source: &[ColumnInfo],
 ) -> Result<(Grouping, Filter), GroupRefused> {
-    let grouping = Grouping::new(
-        columns.iter().cloned().map(Key::column).collect(),
-        Vec::new(),
-        filters,
-    );
+    let grouping = Grouping {
+        share: false,
+        ..Grouping::new(
+            columns.iter().cloned().map(Key::column).collect(),
+            Vec::new(),
+            filters,
+        )
+    };
     let repeated = Filter {
         column: grouping.count_column(source)?,
         period: None,
@@ -767,11 +841,14 @@ pub fn duplicates_sql(
     scan: Scan,
     source: &[ColumnInfo],
 ) -> Result<String, GroupRefused> {
-    let grouping = Grouping::new(
-        columns.iter().cloned().map(Key::column).collect(),
-        Vec::new(),
-        Vec::new(),
-    );
+    let grouping = Grouping {
+        share: false,
+        ..Grouping::new(
+            columns.iter().cloned().map(Key::column).collect(),
+            Vec::new(),
+            Vec::new(),
+        )
+    };
     let checked = grouping.check(source)?;
     let count = quote_identifier(&checked.columns[checked.keys.len()].name);
     Ok(format!(
@@ -779,6 +856,56 @@ pub fn duplicates_sql(
          FROM ({}) WHERE {count} > 1",
         grouped_sql(&checked, scan)
     ))
+}
+
+/// A group's "Show rows", as its cell's menu runs it (`docs/DECISIONS.md`,
+/// "Scope", 2026-11-28): the `rows` command of its keys' values,
+/// and how many rows it opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GroupRows {
+    pub line: String,
+    pub rows: u64,
+}
+
+impl GroupRows {
+    /// From a grouped table's row, whose first `keys` columns (by index)
+    /// are its keys and the next its count: each key's value as `rows`
+    /// reads it (a null `null`, a text quoted where the grammar would read
+    /// it otherwise, `"null"` among them, a `FLOAT`'s its exact value as a
+    /// double, which its filter compares). None for a row without them, or
+    /// a key that's NaN or infinite, which no filter's `=` keeps.
+    pub fn of(row: &crate::row::RowValues, keys: usize) -> Option<Self> {
+        let field = |index: usize| row.fields.iter().find(|field| field.index == index);
+        let values = (0..keys)
+            .map(|index| {
+                let field = field(index)?;
+                let Some(text) = &field.value else {
+                    return Some("null".to_owned());
+                };
+                if field.kind != "number" {
+                    return Some(crate::command::quote(text));
+                }
+                let number: f64 = match field.data_type.as_str() {
+                    // Drawn as its shortest `f32` text, which as a double
+                    // is another number.
+                    "FLOAT" | "REAL" => f64::from(text.parse::<f32>().ok()?),
+                    _ => text.parse().ok()?,
+                };
+                if !number.is_finite() {
+                    return None;
+                }
+                Some(match field.data_type.as_str() {
+                    "FLOAT" | "REAL" => number.to_string(),
+                    _ => text.clone(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let rows = field(keys)?.value.as_deref()?.parse().ok()?;
+        Some(Self {
+            line: format!("rows {}", values.join(", ")),
+            rows,
+        })
+    }
 }
 
 /// What a stored grouping holds ([`Grouping::stored_rows_sql`]).
@@ -789,6 +916,8 @@ pub struct Stored {
     pub rows: u64,
     /// Its groups of more than one row, and their rows.
     pub repeated: Repeated,
+    /// Its largest group's count.
+    pub most: u64,
 }
 
 impl Stored {
@@ -800,6 +929,7 @@ impl Stored {
                 keys: count(result, 0, 2)?,
                 rows: count(result, 0, 3)?,
             },
+            most: count(result, 0, 4)?,
         })
     }
 }
@@ -982,6 +1112,76 @@ mod tests {
     }
 
     #[test]
+    fn a_groups_cell_menu_runs_rows_of_its_keys() {
+        use crate::row::{Field, RowValues};
+
+        let field = |index: usize, value: Option<&str>| Field {
+            index,
+            name: String::new(),
+            kind: "text",
+            data_type: String::new(),
+            hidden: false,
+            value: value.map(str::to_owned),
+            length: 0,
+        };
+        // In the view's order, not the table's: a moved key is still found.
+        let row = RowValues {
+            row: 7,
+            fields: vec![
+                field(1, Some("Low Earth")),
+                field(0, Some("2026-01-01")),
+                field(2, Some("451")),
+                field(3, Some("1.5")),
+            ],
+        };
+        assert_eq!(
+            GroupRows::of(&row, 2),
+            Some(GroupRows {
+                line: "rows 2026-01-01, \"Low Earth\"".into(),
+                rows: 451
+            })
+        );
+        // A null group, and a text that reads as the grammar's null.
+        let row = RowValues {
+            row: 0,
+            fields: vec![field(0, None), field(1, Some("null")), field(2, Some("83"))],
+        };
+        assert_eq!(GroupRows::of(&row, 2).unwrap().line, "rows null, \"null\"");
+        // A `FLOAT` key as its exact double; NaN or an infinity, none.
+        let number = |value: &str, data_type: &str| Field {
+            kind: "number",
+            data_type: data_type.into(),
+            ..field(0, Some(value))
+        };
+        let row = RowValues {
+            row: 0,
+            fields: vec![number("1.1", "FLOAT"), field(1, Some("37"))],
+        };
+        assert_eq!(
+            GroupRows::of(&row, 1).unwrap().line,
+            "rows 1.100000023841858"
+        );
+        let row = RowValues {
+            row: 0,
+            fields: vec![number("12.5", "DOUBLE"), field(1, Some("3"))],
+        };
+        assert_eq!(GroupRows::of(&row, 1).unwrap().line, "rows 12.5");
+        for (value, data_type) in [("NaN", "DOUBLE"), ("inf", "FLOAT"), ("-inf", "DOUBLE")] {
+            let row = RowValues {
+                row: 0,
+                fields: vec![number(value, data_type), field(1, Some("3"))],
+            };
+            assert_eq!(GroupRows::of(&row, 1), None, "{value}");
+        }
+        // A count that isn't one is no group's.
+        let row = RowValues {
+            row: 0,
+            fields: vec![field(0, Some("a")), field(1, None)],
+        };
+        assert_eq!(GroupRows::of(&row, 1), None);
+    }
+
+    #[test]
     fn the_grouped_tables_columns_are_named_for_the_visitor() {
         let grouping = Grouping::new(
             vec![Key::by("launch_date", Period::Year), Key::column("orbit")],
@@ -1005,12 +1205,39 @@ mod tests {
                 ("launch_date (year)", "DATE"),
                 ("orbit", "VARCHAR"),
                 ("count", "BIGINT"),
+                ("share", "DOUBLE"),
                 ("sum(mass_kg)", "DOUBLE"),
                 ("distinct(owner)", "BIGINT"),
                 // A median of dates falls between two.
                 ("median(launch_date)", "TIMESTAMP"),
             ]
         );
+        // Each column's role, in the same order: `count` once.
+        let sum = Summary::Sum("mass_kg".into());
+        let distinct = Summary::Distinct("owner".into());
+        let median = Summary::Median("launch_date".into());
+        assert_eq!(
+            grouping.shown(),
+            [
+                Shown::Key,
+                Shown::Key,
+                Shown::Count,
+                Shown::Share,
+                Shown::Summary(&sum),
+                Shown::Summary(&distinct),
+                Shown::Summary(&median),
+            ]
+        );
+        // `duplicates`' grouping has no share, and says so in its JSON.
+        let (repeated, _) = duplicates(&["orbit".into()], Vec::new(), &gcat()).unwrap();
+        assert_eq!(repeated.shown(), [Shown::Key, Shown::Count]);
+        assert_eq!(repeated.columns(&gcat()).unwrap().len(), 2);
+        let json = serde_json::to_value(&repeated).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "keys": [{ "column": "orbit" }], "share": false })
+        );
+        assert_eq!(serde_json::from_value::<Grouping>(json).unwrap(), repeated);
         // A key named `count` keeps its name, and the count takes a number.
         let source = vec![column("count", "BIGINT")];
         let grouping = Grouping::new(vec![Key::column("count")], Vec::new(), Vec::new());
@@ -1131,7 +1358,8 @@ mod tests {
                 .sql(Scan::parquet("tycho/file-1.parquet", 10), &gcat())
                 .unwrap(),
             "SELECT CASE WHEN c0 IS NULL THEN NULL ELSE date_trunc('year', c0) END AS \"launch_date (year)\", \
-             c1 AS \"orbit\", count(*) AS \"count\", sum(c2) AS \"sum(mass_kg)\", median(c2) AS \"median(mass_kg)\" \
+             c1 AS \"orbit\", count(*) AS \"count\", \
+             CAST(count(*) AS DOUBLE) * 100 / sum(count(*)) OVER () AS \"share\", sum(c2) AS \"sum(mass_kg)\", median(c2) AS \"median(mass_kg)\" \
              FROM (SELECT c0, c1, c2 FROM (SELECT \"launch_date\" AS c0, \"orbit\" AS c1, \"mass_kg\" AS c2, \
              CASE WHEN (\"object_type\" = 'Payload') THEN true ELSE false END AS k \
              FROM read_parquet('tycho/file-1.parquet')) WHERE k) GROUP BY ALL \

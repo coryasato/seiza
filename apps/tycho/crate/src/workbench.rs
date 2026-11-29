@@ -1935,6 +1935,80 @@ impl Workbench {
         .detach();
     }
 
+    /// What the toolbar of the shown grouped view (`view`, its table
+    /// `table`) says that only the workbench knows: the view it came from,
+    /// while it's open, and the rows "Show all rows" opens under
+    /// `duplicates`' own filter, every grouping's count of the rows of its
+    /// groups over one row.
+    fn grouped_tools(
+        &self,
+        grouped: &mut crate::frame::Grouped,
+        view: &crate::view::Controller,
+        table: &crate::table::RowTable,
+    ) {
+        let Some(crate::view::Of::Grouping(grouping)) = view.of() else {
+            return;
+        };
+        let from = self.views().and_then(|views| {
+            let from = views.shown().from.filter(|from| views.is_open(*from))?;
+            Some(views.get(from)?.name.text())
+        });
+        grouped.from = crate::frame::Grouped::from_words(from.as_deref(), grouping.filters.len());
+        grouped.reading = matches!(
+            table.delegate().view().query(),
+            crate::table::Source::Stored(stored) if stored.table.is_empty()
+        );
+        if let crate::table::Source::Stored(stored) = table.delegate().view().query()
+            && let [filter] = view.filters()
+            && view
+                .columns()
+                .get(grouping.keys.len())
+                .map(|count| &count.name)
+                == Some(&filter.column)
+            && filter.op == crate::filter::Op::Gt
+            && filter.period.is_none()
+            && filter.value == crate::filter::Values::One(crate::filter::Value::Number(1.into()))
+        {
+            grouped.behind = Some(stored.repeated);
+        }
+    }
+
+    /// Row `row` of a grouped view's table as its "Show rows" (the cell
+    /// menu's): the `rows` command and its group's rows; none in a view of
+    /// rows, or past its rows.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn group_rows(
+        &mut self,
+        row: u64,
+        answer: futures::channel::oneshot::Sender<Option<crate::group::GroupRows>>,
+        cx: &mut Context<Self>,
+    ) {
+        let keys = match &self.load {
+            Load::Open { view, .. } => match view.of() {
+                Some(crate::view::Of::Grouping(grouping)) => grouping.keys.len(),
+                _ => {
+                    let _ = answer.send(None);
+                    return;
+                }
+            },
+            _ => {
+                let _ = answer.send(None);
+                return;
+            }
+        };
+        let (values, read) = futures::channel::oneshot::channel();
+        self.row_values(row, usize::MAX, values, cx);
+        cx.spawn(async move |_, _| {
+            let rows = read
+                .await
+                .ok()
+                .flatten()
+                .and_then(|values| crate::group::GroupRows::of(&values, keys));
+            let _ = answer.send(rows);
+        })
+        .detach();
+    }
+
     /// A page read of the open Parquet file failed: registers the file
     /// again under a new SQL name, then has the table read from it. After a
     /// failed HTTP range read, DuckDB-Wasm reads those bytes wrong under
@@ -2251,14 +2325,18 @@ impl Workbench {
                 sample,
                 csv,
                 table,
+                view,
                 ..
             } => Some(FileView {
                 name: summary.name.clone(),
                 sample: *sample,
+                // A grouped view's rows are its groups, never the file's.
                 facts: crate::frame::facts(
                     summary,
-                    (!self.rows_applied.is_empty() || table.read(cx).delegate().view().filtered())
-                        .then(|| table.read(cx).rows()),
+                    (!matches!(view.of(), Some(crate::view::Of::Grouping(_)))
+                        && (!self.rows_applied.is_empty()
+                            || table.read(cx).delegate().view().filtered()))
+                    .then(|| table.read(cx).rows()),
                 ),
                 rows: summary.rows,
                 load: csv.as_ref().map(|load| {
@@ -2321,12 +2399,19 @@ impl Workbench {
                 _ => false,
             }),
             tools: match &self.load {
-                Load::Open { view, table, .. } => crate::frame::Tools::of(
-                    view,
-                    (!self.rows_applied.is_empty() || table.read(cx).delegate().view().filtered())
+                Load::Open { view, table, .. } => {
+                    let mut tools = crate::frame::Tools::of(
+                        view,
+                        (!self.rows_applied.is_empty()
+                            || table.read(cx).delegate().view().filtered())
                         .then(|| table.read(cx).rows()),
-                    self.filtering_now(),
-                ),
+                        self.filtering_now(),
+                    );
+                    if let Some(grouped) = &mut tools.grouped {
+                        self.grouped_tools(grouped, view, table.read(cx));
+                    }
+                    tools
+                }
                 _ => crate::frame::Tools::default(),
             },
             profiles: panel.profiles,

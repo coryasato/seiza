@@ -42,6 +42,78 @@ pub struct Stored {
     /// Its qualified name; empty while it's being made.
     pub table: String,
     pub rows: u64,
+    /// What its pages paint (a grouping's bars and muted values), once
+    /// its largest count is known.
+    pub paint: Option<Rc<Paint>>,
+    /// The rows of its groups of more than one row: "Show all rows"'
+    /// count under `duplicates`' filter, `count > 1`.
+    pub repeated: u64,
+    /// Its count's column, by index: the table is stored in its order,
+    /// most first, so that sort is its own order, read with no copy.
+    pub count: usize,
+}
+
+/// When a column's text is drawn muted (`custom-cells`' text ramp).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Muted {
+    #[default]
+    Never,
+    /// Always, in the muted foreground: a grouping's share (Grouping 1).
+    Always,
+    /// A zero, in the subtle foreground, as NULL is: a summary's.
+    AtZero,
+}
+
+/// What a grouped table's pages paint, by column index: the count's bars
+/// over its whole range (the stored table's largest count, never a
+/// page's), and the muted values.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Paint {
+    pub bar: Option<usize>,
+    /// The largest count: a full bar.
+    pub most: u64,
+    pub muted: Vec<Muted>,
+}
+
+impl Paint {
+    /// Cell `row`, `column` of `page`'s paint.
+    pub fn cell(
+        &self,
+        page: &QueryResult,
+        row: usize,
+        column: usize,
+    ) -> seiza_tall_table::CellPaint {
+        let mut paint = seiza_tall_table::CellPaint::default();
+        let value = page.value(row, column).and_then(number);
+        if self.bar == Some(column)
+            && let Some(value) = value
+            && self.most > 0
+        {
+            // Drawn from the cell's right end (the column's zero, at 1),
+            // leftward by its share of the largest count, as the board's
+            // bars hug the number.
+            paint.bar = Some((1.0 - value / self.most as f64).clamp(0.0, 1.0) as f32);
+        }
+        paint.text = match self.muted.get(column) {
+            Some(Muted::Always) => Some(0.0),
+            Some(Muted::AtZero) if value == Some(0.0) => Some(0.0),
+            _ => None,
+        };
+        paint
+    }
+}
+
+/// A value as a number, if it's one.
+fn number(value: seiza_duckdb::arrow::Value<'_>) -> Option<f64> {
+    use seiza_duckdb::arrow::Value;
+    match value {
+        Value::Int(n) => Some(n as f64),
+        Value::UInt(n) => Some(n as f64),
+        Value::Float(n) => Some(n),
+        Value::Float32(n) => Some(f64::from(n)),
+        Value::Decimal { value, scale } => Some(value as f64 / 10f64.powi(i32::from(scale))),
+        _ => None,
+    }
 }
 
 /// Why a stored table being made isn't filtered or sorted yet.
@@ -201,12 +273,20 @@ pub struct Rows {
     loaded: Rc<RefCell<BTreeMap<u64, Vec<Weak<QueryResult>>>>>,
 }
 
-/// A page of rows the table holds, shared with [`Rows`]' weak references.
-pub struct Page(Rc<QueryResult>);
+/// A page of rows the table holds, shared with [`Rows`]' weak references,
+/// and what it paints, if its source is a grouping's.
+pub struct Page(Rc<QueryResult>, Option<Rc<Paint>>);
 
 impl TallTablePage for Page {
     fn value(&self, row: usize, column: usize) -> Option<CellValue<'_>> {
         TallTablePage::value(&*self.0, row, column)
+    }
+
+    fn paint(&self, row: usize, column: usize) -> seiza_tall_table::CellPaint {
+        match &self.1 {
+            Some(paint) => paint.cell(&self.0, row, column),
+            None => seiza_tall_table::CellPaint::default(),
+        }
     }
 
     fn heap_bytes(&self) -> usize {
@@ -261,6 +341,10 @@ impl TallTableDelegate for Rows {
 
     fn load_page(&mut self, rows: Range<u64>, cx: &mut App) -> (Self::Request, PageLoad<Page>) {
         let start = rows.start;
+        let paint = match self.query.query() {
+            Source::Stored(stored) => stored.paint.clone(),
+            _ => None,
+        };
         let (request, page) = self.query.load_page(rows, cx);
         let loaded = self.loaded.clone();
         (
@@ -274,7 +358,7 @@ impl TallTableDelegate for Rows {
                     !pages.is_empty()
                 });
                 loaded.entry(start).or_default().push(Rc::downgrade(&page));
-                Ok(Page(page))
+                Ok(Page(page, paint))
             }),
         )
     }
@@ -288,6 +372,16 @@ impl TallTableDelegate for Rows {
         keys: &[seiza_tall_table::Sort],
         cx: &mut App,
     ) -> Result<(), seiza_tall_table::SortRefused> {
+        // A grouping's count, most first, is the order it's stored in:
+        // its own order, no copy (a grouping of millions of groups would
+        // hold it twice), and taken while its table is still being made.
+        if let Source::Stored(stored) = self.query.query()
+            && let [key] = keys
+            && key.column == stored.count
+            && key.direction == seiza_tall_table::SortDirection::Descending
+        {
+            return self.query.sort(&[], cx);
+        }
         self.query.sort(keys, cx)
     }
 

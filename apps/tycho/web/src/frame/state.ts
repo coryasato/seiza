@@ -209,6 +209,29 @@ export interface Tools {
   counting: boolean;
   /** Why the file can't be sorted, if it can't. */
   unsortable: string | null;
+  /** A grouped view's chips and words; null in a view of rows. */
+  grouped: Grouped | null;
+}
+
+/** A grouped view's part of the toolbar (`crate/src/frame.rs`,
+ *  `Grouped`): every word the app's. */
+export interface Grouped {
+  /** `launch_date by year · country` */
+  keys: string;
+  /** How many keys. */
+  keyCount: number;
+  /** `count · sum(mass_kg)` */
+  values: string;
+  /** `from All rows, 1 filter`; null with neither. */
+  from: string | null;
+  /** Its groups, all of them; none counted while `reading`. */
+  groups: number;
+  /** Its table is still being made. */
+  reading: boolean;
+  /** "Show all rows" is there: the view has filters of its own. */
+  showAll: boolean;
+  /** The rows it opens, where they're known. */
+  behind: number | null;
 }
 
 /** Find's bar (`crate/src/find.rs`, `FindFacts`). */
@@ -349,7 +372,7 @@ export const INITIAL: FrameState = {
   answer: null,
   active: null,
   columns: [],
-  tools: { filters: [], sort: null, shown: null, counting: false, unsortable: null },
+  tools: { filters: [], sort: null, shown: null, counting: false, unsortable: null, grouped: null },
   find: { term: null, text: null, error: false, stepping: false, landed: false, opens: 0 },
   profiles: [],
   nullShares: {},

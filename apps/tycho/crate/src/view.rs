@@ -175,6 +175,87 @@ impl Format {
     }
 }
 
+/// How a grouped table's column looks: its format when the view is made
+/// (the visitor's to change), and what its cells paint.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Look {
+    format: Option<Format>,
+    /// The count's bars, drawn from the cell's right end.
+    bar: bool,
+    muted: crate::table::Muted,
+}
+
+impl Look {
+    /// `column` with what its cells paint.
+    fn paint(&self, mut column: TallTableColumn) -> TallTableColumn {
+        use crate::table::Muted;
+        use seiza_tall_table::{Bar, Ramp};
+
+        fn tokens(theme: &gpui_kit::component::Theme) -> &'static crate::theme::Tokens {
+            crate::theme::tokens(theme.is_dark())
+        }
+        if self.bar {
+            column = column.bar(Bar::new(|theme| tokens(theme).data_bar.into()).zero(1.0));
+        }
+        // One color: a ramp of two of it, and `text` 0 where it applies.
+        match self.muted {
+            Muted::Never => column,
+            Muted::Always => column.text_ramp(Ramp::new(&[
+                |theme| tokens(theme).foreground_muted.into(),
+                |theme| tokens(theme).foreground_muted.into(),
+            ])),
+            Muted::AtZero => column.text_ramp(Ramp::new(&[
+                |theme| tokens(theme).foreground_subtle.into(),
+                |theme| tokens(theme).foreground_subtle.into(),
+            ])),
+        }
+    }
+
+    /// Grouping 1's and 3's: the count grouped, with its bars; the share
+    /// a percent to one place, muted; a number summary's zero muted, a
+    /// count or a sum grouped, a mean to one place; a key, or a summary of
+    /// times, as its column draws.
+    fn of(shown: crate::group::Shown<'_>, info: &ColumnInfo) -> Self {
+        use crate::group::{Shown, Summary};
+        use crate::table::Muted;
+
+        let grouped = Some(Format {
+            grouping: true,
+            ..Format::default()
+        });
+        match shown {
+            Shown::Key => Self::default(),
+            Shown::Count => Self {
+                format: grouped,
+                bar: true,
+                muted: Muted::Never,
+            },
+            Shown::Share => Self {
+                format: Some(Format {
+                    decimals: Some(1),
+                    suffix: Some("%".into()),
+                    ..Format::default()
+                }),
+                bar: false,
+                muted: Muted::Always,
+            },
+            Shown::Summary(summary) if holds_numbers(info) => Self {
+                format: match summary {
+                    Summary::CountOf(_) | Summary::Distinct(_) | Summary::Sum(_) => grouped,
+                    Summary::Avg(_) => Some(Format {
+                        decimals: Some(1),
+                        ..Format::default()
+                    }),
+                    _ => None,
+                },
+                bar: false,
+                muted: Muted::AtZero,
+            },
+            Shown::Summary(_) => Self::default(),
+        }
+    }
+}
+
 /// Why a view wasn't applied: nothing of it was.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refused {
@@ -343,7 +424,45 @@ impl Controller {
     pub fn made_of(source: SourceView, columns: &[ColumnInfo], of: Of) -> Self {
         let mut view = Self::of_file(source, columns);
         view.of = Some(of);
+        if let Some(looks) = view.looks() {
+            view.formats = looks.into_iter().map(|look| look.format).collect();
+        }
+        // A grouping opens sorted by its count, most first, as its boards
+        // draw it (its chip and its arrow): the order it's stored in, so
+        // the sort's copy changes no row's place.
+        if let Some(Of::Grouping(grouping)) = &view.of
+            && grouping.keys.len() < view.file.len()
+        {
+            view.sort = Some((grouping.keys.len(), Direction::Desc));
+        }
         view
+    }
+
+    /// How each column of a grouped view's table looks (Grouping 1 and
+    /// 3), by the file's index; none for a view of rows.
+    fn looks(&self) -> Option<Vec<Look>> {
+        let Some(Of::Grouping(grouping)) = &self.of else {
+            return None;
+        };
+        Some(
+            grouping
+                .shown()
+                .into_iter()
+                .zip(&self.file)
+                .map(|(shown, info)| Look::of(shown, info))
+                .collect(),
+        )
+    }
+
+    /// What a grouped view's pages paint, its largest count `most`: none
+    /// for a view of rows.
+    pub fn paint(&self, most: u64) -> Option<std::rc::Rc<crate::table::Paint>> {
+        let looks = self.looks()?;
+        Some(std::rc::Rc::new(crate::table::Paint {
+            bar: looks.iter().position(|look| look.bar),
+            most,
+            muted: looks.iter().map(|look| look.muted).collect(),
+        }))
     }
 
     /// What its rows are made of, if not the file's own.
@@ -591,6 +710,7 @@ impl Controller {
 
     /// The calls that give a table the view.
     pub fn calls(&self) -> TableCalls {
+        let looks = self.looks();
         TableCalls {
             columns: self
                 .file
@@ -603,6 +723,9 @@ impl Controller {
                     }
                     if let Some(format) = &self.formats[index] {
                         column = column.format(format.number_format());
+                    }
+                    if let Some(look) = looks.as_ref().and_then(|looks| looks.get(index)) {
+                        column = look.paint(column);
                     }
                     column
                         .icon(crate::table::type_icon(info))
@@ -761,6 +884,11 @@ impl Controller {
         self.filters == other.filters
     }
 
+    /// The rows its source holds: a file's, or a grouping's groups.
+    pub fn rows(&self) -> u64 {
+        self.source.rows
+    }
+
     /// The source holds `rows` rows now (a CSV loading).
     pub fn set_rows(&mut self, rows: u64) {
         self.source.rows = rows;
@@ -916,6 +1044,14 @@ mod tests {
         );
         let columns = grouping.columns(&file()).unwrap();
         let mut view = Controller::made_of(source(), &columns, Of::Grouping(grouping.clone()));
+        // Sorted by its count, most first; the count grouped, its share a
+        // percent to one place.
+        assert_eq!(view.sort(), Some((1, crate::filter::Direction::Desc)));
+        let calls = view.calls();
+        assert_eq!(
+            calls.columns[1].number_format(),
+            Some(&seiza_tall_table::NumberFormat::new().grouping(true))
+        );
         let state = view.view();
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["of"]["grouping"]["keys"][0]["period"], "year");

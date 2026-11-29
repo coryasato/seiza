@@ -19,6 +19,13 @@
  * turns the panels' sheet to its Columns tab. Everything acts through the
  * page's `command` as a click (`core.ts`, `act`): the crate reads, checks,
  * and logs it, and the editors' foot is the command as the bar reads it.
+ *
+ * A grouped view's toolbar (Grouping 1, Duplicates 1) leads with its keys'
+ * chip ("Group: orbit") and its values' ("count · sum(mass_kg)"), then the
+ * filter and sort controls as any view's (one control a kind, so its own
+ * filters are the same list), no Columns, what it was made of, and its
+ * groups; with filters of its own, "Show all 511 rows" (`rows all`) at its
+ * right, before Find.
  */
 
 import { Drawer } from '@base-ui/react/drawer';
@@ -30,7 +37,7 @@ import { act, appNow, askProfileFor, canvasKeys, closeFind, getFind, setLogOpen,
 import { FindBar, FindButton, useFind } from './find.tsx';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
-import type { ColumnFacts, ColumnType, Completion, FilterFacts, FrameState, PanelProfile } from './state.ts';
+import type { ColumnFacts, ColumnType, Completion, FilterFacts, FrameState, Grouped, PanelProfile } from './state.ts';
 
 /** What the toolbar has open: the filters' list, the filter editor (on
  *  `column`, its index, or the first one shown), the sort editor, or the
@@ -93,6 +100,72 @@ function RowCount({ state, phone }: { state: FrameState; phone: boolean }) {
       <span className="text-foreground">{count(shown ?? total)}</span>
       {shown === null || phone ? ' rows' : ` of ${count(total)} rows`}
     </span>
+  );
+}
+
+/** A grouped view's count: "10 groups", or while its filters are built
+ *  "Counting groups…"; and what it was made of before it, at a wide page. */
+function GroupCount({ state, grouped, phone }: { state: FrameState; grouped: Grouped; phone: boolean }) {
+  const n = state.tools.shown ?? grouped.groups;
+  return (
+    <>
+      {grouped.from && !phone && <span className="shrink-0 pl-1 text-xs whitespace-nowrap text-foreground-subtle">{grouped.from}</span>}
+      <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle tabular-nums">
+        {grouped.reading ? (
+          'Reading groups…'
+        ) : state.tools.counting ? (
+          'Counting groups…'
+        ) : (
+          <>
+            <span className="text-foreground">{count(n)}</span> {n === 1 ? 'group' : 'groups'}
+          </>
+        )}
+      </span>
+    </>
+  );
+}
+
+/** A grouped view's keys' and values' chips: what it is, not a control
+ *  (Grouping 1). At a phone its keys' icon and how many. */
+function GroupChips({ grouped, phone }: { grouped: Grouped; phone: boolean }) {
+  const keys = grouped.keyCount;
+  if (phone)
+    return (
+      <span data-grouped aria-label={`Grouped by ${keys} column${keys === 1 ? '' : 's'}`} className={`flex h-[26px] shrink-0 items-center gap-[5px] rounded-md px-2 text-[12.5px] tabular-nums ${ON}`}>
+        <Icon name="group" size={13} />
+        <span>{keys}</span>
+      </span>
+    );
+  return (
+    <>
+      <span data-grouped className={`flex h-[26px] shrink-0 items-center gap-1.5 rounded-md pr-[9px] pl-2 text-[12.5px] whitespace-nowrap ${ON}`}>
+        <Icon name="group" size={13} />
+        <span>Group: {grouped.keys}</span>
+      </span>
+      <span data-values className={`flex h-[26px] shrink-0 items-center gap-1.5 rounded-md pr-[9px] pl-2 text-[12.5px] whitespace-nowrap ${ON}`}>
+        <Icon name="hash" size={13} />
+        <span>{grouped.values}</span>
+      </span>
+    </>
+  );
+}
+
+/** "Show all 511 rows" (Duplicates 1): every row of the groups in view, as
+ *  a view of its own (`rows all`); "Show all rows" where their count isn't
+ *  known. At a phone its icon. */
+function ShowAll({ grouped, phone }: { grouped: Grouped; phone: boolean }) {
+  const label = grouped.behind === null ? 'Show all rows' : `Show all ${count(grouped.behind)} row${grouped.behind === 1 ? '' : 's'}`;
+  return (
+    <button
+      type="button"
+      data-action-show-all
+      aria-label={phone ? label : undefined}
+      onClick={() => act('rows all')}
+      className={`${CHIP} mr-1.5 h-[26px] border border-accent font-medium text-accent hover:bg-accent-tint ${phone ? 'px-2' : 'pr-[9px] pl-2'}`}
+    >
+      <Icon name="rows" size={13} />
+      {!phone && <span>{label}</span>}
+    </button>
   );
 }
 
@@ -865,17 +938,23 @@ export function Toolbar({ state }: { state: FrameState }) {
   // focus.
   useEffect(() => subscribeFind(closeForFind), []);
   if (!state.file) return null;
-  const all = controls(state);
+  const grouped = state.tools.grouped;
+  // A grouped view's columns are its own few: no Columns control.
+  const all = controls(state).filter((control) => !grouped || control.kind !== 'columns' || control.on);
   return (
     <div className="flex flex-col border-b border-border bg-background [grid-area:tools]">
       <div id="toolbar" role="toolbar" aria-label="The view" className="flex h-10 items-center justify-between gap-2 pr-2 pl-2.5">
         <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+          {grouped && !finding && <GroupChips grouped={grouped} phone={phone} />}
           {phone
             ? all.map((control) => <IconControl key={control.kind} control={control} />)
             : all.map((control) => <Chip key={control.kind} control={control} state={state} compact={finding} />)}
-          <RowCount state={state} phone={phone} />
+          {grouped ? <GroupCount state={state} grouped={grouped} phone={phone || finding} /> : <RowCount state={state} phone={phone} />}
         </div>
-        <div className="flex shrink-0 items-center">{finding ? !phone && <FindBar state={state} grow={false} /> : <FindButton />}</div>
+        <div className="flex shrink-0 items-center">
+          {grouped?.showAll && !(finding && !phone) && <ShowAll grouped={grouped} phone={phone} />}
+          {finding ? !phone && <FindBar state={state} grow={false} /> : <FindButton />}
+        </div>
         {phone && current && current.kind !== 'columns' && <Sheet key={current.seq} current={current} state={state} />}
       </div>
       {/* At a phone, find's own row: the first is unchanged. */}

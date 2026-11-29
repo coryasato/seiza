@@ -64,6 +64,10 @@ export interface App {
    *  with none the whole row, a line of names and a line of values; null
    *  with no such row or column. */
   row_text(row: number, column?: number): Promise<string | null>;
+  /** A grouped view's row `row` as its cell menu's "Show rows": the
+   *  `rows` command a click runs and the rows it opens; null in a view of
+   *  rows (`crate/src/group.rs`, `GroupRows`). */
+  group_rows(row: number): Promise<{ line: string; rows: number } | null>;
   /** The Row tab's Previous and Next row: the table's selection made cell
    *  `row` of column `column` (its index), scrolled into view. */
   select(row: number, column: number): void;
@@ -427,6 +431,11 @@ export function openRow(focus: { row: number; column: number } | null, phone: bo
 /** A row's values for the Row tab (`App.row`). */
 export function rowValues(row: number): Promise<RowValues | null> {
   return new Promise((resolve) => call((app) => app.row(row).then(resolve, () => resolve(null))));
+}
+
+/** A grouped view's row as its "Show rows" (`App.group_rows`). */
+export function groupRows(row: number): Promise<{ line: string; rows: number } | null> {
+  return new Promise((resolve) => call((app) => app.group_rows(row).then(resolve, () => resolve(null))));
 }
 
 /** The Row tab's Previous and Next row. */

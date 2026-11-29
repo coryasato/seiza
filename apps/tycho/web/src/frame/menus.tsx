@@ -6,7 +6,10 @@
  * column" and "Find duplicates", Pin to the left (Unpin on a pinned one),
  * Hide (Show on a hidden one), and Fit to its values, then Show its
  * profile (the column list opened on it); a cell's keep and leave out its
- * value, Copy, and Focus row in panel. The profile's Sort opens
+ * value, Copy, and Focus row in panel, and in a grouped view first its
+ * group's "Show 1,364 rows" (`rows` of its keys: the one way to a group's
+ * rows from the table, never a button on the hovered row,
+ * `docs/DECISIONS.md`, "Scope", 2026-11-28). The profile's Sort opens
  * a menu of the column's sort alone (`openSortMenu`).
  *
  * Opened by the table's presses (`state.ts`, `TablePress`: the header
@@ -32,7 +35,7 @@
 import { Drawer } from '@base-ui/react/drawer';
 import { Menu } from '@base-ui/react/menu';
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, openBarWith, openRow, rowValues, showProfile, subscribeFind } from './core.ts';
+import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, groupRows, openBarWith, openRow, rowValues, showProfile, subscribeFind } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
 import { type ColumnFacts, type FrameState, subscribePress, type TablePress } from './state.ts';
@@ -42,10 +45,21 @@ import { openFilterEditor } from './toolbar.tsx';
  *  box in the page (the header's icon, the pointer). */
 type Anchor = Element | { getBoundingClientRect(): DOMRect };
 
+/** A grouped view's row as its "Show rows" (`App.group_rows`). */
+type GroupRows = { line: string; rows: number };
+
+/** The shown view is a grouping's: a cell's menu reads its row's group
+ *  before it opens. Set as the menus draw. */
+let grouped = false;
+/** The cell press whose group is being read: its answer opens its menu
+ *  only while it's still the last asked, and a close or another file
+ *  drops it (`setOpen`). */
+let cellAsk = 0;
+
 type Open =
   | { kind: 'column'; index: number; anchor: Anchor; fromTable: boolean }
   | { kind: 'sort'; index: number; anchor: Element }
-  | { kind: 'cell'; index: number; row: number; value: string | null; anchor: Anchor }
+  | { kind: 'cell'; index: number; row: number; value: string | null; anchor: Anchor; group: GroupRows | null }
   | { kind: 'field'; index: number; row: number; value: string | null; known: string | null; anchor: Element };
 
 let open: (Open & { seq: number }) | null = null;
@@ -60,6 +74,9 @@ const subscribe = (listener: () => void) => {
 const getOpen = () => open;
 function setOpen(next: Open | null): void {
   if (next) closedByFind = false;
+  // Whatever opens or closes now, a group still being read for an
+  // earlier press opens nothing.
+  cellAsk += 1;
   open = next && { ...next, seq: ++opened };
   for (const listener of listeners) listener();
 }
@@ -130,7 +147,17 @@ function pressed(press: TablePress, phone: boolean): void {
   if (press.kind === 'icon' || press.kind === 'header' || (press.kind === 'tap' && phone && touched)) {
     setOpen({ kind: 'column', index: press.column.index, anchor, fromTable: true });
   } else if (press.kind === 'cell' && press.row !== null) {
-    setOpen({ kind: 'cell', index: press.column.index, row: press.row, value: press.value, anchor });
+    const cell = { kind: 'cell', index: press.column.index, row: press.row, value: press.value, anchor } as const;
+    if (!grouped) {
+      setOpen({ ...cell, group: null });
+      return;
+    }
+    // Its group's count names the item, so the menu opens with it: the
+    // row is the table's page, read at once. A later press opens its own.
+    const asked = ++cellAsk;
+    void groupRows(press.row).then((group) => {
+      if (cellAsk === asked) setOpen({ ...cell, group });
+    });
   }
 }
 
@@ -229,8 +256,9 @@ const keepItems = (row: number, column: number): Item[] => [
  *  panel (the cell selected alone, then the Row
  *  tab, opened or turned to, focus at the cell's field: the app's `open`
  *  press, heard above, after the frame carrying the selection). */
-function cellItems(row: number, column: number): Item[][] {
+function cellItems(row: number, column: number, group: GroupRows | null): Item[][] {
   return [
+    ...(group ? [[{ icon: 'rows', label: `Show ${group.rows.toLocaleString('en-US')} row${group.rows === 1 ? '' : 's'}`, run: () => act(group.line) } satisfies Item]] : []),
     keepItems(row, column),
     [
       { icon: 'copy', label: 'Copy', hint: copyKey(), run: copySelection },
@@ -434,6 +462,7 @@ export function Menus({ state }: { state: FrameState }) {
   // file's is another number even under the same name.
   const opening = state.log.entries[0]?.id ?? null;
   useEffect(() => setOpen(null), [opening]);
+  grouped = state.tools.grouped !== null;
   if (!current || !state.file) return null;
   const column = state.columns.find((column) => column.index === current.index);
   if (!column) return null;
@@ -457,6 +486,7 @@ export function Menus({ state }: { state: FrameState }) {
     if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} items={items} toTable={false} done={done} />;
     return <PopupMenu key={key} head={head} items={items} anchor={current.anchor} width={264} side="bottom" align="end" toTable={false} done={done} />;
   }
-  if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} items={cellItems(current.row, column.index)} done={done} />;
-  return <PopupMenu key={key} head={head} items={cellItems(current.row, column.index)} anchor={current.anchor} width={264} side="bottom" done={done} />;
+  const items = cellItems(current.row, column.index, current.group);
+  if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} items={items} done={done} />;
+  return <PopupMenu key={key} head={head} items={items} anchor={current.anchor} width={264} side="bottom" done={done} />;
 }

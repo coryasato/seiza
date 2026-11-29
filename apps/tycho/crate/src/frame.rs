@@ -85,6 +85,91 @@ pub struct Tools {
     /// Why the file can't be sorted, if it can't: no arrow, and the
     /// editor says so.
     pub unsortable: Option<String>,
+    /// A grouped view's own chips and words (Grouping 1, Duplicates 1).
+    pub grouped: Option<Grouped>,
+}
+
+/// A grouped view's part of the toolbar.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Grouped {
+    /// Its keys, a period after its own: `launch_date by year · country`.
+    pub keys: String,
+    /// How many keys it has (a phone's chip says it).
+    pub key_count: usize,
+    /// Its values, the count first: `count · sum(mass_kg)`.
+    pub values: String,
+    /// What it was made of: `from All rows, 1 filter` (the view while
+    /// it's open, the filters it was made with); none with neither.
+    pub from: Option<String>,
+    /// Its groups, all of them; none counted while `reading`.
+    pub groups: u64,
+    /// Its table is still being made: no count of groups yet.
+    pub reading: bool,
+    /// "Show all rows", there while it has filters of its own (with none,
+    /// its every group's rows are the rows it was made of).
+    pub show_all: bool,
+    /// The rows "Show all rows" opens, where they're known: under
+    /// `duplicates`' own filter, every grouping's count of the rows of
+    /// its groups over one row.
+    pub behind: Option<u64>,
+}
+
+impl Grouped {
+    /// `view`'s, a grouped view's: `from`, `reading`, and `behind` are the
+    /// workbench's to fill.
+    pub fn of(view: &crate::view::Controller) -> Option<Self> {
+        let Some(crate::view::Of::Grouping(grouping)) = view.of() else {
+            return None;
+        };
+        let keys = grouping
+            .keys
+            .iter()
+            .map(|key| match key.period {
+                Some(period) => format!("{} by {period}", key.column),
+                None => key.column.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let values = std::iter::once("count".to_owned())
+            .chain(
+                grouping
+                    .shown()
+                    .into_iter()
+                    .filter_map(|shown| match shown {
+                        crate::group::Shown::Summary(summary) => Some(summary.to_string()),
+                        _ => None,
+                    }),
+            )
+            .collect::<Vec<_>>()
+            .join(" · ");
+        Some(Self {
+            keys,
+            key_count: grouping.keys.len(),
+            values,
+            from: None,
+            groups: view.rows(),
+            reading: false,
+            show_all: !view.filters().is_empty(),
+            behind: None,
+        })
+    }
+
+    /// What it was made of, in words: the view `from` names while it's
+    /// open, and the `filters` it was made with.
+    pub fn from_words(from: Option<&str>, filters: usize) -> Option<String> {
+        let filters = match filters {
+            0 => None,
+            1 => Some("1 filter".to_owned()),
+            n => Some(format!("{n} filters")),
+        };
+        match (from, filters) {
+            (None, None) => None,
+            (Some(from), None) => Some(format!("from {from}")),
+            (None, Some(filters)) => Some(format!("from {filters}")),
+            (Some(from), Some(filters)) => Some(format!("from {from}, {filters}")),
+        }
+    }
 }
 
 /// One filter of the view, as the toolbar's list reads it.
@@ -199,6 +284,7 @@ impl Tools {
             shown,
             counting,
             unsortable: view.sort_refusal().map(str::to_owned),
+            grouped: Grouped::of(view),
         }
     }
 }
@@ -708,6 +794,28 @@ mod web {
         })
     }
 
+    /// A grouped view's row `row` (0-based) as its cell menu's "Show
+    /// rows": a promise of `crate::group::GroupRows` (`{line, rows}`, the
+    /// command a click runs and the rows it opens), or null in a view of
+    /// rows, past its rows, or its read failed.
+    #[wasm_bindgen]
+    pub fn group_rows(row: f64) -> js_sys::Promise {
+        let (answer, answered) = futures::channel::oneshot::channel();
+        if row.is_finite() && row >= 0.0 && row.fract() == 0.0 {
+            send(on_workbench(move |workbench, _, cx| {
+                workbench.group_rows(row as u64, answer, cx)
+            }));
+        } else {
+            let _ = answer.send(None);
+        }
+        wasm_bindgen_futures::future_to_promise(async move {
+            Ok(match answered.await {
+                Ok(Some(rows)) => json(&rows),
+                _ => JsValue::NULL,
+            })
+        })
+    }
+
     /// What the Row tab's copy buttons write (`crate::row::copy_text`):
     /// column `column`'s whole value (its index), or with none the whole
     /// row as a header line and a line of values. A promise of the text, or
@@ -989,6 +1097,55 @@ mod tests {
         plan(&steps, &catalog)
             .unwrap_or_else(|why| panic!("{line}: {why:?}"))
             .view
+    }
+
+    #[test]
+    fn a_grouped_views_toolbar_says_its_keys_values_and_origin() {
+        use crate::group::{Grouping, Key, Period, Summary};
+        use crate::view::{Controller, Of};
+
+        let file = view();
+        let grouping = Grouping::new(
+            vec![
+                Key::by("launch_date", Period::Year),
+                Key::column("launch site"),
+            ],
+            vec![Summary::Count, Summary::Sum("mass_kg".into())],
+            Vec::new(),
+        );
+        let columns = grouping.columns(file.columns()).unwrap();
+        let mut grouped = Controller::made_of(
+            crate::view::SourceView {
+                rows: 1_281,
+                ..file.view().source
+            },
+            &columns,
+            Of::Grouping(grouping),
+        );
+        let facts = Tools::of(&grouped, None, false).grouped.unwrap();
+        assert_eq!(facts.keys, "launch_date by year · launch site");
+        assert_eq!(facts.values, "count · sum(mass_kg)");
+        assert_eq!(facts.groups, 1_281);
+        // With no filters of its own its every group's rows are its rows.
+        assert!(!facts.show_all);
+        grouped
+            .add_filter(filter("count", crate::filter::Op::Gt, serde_json::json!(1)))
+            .unwrap();
+        assert!(Tools::of(&grouped, None, false).grouped.unwrap().show_all);
+        assert_eq!(Tools::of(&file, None, false).grouped, None);
+        assert_eq!(
+            Grouped::from_words(Some("All rows"), 1).as_deref(),
+            Some("from All rows, 1 filter")
+        );
+        assert_eq!(
+            Grouped::from_words(None, 2).as_deref(),
+            Some("from 2 filters")
+        );
+        assert_eq!(
+            Grouped::from_words(Some("by orbit"), 0).as_deref(),
+            Some("from by orbit")
+        );
+        assert_eq!(Grouped::from_words(None, 0), None);
     }
 
     #[test]

@@ -116,6 +116,7 @@ In the order they're built:
 | Tycho ([its PLAN](../../apps/tycho/PLAN.md), "Waiting on") | Multi-column sort | Its sort editor as a list, after its first release | Not planned ("Notes") | *Not ready* |
 | Tycho | Row marks | The investigator's bookmarks and tags, after its first release | Not planned ("Notes"), with row pinning's research | *Not ready* |
 | Tycho | The sort arrow's color, set by the host | Headers A draws the sorted column's arrow in the accent; the table draws it in the header's text color. Not urgent, but before Tycho's first release ships | "Follow-ups to built features" ("The sort arrow's color") | *Not ready* |
+| Tycho | A date's format, set by the host | A grouped view's period key reads `2025`, `2025 Q1`, `2025-03` where its value is the period's start date (Grouping 3) | "Follow-ups to built features" ("A date's format") | *Not ready* |
 
 Every earlier ask is built and *Ready* in its app's PLAN.
 
@@ -142,6 +143,10 @@ Found on a phone (2026-11-22, by hand, an iPhone 13 in Safari and Chrome): every
 ### The sort arrow's color
 
 Asked by Tycho (2026-11-26, its sort's header icons): the table draws every arrow from `table_head_foreground`, at half its alpha on a column at rest and whole when sorted or hovered, so a host can't draw the sorted column's arrow in its accent, as Tycho's Headers A board does. The ask: the arrows' colors from the host, as a feature's theme colors come in, a `Stop` each (the sorted arrow's, and at rest), the defaults today's, so a host that sets nothing draws as now. Small; whether it rides on `SortIcons` or a setter of its own, and whether a glyph's color follows too, is its own session's call.
+
+### A date's format
+
+Asked by Tycho (2026-11-28, its grouped views): `format` writes a number column's text, and a date or a timestamp column ignores it, so a host whose value is a period's start (`2025-01-01` for the year 2025, a grouping's key by year) can't draw it as the period, as Tycho's Grouping 3 board does (`2025`). The ask: a date's and a timestamp's shown text set by the host, at least a year (`2025`), a quarter (`2025 Q1`), a month (`2025-03`), and a date alone (a timestamp's day), the value and its tooltip, `copy`, and the popover keeping the exact text as a number's format does. Whether it's a few named forms or a pattern, and whether a cell's own form (as `decimals` is a cell's) is needed, is its own session's call. Not urgent: Tycho draws the start date until it's *Ready*.
 
 ### A sideways scroll over the header
 

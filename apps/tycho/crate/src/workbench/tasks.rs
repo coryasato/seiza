@@ -202,6 +202,9 @@ impl Workbench {
                     source: crate::table::Source::Stored(crate::table::Stored {
                         table: String::new(),
                         rows: 0,
+                        paint: None,
+                        repeated: 0,
+                        count: grouping.keys.len(),
                     }),
                     rows: 0,
                     stored: None,
@@ -638,11 +641,19 @@ impl Workbench {
                 let reply = Reply::Answer(groups_words(stored.groups, stored.rows));
                 if let Some((shown, controller)) = self.view_parts_mut(view) {
                     controller.set_rows(stored.groups);
+                    let paint = controller.paint(stored.most);
+                    let count = match controller.of() {
+                        Some(Of::Grouping(grouping)) => grouping.keys.len(),
+                        _ => 0,
+                    };
                     shown.update(cx, |shown, cx| {
                         *shown.delegate_mut().query_mut() =
                             crate::table::Source::Stored(crate::table::Stored {
                                 table: table.clone(),
                                 rows: stored.groups,
+                                paint,
+                                repeated: stored.repeated.rows,
+                                count,
                             });
                         shown.replace_rows(stored.groups, seiza_tall_table::ViewAt::Top, cx);
                     });
@@ -767,6 +778,7 @@ impl Workbench {
         let Some((_, file)) = self.file_parts(cx) else {
             return;
         };
+        let grouping_keys = grouping.keys.len();
         let mut view = Controller::made_of(
             crate::view::SourceView {
                 rows: stored.groups,
@@ -777,6 +789,7 @@ impl Workbench {
         );
         view.set_filters(vec![repeated]);
         let state = view.view();
+        let paint = view.paint(stored.most);
         let making = Making {
             base: base.clone(),
             kind: crate::views::Kind::Group,
@@ -784,6 +797,9 @@ impl Workbench {
             source: crate::table::Source::Stored(crate::table::Stored {
                 table,
                 rows: stored.groups,
+                paint,
+                repeated: stored.repeated.rows,
+                count: grouping_keys,
             }),
             rows: stored.groups,
             stored: Some(stored_table),
