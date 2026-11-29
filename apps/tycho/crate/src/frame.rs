@@ -65,7 +65,9 @@ pub struct FrameView {
     /// none open.
     pub views: Vec<crate::views::ViewFacts>,
     /// The slow tasks, the running one first (`crate::task`).
-    pub tasks: Vec<crate::task::TaskFacts>,
+    /// And the top bar's list's head: "1 running · 1 waiting, one at a
+    /// time". Shared, compared by pointer while the queue is unchanged.
+    pub tasks: crate::task::Written,
 }
 
 /// What the toolbar shows of the view (`web/src/frame/state.ts`,
@@ -687,7 +689,8 @@ mod web {
             ("profiles", json(&view.profiles.as_ref())),
             ("nullShares", json(&*view.null_shares)),
             ("views", json(&view.views)),
-            ("tasks", json(&view.tasks)),
+            ("tasks", json(&view.tasks.facts.as_ref())),
+            ("tasksHead", JsValue::from_str(&view.tasks.head)),
         ])
     }
 
@@ -1078,7 +1081,7 @@ mod web {
         }));
     }
 
-    /// A task's Stop: task `id` cancelled, a new view's closed with it.
+    /// A task's Stop: task `id` canceled, a new view's closed with it.
     #[wasm_bindgen]
     pub fn task_stop(id: u32) {
         send(on_workbench(move |workbench, window, cx| {

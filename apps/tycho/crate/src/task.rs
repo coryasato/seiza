@@ -12,8 +12,10 @@
 //!   running; the workbench cancels a running one in DuckDB.
 //!
 //! [`Tasks`] is the queue alone, natively tested; what each task sends and
-//! holds is the workbench's. [`TaskFacts`] is what the page will draw (the
-//! task component, the top bar's list) and the probe publishes.
+//! holds is the workbench's. [`TaskFacts`] is what the page draws (the
+//! task component, `web/src/frame/tasks.tsx`: a view's haze, the top bar's
+//! list) and the probe publishes, with every word of it; [`Tasks::head`]
+//! the list's head.
 
 use serde::Serialize;
 
@@ -61,6 +63,19 @@ pub struct Tasks {
     list: Vec<Task>,
     next: TaskId,
     revision: u64,
+    /// The page's copy, as last written, and the revision it was written
+    /// at (`written`).
+    written: std::cell::RefCell<Option<(u64, Written)>>,
+}
+
+/// The tasks as the frame carries them: shared, so the frame's comparison
+/// every render (every frame of a scroll) is a pointer's while the queue
+/// is unchanged.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Written {
+    pub facts: std::rc::Rc<[TaskFacts]>,
+    /// The top bar's list's head ([`Tasks::head`]).
+    pub head: std::rc::Rc<str>,
 }
 
 impl Tasks {
@@ -161,6 +176,22 @@ impl Tasks {
         self.revision
     }
 
+    /// The facts and the head as the frame carries them, written again
+    /// only when the queue has moved.
+    pub fn written(&self) -> Written {
+        if let Some((revision, written)) = &*self.written.borrow()
+            && *revision == self.revision
+        {
+            return written.clone();
+        }
+        let written = Written {
+            facts: self.facts().into(),
+            head: self.head().into(),
+        };
+        *self.written.borrow_mut() = Some((self.revision, written.clone()));
+        written
+    }
+
     /// Each task as the page reads it.
     pub fn facts(&self) -> Vec<TaskFacts> {
         let running = self.running().map(|task| task.noun.clone());
@@ -179,8 +210,53 @@ impl Tasks {
                     (Some(noun), None) => Some(format!("Waiting for {noun}.")),
                     (None, None) => Some("Waiting its turn.".into()),
                 },
+                reads: reads(task.kind, task.rows),
             })
             .collect()
+    }
+
+    /// The top bar's list's head: "1 running · 1 waiting, one at a time";
+    /// empty with none.
+    pub fn head(&self) -> String {
+        let running = self
+            .list
+            .iter()
+            .filter(|task| task.started.is_some())
+            .count();
+        let waiting = self.list.len() - running;
+        match (running, waiting) {
+            (0, 0) => String::new(),
+            (running, 0) => format!("{running} running"),
+            (0, waiting) => format!("{waiting} waiting, one at a time"),
+            (running, waiting) => format!("{running} running · {waiting} waiting, one at a time"),
+        }
+    }
+}
+
+/// What a task reads, in the ring's line where how far it has read isn't
+/// known (every task here: DuckDB tells nothing of a query's progress;
+/// `docs/DECISIONS.md`, "Scope", 2026-11-29).
+fn reads(kind: Kind, rows: Option<u64>) -> String {
+    let count = |rows: u64| {
+        let unit = if rows == 1 { "row" } else { "rows" };
+        format!("{} {unit}", crate::dataset::format_count(rows))
+    };
+    match (kind, rows) {
+        (Kind::Group, Some(rows)) => {
+            format!("Reads the {} in view; the groups open here.", count(rows))
+        }
+        (Kind::Group, None) => "Reads every row in view; the groups open here.".into(),
+        (Kind::AllRows, Some(rows)) => format!(
+            "Reads the file's {}; every group's rows open here.",
+            count(rows)
+        ),
+        (Kind::AllRows, None) => {
+            "Reads every row of the file; every group's rows open here.".into()
+        }
+        (Kind::Duplicates, Some(rows)) => {
+            format!("Reads the {} in view; answers in the log.", count(rows))
+        }
+        (Kind::Duplicates, None) => "Reads every row in view; answers in the log.".into(),
     }
 }
 
@@ -200,6 +276,9 @@ pub struct TaskFacts {
     pub started: Option<f64>,
     /// What a waiting task waits for.
     pub waiting: Option<String>,
+    /// What it reads, under its name: "Reads the 71,431 rows in view; the
+    /// groups open here."
+    pub reads: String,
 }
 
 #[cfg(test)]
@@ -288,5 +367,40 @@ mod tests {
         assert_eq!(json[0]["kind"], "allRows");
         assert_eq!(json[0]["waiting"], "Waiting its turn.");
         assert_eq!(json[0]["rows"], 10);
+        assert_eq!(
+            json[0]["reads"],
+            "Reads the file's 10 rows; every group's rows open here."
+        );
+    }
+
+    #[test]
+    fn the_list_says_how_many_run_and_wait() {
+        let mut tasks = Tasks::default();
+        assert_eq!(tasks.head(), "");
+        add(&mut tasks, Kind::Group, 1, "by orbit");
+        assert_eq!(tasks.head(), "1 waiting, one at a time");
+        tasks.start_next(0.0);
+        assert_eq!(tasks.head(), "1 running");
+        add(&mut tasks, Kind::Group, 2, "by owner");
+        assert_eq!(tasks.head(), "1 running · 1 waiting, one at a time");
+        // The frame's copy is the same allocation until the queue moves.
+        let first = tasks.written();
+        assert!(std::rc::Rc::ptr_eq(&first.facts, &tasks.written().facts));
+        tasks.start_next(1.0);
+        assert!(std::rc::Rc::ptr_eq(&first.facts, &tasks.written().facts));
+        add(&mut tasks, Kind::Group, 3, "by country");
+        assert!(!std::rc::Rc::ptr_eq(&first.facts, &tasks.written().facts));
+        assert_eq!(
+            &*tasks.written().head,
+            "1 running · 2 waiting, one at a time"
+        );
+        assert_eq!(
+            reads(Kind::Group, Some(71_431)),
+            "Reads the 71,431 rows in view; the groups open here."
+        );
+        assert_eq!(
+            reads(Kind::Duplicates, None),
+            "Reads every row in view; answers in the log."
+        );
     }
 }

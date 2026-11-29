@@ -130,6 +130,18 @@
     repeating-linear-gradient(to bottom, transparent 0 29px, var(--border-subtle) 29px 30px) 0 31px / 100% calc(100% - 31px) no-repeat;
 }
 
+/* A view being read's rows to come, under its haze (`frame/tasks.tsx`):
+   the gutter, the rows' rules, and a bar in each row's first cells, on
+   the ghost's 30 px rows. */
+.placeholder-rows {
+  background:
+    linear-gradient(var(--border-subtle), var(--border-subtle)) 52px 0 / 1px 100% no-repeat,
+    repeating-linear-gradient(to bottom, transparent 0 11px, var(--border) 11px 19px, transparent 19px 30px) 64px 0 / 120px 100% no-repeat,
+    repeating-linear-gradient(to bottom, transparent 0 11px, var(--border) 11px 19px, transparent 19px 30px) 240px 0 / 72px 100% no-repeat,
+    repeating-linear-gradient(to bottom, transparent 0 29px, var(--border-subtle) 29px 30px),
+    var(--background);
+}
+
 .kbd {
   font: 10.5px/16px var(--font-mono);
   color: var(--foreground-subtle);

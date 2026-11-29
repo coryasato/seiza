@@ -458,7 +458,7 @@ impl Workbench {
         self.publish_views();
     }
 
-    /// Task `id`'s work dropped, waiting or running (cancelled in DuckDB):
+    /// Task `id`'s work dropped, waiting or running (canceled in DuckDB):
     /// its entry says it stopped, and so does the bar if it's still on its
     /// command.
     fn drop_work(&mut self, id: TaskId, cx: &mut Context<Self>) {
@@ -882,7 +882,7 @@ impl Workbench {
         self.asking = asking;
     }
 
-    /// Stops task `id` (its Stop): cancelled in DuckDB; a grouping's or
+    /// Stops task `id` (its Stop): canceled in DuckDB; a grouping's or
     /// "Show all rows"' view closes with it.
     pub(crate) fn stop_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.tasks.get(id).cloned() else {

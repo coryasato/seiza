@@ -542,6 +542,12 @@ export const viewCalls = {
   fresh: () => call((app) => app.view_new()),
 };
 
+/** A task's Stop (`crate/src/task.rs`): canceled waiting or running, a
+ *  grouping's or "Show all rows"' view closed with it. */
+export function stopTask(id: number): void {
+  call((app) => app.task_stop(id));
+}
+
 /** A column's menu's Fit, by the column's index. */
 export function fitColumn(index: number): void {
   call((app) => app.fit(index));

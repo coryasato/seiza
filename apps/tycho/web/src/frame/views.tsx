@@ -33,6 +33,7 @@ import { canvasKeys, viewCalls } from './core.ts';
 import { openGroupEditor } from './group.tsx';
 import { Icon, type IconName } from './icons.tsx';
 import type { FrameState, ViewFacts } from './state.ts';
+import { Ring, useReadingViews } from './tasks.tsx';
 
 /** The most characters a name has (`views::NAME_MOST`). */
 const NAME_MOST = 40;
@@ -117,7 +118,24 @@ const ACTION = 'flex size-[26px] shrink-0 cursor-pointer items-center justify-ce
 
 /** A view's Rename, Duplicate, and Close; `shown` while hidden-until-hover
  *  isn't wanted (the current row, the dropdown's rows). */
-function RowActions({ view, shown, wide, lands, rename, renameRef }: { view: ViewFacts; shown: boolean; wide: boolean; lands: number; rename: () => void; renameRef: RefObject<HTMLButtonElement | null> }) {
+function RowActions({ view, shown, wide, lands, reading, rename, renameRef }: { view: ViewFacts; shown: boolean; wide: boolean; lands: number; reading: boolean; rename: () => void; renameRef: RefObject<HTMLButtonElement | null> }) {
+  // A view a task is reading has its Close alone, which is its task's Stop
+  // (Task 4, "In a row"): closing the view stops what makes its rows.
+  const close = (
+    <button
+      type="button"
+      aria-label={reading ? `Stop reading ${view.name}` : `Close ${view.name}`}
+      title={reading ? 'Stop' : 'Close'}
+      onClick={() => {
+        focusAsk = { to: lands, closing: view.id, wide };
+        viewCalls.close(view.id);
+      }}
+      className={ACTION}
+    >
+      <Icon name="x" />
+    </button>
+  );
+  if (reading) return <span className="flex shrink-0">{close}</span>;
   return (
     <span className={`flex shrink-0 ${shown ? '' : 'opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100'}`}>
       <button ref={renameRef} type="button" aria-label={`Rename ${view.name}`} title="Rename" onClick={rename} className={ACTION}>
@@ -126,25 +144,14 @@ function RowActions({ view, shown, wide, lands, rename, renameRef }: { view: Vie
       <button type="button" aria-label={`Duplicate ${view.name}`} title="Duplicate" onClick={() => viewCalls.duplicate(view.id)} className={ACTION}>
         <Icon name="copy" />
       </button>
-      <button
-        type="button"
-        aria-label={`Close ${view.name}`}
-        title="Close"
-        onClick={() => {
-          focusAsk = { to: lands, closing: view.id, wide };
-          viewCalls.close(view.id);
-        }}
-        className={ACTION}
-      >
-        <Icon name="x" />
-      </button>
+      {close}
     </span>
   );
 }
 
 /** One row: in the panel a line of its own, in the dropdown with the
  *  view's line under its name. `chosen` after a press on its name. */
-function ViewRow({ view, wide, lands, chosen }: { view: ViewFacts; wide: boolean; lands: number; chosen?: () => void }) {
+function ViewRow({ view, wide, lands, reading, chosen }: { view: ViewFacts; wide: boolean; lands: number; reading: boolean; chosen?: () => void }) {
   const [editing, setEditing] = useState(false);
   const nameRef = useRef<HTMLButtonElement>(null);
   const renameRef = useRef<HTMLButtonElement>(null);
@@ -156,7 +163,7 @@ function ViewRow({ view, wide, lands, chosen }: { view: ViewFacts; wide: boolean
     if (view.id === focusAsk.to) nameRef.current?.focus({ preventScroll: true });
     focusAsk = null;
   });
-  const icon = <Icon name={kindIcon(view)} className={view.current ? 'text-accent' : wide ? 'text-foreground-muted' : 'text-foreground-subtle'} />;
+  const icon = reading ? <Ring /> : <Icon name={kindIcon(view)} className={view.current ? 'text-accent' : wide ? 'text-foreground-muted' : 'text-foreground-subtle'} />;
   const press = () => {
     viewCalls.show(view.id);
     chosen?.();
@@ -167,6 +174,7 @@ function ViewRow({ view, wide, lands, chosen }: { view: ViewFacts; wide: boolean
       shown={wide || view.current}
       wide={wide}
       lands={lands}
+      reading={reading}
       renameRef={renameRef}
       rename={() => setEditing(true)}
     />
@@ -301,6 +309,7 @@ function Info() {
 /** The left panel's views, above its column list (Views 1). */
 export function ViewsSection({ state }: { state: FrameState }) {
   const { views } = state;
+  const reading = useReadingViews(state);
   return (
     <section aria-label="Views" className="flex max-h-[45%] shrink-0 flex-col border-b border-border">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-border pr-1.5 pl-3">
@@ -317,7 +326,7 @@ export function ViewsSection({ state }: { state: FrameState }) {
       </div>
       <ul id="views" aria-label="Views" className="m-0 min-h-0 list-none overflow-y-auto overscroll-contain p-0 py-1">
         {views.map((view) => (
-          <ViewRow key={view.id} view={view} wide={false} lands={landing(view, views)} />
+          <ViewRow key={view.id} view={view} wide={false} lands={landing(view, views)} reading={reading.has(view.id)} />
         ))}
       </ul>
     </section>
@@ -338,12 +347,13 @@ export function TopBarViews({ state, menu, head, className }: { state: FrameStat
     after.current = focus;
     setOpen(false);
   };
+  const reading = useReadingViews(state);
   const marker = head ? { 'data-phone-views': '' } : { 'data-current-view': '' };
   const current = state.views.find((view) => view.current);
   if (!current) return null;
   const label = (
     <>
-      <Icon name={kindIcon(current)} className="text-accent" />
+      {reading.has(current.id) ? <Ring /> : <Icon name={kindIcon(current)} className="text-accent" />}
       <ViewName view={current} className="font-medium text-foreground" />
     </>
   );
@@ -380,7 +390,7 @@ export function TopBarViews({ state, menu, head, className }: { state: FrameStat
             {head}
             <ul aria-label="Views" className="m-0 flex min-h-0 list-none flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5">
               {state.views.map((view) => (
-                <ViewRow key={view.id} view={view} wide lands={landing(view, state.views)} chosen={() => chose('table')} />
+                <ViewRow key={view.id} view={view} wide lands={landing(view, state.views)} reading={reading.has(view.id)} chosen={() => chose('table')} />
               ))}
             </ul>
             <div className="flex shrink-0 items-center border-t border-border p-1.5">

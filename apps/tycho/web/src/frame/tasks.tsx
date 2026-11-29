@@ -1,0 +1,252 @@
+/**
+ * The task component, as the design canvas's Task 1, 3, and 4 draw it
+ * (the research's "A task under way"; `docs/DECISIONS.md`, "Scope",
+ * 2026-11-27), drawn from the frame's `tasks` (`crate/src/task.rs`, every
+ * word the app's):
+ *
+ * - **Its forms** (`TaskLine`, Task 4): the task's name; a bar and what's
+ *   read of the whole where how far it has read is known, a ring and what
+ *   it reads where it isn't (every task so far: DuckDB tells nothing of a
+ *   query's progress, `docs/DECISIONS.md`, "Scope", 2026-11-29); a clock
+ *   and what it waits for while it waits its turn; and Stop where stopping
+ *   does something. Nothing is drawn for a task asked under `SHOWN_AFTER`
+ *   ago, so a quick answer never flashes one.
+ * - **A new view reads under a haze** (`TaskHaze`, Task 1): its columns and
+ *   placeholder rows show through, the task on the haze; Stop closes the
+ *   view. Its row in the views list shows a ring (`views.tsx`).
+ * - **The top bar's button** (`TasksButton`, Task 3), there only while a
+ *   task is drawn, opens the list of them, the same at the desk and at a
+ *   phone: one running, the next waiting its turn.
+ * - **A screen reader hears each task start and end once** (`TaskNews`):
+ *   one live region for the page, never the component's own text.
+ */
+
+import { Popover } from '@base-ui/react/popover';
+import { useEffect, useRef, useState } from 'react';
+import { canvasKeys, stopTask } from './core.ts';
+import { Icon } from './icons.tsx';
+import type { FrameState, TaskFacts } from './state.ts';
+
+/** ms a task waits, from when the page first saw it, before it's drawn. */
+const SHOWN_AFTER = 400;
+
+/** When the page first saw each task, by id (`performance.now()`). */
+const seen = new Map<number, number>();
+
+/** The tasks asked at least `SHOWN_AFTER` ago, the rest drawn once they
+ *  are: a render is scheduled for the next. */
+export function useShownTasks(tasks: TaskFacts[]): TaskFacts[] {
+  const [, redraw] = useState(0);
+  const now = typeof performance === 'undefined' ? 0 : performance.now();
+  for (const task of tasks) if (!seen.has(task.id)) seen.set(task.id, now);
+  for (const id of [...seen.keys()]) if (!tasks.some((task) => task.id === id)) seen.delete(id);
+  const due = tasks.map((task) => seen.get(task.id)! + SHOWN_AFTER - now).filter((wait) => wait > 0);
+  const next = due.length ? Math.min(...due) : null;
+  useEffect(() => {
+    if (next === null) return;
+    const timer = setTimeout(() => redraw((n) => n + 1), next + 1);
+    return () => clearTimeout(timer);
+  });
+  return tasks.filter((task) => now - seen.get(task.id)! >= SHOWN_AFTER);
+}
+
+/** The views whose rows a task is making (the app's `reading`), once
+ *  that task is drawn: their rows show a ring. */
+export function useReadingViews(state: FrameState): Set<number> {
+  const shown = useShownTasks(state.tasks);
+  return new Set(state.views.filter((view) => view.reading && shown.some((task) => task.view === view.id)).map((view) => view.id));
+}
+
+/** A task under way whose end isn't known: an arc going round a track. */
+export function Ring({ size = 14, className }: { size?: number; className?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" strokeWidth="2" aria-hidden="true" className={`shrink-0 animate-spin motion-reduce:animate-none ${className ?? ''}`}>
+      <circle cx="8" cy="8" r="5.5" stroke="var(--border-strong)" />
+      <path d="M8 2.5a5.5 5.5 0 0 1 5.2 7.3" stroke="var(--accent)" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** How far a task has read, where that's known: its share of the whole and
+ *  the words for it ("457,000 of 1,204,566 rows"). */
+export interface Progress {
+  share: number;
+  read: string;
+}
+
+/** One task (Task 4's forms). `big` on a view's haze, with the haze's
+ *  colors; else the list's. `progress` gives the bar; `stoppable` false
+ *  draws no Stop where pressing it would do nothing. */
+export function TaskLine({ task, big = false, progress, stoppable = true, stopped }: { task: TaskFacts; big?: boolean; progress?: Progress; stoppable?: boolean; stopped?: () => void }) {
+  const name = big ? 'text-[var(--haze-foreground)]' : 'text-foreground';
+  const note = big ? 'text-[var(--haze-foreground-muted)]' : 'text-foreground-muted';
+  const stop = stoppable && (
+    <button
+      type="button"
+      data-task-stop={task.id}
+      aria-label={`Stop ${task.label}`}
+      onClick={() => {
+        stopped?.();
+        stopTask(task.id);
+      }}
+      className={`shrink-0 cursor-pointer border outline-none focus-visible:shadow-[0_0_0_1px_var(--accent)] ${
+        big
+          ? 'h-[30px] rounded-md border-[var(--haze-foreground-muted)] px-3 text-[13px] text-[var(--haze-foreground)] hover:bg-white/10'
+          : 'h-5 rounded border-border-strong px-[7px] text-[11.5px] text-foreground hover:bg-surface-raised'
+      }`}
+    >
+      Stop
+    </button>
+  );
+  const waiting = !task.running;
+  const known = progress && !waiting;
+  return (
+    <div data-task={task.id} className={`flex min-w-0 flex-col ${big ? 'gap-3' : 'gap-2'}`}>
+      <div className={`flex min-w-0 items-center gap-2 font-medium ${big ? 'text-[13.5px]' : 'text-[12.5px]'} ${name}`}>
+        {!known && (waiting ? <Icon name="clock" className={note} /> : <Ring size={15} />)}
+        <span className="min-w-0 flex-1 truncate">{task.label}</span>
+        {!known && stop}
+      </div>
+      {known && (
+        <span className="flex h-1 w-full rounded-sm bg-border-strong">
+          <span className="h-1 rounded-sm bg-accent" style={{ width: `${Math.round(progress.share * 100)}%` }} />
+        </span>
+      )}
+      {/* With the bar, Stop sits beside what's read; else on the name's row. */}
+      <div className={`flex items-center justify-between gap-3 ${known ? (big ? 'min-h-[30px]' : 'min-h-5') : ''}`}>
+        <span className={`text-xs leading-[17px] text-pretty tabular-nums ${note}`}>{known ? progress.read : waiting ? task.waiting : task.reads}</span>
+        {known && stop}
+      </div>
+    </div>
+  );
+}
+
+/** The shown view's task on a haze over its placeholder rows, under its
+ *  headers (Task 1): over the table's slot, the canvas showing through. */
+export function TaskHaze({ state }: { state: FrameState }) {
+  const reading = useReadingViews(state);
+  const current = state.views.find((view) => view.current);
+  // The view's own task: the one making its rows (`duplicates` answers in
+  // the log, and leaves the view it was asked in as it is).
+  const task = current && reading.has(current.id) ? state.tasks.find((task) => task.view === current.id && task.kind !== 'duplicates') : undefined;
+  // Focus inside the haze when it goes (the answer came, or the view was
+  // switched) would be left on the page: the table takes it.
+  const focused = useRef(false);
+  const id = task?.id;
+  useEffect(() => {
+    if (id !== undefined || !focused.current) return;
+    focused.current = false;
+    if (document.activeElement === document.body) canvasKeys()?.focus({ preventScroll: true });
+  }, [id]);
+  if (!task) return null;
+  return (
+    // Under the header row (the table's header is a row high: the ghost's
+    // 30 px and its rule), which stays drawn and in use.
+    <div
+      data-task-haze
+      onFocus={() => (focused.current = true)}
+      onBlur={() => (focused.current = false)}
+      className="pointer-events-none relative z-[1] [grid-area:main]"
+    >
+      {/* The rows to come, as placeholders: the table has none to draw
+          until the task's answer is in. */}
+      <div aria-hidden="true" className="placeholder-rows absolute inset-x-0 top-[31px] bottom-0" />
+      <div className="pointer-events-auto absolute inset-x-0 top-[31px] bottom-0 flex justify-center bg-[var(--haze)] px-4 pt-[84px] backdrop-blur-[2px] max-sm:pt-16">
+        <div className="w-[340px] max-w-full">
+          <TaskLine task={task} big stopped={() => canvasKeys()?.focus({ preventScroll: true })} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The top bar's button, there while a task is drawn (or its list is
+ *  open), and the list of every task under it (Task 3). */
+export function TasksButton({ state }: { state: FrameState }) {
+  const shown = useShownTasks(state.tasks);
+  const [open, setOpen] = useState(false);
+  // Drawn until the list's closing has played, its button with it.
+  const [drawn, setDrawn] = useState(false);
+  // The list and its count hold the drawn tasks alone, so a quick one
+  // never flashes in them either.
+  const none = shown.length === 0;
+  useEffect(() => {
+    if (none && open) setOpen(false);
+  }, [none, open]);
+  if (shown.length === 0 && !open && !drawn) return null;
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(now) => {
+        if (now) setDrawn(true);
+        setOpen(now);
+      }}
+      onOpenChangeComplete={(now) => !now && setDrawn(false)}
+    >
+      <Popover.Trigger
+        data-tasks
+        aria-label={`Tasks: ${state.tasksHead || 'none'}`}
+        title="Tasks"
+        className="flex h-[26px] shrink-0 cursor-pointer items-center gap-[5px] rounded-md border border-transparent bg-accent-tint pr-2 pl-1.5 text-xs text-accent tabular-nums outline-none focus-visible:border-accent data-[popup-open]:border-accent"
+      >
+        <Ring />
+        <span>{shown.length}</span>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="end" sideOffset={6} collisionPadding={8} className="z-20">
+          <Popover.Popup
+            id="tasks"
+            tabIndex={-1}
+            finalFocus={() => (none ? canvasKeys() : true)}
+            className="w-[360px] max-w-[calc(100vw-16px)] overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)] outline-none select-none"
+          >
+            <div className="flex h-[34px] items-center gap-1.5 border-b border-border px-3">
+              <Popover.Title className="m-0 text-[12.5px] font-medium text-foreground">Tasks</Popover.Title>
+              <span className="min-w-0 truncate text-[11.5px] text-foreground-subtle">{state.tasksHead}</span>
+            </div>
+            <ul aria-label="Tasks" className="m-0 list-none divide-y divide-border p-0">
+              {shown.map((task) => (
+                <li key={task.id} className="p-3">
+                  {/* Its row goes with it: focus stays in the list. */}
+                  <TaskLine task={task} stopped={() => document.getElementById('tasks')?.focus({ preventScroll: true })} />
+                </li>
+              ))}
+            </ul>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+/** What a screen reader hears of the tasks: each drawn one as it starts,
+ *  and as it ends, once (the log and the bar hold its answer). */
+export function TaskNews({ state }: { state: FrameState }) {
+  const shown = useShownTasks(state.tasks);
+  // Each task told, by id: its label, and whether it was running then.
+  const told = useRef(new Map<number, { label: string; running: boolean }>());
+  // Counts the news: each is a new node, so the same words twice (two
+  // groupings by orbit ending) are still a change the reader hears.
+  const [news, setNews] = useState({ text: '', seq: 0 });
+  useEffect(() => {
+    const said: string[] = [];
+    for (const task of shown) {
+      const was = told.current.get(task.id);
+      // Told while it waited: its start is news too.
+      if (was && (was.running || !task.running)) continue;
+      told.current.set(task.id, { label: task.label, running: task.running });
+      said.push(`${task.label}. ${task.running ? task.reads : (task.waiting ?? '')}`);
+    }
+    for (const [id, { label }] of told.current) {
+      if (state.tasks.some((task) => task.id === id)) continue;
+      told.current.delete(id);
+      said.push(`${label}: ended. The log has its answer.`);
+    }
+    if (said.length) setNews((last) => ({ text: said.join(' '), seq: last.seq + 1 }));
+  });
+  return (
+    <div role="status" data-task-news className="sr-only">
+      <span key={news.seq}>{news.text}</span>
+    </div>
+  );
+}

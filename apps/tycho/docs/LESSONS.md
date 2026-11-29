@@ -594,3 +594,12 @@ No results note: Tycho records no measurements.
 - **The bar's preview hides a refusal an editor needs to say:** it reads a line whose caret ends in a name that more typing could change (`group ma`, `group "launch_date (year)"`) as still being typed and says nothing, so the group editor, opened in a grouped view, greyed out Group without a reason. An editor's line is whole as made, so it's read with the plan's verdict instead (`App.line_preview`); the filter editor never met it, since its line ends in a value the completion lists nothing for. (D2)
 - **A grouping's count can't be one of its values:** Grouping 4 draws "count of rows" as a value with a select and a remove, but every grouping stores its count first whatever is asked, so the editor's count is a fixed row; the board was drawn before the grouping's SQL was. (D2)
 - **`duplicates` counts the null group as a value that repeats:** a grouping keeps NULL as a group of its own, so a column with two or more nulls has one more repeated "value" than the profile's values would say; the lead counts as `duplicates` does, so its button's number is the answer it runs. The count came free: the profile already groups a text column's values for its most common, and one `FILTER` more reads how many repeat. (D3)
+
+## M17 part E: the task component (2026-11-29)
+
+No results note: Tycho records no measurements.
+
+**Surprises:**
+- **No task knows how far it has read,** so Task 1's bar has nothing to draw: DuckDB-Wasm does post progress, but only with `enable_progress_bar` set globally, a `SET` the lockdown refuses once it's on, and as one stream for the whole worker, not per query, so the page reads beside a grouping would mix into its numbers. Every task draws the ring and what it reads (`docs/DECISIONS.md`, "Scope", 2026-11-29).
+- **A view being read has no rows for placeholders:** a grouping's table isn't made until its answer is in, so the table draws its headers over nothing, not Task 1's placeholder rows; the page draws them under the haze.
+- **The sample never shows the component:** GCAT's groupings answer under 0.4 s, and even 4.7 M rows (`asteroids-x3.parquet`) answered before a second task could be asked behind one. Seeing a task wait its turn took the 1 GB file (42 M rows), whose grouping by `class` ran for seconds.

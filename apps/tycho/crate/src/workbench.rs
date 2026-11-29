@@ -2428,7 +2428,7 @@ impl Workbench {
                 self.view_lines(&mut views, cx);
                 views
             },
-            tasks: self.tasks.facts(),
+            tasks: self.tasks.written(),
         }
     }
 

@@ -88,6 +88,9 @@ export interface TaskFacts {
   started: number | null;
   /** What a waiting task waits for. */
   waiting: string | null;
+  /** What it reads, under its name: "Reads the 71,431 rows in view; the
+   *  groups open here." */
+  reads: string;
 }
 
 /** One of `top`'s values, its count and its share of the rows in view
@@ -326,6 +329,8 @@ export interface FrameState {
   views: ViewFacts[];
   /** The slow tasks, the running one first. */
   tasks: TaskFacts[];
+  /** The top bar's list's head: "1 running · 1 waiting, one at a time". */
+  tasksHead: string;
 }
 
 /** A period in a group editor key's list (`crate/src/group_editor.rs`,
@@ -412,6 +417,7 @@ export const INITIAL: FrameState = {
   nullShares: {},
   views: [],
   tasks: [],
+  tasksHead: '',
 };
 
 let state = INITIAL;

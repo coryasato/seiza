@@ -25,6 +25,7 @@ import { Menus } from './menus.tsx';
 import { GroupEditor } from './group.tsx';
 import { Toolbar } from './toolbar.tsx';
 import { getState, INITIAL, subscribe, type FrameState, type Line } from './state.ts';
+import { TaskHaze, TaskNews, TasksButton, useShownTasks } from './tasks.tsx';
 import { TopBarViews } from './views.tsx';
 
 /** The app's state; the prerendered page's while hydrating. */
@@ -140,6 +141,8 @@ function FileMenu({ state }: { state: FrameState }) {
 
 function TopBar({ state }: { state: FrameState }) {
   const columnsOpen = useColumnsOpen();
+  // At a phone the tasks' button takes the theme button's place (Task 3).
+  const tasks = useShownTasks(state.tasks).length > 0;
   return (
     // The bar in the middle, the file's name and the page's buttons in
     // two equal sides, so it stays centered.
@@ -168,12 +171,13 @@ function TopBar({ state }: { state: FrameState }) {
       </div>
       {state.file && <TopBarCommand state={state} />}
       <div className="flex min-w-0 items-center justify-end gap-1.5 sm:flex-1">
+        {state.file && <TasksButton state={state} />}
         <button
           type="button"
           data-action="theme"
           aria-label="Switch theme (Cmd/Ctrl+Shift+L)"
           title="Switch theme (Cmd/Ctrl+Shift+L)"
-          className="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-muted hover:bg-surface-raised"
+          className={`flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-muted hover:bg-surface-raised ${tasks ? 'max-sm:hidden' : ''}`}
         >
           {/* Both, shown by the theme: the page renders the same whatever it is. */}
           <Icon name="sun" className="theme-dark" />
@@ -288,11 +292,13 @@ export function Frame() {
       <Toolbar state={state} />
       <PhoneLine state={state} />
       <FirstScreen state={state} />
+      <TaskHaze state={state} />
       <ColumnsPanel state={state} />
       <LogPanel state={state} />
       <Menus state={state} />
       <GroupEditor state={state} />
       <StatusBar state={state} />
+      <TaskNews state={state} />
       <Haze />
     </>
   );
