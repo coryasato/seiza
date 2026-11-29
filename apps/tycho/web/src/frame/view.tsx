@@ -2,12 +2,13 @@
  * The page's frame around the table, as the design canvas draws it
  * (`docs/DECISIONS.md`, "Scope", 2026-11-20 and 2026-11-21), scaled back
  * to what Tycho has now: the top bar (the file's name and its menu of
- * facts, and the command bar, `bar.tsx`), the first screen (the bar,
- * open), the right panel's log (`log.tsx`), the status bar, and the
- * drop's haze; at a
- * phone, no status bar, its facts in the file's menu and the engine's
- * state a line under the top bar. React draws the state the app publishes
- * (`state.ts`), the left panel's column list (`columns.tsx`), and the
+ * facts, the current view and its list, `views.tsx`, and the command bar,
+ * `bar.tsx`), the first screen (the bar, open), the right panel's log
+ * (`log.tsx`), the status bar, and the drop's haze; at a phone, no status
+ * bar, its facts at the head of the views list in the top bar and the
+ * engine's state a line under the toolbar. React draws the state the app
+ * publishes (`state.ts`), the left panel's views and column list
+ * (`views.tsx`, `columns.tsx`), and the
  * table's menus (`menus.tsx`); what a control does is `core.ts`'s, by its `data-action`,
  * so the prerendered page works before React loads. Rendered to HTML at
  * build time (`prerender.tsx`) and hydrated after the first frame
@@ -17,12 +18,13 @@
 import { Popover } from '@base-ui/react/popover';
 import { useSyncExternalStore } from 'react';
 import { CommandBox, TopBarCommand } from './bar.tsx';
-import { ColumnsButton, ColumnsPanel } from './columns.tsx';
+import { ColumnsButton, ColumnsPanel, useColumnsOpen } from './columns.tsx';
 import { Icon, Logo } from './icons.tsx';
 import { LogButton, LogPanel } from './log.tsx';
 import { Menus } from './menus.tsx';
 import { Toolbar } from './toolbar.tsx';
 import { getState, INITIAL, subscribe, type FrameState, type Line } from './state.ts';
+import { TopBarViews } from './views.tsx';
 
 /** The app's state; the prerendered page's while hydrating. */
 const useFrame = (): FrameState => useSyncExternalStore(subscribe, getState, () => INITIAL);
@@ -59,12 +61,49 @@ const RetryButton = () => (
 
 const engineDown = (state: FrameState) => state.engine.state === 'failed' || state.engine.state === 'stopped';
 
+/** At a phone, the views list's head (Views at a phone): the file's name
+ *  and facts, the engine's state, and the sample's credit, which the
+ *  file's menu holds at a wide page. */
+function PhoneFileHead({ state }: { state: FrameState }) {
+  const file = state.file!;
+  return (
+    <div data-file-head className="flex shrink-0 flex-col gap-1 border-b border-border px-3.5 py-2.5 text-xs text-foreground-muted">
+      <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-foreground">
+        <Icon name="file" className="text-foreground-muted" />
+        <span className="min-w-0 truncate">{file.name}</span>
+      </span>
+      <span className="tabular-nums">
+        {file.facts}
+        {file.sample && ' · the sample'}
+      </span>
+      {file.load && <span className="tabular-nums">{file.load}</span>}
+      {file.notes.map((note) => (
+        <span key={note.text} className={note.error ? 'text-error' : ''}>
+          {note.text}
+        </span>
+      ))}
+      <span className="flex items-center gap-1.5">
+        <Dot state={state.engine.state} />
+        <span>{state.engine.text}</span>
+        <span>·</span>
+        <Icon name="lock" size={12} />
+        <span>Local only</span>
+      </span>
+      {file.credit && (
+        <span className="leading-[18px]">
+          <Credit text={file.credit} />
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** The file's name, and under it what's known about the file. */
 function FileMenu({ state }: { state: FrameState }) {
   const file = state.file!;
   return (
     <Popover.Root>
-      <Popover.Trigger className="flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[13px] font-medium text-foreground hover:bg-surface-raised max-sm:flex-1 max-sm:border max-sm:border-border-strong max-sm:bg-surface-raised data-[popup-open]:border-accent">
+      <Popover.Trigger className="flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[13px] font-medium text-foreground hover:bg-surface-raised data-[popup-open]:bg-surface-raised">
         <Icon name="file" className="text-foreground-muted" />
         <span className="min-w-0 truncate">{file.name}</span>
         <Icon name="chevd" size={12} className="text-foreground-subtle" />
@@ -83,13 +122,6 @@ function FileMenu({ state }: { state: FrameState }) {
                 {note.text}
               </span>
             ))}
-            <span className="flex items-center gap-1.5 sm:hidden">
-              <Dot state={state.engine.state} />
-              <span>{state.engine.text}</span>
-              <span>·</span>
-              <Icon name="lock" size={12} />
-              <span>Local only</span>
-            </span>
             {file.credit && (
               <>
                 <span className="h-px bg-border" />
@@ -106,6 +138,7 @@ function FileMenu({ state }: { state: FrameState }) {
 }
 
 function TopBar({ state }: { state: FrameState }) {
+  const columnsOpen = useColumnsOpen();
   return (
     // The bar in the middle, the file's name and the page's buttons in
     // two equal sides, so it stays centered.
@@ -118,8 +151,17 @@ function TopBar({ state }: { state: FrameState }) {
         </div>
         {state.file && (
           <>
-            <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border-strong max-sm:hidden" />
-            <FileMenu state={state} />
+            {/* At a wide page the file's menu, then the current view: a
+                button opening the views list while the panel that holds
+                it is closed (Views 2). At a phone the views list's button
+                in their place, headed by the file's facts. */}
+            <span className="contents max-sm:hidden">
+              <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border-strong" />
+              <FileMenu state={state} />
+              <Icon name="chevr" size={12} className="text-foreground-subtle" />
+              <TopBarViews state={state} menu={!columnsOpen} />
+            </span>
+            <TopBarViews state={state} menu head={<PhoneFileHead state={state} />} className="flex-1 sm:hidden" />
           </>
         )}
       </div>

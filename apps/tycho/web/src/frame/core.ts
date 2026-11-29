@@ -272,6 +272,27 @@ export function subscribeBar(listener: () => void): () => void {
   barListeners.add(listener);
   return () => barListeners.delete(listener);
 }
+/** The text the bar opens on, taken by its box as it's drawn, or at once
+ *  by the box already open (`subscribeBarSeed`): a control that asks for
+ *  the rest of a command (`group `) opens it with its verb. */
+let barSeed = '';
+const seedListeners = new Set<() => void>();
+export function takeBarSeed(): string {
+  const seed = barSeed;
+  barSeed = '';
+  return seed;
+}
+export function subscribeBarSeed(listener: () => void): () => void {
+  seedListeners.add(listener);
+  return () => seedListeners.delete(listener);
+}
+/** The bar opened on `text`, its caret at the end, in place of what it
+ *  held if it's open. */
+export function openBarWith(text: string): void {
+  barSeed = text;
+  if (barOpen) for (const listener of seedListeners) listener();
+  openBar();
+}
 export function openBar(): void {
   if (barOpen) {
     document.querySelector<HTMLInputElement>('#command-bar [role=combobox]')?.focus();
@@ -286,6 +307,7 @@ export function openBar(): void {
  *  after a command ran, `none` when focus has already gone elsewhere (a
  *  press outside, a Tab away). */
 export function closeBar(to: 'back' | 'table' | 'none'): void {
+  barSeed = '';
   if (!barOpen) return;
   barOpen = false;
   for (const listener of barListeners) listener();
@@ -481,6 +503,18 @@ export function copyField(row: number, column: number, known: string | null): vo
 export function act(line: string): void {
   call((app) => app.command(line, 'click'));
 }
+
+/** The views list's calls (`crate/src/views.rs`): a view shown, renamed,
+ *  duplicated (and shown), closed, and a new view of all rows. A refusal
+ *  (the list full at 20, a name with nothing in it) is said in the frame's
+ *  line. */
+export const viewCalls = {
+  show: (id: number) => call((app) => app.view_show(id)),
+  rename: (id: number, name: string) => call((app) => app.view_rename(id, name)),
+  duplicate: (id: number) => call((app) => app.view_duplicate(id)),
+  close: (id: number) => call((app) => app.view_close(id)),
+  fresh: () => call((app) => app.view_new()),
+};
 
 /** A column's menu's Fit, by the column's index. */
 export function fitColumn(index: number): void {

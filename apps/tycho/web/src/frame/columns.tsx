@@ -38,8 +38,9 @@ import { Badge, Icon, type IconName } from './icons.tsx';
 import { openColumnMenu, openSortMenu } from './menus.tsx';
 import type { ColumnFacts, ColumnType, FrameState, PanelProfile } from './state.ts';
 import { openFilterEditor } from './toolbar.tsx';
+import { ViewsSection } from './views.tsx';
 
-const useColumnsOpen = (): boolean => useSyncExternalStore(subscribeColumns, isColumnsOpen, () => false);
+export const useColumnsOpen = (): boolean => useSyncExternalStore(subscribeColumns, isColumnsOpen, () => false);
 
 /** The columns whose name holds `query`, case aside. */
 const matching = (columns: ColumnFacts[], query: string): ColumnFacts[] => {
@@ -428,6 +429,7 @@ export function ColumnsPanel({ state }: { state: FrameState }) {
       onKeyDown={panelKeys}
       className="flex min-h-0 w-[264px] flex-col overflow-hidden border-r border-border bg-surface [grid-area:cols] max-sm:hidden"
     >
+      <ViewsSection state={state} />
       <ColumnList state={state} />
     </aside>
   );

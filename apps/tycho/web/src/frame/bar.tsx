@@ -16,7 +16,7 @@
 import { Autocomplete } from '@base-ui/react/autocomplete';
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import sample from 'virtual:tycho-sample';
-import { appNow, closeBar, isBarOpen, modKey, openBar, subscribeBar } from './core.ts';
+import { appNow, closeBar, isBarOpen, modKey, openBar, subscribeBar, subscribeBarSeed, takeBarSeed } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { TopValues } from './log.tsx';
 import { type Completion, type CompletionItem, type FrameState, takeBarFrom } from './state.ts';
@@ -282,8 +282,11 @@ function footKeys(completion: Completion | null, text: string, answered: FrameSt
  * `first` (no file; its rows, prerendered) or `bar` (over the page).
  */
 export function CommandBox({ place, state }: { place: Place; state: FrameState }) {
-  const [text, setText] = useState('');
-  const [caret, setCaret] = useState(0);
+  // The bar's box takes what it was opened on (`openBarWith`); the first
+  // screen's, nothing.
+  const [seed] = useState(() => (place === 'bar' ? takeBarSeed() : ''));
+  const [text, setText] = useState(seed);
+  const [caret, setCaret] = useState(seed.length);
   /** The text came from a paste, not keys: set by the change a paste
    *  makes (`onPaste` comes first and marks the next change), cleared by
    *  any other. */
@@ -297,7 +300,7 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
   const [shown, setShown] = useState<number | null>(null);
   /** This box's command still to be answered. */
   const asked = useRef<number | null>(null);
-  const nextCaret = useRef<number | null>(null);
+  const nextCaret = useRef<number | null>(seed ? seed.length : null);
 
   // Read at once (`App.complete` is synchronous) for the text, the caret,
   // and the view the app last published. None on the first screen, which
@@ -330,6 +333,17 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
     setText(next);
     setShown(null);
   };
+
+  // Opened on a verb while it's open (`openBarWith`): the text replaced,
+  // the caret at its end.
+  useEffect(() => {
+    if (place !== 'bar') return;
+    return subscribeBarSeed(() => {
+      const seed = takeBarSeed();
+      nextCaret.current = seed.length;
+      edit(seed);
+    });
+  }, [place]);
 
   const run = () => {
     const app = appNow();

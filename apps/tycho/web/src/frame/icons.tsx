@@ -6,6 +6,8 @@ import type { ColumnType } from './state.ts';
 const PATHS = {
   file: <path d="M4 2h5l3 3v9H4zM9 2v3h3" />,
   rows: <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />,
+  group: <path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3" />,
+  edit: <path d="M3 13l.6-2.6L11 3l2 2-7.4 7.4zM9.8 4.2l2 2" />,
   chevd: <path d="M3.5 6L8 10.5 12.5 6" />,
   up: <path d="M8 13V3M8 3L4.5 6.5M8 3l3.5 3.5" />,
   filter: <path d="M2.5 3.5h11l-4.2 5v4l-2.6 1v-5z" />,

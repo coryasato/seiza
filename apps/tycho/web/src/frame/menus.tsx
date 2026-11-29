@@ -2,11 +2,11 @@
  * A column's menu and a cell's menu, as the design canvas's Columns 1 and
  * Columns 2 draw them, holding only what runs (`docs/DECISIONS.md`,
  * "Scope", 2026-11-24): a column's sort either way, "Filter this column"
- * (the toolbar's filter editor on it, `toolbar.tsx`), Pin to the left
- * (Unpin on a pinned one), Hide (Show on a hidden one), and Fit to its
- * values, then Show its profile (the column list opened on it); a cell's
- * keep and leave out its value, Copy, and Focus row in panel. Grouping
- * joins with its goal, where Columns 1 draws it. The profile's Sort opens
+ * (the toolbar's filter editor on it, `toolbar.tsx`), "Group by this
+ * column" and "Find duplicates", Pin to the left (Unpin on a pinned one),
+ * Hide (Show on a hidden one), and Fit to its values, then Show its
+ * profile (the column list opened on it); a cell's keep and leave out its
+ * value, Copy, and Focus row in panel. The profile's Sort opens
  * a menu of the column's sort alone (`openSortMenu`).
  *
  * Opened by the table's presses (`state.ts`, `TablePress`: the header
@@ -32,7 +32,7 @@
 import { Drawer } from '@base-ui/react/drawer';
 import { Menu } from '@base-ui/react/menu';
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, openRow, rowValues, showProfile, subscribeFind } from './core.ts';
+import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, openBarWith, openRow, rowValues, showProfile, subscribeFind } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
 import { type ColumnFacts, type FrameState, subscribePress, type TablePress } from './state.ts';
@@ -161,7 +161,9 @@ function sortItems(column: ColumnFacts, sortable: boolean): Item[] {
 }
 
 /** A column's items, in Columns 1's places: its sort either way, "Filter
- *  this column" (the filter editor on it, which takes focus), then Pin or
+ *  this column" (the filter editor on it, which takes focus), "Group by
+ *  this column" (the command bar on `group <column>`), and "Find
+ *  duplicates" (`duplicates <column>`), then Pin or
  *  Unpin, Hide, and Fit, then "Show its profile" (the column list opened on
  *  it, focus on its row); a hidden column's only Show and its profile (it
  *  can't be pinned, and has no width to fit). */
@@ -174,7 +176,13 @@ function columnItems(column: ColumnFacts, sortable: boolean, anchor: Anchor, fil
   const sorts = sortItems(column, sortable);
   return [
     ...(sorts.length ? [sorts] : []),
-    [{ icon: 'filter', label: 'Filter this column…', focuses: true, run: () => openFilterEditor(column.index, back()) }],
+    [
+      { icon: 'filter', label: 'Filter this column…', focuses: true, run: () => openFilterEditor(column.index, back()) },
+      // The bar on `group <column>` until the group editor (its board,
+      // Grouping 4) is built: it asks for the rest, as the editor will.
+      { icon: 'group', label: 'Group by this column…', focuses: true, run: () => openBarWith(`group ${column.typed} `) },
+      { icon: 'search', label: 'Find duplicates', run: () => act(`duplicates ${column.typed}`) },
+    ],
     [
       column.pinned
         ? { icon: 'pin', label: 'Unpin', run: () => act(`unpin ${column.typed}`) }

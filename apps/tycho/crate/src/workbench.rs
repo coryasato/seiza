@@ -2331,7 +2331,16 @@ impl Workbench {
             },
             profiles: panel.profiles,
             null_shares: panel.null_shares,
-            views: self.view_facts(),
+            views: {
+                #[cfg_attr(
+                    not(target_family = "wasm"),
+                    expect(unused_mut, reason = "only the web build opens files")
+                )]
+                let mut views = self.view_facts();
+                #[cfg(target_family = "wasm")]
+                self.view_lines(&mut views, cx);
+                views
+            },
             tasks: self.tasks.facts(),
         }
     }

@@ -85,6 +85,11 @@ impl Name {
         format!("{base}{number}")
     }
 
+    /// A name met before's number, which [`Name::text`] ends with.
+    pub fn number(&self) -> Option<u32> {
+        self.number
+    }
+
     /// Whether the visitor named it.
     pub fn renamed(&self) -> bool {
         self.renamed
@@ -202,15 +207,24 @@ impl<P> Views<P> {
     /// The number a new view named `base` takes: none if no view has that
     /// name, else the least from 2 no view of that name has.
     fn number_for(&self, base: &str) -> Option<u32> {
-        let taken = |number: Option<u32>| {
-            self.list
-                .iter()
-                .any(|view| view.name.base == base && view.name.number == number)
-        };
-        if !taken(None) {
+        if !self.taken(base, None) {
             return None;
         }
-        (2..).find(|&n| !taken(Some(n)))
+        Some(self.free_number(base))
+    }
+
+    /// Whether a view is named `base` with `number`.
+    fn taken(&self, base: &str, number: Option<u32>) -> bool {
+        self.list
+            .iter()
+            .any(|view| view.name.base == base && view.name.number == number)
+    }
+
+    /// The least number from 2 no view named `base` has.
+    fn free_number(&self, base: &str) -> u32 {
+        (2..)
+            .find(|&n| !self.taken(base, Some(n)))
+            .unwrap_or(u32::MAX)
     }
 
     /// Adds a view named `base` (numbered if the name is met before), made
@@ -250,7 +264,9 @@ impl<P> Views<P> {
             .ok_or(Refused::NoView)?;
         let base = self.list[at].name.base.clone();
         let kind = self.list[at].kind;
-        let number = self.number_for(&base).or(Some(2));
+        // Always numbered, the least number no view of its base has: the
+        // unnumbered one may be closed while "<base> 2" is open.
+        let number = Some(self.free_number(&base));
         let new = self.next;
         self.next += 1;
         self.list.insert(
@@ -369,11 +385,139 @@ pub fn rows_name(keys: &[Filter]) -> String {
             match (&filter.op, &filter.value) {
                 (Op::IsNull, _) => format!("{column} is null"),
                 (op, Values::One(value)) => format!("{column} {op} {}", value_written(value)),
-                (op, _) => format!("{column} {op}"),
+                (op, Values::Many(values)) => format!(
+                    "{column} {op}{}",
+                    crate::command::values_written(
+                        *op,
+                        &values.iter().map(value_written).collect::<Vec<_>>()
+                    )
+                ),
+                (op, Values::None) => format!("{column} {op}"),
             }
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// What a view's row says under its name where the list has room (the
+/// top bar's list, Views 2 and at a phone): a view of rows its count, of
+/// the file's when it's fewer (`29,118 of 71,431 rows`), and how many
+/// filters it has; "Show all rows"' view where its rows come from; a
+/// grouped view its groups, its own filters, and the filters it was made
+/// of (`10 groups · from object_type = Payload`); `renamed` after any. A
+/// count not made yet (a view's filters not applied to its rows until
+/// it's shown) is said as such, never the count before them. A view whose
+/// rows are being made, or couldn't be, says so instead.
+pub fn view_line(of: &LineOf<'_>, renamed: bool) -> String {
+    use crate::dataset::format_count;
+    let plural = |count: u64, one: &str| {
+        format!(
+            "{} {one}{}",
+            format_count(count),
+            if count == 1 { "" } else { "s" }
+        )
+    };
+    let rows = |rows: Option<u64>, file: u64| match rows {
+        None => "not counted yet".to_owned(),
+        Some(rows) if rows < file => format!("{} of {}", format_count(rows), plural(file, "row")),
+        Some(rows) => plural(rows, "row"),
+    };
+    let filters = |count: usize| match count {
+        0 => "no filters".to_owned(),
+        count => plural(count as u64, "filter"),
+    };
+    let mut parts = match of {
+        LineOf::Reading => vec!["reading its rows…".to_owned()],
+        LineOf::Failed => vec!["its rows couldn't be made".to_owned()],
+        LineOf::Rows {
+            rows: count,
+            file,
+            filters: count_of,
+        } => vec![rows(*count, *file), filters(*count_of)],
+        LineOf::AllRows {
+            rows: count,
+            file,
+            filters: own,
+            groups_kept,
+        } => {
+            let mut parts = vec![rows(*count, *file)];
+            if *own > 0 {
+                parts.push(filters(*own));
+            }
+            parts.push(if groups_kept.is_empty() {
+                "every group's rows".to_owned()
+            } else {
+                format!("the rows of the groups {}", filters_text(groups_kept))
+            });
+            parts
+        }
+        LineOf::Groups {
+            groups,
+            own,
+            made_with,
+        } => {
+            let mut parts = vec![match groups {
+                None => "groups not counted yet".to_owned(),
+                Some(groups) => plural(*groups, "group"),
+            }];
+            if *own > 0 {
+                parts.push(filters(*own));
+            }
+            parts.push(if made_with.is_empty() {
+                "no filters".to_owned()
+            } else {
+                format!("from {}", filters_text(made_with))
+            });
+            parts
+        }
+    };
+    if renamed {
+        parts.push("renamed".to_owned());
+    }
+    parts.join(" · ")
+}
+
+/// Filters in words, `and` between them; `;` where one has several values,
+/// whose own words may hold `and` (`between 1 and 2`) or commas.
+fn filters_text(filters: &[Filter]) -> String {
+    let several = filters
+        .iter()
+        .any(|filter| matches!(filter.value, Values::Many(_)));
+    filters
+        .iter()
+        .map(|filter| rows_name(std::slice::from_ref(filter)))
+        .collect::<Vec<_>>()
+        .join(if several { "; " } else { " and " })
+}
+
+/// What a view's line is written from ([`view_line`]); a count of `None`
+/// isn't made yet.
+pub enum LineOf<'a> {
+    /// A task is making its rows.
+    Reading,
+    /// Its rows couldn't be made.
+    Failed,
+    /// The file's rows: `rows` of the file's `file`, under `filters`.
+    Rows {
+        rows: Option<u64>,
+        file: u64,
+        filters: usize,
+    },
+    /// "Show all rows": every row of the groups `groups_kept` keep, under
+    /// `filters` of its own.
+    AllRows {
+        rows: Option<u64>,
+        file: u64,
+        filters: usize,
+        groups_kept: &'a [Filter],
+    },
+    /// A grouping's `groups`, under `own` filters of its own, made of the
+    /// rows `made_with` kept.
+    Groups {
+        groups: Option<u64>,
+        own: usize,
+        made_with: &'a [Filter],
+    },
 }
 
 /// Whether `a` and `b` keep the same rows: the same filters, whatever
@@ -393,6 +537,8 @@ pub struct ViewFacts {
     pub id: ViewId,
     /// Its name as the list draws it.
     pub name: String,
+    /// The number `name` ends with, never cut where the list is narrow.
+    pub number: Option<u32>,
     pub kind: Kind,
     /// All rows: never renamed or closed.
     pub fixed: bool,
@@ -406,6 +552,8 @@ pub struct ViewFacts {
     pub error: Option<String>,
     /// A task is reading its rows (`crate::task`): its row shows a ring.
     pub reading: bool,
+    /// Under its name where the list has room ([`view_line`]).
+    pub line: String,
 }
 
 impl<P> Views<P> {
@@ -416,6 +564,7 @@ impl<P> Views<P> {
             .map(|view| ViewFacts {
                 id: view.id,
                 name: view.name.text(),
+                number: view.name.number(),
                 kind: view.kind,
                 fixed: view.id == ALL_ROWS,
                 renamed: view.name.renamed,
@@ -423,6 +572,7 @@ impl<P> Views<P> {
                 from: view.from.filter(|from| self.is_open(*from)),
                 error: None,
                 reading: false,
+                line: String::new(),
             })
             .collect()
     }
@@ -435,6 +585,96 @@ mod tests {
 
     fn names(views: &Views<()>) -> Vec<String> {
         views.list().iter().map(|view| view.name.text()).collect()
+    }
+
+    #[test]
+    fn a_duplicate_never_takes_a_name_open_after_its_original_closes() {
+        let mut views = Views::new(());
+        let a = views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        let b = views.duplicate(a, ()).unwrap();
+        views.close(a).unwrap();
+        views.duplicate(b, ()).unwrap();
+        assert_eq!(names(&views), ["All rows", "by orbit 2", "by orbit 3"]);
+    }
+
+    #[test]
+    fn a_views_line() {
+        let filter = |column: &str, value: &str| Filter {
+            column: column.to_owned(),
+            period: None,
+            op: Op::Eq,
+            value: Values::One(Value::Text(value.to_owned())),
+        };
+        let rows = |rows, filters| LineOf::Rows {
+            rows,
+            file: 71_431,
+            filters,
+        };
+        assert_eq!(
+            view_line(&rows(Some(29_118), 1), false),
+            "29,118 of 71,431 rows · 1 filter"
+        );
+        assert_eq!(
+            view_line(&rows(Some(71_431), 0), false),
+            "71,431 rows · no filters"
+        );
+        assert_eq!(
+            view_line(&rows(Some(1_364), 2), true),
+            "1,364 of 71,431 rows · 2 filters · renamed"
+        );
+        assert_eq!(
+            view_line(&rows(None, 2), false),
+            "not counted yet · 2 filters"
+        );
+        let made_with = [filter("object_type", "Payload"), filter("country", "China")];
+        let groups = |groups, own, made_with| LineOf::Groups {
+            groups,
+            own,
+            made_with,
+        };
+        assert_eq!(
+            view_line(&groups(Some(8), 0, &made_with), false),
+            "8 groups · from object_type = Payload and country = China"
+        );
+        assert_eq!(
+            view_line(&groups(Some(1), 0, &[]), false),
+            "1 group · no filters"
+        );
+        assert_eq!(
+            view_line(&groups(None, 1, &made_with[..1]), false),
+            "groups not counted yet · 1 filter · from object_type = Payload"
+        );
+        // A filter of several values: `;` between filters, since its words
+        // hold `and`.
+        let between = Filter {
+            column: "mass_kg".to_owned(),
+            period: None,
+            op: Op::Between,
+            value: Values::Many(vec![Value::Number(1.into()), Value::Number(2.into())]),
+        };
+        assert_eq!(
+            view_line(&groups(Some(3), 0, &[between, made_with[0].clone()]), false),
+            "3 groups · from mass_kg between 1 and 2; object_type = Payload"
+        );
+        let count = Filter {
+            column: "count".to_owned(),
+            period: None,
+            op: Op::Gt,
+            value: Values::One(Value::Number(1000.into())),
+        };
+        assert_eq!(
+            view_line(
+                &LineOf::AllRows {
+                    rows: Some(70_699),
+                    file: 71_431,
+                    filters: 0,
+                    groups_kept: std::slice::from_ref(&count),
+                },
+                false
+            ),
+            "70,699 of 71,431 rows · the rows of the groups count > 1000"
+        );
+        assert_eq!(view_line(&LineOf::Reading, false), "reading its rows…");
     }
 
     #[test]

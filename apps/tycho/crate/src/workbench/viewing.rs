@@ -157,6 +157,59 @@ impl Workbench {
 
 #[cfg(target_family = "wasm")]
 impl Workbench {
+    /// Each view's line under its name (`views::view_line`): its rows or
+    /// groups as its table counts them, only once its table's rows are
+    /// chosen by the filters it has (a parked view's are applied when it's
+    /// shown, a shown view's once their index is built), and its filters.
+    pub(super) fn view_lines(&self, facts: &mut [crate::views::ViewFacts], cx: &App) {
+        use crate::views::{LineOf, same_filters, view_line};
+        let Load::Open { summary, views, .. } = &self.load else {
+            return;
+        };
+        for view in facts {
+            let of = if view.reading {
+                LineOf::Reading
+            } else if view.error.is_some() {
+                LineOf::Failed
+            } else {
+                let Some((table, controller)) = self.view_parts(view.id) else {
+                    continue;
+                };
+                let applied = if view.current {
+                    (self.filtering.is_none()).then_some(&self.rows_applied)
+                } else {
+                    views
+                        .get(view.id)
+                        .and_then(|slot| slot.payload.parked.as_ref())
+                        .map(|parked| &parked.rows_applied)
+                };
+                let counted = applied
+                    .is_some_and(|applied| same_filters(applied, controller.filters()))
+                    .then(|| table.read(cx).rows());
+                let own = controller.filters().len();
+                match controller.of() {
+                    Some(crate::view::Of::Grouping(grouping)) => LineOf::Groups {
+                        groups: counted,
+                        own,
+                        made_with: &grouping.filters,
+                    },
+                    Some(crate::view::Of::AllRows { filters, .. }) => LineOf::AllRows {
+                        rows: counted,
+                        file: summary.rows,
+                        filters: own,
+                        groups_kept: filters,
+                    },
+                    None => LineOf::Rows {
+                        rows: counted,
+                        file: summary.rows,
+                        filters: own,
+                    },
+                }
+            };
+            view.line = view_line(&of, view.renamed);
+        }
+    }
+
     /// View `id`'s table and controller, shown or parked.
     pub(super) fn view_parts(&self, id: ViewId) -> Option<(&Entity<RowTable>, &Controller)> {
         let Load::Open {

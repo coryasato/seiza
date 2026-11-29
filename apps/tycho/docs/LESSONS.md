@@ -576,3 +576,12 @@ No results note: Tycho records no measurements.
 - **The engine's filter job had no background lane:** "Show all rows" as a task needed its `CREATE` sent behind page reads, the engine's first opt-in for that (`FilterJob::in_background`).
 - **A grouping by orbit filtered `count > 1000` kept 5 of 10 groups and 70,699 of 71,431 rows:** the file's long tail is a few orbits, so "Show all rows" of the big groups is nearly the file, which is why it's a task and not a filter.
 
+## M17 part C: the views list, in the DOM (2026-11-28)
+
+No results note: Tycho records no measurements.
+
+**Surprises:**
+- **The dropdown's second line wasn't published:** Views 2 draws each view's rows or groups and filters under its name, but the views' facts carried only names; the line is written in Rust from each view's table and controller, parked or shown, so the page writes no word of it.
+- **A grouping leaves the command bar open:** it answers as a question does (`asking`, then `answer`), so the bar stays on its answer after `group`, and a check that types the next command must close it first. Whether it closes once the view opens is the task component's (Task 1).
+- **Firefox's smoke fails on master too:** a hydration mismatch on the first screen's input (`caret-color: transparent` on it before React hydrates), 3 of 3 on the dev server, so the views list didn't cause it.
+

@@ -56,6 +56,9 @@ export interface ViewFacts {
   id: number;
   /** As the list draws it: cut at 40 characters, a number never cut. */
   name: string;
+  /** The number `name` ends with (`by orbit 2`), kept whole where the
+   *  list is narrow. */
+  number: number | null;
   kind: 'rows' | 'group';
   /** All rows: never renamed or closed. */
   fixed: boolean;
@@ -67,6 +70,9 @@ export interface ViewFacts {
   error: string | null;
   /** A task is reading its rows. */
   reading: boolean;
+  /** Under its name where the list has room: `10 groups · from
+   *  object_type = Payload`, `29,118 of 71,431 rows · 1 filter`. */
+  line: string;
 }
 
 /** A slow task (`crate/src/task.rs`, `TaskFacts`). */
