@@ -144,7 +144,9 @@ impl Marks {
 /// (`Workbench::panel`). Shared, so a frame's copy is a pointer's.
 #[derive(Clone)]
 struct PanelWritten {
-    key: (bool, crate::profile::PanelKey),
+    /// Whether a file is open and its shown view is of the file's own
+    /// rows (a lead to duplicates only there), and the profiles' key.
+    key: ((bool, bool), crate::profile::PanelKey),
     profiles: Rc<[crate::panel::PanelProfile]>,
     null_shares: Rc<std::collections::BTreeMap<String, String>>,
 }
@@ -2439,7 +2441,8 @@ impl Workbench {
         #[cfg(not(target_family = "wasm"))]
         let now = 0.0;
         let open = matches!(self.load, Load::Open { .. });
-        let key = (open, self.profiling.panel_key(now));
+        let own_rows = matches!(&self.load, Load::Open { view, .. } if view.of().is_none());
+        let key = ((open, own_rows), self.profiling.panel_key(now));
         if let Some(written) = &*self.panel_written.borrow()
             && written.key == key
         {
@@ -2465,6 +2468,9 @@ impl Workbench {
             return std::rc::Rc::from([]);
         };
         let footer = self.profiling.footer_nulls();
+        // `duplicates` reads a view of the file's own rows: in a grouped
+        // view, or a view of a grouping's rows, it's refused, so no lead.
+        let own_rows = view.of().is_none();
         self.profiling
             .facts(now)
             .iter()
@@ -2473,7 +2479,11 @@ impl Workbench {
                     .columns()
                     .iter()
                     .find(|column| column.name == facts.column)?;
-                Some(crate::panel::PanelProfile::of(facts, column, &footer))
+                let mut profile = crate::panel::PanelProfile::of(facts, column, &footer);
+                if !own_rows {
+                    profile.lead = None;
+                }
+                Some(profile)
             })
             .collect()
     }

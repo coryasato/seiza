@@ -34,6 +34,9 @@ export interface App {
    *  count each `functions[i]` of column `of[i]`; null with no file open,
    *  no key, or what the grammar hasn't. */
   group_line(keys: Uint32Array, periods: string[], functions: string[], of: Uint32Array): string | null;
+  /** At once: the duplicates form's command, `duplicates` of the columns
+   *  `keys` (their indices); null with no file open or no column. */
+  duplicates_line(keys: Uint32Array): string | null;
   /** At once: what Enter would do with `text` read whole (an editor's
    *  line), its refusal said where the bar would hold it back. */
   line_preview(text: string): Completion['preview'];

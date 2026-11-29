@@ -11,7 +11,11 @@
  * it, focus back on its row. Its foot holds Filter, Sort, Hide, and More,
  * which opens the column's whole menu (`menus.tsx`), so a keyboard reaches
  * every item from the list (`docs/DECISIONS.md`, "Scope", 2026-11-27). A
- * screen reader hears its stage change once, through a live region. The
+ * screen reader hears its stage change once, through a live region. A
+ * text column's, once every row in view is read, leads to duplicates
+ * above its foot (the Grouping page's lead board): "87 values repeat ·
+ * find duplicates", which runs `duplicates` on the column, or a muted
+ * line saying none repeat (`docs/DECISIONS.md`, "Scope", 2026-11-29). The
  * head's "Show and hide columns" button opens Columns 4's list as a
  * dropdown under it.
  *
@@ -258,6 +262,23 @@ function Profile({ id, column, profile, unsortable, row }: { id: string; column:
         ))}
       </dl>
       {profile?.note && <span className="-mt-1 text-[10.5px] text-foreground-subtle">{profile.note}</span>}
+      {profile?.lead &&
+        (profile.lead.repeats ? (
+          <button
+            type="button"
+            data-lead
+            onClick={() => act(`duplicates ${column.typed}`)}
+            className="flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[5px] border border-accent pr-1.5 pl-2 text-left text-[11.5px] font-medium text-accent outline-none hover:bg-accent-tint focus-visible:shadow-[0_0_0_2px_var(--accent)]"
+          >
+            <Icon name="search" size={12} />
+            <span className="min-w-0 flex-1 truncate">{profile.lead.text}</span>
+            <Icon name="chevr" size={11} />
+          </button>
+        ) : (
+          <span data-lead className="-mt-1 text-[10.5px] text-foreground-subtle">
+            {profile.lead.text}
+          </span>
+        ))}
       <div className="flex gap-1.5">
         {column.hidden ? (
           <FootButton icon="eye" label="Show" onPress={() => act(`show ${column.typed}`)} />

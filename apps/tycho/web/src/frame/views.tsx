@@ -16,9 +16,8 @@
  *   row with its line (Views 2); at a phone the button in the file's place,
  *   its dropdown headed by the file's facts (Views at a phone).
  * - **"+"** (Views 5): "Group or pivot this view…" opens the group editor
- *   (`group.tsx`), "Find duplicates…" the command bar on `duplicates `
- *   until the editor's duplicates form (`docs/DECISIONS.md`, "Scope",
- *   2026-11-28 and 2026-11-29),
+ *   (`group.tsx`), "Find duplicates…" its duplicates form
+ *   (`docs/DECISIONS.md`, "Scope", 2026-11-28 and 2026-11-29),
  *   "Duplicate this view", and "New view of all rows". The dropdown's "New
  *   view" opens the same menu.
  *
@@ -30,7 +29,7 @@
 import { Menu } from '@base-ui/react/menu';
 import { Popover } from '@base-ui/react/popover';
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
-import { canvasKeys, openBarWith, viewCalls } from './core.ts';
+import { canvasKeys, viewCalls } from './core.ts';
 import { openGroupEditor } from './group.tsx';
 import { Icon, type IconName } from './icons.tsx';
 import type { FrameState, ViewFacts } from './state.ts';
@@ -235,7 +234,7 @@ export function PlusMenu({ state, label, className, children, acted }: { state: 
   const trigger = useRef<HTMLButtonElement | null>(null);
   const items: { icon: IconName; head: string; sub: string; focus: 'bar' | 'table'; run: () => void }[] = [
     { icon: 'group', head: 'Group or pivot this view…', sub: 'A new table: one row for each value of a column', focus: 'bar', run: () => openGroupEditor(null, trigger.current) },
-    { icon: 'search', head: 'Find duplicates…', sub: 'The values of a column that appear more than once', focus: 'bar', run: () => openBarWith('duplicates ') },
+    { icon: 'search', head: 'Find duplicates…', sub: 'The values of a column that appear more than once', focus: 'bar', run: () => openGroupEditor(null, trigger.current, 'duplicates') },
     { icon: 'copy', head: 'Duplicate this view', sub: 'The same rows, to filter or sort another way', focus: 'table', run: () => current && viewCalls.duplicate(current.id) },
     { icon: 'rows', head: 'New view of all rows', sub: "No filters, the file's own order", focus: 'table', run: () => viewCalls.fresh() },
   ];

@@ -10,6 +10,7 @@ import init, {
   filter_line,
   filter_bins,
   group_line,
+  duplicates_line,
   group_periods,
   group_words,
   line_preview,
@@ -124,6 +125,7 @@ const hydrate = () => {
     filter_line: (column, op, values) => filter_line(column, op, values) ?? null,
     filter_bins: (column, op, values) => filter_bins(column, op, values) ?? null,
     group_line: (keys, periods, functions, of) => group_line(keys, periods, functions, of) ?? null,
+    duplicates_line: (keys) => duplicates_line(keys) ?? null,
     // Typed by the crate (`group_editor::PeriodWords`, `EditorWords`).
     line_preview: (text) => line_preview(text) as Completion['preview'],
     group_periods: (column) => group_periods(column) as PeriodWords[] | null,

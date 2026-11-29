@@ -277,6 +277,11 @@ export interface PanelProfile {
   topLine: string | null;
   figures: { label: string; value: string }[];
   note: string | null;
+  /** A text column's lead to duplicates once every row in view is read:
+   *  "87 values repeat · find duplicates", a button running `duplicates`
+   *  on the column (`repeats`), or "No value repeats in the 29,118 rows in
+   *  view", a muted line. */
+  lead: { text: string; repeats: boolean } | null;
   /** The filter editor's line under its bars or checklist: "from the
    *  profile of the 29,118 rows in view". */
   previewLine: string;
@@ -347,6 +352,9 @@ export interface GroupWords {
   functions: { function: string; label: string; takes: ColumnType[] }[];
   /** "Reads the 29,118 rows in view, and opens as a view of its own." */
   reads: string;
+  /** The duplicates form's: "Reads the 29,118 rows in view and answers in
+   *  the log; the values that repeat open as a view of their own." */
+  repeats: string;
 }
 
 /** What `App.complete` returns (`crate/src/command/complete.rs`). */

@@ -738,16 +738,14 @@ impl Workbench {
         let shown_refs: Vec<&str> = shown.iter().map(String::as_str).collect();
         let (table, stored) = match outcome {
             Ok(Outcome::Stored { table, stored }) => (table, stored),
-            Ok(Outcome::Filtered(_)) => return,
+            // A grouping's task answers with what it stored, never an
+            // index: said all the same, so the entry never waits on.
+            Ok(Outcome::Filtered(_)) => {
+                return self.duplicates_failed(entry, ask, "its answer wasn't a grouping", cx);
+            }
             Err(why) => {
-                let why = format!(
-                    "Couldn't find them: {}.",
-                    why.unwrap_or_else(|| "it stopped".into())
-                        .trim_end_matches('.')
-                );
-                self.log.settle(entry, Reply::Error(why.clone()));
-                self.say_for(ask, "refused", why, true, cx);
-                return;
+                let why = why.unwrap_or_else(|| "it stopped".into());
+                return self.duplicates_failed(entry, ask, &why, cx);
             }
         };
         let stored_table = Rc::new(Stored {
@@ -765,8 +763,9 @@ impl Workbench {
             self.say_for(ask, "answer", words, false, cx);
             return;
         }
-        let Ok(columns) = grouping.columns(&file_columns) else {
-            return;
+        let columns = match grouping.columns(&file_columns) {
+            Ok(columns) => columns,
+            Err(why) => return self.duplicates_failed(entry, ask, &why.to_string(), cx),
         };
         let base = crate::views::duplicates_name(
             &grouping
@@ -776,7 +775,7 @@ impl Workbench {
                 .collect::<Vec<_>>(),
         );
         let Some((_, file)) = self.file_parts(cx) else {
-            return;
+            return self.duplicates_failed(entry, ask, "the file's rows aren't open", cx);
         };
         let grouping_keys = grouping.keys.len();
         let mut view = Controller::made_of(
@@ -861,6 +860,15 @@ impl Workbench {
 
     /// The bar's answer under command `ask`'s number, as a question's
     /// answer comes after its command.
+    /// `duplicates`' entry settled as an error, and said in a bar still
+    /// open on it: "Couldn't find them: …". Every way it ends without its
+    /// answer goes through here, so its entry never waits on.
+    fn duplicates_failed(&mut self, entry: u32, ask: u32, why: &str, cx: &mut Context<Self>) {
+        let why = format!("Couldn't find them: {}.", why.trim_end_matches('.'));
+        self.log.settle(entry, Reply::Error(why.clone()));
+        self.say_for(ask, "refused", why, true, cx);
+    }
+
     fn say_for(
         &mut self,
         ask: u32,

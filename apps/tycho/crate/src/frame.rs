@@ -789,6 +789,19 @@ mod web {
         })
     }
 
+    /// The group editor's duplicates form's command
+    /// (`crate::command::duplicates_editor_line`): `duplicates` of the
+    /// columns `keys` (their indices); null with no file open or no
+    /// column. At once, as `group_line` is.
+    #[wasm_bindgen]
+    pub fn duplicates_line(keys: Vec<u32>) -> Option<String> {
+        CATALOG.with_borrow(|catalog| {
+            let view = &catalog.as_ref()?.view;
+            let keys: Vec<usize> = keys.iter().map(|&column| column as usize).collect();
+            crate::command::duplicates_editor_line(view.columns(), &keys)
+        })
+    }
+
     /// What Enter would do with `text` read whole (`crate::command::verdict`):
     /// an editor's line, made whole, whose refusal is said rather than held
     /// back as the bar's is while its last name is typed. At once.

@@ -378,14 +378,16 @@ fn number(value: f64) -> String {
 }
 
 /// A text column's figures and its most common values from `rows` (a
-/// relation of `v`), grouped once.
+/// relation of `v`), grouped once, and how many of its values repeat
+/// (`repeated`, the null group among them as `duplicates` counts it).
 fn values_sql(rows: &str) -> String {
     format!(
         "WITH g AS MATERIALIZED (SELECT v, count(*) AS c FROM ({rows}) GROUP BY v), \
          a AS (SELECT CAST(coalesce(sum(c), 0) AS BIGINT) AS n, \
-         CAST(coalesce(sum(c) FILTER (v IS NOT NULL), 0) AS BIGINT) AS present, count(v) AS distinct_values FROM g), \
+         CAST(coalesce(sum(c) FILTER (v IS NOT NULL), 0) AS BIGINT) AS present, count(v) AS distinct_values, \
+         count(*) FILTER (c > 1) AS repeated FROM g), \
          t AS (SELECT v, c FROM g WHERE v IS NOT NULL ORDER BY c DESC, v LIMIT {TOP}) \
-         SELECT a.n, a.present, a.distinct_values, t.v, t.c FROM a LEFT JOIN t ON true ORDER BY t.c DESC, t.v"
+         SELECT a.n, a.present, a.distinct_values, t.v, t.c, a.repeated FROM a LEFT JOIN t ON true ORDER BY t.c DESC, t.v"
     )
 }
 
@@ -443,6 +445,11 @@ pub struct Profile {
     pub mean: Option<String>,
     pub median: Option<String>,
     pub distinct: Option<Distinct>,
+    /// A text or boolean column's values that appear in more than one row,
+    /// null among them as `duplicates` groups it (the profile's lead to
+    /// duplicates, `docs/DECISIONS.md`, "Scope", 2026-11-28): known only
+    /// once every row in view is read, never from a sample.
+    pub repeated: Option<u64>,
     pub shape: Option<Shape>,
     /// The stage the shape came from: a sample's bars stay while every
     /// row's figures are in and its bins are still being read.
@@ -531,6 +538,7 @@ impl FooterColumn {
             mean: None,
             median: None,
             distinct: None,
+            repeated: None,
             shape: None,
             shape_stage: None,
             span: None,
@@ -621,6 +629,7 @@ fn read_figures(result: &QueryResult, row: usize, stage: Stage) -> Result<Profil
         mean: text(result, row, 5),
         median: text(result, row, 6),
         distinct: Some(Distinct::Exact(count(result, row, 7)?)),
+        repeated: None,
         shape: None,
         shape_stage: None,
         span: None,
@@ -645,7 +654,8 @@ fn read_numeric(result: &QueryResult, stage: Stage) -> Result<Profile, Unreadabl
 }
 
 /// A text column's figures and common values (`n`, `present`, `distinct`,
-/// `v`, `c`): a row a value, or one with none.
+/// `v`, `c`, `repeated`): a row a value, or one with none. A sample's
+/// `repeated` is left unread: its counts can't say a value repeats.
 fn read_values(result: &QueryResult, stage: Stage) -> Result<Profile, Unreadable> {
     if result.num_rows() == 0 {
         return Err(Unreadable("no figures".into()));
@@ -668,6 +678,10 @@ fn read_values(result: &QueryResult, stage: Stage) -> Result<Profile, Unreadable
         mean: None,
         median: None,
         distinct: Some(Distinct::Exact(count(result, 0, 2)?)),
+        repeated: match stage {
+            Stage::Exact => Some(count(result, 0, 5)?),
+            _ => None,
+        },
         shape: Some(Shape::Top(top)),
         shape_stage: Some(stage),
         span: None,
@@ -1901,6 +1915,7 @@ mod tests {
             ("distinct_values", ints(&[1])),
             ("v", strings(&[Some("x")])),
             ("c", ints(&[100])),
+            ("repeated", ints(&[1])),
         ]);
         let exact = due.iter().find(|due| due.column.is_some()).unwrap();
         profiling.answer(exact, &columns, Ok(values));
@@ -2315,11 +2330,14 @@ mod tests {
             ("distinct_values", ints(&[9, 9])),
             ("v", strings(&[Some("Low Earth"), Some("Geosynchronous")])),
             ("c", ints(&[26_382, 1_364])),
+            ("repeated", ints(&[10, 10])),
         ]);
         let (profile, range) = read_exact(&orbit, &values).unwrap();
         assert_eq!(range, None);
         assert_eq!(profile.nulls, Some(83));
         assert_eq!(profile.distinct, Some(Distinct::Exact(9)));
+        // The null group repeats too, as `duplicates` counts it.
+        assert_eq!(profile.repeated, Some(10));
         assert_eq!(
             profile.shape,
             Some(Shape::Top(vec![
@@ -2334,9 +2352,11 @@ mod tests {
             ("distinct_values", ints(&[0])),
             ("v", strings(&[None])),
             ("c", Arc::new(Int64Array::from(vec![None::<i64>]))),
+            ("repeated", ints(&[1])),
         ]);
         let (profile, _) = read_exact(&orbit, &empty).unwrap();
         assert_eq!(profile.nulls, Some(5));
+        assert_eq!(profile.repeated, Some(1));
         assert_eq!(profile.shape, Some(Shape::Top(Vec::new())));
     }
 
@@ -2426,6 +2446,7 @@ mod tests {
                 ("distinct_values", ints(&[46, 46])),
                 ("v", strings(&[Some("LEO/I"), Some("GEO/S")])),
                 ("c", ints(&[40_000, 2_000])),
+                ("repeated", ints(&[46, 46])),
             ])),
         );
         let lines = profiling.lines(&columns);

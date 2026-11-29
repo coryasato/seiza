@@ -1,6 +1,6 @@
 //! The group editor's words (Grouping 4): a key's periods as its list
 //! reads them, the values a grouping shows beside its count, and what the
-//! editor reads. The page draws them and writes no word of its own; the
+//! editor reads, in its grouping form and its duplicates form. The page draws them and writes no word of its own; the
 //! command its fields make is `command::group_editor_line`.
 
 use seiza_duckdb::sql::ColumnInfo;
@@ -163,13 +163,28 @@ pub fn reads(rows: Option<u64>) -> String {
     }
 }
 
+/// What the duplicates form says it reads, `rows` the rows in view where
+/// they're counted: `duplicates` answers in the log, and opens a view only
+/// if some repeat.
+pub fn repeats_reads(rows: Option<u64>) -> String {
+    let rows = match rows {
+        Some(1) => "the 1 row in view".into(),
+        Some(rows) => format!("the {} rows in view", format_count(rows)),
+        None => "the rows in view".into(),
+    };
+    format!(
+        "Reads {rows} and answers in the log; the values that repeat open as a view of their own."
+    )
+}
+
 /// The editor's words for the view shown: its values' functions, what it
-/// reads, and the count's row.
+/// reads, and the count's row; `repeats`, what its duplicates form reads.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EditorWords {
     pub count: &'static str,
     pub functions: Vec<FunctionWords>,
     pub reads: String,
+    pub repeats: String,
 }
 
 impl EditorWords {
@@ -178,6 +193,7 @@ impl EditorWords {
             count: COUNT_WORDS,
             functions: functions(),
             reads: reads(rows),
+            repeats: repeats_reads(rows),
         }
     }
 }
@@ -254,6 +270,14 @@ mod tests {
         assert_eq!(
             reads(Some(29_118)),
             "Reads the 29,118 rows in view, and opens as a view of its own."
+        );
+        assert_eq!(
+            repeats_reads(Some(29_118)),
+            "Reads the 29,118 rows in view and answers in the log; the values that repeat open as a view of their own."
+        );
+        assert_eq!(
+            repeats_reads(None),
+            "Reads the rows in view and answers in the log; the values that repeat open as a view of their own."
         );
     }
 }

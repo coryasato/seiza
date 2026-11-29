@@ -448,6 +448,24 @@ pub fn group_editor_line(
     Some(group_line(&keys, &summaries))
 }
 
+/// The command the group editor's duplicates form makes of its columns
+/// (indices into `columns`): `duplicates name, orbit`, each name quoted
+/// where it needs to be. None with no column, or one `columns` doesn't
+/// have.
+pub fn duplicates_editor_line(
+    columns: &[seiza_duckdb::sql::ColumnInfo],
+    keys: &[usize],
+) -> Option<String> {
+    if keys.is_empty() {
+        return None;
+    }
+    let names = keys
+        .iter()
+        .map(|&column| Some(Name::bare(columns.get(column)?.name.clone())))
+        .collect::<Option<Vec<_>>>()?;
+    Some(format!("duplicates {}", listed(&names)))
+}
+
 /// A value as a command writes it: text quoted where it needs to be
 /// ([`quote`]), a number or a boolean as JSON writes it.
 pub fn value_written(value: &Value) -> String {
@@ -2320,6 +2338,29 @@ mod tests {
         assert_eq!(line(&[(3, None)], &[]), None);
         assert_eq!(line(&[(0, Some("decade"))], &[]), None);
         assert_eq!(line(&[(1, None)], &[("mode", 2)]), None);
+    }
+
+    #[test]
+    fn the_duplicates_forms_lines_read_back_as_its_columns() {
+        let columns = [
+            seiza_duckdb::sql::ColumnInfo::new("name", "VARCHAR"),
+            seiza_duckdb::sql::ColumnInfo::new("mass kg", "DOUBLE"),
+            seiza_duckdb::sql::ColumnInfo::new("weight(kg)", "DOUBLE"),
+        ];
+        let line = |keys: &[usize]| duplicates_editor_line(&columns, keys);
+        assert_eq!(line(&[0]).as_deref(), Some("duplicates name"));
+        let both = line(&[0, 1, 2]).unwrap();
+        assert_eq!(both, r#"duplicates name, "mass kg", "weight(kg)""#);
+        assert_eq!(
+            typed(&both),
+            Step::Duplicates(vec![
+                Name::bare("name"),
+                Name::bare("mass kg"),
+                Name::bare("weight(kg)")
+            ])
+        );
+        assert_eq!(line(&[]), None);
+        assert_eq!(line(&[3]), None);
     }
 
     #[test]

@@ -49,6 +49,8 @@ pub struct PanelProfile {
     pub figures: Vec<Figure>,
     /// A line under the figures: a sample's every value different.
     pub note: Option<String>,
+    /// A text column's lead to duplicates, once every row in view is read.
+    pub lead: Option<Lead>,
     /// The filter editor's line under its bars or its checklist: "from
     /// the profile of the 29,118 rows in view", a sample's "from a 0.48%
     /// sample · reading every row…" (one line under the bars), or, with no shape
@@ -61,6 +63,44 @@ pub struct PanelProfile {
     /// most first, once every row in view is read: the filter editor's
     /// checklist (Filter 2). None for a column with more, or before.
     pub values: Option<Vec<TopShown>>,
+}
+
+/// A text column's lead to duplicates (the Grouping page's lead board;
+/// `docs/DECISIONS.md`, "Scope", 2026-11-28 and 2026-11-29): how many of
+/// its values repeat, counted as `duplicates` counts them, its null group
+/// among them, so its number is the answer the button runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Lead {
+    /// "87 values repeat · find duplicates", or "No value repeats in the
+    /// 29,118 rows in view".
+    pub text: String,
+    /// Some repeat: the lead is a button that runs `duplicates` on the
+    /// column; else a muted line.
+    pub repeats: bool,
+}
+
+impl Lead {
+    /// From an exact profile's `repeated` of its `rows`.
+    fn of(repeated: u64, rows: u64) -> Self {
+        match repeated {
+            0 => Self {
+                text: format!(
+                    "No value repeats in the {} row{} in view",
+                    format_count(rows),
+                    if rows == 1 { "" } else { "s" }
+                ),
+                repeats: false,
+            },
+            1 => Self {
+                text: "1 value repeats · find duplicates".into(),
+                repeats: true,
+            },
+            n => Self {
+                text: format!("{} values repeat · find duplicates", format_count(n)),
+                repeats: true,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -117,6 +157,7 @@ impl PanelProfile {
             top_line: None,
             figures: Vec::new(),
             note: None,
+            lead: None,
             preview_line: String::new(),
             preview_range: None,
             values: None,
@@ -197,6 +238,20 @@ impl PanelProfile {
                     })
                     .collect(),
             );
+        }
+        // Never from a sample, whose counts can't say a value repeats, nor
+        // of no rows. Only a VARCHAR's: the profile groups any other text
+        // kind's values cast to text, and two that differ as `duplicates`
+        // groups them can print alike (or the reverse: an INTERVAL's
+        // `1 day` and `24 hours`), so the count could miss its answer.
+        if kind == Kind::Text
+            && column.data_type == "VARCHAR"
+            && facts.failed.is_none()
+            && let Some(profile) =
+                profile.filter(|profile| profile.stage == Stage::Exact && profile.rows > 0)
+            && let Some(repeated) = profile.repeated
+        {
+            view.lead = Some(Lead::of(repeated, profile.rows));
         }
         let footer = footer_nulls.get(&column.name).map(|(nulls, _)| *nulls);
         view.figures.push(Figure {
@@ -561,6 +616,7 @@ mod tests {
             mean: Some("62.87341234".into()),
             median: Some("53.22".into()),
             distinct: Some(Distinct::Exact(2369)),
+            repeated: None,
             shape: Some(Shape::Bins(vec![1; 20])),
             shape_stage: Some(stage),
             span: None,
@@ -604,6 +660,7 @@ mod tests {
             mean: None,
             median: None,
             distinct: None,
+            repeated: None,
             shape: None,
             shape_stage: None,
             span: None,
@@ -715,6 +772,7 @@ mod tests {
             mean: None,
             median: None,
             distinct: Some(Distinct::Exact(9)),
+            repeated: None,
             shape: Some(Shape::Top(values)),
             shape_stage: Some(Stage::Exact),
             span: None,
@@ -750,6 +808,7 @@ mod tests {
             mean: None,
             median: None,
             distinct: Some(Distinct::AllUnique(200_000)),
+            repeated: None,
             shape: Some(Shape::Top(vec![("a".into(), 1)])),
             shape_stage: Some(Stage::Sample(0.5)),
             span: None,
@@ -927,6 +986,62 @@ mod tests {
     }
 
     #[test]
+    fn a_text_columns_profile_leads_to_duplicates_once_every_row_is_read() {
+        let text = ColumnInfo::new("name", "VARCHAR");
+        let profile = |stage: Stage, repeated: Option<u64>| Profile {
+            stage,
+            rows: 29_118,
+            nulls: Some(0),
+            nonfinite: 0,
+            lo: None,
+            hi: None,
+            mean: None,
+            median: None,
+            distinct: Some(Distinct::Exact(28_694)),
+            repeated,
+            shape: Some(Shape::Top(vec![("Molniya-1".into(), 86)])),
+            shape_stage: Some(stage),
+            span: None,
+        };
+        let lead = |profile: Profile, column: &ColumnInfo| {
+            let mut facts = facts(Some(profile), None);
+            facts.column = column.name.clone();
+            PanelProfile::of(&facts, column, &HashMap::new()).lead
+        };
+        // The lead board's.
+        assert_eq!(
+            lead(profile(Stage::Exact, Some(87)), &text),
+            Some(Lead {
+                text: "87 values repeat · find duplicates".into(),
+                repeats: true
+            })
+        );
+        assert_eq!(
+            lead(profile(Stage::Exact, Some(1)), &text).unwrap().text,
+            "1 value repeats · find duplicates"
+        );
+        // None repeat: a line, no button.
+        assert_eq!(
+            lead(profile(Stage::Exact, Some(0)), &text),
+            Some(Lead {
+                text: "No value repeats in the 29,118 rows in view".into(),
+                repeats: false
+            })
+        );
+        // Never from a sample, never of no rows, and only a VARCHAR's.
+        assert_eq!(lead(profile(Stage::Sample(0.5), None), &text), None);
+        let none = Profile {
+            rows: 0,
+            ..profile(Stage::Exact, Some(0))
+        };
+        assert_eq!(lead(none, &text), None);
+        let flag = ColumnInfo::new("name", "BOOLEAN");
+        assert_eq!(lead(profile(Stage::Exact, Some(2)), &flag), None);
+        let span = ColumnInfo::new("name", "INTERVAL");
+        assert_eq!(lead(profile(Stage::Exact, Some(2)), &span), None);
+    }
+
+    #[test]
     fn a_text_column_with_few_values_has_them_all_for_the_checklist() {
         let text = ColumnInfo::new("orbit", "VARCHAR");
         let values: Vec<(String, u64)> = (0..9).map(|i| (format!("v{i}"), 100 - i)).collect();
@@ -940,6 +1055,7 @@ mod tests {
             mean: None,
             median: None,
             distinct: Some(distinct),
+            repeated: None,
             shape: Some(Shape::Top(values)),
             shape_stage: Some(stage),
             span: None,
