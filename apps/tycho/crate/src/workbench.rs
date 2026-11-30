@@ -971,8 +971,13 @@ impl Workbench {
                         if let Some(filtering) = parked.filtering {
                             filtering.stop();
                         }
+                        let unshown = parked.finished.and_then(viewing::Finished::index);
                         parked.table.update(cx, |table, cx| {
-                            table.delegate_mut().view_mut().close();
+                            let view = table.delegate_mut().view_mut();
+                            if let Some(index) = unshown {
+                                view.discard(index);
+                            }
+                            view.close();
                             table.close(cx);
                         });
                     }

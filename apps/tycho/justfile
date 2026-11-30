@@ -198,3 +198,13 @@ filter url="http://localhost:5173/" *args:
 # for the release build; --only names browsers.
 profile url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/profile.ts {{url}} {{args}}
+
+# DuckDB's memory across a session on the ~1 GB Parquet file, in Chromium,
+# by hand (`just tycho drop-files x27.parquet` builds it): filters,
+# groupings, "Show all rows", `duplicates`, and views made, closed, and
+# stopped mid-way; then no table left, no write transaction left open, the
+# memory the budget counts back near its start, and a filter running, its
+# index compressed. Against the dev server by default; pass the preview's
+# URL for the release build, and another Parquet file's path to read it.
+memory url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/memory.ts {{url}} {{args}}

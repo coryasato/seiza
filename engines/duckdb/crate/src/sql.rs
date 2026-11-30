@@ -22,6 +22,15 @@ impl ColumnInfo {
     }
 }
 
+/// The memory DuckDB holds and can't let go of, in bytes (one row,
+/// `bytes`): what a host's budget counts. All of `duckdb_memory()` but the
+/// external file cache, the bytes DuckDB keeps of the files it has read:
+/// DuckDB evicts those when it needs the room, and they only grow as a
+/// file is read (163 MiB after every column of a 1 GB Parquet file), so a
+/// budget that counted them would fill up from reading alone
+/// (`docs/DECISIONS.md`, "Table source").
+pub const MEMORY_SQL: &str = "SELECT sum(memory_usage_bytes)::BIGINT AS bytes FROM duckdb_memory() WHERE tag <> 'EXTERNAL_FILE_CACHE'";
+
 /// `text` as a SQL string literal.
 pub fn string_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))

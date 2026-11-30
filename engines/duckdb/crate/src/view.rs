@@ -31,7 +31,7 @@ use seiza_tall_table::{PageError, PageLoad, TallTableDelegate};
 
 use crate::EngineError;
 use crate::arrow::{QueryResult, Value};
-use crate::sql::{column, keep_case, quote_identifier, string_literal};
+use crate::sql::{MEMORY_SQL, column, keep_case, quote_identifier, string_literal};
 use crate::tall_table::{PageQuery, ParquetFile};
 
 /// The row number's column in [`RowSource::numbered_sql`]'s relation, and
@@ -191,9 +191,6 @@ pub struct ViewSettings {
     /// DuckDB's memory past which nothing more is built.
     pub memory_budget: u64,
 }
-
-/// DuckDB's memory, in bytes.
-pub const MEMORY_SQL: &str = "SELECT sum(memory_usage_bytes)::BIGINT AS bytes FROM duckdb_memory()";
 
 /// A filter's index, built ([`ViewRows::filter_job`]) and not yet given to
 /// the view ([`ViewRows::set_filter`]).
@@ -357,6 +354,12 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         if let Some(old) = std::mem::replace(&mut self.filter, filter) {
             drop_table(&self.runner, &old.table);
         }
+    }
+
+    /// Drops an index built ([`ViewRows::filter_job`]) that the view will
+    /// never be given: its view closed first.
+    pub fn discard(&self, filtered: Filtered) {
+        drop_table(&self.runner, &filtered.table);
     }
 
     /// Drops what the view built, its filter's index and its sort's copy
@@ -682,7 +685,7 @@ impl<R: Runner> FilterJob<R> {
     }
 }
 
-/// DuckDB's memory, read with [`MEMORY_SQL`].
+/// The memory DuckDB holds, read with [`MEMORY_SQL`].
 async fn read_memory<R: Runner>(runner: &R) -> Result<u64, String> {
     let (_, answer) = runner.query(MEMORY_SQL);
     let answer = answer.await.map_err(|error| error.to_string())?;
@@ -1432,6 +1435,15 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(none.rows(), 0);
+    }
+
+    #[test]
+    fn an_index_never_given_to_the_view_is_dropped() {
+        let fake = Fake::default();
+        let view = view(&fake);
+        let index = filtered(&fake, &view, 7);
+        view.discard(index);
+        assert_eq!(fake.sent().last().unwrap(), "DROP TABLE IF EXISTS view.v0");
     }
 
     #[test]

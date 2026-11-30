@@ -365,12 +365,26 @@ class Lanes {
   }
 }
 
+/** What a canceled query's connection runs so DuckDB rolls it back
+ *  (`runQuery`): any statement does. */
+const ROLL_BACK_CANCELED = 'SELECT 1';
+
 /**
  * Runs one query on its own connection, so queries can interleave and each
  * can be cancelled alone. DuckDB-Wasm executes a pending query in slices
  * (`pollPendingQuery`); a cancel lands between two slices, and `between`
  * runs before the first and between each two (a background query waits
  * there).
+ *
+ * A canceled query's connection runs one more statement before it's
+ * closed. DuckDB-Wasm 1.32.0's `cancelPendingQuery` drops the pending
+ * result and leaves the query's transaction open, and `disconnect` doesn't
+ * end it: a canceled `CREATE TABLE … AS` then holds a write transaction
+ * on its database for the rest of the session, under which nothing there is
+ * checkpointed, so every later table is stored uncompressed and none is
+ * freed when it's dropped. The connection's next statement makes DuckDB
+ * clean up the canceled one first, rolling it back (`docs/DECISIONS.md`,
+ * "Engine and bridge").
  */
 async function runQuery(db: AsyncDuckDB, sql: string, signal: AbortSignal, between: () => Promise<void>): Promise<Uint8Array> {
   await between();
@@ -400,6 +414,8 @@ async function runQuery(db: AsyncDuckDB, sql: string, signal: AbortSignal, betwe
     return concat(chunks);
   } finally {
     signal.removeEventListener('abort', onAbort);
+    // Posted before the disconnect, and the worker takes messages in order.
+    if (signal.aborted) void db.runQuery(conn, ROLL_BACK_CANCELED).catch(() => {});
     void db.disconnect(conn).catch(() => {});
   }
 }

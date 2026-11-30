@@ -64,7 +64,7 @@ pub(super) struct Running {
     entry: u32,
     ask: u32,
     cancel: Cancel,
-    _task: Task<()>,
+    task: Task<()>,
 }
 
 enum Cancel {
@@ -104,7 +104,15 @@ impl Running {
                 }
                 drop(engine.query(&format!("DROP TABLE IF EXISTS {table}")).1);
             }
-            Cancel::Filter(handle) => handle.cancel(),
+            Cancel::Filter(handle) => {
+                handle.cancel();
+                // Left to run to its end, as a view's own index is
+                // (`Filtering::stop`): a cancel that lands after DuckDB
+                // finished the `CREATE` still builds the index, and only
+                // the job, once it answers, drops it. Its answer finds its
+                // task gone (`task_ended`).
+                self.task.detach();
+            }
         }
     }
 }
@@ -590,7 +598,7 @@ impl Workbench {
             entry,
             ask,
             cancel,
-            _task: task,
+            task,
         });
         self.publish_views();
         cx.notify();

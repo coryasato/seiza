@@ -73,6 +73,15 @@ pub(super) struct Finished {
     pub(super) entries: super::Waiting,
 }
 
+#[cfg(target_family = "wasm")]
+impl Finished {
+    /// The index it built, for a view closed before it was shown again:
+    /// nothing else drops it in DuckDB.
+    pub(super) fn index(self) -> Option<seiza_duckdb::view::Filtered> {
+        self.result.ok().flatten()
+    }
+}
+
 /// A grouping's table in `tycho_view`: dropped in DuckDB when the last
 /// view reading it goes.
 #[cfg(target_family = "wasm")]
@@ -607,8 +616,10 @@ impl Workbench {
                 counting.extend(filtering.entries.iter().map(|&(id, _)| id));
                 filtering.stop();
             }
+            let mut unshown = None;
             if let Some(finished) = parked.finished {
                 counting.extend(finished.entries.iter().map(|&(id, _)| id));
+                unshown = finished.index();
             }
             for entry in counting {
                 if self
@@ -622,7 +633,11 @@ impl Workbench {
                 }
             }
             parked.table.update(cx, |table, cx| {
-                table.delegate_mut().view_mut().close();
+                let view = table.delegate_mut().view_mut();
+                if let Some(index) = unshown {
+                    view.discard(index);
+                }
+                view.close();
                 table.close(cx);
             });
         }

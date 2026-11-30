@@ -603,8 +603,8 @@ pub fn created_rows(result: &QueryResult) -> Result<u64, String> {
     count(result, column(result, "Count")?)
 }
 
-/// DuckDB's memory, in bytes: asked after each chunk.
-pub const MEMORY_SQL: &str = "SELECT sum(memory_usage_bytes)::BIGINT AS bytes FROM duckdb_memory()";
+/// The memory DuckDB holds, in bytes: asked after each chunk.
+pub use seiza_duckdb::sql::MEMORY_SQL;
 
 /// How much memory DuckDB may hold before a CSV's load stops: 1.5 GiB.
 /// DuckDB-Wasm 1.32.0 (memory limit 3.1 GiB) stops storing rows at ~2.1 GiB
