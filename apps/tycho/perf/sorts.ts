@@ -26,7 +26,7 @@
 // Every sort settles once the shown view is idle, parked ones too
 // (`globalThis.__tychoBuilt`).
 //
-// Usage: node apps/tycho/perf/sorts.ts [url] [file.parquet] [--wait] [--views n]
+// Usage: node apps/tycho/perf/sorts.ts [url] [file.parquet] [--wait] [--views n] [--random [seed] [--rounds n] [--pace ms] [--burst]]
 
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -38,6 +38,11 @@ url.searchParams.set('bench', '');
 const file = process.argv.slice(2).find((arg) => arg.endsWith('.parquet')) ?? join(import.meta.dirname, '../data/drop/asteroids-x3.parquet');
 const wait = process.argv.includes('--wait');
 const most = process.argv.includes('--views') ? Number(process.argv[process.argv.indexOf('--views') + 1]) : 12;
+const random = process.argv.includes('--random');
+const seed = random ? Number(process.argv[process.argv.indexOf('--random') + 1]) || 1 : 0;
+const burst = process.argv.includes('--burst');
+const pace = process.argv.includes('--pace') ? Number(process.argv[process.argv.indexOf('--pace') + 1]) : 2500;
+const rounds = process.argv.includes('--rounds') ? Number(process.argv[process.argv.indexOf('--rounds') + 1]) : 40;
 const TIMEOUT = 60_000;
 const LONG = 300_000;
 const MOD = 'ControlOrMeta';
@@ -46,7 +51,7 @@ const LIST = 'section[aria-label=Views]';
 type CheckGlobal = {
   __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array> };
   __tychoView?: { source: { name: string }; columns: { name: string }[]; sort?: { column: string } | null } | null;
-  __tychoViews?: { views: { id: number; name: string; current: boolean }[]; tasks: unknown[] };
+  __tychoViews?: { views: { id: number; name: string; current: boolean; fixed?: boolean }[]; tasks: unknown[] };
   __tychoWorkbench?: { status?: string | null; notice?: { text?: string } | string | null };
   __tychoBuilt?: { views: Built[] };
 };
@@ -102,6 +107,219 @@ const notice = (page: Page) => page.evaluate(() => document.querySelector('[data
 const views = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.views);
 const shownSort = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoView?.sort?.column ?? null);
 
+// `--random [seed]`, as the owner found it: All rows and five views, each
+// made from the list's New view (a duplicate or a new view of all rows),
+// then `--rounds n` (40) turns of a view shown and sorted by a column at
+// random, each at a random pace, so a sort is often replaced or parked
+// while it builds or waits its turn. Then, once nothing builds:
+// 1. Every table in `tycho_view` is one a view names as built.
+// 2. Every table is stored compressed (its segments persistent), read
+//    before the checkpoint, which would compress it.
+// 3. `CHECKPOINT tycho_view` runs: no write transaction left open.
+// 4. DuckDB's in-memory tables hold no more than the copies the views
+//    name (each at most a whole copy's size, 160 MiB on ×3).
+// 5. No sort was refused for memory: six copies fit the budget.
+// Then Close all leaves no table, and the tables' memory back near none.
+function rng(seed: number): () => number {
+  let state = seed >>> 0 || 1;
+  return () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0) / 2 ** 32;
+  };
+}
+const TABLES_BYTES = "SELECT coalesce(sum(memory_usage_bytes) FILTER (WHERE tag = 'IN_MEMORY_TABLE'), 0)::BIGINT FROM duckdb_memory()";
+const OPEN_TABLES = "SELECT string_agg(table_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_view'";
+const MIB = 2 ** 20;
+async function send(page: Page, sql: string): Promise<string | null> {
+  return page.evaluate(
+    ([sql, id]) =>
+      (globalThis as CheckGlobal).__tychoBridge!.query(sql as string, id as number).then(
+        () => null,
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      ),
+    [sql, nextId++] as const,
+  );
+}
+async function settle(page: Page): Promise<void> {
+  await idle(page);
+  await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoBuilt!.views.every((view) => !view.sorting), null, { timeout: LONG, polling: 500 });
+  await page.waitForTimeout(2000);
+}
+async function show(page: Page, id: number): Promise<void> {
+  await page.click(`#views li[data-view="${id}"] button`);
+  await page.waitForFunction((id) => (globalThis as CheckGlobal).__tychoViews!.views.find((v) => v.current)?.id === id, id, { timeout: TIMEOUT });
+}
+/** Every `CREATE`, `DROP`, and cancel the app sends, with when it answered
+ *  and how: what a sort did, read after the run. */
+function logBuilds(): void {
+  type Call = { at: number; what: string; id?: number; done?: number; outcome?: string };
+  const g = globalThis as unknown as { __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array>; cancel(id: number): void }; __builds: Call[] };
+  g.__builds = [];
+  let bridge: unknown;
+  Object.defineProperty(globalThis, '__tychoBridge', {
+    configurable: true,
+    get: () => bridge,
+    set(given: NonNullable<typeof g.__tychoBridge>) {
+      const { query, cancel } = given;
+      given.query = (sql, id) => {
+        const built = /^(CREATE TABLE tycho_view\.\S+|DROP TABLE IF EXISTS tycho_view\.\S+)/.exec(sql)?.[1];
+        if (!built) return query.call(given, sql, id);
+        const call: Call = { at: performance.now(), what: built.replace(' IF EXISTS', '').replace('tycho_view.', ''), id };
+        g.__builds.push(call);
+        const answer = query.call(given, sql, id);
+        answer.then(
+          () => ((call.done = performance.now()), (call.outcome = 'ok')),
+          (error: unknown) => ((call.done = performance.now()), (call.outcome = String((error as Error)?.message ?? error).slice(0, 80))),
+        );
+        return answer;
+      };
+      given.cancel = (id) => {
+        g.__builds.push({ at: performance.now(), what: `cancel ${id}` });
+        return cancel.call(given, id);
+      };
+      bridge = given;
+    },
+  });
+}
+
+async function randomSession(page: Page, columns: string[], errors: string[]): Promise<void> {
+  const next = rng(seed);
+  const pick = <T,>(list: T[]): T => list[Math.floor(next() * list.length)]!;
+  console.log(`at random (seed ${seed}): All rows and five views, ${rounds} turns`);
+  for (let n = 1; n <= 5; n++) {
+    await page.click(`${LIST} [data-new-view]`);
+    await page.locator('[data-plus-menu] [role=menuitem]').nth(next() < 0.5 ? 2 : 3).click();
+    await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, n + 1, { timeout: TIMEOUT });
+    await page.waitForTimeout(300);
+  }
+  const refused: string[] = [];
+  if (burst) {
+    // As the owner found it: every view sorted in a row, so they queue,
+    // then the shown one sorted by column after column while the others
+    // build, again in each view.
+    const list = await views(page);
+    for (const view of list) {
+      await show(page, view.id);
+      await command(page, `sort ${pick(columns)}`);
+    }
+    for (const view of list) {
+      await show(page, view.id);
+      for (let n = 0; n < 4; n++) {
+        const line = `sort ${pick(columns)}${next() < 0.5 ? ' desc' : ''}`;
+        await command(page, line);
+        await page.waitForTimeout(Math.floor(next() * pace));
+        const said = await notice(page);
+        if (said && !refused.includes(said)) refused.push(said);
+        const [counted, tables] = (await read(page, "SELECT (sum(memory_usage_bytes) FILTER (WHERE tag <> 'EXTERNAL_FILE_CACHE') // 1048576) || ' ' || (coalesce(sum(memory_usage_bytes) FILTER (WHERE tag = 'IN_MEMORY_TABLE'), 0) // 1048576) FROM duckdb_memory()").catch(() => '0 0')).split(' ');
+        const held = (await read(page, OPEN_TABLES).catch(() => '')).split(',').filter(Boolean).length;
+        console.log(`  ${view.name}: ${line} · ${counted} MiB counted, ${tables} in ${held} table(s)${said ? ` · notice: ${said.slice(0, 100)}` : ''}`);
+      }
+    }
+  }
+  if (burst) {
+    await settle(page);
+    const calls = await page.evaluate(() => (globalThis as unknown as { __builds: { at: number; what: string; id?: number; done?: number; outcome?: string }[] }).__builds);
+    const t0 = calls[0]?.at ?? 0;
+    for (const call of calls) console.log(`    ${((call.at - t0) / 1000).toFixed(2).padStart(6)} s  ${call.what}${call.id !== undefined ? ` #${call.id}` : ''}${call.done ? ` → ${call.outcome} at ${((call.done - t0) / 1000).toFixed(2)} s` : ''}`);
+  }
+  for (let turn = 0; turn < (burst ? 0 : rounds); turn++) {
+    const view = pick(await views(page));
+    if (!view.current) await show(page, view.id);
+    await page.waitForTimeout(Math.floor(next() * Math.min(800, pace)));
+    const roll = next();
+    let line: string;
+    if (roll < 0.15) {
+      // A duplicate of the shown view (its sort with it), and another closed.
+      const before = await views(page);
+      await page.click(`${LIST} [data-new-view]`);
+      await page.locator('[data-plus-menu] [role=menuitem]').nth(2).click();
+      await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, before.length + 1, { timeout: TIMEOUT });
+      const shut = pick(before.filter((other) => !other.fixed && other.id !== view.id));
+      line = `duplicated, ${shut ? `${shut.name} closed` : 'none closed'}`;
+      if (shut) {
+        await page.click(`#views li[data-view="${shut.id}"] [data-view-menu]`);
+        await page.waitForSelector('[data-row-menu]', { timeout: TIMEOUT });
+        await page.locator('[data-row-menu] [role=menuitem]', { hasText: /^Close/ }).click();
+        await page.waitForSelector('[data-row-menu]', { state: 'detached', timeout: TIMEOUT });
+      }
+    } else if (roll < 0.6) {
+      // A header's arrow, pressed one to three times in a row, as a
+      // visitor does to get the direction they want.
+      const at = await page.evaluate(() => {
+        const probe = (globalThis as unknown as { __tychoTableLayout?: { left: number; top: number; rowHeight: number; columns: { name: string; x: number; width: number; arrow?: { x: number; width: number } | null }[] } }).__tychoTableLayout;
+        const canvas = document.querySelector('#table-slot canvas')?.getBoundingClientRect();
+        if (!probe || !canvas) return [];
+        return probe.columns
+          .filter((c) => c.arrow && c.x + c.arrow.x + c.arrow.width < canvas.width - 40)
+          .map((c) => ({ name: c.name, x: canvas.left + probe.left + c.x + c.arrow!.x + c.arrow!.width / 2, y: canvas.top + probe.top - probe.rowHeight / 2 }));
+      });
+      const target = at.length ? pick(at) : null;
+      const presses = 1 + Math.floor(next() * 3);
+      line = target ? `${target.name}'s arrow ×${presses}` : 'no arrow drawn';
+      if (target) {
+        await page.mouse.move(target.x, target.y);
+        await page.waitForTimeout(50);
+        for (let n = 0; n < presses; n++) {
+          await page.mouse.click(target.x, target.y);
+          await page.waitForTimeout(450 + Math.floor(next() * Math.min(600, pace)));
+        }
+      }
+    } else {
+      line = roll < 0.25 ? `jump ${Math.floor(next() * 4_700_000) + 1}` : roll < 0.42 ? 'clear sort' : `sort ${pick(columns)}${next() < 0.5 ? ' desc' : ''}`;
+      await command(page, line);
+    }
+    await page.waitForTimeout(Math.floor(next() * pace));
+    const said = await notice(page);
+    if (said && !refused.includes(said)) refused.push(said);
+    console.log(`  ${turn + 1}. ${view.name}: ${line}${said ? ` · notice: ${said.slice(0, 100)}` : ''}`);
+  }
+  await settle(page);
+
+  const open = (await read(page, OPEN_TABLES)).split(',').filter(Boolean);
+  const built = await page.evaluate(() => (globalThis as CheckGlobal).__tychoBuilt!.views);
+  const named = new Set(built.flatMap((view) => [view.index, view.copy, view.groups]).filter((name): name is string => !!name).map((name) => name.replace(/^tycho_view\./, '')));
+  for (const view of built) console.log(`  view ${view.id}: sort ${view.sort ?? 'none'}, copy ${view.copy ?? 'none'}, index ${view.index ?? 'none'}`);
+  console.log(`  tycho_view: ${open.join(', ') || 'none'}`);
+  const strays = open.filter((table) => !named.has(table));
+  check('every table in tycho_view is one a view names', strays.length === 0, strays.join(', '));
+  // Compressed at its checkpoint, a table's segments are persistent; one
+  // stored while a write transaction stayed open isn't (~3× the memory).
+  const loose: string[] = [];
+  for (const table of open) {
+    const kept = await read(page, `SELECT count(*) FILTER (WHERE NOT persistent) || '/' || count(*) FROM pragma_storage_info('tycho_view.${table}')`);
+    if (!kept.startsWith('0/')) loose.push(`${table} ${kept}`);
+  }
+  check('every table is stored compressed', loose.length === 0, loose.join(', '));
+  const checkpoint = await send(page, 'CHECKPOINT tycho_view');
+  check('no write transaction is left open', checkpoint === null, checkpoint ?? 'CHECKPOINT tycho_view ran');
+  const copies = built.filter((view) => view.copy).length;
+  const tables = Number(await read(page, TABLES_BYTES));
+  check(
+    "the in-memory tables are the views' copies",
+    tables <= copies * 160 * MIB + 16 * MIB,
+    `${Math.round(tables / MIB)} MiB for ${copies} cop${copies === 1 ? 'y' : 'ies'}`,
+  );
+  await page.click(`${LIST} [data-memory]`);
+  await page.waitForSelector('#engine', { timeout: TIMEOUT });
+  await page.waitForTimeout(1000);
+  const rest = await page.evaluate(() => [...document.querySelectorAll('#engine [data-engine-row]')].map((row) => row.textContent ?? ''));
+  console.log(`  the tab's other rows: ${rest.join(' | ') || 'none'}`);
+  const memory = refused.filter((said) => /memory|full|budget|Out of Memory/i.test(said));
+  check('no sort is refused for memory', memory.length === 0, memory[0]?.slice(0, 140) ?? '');
+
+  await page.click('#engine [data-close-all]');
+  await page.locator('#engine [data-close-all-ask] button', { hasText: /^Close/ }).click();
+  await settle(page);
+  const left = (await read(page, OPEN_TABLES)).split(',').filter(Boolean);
+  const leftViews = (await views(page)).length;
+  const leftBuilt = await page.evaluate(() => (globalThis as CheckGlobal).__tychoBuilt!.views);
+  const allRows = leftBuilt.filter((view) => view.copy || view.index).length;
+  check('after Close all, only All rows\' tables are left', leftViews === 1 && left.length <= allRows * 2, `${leftViews} view(s); ${left.join(', ') || 'no table'}`);
+  check('no page errors', errors.length === 0, errors.join(' | '));
+}
+
 if (!existsSync(file)) {
   console.error(`${file} isn't built: run \`just tycho drop-files x3.parquet\`, or pass a Parquet file's path.`);
   process.exit(1);
@@ -117,6 +335,7 @@ try {
   const errors: string[] = [];
   const notices: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  if (burst) await page.addInitScript(logBuilds);
   await page.goto(url.href);
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
@@ -126,6 +345,13 @@ try {
   const columns = (await page.evaluate(() => (globalThis as CheckGlobal).__tychoView!.columns.map((column) => column.name))).slice(0, most);
   if (!(await page.$(LIST))) await page.click('header [data-action=columns]');
   await page.waitForSelector(LIST, { timeout: TIMEOUT });
+
+  if (random) {
+    await randomSession(page, columns, errors);
+    await browser.close();
+    console.log(failures ? `\nFAIL: ${failures} check(s)` : '\nPASS');
+    process.exit(failures ? 1 : 0);
+  }
 
   // The sorts, as the owner made them.
   console.log(`${wait ? 'each copy built before the next duplicate' : 'each duplicate made while the sort before it builds'}, up to ${most} views`);
