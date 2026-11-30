@@ -195,6 +195,7 @@ impl Workbench {
             return;
         };
         let file_columns = file.columns().to_vec();
+        let file_rows = file.view().source.rows;
         let scan = scan_of(&source);
         // The rows the shown view keeps, once its filters' index is built.
         // Unknown while an action's filter is still being built: counted
@@ -263,6 +264,10 @@ impl Workbench {
                     label,
                     format!("the grouping {base}"),
                     expected,
+                    crate::peak::Build::Group {
+                        rows: expected.unwrap_or(file_rows),
+                        columns: grouping.columns_read(),
+                    },
                     Work::Group {
                         view: id,
                         entry,
@@ -342,7 +347,6 @@ impl Workbench {
                     .map(|views| views.shown().name.text())
                     .unwrap_or_default();
                 let base = crate::views::all_rows_name(&name);
-                let file_rows = file.view().source.rows;
                 let view = Controller::made_of(
                     file.view().source,
                     &file_columns,
@@ -399,6 +403,7 @@ impl Workbench {
                     label,
                     format!("the {base}"),
                     rows,
+                    crate::peak::Build::Index { rows: file_rows },
                     Work::AllRows {
                         view: id,
                         entry,
@@ -476,6 +481,10 @@ impl Workbench {
                     format!("Finding {base}"),
                     format!("the {base}"),
                     expected,
+                    crate::peak::Build::Group {
+                        rows: expected.unwrap_or(file_rows),
+                        columns: grouping.columns_read(),
+                    },
                     Work::Duplicates {
                         view: id,
                         entry,
@@ -520,10 +529,13 @@ impl Workbench {
         label: String,
         noun: String,
         rows: Option<u64>,
+        build: crate::peak::Build,
         work: Work,
         cx: &mut Context<Self>,
     ) {
-        let (id, replaced) = self.tasks.add(kind, view, label, noun, rows);
+        let (id, replaced) = self
+            .tasks
+            .add(kind, view, label, noun, rows, build.estimate());
         if let Some(replaced) = replaced {
             self.drop_work(replaced, cx);
         }
@@ -534,7 +546,7 @@ impl Workbench {
 
     /// Asks for a build the engine runs once `turn` is given (a sort's
     /// copy, a filter's index): it waits its turn, and leaves the queue
-    /// when the engine ends its turn, built, failed, or given up.
+    /// when the engine ends its turn, built, failed, refused, or given up.
     #[expect(clippy::too_many_arguments, reason = "a task's every part")]
     pub(super) fn queue_turn(
         &mut self,
@@ -543,6 +555,7 @@ impl Workbench {
         label: String,
         noun: String,
         rows: Option<u64>,
+        build: crate::peak::Build,
         turn: Turn,
         cx: &mut Context<Self>,
     ) {
@@ -550,7 +563,9 @@ impl Workbench {
             return;
         }
         let watched = turn.clone();
-        let (id, replaced) = self.tasks.add(kind, view, label, noun, rows);
+        let (id, replaced) = self
+            .tasks
+            .add(kind, view, label, noun, rows, build.estimate());
         if let Some(replaced) = replaced {
             self.drop_work(replaced, cx);
         }
@@ -628,6 +643,11 @@ impl Workbench {
         let asked = work.asked();
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let request = Rc::new(Cell::new(None));
+        // Each starts only once its peak fits beside what's held
+        // (`crate::peak`); refused, it fails as a build that couldn't be
+        // made does.
+        let estimate = self.tasks.get(id).map_or(0, |task| task.estimate);
+        let admitting = engine.clone();
         let (cancel, task) = match work {
             Work::Group {
                 view,
@@ -643,7 +663,11 @@ impl Workbench {
                     &engine, &request, &grouping, scan, &columns, &table, expected,
                 );
                 let task = cx.spawn(async move |this, cx| {
-                    let outcome = sent.await;
+                    let outcome =
+                        match Workbench::admit(this.clone(), admitting, id, estimate, cx).await {
+                            Ok(()) => sent.await,
+                            Err(why) => Err(Some(why)),
+                        };
                     let _ = this.update(cx, |this, cx| {
                         this.grouped(id, view, entry, ask, outcome, cx);
                     });
@@ -667,7 +691,11 @@ impl Workbench {
                 let task = cx.spawn(async move |this, cx| {
                     // Its checkpoint before its answer: the queue starts
                     // the next build as this one answers.
-                    let outcome = job.run().await;
+                    let outcome =
+                        match Workbench::admit(this.clone(), admitting, id, estimate, cx).await {
+                            Ok(()) => job.run().await,
+                            Err(why) => Err(why),
+                        };
                     let _ = this.update(cx, |this, cx| {
                         let outcome = match outcome {
                             Ok(Some(filtered)) => Ok(Outcome::Filtered(filtered)),
@@ -694,7 +722,11 @@ impl Workbench {
                     &engine, &request, &grouping, scan, &columns, &table, expected,
                 );
                 let task = cx.spawn(async move |this, cx| {
-                    let outcome = sent.await;
+                    let outcome =
+                        match Workbench::admit(this.clone(), admitting, id, estimate, cx).await {
+                            Ok(()) => sent.await,
+                            Err(why) => Err(Some(why)),
+                        };
                     let _ = this.update(cx, |this, cx| {
                         this.duplicates_found(id, view, entry, ask, shown, outcome, cx);
                     });
@@ -715,8 +747,15 @@ impl Workbench {
                     self.tasks.remove(id);
                     return self.start_tasks(cx);
                 }
-                turn.give();
-                (Cancel::Turn, None)
+                // Refused, the engine fails it with the reason and ends its
+                // turn, which removes it (`queue_turn`'s watcher).
+                let task = cx.spawn(async move |this, cx| {
+                    match Workbench::admit(this, admitting, id, estimate, cx).await {
+                        Ok(()) => turn.give(),
+                        Err(why) => turn.refuse(why),
+                    }
+                });
+                (Cancel::Turn, Some(task))
             }
         };
         self.works.running = Some(Running {

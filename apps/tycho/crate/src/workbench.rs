@@ -421,7 +421,8 @@ impl Notice {
     /// error's tone, the views' ceiling in the accent's, anything else
     /// plain; a refusal for DuckDB's memory with the way to what it holds.
     fn view(&self) -> crate::frame::NoticeView {
-        let full = self.text.contains(FULL_MEMORY);
+        // The budget's refusal, or a build's peak that doesn't fit.
+        let full = self.text.contains(crate::peak::FREE_SOME);
         crate::frame::NoticeView {
             id: self.id,
             text: self.text.to_string(),
@@ -439,6 +440,7 @@ impl Notice {
 
 /// What a step refused for DuckDB's memory says after its "Couldn't …:",
 /// in place of the engine's own words (Review 12).
+#[cfg(target_family = "wasm")]
 const FULL_MEMORY: &str = "DuckDB's memory is full. Close a view to free some.";
 
 /// `why`, a refusal from the engine's view, as Tycho says it: its budget's
@@ -3265,6 +3267,7 @@ impl Workbench {
                                 format!("Filtering {name}"),
                                 format!("the filter of {name}"),
                                 Some(rows),
+                                crate::peak::Build::Index { rows },
                                 turn,
                                 cx,
                             );
@@ -3504,10 +3507,16 @@ impl Workbench {
                 .map(|view| view.id),
             _ => None,
         };
-        let Some((id, name)) = id.and_then(|id| {
-            let (_, controller) = self.view_parts(id)?;
+        let Some((id, name, build)) = id.and_then(|id| {
+            let (table, controller) = self.view_parts(id)?;
             let name = controller.columns().get(asked.column)?.name.clone();
-            Some((id, name))
+            // Its copy holds every column of the rows in view.
+            let text = table.read(cx).delegate().view().query().bytes_per_row();
+            let build = crate::peak::Build::Sort {
+                rows: asked.rows,
+                row_bytes: crate::peak::row_bytes(controller.columns(), text),
+            };
+            Some((id, name, build))
         }) else {
             // Its view is gone: it never builds.
             asked.turn.end();
@@ -3519,6 +3528,7 @@ impl Workbench {
             format!("Sorting by {name}"),
             format!("the sort by {name}"),
             Some(asked.rows),
+            build,
             asked.turn,
             cx,
         );

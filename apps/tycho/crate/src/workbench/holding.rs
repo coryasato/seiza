@@ -1,18 +1,51 @@
 //! What DuckDB holds, read for the views list's foot and the Engine tab
-//! (`crate::holds`): the workbench's side. A reading is one query
-//! (`holds::READ_SQL`), sent when what the views have built differs from
-//! the last reading's and nothing is building (a query sent during a build
-//! waits behind it, and would count a build no view shows yet), or when
-//! the page asks (the Engine tab opening); never on a timer.
+//! (`crate::holds`), and each build's admission (`crate::peak`): the
+//! workbench's side. A reading is one query (`holds::READ_SQL`), sent at
+//! each build's turn (its admission, which every view's size is measured
+//! from), when what the views have built differs from the last reading's
+//! and nothing is building (a query sent during a build waits for one of
+//! its slices, and would count a build no view shows yet), or when the
+//! page asks (the Engine tab opening). The one on a timer is the running
+//! build's, every half second, for what it has taken so far.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::*;
 
 use super::{IngestState, Load, Workbench};
 use crate::holds::{BuiltView, HoldsFacts, Reading, Sizes, Stamp};
+use crate::task::TaskId;
 use crate::views::ViewId;
+
+/// How often the running build's memory is read.
+const POLL: Duration = Duration::from_millis(500);
+
+/// What runs beside a build that doesn't fit (a page read, a profile's
+/// query, the last build's buffers) past which DuckDB is read again before
+/// it's refused: what's under way gives its memory back as it ends.
+const UNDER_WAY: u64 = 32 << 20;
+
+/// How many times DuckDB is read again for it, [`POLL`] apart.
+const SETTLE_TRIES: usize = 4;
+
+/// One reading's figures, from [`crate::holds::READ_SQL`]'s answer.
+fn reading_of(result: &seiza_duckdb::arrow::QueryResult) -> Option<Reading> {
+    let bytes = |column: usize| {
+        use seiza_duckdb::arrow::Value;
+        match result.value(0, column)? {
+            Value::Int(n) => u64::try_from(n).ok(),
+            Value::UInt(n) => Some(n),
+            _ => None,
+        }
+    };
+    Some(Reading {
+        counted: bytes(0)?,
+        tables: bytes(1)?,
+        cache: bytes(2)?,
+    })
+}
 
 /// What the workbench keeps of DuckDB's memory.
 #[derive(Default)]
@@ -30,6 +63,11 @@ pub(super) struct Holding {
     failed: Option<BTreeMap<ViewId, Stamp>>,
     /// As the frame carries it: shared, written again only when it differs.
     pub(super) written: Rc<HoldsFacts>,
+    /// What DuckDB's memory has grown by since the running build started,
+    /// read every [`POLL`].
+    so_far: Option<(TaskId, u64)>,
+    /// The running build's reading every [`POLL`].
+    poll: Option<Task<()>>,
     /// `globalThis.__tychoBuilt` as last published, while measuring.
     published: Option<String>,
 }
@@ -52,6 +90,15 @@ impl Workbench {
                     stamp.index = built.index.map(str::to_owned);
                     stamp.copy = built.copy.map(str::to_owned);
                 }
+                // Built while it was parked, and in DuckDB already.
+                stamp.finished = view
+                    .payload
+                    .parked
+                    .as_ref()
+                    .and_then(|parked| parked.finished.as_ref())
+                    .and_then(|finished| finished.result.as_ref().ok())
+                    .and_then(Option::as_ref)
+                    .map(|filtered| filtered.table().to_owned());
                 if let Some(stored) = &view.payload.stored
                     && !groups.contains(&stored.name)
                 {
@@ -122,42 +169,152 @@ impl Workbench {
                 if this.file_open != open {
                     return;
                 }
-                let bytes = |column: usize| {
-                    use seiza_duckdb::arrow::Value;
-                    match result.as_ref().ok()?.value(0, column)? {
-                        Value::Int(n) => u64::try_from(n).ok(),
-                        Value::UInt(n) => Some(n),
-                        _ => None,
-                    }
-                };
-                let (Some(counted), Some(tables), Some(cache)) = (bytes(0), bytes(1), bytes(2))
-                else {
+                let Some(reading) = result.ok().as_ref().and_then(reading_of) else {
                     this.holding.failed = Some(stamps);
                     return;
                 };
-                this.holding.failed = None;
-                this.holding.sizes.read(stamps, tables);
-                this.holding.reading = Some(Reading {
-                    counted,
-                    tables,
-                    cache,
-                });
-                this.holding.loaded = match &this.load {
-                    Load::Open { table, .. } => {
-                        let now = seiza::marks::now();
-                        let (stats, rows) =
-                            table.update(cx, |table, _| (table.stats(now), table.rows()));
-                        let page = crate::table::page_rows();
-                        Some((
-                            (stats.loaded_pages as u64 * page).min(rows),
-                            stats.cache_bytes as u64,
-                        ))
-                    }
-                    _ => None,
-                };
-                cx.notify();
+                this.took_reading(stamps, reading, cx);
             });
         }));
+    }
+
+    /// A reading taken while nothing builds: the views' sizes, the meter,
+    /// and the shown table's loaded rows.
+    fn took_reading(
+        &mut self,
+        stamps: BTreeMap<ViewId, Stamp>,
+        reading: Reading,
+        cx: &mut Context<Self>,
+    ) {
+        self.holding.failed = None;
+        self.holding.sizes.read(stamps, reading.tables);
+        self.holding.reading = Some(reading);
+        self.holding.loaded = match &self.load {
+            Load::Open { table, .. } => {
+                let now = seiza::marks::now();
+                let (stats, rows) = table.update(cx, |table, _| (table.stats(now), table.rows()));
+                let page = crate::table::page_rows();
+                Some((
+                    (stats.loaded_pages as u64 * page).min(rows),
+                    stats.cache_bytes as u64,
+                ))
+            }
+            _ => None,
+        };
+        cx.notify();
+    }
+
+    /// Task `id`'s admission at its turn (`crate::peak`): DuckDB read, after
+    /// a checkpoint (a table dropped while nothing built gives its memory
+    /// back at one), that reading taken for the views' sizes, and whether
+    /// what's held plus its `estimate` fits under the peak's line: if not,
+    /// why, in Tycho's words. What runs beside it is waited for first, a
+    /// few readings apart. Once admitted, its memory is read every
+    /// [`POLL`] while it runs. A task stopped meanwhile (one whose future
+    /// is detached as it stops: "Show all rows") reads nothing more: the
+    /// next build may be running.
+    pub(super) async fn admit(
+        this: WeakEntity<Self>,
+        engine: seiza_duckdb::Engine,
+        id: TaskId,
+        estimate: u64,
+        cx: &mut AsyncApp,
+    ) -> Result<(), String> {
+        let running = |this: &WeakEntity<Self>, cx: &mut AsyncApp| {
+            this.update(cx, |this, _| this.running_task(id))
+                .unwrap_or(false)
+        };
+        for tries in 0.. {
+            if !running(&this, cx) {
+                return Ok(());
+            }
+            seiza_duckdb::view::checkpoint(&engine, crate::table::VIEW_DATABASE, false).await;
+            let (_, answer) = engine.query(crate::holds::READ_SQL);
+            // Unread: the engine's own budget check still stands.
+            let Some(reading) = answer.await.ok().as_ref().and_then(reading_of) else {
+                return Ok(());
+            };
+            let read = this.update(cx, |this, cx| {
+                if !this.running_task(id) {
+                    return false;
+                }
+                let stamps = this.built_stamps(cx);
+                this.took_reading(stamps, reading, cx);
+                true
+            });
+            if !read.unwrap_or(false) {
+                return Ok(());
+            }
+            match crate::peak::refusal(reading.counted, estimate) {
+                None => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.poll_build(engine, id, reading.counted, cx);
+                    });
+                    return Ok(());
+                }
+                Some(_)
+                    if tries < SETTLE_TRIES
+                        && reading.counted.saturating_sub(reading.tables) >= UNDER_WAY =>
+                {
+                    cx.background_executor().timer(POLL).await;
+                }
+                Some(why) => return Err(why),
+            }
+        }
+        unreachable!("the loop returns")
+    }
+
+    /// Whether task `id` is the one running.
+    fn running_task(&self, id: TaskId) -> bool {
+        self.works
+            .running
+            .as_ref()
+            .is_some_and(|running| running.id == id)
+    }
+
+    /// Reads DuckDB's memory every [`POLL`] while task `id` runs, for what
+    /// it has taken so far beyond `start`; nothing for a task no longer
+    /// running.
+    fn poll_build(
+        &mut self,
+        engine: seiza_duckdb::Engine,
+        id: TaskId,
+        start: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.running_task(id) {
+            return;
+        }
+        self.holding.so_far = None;
+        self.holding.poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                if !this
+                    .update(cx, |this, _| this.running_task(id))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let (_, answer) = engine.query(crate::holds::READ_SQL);
+                let Some(reading) = answer.await.ok().as_ref().and_then(reading_of) else {
+                    continue;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    if this.running_task(id) {
+                        this.holding.so_far = Some((id, reading.counted.saturating_sub(start)));
+                        cx.notify();
+                    }
+                });
+            }
+        }));
+    }
+
+    /// What the running build has taken so far, if it's view `view`'s.
+    fn so_far(&self, view: ViewId) -> Option<u64> {
+        let running = self.works.running.as_ref()?;
+        let task = self.tasks.get(running.id)?;
+        let (id, bytes) = self.holding.so_far?;
+        (task.id == id && task.view == view && !task.stopping).then_some(bytes)
     }
 
     /// Publishes what each view has built and whether its sort's copy is
@@ -260,7 +417,8 @@ impl Workbench {
                     id: view.id,
                     name: view.name.text(),
                     kind: view.kind,
-                    index: stamp.index.is_some(),
+                    // A parked view's index, built, is held as its own.
+                    index: stamp.index.is_some() || stamp.finished.is_some(),
                     copy: stamp.copy.is_some(),
                     groups: stamp.groups.is_some(),
                     sorting,
@@ -268,6 +426,7 @@ impl Workbench {
                     grouping,
                     rows,
                     size: self.holding.sizes.of(view.id),
+                    so_far: self.so_far(view.id),
                 })
             })
             .collect();

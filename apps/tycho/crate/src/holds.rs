@@ -5,18 +5,21 @@
 //! size, and the rest. Every word of it is written here.
 //!
 //! **A view's size is measured, not read.** DuckDB gives no size per table,
-//! so a size is what DuckDB's in-memory tables gained between two readings
-//! around a change to what one view built ([`Sizes`]). The gain is the
-//! tables' own figure (`duckdb_memory()`'s `IN_MEMORY_TABLE`), not the whole
-//! counted memory, which carries a query's buffers for a while after it
-//! ends: measured in DuckDB-Wasm, an index of 42 million rows gained 12.8
-//! MiB both times it was built and a sort's copy of 4.7 million rows 150.3
-//! MiB both times, each back to where it was once dropped
-//! (`perf/sizes.ts`). A reading is taken when what's built changes and
-//! nothing is building, never on a timer: a query sent during a build
-//! waits behind it.
+//! so a table's size is what DuckDB's in-memory tables gained over its
+//! build, read in its turn ([`Sizes`]): builds take turns in one queue
+//! (`crate::task`), and DuckDB is read as each starts (its admission,
+//! `crate::peak`) and once nothing builds, so between two readings one
+//! table at most is new. The gain is the tables' own figure
+//! (`duckdb_memory()`'s `IN_MEMORY_TABLE`), not the whole counted memory,
+//! which carries a query's buffers for a while after it ends: measured in
+//! DuckDB-Wasm, an index of 42 million rows gained 12.8 MiB both times it
+//! was built and a sort's copy of 4.7 million rows 150.3 MiB both times,
+//! each back to where it was once dropped (`perf/sizes.ts`). A reading is
+//! never sent while something builds but the running build's own, every
+//! half second, for what it has taken so far: a query sent during a build
+//! waits for one of its slices.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -53,23 +56,38 @@ pub struct Stamp {
     pub copy: Option<String>,
     /// A grouping's table (a duplicate of its view reads the same one).
     pub groups: Option<String>,
+    /// A parked view's filter's index, built and not given to its table
+    /// until it's shown: in DuckDB already, so measured as it's built.
+    pub finished: Option<String>,
 }
 
 impl Stamp {
     pub fn is_empty(&self) -> bool {
-        self.index.is_none() && self.copy.is_none() && self.groups.is_none()
+        self.index.is_none()
+            && self.copy.is_none()
+            && self.groups.is_none()
+            && self.finished.is_none()
+    }
+
+    /// Its tables' names.
+    fn tables(&self) -> impl Iterator<Item = &str> {
+        [&self.index, &self.copy, &self.groups, &self.finished]
+            .into_iter()
+            .filter_map(|name| name.as_deref())
     }
 }
 
-/// Each view's size, measured across readings.
+/// Each view's size, from each of its tables' gain over its build.
 #[derive(Debug, Clone, Default)]
 pub struct Sizes {
     /// What each view had built at the last reading.
     seen: BTreeMap<ViewId, Stamp>,
-    /// The in-memory tables at the last reading.
-    tables: Option<u64>,
-    /// A view's bytes; none where a reading couldn't tell it apart.
-    sizes: BTreeMap<ViewId, Option<u64>>,
+    /// The in-memory tables' bytes, and the tables named, at the last
+    /// reading.
+    last: Option<(u64, BTreeSet<String>)>,
+    /// Each table's bytes; none where it can't be told apart (two new
+    /// between readings, or one beside a table dropped unmeasured).
+    tables: BTreeMap<String, Option<u64>>,
 }
 
 impl Sizes {
@@ -78,54 +96,55 @@ impl Sizes {
         self.seen != *now
     }
 
-    /// A reading of `tables` bytes with `now` built. What the tables
-    /// gained or gave back since the last reading is the one view's whose
-    /// tables changed; with several changed at once it can't be told
-    /// apart, and each of them has no size until it changes alone again
-    /// from nothing. A grouping's table is counted once, for the first
-    /// view reading it.
-    pub fn read(&mut self, now: BTreeMap<ViewId, Stamp>, tables: u64) {
-        let changed: Vec<ViewId> = now
-            .iter()
-            .filter(|(id, stamp)| self.seen.get(id).unwrap_or(&Stamp::default()) != *stamp)
-            .map(|(&id, _)| id)
+    /// A reading of `bytes` in DuckDB's tables with `now` built. The one
+    /// table new since the last reading gained what the tables gained, and
+    /// what each table dropped meanwhile gave back; with two new, or a
+    /// table dropped whose size isn't known, the new ones have none. A
+    /// grouping's table is counted once, for the first view reading it.
+    pub fn read(&mut self, now: BTreeMap<ViewId, Stamp>, bytes: u64) {
+        let names: BTreeSet<String> = now
+            .values()
+            .flat_map(Stamp::tables)
+            .map(str::to_owned)
             .collect();
-        // A view closed since took its tables with it.
-        let closed = self.seen.keys().any(|id| !now.contains_key(id));
-        let before = self.tables.unwrap_or(0) as i128;
-        let gain = tables as i128 - before;
-        self.sizes.retain(|id, _| now.contains_key(id));
-        match changed.as_slice() {
-            [] => {}
-            [one] if !closed => {
-                let was = match self.sizes.get(one) {
-                    Some(Some(bytes)) => Some(*bytes as i128),
-                    // Not told apart before: still not.
-                    Some(None) => None,
-                    None => Some(0),
-                };
-                let size = was.map(|was| (was + gain).max(0) as u64);
-                self.sizes.insert(*one, size);
-            }
-            several => {
-                for id in several {
-                    self.sizes.insert(*id, None);
+        if let Some((before, was)) = &self.last {
+            let new: Vec<&String> = names.difference(was).collect();
+            let given_back: Option<u64> = was
+                .difference(&names)
+                .map(|gone| self.tables.get(gone).copied().flatten())
+                .sum();
+            match (new.as_slice(), given_back) {
+                ([one], Some(given_back)) => {
+                    let gain = bytes as i128 - *before as i128 + given_back as i128;
+                    self.tables.insert((*one).clone(), Some(gain.max(0) as u64));
+                }
+                (new, _) => {
+                    for name in new {
+                        self.tables.insert((*name).clone(), None);
+                    }
                 }
             }
-        }
-        // A view with nothing built holds nothing, and starts from none.
-        for (id, stamp) in &now {
-            if stamp.is_empty() {
-                self.sizes.remove(id);
+        } else {
+            // The first reading: whatever is there was built unseen.
+            for name in &names {
+                self.tables.insert(name.clone(), None);
             }
         }
+        self.tables.retain(|name, _| names.contains(name));
         self.seen = now;
-        self.tables = Some(tables);
+        self.last = Some((bytes, names));
     }
 
     /// View `id`'s bytes, where it built something and they're known.
     pub fn of(&self, id: ViewId) -> Option<u64> {
-        self.sizes.get(&id).copied().flatten()
+        let stamp = self.seen.get(&id)?;
+        if stamp.is_empty() {
+            return None;
+        }
+        stamp
+            .tables()
+            .map(|name| self.tables.get(name).copied().flatten())
+            .sum()
     }
 
     /// Forgets everything: the file closed.
@@ -162,6 +181,9 @@ pub struct BuiltView {
     /// Its table's rows, where they're counted.
     pub rows: Option<u64>,
     pub size: Option<u64>,
+    /// What DuckDB's memory has grown by since its build started, while
+    /// the running build is its.
+    pub so_far: Option<u64>,
 }
 
 /// The Engine tab and the list's foot, as the page draws them
@@ -246,8 +268,11 @@ fn what(view: &BuiltView) -> String {
         return "Nothing built".to_owned();
     }
     let mut parts = vec![built.join(", ")];
+    if let Some(so_far) = view.so_far {
+        parts.push(format!("{} so far", size_text(so_far)));
+    }
     if !view.holds() {
-        return parts.remove(0);
+        return parts.join(" · ");
     }
     if let Some(rows) = view.rows {
         parts.push(format!(
@@ -373,6 +398,7 @@ mod tests {
             index: index.map(str::to_owned),
             copy: copy.map(str::to_owned),
             groups: None,
+            finished: None,
         }
     }
 
@@ -381,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn a_size_is_the_tables_gain_over_one_views_change() {
+    fn a_size_is_the_tables_gain_over_its_build() {
         let mut sizes = Sizes::default();
         let none = built(&[(0, Stamp::default())]);
         assert!(sizes.changed(&none));
@@ -396,7 +422,8 @@ mod tests {
         // A sort's copy on top of it.
         sizes.read(built(&[(0, stamp(Some("v0"), Some("v1")))]), 163 * MIB);
         assert_eq!(sizes.of(0), Some(163 * MIB));
-        // The index replaced by a smaller one: a new name, the gain below 0.
+        // The index replaced by a smaller one: the old one's bytes given
+        // back, the new one's its own.
         sizes.read(built(&[(0, stamp(Some("v2"), Some("v1")))]), 158 * MIB);
         assert_eq!(sizes.of(0), Some(158 * MIB));
         // Everything cleared: it holds nothing.
@@ -407,6 +434,7 @@ mod tests {
     #[test]
     fn a_second_views_gain_is_its_own() {
         let mut sizes = Sizes::default();
+        sizes.read(built(&[(0, Stamp::default())]), 0);
         sizes.read(built(&[(0, stamp(Some("a"), None))]), 100 * MIB);
         sizes.read(
             built(&[(0, stamp(Some("a"), None)), (1, stamp(Some("b"), None))]),
@@ -421,7 +449,37 @@ mod tests {
     }
 
     #[test]
-    fn two_views_changed_in_one_reading_have_no_size() {
+    fn a_build_beside_a_close_is_measured_still() {
+        // The owner's steps: view 1 re-sorted while view 2 closes, each
+        // build in its turn. Every copy has a size, however many views
+        // change between readings.
+        let mut sizes = Sizes::default();
+        sizes.read(built(&[(0, Stamp::default())]), 0);
+        sizes.read(built(&[(0, stamp(None, Some("a")))]), 150 * MIB);
+        sizes.read(
+            built(&[(0, stamp(None, Some("a"))), (2, stamp(None, Some("b")))]),
+            301 * MIB,
+        );
+        sizes.read(
+            built(&[
+                (0, stamp(None, Some("a"))),
+                (1, stamp(None, Some("c"))),
+                (2, stamp(None, Some("b"))),
+            ]),
+            450 * MIB,
+        );
+        // View 2 closed and view 1 re-sorted, its old copy dropped, before
+        // the next reading: the new copy is what's left.
+        sizes.read(
+            built(&[(0, stamp(None, Some("a"))), (1, stamp(None, Some("d")))]),
+            305 * MIB,
+        );
+        assert_eq!(sizes.of(0), Some(150 * MIB));
+        assert_eq!(sizes.of(1), Some(155 * MIB));
+    }
+
+    #[test]
+    fn two_tables_new_in_one_reading_have_no_size() {
         let mut sizes = Sizes::default();
         sizes.read(built(&[(0, Stamp::default())]), 0);
         sizes.read(
@@ -430,7 +488,8 @@ mod tests {
         );
         assert_eq!(sizes.of(0), None);
         assert_eq!(sizes.of(1), None);
-        // Changing alone later doesn't make up a size for it.
+        // A copy built alone later is measured, but its view, holding an
+        // index of no known size, has none.
         sizes.read(
             built(&[
                 (0, stamp(Some("a"), Some("c"))),
@@ -439,27 +498,51 @@ mod tests {
             90 * MIB,
         );
         assert_eq!(sizes.of(0), None);
-        // Cleared, then built alone: measured from nothing.
-        sizes.read(
-            built(&[(0, Stamp::default()), (1, stamp(Some("b"), None))]),
-            20 * MIB,
-        );
+        // Cleared, then built alone: the cleared tables' bytes aren't
+        // known, so the next build beside them isn't; one after that is.
         sizes.read(
             built(&[(0, stamp(Some("d"), None)), (1, stamp(Some("b"), None))]),
             45 * MIB,
         );
-        assert_eq!(sizes.of(0), Some(25 * MIB));
+        assert_eq!(sizes.of(0), None);
+        sizes.read(
+            built(&[
+                (0, stamp(Some("d"), Some("e"))),
+                (1, stamp(Some("b"), None)),
+            ]),
+            60 * MIB,
+        );
+        assert_eq!(
+            (sizes.tables.get("e").copied().flatten(), sizes.of(0)),
+            (Some(15 * MIB), None)
+        );
     }
 
     #[test]
-    fn a_change_read_with_a_close_has_no_size() {
+    fn a_parked_views_index_is_measured_as_its_built() {
+        // View 1's index finishes while it's parked: named from then, so
+        // its gain is its own, and shown, it keeps it.
         let mut sizes = Sizes::default();
+        sizes.read(built(&[(0, Stamp::default()), (1, Stamp::default())]), 0);
+        let finished = Stamp {
+            finished: Some("i".into()),
+            ..Stamp::default()
+        };
+        sizes.read(built(&[(0, Stamp::default()), (1, finished)]), 12 * MIB);
+        assert_eq!(sizes.of(1), Some(12 * MIB));
+        // A sort's copy in view 0 meanwhile, then view 1 shown.
         sizes.read(
-            built(&[(0, Stamp::default()), (1, stamp(Some("b"), None))]),
-            30 * MIB,
+            built(&[(0, stamp(None, Some("c"))), (1, stamp(Some("i"), None))]),
+            162 * MIB,
         );
-        // View 1 closed and view 0's index built before the next reading.
-        sizes.read(built(&[(0, stamp(Some("a"), None))]), 40 * MIB);
+        assert_eq!(sizes.of(0), Some(150 * MIB));
+        assert_eq!(sizes.of(1), Some(12 * MIB));
+    }
+
+    #[test]
+    fn whats_there_at_the_first_reading_has_no_size() {
+        let mut sizes = Sizes::default();
+        sizes.read(built(&[(0, stamp(Some("a"), None))]), 30 * MIB);
         assert_eq!(sizes.of(0), None);
     }
 
@@ -487,6 +570,7 @@ mod tests {
                 grouping: false,
                 rows: Some(1_204_566),
                 size: Some(948 * MIB),
+                so_far: None,
             },
             BuiltView {
                 id: 3,
@@ -500,6 +584,7 @@ mod tests {
                 grouping: false,
                 rows: Some(212_340),
                 size: Some(231 * MIB),
+                so_far: None,
             },
             BuiltView {
                 id: 4,
@@ -513,6 +598,7 @@ mod tests {
                 grouping: false,
                 rows: Some(14),
                 size: Some(1000),
+                so_far: None,
             },
         ];
         let reading = Reading {
@@ -577,6 +663,7 @@ mod tests {
             grouping: false,
             rows: Some(4_702_569),
             size,
+            so_far: None,
         };
         let views = [
             view(0, false, false, None),
@@ -620,6 +707,13 @@ mod tests {
         };
         assert_eq!(words(building(true, false)), "a filter's index, building…");
         assert_eq!(words(building(false, true)), "its groups, building…");
+        // The running build says what it has taken so far.
+        let running = BuiltView {
+            sorting: true,
+            so_far: Some(812 * MIB),
+            ..view(6, false, false, None)
+        };
+        assert_eq!(words(running), "a sort's copy, building… · 812 MiB so far");
         let cleared = [
             view(1, true, false, Some(155 * MIB)),
             view(2, false, false, Some(20 * MIB)),
@@ -646,6 +740,7 @@ mod tests {
             grouping: false,
             rows: None,
             size: None,
+            so_far: None,
         }];
         let reading = Reading {
             counted: 1541 * MIB,

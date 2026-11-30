@@ -181,6 +181,25 @@ pub const VIEW_DATABASE: &str = "tycho_view";
 /// Attaches [`VIEW_DATABASE`]: compressed, as the CSV's tables are.
 pub const VIEW_ATTACH_SQL: &str = "ATTACH IF NOT EXISTS ':memory:' AS tycho_view (COMPRESS)";
 
+impl Source {
+    /// Its own bytes a row, which stand for what a row's texts hold past
+    /// their headers in a build's estimate (`crate::peak::row_bytes`): a
+    /// Parquet file's (compressed: less than its texts, measured enough
+    /// for the asteroids' with the estimate's margin), a CSV's tables', and
+    /// none for a grouping's table, whose texts are its keys.
+    pub fn bytes_per_row(&self) -> u64 {
+        let per_row = |bytes: u64, rows: u64| bytes / rows.max(1);
+        match self {
+            // A file of unknown size: a text's header's worth.
+            Self::Parquet(parquet) => parquet
+                .bytes
+                .map_or(16, |bytes| per_row(bytes, parquet.rows)),
+            Self::Csv(chunks) => per_row(chunks.memory(), chunks.rows()),
+            Self::Stored(_) => 0,
+        }
+    }
+}
+
 impl PageQuery for Source {
     fn page_sql(&self, rows: Range<u64>) -> String {
         match self {

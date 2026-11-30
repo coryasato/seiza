@@ -239,8 +239,10 @@ async function run(page: Page, outcomes: Outcome[]): Promise<void> {
   }
   // Past its `CREATE`'s answer reaching the app.
   await page.waitForTimeout(2000);
+  // What the app said and was doing, for a run where it isn't there.
+  const meanwhile = parkedTables === 1 ? '' : `; notice: ${await notice(page) || 'none'}; tasks: ${await page.evaluate(() => JSON.stringify((globalThis as unknown as { __tychoViews: { tasks: unknown[] } }).__tychoViews.tasks))}`;
   await closeViews(page);
-  check('a view closed with an index it was never shown with', parkedTables === 1, `${parkedTables} table(s) in tycho_view before it closed`);
+  check('a view closed with an index it was never shown with', parkedTables === 1, `${parkedTables} table(s) in tycho_view before it closed${meanwhile}`);
 
   // What's left.
   const tables = await read(page, TABLES);

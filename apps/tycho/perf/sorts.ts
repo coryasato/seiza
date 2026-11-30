@@ -18,7 +18,11 @@
 // 4. The tab lists every view the list has, in its order, and its Close
 //    all asks about every view but All rows.
 // 5. No sort is refused by DuckDB's own memory limit ("Out of Memory
-//    Error"): sorts take turns, each checking Tycho's budget as it starts.
+//    Error"): sorts take turns, each admitted only if its estimated peak
+//    fits beside what's held (`crate/src/peak.rs`), so about six copies
+//    of ×3 are built where ten started, the rest refused in Tycho's words.
+//    DuckDB's counted memory, polled every 250 ms throughout, never passes
+//    the peak's line, and every view holding a copy has a size.
 // 6. A sort refused while its view is parked holds nothing, a duplicate
 //    of its view starts with no sort, and its view, shown, has no sort
 //    and says why. Only where memory filled: the
@@ -38,7 +42,7 @@
 //
 // Usage: node apps/tycho/perf/sorts.ts [url] [file.parquet] [--wait] [--views n] [--random [seed] [--rounds n] [--pace ms] [--burst]]
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { chromium, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
@@ -57,11 +61,19 @@ const TIMEOUT = 60_000;
 const LONG = 300_000;
 const MOD = 'ControlOrMeta';
 const LIST = 'section[aria-label=Views]';
+/** A build's held plus its peak must fit under it: read from the app. */
+const PEAK_LINE_MIB = (() => {
+  const source = readFileSync(join(import.meta.dirname, '../crate/src/peak.rs'), 'utf8');
+  const limit = Number(source.match(/pub const DUCKDB_LIMIT: u64 = (\d+) \* MIB;/)?.[1]);
+  const room = Number(source.match(/pub const PEAK_LINE: u64 = DUCKDB_LIMIT - (\d+) \* MIB;/)?.[1]);
+  if (!limit || !room) throw new Error("couldn't read the peak's line from crate/src/peak.rs");
+  return limit - room;
+})();
 
 type CheckGlobal = {
   __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array> };
   __tychoView?: { source: { name: string }; columns: { name: string }[]; sort?: { column: string } | null } | null;
-  __tychoViews?: { views: { id: number; name: string; current: boolean; fixed?: boolean }[]; tasks: Task[] };
+  __tychoViews?: { views: { id: number; name: string; current: boolean; fixed?: boolean; size?: string | null }[]; tasks: Task[] };
   __tychoWorkbench?: { status?: string | null; notice?: { text?: string } | string | null };
   __tychoBuilt?: { views: Built[] };
 };
@@ -128,6 +140,47 @@ async function idle(page: Page): Promise<void> {
   await page.waitForTimeout(1500);
 }
 const notice = (page: Page) => page.evaluate(() => document.querySelector('[data-notice-text]')?.textContent ?? '');
+
+/** DuckDB's counted memory (the budget's figure) read every 250 ms until
+ *  stopped: its highest, and when. A reading sent during a build waits for
+ *  one of its slices; a build's commit holds every reading for a moment. */
+function watchMemory(page: Page): () => Promise<{ most: number; at: number; readings: number }> {
+  let going = true;
+  let most = 0;
+  let at = 0;
+  let readings = 0;
+  const start = Date.now();
+  const loop = (async () => {
+    while (going) {
+      const sent = Date.now();
+      const counted = Number(await read(page, "SELECT sum(memory_usage_bytes) FILTER (WHERE tag <> 'EXTERNAL_FILE_CACHE') // 1048576 FROM duckdb_memory()").catch(() => 'NaN'));
+      if (Number.isFinite(counted)) {
+        readings++;
+        if (counted > most) [most, at] = [counted, (Date.now() - start) / 1000];
+      }
+      const wait = 250 - (Date.now() - sent);
+      if (wait > 0) await new Promise((done) => setTimeout(done, wait));
+    }
+  })();
+  return async () => {
+    going = false;
+    await loop;
+    return { most, at, readings };
+  };
+}
+
+/** Every view holding a copy has a size (`__tychoViews`' `size`, from the
+ *  tables' gain over its build). */
+async function checkSizes(page: Page): Promise<void> {
+  const [built, listed] = await page.evaluate(() => {
+    const g = globalThis as CheckGlobal;
+    return [g.__tychoBuilt!.views, g.__tychoViews!.views] as const;
+  });
+  const copies = built.filter((view) => view.copy);
+  const sized = copies.map((view) => ({ id: view.id, size: listed.find((other) => other.id === view.id)?.size ?? null }));
+  const unsized = sized.filter((view) => !view.size);
+  check('every view holding a copy has a size', copies.length > 0 && unsized.length === 0, `${sized.map((view) => `${view.id} ${view.size ?? 'none'}`).join(', ')}`);
+}
 const views = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.views);
 const shownSort = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoView?.sort?.column ?? null);
 
@@ -142,10 +195,11 @@ const shownSort = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal
 // 3. `CHECKPOINT tycho_view` runs: no write transaction left open.
 // 4. DuckDB's in-memory tables hold no more than the copies the views
 //    name (each at most a whole copy's size, 160 MiB on ×3).
-// 5. No sort was refused in DuckDB's own words ("Out of Memory Error").
-//    One refused at Tycho's budget is said, not failed, until a build's
-//    admission counts its peak (a turn can start just after a 1.4 GiB
-//    build commits).
+// 5. No sort was refused in DuckDB's own words ("Out of Memory Error"),
+//    and DuckDB's counted memory, polled every 250 ms, never passed the
+//    peak's line. One refused at its admission, its peak not fitting, is
+//    said, not failed: it's Tycho's to refuse.
+// 6. Every view holding a copy has a size.
 // With `--burst`, too, every copy a view names is stored compressed at
 // each reading after a sort, once its sort's task has left the list.
 // Then Close all leaves no table, and the tables' memory back near none.
@@ -295,6 +349,7 @@ async function randomSession(page: Page, columns: string[], errors: string[]): P
   const next = rng(seed);
   const pick = <T,>(list: T[]): T => list[Math.floor(next() * list.length)]!;
   console.log(`at random (seed ${seed}): All rows and five views, ${rounds} turns`);
+  const watched = watchMemory(page);
   for (let n = 1; n <= 5; n++) {
     await page.click(`${LIST} [data-new-view]`);
     await page.locator('[data-plus-menu] [role=menuitem]').nth(next() < 0.5 ? 2 : 3).click();
@@ -454,15 +509,14 @@ async function randomSession(page: Page, columns: string[], errors: string[]): P
   await page.waitForTimeout(1000);
   const rest = await page.evaluate(() => [...document.querySelectorAll('#engine [data-engine-row]')].map((row) => row.textContent ?? ''));
   console.log(`  the tab's other rows: ${rest.join(' | ') || 'none'}`);
-  // Set apart until a build's admission counts its peak (Tycho's PLAN.md,
-  // "Views and grouping"): at some seeds a turn starts just after a
-  // 1.4 GiB build commits and the budget refuses it, at HEAD too. Said,
-  // never failed, so a red run means something new; DuckDB's own words
-  // still fail it.
   const memory = refused.filter((said) => /memory|full|budget|Out of Memory/i.test(said));
   const duckdbs = memory.filter((said) => /Out of Memory/i.test(said));
   check('no sort is refused in DuckDB\'s own words ("Out of Memory Error")', duckdbs.length === 0, duckdbs[0]?.slice(0, 140) ?? '');
-  console.log(`${memory.length ? 'note' : 'ok  '} no sort is refused for memory (set apart until admission)${memory.length ? `: ${memory[0]!.slice(0, 140)}` : ''}`);
+  // Tycho's own refusal at a build's admission is said, not failed.
+  console.log(`${memory.length ? 'note' : 'ok  '} sorts refused at their admission: ${memory.length}${memory.length ? `: ${memory[0]!.slice(0, 140)}` : ''}`);
+  const peak = await watched();
+  check(`DuckDB's counted memory never passed the peak's line (${PEAK_LINE_MIB} MiB)`, peak.readings > 0 && peak.most <= PEAK_LINE_MIB, `at most ${peak.most} MiB, at ${peak.at.toFixed(1)} s, over ${peak.readings} readings`);
+  if (copies > 0) await checkSizes(page);
 
   await page.click('#engine [data-close-all]');
   await page.locator('#engine [data-close-all-ask] button', { hasText: /^Close/ }).click();
@@ -511,6 +565,7 @@ try {
 
   // The sorts, as the owner made them.
   console.log(`${wait ? 'each copy built before the next duplicate' : 'each duplicate made while the sort before it builds'}, up to ${most} views`);
+  const watched = watchMemory(page);
   await command(page, `sort ${columns[0]}`);
   if (wait) await idle(page);
   for (let n = 1; n < columns.length; n++) {
@@ -554,6 +609,14 @@ try {
   const built = await page.evaluate(() => (globalThis as CheckGlobal).__tychoBuilt!.views);
   for (const view of built) console.log(`  view ${view.id}: sort ${view.sort ?? 'none'}${view.sorting ? ' (building)' : ''}, copy ${view.copy ?? 'none'}, index ${view.index ?? 'none'}`);
   check('no sort is still building once the page is idle', built.every((view) => !view.sorting), built.filter((view) => view.sorting).map((view) => view.id).join(', '));
+  const peak = await watched();
+  check(`DuckDB's counted memory never passed the peak's line (${PEAK_LINE_MIB} MiB)`, peak.readings > 0 && peak.most <= PEAK_LINE_MIB, `at most ${peak.most} MiB, at ${peak.at.toFixed(1)} s, over ${peak.readings} readings`);
+  const copies = built.filter((view) => view.copy).length;
+  // ×3: each copy ~151 MiB, each sort's estimated peak ~2,041.
+  if (basename(file) === 'asteroids-x3.parquet' && all.length >= 8) {
+    check('about six copies of ×3 are built where ten started', copies >= 5 && copies <= 7, `${copies} copies in ${all.length} views`);
+  }
+  await checkSizes(page);
   const unheld = built.filter((view) => view.copy && !open.includes(view.copy.replace(/^tycho_view\./, '')));
   check("every copy a view counts as built is in tycho_view", unheld.length === 0, unheld.map((view) => `${view.id} ${view.copy}`).join(', '));
   console.log(`\n${all.length} views; DuckDB's tycho_view: ${open.length} tables (${open.join(', ') || 'none'})`);
@@ -634,6 +697,11 @@ try {
   }
   const raw = notices.filter((said) => /Out of Memory Error/.test(said));
   check("no sort is refused by DuckDB's own limit, past the budget", raw.length === 0, raw[0]?.slice(0, 120) ?? '');
+  // Only where the line is reached: ×3 with enough views sorted.
+  if (basename(file) === 'asteroids-x3.parquet' && all.length >= 8) {
+    const admitted = notices.filter((said) => /while it builds/.test(said));
+    check('a sort past the peak\'s line is refused in Tycho\'s words', admitted.length > 0, admitted[0]?.slice(0, 160) ?? notices.filter(Boolean)[0]?.slice(0, 160) ?? 'no refusal said');
+  }
   check('no page errors', errors.length === 0, errors.join(' | '));
 } finally {
   await browser.close();

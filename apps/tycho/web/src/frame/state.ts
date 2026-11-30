@@ -108,6 +108,9 @@ export interface TaskFacts {
   label: string;
   /** The rows it reads, where they're known. */
   rows: number | null;
+  /** Its estimated peak in DuckDB's memory, in bytes: it starts only if it
+   *  fits beside what's held (`crate/src/peak.rs`). */
+  estimate: number;
   running: boolean;
   /** ms from `timeOrigin` it started; null while it waits. */
   started: number | null;

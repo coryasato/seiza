@@ -82,6 +82,9 @@ pub struct Task {
     pub noun: String,
     /// The rows it reads, where they're known.
     pub rows: Option<u64>,
+    /// Its estimated peak in DuckDB's memory, in bytes (`crate::peak`): it
+    /// starts only if it fits beside what's held.
+    pub estimate: u64,
     /// ms from `timeOrigin` it started; none while it waits.
     pub started: Option<f64>,
     /// Replaced, stopped, or its view or file closed while the engine
@@ -125,6 +128,7 @@ impl Tasks {
         label: String,
         noun: String,
         rows: Option<u64>,
+        estimate: u64,
     ) -> (TaskId, Option<TaskId>) {
         let replaced = self
             .list
@@ -147,6 +151,7 @@ impl Tasks {
             label,
             noun,
             rows,
+            estimate,
             started: None,
             stopping: false,
         });
@@ -283,6 +288,7 @@ impl Tasks {
                 view: task.view,
                 label: task.label.clone(),
                 rows: task.rows,
+                estimate: task.estimate,
                 running: task.started.is_some(),
                 started: task.started,
                 waiting: match (&running, task.started) {
@@ -371,6 +377,9 @@ pub struct TaskFacts {
     pub label: String,
     /// The rows it reads, where they're known: "of 71,431 rows".
     pub rows: Option<u64>,
+    /// Its estimated peak in DuckDB's memory, in bytes: what its admission
+    /// counts (`crate::peak`).
+    pub estimate: u64,
     pub running: bool,
     /// ms from `timeOrigin` it started: the component draws nothing under
     /// about 0.4 s.
@@ -401,6 +410,7 @@ mod tests {
             format!("Grouping {noun}"),
             format!("the grouping {noun}"),
             Some(10),
+            0,
         )
     }
 
@@ -523,6 +533,7 @@ mod tests {
                 format!("Sorting by {column}"),
                 format!("the sort by {column}"),
                 Some(4_700_000),
+                2 << 30,
             )
         };
         // A grouping and a sort asked together: one runs, one waits.
@@ -554,6 +565,7 @@ mod tests {
             "Filtering All rows".into(),
             "the filter of All rows".into(),
             None,
+            0,
         );
         assert_eq!(replaced, None);
         assert!(!tasks.facts()[2].stoppable);
@@ -565,6 +577,7 @@ mod tests {
         let json = serde_json::to_value(tasks.facts()).unwrap();
         assert_eq!(json[0]["kind"], "filter");
         assert_eq!(json[0]["making"], false);
+        assert_eq!(json[0]["estimate"], 0);
     }
 
     #[test]
@@ -577,6 +590,7 @@ mod tests {
                 format!("Sorting by {column}"),
                 format!("the sort by {column}"),
                 Some(10),
+                0,
             )
         };
         let (first, _) = sort(&mut tasks, 0, "H");

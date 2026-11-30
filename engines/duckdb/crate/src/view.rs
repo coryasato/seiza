@@ -211,11 +211,18 @@ impl Filtered {
     pub fn rows(&self) -> u64 {
         self.rows
     }
+
+    /// Its table, by name: what a host counts as built before the view is
+    /// given it (a view built while its host doesn't show it).
+    pub fn table(&self) -> &str {
+        &self.table
+    }
 }
 
 /// A build's turn in a host's queue: given when the host says it may
-/// start, ended once it's built, failed, or given up (waiting or not).
-/// Every clone is the same turn.
+/// start, refused when it may not (its build fails with the host's reason),
+/// ended once it's built, failed, or given up (waiting or not). Every clone
+/// is the same turn.
 #[derive(Clone, Default)]
 pub struct Turn(Rc<RefCell<TurnState>>);
 
@@ -223,6 +230,8 @@ pub struct Turn(Rc<RefCell<TurnState>>);
 struct TurnState {
     stage: Stage,
     wakers: Vec<Waker>,
+    /// Why the host refused it ([`Turn::refuse`]).
+    refused: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -247,6 +256,25 @@ impl Turn {
     /// gives up its build, which then sends nothing.
     pub fn end(&self) {
         self.set(Stage::Ended);
+    }
+
+    /// The host's queue won't give it (its admission: what the build would
+    /// need doesn't fit): it ends, and its build fails with `why` rather
+    /// than giving up in silence. A turn given or ended already is kept.
+    pub fn refuse(&self, why: impl Into<String>) {
+        {
+            let mut state = self.0.borrow_mut();
+            if state.stage != Stage::Waiting {
+                return;
+            }
+            state.refused = Some(why.into());
+        }
+        self.end();
+    }
+
+    /// Why the host refused it, if it did.
+    pub fn refusal(&self) -> Option<String> {
+        self.0.borrow().refused.clone()
     }
 
     pub fn is_waiting(&self) -> bool {
@@ -891,14 +919,14 @@ impl<R: Runner> FilterJob<R> {
             ending: self.ending.take(),
         };
         let sent = Cell::new(false);
-        let given = match self.turn.take() {
-            None => true,
-            Some(turn) => turn.given().await && !self.cancelled.get(),
+        let (given, refused) = match self.turn.take() {
+            None => (true, None),
+            Some(turn) => (turn.given().await && !self.cancelled.get(), turn.refusal()),
         };
-        let built = if given {
-            self.build_index(&sent).await
-        } else {
-            Ok(None)
+        let built = match (given, refused) {
+            (true, _) => self.build_index(&sent).await,
+            (false, Some(why)) if !self.cancelled.get() => Err(why),
+            (false, _) => Ok(None),
         };
         settle.sent = sent.get();
         (built, settle)
@@ -1242,7 +1270,9 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             let sent = Cell::new(false);
             let built = async {
                 if !given {
-                    return Err("Stopped before its turn".to_owned());
+                    return Err(turn
+                        .refusal()
+                        .unwrap_or_else(|| "Stopped before its turn".to_owned()));
                 }
                 if !current.get() {
                     return Ok(());
@@ -2038,6 +2068,26 @@ mod tests {
             matches!(heard.borrow().last(), Some(super::OrderEvent::Failed { message }) if message.contains("Stopped"))
         );
         assert_eq!((creates(&fake), reads(&fake)), (1, 1));
+        // One the host refuses fails with its reason, sending nothing.
+        cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Descending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        let refused = asked.borrow().last().unwrap().turn.clone();
+        refused.refuse("it needs more than is free");
+        assert!(refused.is_ended());
+        cx.run_until_parked();
+        assert_eq!(
+            heard.borrow().last(),
+            Some(&super::OrderEvent::Failed {
+                message: "it needs more than is free".into()
+            })
+        );
+        assert_eq!((creates(&fake), reads(&fake)), (1, 1));
+        // A turn given is no longer refused.
+        let given = super::Turn::new();
+        given.give();
+        given.refuse("too late");
+        assert!(!given.is_ended() && given.refusal().is_none());
     }
 
     #[gpui_kit::test]
@@ -2211,6 +2261,19 @@ mod tests {
         assert!(futures::FutureExt::now_or_never(&mut run).is_none());
         drop(run);
         assert!(turn.is_ended());
+        // Refused by the host: its reason, nothing sent.
+        let sent = fake.sent().len();
+        let turn = super::Turn::new();
+        let job = view
+            .filter_job("mass > 5".into())
+            .unwrap()
+            .after(turn.clone());
+        turn.refuse("it needs more than is free");
+        assert_eq!(
+            block_on(job.run()),
+            Err("it needs more than is free".into())
+        );
+        assert_eq!(fake.sent().len(), sent);
     }
 
     #[gpui_kit::test]

@@ -1,0 +1,197 @@
+// Each build's peak in DuckDB's memory against what it keeps, the ground
+// a build's admission is estimated from (`docs/DECISIONS.md`, "Scope",
+// 2026-11-30: a build starts only when its peak fits). By hand, in
+// Chromium, since it needs the large files (`just tycho drop-files`).
+//
+// Each case in a fresh page (a fresh engine): its file opened, its setup's
+// commands run and settled, then its build's command, the memory the budget
+// counts and the in-memory tables polled every `--every` ms (500 by
+// default) until it settles. Printed for each: the rows in view, the
+// counted memory before, its peak, the tables' gain once built, the peak
+// over what it keeps, and the readings taken while it built (a reading
+// sent during a `CREATE` in the foreground waits for one of its slices).
+// With `--estimate`, each case's estimate as the app makes it is read from
+// the tasks' `estimate` and printed beside its peak, and a peak over its
+// estimate fails.
+//
+// Usage: node apps/tycho/perf/peaks.ts [url] [--only cases] [--every ms] [--estimate]
+
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { chromium, type Browser, type Page } from '@playwright/test';
+import { waitMark } from '../../../shared-web/perf/harness.ts';
+
+const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
+url.searchParams.set('bench', '');
+const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1]!.split(',') : null;
+const every = process.argv.includes('--every') ? Number(process.argv[process.argv.indexOf('--every') + 1]) : 500;
+const estimate = process.argv.includes('--estimate');
+const DROP = join(import.meta.dirname, '../data/drop');
+const TIMEOUT = 120_000;
+const LONG = 600_000;
+const MOD = 'ControlOrMeta';
+const MIB = 1 << 20;
+const COUNTED = (() => {
+  const source = readFileSync(join(import.meta.dirname, '../../../engines/duckdb/crate/src/sql.rs'), 'utf8');
+  const sql = source.match(/pub const MEMORY_SQL: &str =\s*"([^"]+)";/)?.[1];
+  if (!sql) throw new Error("couldn't read MEMORY_SQL from the engine's sql.rs");
+  return `coalesce((${sql}), 0)`;
+})();
+const TABLES = "coalesce((SELECT sum(memory_usage_bytes) FROM duckdb_memory() WHERE tag = 'IN_MEMORY_TABLE'), 0)";
+
+type CheckGlobal = {
+  __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array> };
+  __tychoView?: { source: { name: string } } | null;
+  __tychoViews?: { views: { id: number; current: boolean }[]; tasks: { kind: string; running: boolean; estimate?: number | null }[] };
+  __tychoWorkbench?: { status?: string | null; ingest?: string | null; rows?: number | null };
+};
+
+interface Case {
+  name: string;
+  file: string;
+  /** Run and settled before the build. */
+  setup: string[];
+  build: string;
+}
+const CASES: Case[] = [
+  { name: 'sort-x3', file: 'asteroids-x3.parquet', setup: [], build: 'sort H' },
+  { name: 'sort-x3-text', file: 'asteroids-x3.parquet', setup: [], build: 'sort full_name' },
+  { name: 'sort-x3-filtered', file: 'asteroids-x3.parquet', setup: ['filter class = MBA'], build: 'sort H' },
+  { name: 'sort-x3-narrow', file: 'asteroids-x3.parquet', setup: ['filter H > 18'], build: 'sort H' },
+  { name: 'sort-csv', file: 'asteroids-x6.csv', setup: ['filter H > 18'], build: 'sort H' },
+  { name: 'sort-csv-wide', file: 'asteroids-x6.csv', setup: ['filter class = MBA'], build: 'sort H' },
+  { name: 'index-x27', file: 'asteroids-x27.parquet', setup: [], build: 'filter H > 15' },
+  { name: 'index-x27-text', file: 'asteroids-x27.parquet', setup: [], build: 'filter class = MBA' },
+  { name: 'group-x27-few', file: 'asteroids-x27.parquet', setup: [], build: 'group class count median(H)' },
+  { name: 'group-x27-many', file: 'asteroids-x27.parquet', setup: [], build: 'group pdes count avg(H)' },
+  { name: 'group-x27-median', file: 'asteroids-x27.parquet', setup: [], build: 'group pdes count median(H)' },
+  { name: 'duplicates-x27-few', file: 'asteroids-x27.parquet', setup: [], build: 'duplicates class' },
+  { name: 'duplicates-x27-many', file: 'asteroids-x27.parquet', setup: [], build: 'duplicates pdes' },
+  { name: 'duplicates-x27-wide', file: 'asteroids-x27.parquet', setup: [], build: 'duplicates full_name, pdes, class, H, a, e' },
+  { name: 'rows-all-x27', file: 'asteroids-x27.parquet', setup: ['group class count'], build: 'rows all' },
+];
+
+let nextId = 700_000;
+async function both(page: Page): Promise<{ counted: number; tables: number }> {
+  const message = await page.evaluate(
+    ([sql, id]) =>
+      (globalThis as CheckGlobal).__tychoBridge!.query(sql as string, id as number).then(
+        () => null,
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      ),
+    [`SELECT error('tycho-read:' || (${COUNTED})::VARCHAR || ' ' || (${TABLES})::VARCHAR || ':')`, nextId++] as const,
+  );
+  const match = message?.match(/tycho-read:(-?\d+) (-?\d+):/);
+  if (!match) throw new Error(`couldn't read the memory: ${message}`);
+  return { counted: Number(match[1]) / MIB, tables: Number(match[2]) / MIB };
+}
+async function command(page: Page, line: string): Promise<void> {
+  for (let tries = 0; ; tries++) {
+    await page.keyboard.press(`${MOD}+K`);
+    const bar = await page.waitForSelector('#command-bar [role=combobox]', { timeout: 2000 }).catch(() => null);
+    if (bar) break;
+    if (tries === 5) throw new Error(`the command bar didn't open for "${line}"`);
+  }
+  await page.keyboard.type(line);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(200);
+  if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
+}
+const busy = () => {
+  const g = globalThis as CheckGlobal;
+  const count = document.querySelector('[data-count]')?.textContent ?? '';
+  return g.__tychoViews!.tasks.length > 0 || /Counting|Filtering|Reading/.test(count) || /Filtering|Sorting/.test(g.__tychoWorkbench?.status ?? '');
+};
+async function idle(page: Page): Promise<void> {
+  await page.waitForTimeout(500);
+  await page.waitForFunction(`!(${busy.toString()})()`, null, { timeout: LONG, polling: 100 });
+  await page.waitForTimeout(1500);
+}
+const f = (n: number) => n.toFixed(0).padStart(6);
+
+async function run(browser: Browser, test: Case): Promise<string | null> {
+  const path = join(DROP, test.file);
+  if (!existsSync(path)) {
+    console.log(`${test.name.padEnd(20)} skip: ${test.file} isn't built (just tycho drop-files ${test.file.replace('asteroids-', '')})`);
+    return null;
+  }
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
+  try {
+    await page.goto(url.href);
+    await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
+    await chooser.setFiles(path);
+    await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(path), { timeout: TIMEOUT });
+    await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest !== 'loading', null, { timeout: LONG, polling: 500 });
+    await idle(page);
+    for (const line of test.setup) {
+      await command(page, line);
+      await idle(page);
+    }
+    const rows = await page.evaluate(() => document.querySelector('[data-count]')?.textContent ?? '');
+    const before = await both(page);
+    const readings: { at: number; counted: number; tables: number }[] = [];
+    let polling = true;
+    const start = Date.now();
+    const poller = (async () => {
+      while (polling) {
+        const sent = Date.now();
+        const reading = await both(page).catch(() => null);
+        if (reading) readings.push({ at: (Date.now() - start) / 1000, ...reading });
+        const wait = every - (Date.now() - sent);
+        if (wait > 0) await new Promise((done) => setTimeout(done, wait));
+      }
+    })();
+    let estimated: number | null = null;
+    await command(page, test.build);
+    if (estimate) {
+      estimated = await page
+        .waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.tasks.find((task) => task.estimate != null)?.estimate ?? null, null, { timeout: 10_000, polling: 50 })
+        .then((handle) => handle.jsonValue() as Promise<number>)
+        .catch(() => null);
+    }
+    await idle(page);
+    const took = (Date.now() - start) / 1000;
+    polling = false;
+    await poller;
+    const after = await both(page);
+    const peak = Math.max(before.counted, ...readings.map((reading) => reading.counted));
+    const peakTables = Math.max(before.tables, ...readings.map((reading) => reading.tables));
+    const kept = after.tables - before.tables;
+    const over = peak - before.counted;
+    const notice = await page.evaluate(() => document.querySelector('[data-notice-text]')?.textContent ?? '');
+    const line =
+      `${test.name.padEnd(20)} ${rows.slice(0, 34).padEnd(34)} ${f(before.counted)} ${f(peak)} ${f(over)} ${f(peakTables - before.tables)} ${f(kept)} ${(over / Math.max(kept, 1)).toFixed(1).padStart(6)} ${String(readings.length).padStart(4)} ${took.toFixed(1).padStart(6)}` +
+      (estimated != null ? ` ${f(estimated / MIB)}${over > estimated / MIB ? ' OVER' : ''}` : '') +
+      (notice ? `  notice: ${notice.slice(0, 120)}` : '') +
+      (errors.length ? `  errors: ${errors[0]!.slice(0, 120)}` : '');
+    console.log(line);
+    if (process.argv.includes('--trace')) console.log('  ' + readings.map((r) => `${r.at.toFixed(1)}s ${r.counted.toFixed(0)}/${r.tables.toFixed(0)}`).join(' · '));
+    return estimated != null && over > estimated / MIB ? `${test.name}: peak ${over.toFixed(0)} MiB over its estimate of ${(estimated / MIB).toFixed(0)}` : null;
+  } finally {
+    await context.close();
+  }
+}
+
+const browser = await chromium.launch();
+const failures: string[] = [];
+try {
+  console.log(
+    `${'case'.padEnd(20)} ${'rows in view'.padEnd(34)} before   peak   over  +tbls   kept  ratio  n    secs${estimate ? '    est' : ''}`,
+  );
+  for (const test of CASES) {
+    if (only && !only.includes(test.name)) continue;
+    const failed = await run(browser, test).catch((error: unknown) => `${test.name}: ${error instanceof Error ? error.message : String(error)}`);
+    if (failed) {
+      failures.push(failed);
+      console.log(`  FAIL ${failed}`);
+    }
+  }
+} finally {
+  await browser.close();
+}
+console.log(failures.length ? `\nFAIL: ${failures.length}` : '\nPASS');
+process.exit(failures.length ? 1 : 0);

@@ -237,6 +237,14 @@ parked url="http://localhost:5173/" *args:
 sizes url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/sizes.ts {{url}} {{args}}
 
+# By hand, in Chromium, on the large files (`just tycho drop-files x3.parquet
+# x27.parquet x6.csv`): each kind of build's peak in DuckDB's memory against
+# what it keeps, polled every 500 ms (--every ms), each case in a fresh page
+# (--only cases); --estimate reads each build's estimate from its task and
+# fails a peak over it. Against the dev server by default.
+peaks url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/peaks.ts {{url}} {{args}}
+
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: what a build in
 # tycho_view leaves behind, each case in a fresh page through the bridge: a
 # copy's CREATE canceled at set points (with and without another connection

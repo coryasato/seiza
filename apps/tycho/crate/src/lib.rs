@@ -17,6 +17,7 @@ pub mod jump;
 pub mod limits;
 pub mod log;
 pub mod panel;
+pub mod peak;
 pub mod preview;
 pub mod profile;
 pub mod row;

@@ -434,6 +434,17 @@ impl Grouping {
         }
     }
 
+    /// How many of the source's columns it reads, its keys' and its
+    /// summaries', each once: what its peak is estimated from
+    /// (`crate::peak::Build::Group`).
+    pub fn columns_read(&self) -> u64 {
+        let mut read: Vec<&str> = self.keys.iter().map(|key| key.column.as_str()).collect();
+        read.extend(self.summaries.iter().filter_map(Summary::column));
+        read.sort_unstable();
+        read.dedup();
+        read.len() as u64
+    }
+
     /// Its summaries as its table has them: `count`, always its own column
     /// first, and a summary met before left out.
     fn summaries_shown(&self) -> Vec<&Summary> {
