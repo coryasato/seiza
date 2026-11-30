@@ -197,9 +197,14 @@ async function run(page: Page, outcomes: Outcome[]): Promise<void> {
   await idle(page);
   await command(page, 'rows all');
   await page.waitForTimeout(1500);
-  const indexing = await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.tasks.length);
+  const indexing = await page.evaluate(() => (globalThis as unknown as { __tychoViews: { tasks: { kind: string; label: string; running: boolean }[] } }).__tychoViews.tasks);
   await closeViews(page);
-  check('"Show all rows" stopped mid-way', indexing === 1 && (await views(page)).length === 1, `${indexing} task(s) running when it was stopped`);
+  check(
+    '"Show all rows" stopped mid-way',
+    // Its own task alone: the view never builds the same index itself.
+    indexing.length === 1 && indexing[0]!.kind === 'allRows' && (await views(page)).length === 1,
+    `tasks when it was stopped: ${indexing.map((task) => `${task.label} (${task.kind}, ${task.running ? 'running' : 'waiting'})`).join('; ')}`,
+  );
   await command(page, 'group class count median(H)');
   await page.waitForTimeout(1500);
   const stopping = await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.tasks.length);

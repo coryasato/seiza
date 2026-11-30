@@ -1,11 +1,15 @@
 //! Slow tasks, one at a time (the research's "A task under way";
-//! `docs/DECISIONS.md`, "Scope", 2026-11-27): a grouping, "Show all rows"
-//! (`rows all`), and `duplicates`, each reading every row in view.
+//! `docs/DECISIONS.md`, "Scope", 2026-11-27 and 2026-11-30): every build in
+//! DuckDB, each reading every row in view: a grouping, "Show all rows"
+//! (`rows all`), and `duplicates`, which make a view's rows, and a sort's
+//! copy and a filter's index, which the engine builds when the queue gives
+//! them their turn (`seiza_duckdb::view::Turn`).
 //!
 //! - **One runs across views,** the next waiting its turn and saying what
 //!   it waits for: DuckDB-Wasm runs on one thread, so two at once would
-//!   each take twice as long. Each is sent in the engine's background lane,
-//!   so page reads go ahead of it.
+//!   each take twice as long, and a build peaks at many times what it
+//!   keeps. A view's rows are sent in the engine's background lane, so
+//!   page reads go ahead of them.
 //! - **Within a view the latest step wins:** a task asked for a view that
 //!   has one already replaces it.
 //! - **Stop, closing its view, or closing the file** cancels it, waiting or
@@ -36,6 +40,32 @@ pub enum Kind {
     /// `duplicates`' answer and table, for the view it was asked in; its
     /// own view opens once it's known there are some.
     Duplicates,
+    /// A sort's copy, for its view: Stop clears the sort.
+    Sort,
+    /// A filter's index, for its view: no Stop (the filter's chip will
+    /// have its own, "The chips' wait" in `PLAN.md`).
+    Filter,
+}
+
+impl Kind {
+    /// Whether it makes its view's rows: the view reads nothing until
+    /// they're in, under the haze. A sort or a filter changes rows the
+    /// view has.
+    pub fn makes_rows(self) -> bool {
+        matches!(self, Kind::Group | Kind::AllRows | Kind::Duplicates)
+    }
+
+    /// Whether its Stop does something.
+    pub fn stoppable(self) -> bool {
+        self != Kind::Filter
+    }
+
+    /// Whether the engine builds it at the turn the queue gives, and ends
+    /// the turn itself: a running one stopped keeps the queue until
+    /// DuckDB has answered its cancel.
+    pub fn engine_built(self) -> bool {
+        matches!(self, Kind::Sort | Kind::Filter)
+    }
 }
 
 /// A task in the queue.
@@ -54,6 +84,10 @@ pub struct Task {
     pub rows: Option<u64>,
     /// ms from `timeOrigin` it started; none while it waits.
     pub started: Option<f64>,
+    /// Replaced, stopped, or its view or file closed while the engine
+    /// builds it: listed, still running, until DuckDB answers its cancel
+    /// and the workbench removes it.
+    pub stopping: bool,
 }
 
 /// The queue: the running task first, then the waiting, in the order
@@ -81,8 +115,9 @@ pub struct Written {
 impl Tasks {
     /// Asks for a task: it waits behind any running or waiting. A task
     /// of the same kind for the same view goes (the latest step wins):
-    /// its id, if one did, for the workbench to cancel. The new task's id
-    /// first.
+    /// its id, if one did, for the workbench to cancel; one the engine is
+    /// building stays, stopping, its view's new sort or filter having
+    /// canceled it. The new task's id first.
     pub fn add(
         &mut self,
         kind: Kind,
@@ -94,8 +129,15 @@ impl Tasks {
         let replaced = self
             .list
             .iter()
-            .position(|task| task.view == view && task.kind == kind)
-            .map(|at| self.list.remove(at).id);
+            .position(|task| task.view == view && task.kind == kind && !task.stopping)
+            .and_then(|at| {
+                if self.list[at].kind.engine_built() && self.list[at].started.is_some() {
+                    self.list[at].stopping = true;
+                    None
+                } else {
+                    Some(self.list.remove(at).id)
+                }
+            });
         let id = self.next;
         self.next += 1;
         self.list.push(Task {
@@ -106,6 +148,7 @@ impl Tasks {
             noun,
             rows,
             started: None,
+            stopping: false,
         });
         self.revision += 1;
         (id, replaced)
@@ -141,24 +184,53 @@ impl Tasks {
     }
 
     /// Every task for view `view`, which closed: they leave, the running
-    /// one among them for the workbench to cancel.
+    /// one among them for the workbench to cancel, but one the engine is
+    /// building, which stays, stopping.
     pub fn remove_view(&mut self, view: ViewId) -> Vec<Task> {
-        let (gone, kept): (Vec<Task>, Vec<Task>) = std::mem::take(&mut self.list)
-            .into_iter()
-            .partition(|task| task.view == view);
-        self.list = kept;
-        if !gone.is_empty() {
-            self.revision += 1;
-        }
-        gone
+        self.take_where(|task| task.view == view)
     }
 
-    /// Every task: the file closed.
+    /// Every task: the file closed. One the engine is building stays,
+    /// stopping: the next file's first build waits for it.
     pub fn clear(&mut self) -> Vec<Task> {
-        if !self.list.is_empty() {
+        self.take_where(|_| true)
+    }
+
+    /// Task `id`, running, was stopped: it stays, stopping, until the
+    /// workbench removes it.
+    pub fn stop(&mut self, id: TaskId) {
+        if let Some(task) = self.list.iter_mut().find(|task| task.id == id)
+            && task.started.is_some()
+            && !task.stopping
+        {
+            task.stopping = true;
             self.revision += 1;
         }
-        std::mem::take(&mut self.list)
+    }
+
+    /// The tasks `gone` picks, taken out, but a running one the engine is
+    /// building, marked stopping.
+    fn take_where(&mut self, gone: impl Fn(&Task) -> bool) -> Vec<Task> {
+        let before = self.list.len();
+        let mut taken = Vec::new();
+        let mut kept = Vec::new();
+        let mut marked = false;
+        for mut task in std::mem::take(&mut self.list) {
+            if !gone(&task) {
+                kept.push(task);
+            } else if task.kind.engine_built() && task.started.is_some() {
+                marked |= !task.stopping;
+                task.stopping = true;
+                kept.push(task);
+            } else {
+                taken.push(task);
+            }
+        }
+        self.list = kept;
+        if self.list.len() != before || marked {
+            self.revision += 1;
+        }
+        taken
     }
 
     /// The tasks, the running one first.
@@ -166,9 +238,11 @@ impl Tasks {
         &self.list
     }
 
-    /// Whether view `view` is waiting for a task.
-    pub fn of_view(&self, view: ViewId) -> Option<&Task> {
-        self.list.iter().find(|task| task.view == view)
+    /// The task making view `view`'s rows, if one is.
+    pub fn making(&self, view: ViewId) -> Option<&Task> {
+        self.list
+            .iter()
+            .find(|task| task.view == view && task.kind.makes_rows() && !task.stopping)
     }
 
     /// Moves whenever the queue does: the frame's copy is compared by it.
@@ -194,7 +268,13 @@ impl Tasks {
 
     /// Each task as the page reads it.
     pub fn facts(&self) -> Vec<TaskFacts> {
-        let running = self.running().map(|task| task.noun.clone());
+        let running = self.running().map(|task| {
+            if task.stopping {
+                format!("{} to stop", task.noun)
+            } else {
+                task.noun.clone()
+            }
+        });
         self.list
             .iter()
             .map(|task| TaskFacts {
@@ -210,7 +290,14 @@ impl Tasks {
                     (Some(noun), None) => Some(format!("Waiting for {noun}.")),
                     (None, None) => Some("Waiting its turn.".into()),
                 },
-                reads: reads(task.kind, task.rows),
+                reads: if task.stopping {
+                    STOPPING.into()
+                } else {
+                    reads(task.kind, task.rows)
+                },
+                making: task.kind.makes_rows() && !task.stopping,
+                stoppable: task.kind.stoppable() && !task.stopping,
+                stopping: task.stopping,
             })
             .collect()
     }
@@ -232,6 +319,9 @@ impl Tasks {
         }
     }
 }
+
+/// What a stopping task says in place of what it reads.
+const STOPPING: &str = "Stopping: DuckDB is canceling it, and the next starts after.";
 
 /// What a task reads, in the ring's line where how far it has read isn't
 /// known (every task here: DuckDB tells nothing of a query's progress;
@@ -260,6 +350,14 @@ fn reads(kind: Kind, rows: Option<u64>) -> String {
         (Kind::Duplicates, None) => {
             "Reads every row in view; the values that repeat open here.".into()
         }
+        (Kind::Sort, Some(rows)) => {
+            format!("Copies the {} in view in its order.", count(rows))
+        }
+        (Kind::Sort, None) => "Copies every row in view in its order.".into(),
+        (Kind::Filter, Some(rows)) => {
+            format!("Reads the {} for the ones it keeps.", count(rows))
+        }
+        (Kind::Filter, None) => "Reads every row for the ones it keeps.".into(),
     }
 }
 
@@ -282,6 +380,14 @@ pub struct TaskFacts {
     /// What it reads, under its name: "Reads the 71,431 rows in view; the
     /// groups open here."
     pub reads: String,
+    /// It makes its view's rows: the view's haze is its (a sort or a
+    /// filter has none: the view isn't new).
+    pub making: bool,
+    /// Its Stop does something.
+    pub stoppable: bool,
+    /// Stopped while the engine builds it: it holds the queue until
+    /// DuckDB answers its cancel, with no Stop and no view of its own.
+    pub stopping: bool,
 }
 
 #[cfg(test)]
@@ -354,7 +460,7 @@ mod tests {
             "the running one, for the workbench to cancel"
         );
         assert!(tasks.revision() > revision);
-        assert_eq!(tasks.of_view(2).map(|task| task.id), Some(b));
+        assert_eq!(tasks.making(2).map(|task| task.id), Some(b));
         assert_eq!(tasks.start_next(1.0), Some(b));
         let gone = tasks.clear();
         assert_eq!(gone.iter().map(|task| task.id).collect::<Vec<_>>(), [b, c]);
@@ -405,5 +511,110 @@ mod tests {
             reads(Kind::Duplicates, None),
             "Reads every row in view; the values that repeat open here."
         );
+    }
+
+    #[test]
+    fn sorts_and_filters_take_turns_with_the_rest() {
+        let mut tasks = Tasks::default();
+        let sort = |tasks: &mut Tasks, view, column: &str| {
+            tasks.add(
+                Kind::Sort,
+                view,
+                format!("Sorting by {column}"),
+                format!("the sort by {column}"),
+                Some(4_700_000),
+            )
+        };
+        // A grouping and a sort asked together: one runs, one waits.
+        let (group, _) = add(&mut tasks, Kind::Group, 1, "by orbit");
+        let (first, _) = sort(&mut tasks, 0, "H");
+        assert_eq!(tasks.start_next(0.0), Some(group));
+        assert_eq!(tasks.start_next(0.0), None);
+        let facts = tasks.facts();
+        assert!(facts[0].running && facts[0].making);
+        assert_eq!(
+            facts[1].waiting.as_deref(),
+            Some("Waiting for the grouping by orbit.")
+        );
+        assert!(!facts[1].making && facts[1].stoppable);
+        assert_eq!(
+            facts[1].reads,
+            "Copies the 4,700,000 rows in view in its order."
+        );
+        // A view's sort doesn't make its rows: it reads on meanwhile.
+        assert!(tasks.making(0).is_none());
+        assert_eq!(tasks.making(1).map(|task| task.id), Some(group));
+        // Sorted again while it waits: the latest wins.
+        let (second, replaced) = sort(&mut tasks, 0, "e");
+        assert_eq!(replaced, Some(first));
+        // A filter's index in the same view waits too, with no Stop.
+        let (filter, replaced) = tasks.add(
+            Kind::Filter,
+            0,
+            "Filtering All rows".into(),
+            "the filter of All rows".into(),
+            None,
+        );
+        assert_eq!(replaced, None);
+        assert!(!tasks.facts()[2].stoppable);
+        assert_eq!(tasks.head(), "1 running · 2 waiting, one at a time");
+        tasks.remove(group);
+        assert_eq!(tasks.start_next(1.0), Some(second));
+        tasks.remove(second);
+        assert_eq!(tasks.start_next(2.0), Some(filter));
+        let json = serde_json::to_value(tasks.facts()).unwrap();
+        assert_eq!(json[0]["kind"], "filter");
+        assert_eq!(json[0]["making"], false);
+    }
+
+    #[test]
+    fn a_build_the_engine_runs_stays_stopping_until_removed() {
+        let mut tasks = Tasks::default();
+        let sort = |tasks: &mut Tasks, view, column: &str| {
+            tasks.add(
+                Kind::Sort,
+                view,
+                format!("Sorting by {column}"),
+                format!("the sort by {column}"),
+                Some(10),
+            )
+        };
+        let (first, _) = sort(&mut tasks, 0, "H");
+        assert_eq!(tasks.start_next(0.0), Some(first));
+        // Re-sorted while it builds: it stays, stopping, and holds the
+        // queue; the workbench has nothing to cancel (the engine did).
+        let (second, replaced) = sort(&mut tasks, 0, "e");
+        assert_eq!(replaced, None);
+        assert_eq!(tasks.start_next(1.0), None);
+        let facts = tasks.facts();
+        assert!(facts[0].running && facts[0].stopping && !facts[0].stoppable);
+        assert_eq!(
+            facts[1].waiting.as_deref(),
+            Some("Waiting for the sort by H to stop.")
+        );
+        assert_eq!(tasks.head(), "1 running · 1 waiting, one at a time");
+        // A third re-sort replaces the waiting one, never the stopping.
+        let (third, replaced) = sort(&mut tasks, 0, "a");
+        assert_eq!(replaced, Some(second));
+        // Its turn ended: removed, the next starts.
+        assert!(tasks.remove(first).is_some());
+        assert_eq!(tasks.start_next(2.0), Some(third));
+        // Its view closed, or the file: it stays, stopping; a waiting one
+        // and a grouping go.
+        let (group, _) = add(&mut tasks, Kind::Group, 0, "by orbit");
+        let gone = tasks.remove_view(0);
+        assert_eq!(gone.iter().map(|task| task.id).collect::<Vec<_>>(), [group]);
+        assert!(tasks.get(third).is_some_and(|task| task.stopping));
+        assert!(tasks.clear().is_empty());
+        assert_eq!(tasks.list().len(), 1);
+        // A Stop marks a running one; a waiting one isn't marked.
+        let mut tasks = Tasks::default();
+        let (a, _) = sort(&mut tasks, 1, "H");
+        let (b, _) = sort(&mut tasks, 2, "H");
+        tasks.start_next(0.0);
+        tasks.stop(b);
+        tasks.stop(a);
+        assert!(tasks.get(a).is_some_and(|task| task.stopping));
+        assert!(tasks.get(b).is_some_and(|task| !task.stopping));
     }
 }

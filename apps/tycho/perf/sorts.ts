@@ -26,6 +26,16 @@
 // Every sort settles once the shown view is idle, parked ones too
 // (`globalThis.__tychoBuilt`).
 //
+// Every build is a task in one queue (`crate/src/task.rs`): every
+// `--random` run logs each build and samples the tasks every 100 ms, and
+// no `CREATE` in `tycho_view` is sent before the one before it answered,
+// across sorts, indexes, and groupings. With `--burst`, too, a parked
+// view whose sort builds or waits has its sort's task in the list
+// (missing from two samples in a row fails), and a grouping started
+// together with a sort, then with a filter, is one running and one
+// waiting (said and skipped where the first was done before the second
+// was asked).
+//
 // Usage: node apps/tycho/perf/sorts.ts [url] [file.parquet] [--wait] [--views n] [--random [seed] [--rounds n] [--pace ms] [--burst]]
 
 import { existsSync } from 'node:fs';
@@ -51,10 +61,24 @@ const LIST = 'section[aria-label=Views]';
 type CheckGlobal = {
   __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array> };
   __tychoView?: { source: { name: string }; columns: { name: string }[]; sort?: { column: string } | null } | null;
-  __tychoViews?: { views: { id: number; name: string; current: boolean; fixed?: boolean }[]; tasks: unknown[] };
+  __tychoViews?: { views: { id: number; name: string; current: boolean; fixed?: boolean }[]; tasks: Task[] };
   __tychoWorkbench?: { status?: string | null; notice?: { text?: string } | string | null };
   __tychoBuilt?: { views: Built[] };
 };
+interface Task {
+  id: number;
+  kind: 'group' | 'allRows' | 'duplicates' | 'sort' | 'filter';
+  view: number;
+  label: string;
+  running: boolean;
+}
+/** What the queue held at one moment, and each parked view whose sort
+ *  builds or waits. */
+interface Sample {
+  at: number;
+  tasks: Task[];
+  parkedSorting: number[];
+}
 interface Built {
   id: number;
   index: string | null;
@@ -184,6 +208,66 @@ function logBuilds(): void {
   });
 }
 
+/** Samples the queue every 100 ms into `__taskSamples` (an init script). */
+function sampleTasks(): void {
+  type G = { __tychoViews?: { views: { id: number; current: boolean }[]; tasks: { id: number; kind: string; view: number; label: string; running: boolean }[] }; __tychoBuilt?: { views: { id: number; sorting: boolean }[] }; __taskSamples: unknown[] };
+  const g = globalThis as unknown as G;
+  g.__taskSamples = [];
+  setInterval(() => {
+    const listed = g.__tychoViews;
+    const built = g.__tychoBuilt;
+    if (!listed || !built) return;
+    const current = listed.views.find((view) => view.current)?.id;
+    g.__taskSamples.push({
+      at: performance.now(),
+      tasks: listed.tasks.map(({ id, kind, view, label, running }) => ({ id, kind, view, label, running })),
+      parkedSorting: built.views.filter((view) => view.sorting && view.id !== current).map((view) => view.id),
+    });
+  }, 100);
+}
+
+/** One build at a time, read from DuckDB's side (the build log: no
+ *  `CREATE` in `tycho_view` sent before the one before it answered, a
+ *  canceled one's answer included), and each parked view's sort in the
+ *  queue's samples. The list alone can't show an overlap: the queue marks
+ *  only its first task running. `parked` false skips the parked check
+ *  where no view may have been sorted while parked (a short session). */
+async function checkSamples(page: Page, parked: boolean): Promise<void> {
+  const samples = await page.evaluate(() => (globalThis as unknown as { __taskSamples: Sample[] }).__taskSamples);
+  const calls = await page.evaluate(() => (globalThis as unknown as { __builds: { at: number; what: string; done?: number }[] }).__builds);
+  const creates = calls.filter((call) => call.what.startsWith('CREATE')).sort((a, b) => a.at - b.at);
+  const overlaps: string[] = [];
+  for (let n = 1; n < creates.length; n++) {
+    const [before, next] = [creates[n - 1]!, creates[n]!];
+    if (before.done === undefined || next.at < before.done) overlaps.push(`${next.what} at ${(next.at / 1000).toFixed(2)} s, ${before.what} ${before.done === undefined ? 'unanswered' : `answered at ${(before.done / 1000).toFixed(2)} s`}`);
+  }
+  const kinds = new Set(samples.flatMap((sample) => sample.tasks.map((task) => task.kind)));
+  check('one build at a time in DuckDB, across sorts, indexes, and groupings', creates.length > 1 && overlaps.length === 0, `${creates.length} CREATEs, ${overlaps.length} overlapping${overlaps.length ? `: ${overlaps.slice(0, 3).join('; ')}` : ''}; kinds queued: ${[...kinds].join(', ')}`);
+  if (!parked) return;
+  let missed = 0;
+  let seen = 0;
+  let last = new Set<number>();
+  for (const sample of samples) {
+    const now = new Set(sample.parkedSorting.filter((view) => !sample.tasks.some((task) => task.kind === 'sort' && task.view === view)));
+    seen += sample.parkedSorting.length;
+    for (const view of now) if (last.has(view)) missed++;
+    last = now;
+  }
+  check("a parked view's sort is in the tasks' list while it builds or waits", seen > 0 && missed === 0, `${seen} parked sorts sampled, ${missed} missing twice in a row`);
+}
+
+/** Two builds asked together: one running, one waiting. Where the first
+ *  was done before the second was asked (a fast file), there's no pair to
+ *  read, said and not failed: the build log's check covers the overlap. */
+function pairCheck(what: string, pair: Task[], all: Task[]): void {
+  const words = all.map((task) => `${task.label}${task.running ? ' (running)' : ' (waiting)'}`).join('; ');
+  if (pair.length < 2) {
+    console.log(`skip ${what}: only ${words || 'nothing'} was queued when the second was asked`);
+    return;
+  }
+  check(what, pair.filter((task) => task.running).length === 1 && pair.some((task) => !task.running), words);
+}
+
 async function randomSession(page: Page, columns: string[], errors: string[]): Promise<void> {
   const next = rng(seed);
   const pick = <T,>(list: T[]): T => list[Math.floor(next() * list.length)]!;
@@ -196,6 +280,33 @@ async function randomSession(page: Page, columns: string[], errors: string[]): P
   }
   const refused: string[] = [];
   if (burst) {
+    // A grouping and a sort started together: one runs, one waits.
+    const first = (await views(page))[0]!;
+    await show(page, first.id);
+    const count = (await views(page)).length;
+    await command(page, `sort ${columns[1]}`);
+    await command(page, `group ${columns.find((name) => name === 'class') ?? columns[0]} count`);
+    await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, count + 1, { timeout: TIMEOUT });
+    const together = await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.tasks);
+    const pair = together.filter((task) => task.kind === 'sort' || task.kind === 'group');
+    pairCheck('a grouping and a sort started together: one running, one waiting', pair, together);
+    // Its view closed again, by undoing the step that opened it.
+    await idle(page);
+    await command(page, 'undo');
+    await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, count, { timeout: TIMEOUT });
+    // A filter's index and a grouping started together: the same.
+    const numeric = columns.includes('H') ? 'H' : columns[0];
+    await command(page, `filter ${numeric} > 15`);
+    await command(page, `group ${columns.find((name) => name === 'class') ?? columns[0]} count`);
+    await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, count + 1, { timeout: TIMEOUT });
+    const indexed = await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.tasks);
+    const both = indexed.filter((task) => task.kind === 'filter' || task.kind === 'group');
+    pairCheck("a filter's index and a grouping started together: one running, one waiting", both, indexed);
+    await idle(page);
+    await command(page, 'undo');
+    await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, count, { timeout: TIMEOUT });
+    await command(page, 'clear all');
+    await idle(page);
     // As the owner found it: every view sorted in a row, so they queue,
     // then the shown one sorted by column after column while the others
     // build, again in each view.
@@ -220,11 +331,16 @@ async function randomSession(page: Page, columns: string[], errors: string[]): P
   }
   if (burst) {
     await settle(page);
+    await checkSamples(page, true);
+    await printBuilds(page);
+  }
+  async function printBuilds(page: Page): Promise<void> {
     const calls = await page.evaluate(() => (globalThis as unknown as { __builds: { at: number; what: string; id?: number; done?: number; outcome?: string }[] }).__builds);
-    const t0 = calls[0]?.at ?? 0;
+    const t0 = 0;
     for (const call of calls) console.log(`    ${((call.at - t0) / 1000).toFixed(2).padStart(6)} s  ${call.what}${call.id !== undefined ? ` #${call.id}` : ''}${call.done ? ` → ${call.outcome} at ${((call.done - t0) / 1000).toFixed(2)} s` : ''}`);
   }
   for (let turn = 0; turn < (burst ? 0 : rounds); turn++) {
+    const at = await page.evaluate(() => performance.now());
     const view = pick(await views(page));
     if (!view.current) await show(page, view.id);
     await page.waitForTimeout(Math.floor(next() * Math.min(800, pace)));
@@ -273,9 +389,13 @@ async function randomSession(page: Page, columns: string[], errors: string[]): P
     await page.waitForTimeout(Math.floor(next() * pace));
     const said = await notice(page);
     if (said && !refused.includes(said)) refused.push(said);
-    console.log(`  ${turn + 1}. ${view.name}: ${line}${said ? ` · notice: ${said.slice(0, 100)}` : ''}`);
+    console.log(`  ${turn + 1}. ${view.name}: ${line}${said ? ` · notice: ${said.slice(0, 100)}` : ''} (at ${(at / 1000).toFixed(2)} s)`);
   }
   await settle(page);
+  if (!burst) {
+    await checkSamples(page, false);
+    if (refused.some((said) => /memory|full|budget|Out of Memory/i.test(said))) await printBuilds(page);
+  }
 
   const open = (await read(page, OPEN_TABLES)).split(',').filter(Boolean);
   const built = await page.evaluate(() => (globalThis as CheckGlobal).__tychoBuilt!.views);
@@ -335,7 +455,8 @@ try {
   const errors: string[] = [];
   const notices: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  if (burst) await page.addInitScript(logBuilds);
+  if (random) await page.addInitScript(logBuilds);
+  if (random) await page.addInitScript(sampleTasks);
   await page.goto(url.href);
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);

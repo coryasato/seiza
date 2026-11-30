@@ -1,13 +1,15 @@
-//! The workbench's slow tasks (`crate::task`): a grouping, "Show all rows",
-//! and `duplicates`, each a query of every row in view sent in the
-//! engine's background lane, one running across views. The queue is
-//! `crate::task::Tasks`; here is what each sends, holds, and does with its
-//! answer, and how a stop cancels it in DuckDB.
+//! The workbench's slow tasks (`crate::task`), one running across views:
+//! a grouping, "Show all rows", and `duplicates`, each a query of every row
+//! in view sent in the engine's background lane, and a sort's copy and a
+//! filter's index, which the engine builds once the queue gives their
+//! [`Turn`]. The queue is `crate::task::Tasks`; here is what each sends,
+//! holds, and does with its answer, and how a stop cancels it in DuckDB.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::*;
+use seiza_duckdb::view::Turn;
 
 use super::viewing::{Making, Stored};
 use super::{Load, Workbench};
@@ -54,16 +56,19 @@ pub(super) enum Work {
         scan: crate::profile::Scan,
         expected: Option<u64>,
     },
+    /// A sort's copy or a filter's index, which the engine builds once its
+    /// turn is given, and which ends its turn itself.
+    Turn(Turn),
 }
 
 /// The task running: what cancels it in DuckDB, and its future.
 pub(super) struct Running {
     pub(super) id: TaskId,
-    /// Its log entry, and the command whose answer it is.
-    entry: u32,
-    ask: u32,
+    /// Its log entry, and the command whose answer it is (a turn's has
+    /// none: its view's own steps settle theirs).
+    asked: Option<(u32, u32)>,
     cancel: Cancel,
-    task: Task<()>,
+    task: Option<Task<()>>,
 }
 
 enum Cancel {
@@ -75,15 +80,29 @@ enum Cancel {
         table: String,
     },
     Filter(seiza_duckdb::view::FilterHandle<seiza_duckdb::view::EngineRunner>),
+    /// A build the engine runs: its view's own sort or filter cancels it,
+    /// and it ends its turn once DuckDB answers.
+    Turn,
 }
 
 impl Work {
     /// Its log entry, and the command whose answer it is.
-    fn asked(&self) -> (u32, u32) {
+    fn asked(&self) -> Option<(u32, u32)> {
         match self {
             Work::Group { entry, ask, .. }
             | Work::AllRows { entry, ask, .. }
-            | Work::Duplicates { entry, ask, .. } => (*entry, *ask),
+            | Work::Duplicates { entry, ask, .. } => Some((*entry, *ask)),
+            Work::Turn(_) => None,
+        }
+    }
+
+    /// Dropped before it started: a turn still waiting ends, so its build
+    /// sends nothing.
+    fn drop_waiting(self) {
+        if let Work::Turn(turn) = self
+            && turn.is_waiting()
+        {
+            turn.end();
         }
     }
 }
@@ -110,8 +129,13 @@ impl Running {
                 // finished the `CREATE` still builds the index, and only
                 // the job, once it answers, drops it. Its answer finds its
                 // task gone (`task_ended`).
-                self.task.detach();
+                if let Some(task) = self.task {
+                    task.detach();
+                }
             }
+            // Its view's sort cleared, its filter replaced, or its table
+            // closed has cancelled it in DuckDB already.
+            Cancel::Turn => {}
         }
     }
 }
@@ -352,6 +376,9 @@ impl Workbench {
                     }
                     None => return,
                 };
+                // Its index is its task's: shown before the task is
+                // queued, the view would build the same index itself.
+                self.set_making(id, true);
                 let entry = self.opened_view(
                     id,
                     from,
@@ -380,6 +407,7 @@ impl Workbench {
                     },
                     cx,
                 );
+                self.set_making(id, false);
             }
             Opening::Duplicates { columns, shown } => {
                 let filters = match &self.load {
@@ -504,17 +532,69 @@ impl Workbench {
         self.publish_views();
     }
 
+    /// Asks for a build the engine runs once `turn` is given (a sort's
+    /// copy, a filter's index): it waits its turn, and leaves the queue
+    /// when the engine ends its turn, built, failed, or given up.
+    #[expect(clippy::too_many_arguments, reason = "a task's every part")]
+    pub(super) fn queue_turn(
+        &mut self,
+        kind: Kind,
+        view: ViewId,
+        label: String,
+        noun: String,
+        rows: Option<u64>,
+        turn: Turn,
+        cx: &mut Context<Self>,
+    ) {
+        if turn.is_ended() {
+            return;
+        }
+        let watched = turn.clone();
+        let (id, replaced) = self.tasks.add(kind, view, label, noun, rows);
+        if let Some(replaced) = replaced {
+            self.drop_work(replaced, cx);
+        }
+        self.works.pending.push((id, Work::Turn(turn)));
+        cx.spawn(async move |this, cx| {
+            watched.ended().await;
+            let _ = this.update(cx, |this, cx| {
+                this.task_ended(id, cx);
+            });
+        })
+        .detach();
+        self.start_tasks(cx);
+        self.publish_views();
+        cx.notify();
+    }
+
     /// Task `id`'s work dropped, waiting or running (canceled in DuckDB):
     /// its entry says it stopped, and so does the bar if it's still on its
     /// command.
     fn drop_work(&mut self, id: TaskId, cx: &mut Context<Self>) {
-        let asked = if let Some(running) = self.works.running.take_if(|running| running.id == id) {
-            let asked = (running.entry, running.ask);
+        let asked = if let Some(running) = self
+            .works
+            .running
+            .take_if(|running| running.id == id && !matches!(running.cancel, Cancel::Turn))
+        {
+            let asked = running.asked;
             running.stop();
-            Some(asked)
+            asked
+        } else if self
+            .works
+            .running
+            .as_ref()
+            .is_some_and(|running| running.id == id)
+        {
+            // A build the engine runs holds its turn until DuckDB has
+            // answered its cancel: the next waits, so it never meets the
+            // canceled one's memory or its open transaction. Its turn's
+            // end (`queue_turn`'s watcher) starts the next.
+            None
         } else if let Some(at) = self.works.pending.iter().position(|(task, _)| *task == id) {
             let (_, work) = self.works.pending.remove(at);
-            Some(work.asked())
+            let asked = work.asked();
+            work.drop_waiting();
+            asked
         } else {
             None
         };
@@ -545,7 +625,7 @@ impl Workbench {
             return self.start_tasks(cx);
         };
         let (_, work) = self.works.pending.remove(at);
-        let (entry, ask) = work.asked();
+        let asked = work.asked();
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let request = Rc::new(Cell::new(None));
         let (cancel, task) = match work {
@@ -574,7 +654,7 @@ impl Workbench {
                         request,
                         table: table.clone(),
                     },
-                    task,
+                    Some(task),
                 )
             }
             Work::AllRows {
@@ -595,7 +675,7 @@ impl Workbench {
                         this.all_rows_read(id, view, entry, ask, outcome, cx);
                     });
                 });
-                (Cancel::Filter(handle), task)
+                (Cancel::Filter(handle), Some(task))
             }
             Work::Duplicates {
                 view,
@@ -623,14 +703,23 @@ impl Workbench {
                         request,
                         table: table.clone(),
                     },
-                    task,
+                    Some(task),
                 )
+            }
+            Work::Turn(turn) => {
+                // Ended while it waited (its watcher's update still to
+                // come): the next goes instead.
+                if turn.is_ended() {
+                    self.tasks.remove(id);
+                    return self.start_tasks(cx);
+                }
+                turn.give();
+                (Cancel::Turn, None)
             }
         };
         self.works.running = Some(Running {
             id,
-            entry,
-            ask,
+            asked,
             cancel,
             task,
         });
@@ -658,6 +747,9 @@ impl Workbench {
     /// it was still asked for (a task stopped since answers into nothing).
     fn task_ended(&mut self, id: TaskId, cx: &mut Context<Self>) -> bool {
         let asked = self.tasks.remove(id).is_some();
+        // A build whose turn the engine ended while it waited (re-sorted,
+        // its sort stopped, its filter replaced) leaves no work behind.
+        self.works.pending.retain(|(task, _)| *task != id);
         if self
             .works
             .running
@@ -884,12 +976,24 @@ impl Workbench {
     }
 
     /// Stops task `id` (its Stop): canceled in DuckDB, and the view it was
-    /// making closes with it.
+    /// making closes with it; a sort's Stop clears its view's sort. A
+    /// filter's index has no Stop.
     pub(crate) fn stop_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.tasks.get(id).cloned() else {
             return;
         };
-        self.close_view(task.view, window, cx);
+        match task.kind {
+            Kind::Sort => {
+                // Listed, stopping, until DuckDB answers its cancel.
+                self.tasks.stop(id);
+                self.stop_sort(task.view, cx);
+                self.publish_views();
+            }
+            Kind::Filter => {}
+            Kind::Group | Kind::AllRows | Kind::Duplicates => {
+                self.close_view(task.view, window, cx);
+            }
+        }
     }
 
     /// Every task for view `view`, which is closing: stopped.
@@ -903,8 +1007,16 @@ impl Workbench {
     /// Every task: the file is closing.
     pub(super) fn stop_tasks(&mut self) {
         self.tasks.clear();
-        self.works.pending.clear();
-        if let Some(running) = self.works.running.take() {
+        for (_, work) in self.works.pending.drain(..) {
+            work.drop_waiting();
+        }
+        // A build the engine runs stays running until DuckDB answers its
+        // cancel (`drop_work`): the next file's first build waits for it.
+        if let Some(running) = self
+            .works
+            .running
+            .take_if(|running| !matches!(running.cancel, Cancel::Turn))
+        {
             running.stop();
         }
     }

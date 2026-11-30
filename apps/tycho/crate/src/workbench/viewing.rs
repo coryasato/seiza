@@ -68,11 +68,21 @@ pub(super) struct Parked {
     pub(super) filtering: Option<super::Filtering>,
     #[cfg(target_family = "wasm")]
     pub(super) finished: Option<Finished>,
-    /// Its sort's copy failed while it was parked: its table's sort is
-    /// cleared already, and its controller's and the log's follow, with
-    /// the refusal said, when it's shown again (`Workbench::order_done`).
+    /// Its sort's copy failed, or its task was stopped, while it was
+    /// parked: its table's sort is cleared already, and its controller's
+    /// and the log's follow when it's shown again, a refusal said then
+    /// (`Workbench::order_done`, `Workbench::stop_sort`).
     #[cfg(target_family = "wasm")]
-    pub(super) sort_refused: Option<String>,
+    pub(super) sort_cleared: Option<SortCleared>,
+}
+
+/// Why a parked view's sort was cleared.
+#[cfg(target_family = "wasm")]
+pub(super) enum SortCleared {
+    /// Its copy couldn't be built: said when it's shown.
+    Refused(String),
+    /// Its task's Stop.
+    Stopped,
 }
 
 /// A parked view's filter's index, built: given to its table when it's
@@ -152,7 +162,7 @@ impl Workbench {
                     facts.error.clone_from(&view.payload.failed);
                     facts.answer.clone_from(&view.payload.answer);
                 }
-                facts.reading = self.tasks.list().iter().any(|task| task.view == facts.id);
+                facts.reading = self.tasks.making(facts.id).is_some();
                 #[cfg(target_family = "wasm")]
                 {
                     // In the list, only where it holds something worth a
@@ -184,12 +194,7 @@ impl Workbench {
     /// read by nothing until they are.
     pub(super) fn shown_building(&self) -> bool {
         self.views().is_some_and(|views| {
-            views.shown().payload.making
-                || self
-                    .tasks
-                    .list()
-                    .iter()
-                    .any(|task| task.view == views.current())
+            views.shown().payload.making || self.tasks.making(views.current()).is_some()
         })
     }
 }
@@ -329,7 +334,7 @@ impl Workbench {
             drawn: std::mem::replace(&mut self.drawn, target.drawn),
             filtering: std::mem::replace(&mut self.filtering, target.filtering),
             finished: None,
-            sort_refused: None,
+            sort_cleared: None,
         };
         let current = views.current();
         if let Some(slot) = views.get_mut(current) {
@@ -356,7 +361,7 @@ impl Workbench {
         }
         // Its sort failed while it was parked: the controller and the log
         // follow its table, as they do for the shown view's.
-        if let Some(message) = target.sort_refused {
+        if let Some(cleared) = target.sort_cleared {
             let table = match &self.load {
                 Load::Open { table, .. } => table.clone(),
                 _ => return false,
@@ -366,10 +371,12 @@ impl Workbench {
                 &seiza_tall_table::TallTableEvent::Sorted(Vec::new()),
                 cx,
             );
-            self.rows_notice(format!(
-                "Couldn't sort: {}.",
-                super::refusal_words(&message)
-            ));
+            if let SortCleared::Refused(message) = cleared {
+                self.rows_notice(format!(
+                    "Couldn't sort: {}.",
+                    super::refusal_words(&message)
+                ));
+            }
         }
         // An index built while it was parked, or the filters asked of it
         // (`duplicates`' count, a group's rows) still to build.
@@ -496,7 +503,7 @@ impl Workbench {
                 laid_out: false,
                 filtering: None,
                 finished: None,
-                sort_refused: None,
+                sort_cleared: None,
             });
         }
         Ok(id)
@@ -525,7 +532,7 @@ impl Workbench {
     ) {
         self.clear_click_notice();
         // Its rows still being made: the copy would never get them.
-        if self.tasks.list().iter().any(|task| task.view == id) {
+        if self.tasks.making(id).is_some() {
             self.click_notice(
                 "Its rows are still being read: duplicate it once they're in.".into(),
             );
@@ -541,13 +548,13 @@ impl Workbench {
             source.rows()
         };
         let mut copy = view.clone();
-        // Its sort failed while it was parked (its own controller follows
-        // when it's shown): the copy starts without it.
+        // Its sort failed or was stopped while it was parked (its own
+        // controller follows when it's shown): the copy starts without it.
         if self
             .views()
             .and_then(|views| views.get(id))
             .and_then(|slot| slot.payload.parked.as_ref())
-            .is_some_and(|parked| parked.sort_refused.is_some())
+            .is_some_and(|parked| parked.sort_cleared.is_some())
         {
             copy.set_sort(None);
         }
@@ -604,7 +611,7 @@ impl Workbench {
                 laid_out: false,
                 filtering: None,
                 finished: None,
-                sort_refused: None,
+                sort_cleared: None,
             });
         }
         self.opened_view(

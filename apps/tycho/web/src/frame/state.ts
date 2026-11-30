@@ -103,7 +103,7 @@ export interface Holds {
 /** A slow task (`crate/src/task.rs`, `TaskFacts`). */
 export interface TaskFacts {
   id: number;
-  kind: 'group' | 'allRows' | 'duplicates';
+  kind: 'group' | 'allRows' | 'duplicates' | 'sort' | 'filter';
   view: number;
   label: string;
   /** The rows it reads, where they're known. */
@@ -116,6 +116,14 @@ export interface TaskFacts {
   /** What it reads, under its name: "Reads the 71,431 rows in view; the
    *  groups open here." */
   reads: string;
+  /** It makes its view's rows: its view's haze is its. A sort's copy or a
+   *  filter's index has none, its view not being new. */
+  making: boolean;
+  /** Its Stop does something (a filter's index has none). */
+  stoppable: boolean;
+  /** Stopped while DuckDB builds it: listed, running, until DuckDB answers
+   *  its cancel, with no Stop and no view's ring (its view may be gone). */
+  stopping: boolean;
 }
 
 /** One of `top`'s values, its count and its share of the rows in view

@@ -1580,12 +1580,28 @@ impl Workbench {
         // table is held weakly: the listener lives in its own delegate.
         let weak = cx.entity().downgrade();
         let shown = table.downgrade();
+        let (asker, asking) = (weak.clone(), shown.clone());
         table.update(cx, |table, _| {
-            table.delegate_mut().view_mut().on_order(move |event, cx| {
+            let view = table.delegate_mut().view_mut();
+            view.on_order(move |event, cx| {
                 let Some(shown) = shown.upgrade() else {
                     return;
                 };
                 let _ = weak.update(cx, |this, cx| this.order_done(&shown, event, cx));
+            });
+            // Each copy builds when the queue gives its turn, one build at
+            // a time across views (`crate::task`).
+            view.on_turn(move |asked, cx| {
+                let Some(table) = asking.upgrade() else {
+                    asked.turn.end();
+                    return;
+                };
+                if asker
+                    .update(cx, |this, cx| this.sort_asked(&table, asked.clone(), cx))
+                    .is_err()
+                {
+                    asked.turn.end();
+                }
             });
         });
         cx.subscribe(table, move |this, table, event, cx| {
@@ -3194,8 +3210,15 @@ impl Workbench {
                         applied = false;
                     }
                     Ok(job) => {
+                        // Built when the queue gives its turn.
+                        let turn = seiza_duckdb::view::Turn::new();
+                        let job = job.after(turn.clone());
                         let handle = job.handle();
                         let filters = wanted.clone();
+                        let rows = {
+                            use seiza_duckdb::view::RowSource as _;
+                            table.read(cx).delegate().view().query().rows()
+                        };
                         let task = cx.spawn(async move |this, cx| {
                             let result = job.run().await;
                             let _ = this.update(cx, |this, cx| {
@@ -3219,6 +3242,18 @@ impl Workbench {
                             entries,
                             task,
                         });
+                        if let Some(views) = self.views() {
+                            let (id, name) = (views.current(), views.shown().name.text());
+                            self.queue_turn(
+                                crate::task::Kind::Filter,
+                                id,
+                                format!("Filtering {name}"),
+                                format!("the filter of {name}"),
+                                Some(rows),
+                                turn,
+                                cx,
+                            );
+                        }
                         // Its sort goes with it, once it's built.
                         cx.notify();
                         return true;
@@ -3424,11 +3459,90 @@ impl Workbench {
         false
     }
 
+    /// A sort asked of `table`'s view waits its turn in the queue, named
+    /// for its column ("Sorting by name").
+    #[cfg(target_family = "wasm")]
+    fn sort_asked(
+        &mut self,
+        table: &Entity<RowTable>,
+        asked: seiza_duckdb::view::SortAsked,
+        cx: &mut Context<Self>,
+    ) {
+        let id = match &self.load {
+            Load::Open {
+                table: shown,
+                views,
+                ..
+            } if shown == table => Some(views.current()),
+            Load::Open { views, .. } => views
+                .list()
+                .iter()
+                .find(|view| {
+                    view.payload
+                        .parked
+                        .as_ref()
+                        .is_some_and(|parked| parked.table == *table)
+                })
+                .map(|view| view.id),
+            _ => None,
+        };
+        let Some((id, name)) = id.and_then(|id| {
+            let (_, controller) = self.view_parts(id)?;
+            let name = controller.columns().get(asked.column)?.name.clone();
+            Some((id, name))
+        }) else {
+            // Its view is gone: it never builds.
+            asked.turn.end();
+            return;
+        };
+        self.queue_turn(
+            crate::task::Kind::Sort,
+            id,
+            format!("Sorting by {name}"),
+            format!("the sort by {name}"),
+            Some(asked.rows),
+            asked.turn,
+            cx,
+        );
+    }
+
+    /// A sort's task stopped: its view's sort is cleared, which cancels
+    /// its copy in DuckDB, waiting or building. The shown table's `Sorted`
+    /// takes it out of the view and the log; a parked view's follow when
+    /// it's shown (`Parked::sort_cleared`).
+    #[cfg(target_family = "wasm")]
+    pub(super) fn stop_sort(&mut self, view: crate::views::ViewId, cx: &mut Context<Self>) {
+        let Load::Open {
+            table: shown,
+            views,
+            ..
+        } = &mut self.load
+        else {
+            return;
+        };
+        let table = if views.current() == view {
+            shown.clone()
+        } else if let Some(parked) = views
+            .get_mut(view)
+            .and_then(|slot| slot.payload.parked.as_mut())
+        {
+            // A refusal said first is still said when it's shown.
+            parked
+                .sort_cleared
+                .get_or_insert(viewing::SortCleared::Stopped);
+            parked.table.clone()
+        } else {
+            return;
+        };
+        let _ = table.update(cx, |table, cx| table.set_sort(Vec::new(), cx));
+        cx.notify();
+    }
+
     /// How a sort's copy came out: a failure clears the sort (its pages
     /// would all fail), said in the frame's line; the table's `Sorted`
     /// takes it out of the view. A parked view's table is cleared at once,
     /// so what it holds is told right, and its controller follows when
-    /// it's shown, the refusal said then (`Parked::sort_refused`).
+    /// it's shown, the refusal said then (`Parked::sort_cleared`).
     #[cfg(target_family = "wasm")]
     fn order_done(
         &mut self,
@@ -3462,7 +3576,7 @@ impl Workbench {
                     .and_then(|id| views.get_mut(id))
                     .and_then(|view| view.payload.parked.as_mut())
             {
-                parked.sort_refused = Some(message.clone());
+                parked.sort_cleared = Some(viewing::SortCleared::Refused(message.clone()));
                 let _ = table.update(cx, |table, cx| table.set_sort(Vec::new(), cx));
                 cx.notify();
             }

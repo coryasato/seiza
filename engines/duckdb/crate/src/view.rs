@@ -15,6 +15,11 @@
 //!   copy reads the file once. The host refuses the sort a source is too
 //!   large for ([`RowSource::refuse_sort`]).
 //!
+//! A host that runs one build at a time across views gives each its
+//! [`Turn`]: a sort's copy waits for one when the host listens for them
+//! ([`ViewRows::on_turn`]), a filter's index when its job is given one
+//! ([`FilterJob::after`]).
+//!
 //! Every index or copy is checked against the count it was built from: past
 //! about 2.1 GiB of in-memory tables, DuckDB-Wasm's `CREATE TABLE … AS`
 //! stores nothing and says nothing, so a short one fails, never "no rows".
@@ -208,11 +213,120 @@ impl Filtered {
     }
 }
 
-#[cfg(feature = "sort")]
-thread_local! {
-    /// The last sort's turn, opened once its copy is built or given up:
-    /// the next waits for it (`ViewRows::sort`).
-    static SORT_TURN: RefCell<Option<Gate>> = const { RefCell::new(None) };
+/// A build's turn in a host's queue: given when the host says it may
+/// start, ended once it's built, failed, or given up (waiting or not).
+/// Every clone is the same turn.
+#[derive(Clone, Default)]
+pub struct Turn(Rc<RefCell<TurnState>>);
+
+#[derive(Default)]
+struct TurnState {
+    stage: Stage,
+    wakers: Vec<Waker>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Stage {
+    #[default]
+    Waiting,
+    Given,
+    Ended,
+}
+
+impl Turn {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The host's queue says it may start. A turn ended stays ended.
+    pub fn give(&self) {
+        self.set(Stage::Given);
+    }
+
+    /// It's over: built, failed, or given up. Ending a turn still waiting
+    /// gives up its build, which then sends nothing.
+    pub fn end(&self) {
+        self.set(Stage::Ended);
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        self.0.borrow().stage == Stage::Waiting
+    }
+
+    pub fn is_ended(&self) -> bool {
+        self.0.borrow().stage == Stage::Ended
+    }
+
+    /// Whether two handles are the same turn.
+    pub fn same(&self, other: &Turn) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn set(&self, stage: Stage) {
+        let wakers = {
+            let mut state = self.0.borrow_mut();
+            if state.stage == Stage::Ended || state.stage == stage {
+                return;
+            }
+            state.stage = stage;
+            std::mem::take(&mut state.wakers)
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    /// Waits until it's past `stage`.
+    async fn past(&self, stage: Stage) -> Stage {
+        std::future::poll_fn(|cx| {
+            let mut state = self.0.borrow_mut();
+            let rank = |stage| match stage {
+                Stage::Waiting => 0,
+                Stage::Given => 1,
+                Stage::Ended => 2,
+            };
+            if rank(state.stage) > rank(stage) {
+                return Poll::Ready(state.stage);
+            }
+            if !state.wakers.iter().any(|waker| waker.will_wake(cx.waker())) {
+                state.wakers.push(cx.waker().clone());
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    /// Waits for the host's word: whether it may start (false: it ended
+    /// while it waited).
+    pub async fn given(&self) -> bool {
+        self.past(Stage::Waiting).await == Stage::Given
+    }
+
+    /// Waits for it to end.
+    pub async fn ended(&self) {
+        self.past(Stage::Given).await;
+    }
+}
+
+/// Ends its turn when dropped: a build's future dropped before it ends
+/// (its task cancelled) still leaves the host's queue.
+struct Ending(Turn);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
+/// A sort asked of a view whose host gives turns ([`ViewRows::on_turn`]):
+/// its copy builds once `turn` is given.
+#[derive(Clone)]
+pub struct SortAsked {
+    pub turn: Turn,
+    /// The column it sorts by, by index.
+    pub column: usize,
+    /// The rows it copies.
+    pub rows: u64,
 }
 
 /// A sort's state: its copy, built or being built. Without `sort` none is
@@ -221,6 +335,8 @@ thread_local! {
 struct Ordered<Id> {
     table: String,
     gate: Gate,
+    /// Its turn in the host's queue, ended as it's replaced while waiting.
+    turn: Turn,
     /// The `CREATE` running, until it answers.
     building: Rc<Cell<Option<Id>>>,
     /// Cleared once another order replaces it: its copy is dropped as soon
@@ -282,6 +398,7 @@ pub struct ViewRows<Q, R: Runner> {
     next_request: u64,
     requests: Requests<R::Id>,
     listener: Option<Listener>,
+    turns: Option<TurnListener>,
 }
 
 /// The reads and finds in flight, by their id.
@@ -289,6 +406,9 @@ type Requests<Id> = Rc<RefCell<Vec<(u64, Rc<Request<Id>>)>>>;
 
 /// Hears how each sort's preparation ends.
 type Listener = Rc<dyn Fn(&OrderEvent, &mut App)>;
+
+/// Hears each sort that waits for its turn.
+type TurnListener = Rc<dyn Fn(SortAsked, &mut App)>;
 
 impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     /// `query`'s rows in its own order, through `runner`; `columns` names
@@ -305,6 +425,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             next_request: 0,
             requests: Rc::default(),
             listener: None,
+            turns: None,
         }
     }
 
@@ -320,6 +441,13 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     /// Hears how each sort's preparation ends.
     pub fn on_order(&mut self, listener: impl Fn(&OrderEvent, &mut App) + 'static) {
         self.listener = Some(Rc::new(listener));
+    }
+
+    /// Hears each sort asked from now on, with the turn its copy waits
+    /// for: the host's queue gives it, and the copy builds then. Without
+    /// a listener a copy builds at once.
+    pub fn on_turn(&mut self, listener: impl Fn(SortAsked, &mut App) + 'static) {
+        self.turns = Some(Rc::new(listener));
     }
 
     /// The filter in effect's rows; the source's with none.
@@ -377,6 +505,8 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             building: Rc::new(Cell::new(None)),
             cancelled: Rc::new(Cell::new(false)),
             background: false,
+            turn: None,
+            ending: None,
         })
     }
 
@@ -473,6 +603,10 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     fn set_order(&mut self, order: Option<Ordered<R::Id>>) {
         if let Some(old) = std::mem::replace(&mut self.order, order) {
             old.current.set(false);
+            // Given up before its turn: it leaves the host's queue.
+            if old.turn.is_waiting() {
+                old.turn.end();
+            }
             match old.building.take() {
                 // Its preparation drops the copy once it answers.
                 Some(id) => self.runner.cancel(id),
@@ -626,6 +760,11 @@ pub struct FilterJob<R: Runner> {
     cancelled: Rc<Cell<bool>>,
     /// Its `CREATE` sent in the background lane ([`FilterJob::in_background`]).
     background: bool,
+    /// The host's turn it waits for ([`FilterJob::after`]).
+    turn: Option<Turn>,
+    /// Ends that turn when the job goes, run or not: a job dropped before
+    /// its first poll still leaves the host's queue.
+    ending: Option<Ending>,
 }
 
 /// Cancels a [`FilterJob`] from outside it.
@@ -634,12 +773,19 @@ pub struct FilterHandle<R: Runner> {
     runner: R,
     building: Rc<Cell<Option<R::Id>>>,
     cancelled: Rc<Cell<bool>>,
+    turn: Option<Turn>,
 }
 
 impl<R: Runner> FilterHandle<R> {
-    /// Stops the job: it answers `Ok(None)`, its index dropped.
+    /// Stops the job: it answers `Ok(None)`, its index dropped. One still
+    /// waiting for its turn sends nothing, and its turn ends.
     pub fn cancel(&self) {
         self.cancelled.set(true);
+        if let Some(turn) = &self.turn
+            && turn.is_waiting()
+        {
+            turn.end();
+        }
         if let Some(id) = self.building.take() {
             self.runner.cancel(id);
         }
@@ -665,16 +811,38 @@ impl<R: Runner> FilterJob<R> {
         self
     }
 
+    /// Waits for `turn` before it sends anything, and ends it once it's
+    /// built, failed, or cancelled. Given before [`FilterJob::handle`],
+    /// so the handle's cancel ends a turn still waiting.
+    pub fn after(mut self, turn: Turn) -> Self {
+        self.ending = Some(Ending(turn.clone()));
+        self.turn = Some(turn);
+        self
+    }
+
     pub fn handle(&self) -> FilterHandle<R> {
         FilterHandle {
             runner: self.runner.clone(),
             building: self.building.clone(),
             cancelled: self.cancelled.clone(),
+            turn: self.turn.clone(),
         }
     }
 
     /// Builds it: the index, or `None` if cancelled, or why not.
-    pub async fn run(self) -> Result<Option<Filtered>, String> {
+    pub async fn run(mut self) -> Result<Option<Filtered>, String> {
+        let Some(turn) = self.turn.take() else {
+            return self.build().await;
+        };
+        let _ending = self.ending.take();
+        if turn.given().await && !self.cancelled.get() {
+            self.build().await
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn build(self) -> Result<Option<Filtered>, String> {
         let memory = read_memory(&self.runner).await;
         if self.cancelled.get() {
             return Ok(None);
@@ -946,9 +1114,11 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             "CREATE TABLE {table} AS SELECT * FROM ({source}) ORDER BY {} {direction} NULLS LAST, {ROW}",
             quote_identifier(name)
         );
+        let turn = Turn::new();
         let order = Ordered {
             table: table.clone(),
             gate: Gate::new(),
+            turn: turn.clone(),
             building: Rc::new(Cell::new(None)),
             current: Rc::new(Cell::new(true)),
         };
@@ -958,21 +1128,37 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             order.current.clone(),
         );
         self.set_order(Some(order));
-        let (runner, budget, listener) = (
+        let (runner, budget, listener, turns) = (
             self.runner.clone(),
             self.settings.memory_budget,
             self.listener.clone(),
+            self.turns.clone(),
         );
-        // One copy builds at a time, across every view: each checks the
-        // budget when its turn comes, so two never both pass it with
-        // room for one (`docs/DECISIONS.md`, "Table source", 2026-11-29).
-        let turn = Gate::new();
-        let before = SORT_TURN.with(|last| last.replace(Some(turn.clone())));
+        // The host's queue says when it builds, one build at a time
+        // across views, each checking the budget as its turn comes
+        // (`docs/DECISIONS.md`, "Table source", 2026-11-30); with no
+        // queue, at once.
+        let asked = SortAsked {
+            turn: turn.clone(),
+            column: key.column,
+            rows,
+        };
+        if turns.is_none() {
+            turn.give();
+        }
         cx.spawn(async move |cx| {
-            if let Some(before) = before {
-                let _ = before.wait().await;
+            let ending = Ending(turn.clone());
+            // Told after the update that asked it, so the host can queue it.
+            if let Some(turns) = turns
+                && !turn.is_ended()
+            {
+                cx.update(|cx| turns(asked, cx));
             }
+            let given = turn.given().await;
             let built = async {
+                if !given {
+                    return Err("Stopped before its turn".to_owned());
+                }
                 if !current.get() {
                     return Ok(());
                 }
@@ -999,7 +1185,7 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
                 Ok(())
             }
             .await;
-            turn.open(Ok(()));
+            drop(ending);
             if !current.get() {
                 gate.open(Err("Sorted again".into()));
                 return;
@@ -1685,36 +1871,18 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn one_copy_builds_at_a_time_across_views(cx: &mut TestAppContext) {
+    fn a_sort_waits_for_its_hosts_turn(cx: &mut TestAppContext) {
         use seiza_tall_table::{Sort, SortDirection};
 
         let fake = Fake::default();
         fake.hold.borrow_mut().push("CREATE TABLE");
-        let mut first = view(&fake);
-        let mut second = ViewRows::new(
-            fake.clone(),
-            Source {
-                rows: 100,
-                busy: false,
-                refuse: None,
-            },
-            vec!["name".into(), "mass".into()],
-            ViewSettings {
-                prefix: "w1_".into(),
-                ..settings()
-            },
-        );
+        let mut view = view(&fake);
+        let asked = Rc::new(RefCell::new(Vec::<super::SortAsked>::new()));
+        let asking = asked.clone();
+        view.on_turn(move |sort, _: &mut App| asking.borrow_mut().push(sort));
         let heard = Rc::new(RefCell::new(Vec::new()));
         let hearing = heard.clone();
-        second.on_order(move |event, _: &mut App| hearing.borrow_mut().push(event.clone()));
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
-        cx.update(|cx| first.sort(&[Sort::new(1, SortDirection::Ascending)], cx))
-            .unwrap();
-        cx.run_until_parked();
-        cx.update(|cx| second.sort(&[Sort::new(0, SortDirection::Ascending)], cx))
-            .unwrap();
-        cx.run_until_parked();
-        // The second waits its turn: no budget read, no CREATE, yet.
+        view.on_order(move |event, _: &mut App| hearing.borrow_mut().push(event.clone()));
         let creates = |fake: &Fake| {
             fake.sent()
                 .iter()
@@ -1727,32 +1895,101 @@ mod tests {
                 .filter(|sql| sql.starts_with("SELECT sum(memory_usage_bytes)"))
                 .count()
         };
-        assert_eq!((creates(&fake), reads(&fake)), (1, 1));
-        assert!(second.sorting());
-        assert_eq!(second.built().copy, None);
-        // The first's copy built: the second reads the budget with it
-        // counted, and is refused at it.
-        fake.answer("SELECT sum(memory_usage_bytes)", memory(1000));
-        fake.release("CREATE TABLE", count(100));
+        cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Ascending)], cx))
+            .unwrap();
         cx.run_until_parked();
-        assert_eq!(first.built().copy, Some("view.v0"));
-        assert_eq!((creates(&fake), reads(&fake)), (1, 2));
-        assert!(!second.sorting());
-        assert!(
-            matches!(heard.borrow().last(), Some(super::OrderEvent::Failed { message }) if message.contains("full"))
-        );
-        assert_eq!(second.built().copy, None);
-        // A sort given up while it waits never reads or builds.
+        // Told, and waiting: no budget read, no CREATE, yet.
+        assert_eq!(asked.borrow().len(), 1);
+        let first = asked.borrow()[0].clone();
+        assert_eq!((first.column, first.rows), (1, 100));
+        assert!(first.turn.is_waiting() && view.sorting());
+        assert_eq!((creates(&fake), reads(&fake)), (0, 0));
+        // Given: it reads the budget and builds; its turn ends once built.
         fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
-        cx.update(|cx| first.sort(&[Sort::new(0, SortDirection::Descending)], cx))
-            .unwrap();
+        first.turn.give();
         cx.run_until_parked();
-        cx.update(|cx| second.sort(&[Sort::new(1, SortDirection::Descending)], cx))
-            .unwrap();
-        cx.update(|cx| second.sort(&[], cx)).unwrap();
+        assert_eq!((creates(&fake), reads(&fake)), (1, 1));
+        assert!(!first.turn.is_ended());
         fake.release("CREATE TABLE", count(100));
         cx.run_until_parked();
-        assert_eq!((creates(&fake), reads(&fake)), (2, 3));
+        assert!(first.turn.is_ended());
+        assert_eq!(view.built().copy, Some("view.v0"));
+        assert_eq!(*heard.borrow(), [super::OrderEvent::Ready { rows: 100 }]);
+        // Replaced or cleared while it waits: its turn ends, nothing sent.
+        cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Ascending)], cx))
+            .unwrap();
+        cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Descending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        // The replaced one ended before it was told: only the second is.
+        assert_eq!(asked.borrow().len(), 2);
+        let second = asked.borrow()[1].clone();
+        cx.update(|cx| view.sort(&[], cx)).unwrap();
+        assert!(second.turn.is_ended());
+        second.turn.give();
+        cx.run_until_parked();
+        assert_eq!((creates(&fake), reads(&fake)), (1, 1));
+        assert!(!view.sorting());
+        // A turn the host ends while it's still asked fails the sort.
+        cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Descending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        asked.borrow().last().unwrap().turn.end();
+        cx.run_until_parked();
+        assert!(
+            matches!(heard.borrow().last(), Some(super::OrderEvent::Failed { message }) if message.contains("Stopped"))
+        );
+        assert_eq!((creates(&fake), reads(&fake)), (1, 1));
+    }
+
+    #[test]
+    fn a_filter_job_waits_for_its_turn_and_ends_it() {
+        let fake = Fake::default();
+        let view = view(&fake);
+        let turn = super::Turn::new();
+        let job = view
+            .filter_job("mass > 1".into())
+            .unwrap()
+            .after(turn.clone());
+        let mut run = Box::pin(job.run());
+        assert!(futures::FutureExt::now_or_never(&mut run).is_none());
+        assert!(fake.sent().is_empty(), "nothing sent before its turn");
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        fake.answer("CREATE TABLE", count(40));
+        turn.give();
+        let built = block_on(run).unwrap().unwrap();
+        assert_eq!(built.rows(), 40);
+        assert!(turn.is_ended());
+        // Cancelled while it waits: its turn ends, nothing sent.
+        let sent = fake.sent().len();
+        let turn = super::Turn::new();
+        let job = view
+            .filter_job("mass > 2".into())
+            .unwrap()
+            .after(turn.clone());
+        let handle = job.handle();
+        handle.cancel();
+        assert!(turn.is_ended());
+        assert_eq!(block_on(job.run()), Ok(None));
+        assert_eq!(fake.sent().len(), sent);
+        // Dropped before it ever ran: its turn ends all the same.
+        let turn = super::Turn::new();
+        let job = view
+            .filter_job("mass > 3".into())
+            .unwrap()
+            .after(turn.clone());
+        drop(job);
+        assert!(turn.is_ended());
+        // And dropped part-way, waiting for its turn.
+        let turn = super::Turn::new();
+        let job = view
+            .filter_job("mass > 4".into())
+            .unwrap()
+            .after(turn.clone());
+        let mut run = Box::pin(job.run());
+        assert!(futures::FutureExt::now_or_never(&mut run).is_none());
+        drop(run);
+        assert!(turn.is_ended());
     }
 
     #[gpui_kit::test]

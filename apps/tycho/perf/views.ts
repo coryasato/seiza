@@ -140,9 +140,12 @@ async function newView(page: Page, item: number): Promise<void> {
 
 /** Opens view `id`'s row's menu. */
 async function rowMenu(page: Page, id: number): Promise<void> {
+  // The last menu's fade (100 ms) ends first: a press while it's still
+  // closing found the closing menu, and in WebKit the new one never opened.
+  await page.waitForSelector('[data-row-menu]', { state: 'detached', timeout: STEP });
   await page.hover(`#views li[data-view="${id}"]`);
   await page.click(`#views li[data-view="${id}"] [data-view-menu]`);
-  await page.waitForSelector('[data-row-menu]', { timeout: STEP });
+  await page.waitForSelector('[data-row-menu][data-open]', { timeout: STEP });
 }
 const menuItem = (page: Page, name: string) => page.locator('[data-row-menu] [role=menuitem]', { hasText: name });
 

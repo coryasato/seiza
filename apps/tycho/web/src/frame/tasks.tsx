@@ -14,6 +14,11 @@
  * - **A new view reads under a haze** (`TaskHaze`, Task 1): its columns and
  *   placeholder rows show through, the task on the haze; Stop closes the
  *   view. Its row in the views list shows a ring (`views.tsx`).
+ * - **A sort's copy and a filter's index** are tasks too (`making` false):
+ *   their view isn't new, so no haze; its row's ring, and the top bar's
+ *   list, where a sort's Stop clears it (a filter's index has no Stop).
+ *   One stopped while DuckDB builds it stays in the list, stopping, until
+ *   DuckDB answers the cancel: the next waits for it, and says so.
  * - **The top bar's button** (`TasksButton`, Task 3), there only while a
  *   task is drawn, opens the list of them, the same at the desk and at a
  *   phone: one running, the next waiting its turn.
@@ -57,6 +62,13 @@ export function useReadingViews(state: FrameState): Set<number> {
   return new Set(state.views.filter((view) => view.reading && shown.some((task) => task.view === view.id)).map((view) => view.id));
 }
 
+/** The views a task builds for without making their rows (a sort's copy,
+ *  a filter's index), once that task is drawn: their rows show a ring. */
+export function useBuildingViews(state: FrameState): Set<number> {
+  const shown = useShownTasks(state.tasks);
+  return new Set(shown.filter((task) => !task.making && !task.stopping).map((task) => task.view));
+}
+
 /** A task under way whose end isn't known: an arc going round a track. */
 export function Ring({ size = 14, className }: { size?: number; className?: string }) {
   return (
@@ -76,7 +88,7 @@ export interface Progress {
 
 /** One task (Task 4's forms). `big` on a view's haze; else the list's. `progress` gives the bar; `stoppable` false
  *  draws no Stop where pressing it would do nothing. */
-export function TaskLine({ task, big = false, progress, stoppable = true, stopped }: { task: TaskFacts; big?: boolean; progress?: Progress; stoppable?: boolean; stopped?: () => void }) {
+export function TaskLine({ task, big = false, progress, stoppable = task.stoppable, stopped }: { task: TaskFacts; big?: boolean; progress?: Progress; stoppable?: boolean; stopped?: () => void }) {
   // On the veil, the page's own ground in either theme, the page's text
   // colors hold (Review 13).
   const name = 'text-foreground';
@@ -128,7 +140,7 @@ export function TaskHaze({ state }: { state: FrameState }) {
   const reading = useReadingViews(state);
   const current = state.views.find((view) => view.current);
   // The view's own task: the one making its rows.
-  const task = current && reading.has(current.id) ? state.tasks.find((task) => task.view === current.id) : undefined;
+  const task = current && reading.has(current.id) ? state.tasks.find((task) => task.view === current.id && task.making) : undefined;
   // Nothing to show for it (`duplicates` with nothing repeating, Review
   // 9): the haze and the placeholder rows stay, and the answer takes the
   // task's place, "Close this view" exactly where Stop was, with the

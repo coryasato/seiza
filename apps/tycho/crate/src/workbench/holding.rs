@@ -178,7 +178,7 @@ impl Workbench {
                     .views()
                     .and_then(|views| views.get(*id))
                     .and_then(|slot| slot.payload.parked.as_ref())
-                    .is_some_and(|parked| parked.sort_refused.is_some());
+                    .is_some_and(|parked| parked.sort_cleared.is_some());
                 let rows = self.view_parts(*id).map(|(table, view)| {
                     (
                         table.read(cx).delegate().view().sorting(),
@@ -230,20 +230,25 @@ impl Workbench {
             .filter_map(|view| {
                 let stamp = stamps.get(&view.id)?;
                 let tasks = self.tasks.list().iter().filter(|task| task.view == view.id);
-                let grouping = tasks
-                    .clone()
-                    .any(|task| task.kind != crate::task::Kind::AllRows);
-                let filtering = tasks
-                    .clone()
-                    .any(|task| task.kind == crate::task::Kind::AllRows)
-                    || if views.current() == view.id {
-                        self.filtering.is_some()
-                    } else {
-                        view.payload
-                            .parked
-                            .as_ref()
-                            .is_some_and(|parked| parked.filtering.is_some())
-                    };
+                let grouping = tasks.clone().any(|task| {
+                    matches!(
+                        task.kind,
+                        crate::task::Kind::Group | crate::task::Kind::Duplicates
+                    )
+                });
+                let filtering = tasks.clone().any(|task| {
+                    matches!(
+                        task.kind,
+                        crate::task::Kind::AllRows | crate::task::Kind::Filter
+                    )
+                }) || if views.current() == view.id {
+                    self.filtering.is_some()
+                } else {
+                    view.payload
+                        .parked
+                        .as_ref()
+                        .is_some_and(|parked| parked.filtering.is_some())
+                };
                 let (rows, sorting) = self
                     .view_parts(view.id)
                     .map(|(table, _)| {

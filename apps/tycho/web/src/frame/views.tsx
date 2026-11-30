@@ -34,7 +34,7 @@ import { canvasKeys, openEngine, stopTask, viewCalls } from './core.ts';
 import { openGroupEditor } from './group.tsx';
 import { Icon, type IconName } from './icons.tsx';
 import type { FrameState, ViewFacts } from './state.ts';
-import { Ring, useReadingViews } from './tasks.tsx';
+import { Ring, useBuildingViews, useReadingViews } from './tasks.tsx';
 
 /** The most characters a name has (`views::NAME_MOST`). */
 const NAME_MOST = 40;
@@ -216,8 +216,9 @@ function RowEnd({ view, views, shown, wide, lands, reading, rename, menuRef }: {
 
 /** One row: in the panel a line of its own, in the dropdown with the
  *  view's line under its name. `reading` is the task making its rows, once
- *  it's drawn; `chosen` runs after a press on its name. */
-function ViewRow({ view, views, wide, lands, reading, chosen }: { view: ViewFacts; views: ViewFacts[]; wide: boolean; lands: number; reading: number | null; chosen?: () => void }) {
+ *  it's drawn; `building`, a sort's copy or a filter's index drawn for it
+ *  (a ring, its menu kept); `chosen` runs after a press on its name. */
+function ViewRow({ view, views, wide, lands, reading, building = false, chosen }: { view: ViewFacts; views: ViewFacts[]; wide: boolean; lands: number; reading: number | null; building?: boolean; chosen?: () => void }) {
   const [editing, setEditing] = useState(false);
   const nameRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
@@ -229,7 +230,7 @@ function ViewRow({ view, views, wide, lands, reading, chosen }: { view: ViewFact
     if (view.id === focusAsk.to) nameRef.current?.focus({ preventScroll: true });
     focusAsk = null;
   });
-  const icon = reading !== null ? <Ring /> : <Icon name={kindIcon(view)} className={view.current ? 'text-accent' : wide ? 'text-foreground-muted' : 'text-foreground-subtle'} />;
+  const icon = reading !== null || building ? <Ring /> : <Icon name={kindIcon(view)} className={view.current ? 'text-accent' : wide ? 'text-foreground-muted' : 'text-foreground-subtle'} />;
   const press = () => {
     viewCalls.show(view.id);
     chosen?.();
@@ -296,7 +297,7 @@ function ViewRow({ view, views, wide, lands, reading, chosen }: { view: ViewFact
 function useReadingTasks(state: FrameState): Map<number, number> {
   const reading = useReadingViews(state);
   const tasks = new Map<number, number>();
-  for (const task of state.tasks) if (reading.has(task.view) && !tasks.has(task.view)) tasks.set(task.view, task.id);
+  for (const task of state.tasks) if (task.making && reading.has(task.view) && !tasks.has(task.view)) tasks.set(task.view, task.id);
   return tasks;
 }
 
@@ -480,6 +481,7 @@ function ListFoot({ state, acted }: { state: FrameState; acted?: (focus: 'bar' |
 export function ViewsSection({ state }: { state: FrameState }) {
   const { views } = state;
   const reading = useReadingTasks(state);
+  const building = useBuildingViews(state);
   return (
     <section aria-label="Views" className="flex max-h-[45%] shrink-0 flex-col border-b border-border">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-border pr-1.5 pl-3">
@@ -494,7 +496,7 @@ export function ViewsSection({ state }: { state: FrameState }) {
       </div>
       <ul id="views" aria-label="Views" className="m-0 min-h-0 list-none overflow-y-auto overscroll-contain p-0 py-1">
         {views.map((view) => (
-          <ViewRow key={view.id} view={view} views={views} wide={false} lands={landing(view, views)} reading={reading.get(view.id) ?? null} />
+          <ViewRow key={view.id} view={view} views={views} wide={false} lands={landing(view, views)} reading={reading.get(view.id) ?? null} building={building.has(view.id)} />
         ))}
       </ul>
       <ListFoot state={state} />
@@ -517,12 +519,13 @@ export function TopBarViews({ state, menu, head, className }: { state: FrameStat
     setOpen(false);
   };
   const reading = useReadingTasks(state);
+  const building = useBuildingViews(state);
   const marker = head ? { 'data-phone-views': '' } : { 'data-current-view': '' };
   const current = state.views.find((view) => view.current);
   if (!current) return null;
   const label = (
     <>
-      {reading.has(current.id) ? <Ring /> : <Icon name={kindIcon(current)} className="text-accent" />}
+      {reading.has(current.id) || building.has(current.id) ? <Ring /> : <Icon name={kindIcon(current)} className="text-accent" />}
       <ViewName view={current} className="font-medium text-foreground" />
     </>
   );
@@ -559,7 +562,7 @@ export function TopBarViews({ state, menu, head, className }: { state: FrameStat
             {head}
             <ul aria-label="Views" className="m-0 flex min-h-0 list-none flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5">
               {state.views.map((view) => (
-                <ViewRow key={view.id} view={view} views={state.views} wide lands={landing(view, state.views)} reading={reading.get(view.id) ?? null} chosen={() => chose('table')} />
+                <ViewRow key={view.id} view={view} views={state.views} wide lands={landing(view, state.views)} reading={reading.get(view.id) ?? null} building={building.has(view.id)} chosen={() => chose('table')} />
               ))}
             </ul>
             <ListFoot state={state} acted={chose} />
