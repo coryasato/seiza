@@ -483,6 +483,18 @@ struct Filtering {
     task: Task<()>,
 }
 
+#[cfg(target_family = "wasm")]
+impl Filtering {
+    /// Its entries, once its index has answered. Its task runs on, from
+    /// the update its answer came in, to its turn's end (the checkpoint
+    /// after its build, `seiza_duckdb::view::Settle`): dropped, it would end
+    /// the turn with none.
+    fn answered(self) -> Waiting {
+        self.task.detach();
+        self.entries
+    }
+}
+
 /// Log entries waiting for a filter's index, each with how it asked.
 #[cfg(target_family = "wasm")]
 type Waiting = Vec<(u32, Asked)>;
@@ -3220,10 +3232,13 @@ impl Workbench {
                             table.read(cx).delegate().view().query().rows()
                         };
                         let task = cx.spawn(async move |this, cx| {
-                            let result = job.run().await;
+                            // Taken as soon as it's built; its turn ends
+                            // after its checkpoint.
+                            let (result, settle) = job.answer().await;
                             let _ = this.update(cx, |this, cx| {
                                 this.filtered(&table, filters, result, cx);
                             });
+                            settle.finish().await;
                         });
                         let entries = match self.uncounted.take() {
                             Some((filters, entries)) if filters == wanted => {
@@ -3253,6 +3268,9 @@ impl Workbench {
                                 turn,
                                 cx,
                             );
+                        } else {
+                            // No queue to wait for: built at once.
+                            turn.give();
                         }
                         // Its sort goes with it, once it's built.
                         cx.notify();
@@ -3340,7 +3358,7 @@ impl Workbench {
                 parked.finished = Some(viewing::Finished {
                     filters,
                     result,
-                    entries: filtering.entries,
+                    entries: filtering.answered(),
                 });
             }
             return;
@@ -3355,7 +3373,7 @@ impl Workbench {
         let entries = self
             .filtering
             .take()
-            .map(|filtering| filtering.entries)
+            .map(Filtering::answered)
             .unwrap_or_default();
         self.apply_filtered(table, filters, result, entries, cx);
     }

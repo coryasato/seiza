@@ -237,6 +237,17 @@ parked url="http://localhost:5173/" *args:
 sizes url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/sizes.ts {{url}} {{args}}
 
+# By hand, in Chromium, on data/drop/asteroids-x3.parquet: what a build in
+# tycho_view leaves behind, each case in a fresh page through the bridge: a
+# copy's CREATE canceled at set points (with and without another connection
+# reading meanwhile), then the next copy compressed and no write transaction
+# open; a table dropped while the app's sort builds, then its copy compressed
+# and the drop's memory given back; and DuckDB's own behavior without the
+# engine's checkpoint (control). --only names cases. Against the dev server
+# by default; pass the preview's URL for the release build.
+builds url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/builds.ts {{url}} {{args}}
+
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: views made by
 # duplicating and sorting until DuckDB's budget refuses one (each made while
 # the sort before it builds; --wait builds each first), then the Engine tab
@@ -244,6 +255,7 @@ sizes url="http://localhost:5173/" *args:
 # refused while its view is parked (--views n, 12 by default). --random [seed]
 # (--pace ms, --rounds n): views sorted at random, then no stray, open, or
 # uncompressed table; --burst: each view re-sorted while others build, every
-# CREATE, DROP, and cancel logged.
+# copy a view names compressed at each reading, every CREATE, DROP, and
+# cancel logged.
 sorts url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/sorts.ts {{url}} {{args}}

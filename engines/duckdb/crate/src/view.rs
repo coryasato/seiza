@@ -501,6 +501,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             numbered: self.query.numbered_sql(None),
             where_sql,
             table: self.table_name(),
+            database: self.settings.database.clone(),
             budget: self.settings.memory_budget,
             building: Rc::new(Cell::new(None)),
             cancelled: Rc::new(Cell::new(false)),
@@ -741,6 +742,45 @@ fn match_flags(names: &[String], term: &str, columns: &[usize]) -> Option<Vec<St
         .collect()
 }
 
+/// How many times [`checkpoint`] sends its `CHECKPOINT` while a write in
+/// flight refuses it.
+const CHECKPOINT_TRIES: usize = 3;
+
+/// Checkpoints `database` once a build in it has answered, so its tables
+/// are stored compressed and a dropped table's memory is given back before
+/// the build's turn ends. DuckDB checkpoints as a `CREATE TABLE … AS`
+/// commits, except when a `DROP TABLE` of a table there committed while it
+/// ran: the build then stays uncompressed (~6× the memory) and the dropped
+/// table held, until the next checkpoint (the engine's `CLAUDE.md`,
+/// "DuckDB-Wasm 1.32.0 gotchas"). With nothing to write it costs a few
+/// milliseconds; with a build to compress, seconds, so it's sent in the
+/// build's own lane (`background`: [`Runner::query_background`]). A refusal
+/// for a write in flight (another view's `DROP`) is sent again behind it; a
+/// build waits for its own drops first ([`drop_and_wait`]). Any other
+/// answer is the last: the next build's checkpoint writes what this one
+/// couldn't.
+pub async fn checkpoint<R: Runner>(runner: &R, database: &str, background: bool) {
+    let sql = format!("CHECKPOINT {database}");
+    for _ in 0..CHECKPOINT_TRIES {
+        let (_, answer) = if background {
+            runner.query_background(&sql)
+        } else {
+            runner.query(&sql)
+        };
+        match answer.await {
+            Err(EngineError::Engine(message)) if message.contains("other write transactions") => {}
+            _ => return,
+        }
+    }
+}
+
+/// Drops `table` and waits for its answer: a build's own drop, before its
+/// [`checkpoint`], which a drop still in flight would refuse.
+async fn drop_and_wait<R: Runner>(runner: &R, table: &str) {
+    let (_, done) = runner.query(&format!("DROP TABLE IF EXISTS {table}"));
+    let _ = done.await;
+}
+
 /// Drops `table` once nothing waits on it, its answer unheard.
 fn drop_table<R: Runner>(runner: &R, table: &str) {
     let (_, done) = runner.query(&format!("DROP TABLE IF EXISTS {table}"));
@@ -755,6 +795,8 @@ pub struct FilterJob<R: Runner> {
     numbered: String,
     where_sql: String,
     table: String,
+    /// The database it's written to, checkpointed once it answers.
+    database: String,
     budget: u64,
     building: Rc<Cell<Option<R::Id>>>,
     cancelled: Rc<Cell<bool>>,
@@ -829,20 +871,40 @@ impl<R: Runner> FilterJob<R> {
         }
     }
 
-    /// Builds it: the index, or `None` if cancelled, or why not.
-    pub async fn run(mut self) -> Result<Option<Filtered>, String> {
-        let Some(turn) = self.turn.take() else {
-            return self.build().await;
-        };
-        let _ending = self.ending.take();
-        if turn.given().await && !self.cancelled.get() {
-            self.build().await
-        } else {
-            Ok(None)
-        }
+    /// Builds it: the index, or `None` if cancelled, or why not; then its
+    /// [`Settle`], before it answers.
+    pub async fn run(self) -> Result<Option<Filtered>, String> {
+        let (built, settle) = self.answer().await;
+        settle.finish().await;
+        built
     }
 
-    async fn build(self) -> Result<Option<Filtered>, String> {
+    /// Builds it, and answers as soon as its `CREATE` has: the index, or
+    /// `None` if cancelled, or why not, and what's left of its turn, which
+    /// the host finishes once it has taken the index ([`Settle::finish`]).
+    pub async fn answer(mut self) -> (Result<Option<Filtered>, String>, Settle<R>) {
+        let mut settle = Settle {
+            runner: self.runner.clone(),
+            database: self.database.clone(),
+            background: self.background,
+            sent: false,
+            ending: self.ending.take(),
+        };
+        let sent = Cell::new(false);
+        let given = match self.turn.take() {
+            None => true,
+            Some(turn) => turn.given().await && !self.cancelled.get(),
+        };
+        let built = if given {
+            self.build_index(&sent).await
+        } else {
+            Ok(None)
+        };
+        settle.sent = sent.get();
+        (built, settle)
+    }
+
+    async fn build_index(self, sent: &Cell<bool>) -> Result<Option<Filtered>, String> {
         let memory = read_memory(&self.runner).await;
         if self.cancelled.get() {
             return Ok(None);
@@ -856,11 +918,12 @@ impl<R: Runner> FilterJob<R> {
         } else {
             self.runner.query(&self.create_sql())
         };
+        sent.set(true);
         self.building.set(Some(id));
         let created = created.await;
         self.building.set(None);
         if self.cancelled.get() {
-            drop_table(&self.runner, &self.table);
+            drop_and_wait(&self.runner, &self.table).await;
             return Ok(None);
         }
         let rows = created_count(&created.map_err(|error| error.to_string())?)?;
@@ -873,7 +936,7 @@ impl<R: Runner> FilterJob<R> {
             ));
             let counted = created_count(&counted.await.map_err(|error| error.to_string())?)?;
             if counted > 0 {
-                drop_table(&self.runner, &self.table);
+                drop_and_wait(&self.runner, &self.table).await;
                 return Err(short(0, counted));
             }
         }
@@ -882,6 +945,26 @@ impl<R: Runner> FilterJob<R> {
             table: self.table,
             rows,
         }))
+    }
+}
+
+/// What's left of a filter job's turn once its index has answered
+/// ([`FilterJob::answer`]): its database's [`checkpoint`] if its `CREATE`
+/// was sent, then the turn's end. Dropped unfinished, its turn ends at once.
+pub struct Settle<R: Runner> {
+    runner: R,
+    database: String,
+    background: bool,
+    sent: bool,
+    ending: Option<Ending>,
+}
+
+impl<R: Runner> Settle<R> {
+    pub async fn finish(self) {
+        if self.sent {
+            checkpoint(&self.runner, &self.database, self.background).await;
+        }
+        drop(self.ending);
     }
 }
 
@@ -1128,8 +1211,9 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             order.current.clone(),
         );
         self.set_order(Some(order));
-        let (runner, budget, listener, turns) = (
+        let (runner, database, budget, listener, turns) = (
             self.runner.clone(),
+            self.settings.database.clone(),
             self.settings.memory_budget,
             self.listener.clone(),
             self.turns.clone(),
@@ -1155,6 +1239,7 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
                 cx.update(|cx| turns(asked, cx));
             }
             let given = turn.given().await;
+            let sent = Cell::new(false);
             let built = async {
                 if !given {
                     return Err("Stopped before its turn".to_owned());
@@ -1170,36 +1255,42 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
                     return Err(full(memory));
                 }
                 let (id, created) = runner.query(&create);
+                sent.set(true);
                 building.set(Some(id));
                 let created = created.await;
                 building.set(None);
                 if !current.get() {
-                    drop_table(&runner, &table);
+                    drop_and_wait(&runner, &table).await;
                     return Ok(());
                 }
                 let stored = created_count(&created.map_err(|error| error.to_string())?)?;
                 if stored != rows {
-                    drop_table(&runner, &table);
+                    drop_and_wait(&runner, &table).await;
                     return Err(short(stored, rows));
                 }
                 Ok(())
             }
             .await;
-            drop(ending);
             if !current.get() {
                 gate.open(Err("Sorted again".into()));
-                return;
+            } else {
+                let event = match &built {
+                    Ok(()) => OrderEvent::Ready { rows },
+                    Err(message) => OrderEvent::Failed {
+                        message: message.clone(),
+                    },
+                };
+                gate.open(built);
+                if let Some(listener) = listener {
+                    cx.update(|cx| listener(&event, cx));
+                }
             }
-            let event = match &built {
-                Ok(()) => OrderEvent::Ready { rows },
-                Err(message) => OrderEvent::Failed {
-                    message: message.clone(),
-                },
-            };
-            gate.open(built);
-            if let Some(listener) = listener {
-                cx.update(|cx| listener(&event, cx));
+            // Its rows are read meanwhile; its turn ends after, so the
+            // next build meets it stored compressed, whatever it answered.
+            if sent.get() {
+                checkpoint(&runner, &database, false).await;
             }
+            drop(ending);
         })
         .detach();
         Ok(())
@@ -1476,6 +1567,8 @@ mod tests {
         held: Rc<RefCell<Vec<Held>>>,
         /// SQL starting so is held, not answered.
         hold: Rc<RefCell<Vec<&'static str>>>,
+        /// What was sent in the background lane.
+        background: Rc<RefCell<Vec<String>>>,
     }
 
     impl Fake {
@@ -1525,6 +1618,11 @@ mod tests {
                 None => Ok(ints("x", vec![])),
             };
             (id, Box::pin(async move { answer }))
+        }
+
+        fn query_background(&self, sql: &str) -> (u32, QueryLoad) {
+            self.background.borrow_mut().push(sql.to_owned());
+            self.query(sql)
         }
 
         fn cancel(&self, id: u32) {
@@ -1940,6 +2038,129 @@ mod tests {
             matches!(heard.borrow().last(), Some(super::OrderEvent::Failed { message }) if message.contains("Stopped"))
         );
         assert_eq!((creates(&fake), reads(&fake)), (1, 1));
+    }
+
+    #[gpui_kit::test]
+    fn a_build_checkpoints_its_database_before_its_turn_ends(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        const REFUSED: &str = "TransactionContext Error: Cannot CHECKPOINT: there are other write transactions active";
+        let fake = Fake::default();
+        fake.hold.borrow_mut().push("CREATE TABLE");
+        fake.hold.borrow_mut().push("CHECKPOINT");
+        let mut view = view(&fake);
+        let asked = Rc::new(RefCell::new(Vec::<super::SortAsked>::new()));
+        let asking = asked.clone();
+        view.on_turn(move |sort, _: &mut App| asking.borrow_mut().push(sort));
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let hearing = heard.clone();
+        view.on_order(move |event, _: &mut App| hearing.borrow_mut().push(event.clone()));
+        let checkpoints = |fake: &Fake| {
+            fake.sent()
+                .iter()
+                .filter(|sql| *sql == "CHECKPOINT view")
+                .count()
+        };
+        // A sort's copy: its CREATE answers, its rows are ready, then the
+        // checkpoint, refused once by a write in flight and sent again, in
+        // the foreground as its CREATE was; the turn ends after.
+        cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Ascending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        let turn = asked.borrow()[0].turn.clone();
+        turn.give();
+        cx.run_until_parked();
+        assert_eq!(checkpoints(&fake), 0, "not before the CREATE answers");
+        fake.release("CREATE TABLE", count(100));
+        cx.run_until_parked();
+        assert_eq!(checkpoints(&fake), 1);
+        assert_eq!(
+            view.built().copy,
+            Some("view.v0"),
+            "its rows don't wait for it"
+        );
+        assert_eq!(*heard.borrow(), [super::OrderEvent::Ready { rows: 100 }]);
+        assert!(!turn.is_ended(), "the turn waits for the checkpoint");
+        assert!(fake.background.borrow().is_empty());
+        fake.release("CHECKPOINT", Err(EngineError::Engine(REFUSED.into())));
+        cx.run_until_parked();
+        assert_eq!(checkpoints(&fake), 2, "sent again behind the write");
+        assert!(!turn.is_ended());
+        fake.release("CHECKPOINT", Ok(ints("x", vec![])));
+        cx.run_until_parked();
+        assert!(turn.is_ended());
+        // Re-sorted while it builds: the canceled copy's drop, then the
+        // checkpoint, then its turn ends. Any other failure isn't tried again.
+        cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Ascending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        let turn = asked.borrow()[1].turn.clone();
+        turn.give();
+        cx.run_until_parked();
+        cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Descending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        let sent = fake.sent();
+        assert_eq!(
+            sent[sent.len() - 2..],
+            ["DROP TABLE IF EXISTS view.v1", "CHECKPOINT view"]
+        );
+        assert!(!turn.is_ended());
+        fake.release("CHECKPOINT", Err(EngineError::Engine("other".into())));
+        cx.run_until_parked();
+        assert!(turn.is_ended());
+        assert_eq!(checkpoints(&fake), 3);
+        // Refused at the budget: no CREATE, so no checkpoint.
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(5000));
+        asked.borrow()[2].turn.give();
+        cx.run_until_parked();
+        assert!(asked.borrow()[2].turn.is_ended());
+        assert_eq!(checkpoints(&fake), 3);
+        // A filter's index, in the background lane: answered as soon as
+        // its CREATE is, and its turn ends once the host finishes it, after
+        // the checkpoint, in the same lane.
+        fake.hold.borrow_mut().clear();
+        let turn = super::Turn::new();
+        let job = view
+            .filter_job("mass > 1".into())
+            .unwrap()
+            .in_background()
+            .after(turn.clone());
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        fake.answer("CREATE TABLE", count(40));
+        turn.give();
+        let (built, settle) = block_on(job.answer());
+        assert_eq!(built.unwrap().unwrap().rows(), 40);
+        assert!(
+            fake.sent()
+                .last()
+                .unwrap()
+                .starts_with("CREATE TABLE view.v3")
+        );
+        assert!(!turn.is_ended());
+        block_on(settle.finish());
+        assert_eq!(fake.sent().last().unwrap(), "CHECKPOINT view");
+        assert_eq!(
+            fake.background.borrow().last().map(String::as_str),
+            Some("CHECKPOINT view")
+        );
+        assert!(turn.is_ended());
+        // Dropped unfinished, its turn ends with no checkpoint.
+        let sent = fake.sent().len();
+        let turn = super::Turn::new();
+        let job = view
+            .filter_job("mass > 1".into())
+            .unwrap()
+            .after(turn.clone());
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        fake.answer("CREATE TABLE", count(40));
+        turn.give();
+        let (_, settle) = block_on(job.answer());
+        drop(settle);
+        assert!(turn.is_ended());
+        assert_eq!(fake.sent().len(), sent + 2);
     }
 
     #[test]

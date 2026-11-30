@@ -665,6 +665,8 @@ impl Workbench {
             } => {
                 let handle = job.handle();
                 let task = cx.spawn(async move |this, cx| {
+                    // Its checkpoint before its answer: the queue starts
+                    // the next build as this one answers.
                     let outcome = job.run().await;
                     let _ = this.update(cx, |this, cx| {
                         let outcome = match outcome {
@@ -1054,6 +1056,9 @@ pub(super) fn scan_of(source: &crate::table::Source) -> crate::profile::Scan {
 /// rows in view, or where they weren't counted yet (an action's filter
 /// still being built), against a count of its own of them. A cancel's
 /// answer is `Err(None)`; a failure after the table was made drops it.
+/// Once its `CREATE` has answered, `tycho_view` is checkpointed in the
+/// background lane before the task ends (`seiza_duckdb::view::checkpoint`),
+/// as the engine's builds do, after any drop of its own has answered.
 fn store(
     engine: &seiza_duckdb::Engine,
     request: &Rc<Cell<Option<seiza_duckdb::RequestId>>>,
@@ -1072,52 +1077,67 @@ fn store(
     let counts = grouping.stored_rows_sql(table, columns);
     let (engine, request, table) = (engine.clone(), request.clone(), table.to_owned());
     async move {
-        let sql = sql.map_err(|why| Some(why.to_string()))?;
-        let counts = counts.map_err(|why| Some(why.to_string()))?;
-        let failed = |error: seiza_duckdb::EngineError| match error {
-            seiza_duckdb::EngineError::Cancelled => None,
-            error => Some(error.to_string()),
-        };
-        let expected = match (expected, count) {
-            (Some(expected), _) => expected,
-            (None, Some(count)) => {
-                let count = count.map_err(|why| Some(why.to_string()))?;
-                let (id, counted) = engine.query_background(&count);
-                request.set(Some(id));
-                let counted = counted.await.map_err(failed)?;
-                crate::profile::count(&counted, 0, 0).map_err(|why| Some(why.0))?
+        let sent = Cell::new(false);
+        let stored = async {
+            let sql = sql.map_err(|why| Some(why.to_string()))?;
+            let counts = counts.map_err(|why| Some(why.to_string()))?;
+            let failed = |error: seiza_duckdb::EngineError| match error {
+                seiza_duckdb::EngineError::Cancelled => None,
+                error => Some(error.to_string()),
+            };
+            let expected = match (expected, count) {
+                (Some(expected), _) => expected,
+                (None, Some(count)) => {
+                    let count = count.map_err(|why| Some(why.to_string()))?;
+                    let (id, counted) = engine.query_background(&count);
+                    request.set(Some(id));
+                    let counted = counted.await.map_err(failed)?;
+                    crate::profile::count(&counted, 0, 0).map_err(|why| Some(why.0))?
+                }
+                (None, None) => unreachable!("a count is written when none is known"),
+            };
+            let (id, created) = engine.query_background(&sql);
+            sent.set(true);
+            request.set(Some(id));
+            created.await.map_err(failed)?;
+            // Waited for, so the checkpoint after doesn't meet it in flight.
+            let drop_table = || {
+                let (_, done) = engine.query(&format!("DROP TABLE IF EXISTS {table}"));
+                async move {
+                    let _ = done.await;
+                }
+            };
+            let (id, read) = engine.query_background(&counts);
+            request.set(Some(id));
+            let read = match read.await {
+                Ok(read) => read,
+                Err(error) => {
+                    drop_table().await;
+                    return Err(failed(error));
+                }
+            };
+            request.set(None);
+            let stored = match crate::group::Stored::read(&read) {
+                Ok(stored) => stored,
+                Err(why) => {
+                    drop_table().await;
+                    return Err(Some(why.0));
+                }
+            };
+            if stored.rows != expected {
+                drop_table().await;
+                return Err(Some(format!(
+                    "DuckDB stored {} of the {} rows: it's out of memory",
+                    crate::dataset::format_count(stored.rows),
+                    crate::dataset::format_count(expected)
+                )));
             }
-            (None, None) => unreachable!("a count is written when none is known"),
-        };
-        let (id, created) = engine.query_background(&sql);
-        request.set(Some(id));
-        created.await.map_err(failed)?;
-        let drop_table = || drop(engine.query(&format!("DROP TABLE IF EXISTS {table}")).1);
-        let (id, read) = engine.query_background(&counts);
-        request.set(Some(id));
-        let read = match read.await {
-            Ok(read) => read,
-            Err(error) => {
-                drop_table();
-                return Err(failed(error));
-            }
-        };
-        request.set(None);
-        let stored = match crate::group::Stored::read(&read) {
-            Ok(stored) => stored,
-            Err(why) => {
-                drop_table();
-                return Err(Some(why.0));
-            }
-        };
-        if stored.rows != expected {
-            drop_table();
-            return Err(Some(format!(
-                "DuckDB stored {} of the {} rows: it's out of memory",
-                crate::dataset::format_count(stored.rows),
-                crate::dataset::format_count(expected)
-            )));
+            Ok(Outcome::Stored { table, stored })
         }
-        Ok(Outcome::Stored { table, stored })
+        .await;
+        if sent.get() {
+            seiza_duckdb::view::checkpoint(&engine, crate::table::VIEW_DATABASE, true).await;
+        }
+        stored
     }
 }
