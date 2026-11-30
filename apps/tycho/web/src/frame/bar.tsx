@@ -70,7 +70,11 @@ function Keys({ pairs, right }: { pairs: [string, string][]; right?: string }) {
           </span>
         ))}
       </span>
-      {right && <span>{right}</span>}
+      {right && (
+        <span data-foot-right className="min-w-0 truncate">
+          {right}
+        </span>
+      )}
     </div>
   );
 }
@@ -263,15 +267,19 @@ function Preview({ completion, answer, onCommands }: { completion: Completion | 
 }
 
 /** The foot's keys for what's shown. */
-function footKeys(completion: Completion | null, text: string, answered: FrameState['answer']): { pairs: [string, string][]; right?: string } {
+function footKeys(completion: Completion | null, text: string, answered: FrameState['answer'], views: FrameState['views']): { pairs: [string, string][]; right?: string } {
   const kind = completion?.preview.kind ?? 'empty';
+  // A command that makes a view names the view it reads (Review 7), as
+  // "+"'s menu and the group editor do.
+  const shown = completion?.preview.opens ? views.find((view) => view.current) : undefined;
+  const reads = shown && `Reads the view "${shown.name}"${shown.rows ? ` · ${shown.rows}` : ''}`;
   if (answered?.kind === 'asking') return { pairs: [['esc', 'cancel']] };
   if (answered) return { pairs: [['esc', 'close']] };
   if (text.trim() === '') return { pairs: [['↑↓', 'move'], ['↵', 'choose'], ['esc', 'close']], right: 'Or paste an action from your assistant' };
-  if (kind === 'command') return { pairs: [['↵', 'run'], ['esc', 'close']] };
+  if (kind === 'command') return { pairs: [['↵', 'run'], ['esc', 'close']], right: reads };
   if (kind === 'action') {
     const count = completion!.preview.steps.length;
-    return { pairs: [['↵', count === 2 ? 'run both' : count === 1 ? 'run' : `run all ${count}`], ['esc', 'cancel']] };
+    return { pairs: [['↵', count === 2 ? 'run both' : count === 1 ? 'run' : `run all ${count}`], ['esc', 'cancel']], right: reads };
   }
   if ((completion?.items.length ?? 0) > 0) return { pairs: [['↑↓', 'move'], ['tab', 'complete'], ['esc', 'close']] };
   return { pairs: [['esc', 'close']] };
@@ -408,7 +416,7 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
   };
 
   const busy = (action: string) => (action === 'pick' ? state.busy === 'file' : state.busy === 'sample');
-  const keys = footKeys(completion, text, answer);
+  const keys = footKeys(completion, text, answer, state.views);
   const typed = completion ? partOf(completion, text) : '';
 
   return (

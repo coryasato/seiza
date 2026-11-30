@@ -117,6 +117,7 @@ In the order they're built:
 | Tycho | Row marks | The investigator's bookmarks and tags, after its first release | Not planned ("Notes"), with row pinning's research | *Not ready* |
 | Tycho | The sort arrow's color, set by the host | Headers A draws the sorted column's arrow in the accent; the table draws it in the header's text color. Not urgent, but before Tycho's first release ships | "Follow-ups to built features" ("The sort arrow's color") | *Not ready* |
 | Tycho | A date's format, set by the host | A grouped view's period key reads `2025`, `2025 Q1`, `2025-03` where its value is the period's start date (Grouping 3) | "Follow-ups to built features" ("A date's format") | *Not ready* |
+| Tycho | Its loaded pages given up while it isn't shown, as a call of its own | A parked view's table drops its pages through `live`'s `invalidate_rows` today, which works; a call that needs no `live` would be the fitting one. Not required, and behind every other ask: Tycho isn't waiting on it | "Follow-ups to built features" ("Pages given up while a table isn't shown") | *Not ready* |
 
 Every earlier ask is built and *Ready* in its app's PLAN.
 
@@ -147,6 +148,14 @@ Asked by Tycho (2026-11-26, its sort's header icons): the table draws every arro
 ### A date's format
 
 Asked by Tycho (2026-11-28, its grouped views): `format` writes a number column's text, and a date or a timestamp column ignores it, so a host whose value is a period's start (`2025-01-01` for the year 2025, a grouping's key by year) can't draw it as the period, as Tycho's Grouping 3 board does (`2025`). The ask: a date's and a timestamp's shown text set by the host, at least a year (`2025`), a quarter (`2025 Q1`), a month (`2025-03`), and a date alone (a timestamp's day), the value and its tooltip, `copy`, and the popover keeping the exact text as a number's format does. Whether it's a few named forms or a pattern, and whether a cell's own form (as `decimals` is a cell's) is needed, is its own session's call. Not urgent: Tycho draws the start date until it's *Ready*.
+
+### Pages given up while a table isn't shown
+
+Asked by Tycho (2026-11-29, its views): a host that keeps several tables and shows one has no call of the table's own that frees the others' loaded pages. Each table's cache may grow to `Paging::budget_bytes` (64 MiB) and keeps it for as long as the table lives, shown or not. Tycho gets there with `live`: `invalidate_rows` over every row marks each page stale, the plan drops the ones outside the viewport, and the viewport's are read again (20 scrolled views of a 1 GB file: 5 pages each once parked, 12.5 MiB together against 83.4; Tycho's `docs/DECISIONS.md`, "Scope", 2026-11-29). It works, but it rides a feature built for rows that change: the host turns on `live` (and with `custom-cells`, its flash) for one call, the pages it keeps are read again at once though nobody draws them, and "invalidate" says the rows changed when they didn't. `replace_rows` isn't it: it tells the source its sort again (a source that builds a sorted copy builds it again), clears a `Rows` or `Cells` selection, and puts the view at a whole row.
+
+The ask: a call in the base, no feature needed, that forgets every loaded page and cancels the reads out, keeping what's held by row and by column (the scroll to the fraction, the selection, the sort told once, a find's term), and reads nothing until the table is drawn again or the host says so; the first frame after it draws placeholders, then the viewport's pages as any scroll's. Whether it's one call or a pair (given up, taken back), whether a table drawn while given up reads at its render or waits for the host, what `stats()` and `Filled` say meanwhile, and what a copy or a find out does, is its own session's call.
+
+**Not required, and no host is waiting:** it doesn't move ahead of anything, and may never be built if no second host wants it. If it is built, Tycho adopts it in place of `invalidate_rows` and turns `live` off unless something else of its own needs it by then (its PLAN's "Waiting on" row), so the session that closes it flips that row to *Ready* as for any ask.
 
 ### A sideways scroll over the header
 

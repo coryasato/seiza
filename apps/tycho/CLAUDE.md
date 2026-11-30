@@ -30,10 +30,10 @@ Each folder's architecture, gotchas, and commands are in its own `CLAUDE.md`, wh
 | Folder | What it is | Its file |
 |---|---|---|
 | `crate/` | The app: the workbench, the controller and its view state (filters and sort), find, the column profile, the catalog's questions, the command bar's grammar and the log, the frame's state and the page's calls, the theme, the table's source, the engine's events, files, CSV, errors and limits | `crate/CLAUDE.md` |
-| `web/` | The Vite host and the page's frame (React, prerendered): the top bar, the first screen, the command bar, the toolbar and its editors, find's bar, the log's panel, the status bar, the token file, the canvas's slot | `web/CLAUDE.md` |
+| `web/` | The Vite host and the page's frame (React, prerendered): the top bar, the first screen, the command bar, the toolbar and its editors, find's bar, the views list, the notice, the log's panel and its Engine tab, the status bar, the token file, the canvas's slot | `web/CLAUDE.md` |
 | `worker/` | Hosting: the Worker, R2 (DuckDB's two wasm bundles), the deploy, production's pause switch | `worker/CLAUDE.md` |
 | `data/` | The sample's build (GCAT), and the test files built from the observatory's asteroid sample | `data/CLAUDE.md` |
-| `perf/` | The checks (the wasm's size, smoke, the lockdown, the engine end to end, the view state, the command bar and the log, the table's menus and the row view, sort, filter, and find, the profile and the catalog's questions), the 1 GB memory check by hand, the probes the crate publishes; `results/`, version 1's measurements, as history | `perf/CLAUDE.md` |
+| `perf/` | The checks (the wasm's size, smoke, the lockdown, the engine end to end, the view state, the command bar and the log, the table's menus and the row view, sort, filter, and find, the profile and the catalog's questions, the views list, the notice, and the Engine tab), the checks by hand on the 1 GB file, the probes the crate publishes; `results/`, version 1's measurements, as history | `perf/CLAUDE.md` |
 
 A new folder whose detail only its own work needs gets its own `CLAUDE.md` and a row here.
 
@@ -68,7 +68,7 @@ One line each; each recipe's line is in its folder's `CLAUDE.md` (in brackets), 
 just tycho data | data-deps | drop-files | group-check   # the sample, data/'s native DuckDB, the test files, a grouping's counts on native DuckDB (data)
 just tycho extensions                                   # the DuckDB extensions the engine pins, into web/public/duckdb-ext/ (web)
 just tycho worker-check | deploy | pause | resume       # the Worker's checks, the deploy, production's pause switch (worker)
-just tycho smoke [url] | lockdown [url] | engine [url] | view [url] | command [url] | table [url] | filter [url] | profile [url] | memory [url] | home-paths   # checks (perf)
+just tycho smoke [url] | lockdown [url] | engine [url] | view [url] | command [url] | table [url] | filter [url] | profile [url] | views [url] | memory [url] | parked [url] | sizes [url] | home-paths   # checks (perf)
 ```
 
 ```

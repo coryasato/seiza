@@ -34,6 +34,9 @@ pub struct FrameView {
     /// The workbench's one line: what's loading, a file refused, or why an
     /// open failed. None when there's nothing to say beyond the engine.
     pub message: Option<Line>,
+    /// What was refused, or said of a step, while a file is open: the
+    /// notice over the table's foot.
+    pub notice: Option<NoticeView>,
     /// The perf panel is open: it draws on the canvas, under the first
     /// screen's ghost of a table, which steps aside for it.
     pub panel: bool,
@@ -64,6 +67,9 @@ pub struct FrameView {
     /// The open file's views, the list's order (`crate::views`); empty with
     /// none open.
     pub views: Vec<crate::views::ViewFacts>,
+    /// What DuckDB holds: the views list's foot and the Engine tab
+    /// (`crate::holds`). Shared, compared by pointer while it's unchanged.
+    pub holds: std::rc::Rc<crate::holds::HoldsFacts>,
     /// The slow tasks, the running one first (`crate::task`).
     /// And the top bar's list's head: "1 running · 1 waiting, one at a
     /// time". Shared, compared by pointer while the queue is unchanged.
@@ -414,6 +420,21 @@ pub struct FileView {
     pub notes: Vec<Line>,
 }
 
+/// The notice over the table's foot (`web/src/frame/notice.tsx`, Review 14
+/// and 15): a refused step's answer, apart from a line of progress.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NoticeView {
+    /// A new number each time one is said, the same words or not: the page
+    /// shows a dismissed refusal again when it's said again.
+    pub id: u32,
+    pub text: String,
+    /// `error` (a refusal), `accent` (the views' ceiling), or `plain`.
+    pub tone: &'static str,
+    /// Its button's words where there's a way out: "What it holds", which
+    /// opens the Engine tab.
+    pub button: Option<&'static str>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub text: String,
@@ -544,7 +565,30 @@ mod web {
         }
         if seiza::url::has_param("bench") {
             install_pin_hook();
+            install_pages_hook();
         }
+    }
+
+    /// `?bench` only: `globalThis.__tychoPages()` asks for each view's
+    /// loaded pages and their bytes, which the workbench leaves in
+    /// `globalThis.__tychoCache` on GPUI's next turn (cleared by the ask).
+    fn install_pages_hook() {
+        let hook = Closure::<dyn Fn()>::new(|| {
+            let _ = Reflect::set(
+                &js_sys::global(),
+                &JsValue::from_str("__tychoCache"),
+                &JsValue::UNDEFINED,
+            );
+            send(on_workbench(|workbench, _, cx| {
+                workbench.pages_for_bench(cx);
+            }));
+        });
+        let _ = Reflect::set(
+            &js_sys::global(),
+            &JsValue::from_str("__tychoPages"),
+            hook.as_ref(),
+        );
+        hook.forget();
     }
 
     /// `?bench` only: `globalThis.__tychoPin(columns)` pins the shown
@@ -670,6 +714,7 @@ mod web {
             ("file", file),
             ("busy", text(view.busy)),
             ("message", view.message.as_ref().map_or(JsValue::NULL, line)),
+            ("notice", view.notice.as_ref().map_or(JsValue::NULL, json)),
             ("panel", JsValue::from_bool(view.panel)),
             (
                 "log",
@@ -689,6 +734,7 @@ mod web {
             ("profiles", json(&view.profiles.as_ref())),
             ("nullShares", json(&*view.null_shares)),
             ("views", json(&view.views)),
+            ("holds", json(&*view.holds)),
             ("tasks", json(&view.tasks.facts.as_ref())),
             ("tasksHead", JsValue::from_str(&view.tasks.head)),
         ])
@@ -835,10 +881,11 @@ mod web {
     /// count's row, its values' functions, and what it reads, `rows` the
     /// rows in view where they're counted. At once.
     #[wasm_bindgen]
-    pub fn group_words(rows: Option<f64>) -> JsValue {
+    pub fn group_words(rows: Option<f64>, view: String) -> JsValue {
         json(&crate::group_editor::EditorWords::of(
             rows.filter(|rows| rows.is_finite() && *rows >= 0.0)
                 .map(|rows| rows as u64),
+            &view,
         ))
     }
 
@@ -1045,6 +1092,7 @@ mod web {
     #[wasm_bindgen]
     pub fn view_show(id: u32) {
         send(on_workbench(move |workbench, window, cx| {
+            workbench.clear_click_notice();
             workbench.switch_view(id, window, cx);
         }));
     }
@@ -1077,7 +1125,30 @@ mod web {
     #[wasm_bindgen]
     pub fn view_close(id: u32) {
         send(on_workbench(move |workbench, window, cx| {
-            workbench.close_view(id, window, cx)
+            workbench.close_view_asked(id, window, cx)
+        }));
+    }
+
+    /// The views list's Close all: every view but All rows.
+    #[wasm_bindgen]
+    pub fn view_close_all() {
+        send(on_workbench(|workbench, window, cx| {
+            workbench.close_all_views(window, cx)
+        }));
+    }
+
+    /// The Engine tab opened: DuckDB's memory read again
+    /// (`crate::holds`), the frame carrying it once it answers.
+    #[wasm_bindgen]
+    pub fn holds_read() {
+        send(on_workbench(|workbench, _, cx| workbench.read_holds(cx)));
+    }
+
+    /// A row's menu's Move up (`up`) or Move down of view `id`.
+    #[wasm_bindgen]
+    pub fn view_move(id: u32, up: bool) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.move_view(id, up, cx)
         }));
     }
 

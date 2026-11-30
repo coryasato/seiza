@@ -961,7 +961,7 @@ impl Repeated {
             "combinations"
         };
         match self.keys {
-            0 if shown.len() == 1 => format!("No value of {columns} repeats"),
+            0 if shown.len() == 1 => format!("{columns} is unique"),
             0 => format!("No combination of {columns} repeats"),
             1 => format!(
                 "1 {} of {columns} repeats, in {} rows",
@@ -1500,7 +1500,7 @@ mod tests {
             "1,311 values of name repeat, in 34,811 rows"
         );
         assert_eq!(words(1, 2, &["name"]), "1 value of name repeats, in 2 rows");
-        assert_eq!(words(0, 0, &["name"]), "No value of name repeats");
+        assert_eq!(words(0, 0, &["name"]), "name is unique");
         assert_eq!(
             words(1327, 34751, &["name", "object_type"]),
             "1,327 combinations of name and object_type repeat, in 34,751 rows"

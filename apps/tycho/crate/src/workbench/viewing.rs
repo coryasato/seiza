@@ -40,6 +40,12 @@ pub(super) struct Slot {
     /// Why its rows couldn't be made (a grouping out of memory), said on
     /// its view; it stays, with no rows.
     pub(super) failed: Option<String>,
+    /// Its rows are about to be made by a task not queued yet (its entry
+    /// comes first): nothing reads them meanwhile, as while the task runs.
+    pub(super) making: bool,
+    /// What it says in its rows' place when it has none to show
+    /// (`duplicates` with nothing repeating): it stays, under its haze.
+    pub(super) answer: Option<crate::views::ViewAnswer>,
 }
 
 /// A view not shown.
@@ -102,6 +108,12 @@ impl Drop for Stored {
     }
 }
 
+/// How long a parked view keeps its pages when the shown table doesn't
+/// fill (it had its rows already, or has none): the shown view's first
+/// reads go ahead of the parked one's.
+#[cfg(target_family = "wasm")]
+const UNLOAD_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// What a view is made as: its name, its kind, and what it reads.
 #[cfg(target_family = "wasm")]
 pub(super) struct Making {
@@ -133,10 +145,20 @@ impl Workbench {
             .map(|mut facts| {
                 if let Some(view) = views.get(facts.id) {
                     facts.error.clone_from(&view.payload.failed);
+                    facts.answer.clone_from(&view.payload.answer);
                 }
-                facts.reading = self.tasks.list().iter().any(|task| {
-                    task.view == facts.id && task.kind != crate::task::Kind::Duplicates
-                });
+                facts.reading = self.tasks.list().iter().any(|task| task.view == facts.id);
+                #[cfg(target_family = "wasm")]
+                {
+                    // In the list, only where it holds something worth a
+                    // figure: the Engine tab has the rest ("under 1 MiB").
+                    facts.size = self
+                        .holding
+                        .sizes
+                        .of(facts.id)
+                        .filter(|&bytes| bytes >= 1 << 20)
+                        .map(crate::holds::size_text);
+                }
                 facts
             })
             .collect()
@@ -157,9 +179,12 @@ impl Workbench {
     /// read by nothing until they are.
     pub(super) fn shown_building(&self) -> bool {
         self.views().is_some_and(|views| {
-            self.tasks.list().iter().any(|task| {
-                task.view == views.current() && task.kind != crate::task::Kind::Duplicates
-            })
+            views.shown().payload.making
+                || self
+                    .tasks
+                    .list()
+                    .iter()
+                    .any(|task| task.view == views.current())
         })
     }
 }
@@ -216,6 +241,7 @@ impl Workbench {
                 }
             };
             view.line = view_line(&of, view.renamed);
+            view.rows = view.line.split(" · ").next().unwrap_or_default().to_owned();
         }
     }
 
@@ -304,6 +330,7 @@ impl Workbench {
             slot.payload.parked = Some(parked);
         }
         views.switch(id);
+        self.park_pages(current, cx);
         self.laid_out = laid_out;
         self.log.show(id);
         // What's the shown table's alone starts again with it.
@@ -345,6 +372,64 @@ impl Workbench {
         self.publish_view();
         cx.notify();
         true
+    }
+
+    /// View `parked` was just parked: its table's loaded pages are to be
+    /// dropped (`Workbench::unload_parked`), once the shown table has
+    /// filled or [`UNLOAD_AFTER`] has passed, so its reads go first.
+    fn park_pages(&mut self, parked: ViewId, cx: &mut Context<Self>) {
+        let Load::Open { views, table, .. } = &self.load else {
+            return;
+        };
+        let shown = table.entity_id();
+        // The view shown again keeps its pages.
+        self.unloading.retain(|table| {
+            table
+                .upgrade()
+                .is_some_and(|table| table.entity_id() != shown)
+        });
+        if let Some(parked) = views
+            .get(parked)
+            .and_then(|slot| slot.payload.parked.as_ref())
+        {
+            self.unloading.push(parked.table.downgrade());
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(UNLOAD_AFTER).await;
+            let _ = this.update(cx, |this, cx| this.unload_parked(cx));
+        })
+        .detach();
+    }
+
+    /// Drops the loaded pages of the views parked since the shown table
+    /// last filled: a view that isn't shown keeps the pages its viewport
+    /// reads and no others, where each kept up to the table's budget
+    /// (`seiza_tall_table::Paging::budget_bytes`, 64 MiB) for as long as
+    /// it was open (`docs/DECISIONS.md`, "Scope", 2026-11-29). The table's
+    /// `invalidate_rows` does it: every page it holds goes stale, the ones
+    /// outside its viewport are dropped, and its viewport's are read
+    /// again behind the shown table's reads, so it's shown as it was left
+    /// (its scroll, its selection, and its sort are the table's still).
+    pub(super) fn unload_parked(&mut self, cx: &mut Context<Self>) {
+        if self.unloading.is_empty() {
+            return;
+        }
+        let shown = match &self.load {
+            Load::Open { table, .. } => Some(table.entity_id()),
+            _ => None,
+        };
+        for table in std::mem::take(&mut self.unloading) {
+            let Some(table) = table.upgrade() else {
+                continue;
+            };
+            if Some(table.entity_id()) == shown {
+                continue;
+            }
+            table.update(cx, |table, cx| {
+                let rows = table.rows();
+                table.invalidate_rows(0..rows, cx);
+            });
+        }
     }
 
     /// A view made as `making`, from view `from`, parked after the last:
@@ -395,6 +480,7 @@ impl Workbench {
 
     /// Renames view `id` (the list's rename, in its row), or says why not.
     pub(crate) fn rename_view(&mut self, id: ViewId, text: &str, cx: &mut Context<Self>) {
+        self.clear_click_notice();
         let Load::Open { views, .. } = &mut self.load else {
             return;
         };
@@ -413,13 +499,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_click_notice();
         // Its rows still being made: the copy would never get them.
-        if self
-            .tasks
-            .list()
-            .iter()
-            .any(|task| task.view == id && task.kind != crate::task::Kind::Duplicates)
-        {
+        if self.tasks.list().iter().any(|task| task.view == id) {
             self.click_notice(
                 "Its rows are still being read: duplicate it once they're in.".into(),
             );
@@ -454,6 +536,7 @@ impl Workbench {
         }
         let stored = views.get(id).and_then(|slot| slot.payload.stored.clone());
         let failed = views.get(id).and_then(|slot| slot.payload.failed.clone());
+        let answer = views.get(id).and_then(|slot| slot.payload.answer.clone());
         // Added through the list's own duplicate, so it's numbered and
         // placed after its view; its table is made here.
         let open = self.opens_of_file();
@@ -478,6 +561,7 @@ impl Workbench {
         {
             slot.payload.stored = stored;
             slot.payload.failed = failed;
+            slot.payload.answer = answer;
             slot.payload.parked = Some(Parked {
                 table,
                 view: Box::new(copy),
@@ -502,6 +586,7 @@ impl Workbench {
 
     /// A new view of every row of the file, shown.
     pub(crate) fn new_rows_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_click_notice();
         let Some((source, view)) = self.file_parts(cx) else {
             return;
         };
@@ -646,19 +731,148 @@ impl Workbench {
         cx.notify();
     }
 
+    /// `?bench`'s pages hook (`crate::frame`'s `__tychoPages`): each
+    /// view's loaded pages and their bytes, shown or parked, left in
+    /// `globalThis.__tychoCache` for the check that a parked view gives
+    /// its pages up.
+    pub(crate) fn pages_for_bench(&mut self, cx: &mut Context<Self>) {
+        let Some(views) = self.views() else {
+            return;
+        };
+        let now = seiza::marks::now();
+        let tables: Vec<(ViewId, Entity<RowTable>)> = views
+            .list()
+            .iter()
+            .filter_map(|view| Some((view.id, self.view_parts(view.id)?.0.clone())))
+            .collect();
+        let list: Vec<serde_json::Value> = tables
+            .into_iter()
+            .map(|(id, table)| {
+                let stats = table.update(cx, |table, _| table.stats(now));
+                serde_json::json!({
+                    "id": id,
+                    "pages": stats.loaded_pages,
+                    "bytes": stats.cache_bytes,
+                })
+            })
+            .collect();
+        let value = js_sys::JSON::parse(&serde_json::Value::Array(list).to_string())
+            .unwrap_or(wasm_bindgen::JsValue::NULL);
+        let _ = js_sys::Reflect::set(
+            &js_sys::global(),
+            &wasm_bindgen::JsValue::from_str("__tychoCache"),
+            &value,
+        );
+    }
+
+    /// The list's Close of view `id` (its row's menu, the Engine tab's):
+    /// closed, and said in the log, so an undo of it can be built on the
+    /// log later (`docs/DECISIONS.md`, "Scope", 2026-11-29). A task's Stop
+    /// and `undo` close a view without it: each has its own entry.
+    pub(crate) fn close_view_asked(
+        &mut self,
+        id: ViewId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self
+            .views()
+            .and_then(|views| views.get(id))
+            .filter(|view| view.id != crate::views::ALL_ROWS)
+            .map(|view| view.name.text())
+        else {
+            // All rows, or a view closed since: said, or nothing.
+            self.close_view(id, window, cx);
+            return;
+        };
+        self.clear_click_notice();
+        self.close_view(id, window, cx);
+        let shown = self
+            .views()
+            .map(|views| views.shown().name.text())
+            .unwrap_or_default();
+        self.log.note(
+            None,
+            format!("Closed the view {name}"),
+            crate::log::Reply::Answer(format!("Showing {shown}.")),
+            crate::log::Origin::Click,
+            crate::log::now(),
+        );
+        cx.notify();
+    }
+
+    /// The list's Close all (its head's menu, the Engine tab's): every view
+    /// but All rows closed, All rows shown, one entry in the log.
+    pub(crate) fn close_all_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(views) = self.views() else {
+            return;
+        };
+        let ids: Vec<ViewId> = views
+            .list()
+            .iter()
+            .map(|view| view.id)
+            .filter(|&id| id != crate::views::ALL_ROWS)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.clear_click_notice();
+        // All rows first, so no close shows a view about to close.
+        if !self.switch_view(crate::views::ALL_ROWS, window, cx) {
+            return;
+        }
+        let closed = ids.len();
+        for id in ids {
+            self.close_view(id, window, cx);
+        }
+        self.log.note(
+            None,
+            if closed == 1 {
+                "Closed the one other view".to_owned()
+            } else {
+                format!("Closed all {closed} other views")
+            },
+            crate::log::Reply::Answer("Showing All rows.".into()),
+            crate::log::Origin::Click,
+            crate::log::now(),
+        );
+        cx.notify();
+    }
+
+    /// The row's menu's Move up or Move down of view `id`.
+    pub(crate) fn move_view(&mut self, id: ViewId, up: bool, cx: &mut Context<Self>) {
+        self.clear_click_notice();
+        let Load::Open { views, .. } = &mut self.load else {
+            return;
+        };
+        if let Err(why) = views.move_by(id, up) {
+            self.click_notice(why.to_string());
+        }
+        self.publish_views();
+        cx.notify();
+    }
+
+    /// A press in the list that goes on: the last one's refusal is gone
+    /// (the notice stays "until the next action").
+    pub(crate) fn clear_click_notice(&mut self) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.about == super::About::Click)
+        {
+            self.notice = None;
+        }
+    }
+
     /// The open's number, which names its tables.
     pub(super) fn opens_of_file(&self) -> u64 {
         self.file_open
     }
 
-    /// A press in the list refused: said in the frame's line, as a menu's
-    /// refused command is.
+    /// A press in the list refused: said in the notice, as a menu's
+    /// refused command is, and marked as a refusal.
     pub(super) fn click_notice(&mut self, text: String) {
-        self.notice = Some(super::Notice {
-            text: text.into(),
-            error: false,
-            about: super::About::Click,
-        });
+        self.notice = Some(super::Notice::new(text.into(), true, super::About::Click));
     }
 
     /// Hears a view's table as the file's first table is heard

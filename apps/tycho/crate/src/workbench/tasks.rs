@@ -41,15 +41,14 @@ pub(super) enum Work {
         ask: u32,
         job: seiza_duckdb::view::FilterJob<seiza_duckdb::view::EngineRunner>,
     },
-    /// `duplicates` asked in view `from` (entry `entry`, a note until its
-    /// view opens): the grouping of its columns stored, then read for how
-    /// many keys repeat.
+    /// `duplicates`, for view `view`, opened at once as a grouping's is:
+    /// the grouping of its columns stored, then read for how many keys
+    /// repeat.
     Duplicates {
-        from: ViewId,
+        view: ViewId,
         entry: u32,
         ask: u32,
         grouping: Grouping,
-        repeated: crate::filter::Filter,
         shown: Vec<String>,
         columns: Vec<seiza_duckdb::sql::ColumnInfo>,
         scan: crate::profile::Scan,
@@ -163,7 +162,7 @@ impl Workbench {
         };
         if let Some(views) = self.views()
             && let Err(why) = views.room()
-            && !matches!(opening, Opening::Duplicates { .. } | Opening::Rows { .. })
+            && !matches!(opening, Opening::Rows { .. })
         {
             refuse(self, why.to_string(), cx);
             return;
@@ -392,30 +391,68 @@ impl Workbench {
                 else {
                     return;
                 };
-                let words = step.words.clone();
-                let asking = format!("{}…", crate::group::DUPLICATES.asking(&shown.join(", ")));
-                let entry = self.log.note(
-                    Some(step.line),
-                    step.words,
-                    Reply::Asking(asking.clone()),
-                    origin,
-                    at,
-                );
-                self.say("asking", asking, vec![words], false, cx);
+                let Ok(grouped_columns) = grouping.columns(&file_columns) else {
+                    return;
+                };
+                // Its view opens at once, as a grouping's does, with the
+                // count's filter it's read through (Review 8).
                 let base = crate::views::duplicates_name(&columns);
+                let mut view = Controller::made_of(
+                    crate::view::SourceView {
+                        rows: 0,
+                        ..file.view().source
+                    },
+                    &grouped_columns,
+                    Of::Grouping(grouping.clone()),
+                );
+                view.set_filters(vec![repeated]);
+                let state = view.view();
+                let making = Making {
+                    base: base.clone(),
+                    kind: crate::views::Kind::Group,
+                    view,
+                    source: crate::table::Source::Stored(crate::table::Stored {
+                        table: String::new(),
+                        rows: 0,
+                        paint: None,
+                        repeated: 0,
+                        count: grouping.keys.len(),
+                    }),
+                    rows: 0,
+                    stored: None,
+                };
+                let id = match self.add_view(making, from, cx) {
+                    Ok(id) => id,
+                    Err(why) => return refuse(self, why, cx),
+                };
+                // Its count's filter waits for its groups: shown before
+                // its task is queued, it would be refused for having none.
+                self.set_making(id, true);
+                let entry = self.opened_view(
+                    id,
+                    from,
+                    Some(step.line),
+                    step.words.clone(),
+                    origin,
+                    state,
+                    window,
+                    cx,
+                );
+                let asking = format!("{}…", crate::group::DUPLICATES.asking(&shown.join(", ")));
+                self.log.settle(entry, Reply::Asking(asking.clone()));
+                self.say("asking", asking, vec![step.words], false, cx);
                 let _ = engine;
                 self.queue_task(
                     Kind::Duplicates,
-                    from,
-                    format!("Finding the {base}"),
+                    id,
+                    format!("Finding {base}"),
                     format!("the {base}"),
                     expected,
                     Work::Duplicates {
-                        from,
+                        view: id,
                         entry,
                         ask: self.asking,
                         grouping,
-                        repeated,
                         shown,
                         columns: file_columns,
                         scan,
@@ -423,6 +460,7 @@ impl Workbench {
                     },
                     cx,
                 );
+                self.set_making(id, false);
             }
         }
     }
@@ -560,11 +598,10 @@ impl Workbench {
                 (Cancel::Filter(handle), task)
             }
             Work::Duplicates {
-                from,
+                view,
                 entry,
                 ask,
                 grouping,
-                repeated,
                 shown,
                 columns,
                 scan,
@@ -576,11 +613,8 @@ impl Workbench {
                 );
                 let task = cx.spawn(async move |this, cx| {
                     let outcome = sent.await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        this.duplicates_found(
-                            id, from, entry, ask, grouping, repeated, shown, columns, outcome,
-                            window, cx,
-                        );
+                    let _ = this.update(cx, |this, cx| {
+                        this.duplicates_found(id, view, entry, ask, shown, outcome, cx);
                     });
                 });
                 (
@@ -602,6 +636,16 @@ impl Workbench {
         });
         self.publish_views();
         cx.notify();
+    }
+
+    /// View `view`'s rows are about to be made by a task still to queue
+    /// (`Slot::making`), or its task is queued.
+    fn set_making(&mut self, view: ViewId, making: bool) {
+        if let Load::Open { views, .. } = &mut self.load
+            && let Some(slot) = views.get_mut(view)
+        {
+            slot.payload.making = making;
+        }
     }
 
     /// The next grouping's table's name.
@@ -643,40 +687,13 @@ impl Workbench {
         if !self.task_ended(id, cx) {
             return;
         }
-        let engine = cx.global::<seiza_duckdb::Engine>().clone();
         match outcome {
             Ok(Outcome::Stored { table, stored }) => {
                 let reply = Reply::Answer(groups_words(stored.groups, stored.rows));
-                if let Some((shown, controller)) = self.view_parts_mut(view) {
-                    controller.set_rows(stored.groups);
-                    let paint = controller.paint(stored.most);
-                    let count = match controller.of() {
-                        Some(Of::Grouping(grouping)) => grouping.keys.len(),
-                        _ => 0,
-                    };
-                    shown.update(cx, |shown, cx| {
-                        *shown.delegate_mut().query_mut() =
-                            crate::table::Source::Stored(crate::table::Stored {
-                                table: table.clone(),
-                                rows: stored.groups,
-                                paint,
-                                repeated: stored.repeated.rows,
-                                count,
-                            });
-                        shown.replace_rows(stored.groups, seiza_tall_table::ViewAt::Top, cx);
-                    });
-                }
-                if let Load::Open { views, .. } = &mut self.load
-                    && let Some(slot) = views.get_mut(view)
-                {
-                    slot.payload.stored = Some(Rc::new(Stored {
-                        name: table,
-                        engine,
-                    }));
-                }
+                self.read_stored(view, table, &stored, cx);
                 self.log.settle(entry, reply.clone());
                 self.say_for(ask, "answer", reply.text(), false, cx);
-                // Its own filters, if it has some (`duplicates`' count).
+                // Its own filters, if it has some.
                 if self.views().is_some_and(|views| views.current() == view) {
                     self.sync_rows(cx);
                 }
@@ -685,6 +702,46 @@ impl Workbench {
             Err(why) => self.view_failed(view, entry, ask, "Couldn't group", why, cx),
         }
         self.publish_view();
+    }
+
+    /// View `view` reads the grouping stored as `table` from now on: its
+    /// rows, its bars' range, and the table kept until the last view
+    /// reading it goes.
+    fn read_stored(
+        &mut self,
+        view: ViewId,
+        table: String,
+        stored: &crate::group::Stored,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        if let Some((shown, controller)) = self.view_parts_mut(view) {
+            controller.set_rows(stored.groups);
+            let paint = controller.paint(stored.most);
+            let count = match controller.of() {
+                Some(Of::Grouping(grouping)) => grouping.keys.len(),
+                _ => 0,
+            };
+            shown.update(cx, |shown, cx| {
+                *shown.delegate_mut().query_mut() =
+                    crate::table::Source::Stored(crate::table::Stored {
+                        table: table.clone(),
+                        rows: stored.groups,
+                        paint,
+                        repeated: stored.repeated.rows,
+                        count,
+                    });
+                shown.replace_rows(stored.groups, seiza_tall_table::ViewAt::Top, cx);
+            });
+        }
+        if let Load::Open { views, .. } = &mut self.load
+            && let Some(slot) = views.get_mut(view)
+        {
+            slot.payload.stored = Some(Rc::new(Stored {
+                name: table,
+                engine,
+            }));
+        }
     }
 
     /// "Show all rows"' index, built or not: its view's rows, or why it has
@@ -721,123 +778,68 @@ impl Workbench {
         self.publish_view();
     }
 
-    /// `duplicates`' grouping, stored or not: how many keys repeat in the
-    /// log, and if any do, their view opened (shown if the view it was
-    /// asked in still is).
-    #[expect(clippy::too_many_arguments, reason = "a task's every part")]
+    /// `duplicates`' grouping, stored or not: its view reads it through
+    /// its count's filter, and its entry says how many values repeat. With
+    /// none repeating the view stays and says so in its rows' place
+    /// (`Slot::answer`, Review 9), as its entry does.
+    #[expect(clippy::too_many_arguments, reason = "a task's answer and who asked")]
     fn duplicates_found(
         &mut self,
         id: TaskId,
-        from: ViewId,
+        view: ViewId,
         entry: u32,
         ask: u32,
-        grouping: Grouping,
-        repeated: crate::filter::Filter,
         shown: Vec<String>,
-        file_columns: Vec<seiza_duckdb::sql::ColumnInfo>,
         outcome: Result<Outcome, Option<String>>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.task_ended(id, cx) {
             return;
         }
-        let engine = cx.global::<seiza_duckdb::Engine>().clone();
-        let shown_refs: Vec<&str> = shown.iter().map(String::as_str).collect();
         let (table, stored) = match outcome {
             Ok(Outcome::Stored { table, stored }) => (table, stored),
             // A grouping's task answers with what it stored, never an
             // index: said all the same, so the entry never waits on.
             Ok(Outcome::Filtered(_)) => {
-                return self.duplicates_failed(entry, ask, "its answer wasn't a grouping", cx);
+                let why = Some("its answer wasn't a grouping".to_owned());
+                return self.view_failed(view, entry, ask, "Couldn't find them", why, cx);
             }
-            Err(why) => {
-                let why = why.unwrap_or_else(|| "it stopped".into());
-                return self.duplicates_failed(entry, ask, &why, cx);
-            }
+            Err(why) => return self.view_failed(view, entry, ask, "Couldn't find them", why, cx),
         };
-        let stored_table = Rc::new(Stored {
-            name: table.clone(),
-            engine,
-        });
+        self.read_stored(view, table, &stored, cx);
+        let shown_refs: Vec<&str> = shown.iter().map(String::as_str).collect();
         let mut words = stored.repeated.words(&shown_refs);
         if stored.repeated.keys == 0 {
-            words.push_str(&format!(
-                " in the {} rows in view",
-                crate::dataset::format_count(stored.rows)
-            ));
-            // Its table goes with `stored_table`.
-            self.log.settle(entry, Reply::Answer(words.clone()));
-            self.say_for(ask, "answer", words, false, cx);
-            return;
-        }
-        let columns = match grouping.columns(&file_columns) {
-            Ok(columns) => columns,
-            Err(why) => return self.duplicates_failed(entry, ask, &why.to_string(), cx),
-        };
-        let base = crate::views::duplicates_name(
-            &grouping
-                .keys
-                .iter()
-                .map(|key| key.column.clone())
-                .collect::<Vec<_>>(),
-        );
-        let Some((_, file)) = self.file_parts(cx) else {
-            return self.duplicates_failed(entry, ask, "the file's rows aren't open", cx);
-        };
-        let grouping_keys = grouping.keys.len();
-        let mut view = Controller::made_of(
-            crate::view::SourceView {
-                rows: stored.groups,
-                ..file.view().source
-            },
-            &columns,
-            Of::Grouping(grouping),
-        );
-        view.set_filters(vec![repeated]);
-        let state = view.view();
-        let paint = view.paint(stored.most);
-        let making = Making {
-            base: base.clone(),
-            kind: crate::views::Kind::Group,
-            view,
-            source: crate::table::Source::Stored(crate::table::Stored {
-                table,
-                rows: stored.groups,
-                paint,
-                repeated: stored.repeated.rows,
-                count: grouping_keys,
-            }),
-            rows: stored.groups,
-            stored: Some(stored_table),
-        };
-        let from = if self.views().is_some_and(|views| views.is_open(from)) {
-            from
-        } else {
-            crate::views::ALL_ROWS
-        };
-        match self.add_view(making, from, cx) {
-            Ok(view) => {
-                let name = self
-                    .views()
-                    .and_then(|views| views.get(view))
-                    .map(|view| view.name.text())
-                    .unwrap_or(base);
-                words.push_str(&format!(" · opened as \"{name}\""));
-                self.log
-                    .adopt(entry, view, from, state, Reply::Answer(words.clone()));
-                if self.views().is_some_and(|views| views.current() == from) {
-                    self.switch_view(view, window, cx);
-                }
-                self.publish_views();
-                self.say_for(ask, "answer", words, false, cx);
-            }
-            Err(why) => {
-                let text = format!("{words}; its view didn't open: {why}");
-                self.log.settle(entry, Reply::Answer(text.clone()));
-                self.say_for(ask, "answer", text, false, cx);
+            let rows = format!(
+                " in the {} row{} in view",
+                crate::dataset::format_count(stored.rows),
+                if stored.rows == 1 { "" } else { "s" }
+            );
+            words.push_str(&rows);
+            // One column's line starts with its name as typed.
+            let code = match shown.as_slice() {
+                [one] => one.clone(),
+                _ => String::new(),
+            };
+            let text = format!("{}.", &words[code.len()..]);
+            if let Load::Open { views, .. } = &mut self.load
+                && let Some(slot) = views.get_mut(view)
+            {
+                slot.payload.answer = Some(crate::views::ViewAnswer {
+                    head: "No duplicates".into(),
+                    code,
+                    text,
+                });
             }
         }
+        self.log.settle(entry, Reply::Answer(words.clone()));
+        self.say_for(ask, "answer", words, false, cx);
+        // The count's filter it's read through.
+        if self.views().is_some_and(|views| views.current() == view) {
+            self.sync_rows(cx);
+        }
+        self.publish_view();
+        self.publish_views();
     }
 
     /// View `view`'s rows couldn't be made: it stays, with none, and says
@@ -868,15 +870,6 @@ impl Workbench {
 
     /// The bar's answer under command `ask`'s number, as a question's
     /// answer comes after its command.
-    /// `duplicates`' entry settled as an error, and said in a bar still
-    /// open on it: "Couldn't find them: …". Every way it ends without its
-    /// answer goes through here, so its entry never waits on.
-    fn duplicates_failed(&mut self, entry: u32, ask: u32, why: &str, cx: &mut Context<Self>) {
-        let why = format!("Couldn't find them: {}.", why.trim_end_matches('.'));
-        self.log.settle(entry, Reply::Error(why.clone()));
-        self.say_for(ask, "refused", why, true, cx);
-    }
-
     fn say_for(
         &mut self,
         ask: u32,
@@ -890,21 +883,13 @@ impl Workbench {
         self.asking = asking;
     }
 
-    /// Stops task `id` (its Stop): canceled in DuckDB; a grouping's or
-    /// "Show all rows"' view closes with it.
+    /// Stops task `id` (its Stop): canceled in DuckDB, and the view it was
+    /// making closes with it.
     pub(crate) fn stop_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.tasks.get(id).cloned() else {
             return;
         };
-        if task.kind == Kind::Duplicates {
-            self.tasks.remove(id);
-            self.drop_work(id, cx);
-            self.start_tasks(cx);
-            self.publish_views();
-            cx.notify();
-        } else {
-            self.close_view(task.view, window, cx);
-        }
+        self.close_view(task.view, window, cx);
     }
 
     /// Every task for view `view`, which is closing: stopped.

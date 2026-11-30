@@ -1,0 +1,62 @@
+/**
+ * The notice (Review 14 and 15): what the app refused, or said of a step,
+ * while a file is open, floating over the table's last rows at a desk and
+ * at a phone, so nothing moves to make room for it
+ * (`docs/DECISIONS.md`, "Scope", 2026-11-29). Its words, its tone, and its
+ * button's are the app's (the frame's `notice`); a line of progress
+ * ("Filtering…") is the frame's `message`, never here.
+ *
+ * It stays until the app takes it back (the next step of its kind) or its
+ * × is pressed. The app numbers each one it says, so the same refusal said
+ * again after a dismiss shows again. Its button, where it has one ("What
+ * it holds"), opens the Engine tab.
+ */
+
+import { useState } from 'react';
+import { openEngine } from './core.ts';
+import { Icon } from './icons.tsx';
+import type { FrameState } from './state.ts';
+
+const TONE = { error: 'text-error', accent: 'text-accent', plain: 'text-foreground-muted' } as const;
+
+export function Notice({ state }: { state: FrameState }) {
+  const { notice } = state;
+  // The number of the one dismissed: the next one said has another.
+  const [dismissed, setDismissed] = useState(0);
+  if (!state.file || !notice || notice.id === dismissed) return null;
+  return (
+    // Over the table's foot, clear of its sideways scrollbar's ends; only
+    // the notice itself takes a press.
+    <div className="pointer-events-none relative z-[2] [grid-area:main]">
+      <div
+        data-notice={notice.tone}
+        role={notice.tone === 'plain' ? 'status' : 'alert'}
+        className="pointer-events-auto absolute inset-x-5 bottom-[18px] flex items-center gap-2 rounded-lg border border-border-strong bg-surface-raised py-[5px] pr-[5px] pl-3 text-[12.5px] text-foreground shadow-[0_16px_40px_var(--shadow)] max-sm:inset-x-2 max-sm:bottom-2"
+      >
+        <Icon name="info" className={`shrink-0 ${TONE[notice.tone]}`} />
+        <span data-notice-text title={notice.text} className="min-w-0 flex-1 truncate max-sm:line-clamp-3 max-sm:whitespace-normal">
+          {notice.text}
+        </span>
+        {notice.button && (
+          <button
+            type="button"
+            data-notice-button
+            onClick={openEngine}
+            className="flex h-[26px] shrink-0 cursor-pointer items-center rounded-md border border-border-strong bg-surface px-2.5 text-[12.5px] text-foreground outline-none hover:bg-surface-active focus-visible:border-accent"
+          >
+            {notice.button}
+          </button>
+        )}
+        <button
+          type="button"
+          aria-label="Dismiss"
+          title="Dismiss"
+          onClick={() => setDismissed(notice.id)}
+          className="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-subtle outline-none hover:bg-surface-active hover:text-foreground focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
+        >
+          <Icon name="x" />
+        </button>
+      </div>
+    </div>
+  );
+}

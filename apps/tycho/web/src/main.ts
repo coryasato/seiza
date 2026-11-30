@@ -22,6 +22,9 @@ import init, {
   view_duplicate,
   view_new,
   view_close,
+  view_close_all,
+  holds_read,
+  view_move,
   task_stop,
   profile,
   fit,
@@ -129,7 +132,7 @@ const hydrate = () => {
     // Typed by the crate (`group_editor::PeriodWords`, `EditorWords`).
     line_preview: (text) => line_preview(text) as Completion['preview'],
     group_periods: (column) => group_periods(column) as PeriodWords[] | null,
-    group_words: (rows) => group_words(rows ?? undefined) as GroupWords,
+    group_words: (rows, view) => group_words(rows ?? undefined, view) as GroupWords,
     back_to,
     cancel_question,
     // Typed by the crate (`row::RowValues`).
@@ -149,6 +152,9 @@ const hydrate = () => {
     view_duplicate,
     view_new,
     view_close,
+    view_close_all,
+    holds_read,
+    view_move,
     task_stop,
   });
   // GPUI took focus for its own input as its window opened.

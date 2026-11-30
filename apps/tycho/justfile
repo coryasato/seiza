@@ -208,3 +208,31 @@ profile url="http://localhost:5173/" *args:
 # URL for the release build, and another Parquet file's path to read it.
 memory url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/memory.ts {{url}} {{args}}
+
+# The views list, the notice, the Engine tab, and `duplicates` opening its
+# view at once, in Chromium, Firefox, and WebKit, in the sample: the list's
+# foot and menus, a view moved, renamed, and closed (a log entry), the view
+# a new one reads named in New view's menu, the bar's foot, and the group
+# editor, the ceiling of 100 said in a notice and said again after a
+# dismiss, Close all asking once, the Engine tab's rows and its Close, and
+# the haze's token in both themes; at 390×760 the same foot and the sheet's
+# Engine tab. Against the dev server by default; pass the preview's URL for
+# the release build; --only names browsers.
+views url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/views.ts {{url}} {{args}}
+
+# By hand, in Chromium, on the ~1 GB Parquet file (`just tycho drop-files
+# x27.parquet`): 20 views each scrolled, and what each holds of its table's
+# pages while it's shown and once another is (at most its viewport's), a
+# view shown again where it was left. --views n makes n views. Against the
+# dev server by default; pass the preview's URL for the release build, and
+# another Parquet file's path to read it.
+parked url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/parked.ts {{url}} {{args}}
+
+# By hand, in Chromium, on the ~1 GB Parquet file: whether the memory
+# DuckDB's tables gain over a build is a size worth showing (a filter's
+# index, a sort's copy, a grouping, each built twice and dropped). A sort
+# needs a file Tycho sorts: pass data/drop/asteroids-x3.parquet for it.
+sizes url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/sizes.ts {{url}} {{args}}

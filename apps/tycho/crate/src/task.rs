@@ -253,10 +253,13 @@ fn reads(kind: Kind, rows: Option<u64>) -> String {
         (Kind::AllRows, None) => {
             "Reads every row of the file; every group's rows open here.".into()
         }
-        (Kind::Duplicates, Some(rows)) => {
-            format!("Reads the {} in view; answers in the log.", count(rows))
+        (Kind::Duplicates, Some(rows)) => format!(
+            "Reads the {} in view; the values that repeat open here.",
+            count(rows)
+        ),
+        (Kind::Duplicates, None) => {
+            "Reads every row in view; the values that repeat open here.".into()
         }
-        (Kind::Duplicates, None) => "Reads every row in view; answers in the log.".into(),
     }
 }
 
@@ -400,7 +403,7 @@ mod tests {
         );
         assert_eq!(
             reads(Kind::Duplicates, None),
-            "Reads every row in view; answers in the log."
+            "Reads every row in view; the values that repeat open here."
         );
     }
 }

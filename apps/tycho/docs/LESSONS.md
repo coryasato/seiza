@@ -603,3 +603,16 @@ No results note: Tycho records no measurements.
 - **No task knows how far it has read,** so Task 1's bar has nothing to draw: DuckDB-Wasm does post progress, but only with `enable_progress_bar` set globally, a `SET` the lockdown refuses once it's on, and as one stream for the whole worker, not per query, so the page reads beside a grouping would mix into its numbers. Every task draws the ring and what it reads (`docs/DECISIONS.md`, "Scope", 2026-11-29).
 - **A view being read has no rows for placeholders:** a grouping's table isn't made until its answer is in, so the table draws its headers over nothing, not Task 1's placeholder rows; the page draws them under the haze.
 - **The sample never shows the component:** GCAT's groupings answer under 0.4 s, and even 4.7 M rows (`asteroids-x3.parquet`) answered before a second task could be asked behind one. Seeing a task wait its turn took the 1 GB file (42 M rows), whose grouping by `class` ran for seconds.
+
+## M17 part F: the owner's check's findings, designed, then built (2026-11-29)
+
+No results note: Tycho records no measurements. The decisions are in `docs/DECISIONS.md`, "Scope", 2026-11-29, and the engine's (`engines/duckdb/docs/DECISIONS.md`, 2026-11-29).
+
+**Surprises:**
+- **"Every filter fails" was three faults stacked,** none of them the filter: a canceled `CREATE TABLE … AS` left a write transaction open for the session, the budget counted a cache that only grows, and an index built for a parked view was never dropped. Each alone looked like the whole cause until the next run still failed.
+- **The cap nobody could explain was guarding a real leak.** 20 views was sized for a feature not built, but removing it showed what it had been hiding: every view not shown kept its table's loaded pages, up to 64 MiB each, which DuckDB's figures never count. The limit a visitor should meet (memory) only became true once a parked view gave its pages up.
+- **The table's one call that forgets every page was the wrong one.** `replace_rows` tells the source its sort again, so parking a sorted view would have built its copy in DuckDB again at every switch. `invalidate_rows` does it, and for a table nobody draws "stale" means "dropped": only the viewport's pages are read again.
+- **A size can't be read from the figure the budget counts.** Right after a file opens, 14 MiB of a query's buffers are still counted, so the first index built seemed to free memory. The in-memory tables' own figure gave the same gain twice for each build.
+- **The 1 GB file can't be sorted,** so the check of a sort's copy on it measured nothing and passed: it read 0 MiB twice. It took the smaller file to build one.
+- **Opening a view before its rows exist broke the one view that opens with a filter.** `duplicates`' view, opened at once, asked for its count's filter between its opening and its task being queued, was refused for having no groups, and lost the filter: every group showed, not the repeating ones. Only WebKit's run looked right, by timing.
+- **The page check failed on its own reads twice:** the views probe changes before the frame that draws the log's entry, and the log isn't drawn at all while the Engine tab is shown.

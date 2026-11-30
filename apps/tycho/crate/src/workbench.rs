@@ -24,6 +24,8 @@
 //! the Row tab (`Workbench::row_values`).
 
 #[cfg(target_family = "wasm")]
+mod holding;
+#[cfg(target_family = "wasm")]
 mod tasks;
 mod viewing;
 
@@ -390,6 +392,65 @@ struct Notice {
         expect(dead_code, reason = "only the web build sets one")
     )]
     about: About,
+    /// Its number, a new one each time one is said: the page shows the
+    /// same refusal again after it was dismissed
+    /// (`crate::frame::NoticeView::id`).
+    id: u32,
+}
+
+impl Notice {
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        expect(dead_code, reason = "only the web build sets one")
+    )]
+    fn new(text: SharedString, error: bool, about: About) -> Self {
+        thread_local! {
+            static SAID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        let id = SAID.get() + 1;
+        SAID.set(id);
+        Self {
+            text,
+            error,
+            about,
+            id,
+        }
+    }
+
+    /// As the page draws it over the table's foot: a refusal in the
+    /// error's tone, the views' ceiling in the accent's, anything else
+    /// plain; a refusal for DuckDB's memory with the way to what it holds.
+    fn view(&self) -> crate::frame::NoticeView {
+        let full = self.text.contains(FULL_MEMORY);
+        crate::frame::NoticeView {
+            id: self.id,
+            text: self.text.to_string(),
+            tone: if self.text.as_ref() == crate::views::FULL {
+                "accent"
+            } else if self.error {
+                "error"
+            } else {
+                "plain"
+            },
+            button: full.then_some("What it holds"),
+        }
+    }
+}
+
+/// What a step refused for DuckDB's memory says after its "Couldn't …:",
+/// in place of the engine's own words (Review 12).
+const FULL_MEMORY: &str = "DuckDB's memory is full. Close a view to free some.";
+
+/// `why`, a refusal from the engine's view, as Tycho says it: its budget's
+/// refusal ("DuckDB holds 1689 MiB already, too full to build on") in
+/// words that say what to do, the Engine tab holding the figures.
+#[cfg(target_family = "wasm")]
+fn refusal_words(why: &str) -> String {
+    if why.contains("too full to build on") {
+        FULL_MEMORY.trim_end_matches('.').to_owned()
+    } else {
+        why.trim_end_matches('.').to_owned()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -543,6 +604,14 @@ pub struct Workbench {
     /// reported with a height): until then its pinned run in effect reads
     /// 0, which says nothing of what it will draw.
     laid_out: Option<EntityId>,
+    /// Views parked since the shown table last filled: each still holds
+    /// its loaded pages, dropped once the shown view has its own
+    /// (`Workbench::unload_parked`).
+    #[cfg(target_family = "wasm")]
+    unloading: Vec<WeakEntity<RowTable>>,
+    /// What DuckDB holds, as last read (`workbench/holding.rs`).
+    #[cfg(target_family = "wasm")]
+    holding: holding::Holding,
     /// Where the file opening now came from, for its log entry.
     origin: Origin,
     /// Each column's width as drawn, by index, after the table's last
@@ -701,6 +770,10 @@ impl Workbench {
             #[cfg(target_family = "wasm")]
             question: None,
             laid_out: None,
+            #[cfg(target_family = "wasm")]
+            unloading: Vec::new(),
+            #[cfg(target_family = "wasm")]
+            holding: holding::Holding::default(),
             origin: Origin::Pick,
             drawn: Vec::new(),
             shown_catalog: None,
@@ -881,23 +954,15 @@ impl Workbench {
                     crate::limits::too_large(&name, file.size() as u64, kind == Ok(Kind::Csv))
                 });
                 if let Some(text) = refused {
-                    this.notice = Some(Notice {
-                        text: text.into(),
-                        error: true,
-                        about: About::File,
-                    });
+                    this.notice = Some(Notice::new(text.into(), true, About::File));
                     cx.notify();
                     return;
                 }
-                this.notice = (more > 0).then(|| Notice {
-                    text: format!(
+                this.notice = (more > 0).then(|| Notice::new(format!(
                         "Opened {name}, the first of {} files. Tycho shows one file at a time.",
                         more + 1
                     )
-                    .into(),
-                    error: false,
-                    about: About::File,
-                });
+                    .into(), false, About::File));
                 this.origin = from;
                 if kind == Ok(Kind::Csv) {
                     this.open_csv(name, file, open, at, window, cx);
@@ -1568,14 +1633,15 @@ impl Workbench {
                     _ => {}
                 }
                 if let TallTableEvent::SortRefused(_, refused) = event {
-                    this.notice = Some(Notice {
-                        text: format!("Couldn't sort: {}.", refused.message.trim_end_matches('.')).into(),
-                        error: true,
-                        about: About::Rows,
-                    });
+                    this.notice = Some(Notice::new(format!("Couldn't sort: {}.", refusal_words(&refused.message)).into(), true, About::Rows));
                     cx.notify();
                 }
                 this.table_pressed(&table, event, cx);
+            }
+            // The shown view has its rows: the views parked since give
+            // up their pages, their reads behind its own.
+            if current && matches!(event, TallTableEvent::Filled { .. }) {
+                this.unload_parked(cx);
             }
             match event {
                 // Delivered in the task that presents the frame (the table
@@ -1884,11 +1950,7 @@ impl Workbench {
             _ => None,
         };
         if let Some((text, error)) = text {
-            self.notice = Some(Notice {
-                text: text.into(),
-                error,
-                about: About::Copy,
-            });
+            self.notice = Some(Notice::new(text.into(), error, About::Copy));
             cx.notify();
         }
     }
@@ -2307,11 +2369,26 @@ impl Workbench {
                     .unwrap_or_default();
                 line(format!("Sorting by {name}…"), false)
             }
+            // With a file open a notice is the page's own, over the
+            // table's foot (`Workbench::notice_view`).
+            (_, Load::Open { .. }, _) => None,
             (_, _, Some(notice)) => line(notice.text.to_string(), notice.error),
             (_, Load::Failed { name, message, .. }, _) => {
                 line(format!("Couldn't open {name}: {message}"), true)
             }
             (EngineStatus::Loading | EngineStatus::Ready { .. }, _, _) => None,
+        }
+    }
+
+    /// The notice over the table's foot: what was refused, or said of a
+    /// step, while a file is open (with none, it's the first screen's
+    /// line, [`Workbench::message`]). Apart from the line of progress, and
+    /// numbered, so the same refusal said again shows again
+    /// (`docs/DECISIONS.md`, "Scope", 2026-11-29).
+    fn notice_view(&self) -> Option<crate::frame::NoticeView> {
+        match (&self.load, &self.notice) {
+            (Load::Open { .. }, Some(notice)) => Some(notice.view()),
+            _ => None,
         }
     }
 
@@ -2391,6 +2468,7 @@ impl Workbench {
             file,
             busy,
             message: self.message(cx),
+            notice: self.notice_view(),
             panel: seiza::perf::is_visible(cx),
             log: self.log.view(),
             answer: self.answer.clone(),
@@ -2433,6 +2511,10 @@ impl Workbench {
                 self.view_lines(&mut views, cx);
                 views
             },
+            #[cfg(target_family = "wasm")]
+            holds: self.holding.written.clone(),
+            #[cfg(not(target_family = "wasm"))]
+            holds: Default::default(),
             tasks: self.tasks.written(),
         }
     }
@@ -2751,11 +2833,11 @@ impl Workbench {
             && answer.ask == ask
             && (answer.error || answer.kind == "refused")
         {
-            self.notice = Some(Notice {
-                text: answer.text.clone().into(),
-                error: answer.error,
-                about: About::Click,
-            });
+            self.notice = Some(Notice::new(
+                answer.text.clone().into(),
+                answer.error,
+                About::Click,
+            ));
             cx.notify();
         }
         self.asking = 0;
@@ -3108,10 +3190,7 @@ impl Workbench {
                     Err(why) => {
                         // The rows stay as they are; the sort still goes on.
                         view.set_filters(self.rows_applied.clone());
-                        self.rows_notice(format!(
-                            "Couldn't filter: {}.",
-                            why.trim_end_matches('.')
-                        ));
+                        self.rows_notice(format!("Couldn't filter: {}.", refusal_words(&why)));
                         applied = false;
                     }
                     Ok(job) => {
@@ -3288,12 +3367,17 @@ impl Workbench {
                     self.log.settle(id, reply.clone());
                 }
                 // A filter that leaves no row is applied, and said.
-                if rows == 0 && self.notice.is_none() {
-                    self.notice = Some(Notice {
-                        text: "No row matches the filters: undo, or clear one.".into(),
-                        error: false,
-                        about: About::Rows,
-                    });
+                // A view that says why it has none (`duplicates` with
+                // nothing repeating) has said it.
+                let answered = self
+                    .views()
+                    .is_some_and(|views| views.shown().payload.answer.is_some());
+                if rows == 0 && self.notice.is_none() && !answered {
+                    self.notice = Some(Notice::new(
+                        "No row matches the filters: undo, or clear one.".into(),
+                        false,
+                        About::Rows,
+                    ));
                 }
             }
             Ok(None) => {}
@@ -3304,7 +3388,7 @@ impl Workbench {
                 let (keys, sortable) = (view.sort_keys(), view.is_sortable());
                 let refused = table.update(cx, |table, cx| resort(table, keys, sortable, cx));
                 self.sort_refused(refused, cx);
-                let why = format!("Couldn't filter: {}.", why.trim_end_matches('.'));
+                let why = format!("Couldn't filter: {}.", refusal_words(&why));
                 self.fail_entries(&entries, &why, cx);
                 self.publish_view();
                 self.rows_notice(why);
@@ -3335,7 +3419,7 @@ impl Workbench {
         self.publish_view();
         self.rows_notice(format!(
             "Couldn't sort: {}.",
-            refused.message.trim_end_matches('.')
+            refusal_words(&refused.message)
         ));
         false
     }
@@ -3369,7 +3453,7 @@ impl Workbench {
             }
             OrderEvent::Failed { message } => {
                 let _ = table.update(cx, |table, cx| table.set_sort(Vec::new(), cx));
-                self.rows_notice(format!("Couldn't sort: {}.", message.trim_end_matches('.')));
+                self.rows_notice(format!("Couldn't sort: {}.", refusal_words(message)));
             }
         }
         cx.notify();
@@ -3460,11 +3544,7 @@ impl Workbench {
 
     #[cfg(target_family = "wasm")]
     fn rows_notice(&mut self, text: String) {
-        self.notice = Some(Notice {
-            text: text.into(),
-            error: true,
-            about: About::Rows,
-        });
+        self.notice = Some(Notice::new(text.into(), true, About::Rows));
     }
 
     /// `undo`: the state of the log's entry the current one was taken
@@ -3532,11 +3612,7 @@ impl Workbench {
             // line (the status bar's; a phone's under the top bar), as a
             // file refused is.
             Err(text) => {
-                self.notice = Some(Notice {
-                    text: text.into(),
-                    error: true,
-                    about: About::Back,
-                });
+                self.notice = Some(Notice::new(text.into(), true, About::Back));
             }
         }
         cx.notify();
@@ -4066,6 +4142,8 @@ impl Render for Workbench {
             self.sync_find(cx);
             self.sync_profile(cx);
             self.publish_profile();
+            self.sync_holds(cx);
+            self.write_holds(cx);
             self.publish_views();
         }
         // After the profiles' sync: the bar's column lines are of the rows

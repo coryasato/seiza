@@ -150,30 +150,51 @@ fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
-/// What the editor says it reads, `rows` the rows in view where they're
-/// counted.
-pub fn reads(rows: Option<u64>) -> String {
-    match rows {
-        Some(1) => "Reads the 1 row in view, and opens as a view of its own.".into(),
-        Some(rows) => format!(
-            "Reads the {} rows in view, and opens as a view of its own.",
-            format_count(rows)
-        ),
-        None => "Reads the rows in view, and opens as a view of its own.".into(),
+/// What an editor says it reads, in three parts, so the page draws the
+/// view's name as a name (Review 6): the view a new one reads is named
+/// where it's asked (`docs/DECISIONS.md`, "Scope", 2026-11-29).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reads {
+    /// "Reads the 1,364 rows of ".
+    pub before: String,
+    /// The shown view's name.
+    pub view: String,
+    /// ", and opens as a view of its own."
+    pub after: &'static str,
+}
+
+impl Reads {
+    fn of(rows: Option<u64>, view: &str, after: &'static str) -> Self {
+        Self {
+            before: match rows {
+                Some(1) => "Reads the 1 row of ".into(),
+                Some(rows) => format!("Reads the {} rows of ", format_count(rows)),
+                None => "Reads the rows of ".into(),
+            },
+            view: view.to_owned(),
+            after,
+        }
+    }
+
+    /// The whole line.
+    pub fn text(&self) -> String {
+        format!("{}{}{}", self.before, self.view, self.after)
     }
 }
 
-/// What the duplicates form says it reads, `rows` the rows in view where
-/// they're counted: `duplicates` answers in the log, and opens a view only
-/// if some repeat.
-pub fn repeats_reads(rows: Option<u64>) -> String {
-    let rows = match rows {
-        Some(1) => "the 1 row in view".into(),
-        Some(rows) => format!("the {} rows in view", format_count(rows)),
-        None => "the rows in view".into(),
-    };
-    format!(
-        "Reads {rows} and answers in the log; the values that repeat open as a view of their own."
+/// What the editor says it reads: the rows of `view`, the shown view,
+/// `rows` of them where they're counted.
+pub fn reads(rows: Option<u64>, view: &str) -> Reads {
+    Reads::of(rows, view, ", and opens as a view of its own.")
+}
+
+/// What the duplicates form says it reads: its view opens at once, as a
+/// grouping's does, and holds the values that repeat.
+pub fn repeats_reads(rows: Option<u64>, view: &str) -> Reads {
+    Reads::of(
+        rows,
+        view,
+        "; the values that repeat open as a view of their own.",
     )
 }
 
@@ -183,17 +204,17 @@ pub fn repeats_reads(rows: Option<u64>) -> String {
 pub struct EditorWords {
     pub count: &'static str,
     pub functions: Vec<FunctionWords>,
-    pub reads: String,
-    pub repeats: String,
+    pub reads: Reads,
+    pub repeats: Reads,
 }
 
 impl EditorWords {
-    pub fn of(rows: Option<u64>) -> Self {
+    pub fn of(rows: Option<u64>, view: &str) -> Self {
         Self {
             count: COUNT_WORDS,
             functions: functions(),
-            reads: reads(rows),
-            repeats: repeats_reads(rows),
+            reads: reads(rows, view),
+            repeats: repeats_reads(rows, view),
         }
     }
 }
@@ -268,16 +289,17 @@ mod tests {
         assert_eq!(count.label, "values in");
         assert_eq!(count.takes.len(), 4);
         assert_eq!(
-            reads(Some(29_118)),
-            "Reads the 29,118 rows in view, and opens as a view of its own."
+            reads(Some(1_364), "Geostationary pioneers").text(),
+            "Reads the 1,364 rows of Geostationary pioneers, and opens as a view of its own."
+        );
+        assert_eq!(reads(Some(1), "All rows").before, "Reads the 1 row of ");
+        assert_eq!(
+            repeats_reads(Some(29_118), "All rows").text(),
+            "Reads the 29,118 rows of All rows; the values that repeat open as a view of their own."
         );
         assert_eq!(
-            repeats_reads(Some(29_118)),
-            "Reads the 29,118 rows in view and answers in the log; the values that repeat open as a view of their own."
-        );
-        assert_eq!(
-            repeats_reads(None),
-            "Reads the rows in view and answers in the log; the values that repeat open as a view of their own."
+            repeats_reads(None, "All rows").text(),
+            "Reads the rows of All rows; the values that repeat open as a view of their own."
         );
     }
 }

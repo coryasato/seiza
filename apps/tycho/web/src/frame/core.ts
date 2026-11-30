@@ -45,7 +45,7 @@ export interface App {
   group_periods(column: number): PeriodWords[] | null;
   /** At once: the group editor's words, `rows` the rows in view where
    *  they're counted. */
-  group_words(rows: number | null | undefined): GroupWords;
+  group_words(rows: number | null | undefined, view: string): GroupWords;
   /** The log's way back on an entry. */
   back_to(entry: number): void;
   /** Escape in the bar while a question is out: it's canceled. */
@@ -57,6 +57,9 @@ export interface App {
   view_duplicate(id: number): void;
   view_new(): void;
   view_close(id: number): void;
+  view_close_all(): void;
+  holds_read(): void;
+  view_move(id: number, up: boolean): void;
   task_stop(id: number): void;
   /** Find's text as typed: the table's highlight and the count; empty
    *  (find closed) is no find. */
@@ -374,7 +377,7 @@ export function setColumnsOpen(open: boolean): void {
 
 /** The phone's sheet's tab: Columns first, as Phone 2 draws it, then kept
  *  where it was left across openings. */
-export type SheetTab = 'columns' | 'row' | 'log';
+export type SheetTab = 'columns' | 'row' | 'log' | 'engine';
 let sheetTab: SheetTab = 'columns';
 const sheetListeners = new Set<() => void>();
 export const getSheetTab = (): SheetTab => sheetTab;
@@ -390,7 +393,7 @@ export function setSheetTab(tab: SheetTab): void {
 
 /** The right panel's tab at a wide page: Log first, then kept where it
  *  was left. */
-export type PanelTab = 'log' | 'row';
+export type PanelTab = 'log' | 'row' | 'engine';
 let panelTab: PanelTab = 'log';
 const panelListeners = new Set<() => void>();
 export const getPanelTab = (): PanelTab => panelTab;
@@ -442,6 +445,21 @@ export function openRow(focus: { row: number; column: number } | null, phone: bo
   }
   if (phone) setSheetTab('row');
   else setPanelTab('row');
+  setLogOpen(true);
+}
+
+/** DuckDB's memory read again (`App.holds_read`): the Engine tab asks as
+ *  it's shown, since nothing reads it on a timer. */
+export function readHolds(): void {
+  call((app) => app.holds_read());
+}
+
+/** The Engine tab opened, the right panel with it (at a phone, the sheet
+ *  on it): the views list's memory total and the notice's "What it holds". */
+export function openEngine(): void {
+  readHolds();
+  if (matchMedia('(width < 40rem)').matches) setSheetTab('engine');
+  else setPanelTab('engine');
   setLogOpen(true);
 }
 
@@ -531,14 +549,16 @@ export function act(line: string): void {
 }
 
 /** The views list's calls (`crate/src/views.rs`): a view shown, renamed,
- *  duplicated (and shown), closed, and a new view of all rows. A refusal
- *  (the list full at 20, a name with nothing in it) is said in the frame's
- *  line. */
+ *  duplicated (and shown), moved a place, closed, every view closed, and
+ *  a new view of all rows. A refusal (the ceiling of 100, a name with
+ *  nothing in it) is said in the notice. */
 export const viewCalls = {
   show: (id: number) => call((app) => app.view_show(id)),
   rename: (id: number, name: string) => call((app) => app.view_rename(id, name)),
   duplicate: (id: number) => call((app) => app.view_duplicate(id)),
   close: (id: number) => call((app) => app.view_close(id)),
+  closeAll: () => call((app) => app.view_close_all()),
+  move: (id: number, up: boolean) => call((app) => app.view_move(id, up)),
   fresh: () => call((app) => app.view_new()),
 };
 

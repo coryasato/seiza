@@ -18,6 +18,7 @@ import { Drawer } from '@base-ui/react/drawer';
 import { Tabs } from '@base-ui/react/tabs';
 import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { ColumnList } from './columns.tsx';
+import { EngineTab } from './engine.tsx';
 import { backTo, canvasKeys, getPanelTab, getSheetTab, isLogOpen, type PanelTab, setLogOpen, setPanelTab, setSheetTab, type SheetTab, subscribeLog, subscribePanelTab, subscribeSheetTab } from './core.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { RowView } from './rowview.tsx';
@@ -161,19 +162,22 @@ function panelKeys(event: KeyboardEvent<HTMLElement>): void {
   }
 }
 
-/** The tabs' row: the panel's tabs (Log and Row; at a phone, Columns,
- *  Row, and Log, as Phone 2 draws them), and the panel's own button at its
- *  end. */
-function TabRow({ phone, end }: { phone: boolean; end: ReactNode }) {
+/** The tabs' row: the panel's tabs (Log, Row, and Engine; at a phone,
+ *  Columns, Row, Log, and Engine, as Phone 2 draws the first three), and at
+ *  a phone the sheet's Close at its end. A wide page's panel has no button
+ *  of its own: the top bar's collapses it. */
+function TabRow({ phone, end }: { phone: boolean; end?: ReactNode }) {
   const tabs: [SheetTab, string][] = phone
     ? [
         ['columns', 'Columns'],
         ['row', 'Row'],
         ['log', 'Log'],
+        ['engine', 'Engine'],
       ]
     : [
         ['log', 'Log'],
         ['row', 'Row'],
+        ['engine', 'Engine'],
       ];
   return (
     <div className={`flex shrink-0 items-center justify-between border-b border-border pr-1.5 pl-0.5 select-none ${phone ? 'h-10' : 'h-9'}`}>
@@ -209,19 +213,16 @@ function SidePanel({ state }: { state: FrameState }) {
       onKeyDown={panelKeys}
       className="flex min-h-0 w-[344px] flex-col overflow-hidden border-l border-border bg-surface [grid-area:side]"
     >
-      <TabRow
-        phone={false}
-        end={
-          <button type="button" data-action="log" aria-label="Collapse the panel" title="Collapse the panel" className={iconButton}>
-            <Icon name="panelr" />
-          </button>
-        }
-      />
+      {/* No collapse button of its own: the top bar has it. */}
+      <TabRow phone={false} />
       <Tabs.Panel value="log" className="flex min-h-0 flex-1 flex-col outline-none">
         <LogBody log={state.log} />
       </Tabs.Panel>
       <Tabs.Panel value="row" className="flex min-h-0 flex-1 flex-col outline-none">
         <RowView state={state} />
+      </Tabs.Panel>
+      <Tabs.Panel value="engine" className="flex min-h-0 flex-1 flex-col outline-none">
+        <EngineTab state={state} shown={tab === 'engine'} />
       </Tabs.Panel>
     </Tabs.Root>
   );
@@ -286,6 +287,9 @@ function Sheet({ state, open }: { state: FrameState; open: boolean }) {
               </Tabs.Panel>
               <Tabs.Panel value="log" render={<Drawer.Content />} className="flex min-h-0 flex-1 flex-col outline-none touch-auto">
                 <LogBody log={state.log} />
+              </Tabs.Panel>
+              <Tabs.Panel value="engine" render={<Drawer.Content />} className="flex min-h-0 flex-1 flex-col outline-none touch-auto">
+                <EngineTab state={state} shown={open && tab === 'engine'} />
               </Tabs.Panel>
             </Tabs.Root>
           </Drawer.Popup>

@@ -5,8 +5,12 @@
 //!
 //! - **"All rows"** is the first view, fixed: never renamed or closed, so
 //!   the file's rows are always one press away.
-//! - **The cap is 20,** the list's own: whatever makes a view says the list
-//!   is full ([`FULL`]).
+//! - **No cap is shown:** what a view costs is what DuckDB builds for it,
+//!   so memory is the limit a visitor meets. Behind it a ceiling of 100
+//!   ([`MOST`]), said only when it's reached ([`FULL`]): a plain view
+//!   builds nothing in DuckDB but holds a table in the app's own memory,
+//!   and Tycho can be driven by a loop (`docs/DECISIONS.md`, "Scope",
+//!   2026-11-29).
 //! - **A name is automatic until it's renamed:** a grouping's is "by " and
 //!   its keys (`by orbit`, `by launch_date (year), country`), a group's
 //!   rows' its keys' values (`orbit = Geosynchronous`, `orbit is null`),
@@ -32,15 +36,16 @@ pub type ViewId = u32;
 /// "All rows": the file's rows, the first view.
 pub const ALL_ROWS: ViewId = 0;
 
-/// The most views a file has (`docs/DECISIONS.md`, "Scope", 2026-11-21).
-pub const MOST: usize = 20;
+/// The most views a file has: the ceiling, never shown until it's reached
+/// (`docs/DECISIONS.md`, "Scope", 2026-11-29).
+pub const MOST: usize = 100;
 
 /// The most characters a view's name has, its number and its space
 /// counted.
 pub const NAME_MOST: usize = 40;
 
-/// What a view that can't be made because the list is full says.
-pub const FULL: &str = "The views list is full at 20: close a view first.";
+/// What a view that can't be made at the ceiling says.
+pub const FULL: &str = "100 views. You found the ceiling: it's there for your browser's memory. Close one to make another.";
 
 /// What a view is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -118,7 +123,7 @@ pub enum Refused {
     NoView,
     /// A name with nothing in it.
     Empty,
-    /// The list is full ([`FULL`]).
+    /// The list is at its ceiling ([`FULL`]).
     Full,
 }
 
@@ -338,6 +343,27 @@ impl<P> Views<P> {
         Ok(view.payload)
     }
 
+    /// Moves view `id` a place up or down the list (the row's menu's
+    /// Move up and Move down): whether it moved. All rows stays first, and
+    /// nothing moves above it; the first view under it doesn't move up, nor
+    /// the last down.
+    pub fn move_by(&mut self, id: ViewId, up: bool) -> Result<bool, Refused> {
+        if id == ALL_ROWS {
+            return Err(Refused::Fixed);
+        }
+        let at = self
+            .list
+            .iter()
+            .position(|view| view.id == id)
+            .ok_or(Refused::NoView)?;
+        let to = if up { at - 1 } else { at + 1 };
+        if to == 0 || to >= self.list.len() {
+            return Ok(false);
+        }
+        self.list.swap(at, to);
+        Ok(true)
+    }
+
     /// The views' ids but the shown one's.
     pub fn others(&self) -> Vec<ViewId> {
         self.list
@@ -554,6 +580,26 @@ pub struct ViewFacts {
     pub reading: bool,
     /// Under its name where the list has room ([`view_line`]).
     pub line: String,
+    /// What a view made from it reads, the line's first part: "1,364
+    /// rows", "10 groups" ("+"'s menu's head, Review 5).
+    pub rows: String,
+    /// What DuckDB built for it, where it holds something: "948 MiB",
+    /// "under 1 MiB" (Review 1 and 10).
+    pub size: Option<String>,
+    /// A view that stays with nothing to show (`duplicates` with nothing
+    /// repeating, Review 9): its answer, in the task's place.
+    pub answer: Option<ViewAnswer>,
+}
+
+/// What a view with nothing to show says under its haze: "No duplicates",
+/// and the line the log has ("jcat is unique in the 29,118 rows in view.").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ViewAnswer {
+    pub head: String,
+    /// What `text` starts with that's a name as typed (a column), drawn in
+    /// the bar's face; empty where it starts in words.
+    pub code: String,
+    pub text: String,
 }
 
 impl<P> Views<P> {
@@ -573,6 +619,9 @@ impl<P> Views<P> {
                 error: None,
                 reading: false,
                 line: String::new(),
+                rows: String::new(),
+                size: None,
+                answer: None,
             })
             .collect()
     }
@@ -750,7 +799,29 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_is_twenty() {
+    fn a_view_moves_a_place_and_never_above_all_rows() {
+        let mut views = Views::new(());
+        let a = views.add("a", Kind::Rows, ALL_ROWS, ()).unwrap();
+        let b = views.add("b", Kind::Rows, ALL_ROWS, ()).unwrap();
+        let c = views.add("c", Kind::Rows, ALL_ROWS, ()).unwrap();
+        assert_eq!(views.move_by(c, true), Ok(true));
+        assert_eq!(names(&views), ["All rows", "a", "c", "b"]);
+        assert_eq!(views.move_by(a, false), Ok(true));
+        assert_eq!(names(&views), ["All rows", "c", "a", "b"]);
+        // The ends hold: nothing above All rows, nothing past the last.
+        assert_eq!(views.move_by(c, true), Ok(false));
+        assert_eq!(views.move_by(b, false), Ok(false));
+        assert_eq!(names(&views), ["All rows", "c", "a", "b"]);
+        assert_eq!(views.move_by(ALL_ROWS, false), Err(Refused::Fixed));
+        assert_eq!(views.move_by(99, true), Err(Refused::NoView));
+        // The shown view stays the shown view wherever it's moved.
+        views.switch(a);
+        views.move_by(a, true).unwrap();
+        assert_eq!(views.current(), a);
+    }
+
+    #[test]
+    fn the_ceiling_is_a_hundred() {
         let mut views = Views::new(());
         for n in 1..MOST {
             views
@@ -764,6 +835,7 @@ mod tests {
         );
         assert_eq!(views.duplicate(ALL_ROWS, ()), Err(Refused::Full));
         assert_eq!(Refused::Full.to_string(), FULL);
+        assert!(FULL.starts_with(&format!("{MOST} views.")));
     }
 
     #[test]

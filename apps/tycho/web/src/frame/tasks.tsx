@@ -23,7 +23,7 @@
 
 import { Popover } from '@base-ui/react/popover';
 import { useEffect, useRef, useState } from 'react';
-import { canvasKeys, stopTask } from './core.ts';
+import { canvasKeys, stopTask, viewCalls } from './core.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState, TaskFacts } from './state.ts';
 
@@ -74,12 +74,13 @@ export interface Progress {
   read: string;
 }
 
-/** One task (Task 4's forms). `big` on a view's haze, with the haze's
- *  colors; else the list's. `progress` gives the bar; `stoppable` false
+/** One task (Task 4's forms). `big` on a view's haze; else the list's. `progress` gives the bar; `stoppable` false
  *  draws no Stop where pressing it would do nothing. */
 export function TaskLine({ task, big = false, progress, stoppable = true, stopped }: { task: TaskFacts; big?: boolean; progress?: Progress; stoppable?: boolean; stopped?: () => void }) {
-  const name = big ? 'text-[var(--haze-foreground)]' : 'text-foreground';
-  const note = big ? 'text-[var(--haze-foreground-muted)]' : 'text-foreground-muted';
+  // On the veil, the page's own ground in either theme, the page's text
+  // colors hold (Review 13).
+  const name = 'text-foreground';
+  const note = 'text-foreground-muted';
   const stop = stoppable && (
     <button
       type="button"
@@ -91,7 +92,7 @@ export function TaskLine({ task, big = false, progress, stoppable = true, stoppe
       }}
       className={`shrink-0 cursor-pointer border outline-none focus-visible:shadow-[0_0_0_1px_var(--accent)] ${
         big
-          ? 'h-[30px] rounded-md border-[var(--haze-foreground-muted)] px-3 text-[13px] text-[var(--haze-foreground)] hover:bg-white/10'
+          ? 'h-[30px] rounded-md border-border-strong bg-surface px-3 text-[13px] text-foreground hover:bg-surface-active'
           : 'h-5 rounded border-border-strong px-[7px] text-[11.5px] text-foreground hover:bg-surface-raised'
       }`}
     >
@@ -126,9 +127,18 @@ export function TaskLine({ task, big = false, progress, stoppable = true, stoppe
 export function TaskHaze({ state }: { state: FrameState }) {
   const reading = useReadingViews(state);
   const current = state.views.find((view) => view.current);
-  // The view's own task: the one making its rows (`duplicates` answers in
-  // the log, and leaves the view it was asked in as it is).
-  const task = current && reading.has(current.id) ? state.tasks.find((task) => task.view === current.id && task.kind !== 'duplicates') : undefined;
+  // The view's own task: the one making its rows.
+  const task = current && reading.has(current.id) ? state.tasks.find((task) => task.view === current.id) : undefined;
+  // Nothing to show for it (`duplicates` with nothing repeating, Review
+  // 9): the haze and the placeholder rows stay, and the answer takes the
+  // task's place, "Close this view" exactly where Stop was, with the
+  // focus, so Enter closes it.
+  const answer = !task && current ? current.answer : null;
+  const close = useRef<HTMLButtonElement>(null);
+  const answered = answer ? current?.id : undefined;
+  useEffect(() => {
+    if (answered !== undefined) close.current?.focus({ preventScroll: true });
+  }, [answered]);
   // Focus inside the haze when it goes (the answer came, or the view was
   // switched) would be left on the page: the table takes it.
   const focused = useRef(false);
@@ -138,7 +148,7 @@ export function TaskHaze({ state }: { state: FrameState }) {
     focused.current = false;
     if (document.activeElement === document.body) canvasKeys()?.focus({ preventScroll: true });
   }, [id]);
-  if (!task) return null;
+  if (!task && !answer) return null;
   return (
     // Under the header row (the table's header is a row high: the ghost's
     // 30 px and its rule), which stays drawn and in use.
@@ -151,9 +161,32 @@ export function TaskHaze({ state }: { state: FrameState }) {
       {/* The rows to come, as placeholders: the table has none to draw
           until the task's answer is in. */}
       <div aria-hidden="true" className="placeholder-rows absolute inset-x-0 top-[31px] bottom-0" />
-      <div className="pointer-events-auto absolute inset-x-0 top-[31px] bottom-0 flex justify-center bg-[var(--haze)] px-4 pt-[84px] backdrop-blur-[2px] max-sm:pt-16">
+      <div className="pointer-events-auto absolute inset-x-0 top-[31px] bottom-0 flex justify-center bg-[var(--veil)] px-4 pt-[84px] backdrop-blur-[2px] max-sm:pt-16">
         <div className="w-[340px] max-w-full">
-          <TaskLine task={task} big stopped={() => canvasKeys()?.focus({ preventScroll: true })} />
+          {task ? (
+            <TaskLine task={task} big stopped={() => canvasKeys()?.focus({ preventScroll: true })} />
+          ) : (
+            answer &&
+            current && (
+              <div data-view-answer role="status" className="flex min-w-0 flex-col gap-3">
+                <div className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-foreground">
+                  <span className="min-w-0 flex-1 truncate">{answer.head}</span>
+                  <button
+                    ref={close}
+                    type="button"
+                    onClick={() => viewCalls.close(current.id)}
+                    className="h-[30px] shrink-0 cursor-pointer rounded-md border border-accent bg-surface px-3 text-[13px] text-foreground outline-none hover:bg-surface-active focus-visible:shadow-[0_0_0_1px_var(--accent)]"
+                  >
+                    Close this view
+                  </button>
+                </div>
+                <span className="text-xs leading-[17px] text-pretty text-foreground-muted tabular-nums">
+                  {answer.code && <code className="font-mono text-[11.5px]">{answer.code}</code>}
+                  {answer.text}
+                </span>
+              </div>
+            )
+          )}
         </div>
       </div>
     </div>

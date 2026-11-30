@@ -403,6 +403,12 @@ const VIEWPORT_FILLED_MARK: &str = "tycho:viewport-filled";
 #[cfg(target_family = "wasm")]
 pub const FIRST_ROWS_MARK: &str = "tycho:first-rows";
 
+/// The rows a page holds, as the table pages them ([`paging`]).
+#[cfg(target_family = "wasm")]
+pub fn page_rows() -> u64 {
+    paging().page_rows
+}
+
 /// The table's paging: the defaults, with `?page=`, `?prefetch=`, and
 /// `?budget_mib=` from the URL applied (the page-size sweep sets them).
 #[cfg(target_family = "wasm")]

@@ -1,0 +1,207 @@
+//! What DuckDB holds, read for the views list's foot and the Engine tab
+//! (`crate::holds`): the workbench's side. A reading is one query
+//! (`holds::READ_SQL`), sent when what the views have built differs from
+//! the last reading's and nothing is building (a query sent during a build
+//! waits behind it, and would count a build no view shows yet), or when
+//! the page asks (the Engine tab opening); never on a timer.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gpui_kit::*;
+
+use super::{IngestState, Load, Workbench};
+use crate::holds::{BuiltView, HoldsFacts, Reading, Sizes, Stamp};
+use crate::views::ViewId;
+
+/// What the workbench keeps of DuckDB's memory.
+#[derive(Default)]
+pub(super) struct Holding {
+    pub(super) sizes: Sizes,
+    reading: Option<Reading>,
+    /// The shown table's loaded rows and their bytes, at the last reading.
+    loaded: Option<(u64, u64)>,
+    /// The reading out.
+    out: Option<Task<()>>,
+    /// The page asked for a reading (the Engine tab opened).
+    asked: bool,
+    /// What a reading that failed was sent for: not sent again until what's
+    /// built changes or the page asks.
+    failed: Option<BTreeMap<ViewId, Stamp>>,
+    /// As the frame carries it: shared, written again only when it differs.
+    pub(super) written: Rc<HoldsFacts>,
+}
+
+impl Workbench {
+    /// What each view has built in DuckDB, by its tables' names. A
+    /// grouping's table is the first view's that reads it.
+    fn built_stamps(&self, cx: &App) -> BTreeMap<ViewId, Stamp> {
+        let Some(views) = self.views() else {
+            return BTreeMap::new();
+        };
+        let mut groups = Vec::new();
+        views
+            .list()
+            .iter()
+            .map(|view| {
+                let mut stamp = Stamp::default();
+                if let Some((table, _)) = self.view_parts(view.id) {
+                    let built = table.read(cx).delegate().view().built();
+                    stamp.index = built.index.map(str::to_owned);
+                    stamp.copy = built.copy.map(str::to_owned);
+                }
+                if let Some(stored) = &view.payload.stored
+                    && !groups.contains(&stored.name)
+                {
+                    groups.push(stored.name.clone());
+                    stamp.groups = Some(stored.name.clone());
+                }
+                (view.id, stamp)
+            })
+            .collect()
+    }
+
+    /// Whether DuckDB is building something for a view, or loading a CSV:
+    /// a reading waits for it.
+    fn building(&self, cx: &App) -> bool {
+        let Load::Open {
+            table, csv, views, ..
+        } = &self.load
+        else {
+            return false;
+        };
+        self.filtering.is_some()
+            || !self.tasks.list().is_empty()
+            || table.read(cx).delegate().view().sorting()
+            || csv
+                .as_ref()
+                .is_some_and(|load| load.state == IngestState::Loading)
+            || views.list().iter().any(|view| {
+                view.payload.parked.as_ref().is_some_and(|parked| {
+                    parked.filtering.is_some() || parked.table.read(cx).delegate().view().sorting()
+                })
+            })
+    }
+
+    /// The page's ask for a reading: the Engine tab opened.
+    pub(crate) fn read_holds(&mut self, cx: &mut Context<Self>) {
+        self.holding.asked = true;
+        cx.notify();
+    }
+
+    /// Sends a reading if one is due (from the render).
+    pub(super) fn sync_holds(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.load, Load::Open { .. }) {
+            if self.holding.reading.is_some() || self.holding.out.is_some() {
+                self.holding = Holding::default();
+            }
+            return;
+        }
+        if self.holding.out.is_some() || self.building(cx) {
+            return;
+        }
+        let stamps = self.built_stamps(cx);
+        let due = self.holding.asked
+            || (self.holding.sizes.changed(&stamps)
+                && self.holding.failed.as_ref() != Some(&stamps))
+            || self.holding.reading.is_none() && self.holding.failed.is_none();
+        if !due {
+            return;
+        }
+        self.holding.asked = false;
+        let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        let (_, result) = engine.query(crate::holds::READ_SQL);
+        let open = self.file_open;
+        self.holding.out = Some(cx.spawn(async move |this, cx| {
+            let result = result.await;
+            let _ = this.update(cx, |this, cx| {
+                this.holding.out = None;
+                // Another file since: its own reading follows.
+                if this.file_open != open {
+                    return;
+                }
+                let bytes = |column: usize| {
+                    use seiza_duckdb::arrow::Value;
+                    match result.as_ref().ok()?.value(0, column)? {
+                        Value::Int(n) => u64::try_from(n).ok(),
+                        Value::UInt(n) => Some(n),
+                        _ => None,
+                    }
+                };
+                let (Some(counted), Some(tables), Some(cache)) = (bytes(0), bytes(1), bytes(2))
+                else {
+                    this.holding.failed = Some(stamps);
+                    return;
+                };
+                this.holding.failed = None;
+                this.holding.sizes.read(stamps, tables);
+                this.holding.reading = Some(Reading {
+                    counted,
+                    tables,
+                    cache,
+                });
+                this.holding.loaded = match &this.load {
+                    Load::Open { table, .. } => {
+                        let now = seiza::marks::now();
+                        let (stats, rows) =
+                            table.update(cx, |table, _| (table.stats(now), table.rows()));
+                        let page = crate::table::page_rows();
+                        Some((
+                            (stats.loaded_pages as u64 * page).min(rows),
+                            stats.cache_bytes as u64,
+                        ))
+                    }
+                    _ => None,
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Writes what the frame carries of it (from the render, after
+    /// [`Workbench::sync_holds`]): shared, and replaced only when it
+    /// differs, since the table renders the workbench every frame of a
+    /// scroll.
+    pub(super) fn write_holds(&mut self, cx: &App) {
+        let Load::Open { views, csv, .. } = &self.load else {
+            if *self.holding.written != HoldsFacts::default() {
+                self.holding.written = Rc::default();
+            }
+            return;
+        };
+        let stamps = self.built_stamps(cx);
+        let built: Vec<BuiltView> = views
+            .list()
+            .iter()
+            .filter_map(|view| {
+                let stamp = stamps.get(&view.id)?;
+                if stamp.is_empty() {
+                    return None;
+                }
+                let rows = self
+                    .view_parts(view.id)
+                    .map(|(table, _)| table.read(cx).rows());
+                Some(BuiltView {
+                    id: view.id,
+                    name: view.name.text(),
+                    kind: view.kind,
+                    index: stamp.index.is_some(),
+                    copy: stamp.copy.is_some(),
+                    groups: stamp.groups.is_some(),
+                    rows,
+                    size: self.holding.sizes.of(view.id),
+                })
+            })
+            .collect();
+        let facts = crate::holds::facts(
+            self.holding.reading,
+            crate::csv::MEMORY_BUDGET,
+            &built,
+            csv.is_some(),
+            self.holding.loaded,
+        );
+        if *self.holding.written != facts {
+            self.holding.written = Rc::new(facts);
+        }
+    }
+}

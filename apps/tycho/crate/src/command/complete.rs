@@ -120,6 +120,9 @@ pub struct Preview {
     pub error: bool,
     /// `command` or `action`: the action as an agent writes it.
     pub json: Option<String>,
+    /// `command` or `action`: its last step opens a view of its own,
+    /// which reads the shown view: the bar's foot names it (Review 7).
+    pub opens: bool,
 }
 
 impl Preview {
@@ -130,6 +133,7 @@ impl Preview {
             text: Some(text.into()),
             error,
             json: None,
+            opens: false,
         }
     }
 }
@@ -990,6 +994,7 @@ fn preview(text: &str, catalog: Option<&Catalog>, typing: bool, incomplete: bool
             text: None,
             error: false,
             json: None,
+            opens: false,
         },
         Parsed::Sentence => Preview::say("sentence", plan::SENTENCE, false),
         Parsed::Later { verb, goal, step } => {
@@ -1009,6 +1014,7 @@ fn preview(text: &str, catalog: Option<&Catalog>, typing: bool, incomplete: bool
                         super::Form::Json => "action",
                     },
                     json: Some(plan.json()),
+                    opens: plan.opens.is_some(),
                     steps: plan.steps.into_iter().map(|step| step.words).collect(),
                     text: None,
                     error: false,

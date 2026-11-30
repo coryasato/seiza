@@ -520,7 +520,7 @@ async function phone(page: Page, browser: string, check: Check): Promise<void> {
   const tabs = await page.$$eval('#log-sheet [role=tab]', (t) => t.map((t) => t.textContent?.trim() ?? ''));
   await page.click('#log-sheet [role=tab]:has-text("Columns")');
   const listed = await until(page, (p) => p.$$eval('#log-sheet button[data-column]', (b) => b.length), (n) => n > 0);
-  check('the sheet\'s Columns tab lists the columns', tabs.join(',') === 'Columns,Row,Log' && listed === (await view(page))?.columns.length, `tabs ${tabs.join(', ')}; ${listed} rows`);
+  check('the sheet\'s Columns tab lists the columns', tabs.join(',') === 'Columns,Row,Log,Engine' && listed === (await view(page))?.columns.length, `tabs ${tabs.join(', ')}; ${listed} rows`);
   await page.click('#log-sheet [role=tab]:has-text("Row")');
   // The header's tap selected its column, which picks no row.
   const shows = await page

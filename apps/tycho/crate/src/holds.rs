@@ -1,0 +1,560 @@
+//! What DuckDB holds, as the views list and the Engine tab show it (Review 1,
+//! 10, and 12 on the design canvas; `docs/DECISIONS.md`, "Scope",
+//! 2026-11-29): the memory counted against the budget, what was built for
+//! each view (a filter's index, a sort's copy, a grouping's groups) and its
+//! size, and the rest. Every word of it is written here.
+//!
+//! **A view's size is measured, not read.** DuckDB gives no size per table,
+//! so a size is what DuckDB's in-memory tables gained between two readings
+//! around a change to what one view built ([`Sizes`]). The gain is the
+//! tables' own figure (`duckdb_memory()`'s `IN_MEMORY_TABLE`), not the whole
+//! counted memory, which carries a query's buffers for a while after it
+//! ends: measured in DuckDB-Wasm, an index of 42 million rows gained 12.8
+//! MiB both times it was built and a sort's copy of 4.7 million rows 150.3
+//! MiB both times, each back to where it was once dropped
+//! (`perf/sizes.ts`). A reading is taken when what's built changes and
+//! nothing is building, never on a timer: a query sent during a build
+//! waits behind it.
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+use crate::dataset::format_count;
+use crate::views::{Kind, ViewId};
+
+/// The reading's query: what the budget counts (as
+/// `seiza_duckdb::sql::MEMORY_SQL` counts it), the in-memory tables among
+/// it, and the file's bytes DuckDB keeps, which the budget leaves out.
+pub const READ_SQL: &str = "SELECT \
+     coalesce(sum(memory_usage_bytes) FILTER (WHERE tag <> 'EXTERNAL_FILE_CACHE'), 0)::BIGINT AS counted, \
+     coalesce(sum(memory_usage_bytes) FILTER (WHERE tag = 'IN_MEMORY_TABLE'), 0)::BIGINT AS tables, \
+     coalesce(sum(memory_usage_bytes) FILTER (WHERE tag = 'EXTERNAL_FILE_CACHE'), 0)::BIGINT AS cache \
+     FROM duckdb_memory()";
+
+const MIB: u64 = 1 << 20;
+
+/// One reading of DuckDB's memory, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Reading {
+    /// What the budget counts.
+    pub counted: u64,
+    /// The in-memory tables among it.
+    pub tables: u64,
+    /// The file's bytes DuckDB keeps to read faster: not counted.
+    pub cache: u64,
+}
+
+/// What one view has built in DuckDB, by its tables' names: a name is
+/// never used twice, so an index or a copy replaced reads as a change.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Stamp {
+    pub index: Option<String>,
+    pub copy: Option<String>,
+    /// A grouping's table (a duplicate of its view reads the same one).
+    pub groups: Option<String>,
+}
+
+impl Stamp {
+    pub fn is_empty(&self) -> bool {
+        self.index.is_none() && self.copy.is_none() && self.groups.is_none()
+    }
+}
+
+/// Each view's size, measured across readings.
+#[derive(Debug, Clone, Default)]
+pub struct Sizes {
+    /// What each view had built at the last reading.
+    seen: BTreeMap<ViewId, Stamp>,
+    /// The in-memory tables at the last reading.
+    tables: Option<u64>,
+    /// A view's bytes; none where a reading couldn't tell it apart.
+    sizes: BTreeMap<ViewId, Option<u64>>,
+}
+
+impl Sizes {
+    /// Whether what's built differs from the last reading's.
+    pub fn changed(&self, now: &BTreeMap<ViewId, Stamp>) -> bool {
+        self.seen != *now
+    }
+
+    /// A reading of `tables` bytes with `now` built. What the tables
+    /// gained or gave back since the last reading is the one view's whose
+    /// tables changed; with several changed at once it can't be told
+    /// apart, and each of them has no size until it changes alone again
+    /// from nothing. A grouping's table is counted once, for the first
+    /// view reading it.
+    pub fn read(&mut self, now: BTreeMap<ViewId, Stamp>, tables: u64) {
+        let changed: Vec<ViewId> = now
+            .iter()
+            .filter(|(id, stamp)| self.seen.get(id).unwrap_or(&Stamp::default()) != *stamp)
+            .map(|(&id, _)| id)
+            .collect();
+        // A view closed since took its tables with it.
+        let closed = self.seen.keys().any(|id| !now.contains_key(id));
+        let before = self.tables.unwrap_or(0) as i128;
+        let gain = tables as i128 - before;
+        self.sizes.retain(|id, _| now.contains_key(id));
+        match changed.as_slice() {
+            [] => {}
+            [one] if !closed => {
+                let was = match self.sizes.get(one) {
+                    Some(Some(bytes)) => Some(*bytes as i128),
+                    // Not told apart before: still not.
+                    Some(None) => None,
+                    None => Some(0),
+                };
+                let size = was.map(|was| (was + gain).max(0) as u64);
+                self.sizes.insert(*one, size);
+            }
+            several => {
+                for id in several {
+                    self.sizes.insert(*id, None);
+                }
+            }
+        }
+        // A view with nothing built holds nothing, and starts from none.
+        for (id, stamp) in &now {
+            if stamp.is_empty() {
+                self.sizes.remove(id);
+            }
+        }
+        self.seen = now;
+        self.tables = Some(tables);
+    }
+
+    /// View `id`'s bytes, where it built something and they're known.
+    pub fn of(&self, id: ViewId) -> Option<u64> {
+        self.sizes.get(&id).copied().flatten()
+    }
+
+    /// Forgets everything: the file closed.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// A size as the list and the tab say it: "948 MiB", "under 1 MiB".
+pub fn size_text(bytes: u64) -> String {
+    if bytes < MIB {
+        "under 1 MiB".to_owned()
+    } else {
+        format!("{} MiB", format_count((bytes + MIB / 2) / MIB))
+    }
+}
+
+/// What one view has built, for [`facts`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltView {
+    pub id: ViewId,
+    pub name: String,
+    pub kind: Kind,
+    pub index: bool,
+    pub copy: bool,
+    pub groups: bool,
+    /// Its table's rows, where they're counted.
+    pub rows: Option<u64>,
+    pub size: Option<u64>,
+}
+
+/// The Engine tab and the list's foot, as the page draws them
+/// (`web/src/frame/state.ts`, `Holds`).
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldsFacts {
+    pub memory: Option<MemoryFacts>,
+    pub built: Vec<BuiltFacts>,
+    pub built_total: Option<String>,
+    pub rows: Vec<RowFacts>,
+    pub freeing: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MemoryFacts {
+    /// "1,204".
+    pub used: String,
+    /// "of 1,536 MiB".
+    pub of: String,
+    /// "1,204 of 1,536 MiB".
+    pub text: String,
+    /// Its share of the budget, 0 to 1.
+    pub share: f32,
+    /// At the budget: nothing more is built.
+    pub full: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BuiltFacts {
+    pub id: ViewId,
+    pub name: String,
+    pub kind: Kind,
+    /// "a filter's index, a sort's copy · 212,340 rows".
+    pub what: String,
+    pub size: Option<String>,
+    /// All rows: no Close, its line says how to free it.
+    pub fixed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RowFacts {
+    pub label: &'static str,
+    pub value: String,
+    pub note: Option<&'static str>,
+}
+
+/// "Freeing memory"'s words. Starting DuckDB again comes with "When DuckDB
+/// runs out".
+pub const FREEING: &str =
+    "Close a view, or clear its sort or filter, and what it built is freed at once.";
+
+/// What one view built, in words: its tables, its rows, and for All rows
+/// (which has no Close) how to free them.
+fn what(view: &BuiltView) -> String {
+    let mut built = Vec::new();
+    if view.index {
+        built.push("a filter's index");
+    }
+    if view.copy {
+        built.push("a sort's copy");
+    }
+    if view.groups {
+        built.push("its groups");
+    }
+    let mut parts = vec![built.join(", ")];
+    if let Some(rows) = view.rows {
+        parts.push(format!(
+            "{} row{}",
+            format_count(rows),
+            if rows == 1 { "" } else { "s" }
+        ));
+    }
+    if view.id == crate::views::ALL_ROWS {
+        parts.push(
+            match (view.index, view.copy) {
+                (true, true) => "clear its sort and filters to free them",
+                (true, false) => "clear its filters to free it",
+                _ => "clear the sort to free it",
+            }
+            .to_owned(),
+        );
+    }
+    parts.join(" · ")
+}
+
+/// The whole of it. `reading` none until DuckDB is first read; `csv` for a
+/// file whose rows are DuckDB's own tables; `loaded` the shown table's
+/// loaded rows and their bytes.
+pub fn facts(
+    reading: Option<Reading>,
+    budget: u64,
+    built: &[BuiltView],
+    csv: bool,
+    loaded: Option<(u64, u64)>,
+) -> HoldsFacts {
+    let budget_mib = format_count(budget / MIB);
+    let memory = reading.map(|reading| {
+        let used = format_count((reading.counted + MIB / 2) / MIB);
+        let of = format!("of {budget_mib} MiB");
+        MemoryFacts {
+            text: format!("{used} {of}"),
+            used,
+            of,
+            share: (reading.counted as f64 / budget.max(1) as f64).clamp(0.0, 1.0) as f32,
+            full: reading.counted >= budget,
+            note: format!(
+                "At {budget_mib} MiB Tycho builds nothing more: no filter, sort, or grouping. Closing a view frees what it holds."
+            ),
+        }
+    });
+    let measured: u64 = built.iter().filter_map(|view| view.size).sum();
+    let all_measured = built.iter().all(|view| view.size.is_some());
+    let mut rows = Vec::new();
+    if let Some(reading) = reading {
+        // The tables no view's size accounts for: a CSV's own rows, or
+        // what was built where a reading couldn't tell views apart.
+        let rest = reading.tables.saturating_sub(measured);
+        if csv {
+            rows.push(RowFacts {
+                label: "The file's rows, as DuckDB keeps a CSV",
+                value: size_text(rest),
+                note: Some("A CSV has no index to read by, so its rows are copied in."),
+            });
+        } else if rest >= MIB && !all_measured {
+            rows.push(RowFacts {
+                label: "Built, not yet measured",
+                value: size_text(rest),
+                note: None,
+            });
+        }
+        rows.push(RowFacts {
+            label: "Queries under way",
+            value: size_text(reading.counted.saturating_sub(reading.tables)),
+            note: None,
+        });
+    }
+    if let Some((loaded_rows, bytes)) = loaded {
+        rows.push(RowFacts {
+            label: "The shown table's loaded rows",
+            value: format!(
+                "{} row{} · {}",
+                format_count(loaded_rows),
+                if loaded_rows == 1 { "" } else { "s" },
+                size_text(bytes)
+            ),
+            note: Some("Not DuckDB's: what this tab has read to draw, at the last reading."),
+        });
+    }
+    if let Some(reading) = reading {
+        rows.push(RowFacts {
+            label: "The file's bytes, kept to read faster",
+            value: size_text(reading.cache),
+            note: Some("Not counted: DuckDB lets them go when it needs the room."),
+        });
+    }
+    HoldsFacts {
+        memory,
+        built_total: (!built.is_empty() && all_measured).then(|| size_text(measured)),
+        built: built
+            .iter()
+            .map(|view| BuiltFacts {
+                id: view.id,
+                name: view.name.clone(),
+                kind: view.kind,
+                what: what(view),
+                size: view.size.map(size_text),
+                fixed: view.id == crate::views::ALL_ROWS,
+            })
+            .collect(),
+        rows,
+        freeing: FREEING,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stamp(index: Option<&str>, copy: Option<&str>) -> Stamp {
+        Stamp {
+            index: index.map(str::to_owned),
+            copy: copy.map(str::to_owned),
+            groups: None,
+        }
+    }
+
+    fn built(list: &[(ViewId, Stamp)]) -> BTreeMap<ViewId, Stamp> {
+        list.iter().cloned().collect()
+    }
+
+    #[test]
+    fn a_size_is_the_tables_gain_over_one_views_change() {
+        let mut sizes = Sizes::default();
+        let none = built(&[(0, Stamp::default())]);
+        assert!(sizes.changed(&none));
+        sizes.read(none.clone(), 0);
+        assert!(!sizes.changed(&none));
+        assert_eq!(sizes.of(0), None);
+        // An index built.
+        let index = built(&[(0, stamp(Some("v0"), None))]);
+        assert!(sizes.changed(&index));
+        sizes.read(index, 13 * MIB);
+        assert_eq!(sizes.of(0), Some(13 * MIB));
+        // A sort's copy on top of it.
+        sizes.read(built(&[(0, stamp(Some("v0"), Some("v1")))]), 163 * MIB);
+        assert_eq!(sizes.of(0), Some(163 * MIB));
+        // The index replaced by a smaller one: a new name, the gain below 0.
+        sizes.read(built(&[(0, stamp(Some("v2"), Some("v1")))]), 158 * MIB);
+        assert_eq!(sizes.of(0), Some(158 * MIB));
+        // Everything cleared: it holds nothing.
+        sizes.read(built(&[(0, Stamp::default())]), 0);
+        assert_eq!(sizes.of(0), None);
+    }
+
+    #[test]
+    fn a_second_views_gain_is_its_own() {
+        let mut sizes = Sizes::default();
+        sizes.read(built(&[(0, stamp(Some("a"), None))]), 100 * MIB);
+        sizes.read(
+            built(&[(0, stamp(Some("a"), None)), (1, stamp(Some("b"), None))]),
+            130 * MIB,
+        );
+        assert_eq!(sizes.of(0), Some(100 * MIB));
+        assert_eq!(sizes.of(1), Some(30 * MIB));
+        // The second closed: the first keeps its size.
+        sizes.read(built(&[(0, stamp(Some("a"), None))]), 100 * MIB);
+        assert_eq!(sizes.of(0), Some(100 * MIB));
+        assert_eq!(sizes.of(1), None);
+    }
+
+    #[test]
+    fn two_views_changed_in_one_reading_have_no_size() {
+        let mut sizes = Sizes::default();
+        sizes.read(built(&[(0, Stamp::default())]), 0);
+        sizes.read(
+            built(&[(0, stamp(Some("a"), None)), (1, stamp(Some("b"), None))]),
+            50 * MIB,
+        );
+        assert_eq!(sizes.of(0), None);
+        assert_eq!(sizes.of(1), None);
+        // Changing alone later doesn't make up a size for it.
+        sizes.read(
+            built(&[
+                (0, stamp(Some("a"), Some("c"))),
+                (1, stamp(Some("b"), None)),
+            ]),
+            90 * MIB,
+        );
+        assert_eq!(sizes.of(0), None);
+        // Cleared, then built alone: measured from nothing.
+        sizes.read(
+            built(&[(0, Stamp::default()), (1, stamp(Some("b"), None))]),
+            20 * MIB,
+        );
+        sizes.read(
+            built(&[(0, stamp(Some("d"), None)), (1, stamp(Some("b"), None))]),
+            45 * MIB,
+        );
+        assert_eq!(sizes.of(0), Some(25 * MIB));
+    }
+
+    #[test]
+    fn a_change_read_with_a_close_has_no_size() {
+        let mut sizes = Sizes::default();
+        sizes.read(
+            built(&[(0, Stamp::default()), (1, stamp(Some("b"), None))]),
+            30 * MIB,
+        );
+        // View 1 closed and view 0's index built before the next reading.
+        sizes.read(built(&[(0, stamp(Some("a"), None))]), 40 * MIB);
+        assert_eq!(sizes.of(0), None);
+    }
+
+    #[test]
+    fn sizes_in_words() {
+        assert_eq!(size_text(0), "under 1 MiB");
+        assert_eq!(size_text(MIB - 1), "under 1 MiB");
+        assert_eq!(size_text(MIB), "1 MiB");
+        assert_eq!(size_text(948 * MIB + 3), "948 MiB");
+        assert_eq!(size_text(1204 * MIB), "1,204 MiB");
+    }
+
+    #[test]
+    fn the_tab_in_words() {
+        let views = [
+            BuiltView {
+                id: 0,
+                name: "All rows".into(),
+                kind: Kind::Rows,
+                index: false,
+                copy: true,
+                groups: false,
+                rows: Some(1_204_566),
+                size: Some(948 * MIB),
+            },
+            BuiltView {
+                id: 3,
+                name: "long replies".into(),
+                kind: Kind::Rows,
+                index: true,
+                copy: true,
+                groups: false,
+                rows: Some(212_340),
+                size: Some(231 * MIB),
+            },
+            BuiltView {
+                id: 4,
+                name: "by model".into(),
+                kind: Kind::Group,
+                index: false,
+                copy: false,
+                groups: true,
+                rows: Some(14),
+                size: Some(1000),
+            },
+        ];
+        let reading = Reading {
+            counted: 1204 * MIB,
+            tables: 1180 * MIB,
+            cache: 160 * MIB,
+        };
+        let facts = facts(
+            Some(reading),
+            1536 * MIB,
+            &views,
+            false,
+            Some((3072, 5 * MIB)),
+        );
+        let memory = facts.memory.unwrap();
+        assert_eq!(memory.text, "1,204 of 1,536 MiB");
+        assert!(!memory.full);
+        assert!((memory.share - 0.784).abs() < 0.001);
+        assert_eq!(
+            memory.note,
+            "At 1,536 MiB Tycho builds nothing more: no filter, sort, or grouping. Closing a view frees what it holds."
+        );
+        assert_eq!(facts.built_total.as_deref(), Some("1,179 MiB"));
+        assert_eq!(
+            facts.built[0].what,
+            "a sort's copy · 1,204,566 rows · clear the sort to free it"
+        );
+        assert!(facts.built[0].fixed);
+        assert_eq!(
+            facts.built[1].what,
+            "a filter's index, a sort's copy · 212,340 rows"
+        );
+        assert_eq!(facts.built[1].size.as_deref(), Some("231 MiB"));
+        assert_eq!(facts.built[2].what, "its groups · 14 rows");
+        assert_eq!(facts.built[2].size.as_deref(), Some("under 1 MiB"));
+        let labels: Vec<_> = facts
+            .rows
+            .iter()
+            .map(|row| (row.label, row.value.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("Queries under way", "24 MiB"),
+                ("The shown table's loaded rows", "3,072 rows · 5 MiB"),
+                ("The file's bytes, kept to read faster", "160 MiB"),
+            ]
+        );
+    }
+
+    #[test]
+    fn full_and_unmeasured() {
+        let views = [BuiltView {
+            id: 2,
+            name: "by class".into(),
+            kind: Kind::Group,
+            index: false,
+            copy: false,
+            groups: true,
+            rows: None,
+            size: None,
+        }];
+        let reading = Reading {
+            counted: 1541 * MIB,
+            tables: 1500 * MIB,
+            cache: 0,
+        };
+        let facts = facts(Some(reading), 1536 * MIB, &views, false, None);
+        let memory = facts.memory.unwrap();
+        assert!(memory.full);
+        assert_eq!(memory.share, 1.0);
+        assert_eq!(memory.text, "1,541 of 1,536 MiB");
+        assert_eq!(facts.built_total, None);
+        assert_eq!(facts.built[0].size, None);
+        assert_eq!(facts.built[0].what, "its groups");
+        assert_eq!(facts.rows[0].label, "Built, not yet measured");
+        // A CSV's own rows are tables too.
+        let csv = super::facts(Some(reading), 1536 * MIB, &[], true, None);
+        assert_eq!(csv.rows[0].label, "The file's rows, as DuckDB keeps a CSV");
+        assert_eq!(csv.rows[0].value, "1,500 MiB");
+        assert_eq!(csv.built_total, None);
+        // Nothing read yet.
+        let none = super::facts(None, 1536 * MIB, &[], false, None);
+        assert_eq!(none.memory, None);
+        assert!(none.rows.is_empty());
+    }
+}

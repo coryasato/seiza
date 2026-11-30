@@ -221,6 +221,15 @@ struct Ordered<Id> {
     current: Rc<Cell<bool>>,
 }
 
+/// What a view holds in DuckDB ([`ViewRows::built`]): its tables' names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Built<'a> {
+    /// The filter's index.
+    pub index: Option<&'a str>,
+    /// The sort's copy, once built.
+    pub copy: Option<&'a str>,
+}
+
 /// What a sort's preparation came to, for the host to show.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OrderEvent {
@@ -323,6 +332,22 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         self.order
             .as_ref()
             .is_some_and(|order| order.gate.is_pending())
+    }
+
+    /// What the view holds in DuckDB, for a host's account of it: its
+    /// filter's index's table and its sort's copy's, each by name and only
+    /// once built (a copy still building holds nothing a host can count
+    /// yet). A name is never used twice, so a host comparing them sees an
+    /// index or a copy replaced.
+    pub fn built(&self) -> Built<'_> {
+        Built {
+            index: self.filter.as_ref().map(|filter| filter.table.as_str()),
+            copy: self
+                .order
+                .as_ref()
+                .filter(|order| !order.gate.is_pending())
+                .map(|order| order.table.as_str()),
+        }
     }
 
     /// Builds the index of `where_sql`'s rows, or says why not: the job to

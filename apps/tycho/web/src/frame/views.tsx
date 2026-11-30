@@ -1,35 +1,36 @@
 /**
- * The views list, as the design canvas's Views page draws it, drawn from
- * the frame's `views` (each view's name, its number, its kind, and its
- * line, every word the app's: `crate/src/views.rs`):
+ * The views list, as the design canvas's Views page draws it and the
+ * owner's review left it (Review 1 to 7 and 16), drawn from the frame's
+ * `views` (each view's name, its number, its kind, its line, its rows, and
+ * its size, every word the app's: `crate/src/views.rs`):
  *
- * - **In the left panel** (Views 1, 3, 4), above the column list: its head
- *   ("Views", the count, the info button's note, Views 7, and "+"), then a
- *   row a view, its kind's icon, its name (a duplicate's number never cut),
- *   and on the current and the hovered row Rename, Duplicate, and Close
- *   (All rows has none: it's fixed). Every row's buttons are in the tab
- *   order, shown as they take focus. Rename turns the name into a field in
- *   its row (40 characters, its count beside it): Enter or leaving it
- *   renames, Escape leaves the name unchanged.
+ * - **In the left panel,** above the column list: its head ("Views", the
+ *   count, the info button's note, and the list's own menu, Close all,
+ *   which asks once), then a row a view (its kind's icon, its name, a
+ *   duplicate's number never cut, its size where DuckDB built something for
+ *   it, and one menu: Rename, Duplicate, Move up, Move down, Close), then
+ *   its foot: "New view" and DuckDB's memory, which opens the Engine tab.
+ *   A row's × is only ever Stop, while its view is read. All rows has no
+ *   menu: it's fixed, and first. No cap is shown: memory is the limit, and
+ *   the ceiling of 100 is said only when it's reached, in the notice.
  * - **In the top bar** after the file's name: the current view's name, and
  *   with the panel closed a button opening the same list as a dropdown, each
- *   row with its line (Views 2); at a phone the button in the file's place,
- *   its dropdown headed by the file's facts (Views at a phone).
- * - **"+"** (Views 5): "Group or pivot this view…" opens the group editor
- *   (`group.tsx`), "Find duplicates…" its duplicates form
- *   (`docs/DECISIONS.md`, "Scope", 2026-11-28 and 2026-11-29),
- *   "Duplicate this view", and "New view of all rows". The dropdown's "New
- *   view" opens the same menu.
+ *   row with its line, over the same foot; at a phone the button in the
+ *   file's place, its dropdown headed by the file's facts.
+ * - **New view's menu:** headed "From" and the view a new one reads; "Group
+ *   or pivot…" opens the group editor (`group.tsx`), "Find duplicates…" its
+ *   duplicates form, "Duplicate", and under a rule "New view of all rows",
+ *   which reads the file (`docs/DECISIONS.md`, "Scope", 2026-11-29).
  *
- * What a view shows and every refusal (the cap of 20, an empty name) are
- * the app's, said in the frame's line. Drawn only with a file, after React:
- * its controls run by `onClick`.
+ * What a view shows and every refusal (the ceiling, an empty name) are the
+ * app's, said in the notice. Drawn only with a file, after React: its
+ * controls run by `onClick`.
  */
 
 import { Menu } from '@base-ui/react/menu';
 import { Popover } from '@base-ui/react/popover';
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
-import { canvasKeys, viewCalls } from './core.ts';
+import { canvasKeys, openEngine, stopTask, viewCalls } from './core.ts';
 import { openGroupEditor } from './group.tsx';
 import { Icon, type IconName } from './icons.tsx';
 import type { FrameState, ViewFacts } from './state.ts';
@@ -114,48 +115,113 @@ function RenameField({ view, done }: { view: ViewFacts; done: (renamed: boolean)
   );
 }
 
-const ACTION = 'flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-subtle outline-none hover:bg-surface-active hover:text-foreground focus-visible:text-foreground focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]';
+const ACTION = 'flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-subtle outline-none hover:bg-surface-active hover:text-foreground focus-visible:text-foreground focus-visible:shadow-[inset_0_0_0_1px_var(--accent)] data-[popup-open]:bg-surface-active data-[popup-open]:text-accent';
+const MENU = 'min-w-[200px] rounded-[10px] border border-border-strong bg-surface p-[5px] shadow-[0_16px_40px_var(--shadow)] outline-none select-none transition-opacity duration-100 data-[ending-style]:opacity-0 motion-reduce:transition-none';
+const MENU_ITEM = 'flex h-[30px] cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-[13px] text-foreground outline-none data-[disabled]:cursor-default data-[disabled]:text-foreground-subtle data-[highlighted]:bg-surface-active';
+const MENU_RULE = 'mx-1 my-[5px] h-px bg-border';
 
-/** A view's Rename, Duplicate, and Close; `shown` while hidden-until-hover
- *  isn't wanted (the current row, the dropdown's rows). */
-function RowActions({ view, shown, wide, lands, reading, rename, renameRef }: { view: ViewFacts; shown: boolean; wide: boolean; lands: number; reading: boolean; rename: () => void; renameRef: RefObject<HTMLButtonElement | null> }) {
-  // A view a task is reading has its Close alone, which is its task's Stop
-  // (Task 4, "In a row"): closing the view stops what makes its rows.
-  const close = (
-    <button
-      type="button"
-      aria-label={reading ? `Stop reading ${view.name}` : `Close ${view.name}`}
-      title={reading ? 'Stop' : 'Close'}
-      onClick={() => {
-        focusAsk = { to: lands, closing: view.id, wide };
-        viewCalls.close(view.id);
-      }}
-      className={ACTION}
-    >
-      <Icon name="x" />
-    </button>
-  );
-  if (reading) return <span className="flex shrink-0">{close}</span>;
+/** A row's menu (Review 4): Rename, Duplicate, Move up and Move down, and
+ *  Close. The one way to each, so a row's × only ever stops a view being
+ *  read. All rows has none. `shown` while hidden-until-hover isn't wanted
+ *  (the current row, the dropdown's rows). */
+function RowMenu({ view, views, shown, wide, lands, rename, menuRef }: { view: ViewFacts; views: ViewFacts[]; shown: boolean; wide: boolean; lands: number; rename: () => void; menuRef: RefObject<HTMLButtonElement | null> }) {
+  const at = views.findIndex((other) => other.id === view.id);
+  // All rows stays first: the view under it has nowhere up to go.
+  const first = at <= 1;
+  const last = at === views.length - 1;
+  // Rename's field takes focus itself, and a closed row has none to give
+  // back: the others give it back to the row's button.
+  const keeps = useRef(true);
   return (
-    <span className={`flex shrink-0 ${shown ? '' : 'opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100'}`}>
-      <button ref={renameRef} type="button" aria-label={`Rename ${view.name}`} title="Rename" onClick={rename} className={ACTION}>
-        <Icon name="edit" />
-      </button>
-      <button type="button" aria-label={`Duplicate ${view.name}`} title="Duplicate" onClick={() => viewCalls.duplicate(view.id)} className={ACTION}>
-        <Icon name="copy" />
-      </button>
-      {close}
-    </span>
+    <Menu.Root onOpenChange={(open) => open && (keeps.current = true)}>
+      <Menu.Trigger
+        ref={menuRef}
+        data-view-menu
+        aria-label={`Menu for ${view.name}`}
+        title="Rename, duplicate, move, close"
+        className={`${ACTION} ${shown ? '' : 'opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 data-[popup-open]:opacity-100'}`}
+      >
+        <Icon name="more" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner side="bottom" align="end" sideOffset={4} collisionPadding={8} className="z-30 outline-none">
+          <Menu.Popup data-row-menu finalFocus={() => keeps.current} className={`${MENU} w-[230px]`}>
+            <Menu.Item
+              className={MENU_ITEM}
+              onClick={() => {
+                keeps.current = false;
+                rename();
+              }}
+            >
+              <Icon name="edit" className="text-foreground-muted" />
+              Rename
+            </Menu.Item>
+            <Menu.Item className={MENU_ITEM} onClick={() => viewCalls.duplicate(view.id)}>
+              <Icon name="copy" className="text-foreground-muted" />
+              Duplicate
+            </Menu.Item>
+            <div role="separator" className={MENU_RULE} />
+            <Menu.Item className={MENU_ITEM} disabled={first} onClick={() => viewCalls.move(view.id, true)}>
+              <Icon name="up" className={first ? '' : 'text-foreground-muted'} />
+              <span className="flex-1">Move up</span>
+              {first && <span className="text-[11.5px]">the first view</span>}
+            </Menu.Item>
+            <Menu.Item className={MENU_ITEM} disabled={last} onClick={() => viewCalls.move(view.id, false)}>
+              <Icon name="down" className={last ? '' : 'text-foreground-muted'} />
+              <span className="flex-1">Move down</span>
+              {last && <span className="text-[11.5px]">the last view</span>}
+            </Menu.Item>
+            <div role="separator" className={MENU_RULE} />
+            <Menu.Item
+              className={MENU_ITEM}
+              onClick={() => {
+                keeps.current = false;
+                focusAsk = { to: lands, closing: view.id, wide };
+                viewCalls.close(view.id);
+              }}
+            >
+              <Icon name="x" className="text-foreground-muted" />
+              Close
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }
 
+/** A row's end: a view a task is reading has Stop alone (Task 4, "In a
+ *  row": × is only ever Stop, which closes the view its task was making);
+ *  any other, its menu; All rows, the menu's place kept empty, so the
+ *  sizes line up down the list. */
+function RowEnd({ view, views, shown, wide, lands, reading, rename, menuRef }: { view: ViewFacts; views: ViewFacts[]; shown: boolean; wide: boolean; lands: number; reading: number | null; rename: () => void; menuRef: RefObject<HTMLButtonElement | null> }) {
+  if (view.fixed) return <span aria-hidden="true" className="size-[26px] shrink-0" />;
+  if (reading !== null)
+    return (
+      <button
+        type="button"
+        aria-label={`Stop reading ${view.name}`}
+        title="Stop"
+        onClick={() => {
+          focusAsk = { to: lands, closing: view.id, wide };
+          stopTask(reading);
+        }}
+        className={ACTION}
+      >
+        <Icon name="x" />
+      </button>
+    );
+  return <RowMenu view={view} views={views} shown={shown} wide={wide} lands={lands} rename={rename} menuRef={menuRef} />;
+}
+
 /** One row: in the panel a line of its own, in the dropdown with the
- *  view's line under its name. `chosen` after a press on its name. */
-function ViewRow({ view, wide, lands, reading, chosen }: { view: ViewFacts; wide: boolean; lands: number; reading: boolean; chosen?: () => void }) {
+ *  view's line under its name. `reading` is the task making its rows, once
+ *  it's drawn; `chosen` runs after a press on its name. */
+function ViewRow({ view, views, wide, lands, reading, chosen }: { view: ViewFacts; views: ViewFacts[]; wide: boolean; lands: number; reading: number | null; chosen?: () => void }) {
   const [editing, setEditing] = useState(false);
   const nameRef = useRef<HTMLButtonElement>(null);
-  const renameRef = useRef<HTMLButtonElement>(null);
-  // A Close's row is gone with its focus: the shown view's row in the same
+  const menuRef = useRef<HTMLButtonElement>(null);
+  // A closed row is gone with its focus: the shown view's row in the same
   // list takes it once drawn, so the keys stay in the list. Any other
   // shown row drawn meanwhile (the app went elsewhere) drops the ask.
   useEffect(() => {
@@ -163,29 +229,24 @@ function ViewRow({ view, wide, lands, reading, chosen }: { view: ViewFacts; wide
     if (view.id === focusAsk.to) nameRef.current?.focus({ preventScroll: true });
     focusAsk = null;
   });
-  const icon = reading ? <Ring /> : <Icon name={kindIcon(view)} className={view.current ? 'text-accent' : wide ? 'text-foreground-muted' : 'text-foreground-subtle'} />;
+  const icon = reading !== null ? <Ring /> : <Icon name={kindIcon(view)} className={view.current ? 'text-accent' : wide ? 'text-foreground-muted' : 'text-foreground-subtle'} />;
   const press = () => {
     viewCalls.show(view.id);
     chosen?.();
   };
-  const actions = !view.fixed && !editing && (
-    <RowActions
-      view={view}
-      shown={wide || view.current}
-      wide={wide}
-      lands={lands}
-      reading={reading}
-      renameRef={renameRef}
-      rename={() => setEditing(true)}
-    />
+  const size = view.size && !editing && (
+    <span data-view-size className="shrink-0 text-[11.5px] text-foreground-subtle tabular-nums">
+      {view.size}
+    </span>
   );
+  const end = !editing && <RowEnd view={view} views={views} shown={wide || view.current} wide={wide} lands={lands} reading={reading} menuRef={menuRef} rename={() => setEditing(true)} />;
   const field = editing && (
     <RenameField
       view={view}
       done={() => {
         setEditing(false);
-        // Back on the row's Rename, as Escape from any field goes back.
-        requestAnimationFrame(() => renameRef.current?.focus({ preventScroll: true }));
+        // Back on the row's menu, as Escape from any field goes back.
+        requestAnimationFrame(() => menuRef.current?.focus({ preventScroll: true }));
       }}
     />
   );
@@ -203,11 +264,12 @@ function ViewRow({ view, wide, lands, reading, chosen }: { view: ViewFacts; wide
             </span>
           </button>
         )}
-        {actions}
+        {size && <span className="flex h-[26px] items-center">{size}</span>}
+        {end}
       </li>
     );
   return (
-    <li data-view={view.id} className={`group/row flex h-7 items-center gap-2 pl-3 hover:bg-surface-raised ${view.fixed || editing ? 'pr-2.5' : 'pr-0.5'} ${view.current ? 'bg-surface-raised' : ''}`}>
+    <li data-view={view.id} className={`group/row flex h-7 items-center gap-2 pr-0.5 pl-3 hover:bg-surface-raised ${view.current ? 'bg-surface-raised' : ''}`}>
       {icon}
       {editing ? (
         field
@@ -223,14 +285,26 @@ function ViewRow({ view, wide, lands, reading, chosen }: { view: ViewFacts; wide
           <ViewName view={view} />
         </button>
       )}
-      {actions}
+      {size}
+      {end}
     </li>
   );
 }
 
-/** "+"'s menu (Views 5): every way to make a view, under its trigger
- *  (`children`, `className`). `acted` runs after an item, with where focus
- *  goes, so a dropdown it's in closes leaving focus there. */
+/** The task making each view's rows, once it's drawn: its row's ring and
+ *  its Stop. */
+function useReadingTasks(state: FrameState): Map<number, number> {
+  const reading = useReadingViews(state);
+  const tasks = new Map<number, number>();
+  for (const task of state.tasks) if (reading.has(task.view) && !tasks.has(task.view)) tasks.set(task.view, task.id);
+  return tasks;
+}
+
+/** New view's menu (Views 5, Review 5): headed by the view a new one
+ *  reads, then every way to make a view of it, and under a rule the one
+ *  that reads the file instead. Under its trigger (`children`,
+ *  `className`). `acted` runs after an item, with where focus goes, so a
+ *  dropdown it's in closes leaving focus there. */
 export function PlusMenu({ state, label, className, children, acted }: { state: FrameState; label?: string; className: string; children: ReactNode; acted?: (focus: 'bar' | 'table') => void }) {
   const current = state.views.find((view) => view.current);
   // The bar or the group editor takes focus after the items that open
@@ -240,15 +314,33 @@ export function PlusMenu({ state, label, className, children, acted }: { state: 
   // Where the group editor's Escape gives focus: this trigger while it's
   // drawn (a dropdown's closes with it: then the table).
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const items: { icon: IconName; head: string; sub: string; focus: 'bar' | 'table'; run: () => void }[] = [
-    { icon: 'group', head: 'Group or pivot this view…', sub: 'A new table: one row for each value of a column', focus: 'bar', run: () => openGroupEditor(null, trigger.current) },
+  type Item = { icon: IconName; head: string; sub: string; focus: 'bar' | 'table'; run: () => void };
+  const ofView: Item[] = [
+    { icon: 'group', head: 'Group or pivot…', sub: 'A new table: one row for each value of a column', focus: 'bar', run: () => openGroupEditor(null, trigger.current) },
     { icon: 'search', head: 'Find duplicates…', sub: 'The values of a column that appear more than once', focus: 'bar', run: () => openGroupEditor(null, trigger.current, 'duplicates') },
-    { icon: 'copy', head: 'Duplicate this view', sub: 'The same rows, to filter or sort another way', focus: 'table', run: () => current && viewCalls.duplicate(current.id) },
-    { icon: 'rows', head: 'New view of all rows', sub: "No filters, the file's own order", focus: 'table', run: () => viewCalls.fresh() },
+    { icon: 'copy', head: 'Duplicate', sub: 'The same rows, to filter or sort another way', focus: 'table', run: () => current && viewCalls.duplicate(current.id) },
   ];
+  const ofFile: Item = { icon: 'rows', head: 'New view of all rows', sub: 'The whole file: no filters, its own order', focus: 'table', run: () => viewCalls.fresh() };
+  const item = (item: Item) => (
+    <Menu.Item
+      key={item.head}
+      onClick={() => {
+        focus.current = item.focus;
+        item.run();
+        acted?.(item.focus);
+      }}
+      className="group flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left outline-none data-[highlighted]:bg-surface-active"
+    >
+      <Icon name={item.icon} className="text-foreground-muted group-data-[highlighted]:text-accent" />
+      <span className="flex min-w-0 flex-1 flex-col gap-px">
+        <span className="text-[13px] font-medium text-foreground">{item.head}</span>
+        <span className="text-xs text-foreground-muted">{item.sub}</span>
+      </span>
+    </Menu.Item>
+  );
   return (
     <Menu.Root onOpenChange={(open) => open && (focus.current = null)}>
-      <Menu.Trigger ref={trigger} aria-label={label} title={label} className={className}>
+      <Menu.Trigger ref={trigger} data-new-view aria-label={label} title={label} className={className}>
         {children}
       </Menu.Trigger>
       <Menu.Portal>
@@ -256,25 +348,19 @@ export function PlusMenu({ state, label, className, children, acted }: { state: 
           <Menu.Popup
             data-plus-menu
             finalFocus={() => (focus.current === 'bar' ? false : focus.current === 'table' ? canvasKeys() : true)}
-            className="w-[320px] max-w-[calc(100vw-16px)] rounded-[10px] border border-border-strong bg-surface p-1.5 shadow-[0_16px_40px_var(--shadow)] outline-none select-none transition-opacity duration-100 data-[ending-style]:opacity-0 motion-reduce:transition-none"
+            className="w-[334px] max-w-[calc(100vw-16px)] rounded-[10px] border border-border-strong bg-surface p-1.5 shadow-[0_16px_40px_var(--shadow)] outline-none select-none transition-opacity duration-100 data-[ending-style]:opacity-0 motion-reduce:transition-none"
           >
-            {items.map((item) => (
-              <Menu.Item
-                key={item.head}
-                onClick={() => {
-                  focus.current = item.focus;
-                  item.run();
-                  acted?.(item.focus);
-                }}
-                className="group flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left outline-none data-[highlighted]:bg-surface-active"
-              >
-                <Icon name={item.icon} className="text-foreground-muted group-data-[highlighted]:text-accent" />
-                <span className="flex min-w-0 flex-1 flex-col gap-px">
-                  <span className="text-[13px] font-medium text-foreground">{item.head}</span>
-                  <span className="text-xs text-foreground-muted">{item.sub}</span>
-                </span>
-              </Menu.Item>
-            ))}
+            {current && (
+              <div data-plus-from className="flex items-center gap-1.5 px-2.5 pt-1.5 pb-2 text-xs text-foreground-muted">
+                <span>From</span>
+                <Icon name={kindIcon(current)} size={13} className="text-foreground-muted" />
+                <ViewName view={current} className="!flex-initial font-medium text-foreground" />
+                {current.rows && <span className="shrink-0 whitespace-nowrap">· {current.rows}</span>}
+              </div>
+            )}
+            {ofView.map(item)}
+            <div role="separator" className="mx-1 my-1.5 h-px bg-border" />
+            {item(ofFile)}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
@@ -298,7 +384,7 @@ function Info() {
             <Popover.Description className="m-0 text-[12.5px] leading-[18px] text-pretty text-foreground-muted">
               Each has its own filters, sort, and hidden columns, or groups the rows into a table of its own. A view never changes the file and never copies its rows.
             </Popover.Description>
-            <p className="m-0 text-[12.5px] leading-[18px] text-foreground-muted">All rows is always here. Press + for another.</p>
+            <p className="m-0 text-[12.5px] leading-[18px] text-foreground-muted">All rows is always here. New view makes another.</p>
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -306,10 +392,94 @@ function Info() {
   );
 }
 
-/** The left panel's views, above its column list (Views 1). */
+/** The list's own menu, in its head (Review 16): Close all, which asks
+ *  once where it was pressed, since a closed view has no undo. There while
+ *  a view can be closed. */
+function ListMenu({ views }: { views: ViewFacts[] }) {
+  const [asking, setAsking] = useState(false);
+  const others = views.length - 1;
+  if (others < 1) return null;
+  const words = others === 1 ? 'Close the 1 other view' : `Close all ${others} views`;
+  return (
+    <Menu.Root onOpenChange={(open) => open && setAsking(false)}>
+      <Menu.Trigger data-views-menu aria-label="Views menu" title="Close all" className={`${HEAD_BUTTON} text-foreground-muted hover:text-foreground`}>
+        <Icon name="more" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner side="bottom" align="end" sideOffset={4} collisionPadding={8} className="z-30 outline-none">
+          <Menu.Popup data-views-list-menu finalFocus={() => canvasKeys()} className={`${MENU} w-[250px]`}>
+            {asking ? (
+              <>
+                <p data-close-all-ask className="m-0 px-2.5 pt-1.5 pb-2 text-[12.5px] leading-[18px] text-foreground-muted">
+                  {words}? A closed view has no undo.
+                </p>
+                <Menu.Item className={MENU_ITEM} onClick={() => viewCalls.closeAll()}>
+                  <Icon name="x" className="text-error" />
+                  <span className="flex-1">Close {others === 1 ? 'it' : 'them'}</span>
+                </Menu.Item>
+                <Menu.Item className={MENU_ITEM}>
+                  <span className="size-3.5" />
+                  Keep {others === 1 ? 'it' : 'them'}
+                </Menu.Item>
+              </>
+            ) : (
+              <Menu.Item className={MENU_ITEM} closeOnClick={false} onClick={() => setAsking(true)}>
+                <Icon name="x" className="text-foreground-muted" />
+                <span className="flex-1">{words}</span>
+                <span className="text-[11.5px] text-foreground-subtle">All rows stays</span>
+              </Menu.Item>
+            )}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
+
+/** DuckDB's memory at the foot's right end (Review 1): a thin bar and the
+ *  total against the budget, opening the Engine tab, where the rest is. */
+function MemoryTotal({ state, pressed }: { state: FrameState; pressed?: () => void }) {
+  const { memory } = state.holds;
+  if (!memory) return null;
+  return (
+    <button
+      type="button"
+      data-memory
+      aria-label={`DuckDB's memory: ${memory.text}. What it holds`}
+      title="What DuckDB holds"
+      onClick={() => {
+        openEngine();
+        pressed?.();
+      }}
+      className="ml-auto flex h-7 min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-[11.5px] text-foreground-subtle tabular-nums outline-none hover:bg-surface-raised hover:text-foreground-muted focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
+    >
+      <span aria-hidden="true" className="h-[3px] w-7 shrink-0 overflow-hidden rounded-full bg-border-strong">
+        <span className={`block h-full rounded-full ${memory.full ? 'bg-error' : 'bg-accent'}`} style={{ width: `${Math.max(memory.share * 100, 4)}%` }} />
+      </span>
+      <span className={`truncate ${memory.full ? 'text-error' : ''}`}>{memory.text}</span>
+    </button>
+  );
+}
+
+/** The list's foot (Review 1 to 3), in the panel and under the top bar's
+ *  list: New view, so a list with All rows alone ends in a row to press,
+ *  and DuckDB's memory. */
+function ListFoot({ state, acted }: { state: FrameState; acted?: (focus: 'bar' | 'table') => void }) {
+  return (
+    <div data-views-foot className="flex h-9 shrink-0 items-center gap-1 border-t border-border px-1.5">
+      <PlusMenu state={state} acted={acted} className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[12.5px] text-foreground-muted outline-none hover:bg-surface-raised hover:text-foreground focus-visible:shadow-[inset_0_0_0_1px_var(--accent)] data-[popup-open]:text-foreground">
+        <Icon name="plus" size={13} />
+        <span>New view</span>
+      </PlusMenu>
+      <MemoryTotal state={state} pressed={acted && (() => acted('bar'))} />
+    </div>
+  );
+}
+
+/** The left panel's views, above its column list (Views 1, Review 1). */
 export function ViewsSection({ state }: { state: FrameState }) {
   const { views } = state;
-  const reading = useReadingViews(state);
+  const reading = useReadingTasks(state);
   return (
     <section aria-label="Views" className="flex max-h-[45%] shrink-0 flex-col border-b border-border">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-border pr-1.5 pl-3">
@@ -320,15 +490,14 @@ export function ViewsSection({ state }: { state: FrameState }) {
           </span>
           <Info />
         </div>
-        <PlusMenu state={state} label="New view" className={`${HEAD_BUTTON} text-foreground-muted hover:text-foreground`}>
-          <Icon name="plus" />
-        </PlusMenu>
+        <ListMenu views={views} />
       </div>
       <ul id="views" aria-label="Views" className="m-0 min-h-0 list-none overflow-y-auto overscroll-contain p-0 py-1">
         {views.map((view) => (
-          <ViewRow key={view.id} view={view} wide={false} lands={landing(view, views)} reading={reading.has(view.id)} />
+          <ViewRow key={view.id} view={view} views={views} wide={false} lands={landing(view, views)} reading={reading.get(view.id) ?? null} />
         ))}
       </ul>
+      <ListFoot state={state} />
     </section>
   );
 }
@@ -347,7 +516,7 @@ export function TopBarViews({ state, menu, head, className }: { state: FrameStat
     after.current = focus;
     setOpen(false);
   };
-  const reading = useReadingViews(state);
+  const reading = useReadingTasks(state);
   const marker = head ? { 'data-phone-views': '' } : { 'data-current-view': '' };
   const current = state.views.find((view) => view.current);
   if (!current) return null;
@@ -390,15 +559,10 @@ export function TopBarViews({ state, menu, head, className }: { state: FrameStat
             {head}
             <ul aria-label="Views" className="m-0 flex min-h-0 list-none flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5">
               {state.views.map((view) => (
-                <ViewRow key={view.id} view={view} wide lands={landing(view, state.views)} reading={reading.has(view.id)} chosen={() => chose('table')} />
+                <ViewRow key={view.id} view={view} views={state.views} wide lands={landing(view, state.views)} reading={reading.get(view.id) ?? null} chosen={() => chose('table')} />
               ))}
             </ul>
-            <div className="flex shrink-0 items-center border-t border-border p-1.5">
-              <PlusMenu state={state} acted={chose} className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[12.5px] text-foreground-muted outline-none hover:bg-surface-raised hover:text-foreground focus-visible:shadow-[inset_0_0_0_1px_var(--accent)] data-[popup-open]:text-foreground">
-                <Icon name="plus" size={13} />
-                <span>New view</span>
-              </PlusMenu>
-            </div>
+            <ListFoot state={state} acted={chose} />
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

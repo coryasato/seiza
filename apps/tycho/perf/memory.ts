@@ -10,7 +10,8 @@
 // 2. A grouping and its "Show all rows" (`rows all`), both closed; "Show
 //    all rows" stopped while its index builds; a grouping stopped mid-way
 //    from its view's row.
-// 3. `duplicates`, its view closed; another stopped from the top bar's tasks.
+// 3. `duplicates`, its view closed; another stopped from the top bar's
+//    tasks, its view closing with it.
 // 4. A filter typed in a second view and built while All rows is shown, its
 //    view closed before it's shown again.
 // Then: `tycho_view` holds no table; `CHECKPOINT tycho_view` runs (a
@@ -131,16 +132,23 @@ async function showViews(page: Page): Promise<void> {
   await page.waitForSelector('#views', { state: 'visible', timeout: TIMEOUT });
 }
 
-/** Closes every view but All rows, stopping one a task is reading. */
+/** Closes every view but All rows: one a task is reading by its row's
+ *  Stop, the rest by the list's Close all and its one ask. */
 async function closeViews(page: Page): Promise<void> {
   await showViews(page);
   for (;;) {
-    const close = await page.$('#views [aria-label^="Close "], #views [aria-label^="Stop reading "]');
-    if (!close) break;
+    const stop = await page.$('#views [aria-label^="Stop reading "]');
+    if (!stop) break;
     const before = (await views(page)).length;
-    await close.click();
+    await stop.click();
     // Each press takes a view with it, or the run fails here.
     await page.waitForFunction((before) => (globalThis as CheckGlobal).__tychoViews!.views.length < before, before, { timeout: TIMEOUT });
+  }
+  if ((await views(page)).length > 1) {
+    await page.click('[data-views-menu]');
+    await page.locator('[data-views-list-menu] [role=menuitem]').first().click();
+    await page.locator('[data-views-list-menu] [role=menuitem]').first().click();
+    await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.views.length === 1, null, { timeout: TIMEOUT });
   }
   await idle(page);
 }
@@ -211,7 +219,7 @@ async function run(page: Page, outcomes: Outcome[]): Promise<void> {
 
   // 4. A second view's index, built while All rows is shown, never shown.
   await showViews(page);
-  await page.click('[aria-label="New view"]');
+  await page.click('section[aria-label=Views] [data-new-view]');
   await page.click('[data-plus-menu] [role=menuitem]:has-text("New view of all rows")');
   await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.views.length === 2, null, { timeout: TIMEOUT });
   await command(page, 'filter H > 15');

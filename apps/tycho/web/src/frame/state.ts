@@ -73,6 +73,31 @@ export interface ViewFacts {
   /** Under its name where the list has room: `10 groups · from
    *  object_type = Payload`, `29,118 of 71,431 rows · 1 filter`. */
   line: string;
+  /** What a view made from it reads, the line's first part: "1,364 rows". */
+  rows: string;
+  /** What DuckDB built for it, where it holds something: "948 MiB". */
+  size: string | null;
+  /** A view that stays with nothing to show (`duplicates` with nothing
+   *  repeating): its answer, in the task's place under the haze. */
+  answer: { head: string; code: string; text: string } | null;
+}
+
+/** What DuckDB holds (`crate/src/holds.rs`, the Engine tab and the views
+ *  list's foot), every word the app's. */
+export interface Holds {
+  /** The memory counted against the budget: "1,204 of 1,536 MiB", its
+   *  share of it (0 to 1), and what the budget means. Null until it's
+   *  first read. */
+  memory: { used: string; of: string; text: string; share: number; full: boolean; note: string } | null;
+  /** What was built for each view, the list's order; a view that built
+   *  nothing isn't here. */
+  built: { id: number; name: string; kind: 'rows' | 'group'; what: string; size: string | null; fixed: boolean }[];
+  /** Their sizes together, where they're measured. */
+  builtTotal: string | null;
+  /** The rest, a row each: its label, its figure, and a note under it. */
+  rows: { label: string; value: string; note: string | null }[];
+  /** "Freeing memory"'s words. */
+  freeing: string;
 }
 
 /** A slow task (`crate/src/task.rs`, `TaskFacts`). */
@@ -304,6 +329,11 @@ export interface FrameState {
   busy: 'file' | 'sample' | null;
   /** What's loading, a file refused, or why an open failed. */
   message: Line | null;
+  /** What was refused, or said of a step, while a file is open: the notice
+   *  over the table's foot. `id` is new each time one is said, so the same
+   *  words said again show again after a dismiss; `button` its way out's
+   *  words ("What it holds", which opens the Engine tab). */
+  notice: { id: number; text: string; tone: 'error' | 'accent' | 'plain'; button: string | null } | null;
   /** The perf panel is open (on the canvas, under the first screen). */
   panel: boolean;
   /** The open file's log; empty with none open. `current` is the entry
@@ -327,6 +357,8 @@ export interface FrameState {
   nullShares: Record<string, string>;
   /** The open file's views, in the list's order; empty with none open. */
   views: ViewFacts[];
+  /** What DuckDB holds; nothing read with no file open. */
+  holds: Holds;
   /** The slow tasks, the running one first. */
   tasks: TaskFacts[];
   /** The top bar's list's head: "1 running · 1 waiting, one at a time". */
@@ -350,16 +382,25 @@ export interface PeriodWords {
 }
 
 /** The group editor's words (`crate/src/group_editor.rs`, `EditorWords`). */
+/** What an editor says it reads, the view's name apart so it's drawn as
+ *  a name (`group_editor::Reads`). */
+export interface Reads {
+  before: string;
+  view: string;
+  after: string;
+}
+
 export interface GroupWords {
   /** The count's row: "count of rows". */
   count: string;
   /** The functions a value takes beside the count. */
   functions: { function: string; label: string; takes: ColumnType[] }[];
-  /** "Reads the 29,118 rows in view, and opens as a view of its own." */
-  reads: string;
-  /** The duplicates form's: "Reads the 29,118 rows in view and answers in
-   *  the log; the values that repeat open as a view of their own." */
-  repeats: string;
+  /** "Reads the 1,364 rows of " · the shown view's name · ", and opens as
+   *  a view of its own." */
+  reads: Reads;
+  /** The duplicates form's: … "; the values that repeat open as a view of
+   *  their own." */
+  repeats: Reads;
 }
 
 /** What `App.complete` returns (`crate/src/command/complete.rs`). */
@@ -380,6 +421,9 @@ export interface Completion {
     error: boolean;
     /** `command`, `action`: the action as an agent writes it. */
     json: string | null;
+    /** `command`, `action`: its last step opens a view of its own, which
+     *  reads the shown view. */
+    opens: boolean;
   };
   /** The command's parts, once its verb is one the bar runs. */
   slots: { text: string; state: 'done' | 'now' | 'next' }[];
@@ -406,6 +450,7 @@ export const INITIAL: FrameState = {
   file: null,
   busy: null,
   message: null,
+  notice: null,
   panel: false,
   log: { entries: [], current: null },
   answer: null,
@@ -416,6 +461,7 @@ export const INITIAL: FrameState = {
   profiles: [],
   nullShares: {},
   views: [],
+  holds: { memory: null, built: [], builtTotal: null, rows: [], freeing: '' },
   tasks: [],
   tasksHead: '',
 };

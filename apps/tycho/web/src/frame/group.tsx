@@ -263,8 +263,9 @@ function Editor({ state, asked, form, phone, close }: { state: FrameState; asked
   const [values, setValues] = useState<ValueField[]>([]);
   // The row just added takes focus, its first select.
   const [added, setAdded] = useState<number | null>(null);
-  const words = appNow()?.group_words(state.tools.counting ? null : (state.tools.shown ?? state.file?.rows)) ?? null;
+  const words = appNow()?.group_words(state.tools.counting ? null : (state.tools.shown ?? state.file?.rows), state.views.find((view) => view.current)?.name ?? '') ?? null;
   if (!words) return null;
+  const reads = plain ? words.repeats : words.reads;
   // Each key's periods, read once a render, and the period each reads.
   const periodLists = keys.map((key) => (plain ? [] : periodsOf(key.column)));
   const resolved = keys.map((key, at) => ({ column: key.column, period: periodOf(key, periodLists[at]!) }));
@@ -371,8 +372,10 @@ function Editor({ state, asked, form, phone, close }: { state: FrameState; asked
             {fault.text}
           </span>
         )}
-        <span data-reads className="text-[11.5px] leading-4 text-foreground-subtle">
-          {plain ? words.repeats : words.reads}
+        <span data-reads className="text-[11.5px] leading-4 text-pretty text-foreground-subtle">
+          {reads.before}
+          <span className="font-medium text-foreground">{reads.view}</span>
+          {reads.after}
         </span>
       </div>
       <div className="flex flex-col gap-2 border-t border-border bg-background py-2 pr-2 pl-3">
