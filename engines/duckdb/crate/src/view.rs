@@ -208,6 +208,13 @@ impl Filtered {
     }
 }
 
+#[cfg(feature = "sort")]
+thread_local! {
+    /// The last sort's turn, opened once its copy is built or given up:
+    /// the next waits for it (`ViewRows::sort`).
+    static SORT_TURN: RefCell<Option<Gate>> = const { RefCell::new(None) };
+}
+
 /// A sort's state: its copy, built or being built. Without `sort` none is
 /// built, but `set_order` still reads one's fields, so the struct isn't
 /// dead code (its methods are).
@@ -336,8 +343,8 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
 
     /// What the view holds in DuckDB, for a host's account of it: its
     /// filter's index's table and its sort's copy's, each by name and only
-    /// once built (a copy still building holds nothing a host can count
-    /// yet). A name is never used twice, so a host comparing them sees an
+    /// once built (a copy still building, or one that failed, holds
+    /// nothing a host can count). A name is never used twice, so a host comparing them sees an
     /// index or a copy replaced.
     pub fn built(&self) -> Built<'_> {
         Built {
@@ -345,7 +352,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             copy: self
                 .order
                 .as_ref()
-                .filter(|order| !order.gate.is_pending())
+                .filter(|order| order.gate.is_built())
                 .map(|order| order.table.as_str()),
         }
     }
@@ -767,6 +774,11 @@ impl Gate {
         matches!(*self.0.borrow(), GateState::Pending(_))
     }
 
+    /// Opened, and not with an error.
+    fn is_built(&self) -> bool {
+        matches!(*self.0.borrow(), GateState::Open(Ok(())))
+    }
+
     #[cfg_attr(
         not(feature = "sort"),
         expect(dead_code, reason = "only a sort builds an order")
@@ -951,8 +963,19 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             self.settings.memory_budget,
             self.listener.clone(),
         );
+        // One copy builds at a time, across every view: each checks the
+        // budget when its turn comes, so two never both pass it with
+        // room for one (`docs/DECISIONS.md`, "Table source", 2026-11-29).
+        let turn = Gate::new();
+        let before = SORT_TURN.with(|last| last.replace(Some(turn.clone())));
         cx.spawn(async move |cx| {
+            if let Some(before) = before {
+                let _ = before.wait().await;
+            }
             let built = async {
+                if !current.get() {
+                    return Ok(());
+                }
                 let memory = read_memory(&runner).await?;
                 if !current.get() {
                     return Ok(());
@@ -976,6 +999,7 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
                 Ok(())
             }
             .await;
+            turn.open(Ok(()));
             if !current.get() {
                 gate.open(Err("Sorted again".into()));
                 return;
@@ -1633,6 +1657,8 @@ mod tests {
         );
         let page = cx.update(|cx| view.load_page(0..10, cx).1);
         assert!(matches!(block_on(page), Err(PageError::Failed { .. })));
+        // A failed copy holds nothing a host counts.
+        assert_eq!(view.built().copy, None);
         // None goes back to the filter's index.
         cx.update(|cx| view.sort(&[], cx)).unwrap();
         assert!(!view.sorting());
@@ -1656,6 +1682,77 @@ mod tests {
             .update(|cx| refusing.sort(&[Sort::new(0, SortDirection::Ascending)], cx))
             .unwrap_err();
         assert_eq!(refused.message, "too large");
+    }
+
+    #[gpui_kit::test]
+    fn one_copy_builds_at_a_time_across_views(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        fake.hold.borrow_mut().push("CREATE TABLE");
+        let mut first = view(&fake);
+        let mut second = ViewRows::new(
+            fake.clone(),
+            Source {
+                rows: 100,
+                busy: false,
+                refuse: None,
+            },
+            vec!["name".into(), "mass".into()],
+            ViewSettings {
+                prefix: "w1_".into(),
+                ..settings()
+            },
+        );
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let hearing = heard.clone();
+        second.on_order(move |event, _: &mut App| hearing.borrow_mut().push(event.clone()));
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        cx.update(|cx| first.sort(&[Sort::new(1, SortDirection::Ascending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| second.sort(&[Sort::new(0, SortDirection::Ascending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        // The second waits its turn: no budget read, no CREATE, yet.
+        let creates = |fake: &Fake| {
+            fake.sent()
+                .iter()
+                .filter(|sql| sql.starts_with("CREATE TABLE"))
+                .count()
+        };
+        let reads = |fake: &Fake| {
+            fake.sent()
+                .iter()
+                .filter(|sql| sql.starts_with("SELECT sum(memory_usage_bytes)"))
+                .count()
+        };
+        assert_eq!((creates(&fake), reads(&fake)), (1, 1));
+        assert!(second.sorting());
+        assert_eq!(second.built().copy, None);
+        // The first's copy built: the second reads the budget with it
+        // counted, and is refused at it.
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(1000));
+        fake.release("CREATE TABLE", count(100));
+        cx.run_until_parked();
+        assert_eq!(first.built().copy, Some("view.v0"));
+        assert_eq!((creates(&fake), reads(&fake)), (1, 2));
+        assert!(!second.sorting());
+        assert!(
+            matches!(heard.borrow().last(), Some(super::OrderEvent::Failed { message }) if message.contains("full"))
+        );
+        assert_eq!(second.built().copy, None);
+        // A sort given up while it waits never reads or builds.
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        cx.update(|cx| first.sort(&[Sort::new(0, SortDirection::Descending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| second.sort(&[Sort::new(1, SortDirection::Descending)], cx))
+            .unwrap();
+        cx.update(|cx| second.sort(&[], cx)).unwrap();
+        fake.release("CREATE TABLE", count(100));
+        cx.run_until_parked();
+        assert_eq!((creates(&fake), reads(&fake)), (2, 3));
     }
 
     #[gpui_kit::test]

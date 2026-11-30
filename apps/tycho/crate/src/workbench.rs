@@ -3426,7 +3426,9 @@ impl Workbench {
 
     /// How a sort's copy came out: a failure clears the sort (its pages
     /// would all fail), said in the frame's line; the table's `Sorted`
-    /// takes it out of the view.
+    /// takes it out of the view. A parked view's table is cleared at once,
+    /// so what it holds is told right, and its controller follows when
+    /// it's shown, the refusal said then (`Parked::sort_refused`).
     #[cfg(target_family = "wasm")]
     fn order_done(
         &mut self,
@@ -3436,8 +3438,34 @@ impl Workbench {
     ) {
         use seiza_duckdb::view::OrderEvent;
 
-        let shown = matches!(&self.load, Load::Open { table: shown, .. } if shown == table);
-        if !shown {
+        let Load::Open {
+            table: shown,
+            views,
+            ..
+        } = &mut self.load
+        else {
+            return;
+        };
+        if shown != table {
+            let id = views
+                .list()
+                .iter()
+                .find(|view| {
+                    view.payload
+                        .parked
+                        .as_ref()
+                        .is_some_and(|parked| parked.table == *table)
+                })
+                .map(|view| view.id);
+            if let OrderEvent::Failed { message } = event
+                && let Some(parked) = id
+                    .and_then(|id| views.get_mut(id))
+                    .and_then(|view| view.payload.parked.as_mut())
+            {
+                parked.sort_refused = Some(message.clone());
+                let _ = table.update(cx, |table, cx| table.set_sort(Vec::new(), cx));
+                cx.notify();
+            }
             return;
         }
         match event {
@@ -4144,6 +4172,7 @@ impl Render for Workbench {
             self.publish_profile();
             self.sync_holds(cx);
             self.write_holds(cx);
+            self.publish_built(cx);
             self.publish_views();
         }
         // After the profiles' sync: the bar's column lines are of the rows

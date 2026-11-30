@@ -68,6 +68,11 @@ pub(super) struct Parked {
     pub(super) filtering: Option<super::Filtering>,
     #[cfg(target_family = "wasm")]
     pub(super) finished: Option<Finished>,
+    /// Its sort's copy failed while it was parked: its table's sort is
+    /// cleared already, and its controller's and the log's follow, with
+    /// the refusal said, when it's shown again (`Workbench::order_done`).
+    #[cfg(target_family = "wasm")]
+    pub(super) sort_refused: Option<String>,
 }
 
 /// A parked view's filter's index, built: given to its table when it's
@@ -324,6 +329,7 @@ impl Workbench {
             drawn: std::mem::replace(&mut self.drawn, target.drawn),
             filtering: std::mem::replace(&mut self.filtering, target.filtering),
             finished: None,
+            sort_refused: None,
         };
         let current = views.current();
         if let Some(slot) = views.get_mut(current) {
@@ -347,6 +353,23 @@ impl Workbench {
                 old.update(cx, |table, cx| table.set_find(None, cx));
             }
             self.find.set_term(None);
+        }
+        // Its sort failed while it was parked: the controller and the log
+        // follow its table, as they do for the shown view's.
+        if let Some(message) = target.sort_refused {
+            let table = match &self.load {
+                Load::Open { table, .. } => table.clone(),
+                _ => return false,
+            };
+            self.table_changed(
+                &table,
+                &seiza_tall_table::TallTableEvent::Sorted(Vec::new()),
+                cx,
+            );
+            self.rows_notice(format!(
+                "Couldn't sort: {}.",
+                super::refusal_words(&message)
+            ));
         }
         // An index built while it was parked, or the filters asked of it
         // (`duplicates`' count, a group's rows) still to build.
@@ -473,6 +496,7 @@ impl Workbench {
                 laid_out: false,
                 filtering: None,
                 finished: None,
+                sort_refused: None,
             });
         }
         Ok(id)
@@ -516,7 +540,17 @@ impl Workbench {
             use seiza_duckdb::view::RowSource as _;
             source.rows()
         };
-        let copy = view.clone();
+        let mut copy = view.clone();
+        // Its sort failed while it was parked (its own controller follows
+        // when it's shown): the copy starts without it.
+        if self
+            .views()
+            .and_then(|views| views.get(id))
+            .and_then(|slot| slot.payload.parked.as_ref())
+            .is_some_and(|parked| parked.sort_refused.is_some())
+        {
+            copy.set_sort(None);
+        }
         if let Load::Open {
             csv: Some(load), ..
         } = &self.load
@@ -570,6 +604,7 @@ impl Workbench {
                 laid_out: false,
                 filtering: None,
                 finished: None,
+                sort_refused: None,
             });
         }
         self.opened_view(

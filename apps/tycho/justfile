@@ -236,3 +236,11 @@ parked url="http://localhost:5173/" *args:
 # needs a file Tycho sorts: pass data/drop/asteroids-x3.parquet for it.
 sizes url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/sizes.ts {{url}} {{args}}
+
+# By hand, in Chromium, on data/drop/asteroids-x3.parquet: views made by
+# duplicating and sorting until DuckDB's budget refuses one (each made while
+# the sort before it builds; --wait builds each first), then the Engine tab
+# against what DuckDB holds, each view's sort against its copy, and a sort
+# refused while its view is parked (--views n, 12 by default).
+sorts url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/sorts.ts {{url}} {{args}}

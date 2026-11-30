@@ -143,7 +143,8 @@ pub fn size_text(bytes: u64) -> String {
     }
 }
 
-/// What one view has built, for [`facts`].
+/// What one view has built, for [`facts`]: every open view has one, as
+/// the views list has them, whether it holds anything or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltView {
     pub id: ViewId,
@@ -152,6 +153,12 @@ pub struct BuiltView {
     pub index: bool,
     pub copy: bool,
     pub groups: bool,
+    /// Its sort's copy is being built (or waits its turn to be).
+    pub sorting: bool,
+    /// Its filter's index is being built ("Show all rows"' task's too).
+    pub filtering: bool,
+    /// A task is making its groups (a grouping, `duplicates`).
+    pub grouping: bool,
     /// Its table's rows, where they're counted.
     pub rows: Option<u64>,
     pub size: Option<u64>,
@@ -208,20 +215,40 @@ pub struct RowFacts {
 pub const FREEING: &str =
     "Close a view, or clear its sort or filter, and what it built is freed at once.";
 
+impl BuiltView {
+    /// Whether DuckDB holds a table for it.
+    fn holds(&self) -> bool {
+        self.index || self.copy || self.groups
+    }
+}
+
 /// What one view built, in words: its tables, its rows, and for All rows
-/// (which has no Close) how to free them.
+/// (which has no Close) how to free them; "Nothing built" where it holds
+/// nothing.
 fn what(view: &BuiltView) -> String {
     let mut built = Vec::new();
-    if view.index {
+    if view.filtering {
+        built.push("a filter's index, building…");
+    } else if view.index {
         built.push("a filter's index");
     }
-    if view.copy {
+    if view.sorting {
+        built.push("a sort's copy, building…");
+    } else if view.copy {
         built.push("a sort's copy");
     }
-    if view.groups {
+    if view.grouping {
+        built.push("its groups, building…");
+    } else if view.groups {
         built.push("its groups");
     }
+    if built.is_empty() {
+        return "Nothing built".to_owned();
+    }
     let mut parts = vec![built.join(", ")];
+    if !view.holds() {
+        return parts.remove(0);
+    }
     if let Some(rows) = view.rows {
         parts.push(format!(
             "{} row{}",
@@ -267,8 +294,14 @@ pub fn facts(
             ),
         }
     });
-    let measured: u64 = built.iter().filter_map(|view| view.size).sum();
-    let all_measured = built.iter().all(|view| view.size.is_some());
+    let measured: u64 = built
+        .iter()
+        .filter(|view| view.holds())
+        .filter_map(|view| view.size)
+        .sum();
+    let holding = built.iter().filter(|view| view.holds());
+    let all_measured = holding.clone().all(|view| view.size.is_some());
+    let any = holding.count() > 0;
     let mut rows = Vec::new();
     if let Some(reading) = reading {
         // The tables no view's size accounts for: a CSV's own rows, or
@@ -314,7 +347,7 @@ pub fn facts(
     }
     HoldsFacts {
         memory,
-        built_total: (!built.is_empty() && all_measured).then(|| size_text(measured)),
+        built_total: (any && all_measured).then(|| size_text(measured)),
         built: built
             .iter()
             .map(|view| BuiltFacts {
@@ -322,7 +355,7 @@ pub fn facts(
                 name: view.name.clone(),
                 kind: view.kind,
                 what: what(view),
-                size: view.size.map(size_text),
+                size: view.size.filter(|_| view.holds()).map(size_text),
                 fixed: view.id == crate::views::ALL_ROWS,
             })
             .collect(),
@@ -449,6 +482,9 @@ mod tests {
                 index: false,
                 copy: true,
                 groups: false,
+                sorting: false,
+                filtering: false,
+                grouping: false,
                 rows: Some(1_204_566),
                 size: Some(948 * MIB),
             },
@@ -459,6 +495,9 @@ mod tests {
                 index: true,
                 copy: true,
                 groups: false,
+                sorting: false,
+                filtering: false,
+                grouping: false,
                 rows: Some(212_340),
                 size: Some(231 * MIB),
             },
@@ -469,6 +508,9 @@ mod tests {
                 index: false,
                 copy: false,
                 groups: true,
+                sorting: false,
+                filtering: false,
+                grouping: false,
                 rows: Some(14),
                 size: Some(1000),
             },
@@ -522,6 +564,75 @@ mod tests {
     }
 
     #[test]
+    fn every_view_is_listed_built_or_not() {
+        let view = |id, copy, sorting, size| BuiltView {
+            id,
+            name: format!("All rows {}", id + 1),
+            kind: Kind::Rows,
+            index: false,
+            copy,
+            groups: false,
+            sorting,
+            filtering: false,
+            grouping: false,
+            rows: Some(4_702_569),
+            size,
+        };
+        let views = [
+            view(0, false, false, None),
+            view(1, true, false, Some(155 * MIB)),
+            view(2, false, true, None),
+            view(3, false, false, None),
+        ];
+        let reading = Reading {
+            counted: 160 * MIB,
+            tables: 155 * MIB,
+            cache: 0,
+        };
+        let facts = facts(Some(reading), 1536 * MIB, &views, false, None);
+        let what: Vec<_> = facts.built.iter().map(|view| view.what.as_str()).collect();
+        assert_eq!(
+            what,
+            [
+                "Nothing built",
+                "a sort's copy · 4,702,569 rows",
+                "a sort's copy, building…",
+                "Nothing built",
+            ]
+        );
+        assert!(facts.built[0].fixed);
+        // Measured where something is held: a view holding nothing counts
+        // as measured, and shows no size.
+        assert_eq!(facts.built_total.as_deref(), Some("155 MiB"));
+        assert_eq!(facts.built[3].size, None);
+        // What's being built is said for every kind; a view that cleared
+        // what it held isn't in the total, though its size lingers until
+        // the next reading.
+        let building = |filtering, grouping| BuiltView {
+            filtering,
+            grouping,
+            ..view(5, false, false, None)
+        };
+        let words = |view: BuiltView| {
+            super::facts(None, 1536 * MIB, &[view], false, None).built[0]
+                .what
+                .clone()
+        };
+        assert_eq!(words(building(true, false)), "a filter's index, building…");
+        assert_eq!(words(building(false, true)), "its groups, building…");
+        let cleared = [
+            view(1, true, false, Some(155 * MIB)),
+            view(2, false, false, Some(20 * MIB)),
+        ];
+        let total = super::facts(Some(reading), 1536 * MIB, &cleared, false, None);
+        assert_eq!(total.built_total.as_deref(), Some("155 MiB"));
+        // Nothing held anywhere: no total.
+        let none = super::facts(Some(reading), 1536 * MIB, &views[..1], false, None);
+        assert_eq!(none.built_total, None);
+        assert_eq!(none.built.len(), 1);
+    }
+
+    #[test]
     fn full_and_unmeasured() {
         let views = [BuiltView {
             id: 2,
@@ -530,6 +641,9 @@ mod tests {
             index: false,
             copy: false,
             groups: true,
+            sorting: false,
+            filtering: false,
+            grouping: false,
             rows: None,
             size: None,
         }];

@@ -6,11 +6,13 @@
  *
  * - **DuckDB's memory:** what's counted against the budget, with a bar,
  *   and what the budget means.
- * - **Built for views:** each view's tables (a filter's index, a sort's
- *   copy, a grouping's groups), their rows, their size, and Close, with
- *   Close all over the column of them, which asks once: a view closes from
- *   here as from the views list. All rows has no Close: its line says what
- *   to clear.
+ * - **Views:** every open view, as the views list has them, each with
+ *   its tables (a filter's index, a sort's copy, a grouping's groups),
+ *   their rows, and their size, or "Nothing built", and Close, with Close
+ *   all over the column of them, which asks once: a view closes from here
+ *   as from the views list, and Close all closes every view the list has
+ *   but All rows (`docs/DECISIONS.md`, "Scope", 2026-11-29). All rows has
+ *   no Close: its line says what to clear.
  * - **The rest,** a row each: queries under way, the shown table's loaded
  *   rows, and the file's bytes DuckDB keeps, marked "not counted".
  * - **Freeing memory:** what frees it. Starting DuckDB again comes with
@@ -83,19 +85,17 @@ export function EngineTab({ state, shown }: { state: FrameState; shown: boolean 
         {memory && <p className={NOTE}>{memory.note}</p>}
       </section>
 
-      <section aria-label="Built for views" className="flex flex-col border-b border-border px-3 py-2.5">
+      <section aria-label="Views" className="flex flex-col border-b border-border px-3 py-2.5">
         <div className="flex h-[26px] items-center gap-3">
-          <h3 className="m-0 flex-1 text-xs font-normal text-foreground-muted">Built for views</h3>
+          <h3 className="m-0 flex-1 text-xs font-normal text-foreground-muted">Views</h3>
           {holds.builtTotal && (
             <span data-engine-built className="text-xs text-foreground-muted tabular-nums">
               {holds.builtTotal}
             </span>
           )}
-          {closable > 0 && <CloseAll count={state.views.length - 1} />}
+          {closable > 0 && <CloseAll count={closable} />}
         </div>
-        {holds.built.length === 0 ? (
-          <p className={`${NOTE} py-1.5`}>Nothing: no view has a filter, a sort, or groups of its own.</p>
-        ) : (
+        {holds.built.length > 0 && (
           <ul className="m-0 flex list-none flex-col p-0">
             {holds.built.map((view) => (
               <li key={view.id} data-engine-view={view.id} className="flex items-center gap-2.5 py-1.5">

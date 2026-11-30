@@ -30,6 +30,8 @@ pub(super) struct Holding {
     failed: Option<BTreeMap<ViewId, Stamp>>,
     /// As the frame carries it: shared, written again only when it differs.
     pub(super) written: Rc<HoldsFacts>,
+    /// `globalThis.__tychoBuilt` as last published, while measuring.
+    published: Option<String>,
 }
 
 impl Workbench {
@@ -158,6 +160,58 @@ impl Workbench {
         }));
     }
 
+    /// Publishes what each view has built and whether its sort's copy is
+    /// still building to `globalThis.__tychoBuilt` while measuring (a
+    /// parked view's too, which no other probe shows), read-only, for the
+    /// checks (`perf/sorts.ts`).
+    pub(super) fn publish_built(&mut self, cx: &App) {
+        if !crate::targets::measuring() {
+            return;
+        }
+        let stamps = self.built_stamps(cx);
+        let views: Vec<serde_json::Value> = stamps
+            .iter()
+            .map(|(id, stamp)| {
+                // A sort that failed parked is gone, its controller's
+                // following when it's shown.
+                let refused = self
+                    .views()
+                    .and_then(|views| views.get(*id))
+                    .and_then(|slot| slot.payload.parked.as_ref())
+                    .is_some_and(|parked| parked.sort_refused.is_some());
+                let rows = self.view_parts(*id).map(|(table, view)| {
+                    (
+                        table.read(cx).delegate().view().sorting(),
+                        view.view()
+                            .sort
+                            .filter(|_| !refused)
+                            .map(|sort| sort.column),
+                    )
+                });
+                serde_json::json!({
+                    "id": id,
+                    "index": stamp.index,
+                    "copy": stamp.copy,
+                    "groups": stamp.groups,
+                    "sorting": rows.as_ref().is_some_and(|(sorting, _)| *sorting),
+                    "sort": rows.and_then(|(_, sort)| sort),
+                })
+            })
+            .collect();
+        let json = serde_json::json!({ "views": views }).to_string();
+        if self.holding.published.as_deref() == Some(json.as_str()) {
+            return;
+        }
+        let value = js_sys::JSON::parse(&json).unwrap_or(wasm_bindgen::JsValue::NULL);
+        crate::view::freeze(&value);
+        let _ = js_sys::Reflect::set(
+            &js_sys::global(),
+            &wasm_bindgen::JsValue::from_str("__tychoBuilt"),
+            &value,
+        );
+        self.holding.published = Some(json);
+    }
+
     /// Writes what the frame carries of it (from the render, after
     /// [`Workbench::sync_holds`]): shared, and replaced only when it
     /// differs, since the table renders the workbench every frame of a
@@ -175,12 +229,28 @@ impl Workbench {
             .iter()
             .filter_map(|view| {
                 let stamp = stamps.get(&view.id)?;
-                if stamp.is_empty() {
-                    return None;
-                }
-                let rows = self
+                let tasks = self.tasks.list().iter().filter(|task| task.view == view.id);
+                let grouping = tasks
+                    .clone()
+                    .any(|task| task.kind != crate::task::Kind::AllRows);
+                let filtering = tasks
+                    .clone()
+                    .any(|task| task.kind == crate::task::Kind::AllRows)
+                    || if views.current() == view.id {
+                        self.filtering.is_some()
+                    } else {
+                        view.payload
+                            .parked
+                            .as_ref()
+                            .is_some_and(|parked| parked.filtering.is_some())
+                    };
+                let (rows, sorting) = self
                     .view_parts(view.id)
-                    .map(|(table, _)| table.read(cx).rows());
+                    .map(|(table, _)| {
+                        let table = table.read(cx);
+                        (Some(table.rows()), table.delegate().view().sorting())
+                    })
+                    .unwrap_or((None, false));
                 Some(BuiltView {
                     id: view.id,
                     name: view.name.text(),
@@ -188,6 +258,9 @@ impl Workbench {
                     index: stamp.index.is_some(),
                     copy: stamp.copy.is_some(),
                     groups: stamp.groups.is_some(),
+                    sorting,
+                    filtering,
+                    grouping,
                     rows,
                     size: self.holding.sizes.of(view.id),
                 })
