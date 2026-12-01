@@ -231,6 +231,8 @@ mod tests {
                     budget: 1,
                     #[cfg(feature = "format")]
                     format: None,
+                    #[cfg(feature = "format")]
+                    date: None,
                     #[cfg(feature = "reorder")]
                     index,
                     #[cfg(feature = "hide")]

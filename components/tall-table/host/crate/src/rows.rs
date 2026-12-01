@@ -243,11 +243,12 @@ pub struct MemoryPage {
 }
 
 /// `columns` formatted (`format`): every float column at 2 decimals, a `+`
-/// on a rise, grouped, and the narrow shape's integer `spkid` grouped. The
-/// page answers 3 decimals on every fourth row (`MemoryPage::decimals`).
+/// on a rise, grouped, the narrow shape's integer `spkid` grouped, and its
+/// one date, `first_obs`, at Month. The page answers 3 decimals on every
+/// fourth row (`MemoryPage::decimals`).
 #[cfg(feature = "format")]
 pub fn with_format(columns: Vec<TallTableColumn>) -> Vec<TallTableColumn> {
-    use seiza_tall_table::{NumberFormat, Sign};
+    use seiza_tall_table::{DateFormat, NumberFormat, Sign};
     columns
         .into_iter()
         .map(|column| match column.kind() {
@@ -260,6 +261,7 @@ pub fn with_format(columns: Vec<TallTableColumn>) -> Vec<TallTableColumn> {
             ColumnKind::Integer { .. } if column.name().as_ref() == "spkid" => {
                 column.format(NumberFormat::new().grouping(true))
             }
+            ColumnKind::Date => column.date(DateFormat::Month),
             _ => column,
         })
         .collect()
@@ -1367,7 +1369,8 @@ mod tests {
     }
 
     /// Every float column formatted (2 decimals, a `+`, grouped), the
-    /// narrow shape's `spkid` grouped, and every other column not; every
+    /// narrow shape's `spkid` grouped, its `first_obs` at Month, and every
+    /// other column not; every
     /// fourth row of the source answers 3 decimals, from wherever its page
     /// starts.
     #[cfg(feature = "format")]
@@ -1407,6 +1410,18 @@ mod tests {
                 .iter()
                 .any(|column| column.name().as_ref() == "spkid" && column.number_format().is_some())
         );
+        // The narrow shape's one date at Month; the wide shape has none.
+        let dated = |columns: Vec<seiza_tall_table::TallTableColumn>| -> Vec<_> {
+            columns
+                .iter()
+                .filter_map(|column| Some((column.name().to_string(), column.date_format()?)))
+                .collect()
+        };
+        assert_eq!(
+            dated(narrow),
+            [("first_obs".to_string(), seiza_tall_table::DateFormat::Month)]
+        );
+        assert!(dated(super::with_format(Shape::Wide.columns())).is_empty());
     }
 
     /// Sorted, a row keeps its decimals: they follow its source row, not

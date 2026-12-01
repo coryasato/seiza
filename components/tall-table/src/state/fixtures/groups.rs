@@ -84,6 +84,8 @@ fn laid_out(widths: &[f32], order: &[usize], hidden: &[usize]) -> Vec<LaidOutCol
                 budget: 1,
                 #[cfg(feature = "format")]
                 format: None,
+                #[cfg(feature = "format")]
+                date: None,
                 #[cfg(feature = "reorder")]
                 index,
                 #[cfg(feature = "hide")]

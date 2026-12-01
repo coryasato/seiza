@@ -67,7 +67,7 @@ pub use density::Density;
 #[cfg(feature = "find")]
 pub use find::{FindLoad, FindOutcome, FindQuery, FoundCell};
 #[cfg(feature = "format")]
-pub use format::{NumberFormat, Sign};
+pub use format::{DateFormat, NumberFormat, Sign};
 #[cfg(all(feature = "header-icon", not(feature = "custom-cells")))]
 pub use header_icon::Stop;
 #[cfg(feature = "header-icon")]

@@ -295,6 +295,12 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 continue;
             };
             let value = page.value(index, column).unwrap_or(CellValue::Null);
+            // A date at its form, shaped (`format`).
+            #[cfg(feature = "format")]
+            if let Some(Some(date)) = laid_out.date.as_ref().and_then(|date| date.show(&value)) {
+                widest = widest.max(shaped(CellValue::Text(date.text.into())));
+                continue;
+            }
             // A formatted text by its advances, plus the rule's pixel, even
             // where it falls back now: room for it is what the fit is for
             // (`format`).

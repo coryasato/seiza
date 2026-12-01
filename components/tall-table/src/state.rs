@@ -140,6 +140,10 @@ struct Glyphs {
     /// Each format's suffix the columns had when read, shaped (`format`).
     #[cfg(feature = "format")]
     suffixes: Vec<(SharedString, f32)>,
+    /// Each date form's widest text (`DateFormat::widest`), shaped if a
+    /// column had it when read (`format`), by `DateFormat::index`.
+    #[cfg(feature = "format")]
+    dates: [Option<f32>; 7],
 }
 
 impl Glyphs {
@@ -159,6 +163,8 @@ impl Glyphs {
             advances: format::Advances::new([Self::ESTIMATE; 15]),
             #[cfg(feature = "format")]
             suffixes: Vec::new(),
+            #[cfg(feature = "format")]
+            dates: [None; 7],
         }
     }
 
@@ -204,6 +210,16 @@ impl Glyphs {
                 suffixes.push((format.suffix.clone(), after - advances.width("0")));
             }
         }
+        // Each date form a column takes, its widest text shaped.
+        #[cfg(feature = "format")]
+        let mut dates = [None; 7];
+        #[cfg(feature = "format")]
+        for form in columns.iter().filter_map(TallTableColumn::taken_date) {
+            if dates[form.index()].is_none() {
+                dates[form.index()] =
+                    Some(shaped_width(form.widest().into(), &font, font_size, window));
+            }
+        }
         Self {
             font,
             font_size,
@@ -222,6 +238,8 @@ impl Glyphs {
             advances,
             #[cfg(feature = "format")]
             suffixes,
+            #[cfg(feature = "format")]
+            dates,
         }
     }
 
@@ -233,6 +251,27 @@ impl Glyphs {
             .iter()
             .filter_map(|column| Some(&column.format.as_ref()?.suffix))
             .any(|suffix| !self.suffixes.iter().any(|(known, _)| known == suffix))
+    }
+
+    /// Whether a date form of `columns` wasn't shaped when these were read
+    /// (`format`): as [`Glyphs::lacks_suffix`].
+    #[cfg(feature = "format")]
+    fn lacks_date(&self, columns: &[TallTableColumn]) -> bool {
+        columns
+            .iter()
+            .filter_map(TallTableColumn::taken_date)
+            .any(|form| self.dates[form.index()].is_none())
+    }
+
+    /// Each date form's widest text as shaped when read; before then (or
+    /// never read for it), at the widest number advance a character
+    /// (`format`).
+    #[cfg(feature = "format")]
+    fn date_px(&self) -> [f32; 7] {
+        crate::DateFormat::ALL.map(|form| {
+            self.dates[form.index()]
+                .unwrap_or(form.widest().chars().count() as f32 * self.number_px)
+        })
     }
 
     /// `suffix` as shaped when read; before then (or never read for it),
@@ -263,6 +302,8 @@ impl Glyphs {
             self.number_px,
             #[cfg(feature = "sort")]
             sort::room(self.arrow_px, sizes),
+            #[cfg(feature = "format")]
+            &self.date_px(),
             sizes,
         );
         // A numeric column's format, its suffix measured (`format`).
@@ -279,6 +320,10 @@ impl Glyphs {
                     #[cfg(test)]
                     control: format::Control::None,
                 });
+            // A date form its kind takes.
+            laid.date = column
+                .date
+                .and_then(|form| format::ColumnDate::new(form, column.kind()));
         }
         // Each column put at its place (`reorder`).
         #[cfg(feature = "reorder")]
@@ -699,6 +744,16 @@ pub enum TallTableEvent {
     /// counts the press.
     #[cfg(feature = "header-icon")]
     HeaderIconPressed(crate::HeaderIconPress),
+    /// A column with a date form drew a cell whose text doesn't read as a
+    /// date, as written (`format`): once a column each time its forms are
+    /// set (`set_columns`), at the first frame that draws one. `column` is
+    /// its index. The layout probe counts them a frame
+    /// (`ColumnProbe::as_written`).
+    #[cfg(feature = "format")]
+    DatesAsWritten {
+        /// The column's index in `set_columns`' list.
+        column: usize,
+    },
 }
 
 /// The table's paging and scrolling, for a host's stats.
@@ -846,6 +901,9 @@ pub struct TallTableState<D: TallTableDelegate> {
     /// The host's values under the body (`footer`).
     #[cfg(feature = "footer")]
     pub(crate) footer_state: footer::FooterState,
+    /// The dates drawn as written, and which columns were told (`format`).
+    #[cfg(feature = "format")]
+    pub(crate) date_state: date::DateState,
     /// The paint fixture's negative controls.
     #[cfg(all(test, feature = "custom-cells"))]
     pub(crate) paint_control: paint::Control,
@@ -985,6 +1043,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
             icon_state: header_icon::IconState::default(),
             #[cfg(feature = "footer")]
             footer_state: footer::FooterState::default(),
+            #[cfg(feature = "format")]
+            date_state: date::DateState::default(),
             #[cfg(all(test, feature = "custom-cells"))]
             paint_control: paint::Control::None,
             #[cfg(all(test, feature = "follow"))]
@@ -1271,9 +1331,13 @@ impl<D: TallTableDelegate> TallTableState<D> {
         // A suffix the glyphs didn't shape: read them again at the next
         // render, which lays the columns out by it (`format`).
         #[cfg(feature = "format")]
-        if self.glyphs.lacks_suffix(&self.column_info) {
+        if self.glyphs.lacks_suffix(&self.column_info) || self.glyphs.lacks_date(&self.column_info)
+        {
             self.glyphs.font_size = px(0.);
         }
+        // Each column's dates told again (`format`).
+        #[cfg(feature = "format")]
+        self.reset_as_written();
         #[cfg(feature = "resize")]
         {
             self.resizing = None;
@@ -2285,6 +2349,16 @@ impl<D: TallTableDelegate> TallTableState<D> {
             return None;
         }
         let exact = value.to_string();
+        // A date at its form opens it where its value isn't its period's
+        // start, or its paint cuts it (`format`): a period's start is only
+        // dressed. One drawn as written is judged as the base's text is.
+        #[cfg(feature = "format")]
+        if let Some(Some(date)) = laid_out.date.as_ref().and_then(|date| date.show(&value)) {
+            let cut =
+                self.text_width(date.text.into(), window) > laid_out.width - self.sizes().padding();
+            // A text that reads is short: no cap to cut it at.
+            return (!date.start || cut).then(|| exact.into());
+        }
         // A formatted text that fits opens it only where the format
         // rounded the value (`format`): one only dressed (`9.420`, `+0.37`)
         // opens none. A fallback is judged as the base's text is.
@@ -2688,6 +2762,9 @@ impl<D: TallTableDelegate> TallTableState<D> {
         let reduce_motion = cx.reduce_motion();
         #[cfg(all(feature = "live", feature = "custom-cells"))]
         let mut flash_drawn = false;
+        // Each column's cells drawn as written, its form set (`format`).
+        #[cfg(feature = "format")]
+        let mut as_written = vec![0; self.column_info.len()];
         {
             let theme = cx.theme();
             #[cfg(feature = "custom-cells")]
@@ -2901,22 +2978,34 @@ impl<D: TallTableDelegate> TallTableState<D> {
                             // A formatted text that fits, drawn whole
                             // (`format`), or the automatic format: a long
                             // text from its start alone.
+                            // A date at its form (`format`), cut at its end
+                            // as any text; one that doesn't read, counted.
                             #[cfg(feature = "format")]
-                            let (text, whole, was_bounded) = match self
-                                .glyphs
-                                .fit_format(column, sizes, page, index, source, &value)
-                            {
-                                Some(text) => (text, true, false),
-                                None => {
-                                    let bounded = self.bounded_text(column, &value, window, cx);
-                                    let was_bounded = bounded.is_some();
-                                    (
-                                        bounded.unwrap_or_else(|| shown_text(column, value)),
-                                        false,
-                                        was_bounded,
-                                    )
-                                }
-                            };
+                            let date = column.date.as_ref().and_then(|date| date.show(&value));
+                            #[cfg(feature = "format")]
+                            if matches!(date, Some(None)) {
+                                as_written[source] += 1;
+                            }
+                            #[cfg(feature = "format")]
+                            let (text, whole, was_bounded) =
+                                match date.flatten().map(|date| date.text).or_else(|| {
+                                    self.glyphs
+                                        .fit_format(column, sizes, page, index, source, &value)
+                                }) {
+                                    Some(text) => {
+                                        let whole = column.date.is_none();
+                                        (text, whole, false)
+                                    }
+                                    None => {
+                                        let bounded = self.bounded_text(column, &value, window, cx);
+                                        let was_bounded = bounded.is_some();
+                                        (
+                                            bounded.unwrap_or_else(|| shown_text(column, value)),
+                                            false,
+                                            was_bounded,
+                                        )
+                                    }
+                                };
                             #[cfg(not(feature = "format"))]
                             let bounded = self.bounded_text(column, &value, window, cx);
                             #[cfg(not(feature = "format"))]
@@ -3063,6 +3152,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
             !visible.is_empty() && loaded == visible.end - visible.start
         };
         self.track_filled(filled, cx);
+        #[cfg(feature = "format")]
+        self.note_as_written(as_written, cx);
         #[cfg(feature = "follow")]
         if filled {
             self.note_tail_drawn(visible.end, cx);
@@ -3113,6 +3204,11 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 cx.emit(TallTableEvent::Probe(probe));
             }
             let key = (self.body, self.layout_generation, gutter);
+            // The dates drawn as written changed (`format`).
+            #[cfg(feature = "format")]
+            if self.republish_as_written() {
+                self.published_layout = None;
+            }
             if self.published_layout != Some(key) {
                 self.published_layout = Some(key);
                 cx.emit(TallTableEvent::Layout(TallTableLayout {
@@ -3143,6 +3239,13 @@ impl<D: TallTableDelegate> TallTableState<D> {
                             index: column.index(_place),
                             #[cfg(feature = "hide")]
                             hidden: !column.shown(),
+                            #[cfg(feature = "format")]
+                            as_written: self
+                                .date_state
+                                .drawn
+                                .get(column.index(_place))
+                                .copied()
+                                .unwrap_or(0),
                         })
                         .collect(),
                     #[cfg(feature = "format")]
@@ -3849,6 +3952,10 @@ pub(crate) mod header_icon;
 #[cfg(feature = "footer")]
 pub(crate) mod footer;
 
+/// The dates drawn as written, counted and told (`format`).
+#[cfg(feature = "format")]
+pub(crate) mod date;
+
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings gpui-kit's `test` attribute, which shadows `#[test]`.
@@ -3872,6 +3979,8 @@ mod tests {
             budget: 21,
             #[cfg(feature = "format")]
             format: None,
+            #[cfg(feature = "format")]
+            date: None,
             #[cfg(feature = "reorder")]
             index: 0,
             #[cfg(feature = "hide")]

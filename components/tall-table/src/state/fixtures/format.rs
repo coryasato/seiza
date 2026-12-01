@@ -90,6 +90,7 @@ fn format_mismatches(control: Control) -> Vec<String> {
             kind,
             budget,
             format: Some(column_format.clone()),
+            date: None,
             #[cfg(feature = "reorder")]
             index: 0,
             #[cfg(feature = "hide")]

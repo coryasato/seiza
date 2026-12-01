@@ -473,6 +473,8 @@ fn the_arrows_in_each_state(cx: &mut TestAppContext) {
         &[TallTableColumn::new("plain", ColumnKind::Float)],
         8.4,
         0.0,
+        #[cfg(feature = "format")]
+        &[0.0; 7],
         Sizes::base(),
     );
     assert_eq!(plain, without[0].width);

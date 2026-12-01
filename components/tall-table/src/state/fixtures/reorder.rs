@@ -148,6 +148,8 @@ fn laid_out(widths: &[f32], hidden: &[usize]) -> Vec<LaidOutColumn> {
                 budget: 1,
                 #[cfg(feature = "format")]
                 format: None,
+                #[cfg(feature = "format")]
+                date: None,
                 index,
                 #[cfg(feature = "hide")]
                 hidden: hidden.contains(&index),

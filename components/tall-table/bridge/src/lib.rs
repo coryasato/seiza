@@ -541,7 +541,8 @@ pub mod js {
     /// With `header-icon`, also `icon`: its badge's box, the same shape.
     /// With `reorder`, also `index`: the column's index (the list is in
     /// drawn order, each at its place). With `hide`, also `hidden`: laid
-    /// out at width 0 and drawn nowhere.
+    /// out at width 0 and drawn nowhere. With `format`, also `asWritten`:
+    /// its cells the frame drew as written, with a date form.
     pub fn columns(columns: &[ColumnProbe]) -> JsValue {
         let list: Array = columns
             .iter()
@@ -578,6 +579,8 @@ pub mod js {
                 set(&object, "index", number(column.index as f64));
                 #[cfg(feature = "hide")]
                 set(&object, "hidden", column.hidden.into());
+                #[cfg(feature = "format")]
+                set(&object, "asWritten", number(column.as_written as f64));
                 JsValue::from(object)
             })
             .collect();

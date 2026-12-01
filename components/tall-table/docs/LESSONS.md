@@ -1038,3 +1038,13 @@ Results: [`perf/results/2026-11-17-late-frames.md`](../perf/results/2026-11-17-l
 - **A date reaches the table as text, not a value.** The ask read as `format`'s sibling, but a number's format works on an `f64` the table holds, and a date is a `CellValue::Text` the source wrote. Which of a value or a text the table holds decides what a format can be: here, a reading of the source's text, with ISO 8601's order as the contract.
 - **The ask's list wasn't Tycho's list.** It named year, quarter, month, and a day; Tycho groups by week too. Read the asking app's code for what it makes, not only its ask.
 - **Infinity may already read as a date.** DuckDB stores `DATE 'infinity'` as `i32::MAX` days, which the DuckDB source would write as a date in the year 5881580: a strict reading accepts it. To be checked in part B against DuckDB itself; if so, it's the engine's to write.
+
+## M28: a date's format (part B, 2026-12-01)
+
+**Results:** [`perf/results/2026-12-01-m28-b.md`](../perf/results/2026-12-01-m28-b.md) (the base's bytes against M28's parent, its symbols, the native runs).
+
+**Surprises:**
+- **A form's width cuts every text drawn as written.** The column is as wide as `2025-03`, so `2025-02-30` drawn as written is cut to `2025-0…`, and its tooltip opens by the base's rule, with the exact text. That's the right outcome (the cut says something's off, the tooltip says what), but it means a column of mostly unreadable texts reads as a column of cut ones: `DatesAsWritten` is how a host tells the difference.
+- **The layout probe is published only when the layout changes.** A per-frame count on it (`as_written`) would have gone stale on the first scroll; the probe is now published again when a count changes. A count a frame belongs on whatever is published each frame, or makes its carrier republish.
+- **DuckDB writes a BC timestamp's ` (BC)` after its date, not its time** (`0044-03-15 (BC) 09:30:00.5`, native DuckDB 1.4.5). Part A's research put it at the end, from DuckDB's text for a date alone; the code review doubted it and one query settled it. A source's text format is read from the source, for each type it writes.
+- **Infinity is a date in the DuckDB source.** Native DuckDB 1.4.5 stores `DATE 'infinity'` as `i32::MAX` days, and the source writes dates from their days, so it reaches the table as `5881580-07-11` and reads. The table can't tell; it's the engine's to write (its README, "Limits").

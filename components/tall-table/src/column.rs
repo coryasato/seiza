@@ -49,6 +49,9 @@ pub struct TallTableColumn {
     /// How its numbers are written (`format`); `None` for the automatic.
     #[cfg(feature = "format")]
     pub(crate) format: Option<crate::NumberFormat>,
+    /// The period its dates are shown as (`format`); `None` for their text.
+    #[cfg(feature = "format")]
+    pub(crate) date: Option<crate::DateFormat>,
     /// Whether a drag of its header can move it (`reorder`).
     #[cfg(feature = "reorder")]
     pub(crate) movable: bool,
@@ -99,6 +102,8 @@ impl TallTableColumn {
             sortable: false,
             #[cfg(feature = "format")]
             format: None,
+            #[cfg(feature = "format")]
+            date: None,
             #[cfg(feature = "reorder")]
             movable: true,
             #[cfg(feature = "group-headers")]
@@ -127,6 +132,13 @@ impl TallTableColumn {
     #[cfg(feature = "header-icon")]
     pub fn header_icon(&self) -> Option<&crate::HeaderIcon> {
         self.icon.as_ref()
+    }
+
+    /// Its date form, if its kind takes it (`format`).
+    #[cfg(feature = "format")]
+    pub(crate) fn taken_date(&self) -> Option<crate::DateFormat> {
+        self.date
+            .filter(|form| crate::DateFormat::for_kind(self.kind).contains(form))
     }
 
     /// Whether its header has an icon to draw (`header-icon`): one set,
@@ -184,6 +196,19 @@ impl TallTableColumn {
     pub fn format(self, format: crate::NumberFormat) -> Self {
         Self {
             format: Some(format),
+            ..self
+        }
+    }
+
+    /// The period its dates are shown as (`format`), read from the source's
+    /// ISO text (`2025-03-14`, `2025-03-14 09:30:15 UTC`): a form its kind
+    /// takes ([`DateFormat::for_kind`](crate::DateFormat::for_kind)), else
+    /// ignored. A text that doesn't read is drawn as written, and
+    /// `TallTableEvent::DatesAsWritten` says so once.
+    #[cfg(feature = "format")]
+    pub fn date(self, form: crate::DateFormat) -> Self {
+        Self {
+            date: Some(form),
             ..self
         }
     }
@@ -305,6 +330,13 @@ impl TallTableColumn {
         self.format.as_ref()
     }
 
+    /// The period its dates are shown as (`format`), as set: `None` for
+    /// their text. A form its kind doesn't take is kept here and ignored.
+    #[cfg(feature = "format")]
+    pub fn date_format(&self) -> Option<crate::DateFormat> {
+        self.date
+    }
+
     /// Its name: the header's text.
     pub fn name(&self) -> &SharedString {
         &self.name
@@ -386,6 +418,9 @@ pub(crate) struct LaidOutColumn {
     /// Its format, its suffix measured (`format`; a numeric column's only).
     #[cfg(feature = "format")]
     pub(crate) format: Option<crate::format::ColumnFormat>,
+    /// Its date form, one its kind takes (`format`).
+    #[cfg(feature = "format")]
+    pub(crate) date: Option<crate::format::ColumnDate>,
     /// Its index in `set_columns`' list, which a page reads it by
     /// (`reorder`): set by [`in_order`].
     #[cfg(feature = "reorder")]
@@ -511,6 +546,7 @@ fn column_layout(
     column: &TallTableColumn,
     number_px: f32,
     #[cfg(feature = "sort")] sort_room: f32,
+    #[cfg(feature = "format")] date_px: &[f32; 7],
     sizes: Sizes,
 ) -> (f32, CellKind) {
     let digits = |chars: f32| digits_width(chars, number_px, sizes.padding());
@@ -522,6 +558,13 @@ fn column_layout(
         ColumnKind::Decimal => (sizes.scaled(120.0), CellKind::Decimal),
         ColumnKind::Timestamp => (sizes.scaled(184.0), CellKind::Text),
         ColumnKind::Text => (sizes.scaled(200.0), CellKind::Text),
+    };
+    // A date form's widest text, shaped, the padding, and a pixel
+    // (`format`).
+    #[cfg(feature = "format")]
+    let width = match column.taken_date() {
+        Some(form) => (date_px[form.index()] + sizes.padding() + 1.0).ceil(),
+        None => width,
     };
     #[cfg(any(feature = "resize", feature = "density"))]
     if let Some(set) = column.set_width(sizes) {
@@ -549,6 +592,7 @@ pub(crate) fn layout_columns(
     columns: &[TallTableColumn],
     number_px: f32,
     #[cfg(feature = "sort")] sort_room: f32,
+    #[cfg(feature = "format")] date_px: &[f32; 7],
     sizes: Sizes,
 ) -> (Vec<LaidOutColumn>, f32) {
     let mut x = 0.0;
@@ -560,6 +604,8 @@ pub(crate) fn layout_columns(
                 number_px,
                 #[cfg(feature = "sort")]
                 sort_room,
+                #[cfg(feature = "format")]
+                date_px,
                 sizes,
             );
             // At no width, its budget its width's (`hide`).
@@ -579,6 +625,8 @@ pub(crate) fn layout_columns(
                 budget,
                 #[cfg(feature = "format")]
                 format: None,
+                #[cfg(feature = "format")]
+                date: None,
                 // Set by `in_order`, which every layout with the feature
                 // goes through.
                 #[cfg(feature = "reorder")]
@@ -635,6 +683,8 @@ mod tests {
                 8.4,
                 #[cfg(feature = "sort")]
                 30.0,
+                #[cfg(feature = "format")]
+                &[0.0; 7],
                 Sizes::base(),
             )
             .0[0]
@@ -655,6 +705,8 @@ mod tests {
                 8.4,
                 #[cfg(feature = "sort")]
                 18.0,
+                #[cfg(feature = "format")]
+                &[0.0; 7],
                 Sizes::base(),
             )
             .0[0]
@@ -679,7 +731,16 @@ mod tests {
     #[test]
     fn a_sortable_name_counts_its_arrow() {
         let width = |column: TallTableColumn| {
-            layout_columns(&[column], 8.4, 18.0, Sizes::base()).0[0].width
+            layout_columns(
+                &[column],
+                8.4,
+                18.0,
+                #[cfg(feature = "format")]
+                &[0.0; 7],
+                Sizes::base(),
+            )
+            .0[0]
+                .width
         };
         let name = "a long column name";
         assert_eq!(width(TallTableColumn::new(name, ColumnKind::Float)), 159.0);

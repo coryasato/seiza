@@ -94,6 +94,8 @@ fn mismatches(control: Option<&str>) -> Vec<String> {
             number_px,
             #[cfg(feature = "sort")]
             0.0,
+            #[cfg(feature = "format")]
+            &[0.0; 7],
             sizes,
         );
         let view_height = case["view_height"].as_f64().expect("view_height") as f32;

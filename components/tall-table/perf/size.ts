@@ -60,8 +60,9 @@ const FEATURES: Record<string, string | string[]> = {
   pin: ['seiza_tall_table3pin', 'seiza_tall_table5state3pin'],
   // Density: the lengths' module and the state's `density` module.
   density: ['seiza_tall_table7density', 'seiza_tall_table5state7density'],
-  // Formatting: the format's own module, beside the automatic format.
-  format: 'seiza_tall_table6format6number',
+  // Formatting: a number's format module, beside the automatic format, and
+  // a date's form: its module and the state's `date` module.
+  format: ['seiza_tall_table6format6number', 'seiza_tall_table6format4date', 'seiza_tall_table5state4date'],
   // Reordering: the move's rules and the state's `reorder` module.
   reorder: ['seiza_tall_table7reorder', 'seiza_tall_table5state7reorder', 'seiza_tall_table5state3hit'],
   // Clicks: the state's `click` module (the pure one's count inlines), and

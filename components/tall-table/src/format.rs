@@ -126,6 +126,16 @@ pub(crate) use number::{Advances, ColumnFormat, FORMAT_CHARS};
 #[cfg(feature = "format")]
 pub use number::{NumberFormat, Sign};
 
+/// A date column's form (`format`): `date.rs`.
+#[cfg(feature = "format")]
+mod date;
+#[cfg(feature = "format")]
+pub(crate) use date::ColumnDate;
+#[cfg(all(feature = "format", test))]
+pub(crate) use date::DateControl;
+#[cfg(feature = "format")]
+pub use date::DateFormat;
+
 /// A number column's shown text set by its host (`format`): fixed
 /// decimals, a sign, grouping, a suffix (`docs/DECISIONS.md`, "Features",
 /// 2026-11-04). A text that doesn't fit its cell falls back to the

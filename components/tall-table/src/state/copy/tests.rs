@@ -578,6 +578,37 @@ fn a_formatted_columns_copy_is_the_exact_value(cx: &mut TestAppContext) {
     );
 }
 
+/// A date column's copy is its exact text, not its form's (`format`).
+#[cfg(feature = "format")]
+#[gpui_kit::test]
+fn a_date_columns_copy_is_the_exact_text(cx: &mut TestAppContext) {
+    fn dated(row: u64, column: usize, _: u64) -> CellValue<'static> {
+        match column {
+            1 => CellValue::Text(format!("2025-03-{:02}", row + 14).into()),
+            _ => CellValue::Text("x".into()),
+        }
+    }
+    let mut columns = columns(3, ColumnKind::Text);
+    columns[1] = TallTableColumn::new("day", ColumnKind::Date).date(crate::DateFormat::Month);
+    let mut sheet = Sheet::open(cx, columns, 1000, paging(), dated);
+    // The control: row 0 is drawn at its form.
+    let drawn = sheet.read(|table| {
+        table
+            .drawn_text
+            .borrow()
+            .iter()
+            .find(|text| text.row == 0 && text.column == 1)
+            .map(|text| text.text.clone())
+    });
+    assert_eq!(drawn.as_deref(), Some("2025-03"));
+    sheet.select(cells((0, 1), (1, 1)));
+    sheet.copy();
+    assert_eq!(
+        Sheet::text_of(&sheet.take_copies()),
+        "2025-03-14\n2025-03-15"
+    );
+}
+
 /// The README's promise ("Header groups", with `copy`): the header line is
 /// the column names alone, one line, no group rows.
 #[cfg(feature = "group-headers")]

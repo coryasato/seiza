@@ -1,5 +1,5 @@
 {
-  "about": "Cell text: each float column's budget as the GPUI contender laid it out (its ColumnProbe); values from the data file with the exact text and the shown text the contender drew (cells, written by apps/observatory/perf/cell-fixture.ts); synthetic values the same columns round (rounding, kept by it); with resize, GPUI's widest number advance (number_px) and widths with the budgets they give (resize, both kept by it); with format, the characters' advances and formatted cases (format, kept by it); a TIMESTAMP's text as live tail draws it (timestamp_text, hand-written, kept by it); and each scenario but the asteroids its own columns and cells, drawn at its default stop (scenarios; a file of text alone, every column as text). See README.md.",
+  "about": "Cell text: each float column's budget as the GPUI contender laid it out (its ColumnProbe); values from the data file with the exact text and the shown text the contender drew (cells, written by apps/observatory/perf/cell-fixture.ts); synthetic values the same columns round (rounding, kept by it); with resize, GPUI's widest number advance (number_px) and widths with the budgets they give (resize, both kept by it); with format, the characters' advances and formatted cases (format, kept by it) and a date column's forms (dates, hand-written, kept by it); a TIMESTAMP's text as live tail draws it (timestamp_text, hand-written, kept by it); and each scenario but the asteroids its own columns and cells, drawn at its default stop (scenarios; a file of text alone, every column as text). See README.md.",
   "source": {
     "file": "apps/observatory/data/asteroids.parquet",
     "sha256": "805f18fafcd1f299fbf9ca488d85076a0600a36ba01892f401dd40db6dda0528",
@@ -2584,6 +2584,524 @@
         "fallback": false,
         "rounded": false,
         "why": "the canvas's Volume"
+      }
+    ]
+  },
+  "dates": {
+    "about": "A date column's forms (format): a form (year, quarter, month, week, day, minute, second), a kind (date, timestamp, or text), the source's text (null for NULL) → the shown text, whether it's drawn as written (a text that doesn't read; counted, and DatesAsWritten told), and whether the tooltip opens in a cell wide enough for it (a form's value not its period's start). Run natively; no observatory level asks for it. See README.md.",
+    "cases": [
+      {
+        "form": "year",
+        "kind": "date",
+        "text": "2025-01-01",
+        "shown": "2025",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a year's start: only dressed, no tooltip"
+      },
+      {
+        "form": "year",
+        "kind": "date",
+        "text": "2025-03-15",
+        "shown": "2025",
+        "as_written": false,
+        "tooltip": true,
+        "why": "mid-year: the year, the exact text in the tooltip"
+      },
+      {
+        "form": "quarter",
+        "kind": "date",
+        "text": "2025-04-01",
+        "shown": "2025 Q2",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a quarter's start, by its month (day 91 of the year)"
+      },
+      {
+        "form": "quarter",
+        "kind": "date",
+        "text": "2025-08-20",
+        "shown": "2025 Q3",
+        "as_written": false,
+        "tooltip": true,
+        "why": "mid-quarter"
+      },
+      {
+        "form": "quarter",
+        "kind": "date",
+        "text": "2025-12-31",
+        "shown": "2025 Q4",
+        "as_written": false,
+        "tooltip": true,
+        "why": "the year's last day"
+      },
+      {
+        "form": "month",
+        "kind": "date",
+        "text": "2025-03-01",
+        "shown": "2025-03",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a month's start"
+      },
+      {
+        "form": "month",
+        "kind": "date",
+        "text": "2025-03-14",
+        "shown": "2025-03",
+        "as_written": false,
+        "tooltip": true,
+        "why": "mid-month"
+      },
+      {
+        "form": "week",
+        "kind": "date",
+        "text": "2025-03-10",
+        "shown": "2025-W11",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a Monday: the week's start"
+      },
+      {
+        "form": "week",
+        "kind": "date",
+        "text": "2025-03-14",
+        "shown": "2025-W11",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a Friday in the same week"
+      },
+      {
+        "form": "week",
+        "kind": "date",
+        "text": "2024-12-30",
+        "shown": "2025-W01",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a Monday in December in the next year's first week: the ISO week-year"
+      },
+      {
+        "form": "week",
+        "kind": "date",
+        "text": "2021-01-03",
+        "shown": "2020-W53",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a Sunday in January in the year before's 53rd week"
+      },
+      {
+        "form": "week",
+        "kind": "date",
+        "text": "2027-01-01",
+        "shown": "2026-W53",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a Friday on January 1: the year before's week"
+      },
+      {
+        "form": "month",
+        "kind": "date",
+        "text": "2024-02-29",
+        "shown": "2024-02",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a leap day reads"
+      },
+      {
+        "form": "month",
+        "kind": "date",
+        "text": "2025-02-29",
+        "shown": "2025-02-29",
+        "as_written": true,
+        "tooltip": false,
+        "why": "no leap day in 2025: drawn as written"
+      },
+      {
+        "form": "month",
+        "kind": "date",
+        "text": "2025-02-30",
+        "shown": "2025-02-30",
+        "as_written": true,
+        "tooltip": false,
+        "why": "a day past its month: drawn as written, never a wrong period"
+      },
+      {
+        "form": "month",
+        "kind": "date",
+        "text": "2025-13-01",
+        "shown": "2025-13-01",
+        "as_written": true,
+        "tooltip": false,
+        "why": "a 13th month: drawn as written"
+      },
+      {
+        "form": "month",
+        "kind": "date",
+        "text": "2025-3-14",
+        "shown": "2025-3-14",
+        "as_written": true,
+        "tooltip": false,
+        "why": "a month of one digit: drawn as written"
+      },
+      {
+        "form": "year",
+        "kind": "date",
+        "text": "infinity",
+        "shown": "infinity",
+        "as_written": true,
+        "tooltip": false,
+        "why": "DuckDB's infinity: drawn as written"
+      },
+      {
+        "form": "year",
+        "kind": "date",
+        "text": "-infinity",
+        "shown": "-infinity",
+        "as_written": true,
+        "tooltip": false,
+        "why": "and its negative"
+      },
+      {
+        "form": "year",
+        "kind": "date",
+        "text": "12025-06-01",
+        "shown": "12025",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a year past 9999, copied as written"
+      },
+      {
+        "form": "year",
+        "kind": "date",
+        "text": "-044-03-15",
+        "shown": "-044",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a negative (astronomical) year, its sign and digits as written, never re-padded"
+      },
+      {
+        "form": "week",
+        "kind": "date",
+        "text": "-044-03-15",
+        "shown": "-044-W11",
+        "as_written": false,
+        "tooltip": true,
+        "why": "its ISO week, counted on the astronomical year"
+      },
+      {
+        "form": "year",
+        "kind": "date",
+        "text": "0044-03-15 (BC)",
+        "shown": "0044 (BC)",
+        "as_written": false,
+        "tooltip": true,
+        "why": "DuckDB's BC text: its (BC) kept after the form"
+      },
+      {
+        "form": "month",
+        "kind": "date",
+        "text": "0044-03-01 (BC)",
+        "shown": "0044-03 (BC)",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a BC month's start"
+      },
+      {
+        "form": "week",
+        "kind": "date",
+        "text": "0044-03-15 (BC)",
+        "shown": "0044-W11 (BC)",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a BC week, counted on the astronomical year (-43)"
+      },
+      {
+        "form": "year",
+        "kind": "date",
+        "text": "025-01-01",
+        "shown": "025-01-01",
+        "as_written": true,
+        "tooltip": false,
+        "why": "a year of three characters: drawn as written"
+      },
+      {
+        "form": "month",
+        "kind": "date",
+        "text": "2025-03-14 09:30:15",
+        "shown": "2025-03-14 09:30:15",
+        "as_written": true,
+        "tooltip": false,
+        "why": "a timestamp's text in a date column: drawn as written"
+      },
+      {
+        "form": "year",
+        "kind": "timestamp",
+        "text": "2025-01-01 00:00:00",
+        "shown": "2025",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a timestamp at its year's start"
+      },
+      {
+        "form": "year",
+        "kind": "timestamp",
+        "text": "2025-01-01 00:00:01",
+        "shown": "2025",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a second past the year's start"
+      },
+      {
+        "form": "day",
+        "kind": "timestamp",
+        "text": "2025-03-14 00:00:00",
+        "shown": "2025-03-14",
+        "as_written": false,
+        "tooltip": false,
+        "why": "midnight: the day's start"
+      },
+      {
+        "form": "day",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:15",
+        "shown": "2025-03-14",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a time: the tooltip"
+      },
+      {
+        "form": "day",
+        "kind": "timestamp",
+        "text": "2025-03-14 00:00:00.000001",
+        "shown": "2025-03-14",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a fraction past midnight isn't the day's start"
+      },
+      {
+        "form": "day",
+        "kind": "timestamp",
+        "text": "2025-03-14 00:00:00.000",
+        "shown": "2025-03-14",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a fraction of zeros is"
+      },
+      {
+        "form": "day",
+        "kind": "timestamp",
+        "text": "2025-03-14 00:00:00 UTC",
+        "shown": "2025-03-14",
+        "as_written": false,
+        "tooltip": false,
+        "why": "Day drops the zone, and a dropped zone doesn't open the tooltip"
+      },
+      {
+        "form": "day",
+        "kind": "timestamp",
+        "text": "2025-03-14",
+        "shown": "2025-03-14",
+        "as_written": true,
+        "tooltip": false,
+        "why": "a date's text in a timestamp column: no time, drawn as written"
+      },
+      {
+        "form": "minute",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:00",
+        "shown": "2025-03-14 09:30",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a minute's start"
+      },
+      {
+        "form": "minute",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:15",
+        "shown": "2025-03-14 09:30",
+        "as_written": false,
+        "tooltip": true,
+        "why": "seconds dropped: the tooltip"
+      },
+      {
+        "form": "minute",
+        "kind": "timestamp",
+        "text": "2025-03-14T09:30:00",
+        "shown": "2025-03-14 09:30",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a T separator reads, the form writes a space"
+      },
+      {
+        "form": "minute",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:00 UTC",
+        "shown": "2025-03-14 09:30 UTC",
+        "as_written": false,
+        "tooltip": false,
+        "why": "Minute keeps the zone as written"
+      },
+      {
+        "form": "minute",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30",
+        "shown": "2025-03-14 09:30",
+        "as_written": false,
+        "tooltip": false,
+        "why": "no seconds (HH:MM) reads"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30",
+        "shown": "2025-03-14 09:30:00",
+        "as_written": false,
+        "tooltip": false,
+        "why": "Second on HH:MM writes :00"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:15",
+        "shown": "2025-03-14 09:30:15",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a second's start"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:15.123",
+        "shown": "2025-03-14 09:30:15",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a fraction of 3 digits dropped: the tooltip"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:15.123456789",
+        "shown": "2025-03-14 09:30:15",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a fraction of 9 digits"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:15.1234567890",
+        "shown": "2025-03-14 09:30:15.1234567890",
+        "as_written": true,
+        "tooltip": false,
+        "why": "a fraction of 10 digits: drawn as written"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:15Z",
+        "shown": "2025-03-14 09:30:15Z",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a Z zone kept"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:15+01",
+        "shown": "2025-03-14 09:30:15+01",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a ±HH zone kept"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:15-0530",
+        "shown": "2025-03-14 09:30:15-0530",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a ±HHMM zone kept"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:15.5+05:30",
+        "shown": "2025-03-14 09:30:15+05:30",
+        "as_written": false,
+        "tooltip": true,
+        "why": "a ±HH:MM zone kept after the time, the fraction dropped"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "2025-03-14 09:30:15 CET",
+        "shown": "2025-03-14 09:30:15 CET",
+        "as_written": true,
+        "tooltip": false,
+        "why": "a zone name: drawn as written"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "2025-03-14 24:00:00",
+        "shown": "2025-03-14 24:00:00",
+        "as_written": true,
+        "tooltip": false,
+        "why": "hour 24: drawn as written"
+      },
+      {
+        "form": "minute",
+        "kind": "timestamp",
+        "text": "0044-03-15 (BC) 09:30:00",
+        "shown": "0044-03-15 (BC) 09:30",
+        "as_written": false,
+        "tooltip": false,
+        "why": "DuckDB's BC timestamp: (BC) after the date, before the time, kept there"
+      },
+      {
+        "form": "second",
+        "kind": "timestamp",
+        "text": "0044-03-15 (BC) 09:30:00.5-07:52",
+        "shown": "0044-03-15 (BC) 09:30:00-07:52",
+        "as_written": false,
+        "tooltip": true,
+        "why": "and with a fraction and a zone, as DuckDB writes a TIMESTAMPTZ: the zone after the time"
+      },
+      {
+        "form": "minute",
+        "kind": "timestamp",
+        "text": "0044-03-15 09:30:00 (BC)",
+        "shown": "0044-03-15 09:30:00 (BC)",
+        "as_written": true,
+        "tooltip": false,
+        "why": "(BC) after the time isn't a shape DuckDB writes: drawn as written"
+      },
+      {
+        "form": "day",
+        "kind": "date",
+        "text": "2025-03-14",
+        "shown": "2025-03-14",
+        "as_written": false,
+        "tooltip": false,
+        "why": "Day on a date column: a form the kind doesn't take, ignored (drawn as the base)"
+      },
+      {
+        "form": "year",
+        "kind": "text",
+        "text": "2025-03-14",
+        "shown": "2025-03-14",
+        "as_written": false,
+        "tooltip": false,
+        "why": "a text column: no form taken, drawn as the base"
+      },
+      {
+        "form": "month",
+        "kind": "date",
+        "text": null,
+        "shown": "NULL",
+        "as_written": false,
+        "tooltip": false,
+        "why": "NULL is NULL, never counted"
       }
     ]
   },

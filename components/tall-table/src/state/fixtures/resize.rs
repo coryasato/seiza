@@ -41,6 +41,8 @@ fn resize_mismatches(skew: isize, column: fn(f32) -> TallTableColumn) -> Vec<Str
             number_px,
             #[cfg(feature = "sort")]
             0.0,
+            #[cfg(feature = "format")]
+            &[0.0; 7],
             Sizes::base(),
         );
         let mut column = columns.remove(0);
@@ -99,6 +101,8 @@ fn resize_fixture_number_px_gives_the_budgets() {
             number_px,
             #[cfg(feature = "sort")]
             0.0,
+            #[cfg(feature = "format")]
+            &[0.0; 7],
             Sizes::base(),
         );
         assert_eq!(
@@ -139,6 +143,8 @@ fn a_kind_width_until_set() {
             8.4,
             #[cfg(feature = "sort")]
             0.0,
+            #[cfg(feature = "format")]
+            &[0.0; 7],
             Sizes::base(),
         )
         .0[0]

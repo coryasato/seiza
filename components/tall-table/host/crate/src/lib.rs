@@ -51,9 +51,10 @@
 //! size, and every float column's width (by default 18,11,56, the dense
 //! setting; `?density=30,14` the base's numbers, the kind widths kept), and
 //! with `?perf` the scripts get the table's `set_density`. With `format`,
-//! every float column is formatted (2 decimals, `Sign::Always`, grouping)
-//! and the narrow shape's `spkid` grouped (`rows::with_format`), a page
-//! answering 3 decimals on every fourth row of the source; `?format=off`
+//! every float column is formatted (2 decimals, `Sign::Always`, grouping),
+//! the narrow shape's `spkid` grouped and its `first_obs` at Month
+//! (`rows::with_format`), a page answering 3 decimals on every fourth row
+//! of the source; `?format=off`
 //! builds the feature with no column formatted. With `reorder`, every
 //! column is movable, `?order=reverse` draws them reversed from the first
 //! frame, each order is published, and with `?perf` the scripts get a

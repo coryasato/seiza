@@ -137,9 +137,15 @@ impl<D: TallTableDelegate> TallTableState<D> {
         self.footer_state.values.as_ref()?.get(column.index(place))
     }
 
-    /// What a footer value shows, and whether it's drawn whole (`format`'s
-    /// fitted text, which has no page of its own decimals).
+    /// What a footer value shows, and whether it's a format's text
+    /// (`format`'s fitted number, which has no page of its own decimals, or
+    /// a date at its form): never drawn from the value's start.
     fn footer_text(&self, column: &LaidOutColumn, value: &CellValue<'_>) -> (String, bool) {
+        // A date at its form, cut at its end as any text (`format`).
+        #[cfg(feature = "format")]
+        if let Some(Some(date)) = column.date.as_ref().and_then(|date| date.show(value)) {
+            return (date.text, true);
+        }
         #[cfg(feature = "format")]
         if let Some(text) = column.format.as_ref().and_then(|format| {
             format.fit(
@@ -178,6 +184,13 @@ impl<D: TallTableDelegate> TallTableState<D> {
         let (fitted, whole) = self.footer_text(column, value);
         #[cfg(not(feature = "format"))]
         let _ = whole;
+        // A date at its form: its text, judged by its period (`format`).
+        #[cfg(feature = "format")]
+        let date = column
+            .date
+            .as_ref()
+            .and_then(|date| date.show(value))
+            .flatten();
         // A formatted text is fitted by the cells' regular measures and
         // drawn at weight 500, so it's shaped in the footer's font here as
         // its paint cuts it (`render_footer`).
@@ -200,6 +213,10 @@ impl<D: TallTableDelegate> TallTableState<D> {
             .width;
         let wide = f32::from(width) > column.width - self.sizes().padding();
         // A formatted text opens where it rounded or its paint cut it.
+        #[cfg(feature = "format")]
+        if let Some(date) = date {
+            return (!date.start || wide).then(|| clipped(exact));
+        }
         #[cfg(feature = "format")]
         if whole {
             let rounded = column

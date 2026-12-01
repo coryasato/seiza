@@ -68,6 +68,11 @@ mod density;
 #[cfg(feature = "format")]
 mod format;
 
+/// `format`'s date forms: `cells.json`'s `dates` section and its
+/// controls, and date columns drawn in a window.
+#[cfg(feature = "format")]
+mod dates;
+
 /// `reorder`: `fixtures/reorder.json` and its controls, and the order drawn
 /// and driven in a window.
 #[cfg(feature = "reorder")]
@@ -852,6 +857,8 @@ fn cell_mismatches(skew: isize, exact: fn(f64) -> String, text: fn(&str) -> Stri
                 budget,
                 #[cfg(feature = "format")]
                 format: None,
+                #[cfg(feature = "format")]
+                date: None,
                 #[cfg(feature = "reorder")]
                 index: 0,
                 #[cfg(feature = "hide")]

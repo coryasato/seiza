@@ -227,6 +227,10 @@ pub struct ColumnProbe {
     /// edge of the column before it, and drawn nowhere.
     #[cfg(feature = "hide")]
     pub hidden: bool,
+    /// Its cells the frame drew as written (`format`): with a date form,
+    /// those whose text doesn't read as a date.
+    #[cfg(feature = "format")]
+    pub as_written: usize,
 }
 
 /// A drawn cell's value and the text handed to GPUI for it (which GPUI may
