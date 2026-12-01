@@ -1048,3 +1048,11 @@ Results: [`perf/results/2026-11-17-late-frames.md`](../perf/results/2026-11-17-l
 - **The layout probe is published only when the layout changes.** A per-frame count on it (`as_written`) would have gone stale on the first scroll; the probe is now published again when a count changes. A count a frame belongs on whatever is published each frame, or makes its carrier republish.
 - **DuckDB writes a BC timestamp's ` (BC)` after its date, not its time** (`0044-03-15 (BC) 09:30:00.5`, native DuckDB 1.4.5). Part A's research put it at the end, from DuckDB's text for a date alone; the code review doubted it and one query settled it. A source's text format is read from the source, for each type it writes.
 - **Infinity is a date in the DuckDB source.** Native DuckDB 1.4.5 stores `DATE 'infinity'` as `i32::MAX` days, and the source writes dates from their days, so it reaches the table as `5881580-07-11` and reads. The table can't tell; it's the engine's to write (its README, "Limits").
+
+## M28: a date's format (part C, 2026-12-01)
+
+**Results:** [`perf/results/2026-12-01-m28-c.md`](../perf/results/2026-12-01-m28-c.md) (the date forms' bytes in the bare host and every app that builds `format`, frame work at Month, the smoke check in three browsers).
+
+**Surprises:**
+- **The spec's measurement would have read nothing.** The narrow shape's one date is its last column, and at 1440 px it's past the view's right edge: a scroll from the left never draws it. A frame reading of a column checks that the column is on screen (the results' `cells` per frame against the rows × the columns it should draw) before it's specced; `perf --at-end` now reads the narrow shape at its sideways end.
+- **A feature's code reaches every app that builds its Cargo feature, set or not.** The date forms are ~7.2 KiB after wasm-opt in Tycho, Kirkwood, and three observatory levels, none of which sets a form: a column's form is read at run time, so the optimizer can't strip it. A feature folded into another (here, into `format`) costs every build of that one; part A chose it knowing the hosts (Tycho turns `format` on), but the bytes in the observatory's levels and Kirkwood were read only here.

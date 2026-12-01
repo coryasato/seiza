@@ -67,8 +67,13 @@
 //
 // Built with `format`, every float column formatted (2 decimals, 3 on
 // every fourth row, a `+` on a rise, grouped) and the narrow shape's
-// `spkid` grouped (the host's), or with `--format off` none (`?format=off`:
-// the control that splits the code's cost from the drawing's).
+// `spkid` grouped and its `first_obs` at Month (the host's), or with
+// `--format off` none (`?format=off`: the control that splits the code's
+// cost from the drawing's).
+//
+// With `--at-end` (narrow only), the scroll and the fling each start
+// scrolled to the sideways end, so the last column, `first_obs` (past the
+// 1440 px view at open), is drawn in every frame: the date's reading.
 //
 // Built with `hide`, `--hidden <n>` hides every `n`th column from the first
 // frame (`?hidden=<n>`, 2 or more: 2 hides every other one, so half the wide shape's
@@ -160,7 +165,7 @@
 //          [--profile reference|throttled] [--cells <style>] [--pin <n>]
 //          [--density <row>,<text>[,<width>]] [--format off] [--order reverse]
 //          [--groups 0] [--hidden <n>] [--find <term>] [--popover <chars>]
-//          [--cue built|faded|all] [--icons off] [--footer off] [--label <name>]
+//          [--cue built|faded|all] [--icons off] [--footer off] [--at-end] [--label <name>]
 // --label writes perf/results/<date>-<label>.json. Run `just tall-table build` first.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -202,6 +207,12 @@ const densityRow = (() => {
 })();
 const FORMAT = features.includes('format');
 const FORMAT_OPTION = option('format');
+/** `--at-end`: the narrow shape's scroll and fling each run scrolled to the
+ *  sideways end, so its last column (`first_obs`, the host's date: past the
+ *  1440 px view at open) is drawn in every frame. Narrow only: the wide
+ *  shape's sideways fling starts at the left. */
+const AT_END = process.argv.includes('--at-end');
+if (AT_END && shapes.includes('wide')) throw new Error('--at-end is the narrow shape\'s: pass --shape narrow');
 if (FORMAT_OPTION !== undefined && !FORMAT) throw new Error('--format needs the host built with format: `just tall-table build format`');
 if (FORMAT_OPTION !== undefined && FORMAT_OPTION !== 'off') throw new Error(`--format ${FORMAT_OPTION}: only \`off\` (the control)`);
 const REORDER = features.includes('reorder');
@@ -242,7 +253,7 @@ const FOOTER = features.includes('footer');
 const FOOTER_OPTION = option('footer');
 if (FOOTER_OPTION !== undefined && !FOOTER) throw new Error('--footer needs the host built with footer: `just tall-table build footer`');
 if (FOOTER_OPTION !== undefined && FOOTER_OPTION !== 'off') throw new Error(`--footer ${FOOTER_OPTION}: only \`off\` (the control)`);
-console.log(`build: ${BUILD}${CELLS ? `, cells: ${CELLS}` : ''}${PIN ? `, pin: ${PIN_OPTION ?? 'default'}` : ''}${DENSITY ? `, density: ${DENSITY_OPTION ?? 'default'}` : ''}${FORMAT ? `, format: ${FORMAT_OPTION ?? 'on'}` : ''}${REORDER ? `, order: ${ORDER_OPTION ?? 'own'}` : ''}${GROUPS ? `, groups: ${GROUPS_OPTION ?? 'default'}` : ''}${HIDE ? `, hidden: ${HIDDEN_OPTION ? `1 column in ${HIDDEN_OPTION}` : 'none'}` : ''}${FIND ? `, find: ${FIND_OPTION === undefined ? 'none' : JSON.stringify(FIND_OPTION)}` : ''}${POPOVER ? `, popover: ${POPOVER_OPTION === undefined ? 'none opened' : `${POPOVER_OPTION} characters`}` : ''}${CUE_OPTION ? `, cue: ${CUE_OPTION}` : ''}${ICONS ? `, icons: ${ICONS_OPTION ?? 'on'}` : ''}${FOOTER ? `, footer: ${FOOTER_OPTION ?? 'on'}` : ''}`);
+console.log(`build: ${BUILD}${CELLS ? `, cells: ${CELLS}` : ''}${PIN ? `, pin: ${PIN_OPTION ?? 'default'}` : ''}${DENSITY ? `, density: ${DENSITY_OPTION ?? 'default'}` : ''}${FORMAT ? `, format: ${FORMAT_OPTION ?? 'on'}` : ''}${REORDER ? `, order: ${ORDER_OPTION ?? 'own'}` : ''}${GROUPS ? `, groups: ${GROUPS_OPTION ?? 'default'}` : ''}${HIDE ? `, hidden: ${HIDDEN_OPTION ? `1 column in ${HIDDEN_OPTION}` : 'none'}` : ''}${FIND ? `, find: ${FIND_OPTION === undefined ? 'none' : JSON.stringify(FIND_OPTION)}` : ''}${POPOVER ? `, popover: ${POPOVER_OPTION === undefined ? 'none opened' : `${POPOVER_OPTION} characters`}` : ''}${CUE_OPTION ? `, cue: ${CUE_OPTION}` : ''}${ICONS ? `, icons: ${ICONS_OPTION ?? 'on'}` : ''}${FOOTER ? `, footer: ${FOOTER_OPTION ?? 'on'}` : ''}${AT_END ? ', at the sideways end' : ''}`);
 /** The steady scroll: this many px every `SCROLL_EVERY_MS`, for `SCROLL_STEPS`. */
 const SCROLL_PX = 300;
 const SCROLL_EVERY_MS = 16;
@@ -274,6 +285,9 @@ const CUE_ACTIVE_ROW = 2;
 const CUE_HOVER_ROW = 4;
 
 const SORT = features.includes('sort');
+// The drags, the sorted segments, and the popover's read the view at its
+// left; with `--cue` the scroll and fling don't run.
+if (AT_END && (RESIZE || SELECT || SORT || REORDER || POPOVER_OPTION !== undefined || CUE_OPTION !== undefined)) throw new Error('--at-end: the scroll and fling alone, on a build without resize, select, sort, or reorder, and without --popover or --cue');
 /** The sorted segments' order: each shape's `SORTED_COLUMN`, descending
  *  (a float's first click). */
 const SORTED: Record<Shape, Sort> = { narrow: { column: SORTED_COLUMN.narrow, direction: 'descending' }, wide: { column: SORTED_COLUMN.wide, direction: 'descending' } };
@@ -339,6 +353,19 @@ const now = (page: Page) => page.evaluate(() => performance.now());
 /** A segment's rest (`restedWhere`, at the slices and quiet here). */
 const rest = (page: Page, test: string) => restedWhere(page, test, { sliceMs: REST_SLICE_MS, capMs: REST_CAP_MS, quietMs: QUIET_MS });
 
+/** With `--at-end`, the pointer over the cells (a wheel elsewhere scrolls
+ *  nothing) and the view scrolled to its sideways end, rested there;
+ *  nothing without it. */
+async function toEnd(page: Page, layout: Layout): Promise<void> {
+  if (!AT_END) return;
+  const last = layout.columns.at(-1)!;
+  const room = Math.max(0, last.x + last.width - layout.cellsWidth);
+  if (!room) throw new Error('--at-end: every column is in view at open, nothing to scroll');
+  await page.mouse.move(layout.left + 300, layout.top + 300);
+  await wheel(page, 0, room + 500);
+  if (!(await rest(page, `s.scrollX >= ${room - 1}`))) throw new Error("--at-end: the view didn't rest at its sideways end");
+}
+
 /** Traces `act` on its own: from right after tracing starts (the origin
  *  mark) to `TAIL_MS` after the last frame presented by the end of `act`,
  *  which returns once the view rests (`false` if it didn't). Every reading
@@ -397,7 +424,8 @@ async function home(page: Page, layout: Layout, reselect = true): Promise<void> 
     await selected(page, null);
   }
   await page.keyboard.press('Home');
-  if (!(await rest(page, 's.first === 0 && s.scrollX === 0'))) throw new Error("Home didn't rest at the top, filled");
+  // Home is vertical: at `--at-end` the view stays at its sideways end.
+  if (!(await rest(page, AT_END ? 's.first === 0' : 's.first === 0 && s.scrollX === 0'))) throw new Error("Home didn't rest at the top, filled");
   if (SELECT && reselect) await selectAll(page, layout);
 }
 
@@ -587,6 +615,7 @@ async function run(url: string, shape: Shape, profile: Profile): Promise<{ readi
     /** The scroll, the fling, and (wide) the sideways fling, each from
      *  the top, named with `suffix`; the sideways scroll back at 0 after. */
     const scrollAndFlings = async (suffix: '' | '-sorted') => {
+      await toEnd(page, layout);
       readings[`scroll${suffix}`] = await traced(browser, page, layout, async () => {
         const sent: Promise<void>[] = [];
         // On a fixed schedule, not awaiting each wheel: Playwright's waits
@@ -600,6 +629,7 @@ async function run(url: string, shape: Shape, profile: Profile): Promise<{ readi
       });
       await stood(`scroll${suffix}`);
       await home(page, layout);
+      await toEnd(page, layout);
 
       readings[`fling${suffix}`] = await traced(browser, page, layout, async () => {
         await fling(page, start.rows, { rowHeight: layout.rowHeight });
@@ -832,7 +862,7 @@ if (label) {
   // A `--cue` run is the cue's segments alone (its `cue-scroll` is the
   // steady scroll's wheels): no fling, no select-all or select drag, no
   // wheels over the popover, so none of those is recorded as run.
-  const protocol = { browser: 'chromium headless=new', viewport: '1440x900', dpr: 2, runs: RUNS, cold: true, scroll: { px: SCROLL_PX, everyMs: SCROLL_EVERY_MS, steps: SCROLL_STEPS }, ...(CUE_OPTION ? {} : { flingMs: FLING_MS }), ...(RESIZE ? { resizeDrag: { px: DRAG_PX, trips: DRAG_TRIPS, movesEachWay: DRAG_MOVES, everyMs: DRAG_EVERY_MS } } : {}), ...(SELECT && !CUE_OPTION ? { selectAllStanding: true, selectDrag: { ...selectDrags, everyMs: DRAG_EVERY_MS } } : {}), ...(SORT ? { sorted: SORTED } : {}), ...(PIN ? { pinned: Object.fromEntries(shapes.map((shape) => [shape, pinned(shape)])) } : {}), ...(DENSITY ? { density: DENSITY_OPTION ?? `${DEFAULT_DENSITY.row},${DEFAULT_DENSITY.text},${DEFAULT_DENSITY.width}` } : {}), ...(FORMAT ? { format: FORMAT_OPTION ?? 'on' } : {}), ...(REORDER ? { order: ORDER_OPTION ?? 'own', reorderDrag: { px: MOVE_PX, trips: DRAG_TRIPS, movesEachWay: DRAG_MOVES, everyMs: DRAG_EVERY_MS } } : {}), ...(GROUPS ? { groups: GROUPS_OPTION ?? 'default', headerRows: HEADER_ROWS } : {}), ...(HIDE ? { hiddenEvery: HIDDEN_OPTION === undefined ? null : Number(HIDDEN_OPTION) } : {}), ...(FIND ? { find: FIND_OPTION ?? null } : {}), ...(POPOVER ? { popoverLong: POPOVER_OPTION === undefined ? null : Number(POPOVER_OPTION), ...(POPOVER_OPTION === undefined || CUE_OPTION ? {} : { popoverWheels: { ...popoverWheels, px: POPOVER_WHEEL_PX, everyMs: SCROLL_EVERY_MS } }) } : {}), ...(CUE_OPTION ? { cue: CUE_OPTION, cueLabel: CUE_LABEL, cueActiveRow: CUE_ACTIVE_ROW, cueHover: { ...cueMoves, fromRow: CUE_HOVER_ROW, everyMs: DRAG_EVERY_MS } } : {}), ...(ICONS ? { icons: ICONS_OPTION ?? 'on' } : {}), ...(FOOTER ? { footer: FOOTER_OPTION ?? 'on' } : {}), restSliceMs: REST_SLICE_MS, tailMs: TAIL_MS, build: BUILD, cells: CELLS ?? null };
+  const protocol = { browser: 'chromium headless=new', viewport: '1440x900', dpr: 2, runs: RUNS, cold: true, scroll: { px: SCROLL_PX, everyMs: SCROLL_EVERY_MS, steps: SCROLL_STEPS }, ...(CUE_OPTION ? {} : { flingMs: FLING_MS }), ...(RESIZE ? { resizeDrag: { px: DRAG_PX, trips: DRAG_TRIPS, movesEachWay: DRAG_MOVES, everyMs: DRAG_EVERY_MS } } : {}), ...(SELECT && !CUE_OPTION ? { selectAllStanding: true, selectDrag: { ...selectDrags, everyMs: DRAG_EVERY_MS } } : {}), ...(SORT ? { sorted: SORTED } : {}), ...(PIN ? { pinned: Object.fromEntries(shapes.map((shape) => [shape, pinned(shape)])) } : {}), ...(DENSITY ? { density: DENSITY_OPTION ?? `${DEFAULT_DENSITY.row},${DEFAULT_DENSITY.text},${DEFAULT_DENSITY.width}` } : {}), ...(FORMAT ? { format: FORMAT_OPTION ?? 'on' } : {}), ...(REORDER ? { order: ORDER_OPTION ?? 'own', reorderDrag: { px: MOVE_PX, trips: DRAG_TRIPS, movesEachWay: DRAG_MOVES, everyMs: DRAG_EVERY_MS } } : {}), ...(GROUPS ? { groups: GROUPS_OPTION ?? 'default', headerRows: HEADER_ROWS } : {}), ...(HIDE ? { hiddenEvery: HIDDEN_OPTION === undefined ? null : Number(HIDDEN_OPTION) } : {}), ...(FIND ? { find: FIND_OPTION ?? null } : {}), ...(POPOVER ? { popoverLong: POPOVER_OPTION === undefined ? null : Number(POPOVER_OPTION), ...(POPOVER_OPTION === undefined || CUE_OPTION ? {} : { popoverWheels: { ...popoverWheels, px: POPOVER_WHEEL_PX, everyMs: SCROLL_EVERY_MS } }) } : {}), ...(CUE_OPTION ? { cue: CUE_OPTION, cueLabel: CUE_LABEL, cueActiveRow: CUE_ACTIVE_ROW, cueHover: { ...cueMoves, fromRow: CUE_HOVER_ROW, everyMs: DRAG_EVERY_MS } } : {}), ...(ICONS ? { icons: ICONS_OPTION ?? 'on' } : {}), ...(FOOTER ? { footer: FOOTER_OPTION ?? 'on' } : {}), ...(AT_END ? { atEnd: true } : {}), restSliceMs: REST_SLICE_MS, tailMs: TAIL_MS, build: BUILD, cells: CELLS ?? null };
   writeFileSync(out, `${JSON.stringify({ date, label, ...machineInfo(), protocol, results, failures }, null, 2)}\n`);
   console.log(`wrote ${out}`);
 }

@@ -96,9 +96,12 @@
 // automatic format, against the source's exact values, at the first screen
 // and after a wheel down, cells at 2 and 3 decimals among them; with
 // `resize`, a float column narrowed to 56 px, its cells checked again and
-// some falling back. At `?format=off` (the control): no cell formatted,
-// and on a build with `format` alone, the first screen the same, pixel for
-// pixel, as the base build's. Built with `clicks`, it runs both shapes
+// some falling back; in the narrow shape, scrolled right to `first_obs`
+// (the host's date at Month), each drawn cell its exact text's month,
+// none drawn as written, a mid-month cell's tooltip its exact text and
+// none over a month's first day. At `?format=off` (the control): no cell
+// formatted (`first_obs` its exact text), and on a build with `format`
+// alone, the first screen the same, pixel for pixel, as the base build's. Built with `clicks`, it runs both shapes
 // again (the narrow one widened for room past the last column), each
 // press checked against the published click (`__tallTableClick`: its
 // kind, its target's row and place by the layout probe, the pointer, the
@@ -2350,7 +2353,8 @@ async function checkFormat(page: Page, label: string, layout: Layout, start: Sho
     const dressed = cells.filter((cell) => !automatic(layout.columns[cell.column]!, cell));
     if (dressed.length) failed(`${label}: ${dressed.length} cells not drawn as the base at ?format=off (${dressed.slice(0, 3).map((cell) => `${cell.exact} as ${cell.shown}`).join(', ')})`);
     if (!cells.length) failed(`${label}: no float or spkid cell drawn`);
-    return `, ${cells.length} float and spkid cells as the base draws them${screen}`;
+    const dates = shape === 'narrow' ? await checkDates(page, label, layout, 'off') : '';
+    return `, ${cells.length} float and spkid cells as the base draws them${screen}${dates}`;
   }
   const adv = await advances(page);
   const first = judgeFormat(label, await drawnCells(page), layout, adv);
@@ -2361,6 +2365,7 @@ async function checkFormat(page: Page, label: string, layout: Layout, start: Sho
   for (const decimals of shape === 'narrow' ? [2, 3, null] : [2, 3]) {
     if (!first.dressed.get(decimals) && !after.dressed.get(decimals)) failed(`${label}: no cell drawn formatted at ${decimals ?? 'spkid\'s digits'}`);
   }
+  const dates = shape === 'narrow' ? await checkDates(page, label, layout, 'on') : '';
   let narrowed = '';
   if (resize) {
     // The first float column right of the pinned run, narrowed from the
@@ -2376,7 +2381,82 @@ async function checkFormat(page: Page, label: string, layout: Layout, start: Sho
     if (!seen.fellBack) failed(`${label}: no cell of ${laid.columns[column]!.name} fell back at ${FORMAT_NARROW_PX} px`);
     narrowed = `; ${laid.columns[column]!.name} ${was} → ${FORMAT_NARROW_PX} px: ${describeSeen(seen)}`;
   }
-  return `, formatted ${describeSeen(first)}; down ${down.first}–${down.end}: ${describeSeen(after)}${narrowed}`;
+  return `, formatted ${describeSeen(first)}; down ${down.first}–${down.end}: ${describeSeen(after)}${dates}${narrowed}`;
+}
+
+/** The narrow shape's date column, which the host draws at Month. */
+const DATE_COLUMN = 'first_obs';
+
+/** The narrow shape's `first_obs`, scrolled into view (it's the last
+ *  column, past the view's right edge at open), and the view scrolled back
+ *  to its left after (Home is vertical: `resize`'s narrowing that follows
+ *  presses at the left). With the host's formats
+ *  (`on`): each drawn cell its source's exact text's month (`YYYY-MM`, the
+ *  host's years all four digits), none drawn as written on the layout
+ *  (`asWritten` 0); a mid-month cell's tooltip its exact text, and none
+ *  over a month's first day if one is in view. At `?format=off`: each
+ *  drawn cell its exact text. */
+async function checkDates(page: Page, label: string, layout: Layout, run: FormatRun): Promise<string> {
+  const column = layout.columns.findIndex((each) => each.name === DATE_COLUMN);
+  if (column < 0) return failed(`${label}: no ${DATE_COLUMN} column`) ?? '';
+  try {
+    return await datesAtEnd(page, label, layout, run, column);
+  } finally {
+    await page.mouse.move(layout.left + 200, layout.top + 200);
+    await wheel(page, 0, -(layout.columns.at(-1)!.x + 1_000));
+    await filledWhere(page, 's.scrollX === 0');
+  }
+}
+
+/** `checkDates`' reading, at the sideways end. */
+async function datesAtEnd(page: Page, label: string, layout: Layout, run: FormatRun, column: number): Promise<string> {
+  const room = sidewaysRoom(layout);
+  await page.mouse.move(layout.left + 200, layout.top + 200);
+  if (room) await wheel(page, 0, room + 500);
+  const view = await filledWhere(page, `s.scrollX >= ${room - 1}`);
+  // The cells of a frame at this scroll: the column's drawn.
+  await page.waitForFunction((place) => ((globalThis as { __tallTableCells?: Cell[] }).__tallTableCells ?? []).some((cell) => cell.column === place && !cell.footer), column, { timeout: 10_000, polling: 10 });
+  const cells = (await drawnCells(page)).filter((cell) => cell.column === column && !cell.footer);
+  if (!cells.length) return failed(`${label}: no ${DATE_COLUMN} cell drawn at sideways ${view.scrollX}`) ?? '';
+  let wrong = 0;
+  for (const cell of cells) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cell.exact)) {
+      failed(`${label}: ${DATE_COLUMN} row ${cell.row}'s source text ${JSON.stringify(cell.exact)} isn't a date's`);
+      continue;
+    }
+    const want = run === 'on' ? cell.exact.slice(0, 7) : cell.exact;
+    if (cell.shown !== want && wrong++ < 3) failed(`${label}: ${DATE_COLUMN} row ${cell.row} (${cell.exact}) drawn ${JSON.stringify(cell.shown)}, not ${JSON.stringify(want)}`);
+  }
+  if (wrong) return '';
+  if (run === 'off') return `; ${cells.length} ${DATE_COLUMN} cells their exact text`;
+  const laid = (await shown(page)).layout;
+  const asWritten = laid.columns[column]!.asWritten;
+  if (asWritten !== 0) failed(`${label}: ${DATE_COLUMN}'s asWritten ${asWritten}, not 0`);
+  // The tooltip: rows wholly in view, a few below the first.
+  const inView = cells.filter((cell) => cell.row > view.first && cell.row < view.first + 8);
+  const mid = inView.find((cell) => !cell.exact.endsWith('-01'));
+  const start = inView.find((cell) => cell.exact.endsWith('-01'));
+  const notes = [`${cells.length} ${DATE_COLUMN} cells at Month`];
+  if (!mid) failed(`${label}: no mid-month ${DATE_COLUMN} cell in view for a tooltip`);
+  else {
+    const at = cellAt(laid, view, mid.row, column);
+    await page.mouse.move(at.x, at.y);
+    const tip = await page
+      .waitForFunction((exact) => ((globalThis as { __tallTable?: Shown }).__tallTable?.tooltip === exact ? true : false), mid.exact, { timeout: TOOLTIP_WAIT_MS, polling: 20 })
+      .then(() => true)
+      .catch(() => false);
+    if (!tip) failed(`${label}: no tooltip of ${JSON.stringify(mid.exact)} over ${DATE_COLUMN} row ${mid.row} (${JSON.stringify((await shown(page)).shown.tooltip)})`);
+    else notes.push(`the tooltip of ${JSON.stringify(mid.shown)} its exact text`);
+  }
+  if (start) {
+    const at = cellAt(laid, view, start.row, column);
+    await page.mouse.move(at.x, at.y);
+    await page.waitForTimeout(1_000);
+    const now = (await shown(page)).shown.tooltip;
+    if (now) failed(`${label}: a tooltip ${JSON.stringify(now)} over ${DATE_COLUMN}'s ${start.exact}, a month's start`);
+    else notes.push(`none over ${start.exact}`);
+  }
+  return `; ${notes.join(', ')}`;
 }
 
 /** `formatNumber` against `fixtures/cells.json`'s `format` cases, and the

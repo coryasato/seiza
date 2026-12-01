@@ -77,8 +77,9 @@ export interface Layout {
    *  each one's `icon`: its badge's box, the same shape. With `reorder`, each
    *  one's `index` among the table's columns: the list is in drawn order,
    *  each at its place. With `hide`, each one's `hidden`: laid out at
-   *  width 0, drawn nowhere. */
-  columns: { name: string; x: number; width: number; kind: string; budget: number; arrow?: { x: number; width: number } | null; icon?: { x: number; width: number } | null; index?: number; hidden?: boolean }[];
+   *  width 0, drawn nowhere. With `format`, each one's `asWritten`: its
+   *  cells the frame drew as written, with a date form. */
+  columns: { name: string; x: number; width: number; kind: string; budget: number; arrow?: { x: number; width: number } | null; icon?: { x: number; width: number } | null; index?: number; hidden?: boolean; asWritten?: number }[];
   /** With `format`: each character a format writes, its advance in CSS
    *  px in the cells' font at the text in effect (what a formatted text's
    *  fit sums). */

@@ -385,7 +385,7 @@ impl<'a> Read<'a> {
 
     /// The week-year's text, and whether ` (BC)` follows it: the year as
     /// written when it's the date's own, else written as the source writes
-    /// a year (`{:04}`, astronomical), or counted BC from a BC date while
+    /// a year (four digits after any sign, astronomical), or counted BC from a BC date while
     /// it's before AD 1.
     fn week_year_text(&self, week_year: i64, year_text: &str) -> (String, bool) {
         if week_year == self.year {
@@ -394,7 +394,10 @@ impl<'a> Read<'a> {
         if self.bc && week_year < 1 {
             return (format!("{:04}", 1 - week_year), true);
         }
-        (format!("{week_year:04}"), false)
+        // Four digits after any sign, as `{:04}` writes a positive year
+        // (`{:04}` counts a `-` in its width: -45 would be `-045`).
+        let sign = if week_year < 0 { "-" } else { "" };
+        (format!("{sign}{:04}", week_year.unsigned_abs()), false)
     }
 
     /// ` (BC)` for a BC date, else nothing.
@@ -567,6 +570,22 @@ mod tests {
                 .expect("reads");
             assert_eq!(shown.text, form.example(), "{}", form.label());
         }
+    }
+
+    #[test]
+    fn a_negative_week_year_is_four_digits() {
+        // -0044-01-01 is a Sunday: its ISO week is the year before's last,
+        // whose year isn't the date's, so it's written at four digits after
+        // its sign (`{:04}` would write `-045`).
+        let column = ColumnDate::new(DateFormat::Week, ColumnKind::Date).expect("taken");
+        let shown = column.show_text("-0044-01-01").expect("reads");
+        assert_eq!(weekday(days_from_civil(-44, 1, 1)), 7);
+        assert_eq!(shown.text, format!("-0045-W{}", weeks_in_year(-45)));
+        // The date's own week-year is copied as written.
+        assert_eq!(
+            column.show_text("-044-03-15").expect("reads").text,
+            "-044-W11"
+        );
     }
 
     #[test]

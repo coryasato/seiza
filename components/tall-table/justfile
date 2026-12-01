@@ -62,7 +62,8 @@ size *args:
 # control), and with `density` built every segment at the host's dense
 # default (or --density <row>,<text>[,<width>]'s; 30,14 the control),
 # and with `format` built every segment with the host's formats (or none:
-# --format off, the control), and with `reorder` built a reorder drag (the
+# --format off, the control; --at-end, the narrow shape's scroll and fling
+# at the sideways end, so its date column is drawn), and with `reorder` built a reorder drag (the
 # first float column's header 600 px right and back, twice, released where
 # pressed) and every segment in the list's own order or reversed (--order
 # reverse), and with `hide` built every segment with every nth column
@@ -84,7 +85,7 @@ size *args:
 # presented frames; frame intervals; visible cells; a throttled segment
 # that doesn't rest reported, not failed. --runs, --shape, --profile,
 # --cells, --pin, --density, --format, --order, --groups, --hidden,
-# --find, --popover, --cue, --icons, --label
+# --find, --popover, --cue, --icons, --at-end, --label
 # (writes perf/results/<date>-<label>.json). Run `just tall-table build`
 # first.
 perf *args:

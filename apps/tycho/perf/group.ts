@@ -302,7 +302,9 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   const button = await text(page, '#toolbar [data-action-show-all]');
   // The groups' rows aren't counted before they're asked for ("Show all
   // rows"), so their sum is GCAT's, as `just tycho group-check` reads it.
-  const behind = Number(/Show all ([\d,]+) rows/.exec(button)?.[1]?.replaceAll(',', '') ?? OVER_1000);
+  // Any other text (a reworded or missing button) is NaN, never a pass.
+  const behindText = /Show all ([\d,]+) rows/.exec(button)?.[1];
+  const behind = behindText !== undefined ? Number(behindText.replaceAll(',', '')) : button === 'Show all rows' ? OVER_1000 : NaN;
   await page.click('#toolbar [data-action-show-all]');
   await until(page, async (page) => (await shown(page)).name, (name) => /^rows of /.test(name), TIMEOUT);
   await idle(page);
