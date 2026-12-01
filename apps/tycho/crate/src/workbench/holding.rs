@@ -73,13 +73,15 @@ pub(super) struct Holding {
 }
 
 impl Workbench {
-    /// What each view has built in DuckDB, by its tables' names. A
-    /// grouping's table is the first view's that reads it.
+    /// What each view has built in DuckDB, by its tables' names. A table
+    /// views share (a grouping's, a sort's copy) is the first view's in the
+    /// list that reads it, so it's measured and said once.
     fn built_stamps(&self, cx: &App) -> BTreeMap<ViewId, Stamp> {
         let Some(views) = self.views() else {
             return BTreeMap::new();
         };
         let mut groups = Vec::new();
+        let mut copies = Vec::new();
         views
             .list()
             .iter()
@@ -88,7 +90,12 @@ impl Workbench {
                 if let Some((table, _)) = self.view_parts(view.id) {
                     let built = table.read(cx).delegate().view().built();
                     stamp.index = built.index.map(str::to_owned);
-                    stamp.copy = built.copy.map(str::to_owned);
+                    if let Some(copy) = built.copy
+                        && !copies.contains(&copy)
+                    {
+                        copies.push(copy);
+                        stamp.copy = Some(copy.to_owned());
+                    }
                 }
                 // Built while it was parked, and in DuckDB already.
                 stamp.finished = view
@@ -337,21 +344,28 @@ impl Workbench {
                     .and_then(|slot| slot.payload.parked.as_ref())
                     .is_some_and(|parked| parked.sort_cleared.is_some());
                 let rows = self.view_parts(*id).map(|(table, view)| {
+                    let rows = table.read(cx).delegate().view();
                     (
-                        table.read(cx).delegate().view().sorting(),
+                        rows.sorting(),
                         view.view()
                             .sort
                             .filter(|_| !refused)
                             .map(|sort| sort.column),
+                        // Each view's own: two reading one copy name it.
+                        rows.built().copy.map(str::to_owned),
+                        rows.copy_table()
+                            .filter(|_| rows.sorting())
+                            .map(str::to_owned),
                     )
                 });
                 serde_json::json!({
                     "id": id,
                     "index": stamp.index,
-                    "copy": stamp.copy,
+                    "copy": rows.as_ref().and_then(|(_, _, copy, _)| copy.clone()),
+                    "building": rows.as_ref().and_then(|(.., building)| building.clone()),
                     "groups": stamp.groups,
-                    "sorting": rows.as_ref().is_some_and(|(sorting, _)| *sorting),
-                    "sort": rows.and_then(|(_, sort)| sort),
+                    "sorting": rows.as_ref().is_some_and(|(sorting, ..)| *sorting),
+                    "sort": rows.and_then(|(_, sort, ..)| sort),
                 })
             })
             .collect();
@@ -381,6 +395,66 @@ impl Workbench {
             return;
         };
         let stamps = self.built_stamps(cx);
+        // Each view's tables another may read: its sort's copy (built or
+        // building) and its grouping's table, each said on the first view
+        // in the list reading it (`holds::Shares`).
+        struct Reads {
+            id: ViewId,
+            name: String,
+            copy: Option<String>,
+            groups: Option<String>,
+        }
+        let reads: Vec<Reads> = views
+            .list()
+            .iter()
+            .map(|view| Reads {
+                id: view.id,
+                name: view.name.text(),
+                copy: self.view_parts(view.id).and_then(|(table, _)| {
+                    let rows = table.read(cx).delegate().view();
+                    let held = rows.sorting() || rows.built().copy.is_some();
+                    rows.copy_table().filter(|_| held).map(str::to_owned)
+                }),
+                groups: view
+                    .payload
+                    .stored
+                    .as_ref()
+                    .map(|stored| stored.name.clone()),
+            })
+            .collect();
+        // Who else reads `table` (by `pick`), if `id` is the first; else
+        // the first, whose it is.
+        let shared = |id: ViewId, table: Option<&String>, pick: fn(&Reads) -> Option<&String>| {
+            let readers: Vec<&Reads> = match table {
+                Some(table) => reads
+                    .iter()
+                    .filter(|other| pick(other) == Some(table))
+                    .collect(),
+                None => Vec::new(),
+            };
+            match readers.split_first() {
+                Some((first, others)) if first.id == id => (
+                    others.iter().map(|other| other.name.clone()).collect(),
+                    None,
+                ),
+                Some((first, _)) => (Vec::new(), Some(first.name.clone())),
+                None => (Vec::new(), None),
+            }
+        };
+        let shares = |id: ViewId| {
+            let Some(me) = reads.iter().find(|view| view.id == id) else {
+                return crate::holds::Shares::default();
+            };
+            let (copy_with, copy_of) = shared(id, me.copy.as_ref(), |view| view.copy.as_ref());
+            let (groups_with, groups_of) =
+                shared(id, me.groups.as_ref(), |view| view.groups.as_ref());
+            crate::holds::Shares {
+                copy_with,
+                groups_with,
+                copy_of,
+                groups_of,
+            }
+        };
         let built: Vec<BuiltView> = views
             .list()
             .iter()
@@ -406,6 +480,8 @@ impl Workbench {
                         .as_ref()
                         .is_some_and(|parked| parked.filtering.is_some())
                 };
+                // A copy another view holds is said there.
+                let reads_copy = shares(view.id).copy_of.is_some();
                 let (rows, sorting) = self
                     .view_parts(view.id)
                     .map(|(table, _)| {
@@ -421,12 +497,13 @@ impl Workbench {
                     index: stamp.index.is_some() || stamp.finished.is_some(),
                     copy: stamp.copy.is_some(),
                     groups: stamp.groups.is_some(),
-                    sorting,
+                    sorting: sorting && !reads_copy,
                     filtering,
                     grouping,
                     rows,
                     size: self.holding.sizes.of(view.id),
                     so_far: self.so_far(view.id),
+                    shares: shares(view.id),
                 })
             })
             .collect();

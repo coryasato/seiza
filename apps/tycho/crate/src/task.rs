@@ -91,6 +91,10 @@ pub struct Task {
     /// builds it: listed, still running, until DuckDB answers its cancel
     /// and the workbench removes it.
     pub stopping: bool,
+    /// The table it builds, where views may share it (a sort's copy,
+    /// `seiza_duckdb::view::Copies`): its task is the first view's in the
+    /// list reading it, handed on as that changes ([`Tasks::hand_over`]).
+    pub table: Option<String>,
 }
 
 /// The queue: the running task first, then the waiting, in the order
@@ -154,9 +158,28 @@ impl Tasks {
             estimate,
             started: None,
             stopping: false,
+            table: None,
         });
         self.revision += 1;
         (id, replaced)
+    }
+
+    /// Task `id` builds `table`, which other views may read too.
+    pub fn name_table(&mut self, id: TaskId, table: String) {
+        if let Some(task) = self.list.iter_mut().find(|task| task.id == id) {
+            task.table = Some(table);
+        }
+    }
+
+    /// Task `id` is view `view`'s from now on: its own view no longer reads
+    /// what it builds, and `view` does. Its place in the queue is kept.
+    pub fn hand_over(&mut self, id: TaskId, view: ViewId) {
+        if let Some(task) = self.list.iter_mut().find(|task| task.id == id)
+            && task.view != view
+        {
+            task.view = view;
+            self.revision += 1;
+        }
     }
 
     /// The task to start, if none is running and one is waiting: it's
@@ -437,6 +460,28 @@ mod tests {
         assert!(tasks.remove(a).is_none());
         assert!(tasks.remove(b).is_some());
         assert_eq!(tasks.start_next(8.0), None);
+    }
+
+    #[test]
+    fn a_shared_build_is_handed_over_not_replaced() {
+        let mut tasks = Tasks::default();
+        let (a, _) = add(&mut tasks, Kind::Sort, 1, "by H");
+        tasks.name_table(a, "f1_w1_v0".into());
+        tasks.start_next(1.0);
+        assert_eq!(tasks.get(a).unwrap().table.as_deref(), Some("f1_w1_v0"));
+        // View 1 re-sorted while view 2 reads its copy: the copy's task is
+        // view 2's, still running, and view 1's next sort is its own.
+        let revision = tasks.revision();
+        tasks.hand_over(a, 2);
+        assert!(tasks.revision() > revision);
+        let (b, replaced) = add(&mut tasks, Kind::Sort, 1, "by name");
+        assert_eq!(replaced, None);
+        let a = tasks.get(a).unwrap();
+        assert!((a.view, a.started.is_some(), a.stopping) == (2, true, false));
+        assert_eq!(tasks.list()[1].id, b);
+        // Closing view 1 leaves view 2's.
+        assert_eq!(tasks.remove_view(1).len(), 1);
+        assert_eq!(tasks.list().len(), 1);
     }
 
     #[test]

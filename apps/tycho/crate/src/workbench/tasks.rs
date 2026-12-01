@@ -547,6 +547,7 @@ impl Workbench {
     /// Asks for a build the engine runs once `turn` is given (a sort's
     /// copy, a filter's index): it waits its turn, and leaves the queue
     /// when the engine ends its turn, built, failed, refused, or given up.
+    /// Its task, unless its turn has ended already.
     #[expect(clippy::too_many_arguments, reason = "a task's every part")]
     pub(super) fn queue_turn(
         &mut self,
@@ -558,9 +559,9 @@ impl Workbench {
         build: crate::peak::Build,
         turn: Turn,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<TaskId> {
         if turn.is_ended() {
-            return;
+            return None;
         }
         let watched = turn.clone();
         let (id, replaced) = self
@@ -580,6 +581,7 @@ impl Workbench {
         self.start_tasks(cx);
         self.publish_views();
         cx.notify();
+        Some(id)
     }
 
     /// Task `id`'s work dropped, waiting or running (canceled in DuckDB):
@@ -1025,9 +1027,17 @@ impl Workbench {
         };
         match task.kind {
             Kind::Sort => {
-                // Listed, stopping, until DuckDB answers its cancel.
+                // Listed, stopping, until DuckDB answers its cancel. Its
+                // copy is cancelled once no view reads it: every view that
+                // does has its sort cleared.
                 self.tasks.stop(id);
-                self.stop_sort(task.view, cx);
+                let readers = match &task.table {
+                    Some(table) => self.copy_readers(table, None, cx),
+                    None => vec![task.view],
+                };
+                for view in readers {
+                    self.stop_sort(view, cx);
+                }
                 self.publish_views();
             }
             Kind::Filter => {}
@@ -1037,8 +1047,10 @@ impl Workbench {
         }
     }
 
-    /// Every task for view `view`, which is closing: stopped.
+    /// Every task for view `view`, which is closing: stopped, but a sort's
+    /// copy another view reads, whose task is that view's from now on.
     pub(super) fn stop_view_tasks(&mut self, view: ViewId, cx: &mut Context<Self>) {
+        self.sync_sort_tasks(Some(view), cx);
         for task in self.tasks.remove_view(view) {
             self.drop_work(task.id, cx);
         }

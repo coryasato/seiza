@@ -184,6 +184,34 @@ pub struct BuiltView {
     /// What DuckDB's memory has grown by since its build started, while
     /// the running build is its.
     pub so_far: Option<u64>,
+    /// What it reads that another view holds, or holds that others read.
+    pub shares: Shares,
+}
+
+/// A table views share (a sort's copy, a grouping's groups), said once: on
+/// the first view in the list reading it, with the others that read it,
+/// and on each of those, whose it is (`docs/DECISIONS.md`, "Scope",
+/// 2026-11-30, "Shared copies").
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Shares {
+    /// The other views reading its sort's copy.
+    pub copy_with: Vec<String>,
+    /// The other views reading its groups.
+    pub groups_with: Vec<String>,
+    /// The view holding the sort's copy it reads.
+    pub copy_of: Option<String>,
+    /// The view holding the groups it reads.
+    pub groups_of: Option<String>,
+}
+
+/// Names as a sentence lists them: "a", "a and b", "a, b, and c".
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
 }
 
 /// The Engine tab and the list's foot, as the page draws them
@@ -248,26 +276,57 @@ impl BuiltView {
 /// (which has no Close) how to free them; "Nothing built" where it holds
 /// nothing.
 fn what(view: &BuiltView) -> String {
+    let shares = &view.shares;
+    // A shared table, on the view it's said on: the others reading it.
+    let with = |item: &str, others: &[String]| {
+        if others.is_empty() {
+            item.to_owned()
+        } else {
+            format!("{item} read by {} too", listed(others))
+        }
+    };
     let mut built = Vec::new();
     if view.filtering {
-        built.push("a filter's index, building…");
+        built.push("a filter's index, building…".to_owned());
     } else if view.index {
-        built.push("a filter's index");
+        built.push("a filter's index".to_owned());
     }
     if view.sorting {
-        built.push("a sort's copy, building…");
+        built.push(format!(
+            "{}, building…",
+            with("a sort's copy", &shares.copy_with)
+        ));
     } else if view.copy {
-        built.push("a sort's copy");
+        built.push(with("a sort's copy", &shares.copy_with));
     }
     if view.grouping {
-        built.push("its groups, building…");
+        built.push(format!(
+            "{}, building…",
+            with("its groups", &shares.groups_with)
+        ));
     } else if view.groups {
-        built.push("its groups");
+        built.push(with("its groups", &shares.groups_with));
     }
-    if built.is_empty() {
+    // What another view holds for it, said apart from its own.
+    let reads = [
+        shares
+            .groups_of
+            .as_ref()
+            .map(|of| format!("reads the groups of {of}")),
+        shares
+            .copy_of
+            .as_ref()
+            .map(|of| format!("reads the sort's copy of {of}")),
+    ];
+    let reads = reads.into_iter().flatten();
+    if built.is_empty() && shares.groups_of.is_none() && shares.copy_of.is_none() {
         return "Nothing built".to_owned();
     }
-    let mut parts = vec![built.join(", ")];
+    let mut parts: Vec<String> = (!built.is_empty())
+        .then(|| built.join(", "))
+        .into_iter()
+        .chain(reads)
+        .collect();
     if let Some(so_far) = view.so_far {
         parts.push(format!("{} so far", size_text(so_far)));
     }
@@ -282,14 +341,15 @@ fn what(view: &BuiltView) -> String {
         ));
     }
     if view.id == crate::views::ALL_ROWS {
-        parts.push(
-            match (view.index, view.copy) {
-                (true, true) => "clear its sort and filters to free them",
-                (true, false) => "clear its filters to free it",
-                _ => "clear the sort to free it",
-            }
-            .to_owned(),
-        );
+        // A copy another view reads too isn't freed by clearing this sort.
+        let copy = view.copy && view.shares.copy_with.is_empty();
+        let free = match (view.index, copy) {
+            (true, true) => Some("clear its sort and filters to free them"),
+            (true, false) => Some("clear its filters to free it"),
+            (false, true) => Some("clear the sort to free it"),
+            (false, false) => None,
+        };
+        parts.extend(free.map(str::to_owned));
     }
     parts.join(" · ")
 }
@@ -571,6 +631,7 @@ mod tests {
                 rows: Some(1_204_566),
                 size: Some(948 * MIB),
                 so_far: None,
+                shares: Shares::default(),
             },
             BuiltView {
                 id: 3,
@@ -585,6 +646,7 @@ mod tests {
                 rows: Some(212_340),
                 size: Some(231 * MIB),
                 so_far: None,
+                shares: Shares::default(),
             },
             BuiltView {
                 id: 4,
@@ -599,6 +661,7 @@ mod tests {
                 rows: Some(14),
                 size: Some(1000),
                 so_far: None,
+                shares: Shares::default(),
             },
         ];
         let reading = Reading {
@@ -664,6 +727,7 @@ mod tests {
             rows: Some(4_702_569),
             size,
             so_far: None,
+            shares: Shares::default(),
         };
         let views = [
             view(0, false, false, None),
@@ -727,6 +791,81 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_table_is_said_once_with_its_readers() {
+        let view = |id: ViewId, name: &str, copy, shares| BuiltView {
+            id,
+            name: name.into(),
+            kind: Kind::Rows,
+            index: false,
+            copy,
+            groups: false,
+            sorting: false,
+            filtering: false,
+            grouping: false,
+            rows: Some(4_702_569),
+            size: copy.then_some(150 * MIB),
+            so_far: None,
+            shares,
+        };
+        let views = [
+            view(
+                0,
+                "All rows",
+                true,
+                Shares {
+                    copy_with: vec!["All rows 2".into(), "by H".into()],
+                    ..Shares::default()
+                },
+            ),
+            view(
+                1,
+                "All rows 2",
+                false,
+                Shares {
+                    copy_of: Some("All rows".into()),
+                    ..Shares::default()
+                },
+            ),
+        ];
+        let reading = Reading {
+            counted: 160 * MIB,
+            tables: 150 * MIB,
+            cache: 0,
+        };
+        let facts = facts(Some(reading), 1536 * MIB, &views, false, None);
+        // Said once, with its size, on the first; All rows' sort cleared
+        // wouldn't free it.
+        assert_eq!(
+            facts.built[0].what,
+            "a sort's copy read by All rows 2 and by H too · 4,702,569 rows"
+        );
+        assert_eq!(facts.built[0].size.as_deref(), Some("150 MiB"));
+        assert_eq!(facts.built[1].what, "reads the sort's copy of All rows");
+        assert_eq!(facts.built[1].size, None);
+        assert_eq!(facts.built_total.as_deref(), Some("150 MiB"));
+        // Being built, and a grouping's groups the same way.
+        let building = BuiltView {
+            sorting: true,
+            ..view(
+                2,
+                "by H",
+                false,
+                Shares {
+                    copy_with: vec!["by H 2".into()],
+                    groups_of: Some("by class".into()),
+                    ..Shares::default()
+                },
+            )
+        };
+        let words = super::facts(None, 1536 * MIB, &[building], false, None);
+        assert_eq!(
+            words.built[0].what,
+            "a sort's copy read by by H 2 too, building… · reads the groups of by class"
+        );
+        assert_eq!(listed(&["a".into(), "b".into(), "c".into()]), "a, b, and c");
+    }
+
+    #[test]
     fn full_and_unmeasured() {
         let views = [BuiltView {
             id: 2,
@@ -741,6 +880,7 @@ mod tests {
             rows: None,
             size: None,
             so_far: None,
+            shares: Shares::default(),
         }];
         let reading = Reading {
             counted: 1541 * MIB,

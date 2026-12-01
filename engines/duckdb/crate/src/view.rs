@@ -28,7 +28,7 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::ops::Range;
 use std::pin::Pin;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::task::{Poll, Waker};
 
 use gpui_kit::App;
@@ -347,7 +347,9 @@ impl Drop for Ending {
 }
 
 /// A sort asked of a view whose host gives turns ([`ViewRows::on_turn`]):
-/// its copy builds once `turn` is given.
+/// its copy builds once `turn` is given. Asked only of a copy no view has
+/// yet: a view sorted as another already is reads that one's copy
+/// ([`Copies`]), and nothing is asked.
 #[derive(Clone)]
 pub struct SortAsked {
     pub turn: Turn,
@@ -355,20 +357,104 @@ pub struct SortAsked {
     pub column: usize,
     /// The rows it copies.
     pub rows: u64,
+    /// The copy's table, by name: every view reading it names it
+    /// ([`ViewRows::copy_table`]), so a host can tell which still do.
+    pub table: String,
 }
 
-/// A sort's state: its copy, built or being built. Without `sort` none is
-/// built, but `set_order` still reads one's fields, so the struct isn't
-/// dead code (its methods are).
-struct Ordered<Id> {
+/// A sort's copy, built or being built, read by every view whose rows and
+/// sort are the same ([`Copies`]): dropped in DuckDB with the last view
+/// reading it, cancelled if it's still building, given up if it waits its
+/// turn.
+struct SortCopy<R: Runner> {
+    runner: R,
     table: String,
+    /// The rows it copies.
+    #[cfg_attr(
+        not(feature = "sort"),
+        expect(dead_code, reason = "only a sort builds a copy")
+    )]
+    rows: u64,
     gate: Gate,
-    /// Its turn in the host's queue, ended as it's replaced while waiting.
+    /// Its turn in the host's queue.
     turn: Turn,
     /// The `CREATE` running, until it answers.
-    building: Rc<Cell<Option<Id>>>,
-    /// Cleared once another order replaces it: its copy is dropped as soon
-    /// as it's built, and nothing is told.
+    building: Rc<Cell<Option<R::Id>>>,
+    /// Cleared once no view reads it: its build sends nothing more, and
+    /// its table is dropped as soon as it's built.
+    wanted: Rc<Cell<bool>>,
+}
+
+impl<R: Runner> Drop for SortCopy<R> {
+    fn drop(&mut self) {
+        self.wanted.set(false);
+        // Given up before its turn: it leaves the host's queue.
+        if self.turn.is_waiting() {
+            self.turn.end();
+        }
+        match self.building.take() {
+            // Its build drops the copy once it answers.
+            Some(id) => self.runner.cancel(id),
+            None => drop_table(&self.runner, &self.table),
+        }
+    }
+}
+
+/// The sorted copies a host's views share: a view sorted as another is
+/// already (the same source, the same filter, the same column and
+/// direction) reads that view's copy, built or building, rather than
+/// building its own (`docs/DECISIONS.md`, "Table source", 2026-11-30). A
+/// host gives one to every view of a file ([`ViewRows::share_copies`]);
+/// without it a view shares with none. Each copy is held by the views
+/// reading it: this only finds them.
+pub struct Copies<R: Runner>(Rc<RefCell<Vec<Shared<R>>>>);
+
+/// A copy as [`Copies`] finds it: what it holds, and the copy while a view
+/// reads it.
+type Shared<R> = (String, Weak<SortCopy<R>>);
+
+impl<R: Runner> Clone for Copies<R> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<R: Runner> Default for Copies<R> {
+    fn default() -> Self {
+        Self(Rc::default())
+    }
+}
+
+#[cfg_attr(
+    not(feature = "sort"),
+    expect(dead_code, reason = "only a sort builds a copy")
+)]
+impl<R: Runner> Copies<R> {
+    /// The copy of `key`'s rows still read by a view and not failed.
+    fn find(&self, key: &str) -> Option<Rc<SortCopy<R>>> {
+        self.0
+            .borrow()
+            .iter()
+            .filter(|(held, _)| held == key)
+            .filter_map(|(_, copy)| copy.upgrade())
+            .find(|copy| !copy.gate.is_failed())
+    }
+
+    /// `copy`, of `key`'s rows, from now on; copies no view reads go.
+    fn insert(&self, key: String, copy: &Rc<SortCopy<R>>) {
+        let mut copies = self.0.borrow_mut();
+        copies.retain(|(_, held)| held.strong_count() > 0);
+        copies.push((key, Rc::downgrade(copy)));
+    }
+}
+
+/// A view's sort: the copy it reads, which other views may read too.
+/// Without `sort` none is built, but `set_order` still reads one's fields,
+/// so the struct isn't dead code (its methods are).
+struct Ordered<R: Runner> {
+    copy: Rc<SortCopy<R>>,
+    /// Cleared once another order replaces it in this view: nothing is
+    /// told of how its copy came out.
     current: Rc<Cell<bool>>,
 }
 
@@ -421,7 +507,9 @@ pub struct ViewRows<Q, R: Runner> {
     /// The table's columns by index: what a sort and a find name.
     columns: Vec<String>,
     filter: Option<Filtered>,
-    order: Option<Ordered<R::Id>>,
+    order: Option<Ordered<R>>,
+    /// The copies it shares with the host's other views.
+    copies: Copies<R>,
     tables: Rc<Cell<u32>>,
     next_request: u64,
     requests: Requests<R::Id>,
@@ -449,6 +537,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             columns,
             filter: None,
             order: None,
+            copies: Copies::default(),
             tables: Rc::new(Cell::new(0)),
             next_request: 0,
             requests: Rc::default(),
@@ -466,6 +555,13 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         &mut self.query
     }
 
+    /// Shares sorted copies with every other view given `copies`: a sort
+    /// whose copy one of them reads already (its rows and its order the
+    /// same) reads it too, and sends nothing.
+    pub fn share_copies(&mut self, copies: Copies<R>) {
+        self.copies = copies;
+    }
+
     /// Hears how each sort's preparation ends.
     pub fn on_order(&mut self, listener: impl Fn(&OrderEvent, &mut App) + 'static) {
         self.listener = Some(Rc::new(listener));
@@ -473,7 +569,8 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
 
     /// Hears each sort asked from now on, with the turn its copy waits
     /// for: the host's queue gives it, and the copy builds then. Without
-    /// a listener a copy builds at once.
+    /// a listener a copy builds at once. A sort that reads a copy another
+    /// view has asked already isn't told.
     pub fn on_turn(&mut self, listener: impl Fn(SortAsked, &mut App) + 'static) {
         self.turns = Some(Rc::new(listener));
     }
@@ -494,7 +591,15 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     pub fn sorting(&self) -> bool {
         self.order
             .as_ref()
-            .is_some_and(|order| order.gate.is_pending())
+            .is_some_and(|order| order.copy.gate.is_pending())
+    }
+
+    /// Its sort's copy's table, by name, built, building, or waiting its
+    /// turn (failed too, until the sort is cleared): what a host compares
+    /// to tell which views read one copy. [`ViewRows::built`] names it
+    /// only once built.
+    pub fn copy_table(&self) -> Option<&str> {
+        self.order.as_ref().map(|order| order.copy.table.as_str())
     }
 
     /// What the view holds in DuckDB, for a host's account of it: its
@@ -508,8 +613,8 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             copy: self
                 .order
                 .as_ref()
-                .filter(|order| order.gate.is_built())
-                .map(|order| order.table.as_str()),
+                .filter(|order| order.copy.gate.is_built())
+                .map(|order| order.copy.table.as_str()),
         }
     }
 
@@ -554,8 +659,9 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     }
 
     /// Drops what the view built, its filter's index and its sort's copy
-    /// (one still building is dropped once it answers): the file it shows
-    /// is closing. Its reads go on, answering with the source's own rows.
+    /// unless another view reads it (one still building is dropped once
+    /// it answers): the view or the file it shows is closing. Its reads go
+    /// on, answering with the source's own rows.
     pub fn close(&mut self) {
         self.set_order(None);
         self.set_filter(None);
@@ -574,7 +680,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
 
     fn read_with(&self, rows: Range<u64>, request: Rc<Request<R::Id>>) -> PageLoad<QueryResult> {
         let kind = self.kind();
-        let gate = self.order.as_ref().map(|order| order.gate.clone());
+        let gate = self.order.as_ref().map(|order| order.copy.gate.clone());
         let reader = Reader {
             runner: self.runner.clone(),
             request,
@@ -612,7 +718,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
 
     fn kind(&self) -> Kind {
         match (&self.order, &self.filter) {
-            (Some(order), _) => Kind::Copy(order.table.clone()),
+            (Some(order), _) => Kind::Copy(order.copy.table.clone()),
             (None, Some(filter)) => Kind::Index(filter.table.clone()),
             (None, None) => Kind::Source,
         }
@@ -629,19 +735,34 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         (ViewRequest(id), request)
     }
 
-    fn set_order(&mut self, order: Option<Ordered<R::Id>>) {
+    /// The view's sort from now on. The copy it replaces goes with the
+    /// last view reading it (`SortCopy`'s drop): cancelled, dropped, or
+    /// given up.
+    fn set_order(&mut self, order: Option<Ordered<R>>) {
         if let Some(old) = std::mem::replace(&mut self.order, order) {
             old.current.set(false);
-            // Given up before its turn: it leaves the host's queue.
-            if old.turn.is_waiting() {
-                old.turn.end();
-            }
-            match old.building.take() {
-                // Its preparation drops the copy once it answers.
-                Some(id) => self.runner.cancel(id),
-                None => drop_table(&self.runner, &old.table),
-            }
         }
+    }
+
+    /// Tells the view's listener how `gate`'s copy of `rows` rows comes
+    /// out, unless another order replaces it here first.
+    #[cfg(feature = "sort")]
+    fn tell_order(&self, gate: Gate, rows: u64, current: Rc<Cell<bool>>, cx: &mut App) {
+        let Some(listener) = self.listener.clone() else {
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let built = gate.wait().await;
+            if !current.get() {
+                return;
+            }
+            let event = match built {
+                Ok(()) => OrderEvent::Ready { rows },
+                Err(message) => OrderEvent::Failed { message },
+            };
+            cx.update(|cx| listener(&event, cx));
+        })
+        .detach();
     }
 
     /// The SQL counting the cells whose text contains `term` (as `find`'s
@@ -1053,6 +1174,15 @@ impl Gate {
         matches!(*self.0.borrow(), GateState::Pending(_))
     }
 
+    /// Opened with an error.
+    #[cfg_attr(
+        not(feature = "sort"),
+        expect(dead_code, reason = "only a sort builds a copy")
+    )]
+    fn is_failed(&self) -> bool {
+        matches!(*self.0.borrow(), GateState::Open(Err(_)))
+    }
+
     /// Opened, and not with an error.
     fn is_built(&self) -> bool {
         matches!(*self.0.borrow(), GateState::Open(Ok(())))
@@ -1215,35 +1345,57 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             SortDirection::Ascending => "ASC",
             _ => "DESC",
         };
-        let table = self.table_name();
         let numbered = self.query.numbered_sql(None);
         let source = match &self.filter {
             Some(filter) => kept_sql(&numbered, &filter.where_sql),
             None => numbered,
         };
-        let create = format!(
-            "CREATE TABLE {table} AS SELECT * FROM ({source}) ORDER BY {} {direction} NULLS LAST, {ROW}",
+        // What the copy holds, and what views share it by: its rows and
+        // their order.
+        let rows_sql = format!(
+            "SELECT * FROM ({source}) ORDER BY {} {direction} NULLS LAST, {ROW}",
             quote_identifier(name)
         );
+        let current = Rc::new(Cell::new(true));
+        // Another view's copy of the same rows in the same order, built or
+        // building: read, nothing sent (`docs/DECISIONS.md`, "Table
+        // source", 2026-11-30).
+        if let Some(copy) = self.copies.find(&rows_sql) {
+            let (gate, copied) = (copy.gate.clone(), copy.rows);
+            self.set_order(Some(Ordered {
+                copy,
+                current: current.clone(),
+            }));
+            self.tell_order(gate, copied, current, cx);
+            return Ok(());
+        }
+        let table = self.table_name();
+        let create = format!("CREATE TABLE {table} AS {rows_sql}");
         let turn = Turn::new();
-        let order = Ordered {
+        let copy = Rc::new(SortCopy {
+            runner: self.runner.clone(),
             table: table.clone(),
+            rows,
             gate: Gate::new(),
             turn: turn.clone(),
             building: Rc::new(Cell::new(None)),
-            current: Rc::new(Cell::new(true)),
-        };
-        let (gate, building, current) = (
-            order.gate.clone(),
-            order.building.clone(),
-            order.current.clone(),
+            wanted: Rc::new(Cell::new(true)),
+        });
+        self.copies.insert(rows_sql, &copy);
+        let (gate, building, wanted) = (
+            copy.gate.clone(),
+            copy.building.clone(),
+            copy.wanted.clone(),
         );
-        self.set_order(Some(order));
-        let (runner, database, budget, listener, turns) = (
+        self.set_order(Some(Ordered {
+            copy,
+            current: current.clone(),
+        }));
+        self.tell_order(gate.clone(), rows, current, cx);
+        let (runner, database, budget, turns) = (
             self.runner.clone(),
             self.settings.database.clone(),
             self.settings.memory_budget,
-            self.listener.clone(),
             self.turns.clone(),
         );
         // The host's queue says when it builds, one build at a time
@@ -1254,10 +1406,13 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             turn: turn.clone(),
             column: key.column,
             rows,
+            table: table.clone(),
         };
         if turns.is_none() {
             turn.give();
         }
+        // It holds no view's copy: the views reading it do, and its build
+        // goes on while one does (`wanted`).
         cx.spawn(async move |cx| {
             let ending = Ending(turn.clone());
             // Told after the update that asked it, so the host can queue it.
@@ -1274,11 +1429,11 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
                         .refusal()
                         .unwrap_or_else(|| "Stopped before its turn".to_owned()));
                 }
-                if !current.get() {
+                if !wanted.get() {
                     return Ok(());
                 }
                 let memory = read_memory(&runner).await?;
-                if !current.get() {
+                if !wanted.get() {
                     return Ok(());
                 }
                 if memory >= budget {
@@ -1289,7 +1444,7 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
                 building.set(Some(id));
                 let created = created.await;
                 building.set(None);
-                if !current.get() {
+                if !wanted.get() {
                     drop_and_wait(&runner, &table).await;
                     return Ok(());
                 }
@@ -1301,19 +1456,11 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
                 Ok(())
             }
             .await;
-            if !current.get() {
-                gate.open(Err("Sorted again".into()));
-            } else {
-                let event = match &built {
-                    Ok(()) => OrderEvent::Ready { rows },
-                    Err(message) => OrderEvent::Failed {
-                        message: message.clone(),
-                    },
-                };
+            // Each view reading it is told (`tell_order`).
+            if wanted.get() {
                 gate.open(built);
-                if let Some(listener) = listener {
-                    cx.update(|cx| listener(&event, cx));
-                }
+            } else {
+                gate.open(Err("Sorted again".into()));
             }
             // Its rows are read meanwhile; its turn ends after, so the
             // next build meets it stored compressed, whatever it answered.
@@ -1352,7 +1499,7 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             request,
         };
         let kind = self.kind();
-        let gate = self.order.as_ref().map(|order| order.gate.clone());
+        let gate = self.order.as_ref().map(|order| order.copy.gate.clone());
         let numbered = numbered_for(&self.query);
         let rows = self.rows_in_view();
         let query = query.clone();
@@ -2088,6 +2235,125 @@ mod tests {
         given.give();
         given.refuse("too late");
         assert!(!given.is_ended() && given.refusal().is_none());
+    }
+
+    #[gpui_kit::test]
+    fn views_sorted_the_same_read_one_copy(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        fake.hold.borrow_mut().push("CREATE TABLE");
+        let copies = super::Copies::default();
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let mut views: Vec<ViewRows<Source, Fake>> = (0..3)
+            .map(|n| {
+                let mut view = view(&fake);
+                view.settings.prefix = format!("w{n}_");
+                view.share_copies(copies.clone());
+                let hearing = heard.clone();
+                view.on_order(move |event, _: &mut App| {
+                    hearing.borrow_mut().push((n, event.clone()));
+                });
+                view
+            })
+            .collect();
+        let asked = Rc::new(RefCell::new(Vec::<super::SortAsked>::new()));
+        for view in &mut views {
+            let asking = asked.clone();
+            view.on_turn(move |sort, _: &mut App| asking.borrow_mut().push(sort));
+        }
+        let creates = |fake: &Fake| {
+            fake.sent()
+                .iter()
+                .filter(|sql| sql.starts_with("CREATE TABLE"))
+                .count()
+        };
+        let drops = |fake: &Fake| {
+            fake.sent()
+                .iter()
+                .filter(|sql| sql.starts_with("DROP TABLE"))
+                .count()
+        };
+        let by_mass = [Sort::new(1, SortDirection::Descending)];
+        cx.update(|cx| views[0].sort(&by_mass, cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(asked.borrow().len(), 1);
+        assert_eq!(asked.borrow()[0].table, "view.w0_v0");
+        // The same rows sorted the same while it waits its turn: read, not
+        // asked again.
+        cx.update(|cx| views[1].sort(&by_mass, cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(asked.borrow().len(), 1);
+        assert_eq!(views[1].copy_table(), Some("view.w0_v0"));
+        assert!(views[1].sorting());
+        // The first view sorted otherwise: the copy waits on, for the
+        // second; the other sort is asked of its own.
+        cx.update(|cx| views[0].sort(&[Sort::new(0, SortDirection::Ascending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        let shared = asked.borrow()[0].clone();
+        assert!(shared.turn.is_waiting());
+        assert_eq!(asked.borrow().len(), 2);
+        asked.borrow()[1].turn.end();
+        // Given its turn, it's built once, and its reader told.
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        shared.turn.give();
+        cx.run_until_parked();
+        assert_eq!(creates(&fake), 1);
+        // A third view joining while it builds.
+        cx.update(|cx| views[2].sort(&by_mass, cx)).unwrap();
+        // The second view leaving while it builds: not cancelled, the
+        // third reads it.
+        cx.update(|cx| views[1].sort(&[], cx)).unwrap();
+        cx.run_until_parked();
+        assert!(fake.cancelled.borrow().is_empty());
+        fake.release("CREATE TABLE", count(100));
+        cx.run_until_parked();
+        assert!(shared.turn.is_ended());
+        assert_eq!(views[2].built().copy, Some("view.w0_v0"));
+        let ready: Vec<usize> = heard
+            .borrow()
+            .iter()
+            .filter(|(_, event)| *event == super::OrderEvent::Ready { rows: 100 })
+            .map(|(n, _)| *n)
+            .collect();
+        assert_eq!(ready, [2]);
+        // Built, a duplicate's sort reads it at once: nothing sent.
+        let sent = fake.sent().len();
+        cx.update(|cx| views[1].sort(&by_mass, cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fake.sent().len(), sent);
+        assert_eq!(views[1].built().copy, Some("view.w0_v0"));
+        assert_eq!(
+            heard.borrow().last(),
+            Some(&(1, super::OrderEvent::Ready { rows: 100 }))
+        );
+        // Dropped with the last view reading it, not before.
+        let before = drops(&fake);
+        views[2].close();
+        assert_eq!(drops(&fake), before);
+        cx.update(|cx| views[1].sort(&[], cx)).unwrap();
+        assert_eq!(drops(&fake), before + 1);
+        assert_eq!(
+            fake.sent().last().unwrap(),
+            "DROP TABLE IF EXISTS view.w0_v0"
+        );
+        // Other rows (a filter) aren't the same copy.
+        fake.hold.borrow_mut().clear();
+        let filtered = filtered(&fake, &views[2], 40);
+        fake.hold.borrow_mut().push("CREATE TABLE");
+        views[2].set_filter(Some(filtered));
+        cx.update(|cx| views[0].sort(&by_mass, cx)).unwrap();
+        cx.update(|cx| views[2].sort(&by_mass, cx)).unwrap();
+        cx.run_until_parked();
+        assert_ne!(views[0].copy_table(), views[2].copy_table());
+        // A copy that failed isn't read again: the next builds its own.
+        let failing = asked.borrow().last().unwrap().clone();
+        failing.turn.refuse("no room");
+        cx.run_until_parked();
+        cx.update(|cx| views[1].sort(&by_mass, cx)).unwrap();
+        cx.run_until_parked();
+        assert_ne!(views[1].copy_table(), Some(failing.table.as_str()));
     }
 
     #[gpui_kit::test]

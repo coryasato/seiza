@@ -88,6 +88,13 @@ struct Marks {
     first_rows_step: &'static str,
 }
 
+/// How long a sort is held before it takes its turn in the queue: a sort
+/// replaced within it (an arrow pressed twice, a column tried after
+/// another) sends nothing (`docs/DECISIONS.md`, "Scope", 2026-11-30,
+/// "Shared copies").
+#[cfg(target_family = "wasm")]
+const SORT_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// The panel's waterfall section for the current open, timed from the
 /// click, drop, or choice.
 #[cfg(target_family = "wasm")]
@@ -684,6 +691,11 @@ pub struct Workbench {
         expect(dead_code, reason = "only the web build stores groupings")
     )]
     stored_count: u64,
+    /// The sorted copies every view's table shares: a view sorted as
+    /// another is reads its copy (`docs/DECISIONS.md`, "Scope",
+    /// 2026-11-30, "Shared copies").
+    #[cfg(target_family = "wasm")]
+    copies: seiza_duckdb::view::Copies<seiza_duckdb::view::EngineRunner>,
     _engine_status: Subscription,
     /// The panel's visibility is part of the frame's state.
     _panel: Subscription,
@@ -808,6 +820,8 @@ impl Workbench {
             shown_views: None,
             file_open: 0,
             stored_count: 0,
+            #[cfg(target_family = "wasm")]
+            copies: Default::default(),
             // The outcome on a global while measuring, for the checks.
             clipboard: tall_table_bridge::clipboard::Clipboard::new(
                 crate::targets::measuring().then_some("__tychoCopy"),
@@ -1594,9 +1608,14 @@ impl Workbench {
         // table is held weakly: the listener lives in its own delegate.
         let weak = cx.entity().downgrade();
         let shown = table.downgrade();
-        let (asker, asking) = (weak.clone(), shown.clone());
+        let asker = weak.clone();
+        let copies = self.copies.clone();
         table.update(cx, |table, _| {
             let view = table.delegate_mut().view_mut();
+            // A sort another view's copy holds already is read from it
+            // (its source's SQL names the file's open, so views of two
+            // files never meet).
+            view.share_copies(copies);
             view.on_order(move |event, cx| {
                 let Some(shown) = shown.upgrade() else {
                     return;
@@ -1604,14 +1623,12 @@ impl Workbench {
                 let _ = weak.update(cx, |this, cx| this.order_done(&shown, event, cx));
             });
             // Each copy builds when the queue gives its turn, one build at
-            // a time across views (`crate::task`).
+            // a time across views (`crate::task`). Whether a view still
+            // reads it is asked as it's queued, of every view: other views
+            // may read it, whatever became of this one's.
             view.on_turn(move |asked, cx| {
-                let Some(table) = asking.upgrade() else {
-                    asked.turn.end();
-                    return;
-                };
                 if asker
-                    .update(cx, |this, cx| this.sort_asked(&table, asked.clone(), cx))
+                    .update(cx, |this, cx| this.sort_asked(asked.clone(), cx))
                     .is_err()
                 {
                     asked.turn.end();
@@ -3480,34 +3497,37 @@ impl Workbench {
         false
     }
 
-    /// A sort asked of `table`'s view waits its turn in the queue, named
-    /// for its column ("Sorting by name").
+    /// A sort asked of a view: held [`SORT_HOLD`], then it waits its turn
+    /// in the queue, named for its column ("Sorting by name"). Replaced
+    /// within the hold (an arrow pressed twice, a column tried after
+    /// another), it never takes a turn, and sends nothing
+    /// (`docs/DECISIONS.md`, "Scope", 2026-11-30, "Shared copies").
     #[cfg(target_family = "wasm")]
-    fn sort_asked(
-        &mut self,
-        table: &Entity<RowTable>,
-        asked: seiza_duckdb::view::SortAsked,
-        cx: &mut Context<Self>,
-    ) {
-        let id = match &self.load {
-            Load::Open {
-                table: shown,
-                views,
-                ..
-            } if shown == table => Some(views.current()),
-            Load::Open { views, .. } => views
-                .list()
-                .iter()
-                .find(|view| {
-                    view.payload
-                        .parked
-                        .as_ref()
-                        .is_some_and(|parked| parked.table == *table)
-                })
-                .map(|view| view.id),
-            _ => None,
-        };
-        let Some((id, name, build)) = id.and_then(|id| {
+    fn sort_asked(&mut self, asked: seiza_duckdb::view::SortAsked, cx: &mut Context<Self>) {
+        // The copy its view read before: its task goes to another view
+        // reading it, or stops.
+        self.sync_sort_tasks(None, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SORT_HOLD).await;
+            let queued = this.update(cx, |this, cx| this.queue_sort(asked.clone(), cx));
+            if queued.is_err() {
+                asked.turn.end();
+            }
+        })
+        .detach();
+    }
+
+    /// A sort held [`SORT_HOLD`] takes its place in the queue, as the task
+    /// of the first view in the list reading its copy, where the Engine
+    /// tab says the copy (`holds::Shares`), so its ring and what it has
+    /// taken so far are on that row; with none reading it, it never builds.
+    #[cfg(target_family = "wasm")]
+    fn queue_sort(&mut self, asked: seiza_duckdb::view::SortAsked, cx: &mut Context<Self>) {
+        if asked.turn.is_ended() {
+            return;
+        }
+        let readers = self.copy_readers(&asked.table, None, cx);
+        let Some((id, name, build)) = readers.first().copied().and_then(|id| {
             let (table, controller) = self.view_parts(id)?;
             let name = controller.columns().get(asked.column)?.name.clone();
             // Its copy holds every column of the rows in view.
@@ -3518,11 +3538,11 @@ impl Workbench {
             };
             Some((id, name, build))
         }) else {
-            // Its view is gone: it never builds.
+            // No view reads it: it never builds.
             asked.turn.end();
             return;
         };
-        self.queue_turn(
+        if let Some(task) = self.queue_turn(
             crate::task::Kind::Sort,
             id,
             format!("Sorting by {name}"),
@@ -3531,7 +3551,66 @@ impl Workbench {
             build,
             asked.turn,
             cx,
-        );
+        ) {
+            self.tasks.name_table(task, asked.table);
+        }
+    }
+
+    /// The views whose table reads the sort's copy `table`, in the list's
+    /// order, but `leaving` (a view closing, whose table still holds it).
+    #[cfg(target_family = "wasm")]
+    pub(super) fn copy_readers(
+        &self,
+        table: &str,
+        leaving: Option<crate::views::ViewId>,
+        cx: &App,
+    ) -> Vec<crate::views::ViewId> {
+        let Some(views) = self.views() else {
+            return Vec::new();
+        };
+        views
+            .list()
+            .iter()
+            .filter(|view| Some(view.id) != leaving)
+            .filter(|view| {
+                self.view_parts(view.id).is_some_and(|(shown, _)| {
+                    shown.read(cx).delegate().view().copy_table() == Some(table)
+                })
+            })
+            .map(|view| view.id)
+            .collect()
+    }
+
+    /// Each sort's task is the first view's in the list reading its copy,
+    /// where the Engine tab says it: one whose view no longer reads it
+    /// (re-sorted, cleared, joined to another view's copy, or `leaving`,
+    /// closing), or no longer comes first (a view before it now reads it,
+    /// or the list moved), is handed to the one that does; with none, a
+    /// running one is stopping until DuckDB answers its cancel (a waiting
+    /// one's turn the engine has ended, which takes it out).
+    #[cfg(target_family = "wasm")]
+    pub(super) fn sync_sort_tasks(&mut self, leaving: Option<crate::views::ViewId>, cx: &App) {
+        let moves: Vec<(crate::task::TaskId, Option<crate::views::ViewId>)> = self
+            .tasks
+            .list()
+            .iter()
+            .filter(|task| task.kind == crate::task::Kind::Sort && !task.stopping)
+            .filter_map(|task| {
+                let readers = self.copy_readers(task.table.as_deref()?, leaving, cx);
+                let first = readers.first().copied();
+                (first != Some(task.view)).then_some((task.id, first))
+            })
+            .collect();
+        if moves.is_empty() {
+            return;
+        }
+        for (id, to) in moves {
+            match to {
+                Some(view) => self.tasks.hand_over(id, view),
+                None => self.tasks.stop(id),
+            }
+        }
+        self.publish_views();
     }
 
     /// A sort's task stopped: its view's sort is cleared, which cancels
@@ -4312,6 +4391,16 @@ impl Render for Workbench {
             self.sync_find(cx);
             self.sync_profile(cx);
             self.publish_profile();
+            // A view that took another's copy (a sort the same as theirs)
+            // asked no turn: its old copy's task is moved or stopping here.
+            if self
+                .tasks
+                .list()
+                .iter()
+                .any(|task| task.kind == crate::task::Kind::Sort && !task.stopping)
+            {
+                self.sync_sort_tasks(None, cx);
+            }
             self.sync_holds(cx);
             self.write_holds(cx);
             self.publish_built(cx);
