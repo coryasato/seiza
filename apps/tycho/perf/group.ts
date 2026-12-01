@@ -104,10 +104,12 @@ const viewCount = (page: Page, count: number) => page.waitForFunction((count) =>
 const showing = (page: Page, name: string) => page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoViews!.views.find((view) => view.current)?.name === name, name, { timeout: TIMEOUT });
 
 /** The toolbar's count as a number once it's read: "1,364 of 71,431 rows"
- *  is 1,364, "10 groups" is 10. */
-async function counted(page: Page, test: (n: number) => boolean = () => true): Promise<{ text: string; n: number | null }> {
+ *  is 1,364, "10 groups" is 10; with `unit`, only a count of rows or of
+ *  groups is read. */
+async function counted(page: Page, test: (n: number) => boolean = () => true, unit?: 'rows' | 'groups'): Promise<{ text: string; n: number | null }> {
+  const units = unit === 'rows' ? 'rows?' : unit === 'groups' ? 'groups?' : 'rows?|groups?';
   const read = (text: string) => {
-    const match = /^([\d,]+)(?: of [\d,]+)? (?:rows?|groups?)$/.exec(text);
+    const match = new RegExp(`^([\\d,]+)(?: of [\\d,]+)? (?:${units})$`).exec(text);
     return match ? Number(match[1]!.replaceAll(',', '')) : null;
   };
   const got = await until(page, (page) => text(page, '#toolbar [data-count]'), (text) => read(text) !== null && test(read(text)!), TIMEOUT);
@@ -201,12 +203,17 @@ async function showRows(page: Page, column: string, row: number): Promise<{ grou
   const item = page.locator('[data-menu] [role=menuitem]', { hasText: /^Show [\d,]+ rows?$/ }).first();
   const label = ((await item.textContent({ timeout: STEP }).catch(() => null)) ?? '').trim();
   const group = /^Show ([\d,]+) rows?$/.exec(label)?.[1];
-  const before = (await views(page)).length;
+  const before = new Set((await views(page)).map((view) => view.id));
   await item.click();
   await page.waitForSelector('[data-menu]', { state: 'detached', timeout: STEP }).catch(() => null);
-  await until(page, views, (list) => list.length > before || list.find((view) => view.current)?.kind === 'rows');
+  // The list publishes the new view before it's shown: wait for it shown,
+  // or the toolbar still counts the grouped view's groups.
+  await until(page, views, (list) => {
+    const current = list.find((view) => view.current);
+    return current?.kind === 'rows' && !before.has(current.id);
+  });
   await idle(page);
-  const count = await counted(page, (n) => n < ALL);
+  const count = await counted(page, (n) => n < ALL, 'rows');
   return { group: group ? Number(group.replaceAll(',', '')) : null, rows: count.n, label, count: count.text, name: (await shown(page)).name };
 }
 
@@ -237,13 +244,16 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await viewCount(page, 4);
   await rowMenu(page, fresh.id);
   await rowItem(page, 'Move up').click();
-  await until(page, async (page) => (await views(page))[1]!.id, (id) => id === fresh.id);
+  // Duplicate puts Mine 2 right after Mine, so the moved view lands at index 2.
+  await until(page, async (page) => (await views(page))[2]?.id, (id) => id === fresh.id);
   const moved = await names(page);
   await rowMenu(page, fresh.id);
   await rowItem(page, 'Close').click();
   await viewCount(page, 3);
   const closed = await entryWith(page, /Closed the view/);
   check('renamed, duplicated, moved up, and closed from a row\'s menu', /^All rows, Mine, All rows 3, Mine 2$/.test(moved) && /Closed the view All rows 3/.test(closed) && (await names(page)) === 'All rows, Mine, Mine 2', `${moved}; then ${await names(page)}; ${closed}`);
+  // A press during the row menu's fade is its outside press (WebKit).
+  await page.waitForSelector('[data-row-menu]', { state: 'detached', timeout: STEP });
   await page.click('[data-views-menu]');
   await page.locator('[data-views-list-menu] [role=menuitem]').first().click();
   await page.waitForSelector('[data-close-all-ask]', { timeout: STEP });
@@ -276,7 +286,8 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   // 4. The NULL group.
   await command(page, 'filter orbit is null');
   await idle(page);
-  await counted(page, (n) => n === 1);
+  const oneGroup = await counted(page, (n) => n === 1, 'groups');
+  if (oneGroup.n !== 1) throw new Error(`\`filter orbit is null\` left "${oneGroup.text}", not one group`);
   const nulls = await showRows(page, 'count', 0);
   const nullFilter = ((await view(page))?.filters ?? []).map((f) => `${f.column} ${f.op}`).join('; ');
   check("the NULL group's rows are its count", nulls.group !== null && nulls.group === nulls.rows && /orbit is null/.test(nullFilter), `"${nulls.label}" → "${nulls.name}", ${nulls.count}; filters ${nullFilter}`);
@@ -353,6 +364,8 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await chooser.setFiles(LARGE);
   await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoView?.source.name === 'asteroids-x27.parquet', null, { timeout: TIMEOUT });
   await idle(page);
+  const opened = await names(page);
+  const fileRows = (await counted(page, () => true, 'rows')).n;
   await command(page, 'group class count median(H)');
   await page.waitForSelector('[data-task-haze] [data-task-stop]', { timeout: STEP });
   const haze = await text(page, '[data-task-haze]');
@@ -360,7 +373,12 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await page.click('[data-task-haze] [data-task-stop]');
   await viewCount(page, 1);
   await idle(page);
-  check('Stop under the haze closes the view it was making', /Reads the 42,323,121 rows/.test(haze) && made === 'All rows, by class' && (await names(page)) === 'All rows', `"${haze}"; ${made} → ${await names(page)}`);
+  const reads = fileRows === null ? null : `Reads the ${fileRows.toLocaleString('en-US')} rows`;
+  check(
+    'Stop under the haze closes the view it was making',
+    opened === 'All rows' && reads !== null && haze.includes(reads) && made === 'All rows, by class' && (await names(page)) === 'All rows',
+    `opened with ${opened}; "${haze}" (wanted "${reads}"); ${made} → ${await names(page)}`,
+  );
 }
 
 async function phone(page: Page, _browser: string, check: Check): Promise<void> {
@@ -384,6 +402,11 @@ const only = onlyArg && !onlyArg.startsWith('-') ? onlyArg.split(',').filter(Boo
 const stray = process.argv.slice(2).filter((arg, at) => arg.startsWith('-') && at + 2 !== onlyAt);
 if (stray.length) {
   console.error(`unknown flag ${stray.join(', ')}; takes [url] [--only chromium,firefox,webkit]`);
+  process.exit(2);
+}
+const unknown = (only ?? []).filter((name) => !['chromium', 'firefox', 'webkit'].includes(name));
+if (onlyAt >= 0 && (!only || unknown.length)) {
+  console.error(`--only takes chromium, firefox, webkit; got ${onlyArg ?? 'nothing'}`);
   process.exit(2);
 }
 const ENGINES = [

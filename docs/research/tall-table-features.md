@@ -1986,3 +1986,73 @@ A step that sets or removes the footer, from a stream of its own placed after th
 - **A header strip:** ended (above).
 - **A footer at the top** (a totals row under the header): the design draws it at the bottom.
 - **Totals that select or copy:** the owner's choice above; a host copies them from its own source.
+
+---
+
+## A date's format (`format`'s date forms)
+
+Researched 2026-12-01 from Tycho's ask (its `PLAN.md`, "Waiting on"; its grouped views' period keys, `apps/tycho/crate/src/group.rs`'s `Period`), how a date reaches the table (`src/delegate.rs`'s `CellValue`, `src/column.rs`'s `ColumnKind` and `column_layout`), how the DuckDB source writes one (`engines/duckdb/crate/src/arrow.rs`'s `write_date` and `Value::Timestamp`'s `Display`, `crate/src/tall_table.rs`'s `cell_value`), the bare host's dates (`host/crate/src/rows.rs`'s `date_text`), and `format`'s number path (`src/format.rs`, `src/state.rs`'s `cell_text`, `shown_text`, `decide_tooltip`). No spike: the cost is a few byte comparisons a drawn cell of a column with a form, and the build measures it.
+
+### What asks for it
+
+Tycho's grouped views (asked 2026-11-28): a key grouped by a period is the period's start as a `DATE` (`date_trunc`, `Period::result_type`), `2025-01-01` for the year 2025, where Tycho's Grouping 3 board draws `2025`. Its periods are year, quarter, month, week, and day (and the cyclic weekday and hour, which are numbers, not dates). The ask named year, quarter, month, and a timestamp's day; week is a period Tycho groups by too, so it's here. Tycho's column menu offers a form a column can take, so the forms come from the table in code, never a list the host copies from the docs (the owner, 2026-12-01).
+
+### How a date reaches the table
+
+**As text, not a value.** `CellValue` is `Null`, `Float`, `Float32`, or `Text`; a date or a timestamp is `Text`, written by the source. The DuckDB source writes Arrow's `date32`/`date64` as `YYYY-MM-DD` and a timestamp as `YYYY-MM-DD HH:MM:SS`, a fraction in its unit's digits when it isn't zero, and ` UTC` after a zoned one (`Value::Timestamp`'s `utc`: DuckDB-Wasm has no ICU, so a `TIMESTAMPTZ` reads as UTC and is written in UTC, never a session zone). The year is `{year:04}`: four digits padded, more past 9999, and a year at or before 0 BC astronomical (`-044` for 45 BC, the sign counted in the four). The bare host writes the same (`date_text`). A number's format works on a value the table holds as a number; a date's form can work only on the text.
+
+**Three ways it could go** (the owner chose the first, 2026-12-01):
+1. **Named forms read from ISO text:** the table reads the year, month, and day (and the time) from the source's text by fixed positions, writes the form, and draws a text it can't read as written. Nothing in the delegate or the base changes, and the DuckDB source needs nothing new; the cost is a contract (a source writes ISO 8601's order), stated in the README.
+2. **Typed values** (`CellValue::Date(days)`, `Timestamp { value, unit }`): the table writes the ISO text itself. Exact, but the base must then write dates (its bytes and `cells.json` change), every reader of a value (`find`'s drawn ranges, `copy`, `popover`, the fixtures) takes the new kinds, and every source changes. Dropped: a larger change than the ask for no gain a host sees.
+3. **A page's shown text** (`TallTablePage::shown`, as `decimals` is): any label, the host's. The most general, but every host writes its own dates and the table holds nothing to fit a width or decide a tooltip by. Dropped: it moves formatting out of the table, against the dividing line ("Candidates": the table decides how rows are shown).
+
+### The forms
+
+A fixed set, `#[non_exhaustive]` so another can join without breaking: Year `2025`, Quarter `2025 Q1`, Month `2025-03`, Week `2025-W11` (ISO 8601's week and week-year: Monday 2024-12-30 is `2025-W01`), Day `2025-03-14`, Minute `2025-03-14 09:30`, Second `2025-03-14 09:30:15`. A `DATE` takes Year to Week (Day would be its text as written); a `TIMESTAMP` takes all seven. No patterns and no date library: a pattern language is a parser and a set of rules to document, and nothing asks for one.
+
+- **What a form shows:** the period the value falls in (Year on `2025-03-15` is `2025`). The tooltip, `copy`, the popover, the sort, and `find`'s match keep the exact text.
+- **The zone is the source's.** The table converts none: a timestamp's day is the day in its text. Minute and Second keep a zone as written after the time (`2025-03-14 09:30 UTC`); Year to Day drop it.
+- **A year as written:** the form copies the text's year (its sign and digits), never re-pads it, so `-044-03-15` is `-044` at Year.
+
+### Reading the text, strictly
+
+A cell's text is read only to a date it means, or not at all, so a form never draws a wrong period:
+- **The date:** a year (an optional `-` and digits, four or more characters together, as `{year:04}` writes it), `-`, a month `01`–`12`, `-`, a day within its month in the proleptic Gregorian calendar (`2025-02-29` and `2025-13-01` are not dates). DuckDB's own text for a BC date, `0044-03-15 (BC)`, reads as the date with its ` (BC)` carried to the shown text (`0044 (BC)`), its week counted on the astronomical year.
+- **A timestamp's time:** ` ` or `T`, then `HH:MM:SS` (00–23, 00–59, 00–59), an optional fraction of one to nine digits, then an optional zone: ` UTC`, `Z`, `±HH`, `±HHMM`, or `±HH:MM`. A Minute or Second form on a text with no seconds (`HH:MM`) reads it too.
+- **Anything else is drawn as written:** `infinity`, `-infinity`, a text a CSV left untyped, a timestamp's text in a date column. Each one in a column with a form is reported (below).
+- **Not checked by the table:** whether the text is the value the source holds. **To verify while it's built:** DuckDB stores `DATE 'infinity'` as `i32::MAX` days, and the DuckDB source would write it as a date in the year 5881580, which reads as a date; whether Arrow carries it so is the engine's question, recorded there if so.
+
+### Where it fails, and how a host hears
+
+Viability is the column's type, decided once: a host offers date forms only for a column its source types `DATE` or `TIMESTAMP` (`DateFormat::for_kind`), and the table ignores a form set on a column of another kind (as a number's format on a text column is ignored). Inside such a column a cell that doesn't read is drawn as written and counted: the layout probe carries each column's cells drawn as written in the frame, and the table emits `TallTableEvent::DatesAsWritten { column }` once per column per form set, at the first frame that draws one, so a host can show a quiet note or take the form off. Once, not each frame: a scroll through a column of mostly good dates would otherwise send one a frame.
+
+### The tooltip
+
+As a number's: it opens where the shown text reads back as another value than the exact one, never for a cell only dressed. A date is only dressed when its value is its period's start: `2025-01-01` at Year, `2025-03-03` (a Monday) at Week, a timestamp whose dropped time is all zeros (its fraction too). So Tycho's period keys, always a period's start, never open one; `2025-03-15` at Year does, with `2025-03-15`. A dropped zone doesn't count: the period is in the source's zone, which the README says. A cut text opens it as today.
+
+### The width
+
+A column with a form and no set width is as wide as the form's example (`2025 Q1`, `2025-W11`) shaped once in the cells' font at the size in effect (as a number format's suffix is), plus the padding and a pixel. At Minute and Second, which keep a zone, the example has ` +00:00` after it, the longest zone the reading takes (wider than ` UTC`), so a zoned column's cells aren't cut; a column with no zone has that room spare, and a host that knows it has none can set its width. A longer year past it is cut at the end with "…", its exact text in the tooltip. A date's text is never fitted by falling back, as a number's is: its exact text is longer than any form's.
+
+### The built features
+
+- **`resize`:** the fit takes the widest visible loaded shown text, a form's where one is drawn.
+- **`footer`:** a footer value in a date column is drawn with its form, as a number total is with its format.
+- **`find`:** the source matches the exact text; the tint is on the drawn text, and a match the drawn text doesn't show tints the cell whole (the existing rule).
+- **`copy`, `popover`, `sort`:** the exact text and the source's order.
+- **`custom-cells`, `select`, `pin`, `hide`, `reorder`, `group-headers`, `density`:** nothing of theirs reads a cell's shown text but the width (`density`'s size for the example's shaping).
+
+### Frame-work risk
+
+The read is byte comparisons on at most 40 bytes a drawn cell of a column with a form, a short `String` written where one is drawn now. No cache: a cell's shown text is written each frame today. Read at the close in the narrow shape, the bare host's one date column (`first_obs`) at Month, against `?format=off`: the wide shape holds no date.
+
+### What a DOM contender does
+
+No observatory level asks for it. `cells.json` gains a `dates` section (a form, a kind, the source's text → the shown text, whether it's drawn as written, whether the tooltip opens, each with a `why`), run natively, with negative controls in `format.rs`.
+
+### What it leaves out
+
+- **Patterns, locales, month names** (`Mar 2025`), and a time alone: when a host asks.
+- **A zone converted** to the reader's: the table has no zone database, and DuckDB-Wasm none either.
+- **Copy as shown:** if ever wanted, one option for numbers and dates together, not a date's exception.
+- **A page's per-cell form** (as `decimals` is a cell's): Tycho's keys share one period a column.

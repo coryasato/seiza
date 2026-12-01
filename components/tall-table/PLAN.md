@@ -15,8 +15,9 @@ M1–M27, the two hardenings (between M7 and M8, and after M17), and the public 
 | Milestone | Title | Status |
 |---|---|---|
 | M27 | Column summaries in the header, and the footer row | Done 2026-11-28 (the header strip ended, the footer row built) |
+| M28 | A date's format, a date column's shown text set by its host | Active: part A done 2026-12-01 (the research and the spec); part B next |
 
-Next: none; every candidate waits for a host ("Candidates").
+Next: M28 part B ("Active milestone"); every other candidate waits for a host ("Candidates").
 
 **Closing a milestone:** every "done when" check passes; a milestone that changed the paging has passed `just tall-table soak` on its final build (`CLAUDE.md`, rule 5); the numbers are in `perf/results/` with a note; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry links the note; the README's Features table has the feature's row and cost, and its comparison tables the feature's row; and the spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. For a feature, also flip its row in each app's "Waiting on" table (listed under "Who's waiting", below) to *Ready* (the date and the milestone); each app adopts it in a milestone of its own.
 
@@ -35,7 +36,7 @@ Next: none; every candidate waits for a host ("Candidates").
 
 ### Drafted
 
-Spec rows with research questions, not specs yet; each one's research settles them, and may end it ("How a candidate is assessed", above). None is drafted now: Tycho's asks for its first release are milestones (the header icon M22, the popover for cut text M23, touch presses M24, the fit as a call M25), and the footer row is the active one (M27; the header strip it was researched with was ended there); every other candidate waits for a host ("Notes").
+Spec rows with research questions, not specs yet; each one's research settles them, and may end it ("How a candidate is assessed", above). None is drafted now: Tycho's asks for its first release are milestones (the header icon M22, the popover for cut text M23, touch presses M24, the fit as a call M25), and the footer row (M27; the header strip it was researched with was ended there) are built; a date's format is the active milestone (M28); every other candidate waits for a host ("Notes").
 
 ### Notes
 
@@ -116,7 +117,7 @@ In the order they're built:
 | Tycho ([its PLAN](../../apps/tycho/PLAN.md), "Waiting on") | Multi-column sort | Its sort editor as a list, after its first release | Not planned ("Notes") | *Not ready* |
 | Tycho | Row marks | The investigator's bookmarks and tags, after its first release | Not planned ("Notes"), with row pinning's research | *Not ready* |
 | Tycho | The sort arrow's color, set by the host | Headers A draws the sorted column's arrow in the accent; the table draws it in the header's text color. Not urgent, but before Tycho's first release ships | "Follow-ups to built features" ("The sort arrow's color") | *Not ready* |
-| Tycho | A date's format, set by the host | A grouped view's period key reads `2025`, `2025 Q1`, `2025-03` where its value is the period's start date (Grouping 3) | "Follow-ups to built features" ("A date's format") | *Not ready* |
+| Tycho | A date's format, set by the host | A grouped view's period key reads `2025`, `2025 Q1`, `2025-03` where its value is the period's start date (Grouping 3) | M28 ("Active milestone"), opened 2026-12-01 | *Not ready* |
 | Tycho | Its loaded pages given up while it isn't shown, as a call of its own | A parked view's table drops its pages through `live`'s `invalidate_rows` today, which works; a call that needs no `live` would be the fitting one. Not required, and behind every other ask: Tycho isn't waiting on it | "Follow-ups to built features" ("Pages given up while a table isn't shown") | *Not ready* |
 
 Every earlier ask is built and *Ready* in its app's PLAN.
@@ -125,7 +126,59 @@ Every earlier ask is built and *Ready* in its app's PLAN.
 
 ## Active milestone
 
-None. Every candidate waits for a host ("Candidates").
+### M28: a date's format, a date column's shown text set by its host
+
+Opened 2026-12-01, asked by Tycho (2026-11-28, its grouped views, "Who's waiting"): a period key's value is the period's start (`2025-01-01`), where its Grouping 3 board draws the period (`2025`). The research: root [`docs/research/tall-table-features.md`](../../docs/research/tall-table-features.md), "A date's format"; the decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md), "Features" (2026-12-01, M28 part A, four entries, the first chosen with the owner).
+
+```rust
+// format.rs, behind `format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DateFormat { Year, Quarter, Month, Week, Day, Minute, Second }
+impl DateFormat {
+    pub const ALL: [DateFormat; 7];                          // in this order
+    pub fn for_kind(kind: ColumnKind) -> &'static [DateFormat]; // Date: Year..=Week; Timestamp: all; else none
+    pub fn label(self) -> &'static str;                      // "Year", "Quarter", …
+    pub fn example(self) -> &'static str;                    // "2025", "2025 Q1", "2025-03", "2025-W11", "2025-03-14", "2025-03-14 09:30", "2025-03-14 09:30:15"
+}
+
+// column.rs, behind `format`: the setter and its reader (names settled in part B).
+impl TallTableColumn {
+    pub fn date_format(self, format: DateFormat) -> Self;
+    pub fn shown_date_format(&self) -> Option<DateFormat>;
+}
+
+// state.rs, behind `format`: once a column per form set, at the first frame that draws a cell as written.
+TallTableEvent::DatesAsWritten { column: usize }             // the column's index
+```
+
+**The spec** (part B builds it; each rule's reason is in the research):
+
+- **The text:** a cell's `Text` in a `Date` or `Timestamp` column with a form the kind takes is read strictly (a year: an optional `-` and digits, four or more characters together; `-MM-DD` within the proleptic Gregorian calendar; for a timestamp, ` ` or `T`, `HH:MM` or `HH:MM:SS`, an optional fraction of 1–9 digits, an optional zone ` UTC`, `Z`, `±HH`, `±HHMM`, `±HH:MM`; DuckDB's trailing ` (BC)`) and drawn as its form: Year `2025`, Quarter `2025 Q1`, Month `2025-03`, Week `2025-W11` (ISO week and week-year, on the astronomical year), Day `2025-03-14`, Minute `2025-03-14 09:30`, Second `2025-03-14 09:30:15`. The year is copied as written; Minute and Second keep a zone as written after the time, the others drop it; a ` (BC)` is kept after the form. Left-aligned, cut at its end with "…" as any text. A form the kind doesn't take is ignored (the column draws as the base); `Null` is `NULL`; a `Float` in a date column draws as today.
+- **Drawn as written:** a text that doesn't read (`2025-13-01`, `2025-02-30`, `infinity`, a timestamp's text in a date column) is drawn as the base draws it, and counted: the layout probe's per-column count of cells drawn as written in the frame, and `DatesAsWritten { column }` emitted once per column per form set (a `set_columns` or a changed form sets it again), at the first frame that draws one.
+- **The tooltip:** opens for a cell drawn with a form whose value isn't its period's start (anything the form drops is non-zero: a month or day past `01`, a weekday other than Monday at Week, a time or a fraction at Day, seconds at Minute, a fraction at Second; a dropped zone doesn't count), with its exact text; and for a cut text, as today. Its text, `copy`'s, the popover's, the sort's, and `find`'s match stay the exact text.
+- **The width:** a column with a form and no set width is its form's example shaped once in the cells' font at the size in effect (as a format's suffix is), plus the padding and a pixel, rounded up; at Minute and Second, which keep a zone, the example has ` +00:00` after it (the longest zone the reading takes, wider than ` UTC`), so a zoned column's cells aren't cut, and a column with none has that room spare. With `resize`, the fit takes the widest visible loaded shown text.
+- **`footer`:** a footer value in a date column is drawn with its form.
+- **Off by default, the base unchanged:** every site under `#[cfg(feature = "format")]` or an inlined stand-in; with `format` on and no date form, every date as the base draws it.
+- **The bare host:** with `format`, `first_obs` (the narrow shape's one date) at Month, as its other columns are formatted; `?format=off` builds it with none.
+- **Fixtures:** `cells.json` gains `dates`: cases (a form, a kind, the source's text → the shown text, drawn as written or not, the tooltip open or not, each with a `why`): each form on a period's start and on a mid-period value; Week across a year's end (`2024-12-30` → `2025-W01`, `2021-01-03` → `2020-W53`); a leap day and `2025-02-29`; `2025-13-01`; a `T` separator, fractions of 3 and 9 digits, each zone shape; ` UTC` kept at Minute and dropped at Day; `infinity` and `-infinity`; a year past 9999 and a negative one (`-044-03-15`); DuckDB's `0044-03-15 (BC)`; a form the kind doesn't take; `NULL`. Negative controls in `format.rs`: an unchecked day (`2025-02-30` read), the quarter from the day, the week by the calendar year, the tooltip opened on a period's start, the year re-padded, the zone dropped at Minute. Native only: no observatory level asks for it.
+- **No paging change,** so no soak; the random test unchanged.
+
+**Split into parts,** one session each, in order. Each part ends with its notes in `perf/results/` (where it measures) and `docs/LESSONS.md`. The milestone closes after part C.
+
+- **A. Research and spec** (no shipped code). *Done 2026-12-01:* the research section, four decisions, a `docs/LESSONS.md` entry, the spec above, and the checks below.
+- **B. The forms.** `DateFormat`, the column's setter and reader, the reading and the text, drawn as written and its event and probe count, the tooltip's rule, the width and `resize`'s fit, the footer; `cells.json`'s `dates` and its native test and controls; the window tests; the bare host's `first_obs` at Month. Checks B1–B3.
+- **C. The browsers, the measurement, and the close.** The smoke check's date run, the cost (bytes; the narrow shape's scroll and fling formatted against `?format=off` and the base, reference, median of 10, throttled once), the README, Tycho told, and the close-out ("Closing a milestone", above). Checks C1–C3.
+
+**Done when:**
+
+- [x] **A1. The research and the spec:** the research in the root's `docs/research/tall-table-features.md`, "A date's format"; its decisions in `docs/DECISIONS.md`; the API, spec, and checks here. *Evidence (2026-12-01):* the research section (how a date reaches the table, as the source's text; the three ways, the owner choosing named forms read from ISO text; the forms, Week added for Tycho's week periods; the strict reading and its shapes; where a reading fails and how a host hears; the tooltip by the period's start; the width; the built features; the cost's risk; what it leaves out); `docs/DECISIONS.md`, "Features" (2026-12-01, M28 part A, four entries).
+- [ ] **B1. Off by default, the base unchanged:** `just tall-table size --against <M28's parent>`: the base's wasm after wasm-opt unchanged; no `format` symbol in the base.
+- [ ] **B2. The forms, natively:** `cells.json`'s `dates` cases pass and each control fails; the rest of `cells.json` unchanged. `DateFormat::for_kind` and `ALL` tested. In a window: each form drawn (through `DrawnText`); a text drawn as written, the probe's count, and `DatesAsWritten` once per form set (not again on a scroll, again after `set_columns`); the tooltip closed on a period's start and open on a mid-period value with its exact text; `copy` and the popover the exact text; the width from the example, at a small and a large `density`, and a zoned timestamp (` UTC`) at Minute and Second drawn uncut; with `resize`, a fit to the widest shown text; with `footer`, a date total formatted; a form a kind doesn't take ignored. `just tall-table test` and `lint` pass; `pairs --only clippy` and `--only doc` before the code review if a `cfg` names two features, the whole run after its fixes.
+- [ ] **B3. The host builds it:** the bare host's `first_obs` at Month with `format`, none with `?format=off`; the host's tests.
+- [ ] **C1. In the browsers:** `just tall-table smoke` with `format`, the narrow shape, in Chromium, Firefox, and WebKit: `first_obs`' drawn cells (`__tallTableCells`) its month against the source's exact text; `?format=off`'s screens equal to the base's.
+- [ ] **C2. Its cost, in the host:** the added wasm (brotli 11, after wasm-opt) against M27's; the narrow shape's scroll and fling with `first_obs` at Month against `?format=off` and the base, reference, median of 10 (throttled once, recorded); frame work within the base's range. In `perf/results/` and the README's Features row.
+- [ ] **C3. Told:** the README ("Format": the date forms, the ISO contract, the reading, drawn as written and its event, the tooltip, the zone the source's; "Limits": no patterns, locales, or zone conversion); Tycho's "Waiting on" row flipped to *Ready* (the date and tall-table M28).
 
 ---
 
@@ -144,10 +197,6 @@ Found on a phone (2026-11-22, by hand, an iPhone 13 in Safari and Chrome): every
 ### The sort arrow's color
 
 Asked by Tycho (2026-11-26, its sort's header icons): the table draws every arrow from `table_head_foreground`, at half its alpha on a column at rest and whole when sorted or hovered, so a host can't draw the sorted column's arrow in its accent, as Tycho's Headers A board does. The ask: the arrows' colors from the host, as a feature's theme colors come in, a `Stop` each (the sorted arrow's, and at rest), the defaults today's, so a host that sets nothing draws as now. Small; whether it rides on `SortIcons` or a setter of its own, and whether a glyph's color follows too, is its own session's call.
-
-### A date's format
-
-Asked by Tycho (2026-11-28, its grouped views): `format` writes a number column's text, and a date or a timestamp column ignores it, so a host whose value is a period's start (`2025-01-01` for the year 2025, a grouping's key by year) can't draw it as the period, as Tycho's Grouping 3 board does (`2025`). The ask: a date's and a timestamp's shown text set by the host, at least a year (`2025`), a quarter (`2025 Q1`), a month (`2025-03`), and a date alone (a timestamp's day), the value and its tooltip, `copy`, and the popover keeping the exact text as a number's format does. Whether it's a few named forms or a pattern, and whether a cell's own form (as `decimals` is a cell's) is needed, is its own session's call. Not urgent: Tycho draws the start date until it's *Ready*.
 
 ### Pages given up while a table isn't shown
 

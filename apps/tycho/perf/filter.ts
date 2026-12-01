@@ -524,6 +524,11 @@ if (stray.length) {
   console.error(`unknown flag ${stray.join(', ')}; takes [url] [--only chromium,firefox,webkit]`);
   process.exit(2);
 }
+const unknown = (only ?? []).filter((name) => !['chromium', 'firefox', 'webkit'].includes(name));
+if (onlyAt >= 0 && (!only || unknown.length)) {
+  console.error(`--only takes chromium, firefox, webkit; got ${onlyArg ?? 'nothing'}`);
+  process.exit(2);
+}
 const ENGINES = [
   { name: 'chromium', type: chromium },
   { name: 'firefox', type: firefox },

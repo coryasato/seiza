@@ -1029,3 +1029,12 @@ Results: [`perf/results/2026-11-17-late-frames.md`](../perf/results/2026-11-17-l
 - **A cell drawn in its own weight is measured in it too.** The footer asked for a weight the tooltip's "is it cut" never heard of, so the two disagreed exactly where a medium face is loaded, which no app here does and the native tests' font can't show. A style set on a row's text goes to every reader that shapes that text, not only to its paint.
 - **Stand-ins cost the base nothing, and read 19 bytes smaller.** The fear behind the `cfg` pairs was bytes; `#[inline(always)]` constants folded into the sites, and writing one pair back read 4 bytes more. Under the rule's exception, a stand-in is weighed by a `size --against`, not assumed.
 - **A text in a numbers column is the label's case, not an edge case.** The label sits in the first column's place whatever its kind, so the first host with a number first right-aligned it. A value's kind decides its drawing in a row that holds mixed kinds, not its column's.
+
+## M28: a date's format (part A, 2026-12-01)
+
+**Results:** no `perf/results/` note: nothing measured. The research is in root [`docs/research/tall-table-features.md`](../../../docs/research/tall-table-features.md), "A date's format"; the decisions in [`docs/DECISIONS.md`](DECISIONS.md), "Features", 2026-12-01.
+
+**Surprises:**
+- **A date reaches the table as text, not a value.** The ask read as `format`'s sibling, but a number's format works on an `f64` the table holds, and a date is a `CellValue::Text` the source wrote. Which of a value or a text the table holds decides what a format can be: here, a reading of the source's text, with ISO 8601's order as the contract.
+- **The ask's list wasn't Tycho's list.** It named year, quarter, month, and a day; Tycho groups by week too. Read the asking app's code for what it makes, not only its ask.
+- **Infinity may already read as a date.** DuckDB stores `DATE 'infinity'` as `i32::MAX` days, which the DuckDB source would write as a date in the year 5881580: a strict reading accepts it. To be checked in part B against DuckDB itself; if so, it's the engine's to write.
