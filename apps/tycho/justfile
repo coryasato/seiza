@@ -221,6 +221,18 @@ memory url="http://localhost:5173/" *args:
 views url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/views.ts {{url}} {{args}}
 
+# Views and grouping end to end in Chromium, Firefox, and WebKit, in the
+# sample: views from their menus and Close all; `group` typed, as JSON, and
+# from the editor (one key with every summary, two keys, a period); "Show
+# rows" from a cell's menu on each kind of group, its rows its count (the
+# NULL group's too); `undo` closing a view; "Show all rows"; `duplicates`
+# from the profile's lead; in Chromium, with the ~1 GB file built, Stop under
+# a haze; at 390×760 the views from the top bar. Against the dev server by
+# default; pass the preview's URL for the release build; --only names
+# browsers.
+group url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/group.ts {{url}} {{args}}
+
 # By hand, in Chromium, on the ~1 GB Parquet file (`just tycho drop-files
 # x27.parquet`): 20 views each scrolled, and what each holds of its table's
 # pages while it's shown and once another is (at most its viewport's), a

@@ -278,6 +278,9 @@ async function wide(page: Page, _browser: string, check: Check): Promise<void> {
     before === 0 && (await views(page)).length === MOST && ceiling === "100 views. You found the ceiling: it's there for your browser's memory. Close one to make another." && tone === 'accent' && again,
     `${(await views(page)).length} views; "${ceiling}" (${tone}); shown again: ${again}`,
   );
+  // New view's menu fades after its refused item: a press while it's still
+  // closing was its outside press, and in WebKit the list's menu never opened.
+  await page.waitForSelector('[data-plus-menu]', { state: 'detached', timeout: STEP });
   await page.click('[data-views-menu]');
   const item = await text(page, '[data-views-list-menu] [role=menuitem]');
   await page.locator('[data-views-list-menu] [role=menuitem]').first().click();

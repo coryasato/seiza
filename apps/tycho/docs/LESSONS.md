@@ -636,3 +636,9 @@ No results note: Tycho records no measurements. The decisions are in `docs/DECIS
 - **Sharing a build means sharing its task.** The queue's task belonged to the view that asked the sort, so closing that view would have stopped, or ended the turn of, a build another view was still waiting on. The task now moves to another reader, and only the last reader leaving stops it.
 - **A check's premise can rest on the waste a change removes.** `sorts.ts`' parked refusal duplicated a sorted view and counted on the duplicate's own build being refused; read from the shared copy, there was nothing to refuse. Its duplicate is now sorted by a direction no view has.
 - **Typing two commands within the hold took a different route from typing one.** Opening the bar twice took 844 ms, and the second line was lost while the first's answer still held the bar; filling the open bar took 14 ms.
+
+## M17 part G: the browser check and the docs (2026-12-01)
+
+- **The check's two failures were its own expectations, not the app's.** A duplicate lands right after the view it copies, not at the end of the list, and "Show all rows" in a grouped view with a filter of its own has no count on its button until it's asked ("Show all rows", where `duplicates`' says "Show all 34,811 rows"), so the check reads GCAT's 70,699 from `group-check` instead. Both are as built and decided. A check written from a board, or from memory of one, has to be read against the app before a failure is called a bug.
+- **Reading a group's count from its cell menu tied the page to the native check.** "Show n rows" is the app's own reading of the group's count, so the count it shows against the rows view's toolbar count is the in-page form of `group-check`'s rule, and every count matched the native one (86, 34,811, 70,699).
+- **The canvas redraw was about as large as the rest of the part.** It moved to a part of its own (H) before it was started.
