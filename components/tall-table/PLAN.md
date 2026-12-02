@@ -16,6 +16,8 @@ M1–M29, the two hardenings (between M7 and M8, and after M17), and the public 
 |---|---|---|
 | M29 | The sort arrow's color, set by the host | Done 2026-12-01 (`set_sort_colors`: the sorted arrow's, another's hovered, another's at rest) |
 
+Next: none; every candidate waits for a host ("Candidates").
+
 **Closing a milestone:** every "done when" check passes; a milestone that changed the paging has passed `just tall-table soak` on its final build (`CLAUDE.md`, rule 5); the numbers are in `perf/results/` with a note; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry links the note; the README's Features table has the feature's row and cost, and its comparison tables the feature's row; and the spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. For a feature, also flip its row in each app's "Waiting on" table (listed under "Who's waiting", below) to *Ready* (the date and the milestone); each app adopts it in a milestone of its own.
 
 ---
