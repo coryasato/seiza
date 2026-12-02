@@ -1610,7 +1610,17 @@ impl Workbench {
         let shown = table.downgrade();
         let asker = weak.clone();
         let copies = self.copies.clone();
+        let builder = weak.clone();
+        let built_table = table.downgrade();
         table.update(cx, |table, _| {
+            // A sort asked of the table builds its copy off it, the rows
+            // kept; its sort is set once the copy is in.
+            table.delegate_mut().on_built(move |key, built, cx| {
+                let Some(table) = built_table.upgrade() else {
+                    return;
+                };
+                let _ = builder.update(cx, |this, cx| this.sort_built(&table, key, built, cx));
+            });
             let view = table.delegate_mut().view_mut();
             // A sort another view's copy holds already is read from it
             // (its source's SQL names the file's open, so views of two
@@ -1679,7 +1689,15 @@ impl Workbench {
                     }
                     _ => {}
                 }
-                if let TallTableEvent::SortRefused(_, refused) = event {
+                // A sort taken, not a clear.
+                if let TallTableEvent::Sorted(keys) = event
+                    && !keys.is_empty()
+                {
+                    seiza::marks::mark("tycho:sorted");
+                }
+                if let TallTableEvent::SortRefused(_, refused) = event
+                    && refused.message != crate::table::SORT_ASKED
+                {
                     this.notice = Some(Notice::new(format!("Couldn't sort: {}.", refusal_words(&refused.message)).into(), true, About::Rows));
                     cx.notify();
                 }
@@ -3481,6 +3499,10 @@ impl Workbench {
         let Some(refused) = refused else {
             return true;
         };
+        // Asked: the copy builds off the table, the controller keeps it.
+        if refused.message == crate::table::SORT_ASKED {
+            return true;
+        }
         if let Load::Open { table, view, .. } = &mut self.load {
             let sort = table
                 .read(cx)
@@ -3574,7 +3596,9 @@ impl Workbench {
             .filter(|view| Some(view.id) != leaving)
             .filter(|view| {
                 self.view_parts(view.id).is_some_and(|(shown, _)| {
-                    shown.read(cx).delegate().view().copy_table() == Some(table)
+                    let rows = shown.read(cx).delegate();
+                    rows.view().copy_table() == Some(table)
+                        || rows.asked_table().as_deref() == Some(table)
                 })
             })
             .map(|view| view.id)
@@ -3642,6 +3666,49 @@ impl Workbench {
             return;
         };
         let _ = table.update(cx, |table, cx| table.set_sort(Vec::new(), cx));
+        cx.notify();
+    }
+
+    /// An asked sort's copy came out (built off the table, its rows kept
+    /// meanwhile): built, the table takes the sort, which reads it at once;
+    /// failed, the controller gives back the table's sort, said in the
+    /// frame's line.
+    #[cfg(target_family = "wasm")]
+    fn sort_built(
+        &mut self,
+        table: &Entity<RowTable>,
+        key: seiza_tall_table::Sort,
+        built: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        seiza::marks::mark("tycho:sort-built");
+        match built {
+            Ok(()) => {
+                // Refused now (the table closed, its column hidden): the
+                // copy isn't held for a sort that won't come.
+                table.update(cx, |table, cx| {
+                    if table.set_sort(vec![key], cx).is_err() {
+                        table.delegate().forget_asked();
+                    }
+                });
+            }
+            Err(message) => {
+                if let Load::Open {
+                    table: shown, view, ..
+                } = &mut self.load
+                    && shown == table
+                {
+                    let sort = table
+                        .read(cx)
+                        .sort()
+                        .first()
+                        .map(|key| (key.column, crate::filter::Direction::of(key.direction)));
+                    view.set_sort(sort);
+                    self.publish_view();
+                    self.rows_notice(format!("Couldn't sort: {}.", refusal_words(&message)));
+                }
+            }
+        }
         cx.notify();
     }
 

@@ -1319,7 +1319,7 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
         keys: &[seiza_tall_table::Sort],
         cx: &mut App,
     ) -> Result<(), seiza_tall_table::SortRefused> {
-        use seiza_tall_table::{SortDirection, SortRefused};
+        use seiza_tall_table::SortRefused;
 
         let [key] = keys else {
             if keys.is_empty() {
@@ -1328,6 +1328,76 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             }
             return Err(SortRefused::new("One column at a time"));
         };
+        let copy = self.copy_for(*key, cx)?;
+        let current = Rc::new(Cell::new(true));
+        let (gate, rows) = (copy.gate.clone(), copy.rows);
+        self.set_order(Some(Ordered {
+            copy,
+            current: current.clone(),
+        }));
+        self.tell_order(gate, rows, current, cx);
+        Ok(())
+    }
+
+    #[cfg(feature = "find")]
+    fn find(
+        &mut self,
+        query: &seiza_tall_table::FindQuery,
+        _: &mut App,
+    ) -> Option<(ViewRequest, seiza_tall_table::FindLoad)> {
+        let flags = match_flags(&self.columns, query.term(), &query.columns)?;
+        let (id, request) = self.request();
+        if let Some(message) = reserved_column(&self.columns) {
+            let requests = self.requests.clone();
+            return Some((
+                id,
+                Box::pin(async move {
+                    requests.borrow_mut().retain(|(held, _)| *held != id.0);
+                    Err(PageError::Failed {
+                        message,
+                        read_failure: false,
+                    })
+                }),
+            ));
+        }
+        let reader = Reader {
+            runner: self.runner.clone(),
+            request,
+        };
+        let kind = self.kind();
+        let gate = self.order.as_ref().map(|order| order.copy.gate.clone());
+        let numbered = numbered_for(&self.query);
+        let rows = self.rows_in_view();
+        let query = query.clone();
+        let requests = self.requests.clone();
+        let load = async move {
+            let result = async {
+                if let Some(gate) = gate {
+                    gate.wait().await.map_err(|message| PageError::Failed {
+                        message,
+                        read_failure: false,
+                    })?;
+                }
+                find_in_windows(&reader, &kind, &*numbered, rows, &query, &flags).await
+            }
+            .await;
+            requests.borrow_mut().retain(|(held, _)| *held != id.0);
+            result
+        };
+        Some((id, Box::pin(load)))
+    }
+}
+
+#[cfg(feature = "sort")]
+impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
+    /// What a copy by `key` holds, as views share it (its rows' SQL in
+    /// their order), and its rows; or why the view can't be sorted so.
+    fn rows_sql_for(
+        &self,
+        key: seiza_tall_table::Sort,
+    ) -> Result<(String, u64), seiza_tall_table::SortRefused> {
+        use seiza_tall_table::{SortDirection, SortRefused};
+
         let rows = self.rows_in_view();
         if let Some(refused) = self.query.refuse_sort(rows) {
             return Err(SortRefused::new(refused));
@@ -1356,18 +1426,23 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             "SELECT * FROM ({source}) ORDER BY {} {direction} NULLS LAST, {ROW}",
             quote_identifier(name)
         );
-        let current = Rc::new(Cell::new(true));
+        Ok((rows_sql, rows))
+    }
+
+    /// The copy `key` reads, found among the views' (built or building) or
+    /// asked now: its build waits its turn as a sort's does
+    /// ([`ViewRows::on_turn`]), and goes on while anything holds the copy.
+    fn copy_for(
+        &mut self,
+        key: seiza_tall_table::Sort,
+        cx: &mut App,
+    ) -> Result<Rc<SortCopy<R>>, seiza_tall_table::SortRefused> {
+        let (rows_sql, rows) = self.rows_sql_for(key)?;
         // Another view's copy of the same rows in the same order, built or
         // building: read, nothing sent (`docs/DECISIONS.md`, "Table
         // source", 2026-11-30).
         if let Some(copy) = self.copies.find(&rows_sql) {
-            let (gate, copied) = (copy.gate.clone(), copy.rows);
-            self.set_order(Some(Ordered {
-                copy,
-                current: current.clone(),
-            }));
-            self.tell_order(gate, copied, current, cx);
-            return Ok(());
+            return Ok(copy);
         }
         let table = self.table_name();
         let create = format!("CREATE TABLE {table} AS {rows_sql}");
@@ -1382,16 +1457,12 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             wanted: Rc::new(Cell::new(true)),
         });
         self.copies.insert(rows_sql, &copy);
+        let held = copy.clone();
         let (gate, building, wanted) = (
             copy.gate.clone(),
             copy.building.clone(),
             copy.wanted.clone(),
         );
-        self.set_order(Some(Ordered {
-            copy,
-            current: current.clone(),
-        }));
-        self.tell_order(gate.clone(), rows, current, cx);
         let (runner, database, budget, turns) = (
             self.runner.clone(),
             self.settings.database.clone(),
@@ -1470,55 +1541,61 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             drop(ending);
         })
         .detach();
-        Ok(())
+        Ok(held)
     }
 
-    #[cfg(feature = "find")]
-    fn find(
+    /// Builds `key`'s copy off the table: asked as a sort's is (its turn,
+    /// shared with a view reading it already), but the view's order stays
+    /// as it is. Once [`PreparedSort::ready`] answers, the table's
+    /// `set_sort` with `key` finds it built and reads it at once. Dropped,
+    /// it's given up unless a view reads it.
+    pub fn prepare_sort(
         &mut self,
-        query: &seiza_tall_table::FindQuery,
-        _: &mut App,
-    ) -> Option<(ViewRequest, seiza_tall_table::FindLoad)> {
-        let flags = match_flags(&self.columns, query.term(), &query.columns)?;
-        let (id, request) = self.request();
-        if let Some(message) = reserved_column(&self.columns) {
-            let requests = self.requests.clone();
-            return Some((
-                id,
-                Box::pin(async move {
-                    requests.borrow_mut().retain(|(held, _)| *held != id.0);
-                    Err(PageError::Failed {
-                        message,
-                        read_failure: false,
-                    })
-                }),
-            ));
+        key: seiza_tall_table::Sort,
+        cx: &mut App,
+    ) -> Result<PreparedSort<R>, seiza_tall_table::SortRefused> {
+        Ok(PreparedSort {
+            key,
+            copy: self.copy_for(key, cx)?,
+        })
+    }
+
+    /// Whether a sort by `keys` would read a built copy (none: always).
+    pub fn sort_ready(&self, keys: &[seiza_tall_table::Sort]) -> bool {
+        match keys {
+            [] => true,
+            [key] => self
+                .rows_sql_for(*key)
+                .ok()
+                .and_then(|(rows_sql, _)| self.copies.find(&rows_sql))
+                .is_some_and(|copy| copy.gate.is_built()),
+            _ => false,
         }
-        let reader = Reader {
-            runner: self.runner.clone(),
-            request,
-        };
-        let kind = self.kind();
-        let gate = self.order.as_ref().map(|order| order.copy.gate.clone());
-        let numbered = numbered_for(&self.query);
-        let rows = self.rows_in_view();
-        let query = query.clone();
-        let requests = self.requests.clone();
-        let load = async move {
-            let result = async {
-                if let Some(gate) = gate {
-                    gate.wait().await.map_err(|message| PageError::Failed {
-                        message,
-                        read_failure: false,
-                    })?;
-                }
-                find_in_windows(&reader, &kind, &*numbered, rows, &query, &flags).await
-            }
-            .await;
-            requests.borrow_mut().retain(|(held, _)| *held != id.0);
-            result
-        };
-        Some((id, Box::pin(load)))
+    }
+}
+
+/// A sort's copy built off the table ([`ViewRows::prepare_sort`]).
+#[cfg(feature = "sort")]
+pub struct PreparedSort<R: Runner> {
+    key: seiza_tall_table::Sort,
+    copy: Rc<SortCopy<R>>,
+}
+
+#[cfg(feature = "sort")]
+impl<R: Runner> PreparedSort<R> {
+    pub fn key(&self) -> seiza_tall_table::Sort {
+        self.key
+    }
+
+    /// The copy's table, by name.
+    pub fn table(&self) -> &str {
+        &self.copy.table
+    }
+
+    /// Answers once it's built, or with why it couldn't be.
+    pub fn ready(&self) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let gate = self.copy.gate.clone();
+        async move { gate.wait().await }
     }
 }
 
@@ -2354,6 +2431,55 @@ mod tests {
         cx.update(|cx| views[1].sort(&by_mass, cx)).unwrap();
         cx.run_until_parked();
         assert_ne!(views[1].copy_table(), Some(failing.table.as_str()));
+    }
+
+    #[gpui_kit::test]
+    fn a_sort_prepared_off_the_table_is_read_at_once(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        fake.hold.borrow_mut().push("CREATE TABLE");
+        let mut view = view(&fake);
+        view.share_copies(super::Copies::default());
+        let asked = Rc::new(RefCell::new(Vec::<super::SortAsked>::new()));
+        let asking = asked.clone();
+        view.on_turn(move |sort, _: &mut App| asking.borrow_mut().push(sort));
+        let by_mass = Sort::new(1, SortDirection::Descending);
+        let prepared = cx.update(|cx| view.prepare_sort(by_mass, cx)).unwrap();
+        cx.run_until_parked();
+        // Asked as a sort is, the view's own order untouched.
+        assert_eq!(asked.borrow().len(), 1);
+        assert_eq!(view.copy_table(), None);
+        assert!(!view.sort_ready(&[by_mass]));
+        assert!(view.sort_ready(&[]));
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        asked.borrow()[0].turn.give();
+        cx.run_until_parked();
+        fake.release("CREATE TABLE", count(100));
+        cx.run_until_parked();
+        let ready = prepared.ready();
+        assert_eq!(cx.foreground_executor().block_on(ready), Ok(()));
+        assert!(view.sort_ready(&[by_mass]));
+        // The table's sort then reads it: nothing sent, and its pages not
+        // held.
+        let sent = fake.sent().len();
+        cx.update(|cx| view.sort(&[by_mass], cx)).unwrap();
+        assert_eq!(fake.sent().len(), sent);
+        assert!(!view.sorting());
+        assert_eq!(view.built().copy, Some(prepared.table()));
+        // The view holds it now: given up by the host, it stays.
+        let table = prepared.table().to_owned();
+        drop(prepared);
+        assert_eq!(fake.sent().len(), sent);
+        assert_eq!(view.copy_table(), Some(table.as_str()));
+        // One given up before it's read is dropped.
+        let other = cx
+            .update(|cx| view.prepare_sort(Sort::new(0, SortDirection::Ascending), cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(asked.borrow()[1].turn.is_waiting());
+        drop(other);
+        assert!(asked.borrow()[1].turn.is_ended());
     }
 
     #[gpui_kit::test]

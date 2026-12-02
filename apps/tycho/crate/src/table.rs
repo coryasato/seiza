@@ -290,6 +290,31 @@ pub struct Rows {
     /// By each page's first row: the pages read for it, a reload's and a
     /// copy's beside the cached one, until each is dropped.
     loaded: Rc<RefCell<BTreeMap<u64, Vec<Weak<QueryResult>>>>>,
+    /// The sort asked of the table whose copy builds off it, the rows
+    /// kept meanwhile.
+    asked: Rc<RefCell<Option<seiza_duckdb::view::PreparedSort<EngineRunner>>>>,
+    /// Told once the asked sort's copy is built (or failed).
+    on_built: Option<SortBuilt>,
+}
+
+/// Hears an asked sort's copy come out: its key, and whether it's built.
+type SortBuilt = Rc<dyn Fn(seiza_tall_table::Sort, Result<(), String>, &mut App)>;
+
+/// The refusal that means "asked, building": the table keeps its order and
+/// its rows, and the workbench sets the sort once the copy is in.
+pub const SORT_ASKED: &str = "asked: its copy builds off the table";
+
+/// Whether a sort keeps the rows while its copy builds (`?sort_rows=reset`
+/// is the old way, for the prototype's comparison).
+fn keeps_rows() -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        seiza::url::param("sort_rows").as_deref() != Some("reset")
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        true
+    }
 }
 
 /// A page of rows the table holds, shared with [`Rows`]' weak references,
@@ -318,7 +343,75 @@ impl Rows {
         Self {
             query,
             loaded: Rc::default(),
+            asked: Rc::default(),
+            on_built: None,
         }
+    }
+
+    /// Hears each asked sort's copy come out.
+    pub fn on_built(
+        &mut self,
+        listener: impl Fn(seiza_tall_table::Sort, Result<(), String>, &mut App) + 'static,
+    ) {
+        self.on_built = Some(Rc::new(listener));
+    }
+
+    /// The asked sort's copy's table, while it builds off the table.
+    pub fn asked_table(&self) -> Option<String> {
+        self.asked
+            .borrow()
+            .as_ref()
+            .map(|prepared| prepared.table().to_owned())
+    }
+
+    /// The sort asked, while its copy builds off the table.
+    pub fn asked_sort(&self) -> Option<seiza_tall_table::Sort> {
+        self.asked.borrow().as_ref().map(|prepared| prepared.key())
+    }
+
+    /// Gives up the asked sort: its copy goes unless a view reads it.
+    pub fn forget_asked(&self) {
+        let given_up = self.asked.borrow_mut().take();
+        drop(given_up);
+    }
+
+    /// A sort whose copy isn't built: asked off the table, its rows kept.
+    fn ask(&mut self, key: seiza_tall_table::Sort, cx: &mut App) -> seiza_tall_table::SortRefused {
+        let refused = seiza_tall_table::SortRefused::new(SORT_ASKED);
+        if self.asked_sort() == Some(key) {
+            return refused;
+        }
+        let prepared = match self.query.prepare_sort(key, cx) {
+            Ok(prepared) => prepared,
+            Err(refused) => return refused,
+        };
+        let (ready, table) = (prepared.ready(), prepared.table().to_owned());
+        let replaced = self.asked.borrow_mut().replace(prepared);
+        drop(replaced);
+        let (asked, on_built) = (Rc::downgrade(&self.asked), self.on_built.clone());
+        cx.spawn(async move |cx| {
+            let built = ready.await;
+            let Some(asked) = asked.upgrade() else {
+                return;
+            };
+            // Asked again since, or given up: nothing to tell.
+            let current = asked
+                .borrow()
+                .as_ref()
+                .is_some_and(|prepared| prepared.table() == table);
+            if !current {
+                return;
+            }
+            // Failed, or no one to set the sort: the copy goes now.
+            if built.is_err() || on_built.is_none() {
+                asked.borrow_mut().take();
+            }
+            if let Some(on_built) = on_built {
+                cx.update(|cx| on_built(key, built, cx));
+            }
+        })
+        .detach();
+        refused
     }
 
     pub fn query_mut(&mut self) -> &mut Source {
@@ -401,7 +494,18 @@ impl TallTableDelegate for Rows {
         {
             return self.query.sort(&[], cx);
         }
-        self.query.sort(keys, cx)
+        if let [key] = keys
+            && keeps_rows()
+            && !self.query.sort_ready(keys)
+        {
+            return Err(self.ask(*key, cx));
+        }
+        let sorted = self.query.sort(keys, cx);
+        if sorted.is_ok() {
+            // The view reads its copy now, or none.
+            self.forget_asked();
+        }
+        sorted
     }
 
     fn find(
