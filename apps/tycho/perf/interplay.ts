@@ -1,0 +1,930 @@
+// Builds under every interplay: every way a build starts and stops, at
+// random and in the owner's steps, checked from DuckDB's side. By hand, in
+// Chromium, on `data/drop/asteroids-x3.parquet` (`just tycho drop-files
+// x3.parquet x6.csv`; the `csv` scenario reads the ~1 GB CSV and the CSV
+// fixture, the `replace` scenario `data/gcat.parquet`). Each scenario runs
+// in a fresh page, so a fresh engine.
+//
+// The invariants (PLAN.md, "Builds under every interplay"), read through a
+// run (I1, I2, I7) and once it settles (the rest):
+// I1. No `CREATE` in `tycho_view` sent before the one before it answered
+//     (the build log: an init script wrapping `__tychoBridge`).
+// I2. Every `CREATE` in flight has a task listed running or stopping, a
+//     canceled one until DuckDB answers its cancel; each parked view's
+//     sort listed while it builds or waits.
+// I3. Every table in `tycho_view` is one a view names, every one named is
+//     there, and each view of rows with a sort names its copy.
+// I4. Every table stored compressed (each segment `persistent`, read
+//     before any checkpoint but the app's), at each reading once its view
+//     has no task, and `CHECKPOINT tycho_view` runs; on ×3, the in-memory
+//     tables no more than the views' tables (a copy 160 MiB, another 16).
+// I5. No refusal but the budget's own, in Tycho's words: none in DuckDB's
+//     words in a notice or the log, no page or console error, and DuckDB's
+//     counted memory never past the peak's line (polled every 250 ms).
+// I6. Every copy and index has a size, said once.
+// I7. A view's rows kept while a sort's copy or a filter's index builds:
+//     from the ask to its landing or its stop, every frame of the shown
+//     view drawn whole (`?cells`), where nothing else moved it.
+// I8. Close all, and All rows cleared, leave `tycho_view` empty and the
+//     counted memory within 32 MiB of where the file opened.
+//
+// The scenarios (`--only a,b`; all by default):
+// - burst: a grouping started with a sort, then with a filter, each pair
+//   one running and one waiting; then All rows and five views each sorted
+//   in a row, and each sorted again four times while the others build.
+// - chips: a sort typed, the sort chip's other direction, a sort asked
+//   while another view's copy builds, and one waiting on its own filter's
+//   index, each stopped by its × mid-build, the sort on screen given back;
+//   then that filter stopped from its row in the filters' list.
+// - filters: a filter added while another's index builds, the first's ×
+//   and then the second's, on the shown view, then again while another
+//   view's copy builds (so both wait).
+// - stops: Stop from the top bar's list on each kind waiting (a sort, a
+//   filter's index, a grouping, `duplicates`, "Show all rows") behind a
+//   running sort, then the running sort, then each kind but the sort
+//   running alone (said and skipped where it ends before its Stop shows).
+// - closes: a view closed while its sort builds, while it waits, and while
+//   its shared copy builds for a duplicate; Close all with builds running
+//   and waiting.
+// - replace: another file opened from the bar while a sort builds and two
+//   builds wait: nothing of the first file sent after, nothing left of it.
+// - csv: the CSV fixture replaced while it loads; then the ~1 GB CSV, a
+//   sort, a filter, a grouping, a new view, and an arrow asked while it
+//   loads, each refused in Tycho's words with nothing sent; then the same
+//   asked once it's in, together.
+//
+// `--random [seed]` (`--rounds n`, 40; `--pace ms`, 2500) is the owner's
+// session instead: All rows and five views, then turns at random of a view
+// shown and sorted (typed, by a header's arrow, or by its chip's other
+// direction), filtered, cleared, jumped in, grouped, `duplicates`, "Show
+// all rows", a chip's × or a task's Stop pressed, or duplicated with
+// another closed; every table a view names read compressed after each
+// turn, and I7 read on each sort asked on the shown view.
+//
+// Usage: node apps/tycho/perf/interplay.ts [url] [--only scenarios] [--random [seed] [--rounds n] [--pace ms]]
+
+import { existsSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { chromium, type Browser, type Page } from '@playwright/test';
+import { waitMark } from '../../../shared-web/perf/harness.ts';
+import {
+  HOLD_MS,
+  LIST,
+  LOADING,
+  LONG,
+  PEAK_LINE_MIB,
+  TIMEOUT,
+  type Check,
+  type CheckGlobal,
+  type Task,
+  arrows,
+  buildLog,
+  builtViews,
+  checkHeld,
+  checkListed,
+  checkOneAtATime,
+  checkSizes,
+  checkWords,
+  closeAll,
+  closeView,
+  command,
+  counted,
+  createsSince,
+  idle,
+  logBuilds,
+  makeCheck,
+  openBar,
+  namedLoose,
+  newView,
+  notice,
+  notices,
+  openTables,
+  pageNow,
+  printBuilds,
+  read,
+  rng,
+  sampleTasks,
+  settle,
+  show,
+  stopTask,
+  tasks,
+  views,
+  watchMemory,
+} from './duckdb-side.ts';
+
+const DATA = join(import.meta.dirname, '../data');
+const X3 = join(DATA, 'drop/asteroids-x3.parquet');
+const CSV = join(DATA, 'drop/asteroids-x6.csv');
+const SMALL_CSV = join(DATA, 'fixtures/asteroids.csv');
+const OTHER = join(DATA, 'gcat.parquet');
+
+const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
+url.searchParams.set('bench', '');
+url.searchParams.set('cells', '');
+const flag = (name: string) => {
+  const at = process.argv.indexOf(name);
+  return at < 0 ? undefined : process.argv[at + 1];
+};
+const random = process.argv.includes('--random');
+const seed = random ? Number(flag('--random')) || 1 : 1;
+const rounds = Number(flag('--rounds') ?? 40);
+const pace = Number(flag('--pace') ?? 2500);
+const SCENARIOS = ['burst', 'chips', 'filters', 'stops', 'closes', 'replace', 'csv'] as const;
+type Scenario = (typeof SCENARIOS)[number];
+const only = (flag('--only')?.split(',').filter(Boolean) ?? [...SCENARIOS]) as Scenario[];
+const unknown = only.filter((name) => !SCENARIOS.includes(name));
+if (unknown.length) {
+  console.error(`--only takes ${SCENARIOS.join(', ')}; got ${unknown.join(', ')}`);
+  process.exit(2);
+}
+
+/** One scenario's page, and what its verdict reads. */
+interface Run {
+  page: Page;
+  check: Check;
+  errors: string[];
+  columns: string[];
+  /** DuckDB's counted memory (MiB) once the file opened and settled. */
+  base: number;
+  /** Stops the memory's polling: its highest and when. */
+  watched: () => Promise<{ most: number; at: number; readings: number }>;
+  /** The polling's highest before the file was replaced. */
+  earlier: { most: number; at: number; readings: number };
+  /** Tables seen stored uncompressed at a reading during the run. */
+  loose: string[];
+}
+
+/** Each frame's drawn cells (`?cells`: the frame sets `__tychoCells`), with
+ *  when it drew them, into `__samples` (an init script). */
+function sampleCells(): void {
+  const g = globalThis as unknown as { __samples: [number, number][] };
+  g.__samples = [];
+  let cells: unknown[] | undefined;
+  Object.defineProperty(globalThis, '__tychoCells', {
+    configurable: true,
+    get: () => cells,
+    set: (value: unknown[]) => {
+      cells = value;
+      g.__samples.push([performance.now(), value?.length ?? 0]);
+      if (g.__samples.length > 400_000) g.__samples.splice(0, 200_000);
+    },
+  });
+}
+
+/** Until the page rests (no frame drawn for 300 ms): a frame drawn short
+ *  while pages load is followed by more as they land, so the last frame at
+ *  rest is the viewport whole, whatever a panel or a view did to it. Its
+ *  cells, as the frame wrote them (`__tychoCells` read later can hold more
+ *  than the frame drew); 0 if the page doesn't rest within `timeout`. */
+async function filled(page: Page, timeout = 5000): Promise<number> {
+  const rested = await page
+    .waitForFunction(
+      () => {
+        const last = (globalThis as unknown as { __samples: [number, number][] }).__samples.at(-1);
+        return !!last && last[1] > 0 && performance.now() - last[0] > 300;
+      },
+      null,
+      { timeout, polling: 50 },
+    )
+    .then(
+      () => true,
+      () => false,
+    );
+  if (!rested) return 0;
+  return page.evaluate(() => (globalThis as unknown as { __samples: [number, number][] }).__samples.at(-1)![1]);
+}
+/** I7: every frame drawn between `from` and `to` (the page's clock) whole. */
+async function kept(run: Run, what: string, full: number, from: number, to?: number): Promise<void> {
+  const drawn = await run.page.evaluate(
+    ({ from, to }) => {
+      const samples = (globalThis as unknown as { __samples: [number, number][] }).__samples.filter(([t]) => t > from && t <= to);
+      const fewest = Math.min(...samples.map(([, n]) => n));
+      return { frames: samples.length, fewest, at: Math.round((samples.find(([, n]) => n === fewest)?.[0] ?? from) - from) };
+    },
+    { from, to: to ?? Number.MAX_VALUE },
+  );
+  if (!full) {
+    const tail = await run.page.evaluate(() => (globalThis as unknown as { __samples: [number, number][] }).__samples.slice(-6).map(([t, n]) => `${n}@${Math.round(t)}`).join(' '));
+    console.log(`skip I7 ${what}: the viewport wasn't drawn whole before the ask (last frames: ${tail})`);
+    return;
+  }
+  run.check(`I7 ${what}: the rows kept while it built`, drawn.frames > 0 && drawn.fewest >= full * 0.9, `${drawn.fewest} of ${full} cells (at ${drawn.at} ms), ${drawn.frames} frames`);
+}
+const marksSince = (page: Page, name: string, from: number) =>
+  page.evaluate(({ name, from }) => performance.getEntriesByName(name).filter((e) => e.startTime > from).map((e) => e.startTime), { name, from });
+const viewSort = (page: Page) =>
+  page.evaluate(() => {
+    const sort = (globalThis as CheckGlobal).__tychoView?.sort;
+    return sort ? `${sort.column} ${sort.direction ?? ''}`.trim() : 'none';
+  });
+const filterCount = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoView?.filters?.length ?? 0);
+const shownId = async (page: Page) => (await views(page)).find((view) => view.current)!.id;
+/** Until `test` holds, or `timeout`: whether it did. */
+async function until(page: Page, test: () => Promise<boolean>, timeout = TIMEOUT): Promise<boolean> {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await test()) return true;
+    await page.waitForTimeout(100);
+  }
+  return false;
+}
+/** Whether the sort's chip waits (its × is "Stop the sort"). */
+const sortWaits = (page: Page) => page.$('#toolbar [aria-label="Stop the sort"]').then((el) => !!el);
+/** The filters' list opened from the toolbar, its row's Stop pressed for
+ *  the filter on `column`: false if no row of it says Stop. */
+async function stopFilterRow(page: Page, column: string): Promise<boolean> {
+  await page.click('#toolbar [data-tool=filter]');
+  await page.waitForSelector('[data-menu]', { timeout: TIMEOUT });
+  const stop = page.locator(`[data-menu] [aria-label^="Stop the filter: ${column} "]`);
+  if ((await stop.count()) !== 1) {
+    await page.keyboard.press('Escape');
+    return false;
+  }
+  await stop.click();
+  await page.waitForTimeout(300);
+  if (await page.$('[data-menu]')) await page.keyboard.press('Escape');
+  return true;
+}
+/** The sort's chip's editor: its other direction chosen. */
+async function otherDirection(page: Page): Promise<void> {
+  await page.click('#toolbar [data-tool=sort]');
+  await page.locator('[data-menu] [role=radio][aria-checked=false]').first().click();
+  await page.keyboard.press('Escape');
+}
+/** Another file from the command bar's pick. */
+async function pick(page: Page, file: string): Promise<void> {
+  await openBar(page, 'the pick');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#command-bar [data-action=pick]')]);
+  await chooser.setFiles(file);
+  await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(file), { timeout: TIMEOUT });
+}
+/** The task of `kind` for view `view`, once listed (`timeout`). */
+async function taskOf(page: Page, kind: Task['kind'], view?: number, timeout = 5000): Promise<Task | null> {
+  let found: Task | null = null;
+  await until(
+    page,
+    async () => {
+      found = (await tasks(page)).find((task) => task.kind === kind && (view === undefined || task.view === view)) ?? null;
+      return !!found;
+    },
+    timeout,
+  );
+  return found;
+}
+const loading = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest === 'loading');
+
+async function open(browser: Browser, check: Check, file: string, wait = true): Promise<Run> {
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  await page.addInitScript(logBuilds);
+  await page.addInitScript(sampleTasks);
+  await page.addInitScript(sampleCells);
+  await page.goto(url.href);
+  await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
+  await chooser.setFiles(file);
+  await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(file), { timeout: TIMEOUT });
+  if (!(await page.$(LIST))) await page.click('header [data-action=columns]');
+  await page.waitForSelector(LIST, { timeout: TIMEOUT });
+  const run: Run = { page, check, errors, columns: [], base: 0, watched: async () => ({ most: 0, at: 0, readings: 0 }), earlier: { most: 0, at: 0, readings: 0 }, loose: [] };
+  if (wait) await opened(run);
+  return run;
+}
+/** The file's columns and its memory at rest, and the memory's polling
+ *  started: once it's open and nothing builds. */
+async function opened(run: Run): Promise<void> {
+  await run.page.waitForFunction(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest !== 'loading', null, { timeout: LONG, polling: 500 });
+  await idle(run.page);
+  run.columns = await run.page.evaluate(() => (globalThis as CheckGlobal).__tychoView!.columns.map((column) => column.name));
+  const before = await run.watched();
+  if (before.most >= run.earlier.most) run.earlier = { ...before, readings: before.readings + run.earlier.readings };
+  run.base = await counted(run.page);
+  run.watched = watchMemory(run.page);
+}
+
+/** The invariants read once a run settles, then Close all and I8. */
+/** `parked`: I2's parked sorts required, said and skipped where none was
+ *  seen, or not read. `least`: the builds a run must have queued for I1 to
+ *  compare. */
+async function verdict(run: Run, parked: boolean | 'if-seen' = false, least = 1): Promise<void> {
+  const { page, check } = run;
+  await settle(page);
+  await checkOneAtATime(page, check, least);
+  await checkListed(page, check, parked);
+  await checkHeld(page, check);
+  check('I4 every table a view named was compressed at each reading', run.loose.length === 0, run.loose.slice(0, 4).join('; '));
+  await checkSizes(page, check);
+  const now = await run.watched();
+  const peak = now.most >= run.earlier.most ? { ...now, readings: now.readings + run.earlier.readings } : { ...run.earlier, readings: now.readings + run.earlier.readings };
+  check(`I5 DuckDB's counted memory never passed the peak's line (${PEAK_LINE_MIB} MiB)`, peak.readings > 0 && peak.most <= PEAK_LINE_MIB, `at most ${peak.most} MiB, at ${peak.at.toFixed(1)} s, over ${peak.readings} readings`);
+  await checkWords(page, check, run.errors);
+  // I8: every view closed, All rows cleared.
+  await closeAll(page);
+  await show(page, 0);
+  await command(page, 'clear all');
+  await settle(page);
+  const left = await openTables(page);
+  const memory = await counted(page);
+  check('I8 Close all and All rows cleared leave tycho_view empty', left.length === 0, left.join(', ') || 'no table');
+  check('I8 the counted memory back within 32 MiB of the open', memory - run.base <= 32, `${memory} MiB, ${run.base} at the open`);
+}
+
+/** Ask by `ask`, then press the sort chip's × while it waits: the sort on
+ *  screen (`back`) given back, the table never taking it, the rows kept. */
+async function stopSort(run: Run, what: string, ask: () => Promise<void>): Promise<void> {
+  const { page, check } = run;
+  const full = await filled(page);
+  const back = await viewSort(page);
+  const from = await pageNow(page);
+  await ask();
+  const waiting = await until(page, () => sortWaits(page), 3000);
+  await page.waitForTimeout(1200);
+  if (!waiting || !(await sortWaits(page))) {
+    const sorted = (await marksSince(page, 'tycho:sorted', from)).map((t) => Math.round(t - from));
+    const chip = await page.evaluate(() => document.querySelector('#toolbar [data-tool=sort]')?.getAttribute('aria-label') ?? '');
+    console.log(`skip ${what}: its sort ${waiting ? 'landed before its ×' : 'never waited'} (view ${await viewSort(page)}, was ${back}; chip "${chip}"; tycho:sorted at ${sorted.join(', ') || 'none'} ms; tasks ${(await tasks(page)).map((task) => task.label).join('; ') || 'none'})`);
+    await settle(page);
+    return;
+  }
+  await page.click('#toolbar [aria-label="Stop the sort"]');
+  const stopped = await pageNow(page);
+  await until(page, async () => !(await sortWaits(page)), TIMEOUT);
+  const sort = await viewSort(page);
+  check(`${what}: × gives back the sort on screen`, sort === back, `sort ${sort}, was ${back}`);
+  await kept(run, what, full, from, stopped);
+  const taken = (await marksSince(page, 'tycho:sorted', from)).length;
+  check(`${what}: the table never took it`, taken === 0, `${taken} tycho:sorted marks`);
+}
+
+async function burstScenario(run: Run): Promise<void> {
+  const { page, check, columns } = run;
+  const next = rng(seed);
+  const pickOne = <T,>(list: T[]): T => list[Math.floor(next() * list.length)]!;
+  const pair = async (what: string, kinds: Task['kind'][], first: string, second: string) => {
+    const count = (await views(page)).length;
+    await command(page, first);
+    // A sort is held before it's queued: the second asked once it's listed.
+    if (first.startsWith('sort')) await page.waitForTimeout(HOLD_MS + 300);
+    await command(page, second);
+    await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, count + 1, { timeout: TIMEOUT });
+    const all = await tasks(page);
+    const both = all.filter((task) => kinds.includes(task.kind));
+    const words = all.map((task) => `${task.label}${task.running ? ' (running)' : ' (waiting)'}`).join('; ');
+    if (both.length < 2) console.log(`skip ${what}: only ${words || 'nothing'} was queued when the second was asked`);
+    else check(what, both.filter((task) => task.running).length === 1, words);
+    await idle(page);
+    await command(page, 'undo');
+    await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, count, { timeout: TIMEOUT });
+  };
+  await pair('a grouping and a sort started together: one running, one waiting', ['sort', 'group'], 'sort spkid', 'group class count');
+  await pair("a filter's index and a grouping started together: one running, one waiting", ['filter', 'group'], 'filter H > 15', 'group class count');
+  await command(page, 'clear all');
+  await idle(page);
+  for (let n = 1; n <= 5; n++) await newView(page, next() < 0.5 ? 'duplicate' : 'all rows');
+  const list = await views(page);
+  for (const view of list) {
+    await show(page, view.id);
+    await command(page, `sort ${pickOne(columns)}`);
+  }
+  for (const view of list) {
+    await show(page, view.id);
+    for (let n = 0; n < 4; n++) {
+      const line = `sort ${pickOne(columns)}${next() < 0.5 ? ' desc' : ''}`;
+      await command(page, line);
+      await page.waitForTimeout(Math.floor(next() * pace));
+      const loose = await namedLoose(page);
+      run.loose.push(...loose);
+      const said = await notice(page);
+      console.log(`  ${view.name}: ${line} · ${await counted(page)} MiB counted, ${(await openTables(page)).length} table(s)${loose.length ? ` · not compressed: ${loose.join(', ')}` : ''}${said ? ` · notice: ${said.slice(0, 100)}` : ''}`);
+    }
+  }
+  await settle(page);
+  await printBuilds(page);
+  await verdict(run, true, 2);
+}
+
+async function chipsScenario(run: Run): Promise<void> {
+  const { page, check } = run;
+  // On the shown view, nothing before it.
+  await stopSort(run, 'sort H desc typed', () => command(page, 'sort H desc'));
+  const entry = await page.evaluate(() => document.querySelector('#log li[data-entry]:last-of-type')?.textContent ?? '');
+  console.log(`  the log's last entry: ${entry.slice(0, 120) || '(the log is closed)'}`);
+  // The chip's other direction, over a sort landed.
+  const from = await pageNow(page);
+  // A bare sort takes the column's first direction: a number's is desc.
+  await command(page, 'sort H asc');
+  await until(page, async () => (await marksSince(page, 'tycho:sorted', from)).length > 0, LONG);
+  await idle(page);
+  await stopSort(run, "the sort chip's other direction", () => otherDirection(page));
+  // Asked while another view's copy builds: it waits its turn.
+  const other = await newView(page, 'all rows');
+  await command(page, 'sort spkid');
+  const running = await taskOf(page, 'sort', other.id, 5000);
+  check("another view's copy builds", !!running, running ? `${running.label}${running.running ? ' (running)' : ' (waiting)'}` : 'no task');
+  await show(page, 0);
+  const asked = await pageNow(page);
+  await stopSort(run, "a sort waiting on another view's copy", async () => {
+    // The other direction of the sort on screen: never a sort it already has.
+    await command(page, (await viewSort(page)) === 'H desc' ? 'sort H asc' : 'sort H desc');
+  });
+  const sent = (await createsSince(page, asked)).filter((table) => /^f\d+_v/.test(table));
+  check("the waiting sort sent nothing of All rows'", sent.length === 0, sent.join(', '));
+  await settle(page);
+  // Waiting on its own filter's index: the sort's × keeps the filter, the
+  // filter's Stop gives back none.
+  await newView(page, 'all rows');
+  const full = await filled(page);
+  const start = await pageNow(page);
+  await command(page, 'filter H > 15');
+  await command(page, 'sort spkid desc');
+  await page.waitForTimeout(800);
+  let stoppedAt = await pageNow(page);
+  if (await sortWaits(page)) {
+    stoppedAt = await pageNow(page);
+    await page.click('#toolbar [aria-label="Stop the sort"]');
+    await until(page, async () => !(await sortWaits(page)), TIMEOUT);
+    const [sort, filters] = [await viewSort(page), await filterCount(page)];
+    check("a sort waiting on its filter's index: × keeps the filter", sort === 'none' && filters === 1, `sort ${sort}, ${filters} filter(s)`);
+  } else console.log("skip a sort waiting on its filter's index: it landed before its ×");
+  const stoppedFilter = await stopFilterRow(page, 'H');
+  if (stoppedFilter) {
+    await until(page, async () => (await filterCount(page)) === 0, TIMEOUT);
+    check("that filter's Stop gives back no filter", (await filterCount(page)) === 0, `${await filterCount(page)} filter(s)`);
+  } else console.log("skip that filter's Stop: its index was in before it");
+  // To the sort's ×: the filter may land after it, its first page drawn short.
+  await kept(run, "a filter and the sort waiting on it", full, start, stoppedAt);
+  await verdict(run);
+}
+
+async function filtersScenario(run: Run): Promise<void> {
+  const { page, check } = run;
+  const twoFilters = async (what: string) => {
+    const full = await filled(page);
+    const from = await pageNow(page);
+    await command(page, 'filter H > 15');
+    await command(page, 'filter class = MBA');
+    await page.waitForTimeout(600);
+    let last = 0;
+    const first = await stopFilterRow(page, 'H');
+    if (first) last = await pageNow(page);
+    if (first) {
+      // The second is kept over the filters on screen, asked again a moment
+      // after (its log entry rebased): read until it's back.
+      const trail: number[] = [];
+      await until(page, async () => (trail.push(await filterCount(page)), trail.at(-1) === 1), 10_000);
+      const filters = await filterCount(page);
+      check(`${what}: the first's Stop leaves the second`, filters === 1, `${filters} filter(s); read ${[...new Set(trail)].join(' → ')}`);
+    } else console.log(`skip ${what}: the first's index was in before its Stop`);
+    const second = await stopFilterRow(page, 'class');
+    if (second) last = await pageNow(page);
+    if (second) {
+      await until(page, async () => (await filterCount(page)) === (first ? 0 : 1), TIMEOUT);
+      const filters = await filterCount(page);
+      check(`${what}: the second's Stop gives back the filters on screen`, filters === (first ? 0 : 1), `${filters} filter(s)`);
+    } else console.log(`skip ${what}: no row of the second says Stop (${await filterCount(page)} filter(s) on the view)`);
+    // To the last Stop: a filter left to land draws its first page short.
+    if (last) await kept(run, what, full, from, last);
+    await idle(page);
+    await command(page, 'clear all');
+    await idle(page);
+  };
+  await twoFilters('two filters on the shown view');
+  const other = await newView(page, 'all rows');
+  await command(page, 'sort spkid');
+  await taskOf(page, 'sort', other.id, 5000);
+  await show(page, 0);
+  await twoFilters("two filters while another view's copy builds");
+  await verdict(run);
+}
+
+async function stopsScenario(run: Run): Promise<void> {
+  const { page, check } = run;
+  // A grouping built first, whose "Show all rows" can be asked later.
+  await command(page, 'group class count');
+  await idle(page);
+  const grouping = await shownId(page);
+  await show(page, 0);
+  await command(page, 'sort H');
+  const sort = await taskOf(page, 'sort', 0, 5000);
+  // Each kind queued behind it.
+  await show(page, grouping);
+  await command(page, 'rows all');
+  const allRows = await taskOf(page, 'allRows');
+  const filtered = await newView(page, 'all rows');
+  await command(page, 'filter H > 15');
+  const filter = await taskOf(page, 'filter', filtered.id);
+  await command(page, 'group class count');
+  const group = await taskOf(page, 'group');
+  await show(page, 0);
+  await command(page, 'duplicates class');
+  const duplicates = await taskOf(page, 'duplicates');
+  const sorted = await newView(page, 'all rows');
+  await command(page, 'sort spkid');
+  const waitingSort = await taskOf(page, 'sort', sorted.id, 5000);
+  const queued = await tasks(page);
+  console.log(`  queued: ${queued.map((task) => `${task.label} (${task.kind}, ${task.running ? 'running' : 'waiting'})`).join('; ')}`);
+  const kinds = [allRows, filter, group, duplicates, waitingSort];
+  check('every kind queued behind a running sort', !!sort && kinds.every(Boolean), `${kinds.filter(Boolean).length} of 5 queued`);
+  /** Stop `task` from the list; then what it leaves, read by `after`. */
+  const stop = async (task: Task | null, what: string, after: () => Promise<[boolean, string]>) => {
+    if (!task) return;
+    const pressed = await stopTask(page, task.id);
+    if (!pressed) {
+      console.log(`skip ${what}: it left the list before its Stop`);
+      return;
+    }
+    const gone = await until(page, async () => !(await tasks(page)).some((other) => other.id === task.id), TIMEOUT);
+    const [ok, detail] = await after();
+    check(`${what}: its Stop ends it`, gone && ok, detail);
+  };
+  const closed = (id: number) => async (): Promise<[boolean, string]> => {
+    const left = (await views(page)).some((view) => view.id === id);
+    return [!left, left ? 'its view is still open' : 'its view closed'];
+  };
+  const unsorted = (id: number) => async (): Promise<[boolean, string]> => {
+    const sort = (await builtViews(page)).find((view) => view.id === id)?.sort ?? null;
+    return [!sort, `sort ${sort ?? 'none'}`];
+  };
+  await stop(allRows, '"Show all rows" waiting', closed(allRows?.view ?? -1));
+  await stop(group, 'a grouping waiting', closed(group?.view ?? -1));
+  await stop(duplicates, '`duplicates` waiting', closed(duplicates?.view ?? -1));
+  await stop(waitingSort, 'a sort waiting', unsorted(sorted.id));
+  await stop(filter, "a filter's index waiting", async () => {
+    await show(page, filtered.id);
+    const filters = await filterCount(page);
+    return [filters === 0, `${filters} filter(s)`];
+  });
+  await stop(sort, 'the running sort', unsorted(0));
+  await settle(page);
+  // Each kind but the sort running alone, stopped once the list shows it.
+  const running = async (what: string, kind: Task['kind'], ask: () => Promise<void>, after: (task: Task) => () => Promise<[boolean, string]>) => {
+    await ask();
+    const task = await taskOf(page, kind, undefined, 3000);
+    const shown = task && (await page.waitForSelector(`header [data-tasks]`, { timeout: 2000 }).catch(() => null));
+    if (!task || !shown) {
+      console.log(`skip ${what}: it ended before its Stop showed`);
+      await settle(page);
+      return;
+    }
+    await stop(task, what, after(task));
+    await settle(page);
+  };
+  await show(page, 0);
+  await running("a filter's index running", 'filter', () => command(page, 'filter H > 15'), () => async () => {
+    const filters = await filterCount(page);
+    return [filters === 0, `${filters} filter(s)`];
+  });
+  await running('a grouping running', 'group', () => command(page, 'group class, H count'), (task) => closed(task.view));
+  await show(page, 0);
+  await running('`duplicates` running', 'duplicates', () => command(page, 'duplicates class, H'), (task) => closed(task.view));
+  await show(page, grouping);
+  await running('"Show all rows" running', 'allRows', () => command(page, 'rows all'), (task) => closed(task.view));
+  await verdict(run, true, 2);
+}
+
+async function closesScenario(run: Run): Promise<void> {
+  const { page, check } = run;
+  const prefixOf = (id: number) => new RegExp(`^f\\d+_w${id}_`);
+  // Closed while its sort builds.
+  const a = await newView(page, 'all rows');
+  await command(page, 'sort spkid');
+  const building = await taskOf(page, 'sort', a.id, 5000);
+  await page.waitForTimeout(1500);
+  await closeView(page, a.id);
+  await settle(page);
+  const log = await buildLog(page);
+  const its = log.find((call) => call.what.startsWith('CREATE') && prefixOf(a.id).test(call.what.replace('CREATE TABLE ', '')));
+  const canceled = !!its && log.some((call) => call.what.startsWith('cancel') && call.id === its.id);
+  check('a view closed while its sort builds: its build canceled', !!building && canceled && !(await openTables(page)).some((table) => prefixOf(a.id).test(table)), `its CREATE ${its ? `${its.what}${canceled ? ', canceled' : ', not canceled'}` : 'never sent'}; tycho_view ${(await openTables(page)).join(', ') || 'empty'}`);
+  // Closed while it waits: nothing ever sent for it.
+  await show(page, 0);
+  await command(page, 'sort H');
+  await taskOf(page, 'sort', 0, 5000);
+  const b = await newView(page, 'all rows');
+  const asked = await pageNow(page);
+  await command(page, 'sort spkid desc');
+  await taskOf(page, 'sort', b.id, 5000);
+  await closeView(page, b.id);
+  await settle(page);
+  const sent = (await createsSince(page, asked)).filter((table) => prefixOf(b.id).test(table));
+  check('a view closed while its sort waits sent nothing', sent.length === 0, sent.join(', ') || 'no CREATE of its own');
+  // Its shared copy building for a duplicate: built once, for it.
+  const c = await newView(page, 'all rows');
+  const shared = await pageNow(page);
+  await command(page, 'sort spkid');
+  await taskOf(page, 'sort', c.id, 5000);
+  const d = await newView(page, 'duplicate');
+  await closeView(page, c.id);
+  await settle(page);
+  const once = await createsSince(page, shared);
+  const copy = (await builtViews(page)).find((view) => view.id === d.id)?.copy ?? null;
+  check('a shared copy building, its first view closed: built once, for the duplicate', once.length === 1 && !!copy, `${once.length} CREATE(s), ${d.name}'s copy ${copy ?? 'none'}`);
+  // Close all with builds running and waiting.
+  for (const by of ['class', 'full_name', 'H desc']) {
+    await newView(page, 'all rows');
+    await command(page, `sort ${by}`);
+  }
+  await command(page, 'group class count');
+  await page.waitForTimeout(1500);
+  const before = await tasks(page);
+  console.log(`  before Close all: ${before.map((task) => `${task.label} (${task.running ? 'running' : 'waiting'})`).join('; ')}`);
+  await closeAll(page);
+  await settle(page);
+  const left = (await openTables(page)).filter((table) => /_w\d+_/.test(table));
+  check('Close all mid-build: no view\'s table left', left.length === 0 && (await tasks(page)).length === 0, left.join(', ') || 'none');
+  await verdict(run, 'if-seen', 2);
+}
+
+async function replaceScenario(run: Run): Promise<void> {
+  const { page, check } = run;
+  if (!existsSync(OTHER)) {
+    console.log(`skip replace: ${OTHER} isn't built (just tycho data)`);
+    await run.page.context().close();
+    return;
+  }
+  await command(page, 'sort H');
+  await taskOf(page, 'sort', 0, 5000);
+  await newView(page, 'all rows');
+  await command(page, 'filter H > 15');
+  await command(page, 'group class count');
+  await page.waitForTimeout(800);
+  // A build of the first file sent before the replace, so its tables'
+  // prefix is known: else nothing here could fail.
+  const sentOne = await until(page, async () => (await buildLog(page)).some((call) => call.what.startsWith('CREATE')), 15_000);
+  check('a build of the first file was sent before the replace', sentOne, sentOne ? '' : 'no CREATE logged');
+  const before = await tasks(page);
+  const first = (await buildLog(page)).find((call) => call.what.startsWith('CREATE'))?.what.match(/^CREATE TABLE (f\d+)_/)?.[1] ?? null;
+  console.log(`  before the replace (${first ?? 'no table yet'}): ${before.map((task) => `${task.label} (${task.running ? 'running' : 'waiting'})`).join('; ')}`);
+  const replaced = await pageNow(page);
+  await pick(page, OTHER);
+  await opened(run);
+  const old = (await buildLog(page)).filter((call) => call.at >= replaced && call.what.startsWith('CREATE') && first && call.what.startsWith(`CREATE TABLE ${first}_`));
+  check('nothing of the first file sent after the replace', old.length === 0, old.map((call) => call.what).join(', ') || `none of ${first}`);
+  const unanswered = (await buildLog(page)).filter((call) => call.what.startsWith('CREATE') && call.done === undefined);
+  check("the first file's builds all answered", unanswered.length === 0, unanswered.map((call) => call.what).join(', '));
+  const left = (await openTables(page)).filter((table) => first && table.startsWith(`${first}_`));
+  check("nothing of the first file left in tycho_view", left.length === 0, left.join(', ') || 'none');
+  const listed = await views(page);
+  check('the new file opens with All rows alone', listed.length === 1 && !(await tasks(page)).length, `${listed.length} view(s)`);
+  // The new file sorted and filtered, to show the engine still builds.
+  await command(page, 'sort launch_date desc');
+  await command(page, 'filter object_type = Payload');
+  await settle(page);
+  check('the new file sorts and filters', (await builtViews(page))[0]?.sort === 'launch_date' && (await filterCount(page)) === 1, `sort ${await viewSort(page)}, ${await filterCount(page)} filter(s)`);
+  await verdict(run);
+}
+
+async function csvScenario(run: Run): Promise<void> {
+  const { page, check } = run;
+  // The fixture replaced while it loads: its tables gone.
+  await until(page, () => loading(page), 5000);
+  const wasLoading = await loading(page);
+  const schemas = (await read(page, "SELECT string_agg(DISTINCT schema_name, ',') FROM duckdb_tables() WHERE regexp_matches(schema_name, '^f\\d+$')")).split(',').filter(Boolean);
+  await pick(page, CSV);
+  await page.waitForTimeout(2000);
+  const listing = schemas.map((schema) => `'${schema}'`).join(',') || "''";
+  const fixtureLeft = Number(await read(page, `SELECT count(*) FROM duckdb_tables() WHERE schema_name IN (${listing})`));
+  check('the CSV fixture replaced while it loaded leaves none of its tables', schemas.length > 0 && fixtureLeft === 0, `${fixtureLeft} table(s) left in ${schemas.join(', ') || 'no schema found'}${wasLoading ? '' : ' (it had loaded before the replace)'}`);
+  // The ~1 GB CSV asked everything while it loads.
+  await until(page, () => loading(page), 10_000);
+  if (!(await loading(page))) {
+    check('the ~1 GB CSV loads long enough to ask it things', false, 'it loaded before the first ask');
+  } else {
+    const asked = await pageNow(page);
+    const said: string[] = [];
+    const refused: [string, boolean][] = [];
+    const words = LOADING.slice(0, 40);
+    for (const line of ['sort H', 'filter H > 18', 'group class count']) {
+      // Refused in the bar, which stays open on its answer.
+      await openBar(page, `"${line}"`);
+      await page.keyboard.type(line);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(400);
+      const answer = await page.evaluate(() => document.querySelector('#command-bar')?.textContent ?? '');
+      if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
+      refused.push([line, answer.includes(words)]);
+      said.push(`${line}: ${answer.slice(0, 120)}`);
+    }
+    const before = (await views(page)).length;
+    await page.click(`${LIST} [data-new-view]`);
+    await page.waitForTimeout(300);
+    await page.locator('[data-plus-menu] [role=menuitem]').nth(3).click({ timeout: 2000 }).catch(() => {});
+    if (await page.$('[data-plus-menu]')) await page.keyboard.press('Escape');
+    await page.waitForTimeout(400);
+    const viewSaid = await notice(page);
+    refused.push(['New view of all rows', viewSaid.includes(words)]);
+    said.push(`New view of all rows: ${viewSaid.slice(0, 80)}`);
+    if (await page.$('[data-notice] [aria-label=Dismiss]')) await page.click('[data-notice] [aria-label=Dismiss]');
+    const arrow = (await arrows(page))[0];
+    if (arrow) {
+      await page.mouse.move(arrow.x, arrow.y);
+      await page.waitForTimeout(50);
+      await page.mouse.click(arrow.x, arrow.y);
+      await page.waitForTimeout(400);
+      const arrowSaid = await notice(page);
+      refused.push([`${arrow.name}'s arrow`, arrowSaid.includes(words)]);
+      said.push(`${arrow.name}'s arrow: ${arrowSaid.slice(0, 80)}`);
+    } else refused.push(['an arrow', false]);
+    const stillLoading = await loading(page);
+    const sent = await createsSince(page, asked);
+    const [sort, filters, count] = [await viewSort(page), await filterCount(page), (await views(page)).length];
+    console.log(`  while it loaded: ${said.join(' | ')}`);
+    check('asked while it loads: nothing sent, nothing changed', stillLoading && sent.length === 0 && sort === 'none' && filters === 0 && count === before, `${stillLoading ? 'still loading' : 'loaded before the last ask'}; ${sent.length} CREATE(s); sort ${sort}, ${filters} filter(s), ${count} view(s)`);
+    for (const [what, ok] of refused) check(`${what} asked while it loads: refused in Tycho's words`, ok, ok ? '' : said.find((line) => line.startsWith(what)) ?? 'nothing said');
+  }
+  // Once it's in, asked together.
+  await opened(run);
+  const full = await filled(page);
+  const from = await pageNow(page);
+  await command(page, 'filter H > 18');
+  await command(page, 'sort H desc');
+  // The rows kept until the sort lands over the filter's rows, read before
+  // the grouping opens its own view.
+  const landed = await until(page, async () => (await marksSince(page, 'tycho:sorted', from)).length > 0, LONG);
+  const sorted = (await marksSince(page, 'tycho:sorted', from))[0];
+  if (landed) await kept(run, 'a filter and a sort over the loaded CSV', full, from, sorted);
+  else check('the sort over the loaded CSV lands', false, 'no tycho:sorted');
+  await command(page, 'filter class = MBA');
+  await command(page, 'group class count');
+  await settle(page);
+  const grouped = (await views(page)).length;
+  await show(page, 0);
+  check('once loaded, filters, a sort, and a grouping asked one on another all land', (await viewSort(page)) === 'H desc' && (await filterCount(page)) === 2 && grouped === 2, `sort ${await viewSort(page)}, ${await filterCount(page)} filter(s), ${grouped} view(s)`);
+  await verdict(run);
+}
+
+async function randomSession(run: Run): Promise<void> {
+  const { page, check, columns } = run;
+  const next = rng(seed);
+  const pickOne = <T,>(list: T[]): T => list[Math.floor(next() * list.length)]!;
+  const numeric = ['H', 'spkid'].filter((name) => columns.includes(name));
+  console.log(`at random (seed ${seed}): All rows and five views, ${rounds} turns`);
+  for (let n = 1; n <= 5; n++) await newView(page, next() < 0.5 ? 'duplicate' : 'all rows');
+  let whole = 0;
+  let measured = 0;
+  const short: string[] = [];
+  for (let turn = 0; turn < rounds; turn++) {
+    const at = await pageNow(page);
+    const all = await views(page);
+    const view = pickOne(all);
+    if (!view.current) await show(page, view.id);
+    await page.waitForTimeout(Math.floor(next() * Math.min(800, pace)));
+    const grouped = view.kind === 'group';
+    const roll = next();
+    let line: string;
+    /** I7 on a sort asked on the shown view: until it lands or the turn ends. */
+    let watch: { full: number; from: number } | null = null;
+    const measure = async () => {
+      const full = await filled(page, 2000);
+      watch = full ? { full, from: await pageNow(page) } : null;
+    };
+    if (roll < 0.1) {
+      // A duplicate of the shown view, and another closed (past six views,
+      // two closed).
+      const before = await views(page);
+      await newView(page, 'duplicate');
+      const closing = before.filter((other) => !other.fixed && other.id !== view.id);
+      const shut = closing.length ? [pickOne(closing)] : [];
+      if (before.length > 6 && closing.length > 1) shut.push(closing.find((other) => other.id !== shut[0]!.id)!);
+      for (const other of shut) await closeView(page, other.id);
+      line = `duplicated, ${shut.map((other) => other.name).join(' and ') || 'none'} closed`;
+    } else if (roll < 0.4) {
+      const at = await arrows(page);
+      const target = at.length ? pickOne(at) : null;
+      const presses = 1 + Math.floor(next() * 3);
+      line = target ? `${target.name}'s arrow ×${presses}` : 'no arrow drawn';
+      if (target) {
+        await page.mouse.move(target.x, target.y);
+        await page.waitForTimeout(50);
+        if (!grouped) await measure();
+        for (let n = 0; n < presses; n++) {
+          await page.mouse.click(target.x, target.y);
+          await page.waitForTimeout(450 + Math.floor(next() * Math.min(600, pace)));
+        }
+      }
+    } else if (roll < 0.48 && !grouped && (await sortWaits(page))) {
+      line = "the sort chip's ×";
+      await page.click('#toolbar [aria-label="Stop the sort"]');
+    } else if (roll < 0.52 && !grouped && (await page.$('#toolbar [data-tool=filter] svg.animate-spin'))) {
+      line = "a filter's Stop in its row";
+      await page.click('#toolbar [data-tool=filter]');
+      const stop = page.locator('[data-menu] [aria-label^="Stop the filter: "]').first();
+      if (await stop.count()) await stop.click();
+      else line += ' (none still building)';
+      if (await page.$('[data-menu]')) await page.keyboard.press('Escape');
+    } else if (roll < 0.56) {
+      const listed = await tasks(page);
+      const task = listed.length ? pickOne(listed) : null;
+      line = task ? `Stop ${task.label} (${task.kind}${task.running ? ', running' : ', waiting'}) from the list` : 'no task to stop';
+      if (task && !(await stopTask(page, task.id))) line += ' (gone first)';
+      if (await page.$('#tasks')) await page.keyboard.press('Escape');
+    } else if (roll < 0.6 && !grouped && (await page.$('#toolbar [aria-label="Remove the sort"]'))) {
+      line = "the sort chip's other direction";
+      await measure();
+      await otherDirection(page);
+    } else if (grouped) {
+      line = roll < 0.75 ? 'rows all' : 'clear all';
+      await command(page, line);
+    } else if (roll < 0.66) {
+      line = `jump ${Math.floor(next() * 4_000_000) + 1}`;
+      await command(page, line);
+    } else if (roll < 0.7) {
+      line = pickOne(['clear sort', 'clear filters', 'clear all']);
+      await command(page, line);
+    } else if (roll < 0.8) {
+      const column = pickOne(numeric);
+      line = next() < 0.3 ? 'filter class = MBA' : `filter ${column} > ${column === 'spkid' ? Math.floor(next() * 4_000_000) : (10 + next() * 10).toFixed(1)}`;
+      await command(page, line);
+    } else if (roll < 0.86) {
+      line = 'group class count';
+      if ((await views(page)).length < 9) await command(page, line);
+      else line += ' (skipped: nine views)';
+    } else if (roll < 0.88) {
+      line = 'duplicates class';
+      if ((await views(page)).length < 9) await command(page, line);
+      else line += ' (skipped: nine views)';
+    } else {
+      line = `sort ${pickOne(columns)}${next() < 0.5 ? ' desc' : ''}`;
+      await measure();
+      await command(page, line);
+    }
+    await page.waitForTimeout(Math.floor(next() * pace));
+    if (watch) {
+      const w = watch as { full: number; from: number };
+      measured++;
+      const landed = (await marksSince(page, 'tycho:sorted', w.from))[0];
+      const end = landed ?? (await pageNow(page));
+      const drawn = await page.evaluate(
+        ({ from, to }) => {
+          const samples = (globalThis as unknown as { __samples: [number, number][] }).__samples.filter(([t]) => t > from && t <= to);
+          return { frames: samples.length, fewest: Math.min(...samples.map(([, n]) => n)) };
+        },
+        { from: w.from, to: end },
+      );
+      if (drawn.frames === 0 || drawn.fewest >= w.full * 0.9) whole++;
+      else short.push(`turn ${turn + 1} (${line}): ${drawn.fewest} of ${w.full} cells`);
+    }
+    const loose = await namedLoose(page);
+    run.loose.push(...loose);
+    const said = await notice(page);
+    console.log(`  ${turn + 1}. ${view.name}: ${line}${said ? ` · notice: ${said.slice(0, 100)}` : ''}${loose.length ? ` · not compressed: ${loose.join(', ')}` : ''} (at ${(at / 1000).toFixed(2)} s)`);
+  }
+  check('I7 every sort asked on the shown view kept its rows until it landed', short.length === 0, `${whole} of ${measured} whole${short.length ? `; ${short.slice(0, 3).join('; ')}` : ''}`);
+  await settle(page);
+  if (run.errors.length || (await notices(page)).some((text) => /Out of Memory/.test(text))) await printBuilds(page);
+  await verdict(run, 'if-seen', 2);
+}
+
+const missing = [X3, ...(only.includes('csv') && !random ? [CSV, SMALL_CSV] : [])].filter((file) => !existsSync(file));
+if (missing.length) {
+  console.error(`not built: ${missing.join(', ')}. Run \`just tycho drop-files x3.parquet x6.csv\`.`);
+  process.exit(1);
+}
+const browser = await chromium.launch();
+const { check, failures } = makeCheck();
+const scenarios: Record<Scenario, { file: string; wait?: boolean; drive: (run: Run) => Promise<void> }> = {
+  burst: { file: X3, drive: burstScenario },
+  chips: { file: X3, drive: chipsScenario },
+  filters: { file: X3, drive: filtersScenario },
+  stops: { file: X3, drive: stopsScenario },
+  closes: { file: X3, drive: closesScenario },
+  replace: { file: X3, drive: replaceScenario },
+  csv: { file: SMALL_CSV, wait: false, drive: csvScenario },
+};
+const outcomes: string[] = [];
+try {
+  for (const name of random ? ['random'] : only) {
+    const before = failures();
+    const started = Date.now();
+    console.log(`\n== ${name} ==`);
+    try {
+      if (name === 'random') {
+        const run = await open(browser, check, X3);
+        await randomSession(run);
+        await run.page.context().close();
+      } else {
+        const { file, wait, drive } = scenarios[name as Scenario];
+        const run = await open(browser, check, file, wait ?? true);
+        try {
+          await drive(run);
+        } catch (error) {
+          check(`${name} ran to its end`, false, String((error as Error)?.message ?? error).split('\n')[0]!);
+          await printBuilds(run.page).catch(() => {});
+        }
+        await run.page.context().close().catch(() => {});
+      }
+    } catch (error) {
+      check(`${name} ran to its end`, false, String((error as Error)?.message ?? error).split('\n')[0]!);
+    }
+    outcomes.push(`${name}: ${failures() - before ? `FAIL (${failures() - before})` : 'pass'} in ${((Date.now() - started) / 1000).toFixed(0)} s`);
+  }
+} finally {
+  await browser.close();
+}
+console.log(`\n${outcomes.join('\n')}`);
+console.log(failures() ? `\nFAIL: ${failures()} check(s)` : '\nPASS');
+process.exit(failures() ? 1 : 0);

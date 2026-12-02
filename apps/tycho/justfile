@@ -272,10 +272,17 @@ builds url="http://localhost:5173/" *args:
 # duplicating and sorting until DuckDB's budget refuses one (each made while
 # the sort before it builds; --wait builds each first), then the Engine tab
 # against what DuckDB holds, each view's sort against its copy, and a sort
-# refused while its view is parked (--views n, 12 by default). --random [seed]
-# (--pace ms, --rounds n): views sorted at random, then no stray, open, or
-# uncompressed table; --burst: each view re-sorted while others build, every
-# copy a view names compressed at each reading, every CREATE, DROP, and
-# cancel logged.
+# refused while its view is parked (--views n, 12 by default); --shared, the
+# copies views share and the sort's hold.
 sorts url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/sorts.ts {{url}} {{args}}
+
+# By hand, in Chromium, on data/drop/asteroids-x3.parquet (and x6.csv, the
+# CSV fixture, and gcat.parquet): every way a build starts and stops, each
+# scenario in a fresh page (--only burst,chips,filters,stops,closes,replace,csv),
+# or the owner's session at random (--random [seed], --rounds n, --pace ms);
+# checked from DuckDB's side: one build at a time, every build listed, no
+# stray or uncompressed table, no refusal in DuckDB's words, the rows kept,
+# and Close all leaving nothing.
+interplay url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/interplay.ts {{url}} {{args}}
