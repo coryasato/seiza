@@ -481,15 +481,26 @@ enum About {
     Rows,
 }
 
+/// The step a Stop of `undo`'s or the way back's build leaves: the rows on
+/// screen stayed.
+#[cfg(target_family = "wasm")]
+const STOPPED_BACK: &str = "Stopped going back: the rows stayed as they were";
+
 /// A filter's index being built (`Workbench::sync_rows`).
 #[cfg(target_family = "wasm")]
 struct Filtering {
-    handle: seiza_duckdb::view::FilterHandle<seiza_duckdb::view::EngineRunner>,
+    /// Cancels the index; none once it's built.
+    handle: Option<seiza_duckdb::view::FilterHandle<seiza_duckdb::view::EngineRunner>>,
     /// The controller's filters it's for.
     filters: Vec<crate::filter::Filter>,
     /// The log's entries whose rows it counts, and how each asked.
     entries: Waiting,
-    task: Task<()>,
+    task: Option<Task<()>>,
+    /// Its index is built, and its sort's copy over its rows builds off
+    /// the table (the table's `Rows::ask_rows`): the rows and the sort on
+    /// screen stay until it's in (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-01).
+    copying: bool,
 }
 
 #[cfg(target_family = "wasm")]
@@ -499,8 +510,22 @@ impl Filtering {
     /// after its build, `seiza_duckdb::view::Settle`): dropped, it would end
     /// the turn with none.
     fn answered(self) -> Waiting {
-        self.task.detach();
+        if let Some(task) = self.task {
+            task.detach();
+        }
         self.entries
+    }
+
+    /// Its index built, its sort's copy asked over its rows: it waits on
+    /// for the copy.
+    fn copying(filters: Vec<crate::filter::Filter>, entries: Waiting) -> Self {
+        Self {
+            handle: None,
+            filters,
+            entries,
+            task: None,
+            copying: true,
+        }
     }
 }
 
@@ -530,8 +555,12 @@ impl Filtering {
     /// after DuckDB finished still builds it), and the workbench, hearing
     /// the filters aren't pending, takes nothing.
     fn stop(self) {
-        self.handle.cancel();
-        self.task.detach();
+        if let Some(handle) = self.handle {
+            handle.cancel();
+        }
+        if let Some(task) = self.task {
+            task.detach();
+        }
     }
 }
 
@@ -1054,6 +1083,7 @@ impl Workbench {
                 self.profiling.forget();
                 self.stop_tasks();
                 table.update(cx, |table, cx| {
+                    table.delegate().forget_asked();
                     table.delegate_mut().view_mut().close();
                     table.close(cx);
                 });
@@ -1064,8 +1094,12 @@ impl Workbench {
                         if let Some(filtering) = parked.filtering {
                             filtering.stop();
                         }
-                        let unshown = parked.finished.and_then(viewing::Finished::index);
+                        let unshown = parked
+                            .finished
+                            .and_then(viewing::Finished::index)
+                            .or_else(|| parked.landing.and_then(crate::table::Built::unlanded));
                         parked.table.update(cx, |table, cx| {
+                            table.delegate().forget_asked();
                             let view = table.delegate_mut().view_mut();
                             if let Some(index) = unshown {
                                 view.discard(index);
@@ -1615,11 +1649,11 @@ impl Workbench {
         table.update(cx, |table, _| {
             // A sort asked of the table builds its copy off it, the rows
             // kept; its sort is set once the copy is in.
-            table.delegate_mut().on_built(move |key, built, cx| {
+            table.delegate_mut().on_built(move |built, cx| {
                 let Some(table) = built_table.upgrade() else {
                     return;
                 };
-                let _ = builder.update(cx, |this, cx| this.sort_built(&table, key, built, cx));
+                let _ = builder.update(cx, |this, cx| this.sort_built(&table, built, cx));
             });
             let view = table.delegate_mut().view_mut();
             // A sort another view's copy holds already is read from it
@@ -2424,10 +2458,8 @@ impl Workbench {
                 line("Waiting for the engine to load…".into(), false)
             }
             (_, Load::Opening { name, .. }, _) => line(format!("Reading {name}…"), false),
-            (_, Load::Open { .. }, _) if self.filtering_now() => line("Filtering…".into(), false),
-            (_, Load::Open { table, view, .. }, _)
-                if table.read(cx).delegate().view().sorting() =>
-            {
+            (_, Load::Open { .. }, _) if self.counting_now() => line("Filtering…".into(), false),
+            (_, Load::Open { table, view, .. }, _) if table.read(cx).delegate().sorting() => {
                 let name = view
                     .sort()
                     .map(|(index, _)| view.columns()[index].name.clone())
@@ -2461,6 +2493,18 @@ impl Workbench {
     fn filtering_now(&self) -> bool {
         #[cfg(target_family = "wasm")]
         return self.filtering.is_some();
+        #[cfg(not(target_family = "wasm"))]
+        false
+    }
+
+    /// A filter's index is being built: its count isn't known yet (one
+    /// built, waiting for its sort's copy of its rows, is counted).
+    fn counting_now(&self) -> bool {
+        #[cfg(target_family = "wasm")]
+        return self
+            .filtering
+            .as_ref()
+            .is_some_and(|filtering| !filtering.copying);
         #[cfg(not(target_family = "wasm"))]
         false
     }
@@ -2555,8 +2599,14 @@ impl Workbench {
                         (!self.rows_applied.is_empty()
                             || table.read(cx).delegate().view().filtered())
                         .then(|| table.read(cx).rows()),
-                        self.filtering_now(),
+                        self.filtering_now().then_some(self.rows_applied.as_slice()),
                     );
+                    // Its index built, only its sort's copy to come: the
+                    // count is known, its chips still wait.
+                    tools.counting = self.counting_now();
+                    if let Some(sort) = &mut tools.sort {
+                        sort.waiting = crate::table::sort_waits(table.read(cx));
+                    }
                     if let Some(grouped) = &mut tools.grouped {
                         self.grouped_tools(grouped, view, table.read(cx));
                     }
@@ -3220,6 +3270,10 @@ impl Workbench {
                     }
                 }
                 self.uncounted = Some((filtering.filters.clone(), entries));
+                // Its rows never shown: their index and copy go.
+                if filtering.copying {
+                    table.read(cx).delegate().forget_asked();
+                }
                 filtering.stop();
             }
             if wanted == self.rows_applied && !unbuilt {
@@ -3230,10 +3284,25 @@ impl Workbench {
                     use seiza_duckdb::view::RowSource as _;
                     table.read(cx).delegate().view().query().rows()
                 };
+                // Every row again: with a sort, its copy of them is built
+                // first, the rows on screen kept meanwhile. Refused, the
+                // rows come at once and the sort is refused with them.
+                if let Some(key) = keys.first().copied().filter(|_| crate::table::keeps_rows())
+                    && table
+                        .update(cx, |table, cx| {
+                            table.delegate_mut().ask_rows(None, Some(key), cx)
+                        })
+                        .is_ok()
+                {
+                    self.filtering = Some(Filtering::copying(wanted, Vec::new()));
+                    cx.notify();
+                    return true;
+                }
                 let refused = table.update(cx, |table, cx| {
+                    table.delegate().forget_asked();
                     table.delegate_mut().view_mut().set_filter(None);
                     table.replace_rows(rows, seiza_tall_table::ViewAt::Top, cx);
-                    resort(table, keys, sortable, cx)
+                    crate::table::sort_to(table, keys, sortable, cx)
                 });
                 self.rows_applied.clear();
                 self.clear_rows_notice();
@@ -3289,10 +3358,11 @@ impl Workbench {
                             _ => Vec::new(),
                         };
                         self.filtering = Some(Filtering {
-                            handle,
+                            handle: Some(handle),
                             filters: wanted,
                             entries,
-                            task,
+                            task: Some(task),
+                            copying: false,
                         });
                         if let Some(views) = self.views() {
                             let (id, name) = (views.current(), views.shown().name.text());
@@ -3317,12 +3387,20 @@ impl Workbench {
                 }
             }
         }
-        if self.filtering.is_none() {
+        // An index still building takes the sort once it's in; rows
+        // waiting for their copy take it with them (`table::sort_to`).
+        if self
+            .filtering
+            .as_ref()
+            .is_none_or(|filtering| filtering.copying)
+        {
             let Load::Open { view, .. } = &self.load else {
                 return applied;
             };
             let (keys, sortable) = (view.sort_keys(), view.is_sortable());
-            let refused = table.update(cx, |table, cx| resort(table, keys, sortable, cx));
+            let refused = table.update(cx, |table, cx| {
+                crate::table::sort_to(table, keys, sortable, cx)
+            });
             applied &= self.sort_refused(refused, cx);
         }
         cx.notify();
@@ -3434,42 +3512,51 @@ impl Workbench {
         match result {
             Ok(Some(filtered)) => {
                 let rows = filtered.rows();
-                let (keys, sortable) = (view.sort_keys(), view.is_sortable());
-                let reply = crate::log::Reply::shown(view, Some(rows));
-                let refused = table.update(cx, |table, cx| {
-                    table.delegate_mut().view_mut().set_filter(Some(filtered));
-                    table.replace_rows(rows, seiza_tall_table::ViewAt::Top, cx);
-                    resort(table, keys, sortable, cx)
-                });
-                self.rows_applied = filters;
-                self.clear_rows_notice();
-                if !self.sort_refused(refused, cx) {
-                    // The sort the steps asked for can't be had over these
-                    // rows: they fail as a filter that couldn't be built.
-                    let why = self
-                        .notice
-                        .as_ref()
-                        .map_or_else(|| "Couldn't sort.".into(), |notice| notice.text.to_string());
-                    self.fail_entries(&entries, &why, cx);
-                    cx.notify();
-                    return;
+                let (mut keys, sortable) = (view.sort_keys(), view.is_sortable());
+                // An arrow pressed while the index built goes with its rows
+                // (its `Sorted` takes it into the controller as it lands).
+                if let Some((Some(pressed), crate::table::Over::InView)) =
+                    table.read(cx).delegate().asked()
+                {
+                    keys = vec![pressed];
                 }
-                for (id, _) in entries {
-                    self.log.settle(id, reply.clone());
-                }
-                // A filter that leaves no row is applied, and said.
-                // A view that says why it has none (`duplicates` with
-                // nothing repeating) has said it.
-                let answered = self
-                    .views()
-                    .is_some_and(|views| views.shown().payload.answer.is_some());
-                if rows == 0 && self.notice.is_none() && !answered {
-                    self.notice = Some(Notice::new(
-                        "No row matches the filters: undo, or clear one.".into(),
-                        false,
-                        About::Rows,
-                    ));
-                }
+                // With a sort, its copy of the new rows is built first, the
+                // rows and the sort on screen kept meanwhile
+                // (`docs/DECISIONS.md`, "Scope", 2026-12-01); refused, the
+                // rows come with the refusal.
+                let asked = keys
+                    .first()
+                    .copied()
+                    .filter(|_| crate::table::keeps_rows())
+                    .map(|key| {
+                        table.update(cx, |table, cx| {
+                            table
+                                .delegate_mut()
+                                .ask_rows(Some(filtered.clone()), Some(key), cx)
+                        })
+                    });
+                let refused = match asked {
+                    Some(Ok(())) => {
+                        self.filtering = Some(Filtering::copying(filters, entries));
+                        cx.notify();
+                        return;
+                    }
+                    Some(Err(refused)) => {
+                        table.update(cx, |table, cx| {
+                            table.delegate().forget_asked();
+                            table.delegate_mut().view_mut().set_filter(Some(filtered));
+                            table.replace_rows(rows, seiza_tall_table::ViewAt::Top, cx);
+                        });
+                        Some(refused)
+                    }
+                    None => table.update(cx, |table, cx| {
+                        table.delegate().forget_asked();
+                        table.delegate_mut().view_mut().set_filter(Some(filtered));
+                        table.replace_rows(rows, seiza_tall_table::ViewAt::Top, cx);
+                        crate::table::sort_to(table, keys, sortable, cx)
+                    }),
+                };
+                self.rows_in(rows, filters, entries, refused, cx);
             }
             Ok(None) => {}
             Err(why) => {
@@ -3477,13 +3564,62 @@ impl Workbench {
                 // still goes on (it waited for the filter).
                 view.set_filters(self.rows_applied.clone());
                 let (keys, sortable) = (view.sort_keys(), view.is_sortable());
-                let refused = table.update(cx, |table, cx| resort(table, keys, sortable, cx));
+                let refused = table.update(cx, |table, cx| {
+                    crate::table::sort_to(table, keys, sortable, cx)
+                });
                 self.sort_refused(refused, cx);
                 let why = format!("Couldn't filter: {}.", refusal_words(&why));
                 self.fail_entries(&entries, &why, cx);
                 self.publish_view();
                 self.rows_notice(why);
             }
+        }
+        cx.notify();
+    }
+
+    /// The shown table has its filters' `rows` (its index, or every row):
+    /// they're the rows applied, and `entries` are counted, unless the
+    /// sort the steps asked for was `refused` over them, when they fail
+    /// as a filter that couldn't be built.
+    #[cfg(target_family = "wasm")]
+    fn rows_in(
+        &mut self,
+        rows: u64,
+        filters: Vec<crate::filter::Filter>,
+        entries: Waiting,
+        refused: Option<seiza_tall_table::SortRefused>,
+        cx: &mut Context<Self>,
+    ) {
+        self.rows_applied = filters;
+        self.clear_rows_notice();
+        if !self.sort_refused(refused, cx) {
+            let why = self
+                .notice
+                .as_ref()
+                .map_or_else(|| "Couldn't sort.".into(), |notice| notice.text.to_string());
+            self.fail_entries(&entries, &why, cx);
+            cx.notify();
+            return;
+        }
+        let Load::Open { view, .. } = &self.load else {
+            return;
+        };
+        let reply = crate::log::Reply::shown(view, Some(rows));
+        for (id, _) in entries {
+            self.log.settle(id, reply.clone());
+        }
+        // A filter that leaves no row is applied, and said. A view that
+        // says why it has none (`duplicates` with nothing repeating) has
+        // said it.
+        let answered = self
+            .views()
+            .is_some_and(|views| views.shown().payload.answer.is_some());
+        if rows == 0 && self.notice.is_none() && !answered {
+            self.notice = Some(Notice::new(
+                "No row matches the filters: undo, or clear one.".into(),
+                false,
+                About::Rows,
+            ));
         }
         cx.notify();
     }
@@ -3637,12 +3773,18 @@ impl Workbench {
         self.publish_views();
     }
 
-    /// A sort's task stopped: its view's sort is cleared, which cancels
-    /// its copy in DuckDB, waiting or building. The shown table's `Sorted`
-    /// takes it out of the view and the log; a parked view's follow when
-    /// it's shown (`Parked::sort_cleared`).
+    /// A sort's build stopped (its task's Stop, or its chip's ×): its
+    /// view gets back what its rows show (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-01, (c)). A sort asked off the table is given up, its copy
+    /// stopped in DuckDB, the controller back to the table's sort and the
+    /// step that asked it said stopped in the log; rows asked with a sort
+    /// come without it; a copy the table reads (`?sort_rows=reset`) clears
+    /// its sort, as before. A parked view's controller and log follow
+    /// when it's shown (`Parked::sort_cleared`).
     #[cfg(target_family = "wasm")]
     pub(super) fn stop_sort(&mut self, view: crate::views::ViewId, cx: &mut Context<Self>) {
+        use crate::table::Over;
+
         let Load::Open {
             table: shown,
             views,
@@ -3651,7 +3793,8 @@ impl Workbench {
         else {
             return;
         };
-        let table = if views.current() == view {
+        let current = views.current() == view;
+        let table = if current {
             shown.clone()
         } else if let Some(parked) = views
             .get_mut(view)
@@ -3665,49 +3808,366 @@ impl Workbench {
         } else {
             return;
         };
-        let _ = table.update(cx, |table, cx| table.set_sort(Vec::new(), cx));
+        match table.read(cx).delegate().asked() {
+            Some((_, Over::InView)) => {
+                table.read(cx).delegate().forget_asked();
+                if current {
+                    self.sort_given_back(&table, cx);
+                }
+            }
+            // Its rows wait on with the sort before it; asked under that
+            // sort (a filter changed under it), they come with none
+            // (`land_shown`), the controller following.
+            Some((asked, Over::Rows(filter))) => {
+                let before = table.read(cx).sort().first().copied();
+                let next = before.filter(|_| asked != before);
+                if current {
+                    self.sort_given_back(&table, cx);
+                }
+                let _ = table.update(cx, |table, cx| {
+                    table.delegate_mut().ask_rows(filter, next, cx)
+                });
+            }
+            None => {
+                let _ = table.update(cx, |table, cx| table.set_sort(Vec::new(), cx));
+            }
+        }
+        self.sync_sort_tasks(None, cx);
         cx.notify();
     }
 
+    /// The shown view's sort asked was stopped: the step that asked it is
+    /// said stopped in the log (those after it keep theirs over the sort
+    /// on screen), and the controller takes the table's sort.
+    #[cfg(target_family = "wasm")]
+    pub(super) fn sort_given_back(&mut self, table: &Entity<RowTable>, cx: &mut Context<Self>) {
+        let Load::Open { view, .. } = &mut self.load else {
+            return;
+        };
+        let before = table
+            .read(cx)
+            .sort()
+            .first()
+            .map(|key| (key.column, crate::filter::Direction::of(key.direction)));
+        let asked = view.view().sort;
+        view.set_sort(before);
+        let before = view.view().sort;
+        let was = self.log.current_id();
+        if let Some(asked) = asked
+            && Some(&asked) != before.as_ref()
+        {
+            self.log.sort_stopped(&asked, before.as_ref());
+        }
+        // The stopped step was current (an action's other steps with it):
+        // the view goes back to the entry before it, as a failed filter's
+        // action does.
+        if self.log.current_id() != was
+            && let Some(state) = self.log.current().and_then(|entry| entry.view.clone())
+        {
+            let _ = self.give_back(&state, cx);
+        }
+        self.publish_view();
+    }
+
+    /// A filter's build stopped (its index's Stop, or a waiting filter
+    /// chip's ×): its view gets back the filters its rows show
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-01, (c)), the index (or its
+    /// sort's copy of the new rows) stopped in DuckDB, and the steps that
+    /// asked for it said stopped in the log. Nothing is read again.
+    #[cfg(target_family = "wasm")]
+    pub(super) fn stop_filter(&mut self, view: crate::views::ViewId, cx: &mut Context<Self>) {
+        // Its index's task, running, says it's stopping until DuckDB
+        // answers the cancel (a waiting one leaves as its turn ends).
+        let building: Vec<_> = self
+            .tasks
+            .list()
+            .iter()
+            .filter(|task| task.view == view && task.kind == crate::task::Kind::Filter)
+            .map(|task| task.id)
+            .collect();
+        for id in building {
+            self.tasks.stop(id);
+        }
+        let Load::Open {
+            table: shown,
+            views,
+            ..
+        } = &mut self.load
+        else {
+            return;
+        };
+        if views.current() != view {
+            // A parked view's: its controller goes back to the filters its
+            // rows show, the steps stopped.
+            let Some(parked) = views
+                .get_mut(view)
+                .and_then(|slot| slot.payload.parked.as_mut())
+            else {
+                return;
+            };
+            let Some(filtering) = parked.filtering.take() else {
+                return;
+            };
+            if filtering.copying {
+                parked.table.read(cx).delegate().forget_asked();
+            }
+            // Asked by `undo` or the way back alone: the log's current
+            // entry is what it asked, so it's built again when shown.
+            if !filtering
+                .entries
+                .iter()
+                .any(|&(_, asked)| asked == Asked::Own)
+            {
+                filtering.stop();
+                self.sync_sort_tasks(None, cx);
+                self.publish_views();
+                cx.notify();
+                return;
+            }
+            // Its rows' copy in already: they never come.
+            if let Some(index) = parked
+                .landing
+                .take()
+                .and_then(crate::table::Built::unlanded)
+            {
+                parked.table.read(cx).delegate().view().discard(index);
+            }
+            parked.view.set_filters(parked.rows_applied.clone());
+            let ids = |wanted: Asked| -> Vec<u32> {
+                filtering
+                    .entries
+                    .iter()
+                    .filter(|&&(_, asked)| asked == wanted)
+                    .map(|&(id, _)| id)
+                    .collect()
+            };
+            let (own, later) = (ids(Asked::Own), ids(Asked::Later));
+            // The steps after it keep theirs over the rows on screen.
+            let state = parked.view.view();
+            let filtered = !parked.rows_applied.is_empty()
+                || parked.table.read(cx).delegate().view().filtered();
+            let reply = crate::log::Reply::shown(
+                &parked.view,
+                filtered.then(|| parked.table.read(cx).rows()),
+            );
+            filtering.stop();
+            self.log.stopped(&own);
+            for id in later {
+                self.log
+                    .rebase(id, &state.filters, state.sort.as_ref(), reply.clone());
+            }
+            self.sync_sort_tasks(None, cx);
+            self.publish_views();
+            cx.notify();
+            return;
+        }
+        let table = shown.clone();
+        let Some(filtering) = self.filtering.take() else {
+            return;
+        };
+        if filtering.copying {
+            table.read(cx).delegate().forget_asked();
+        }
+        let entries = filtering.entries.clone();
+        filtering.stop();
+        // The controller first: the steps after it are rebased onto it.
+        if let Load::Open { view, .. } = &mut self.load {
+            view.set_filters(self.rows_applied.clone());
+        }
+        let restored =
+            !entries.is_empty() && !entries.iter().any(|&(_, asked)| asked == Asked::Own);
+        self.end_entries(&entries, None, cx);
+        // Asked by `undo` or the way back alone: the log's current entry is
+        // what it asked, so a step says the rows on screen stayed.
+        if restored {
+            let reply = self.rows_reply(cx);
+            if let Load::Open { view, .. } = &self.load {
+                self.log.step(
+                    None,
+                    STOPPED_BACK.into(),
+                    reply,
+                    Origin::Click,
+                    crate::log::now(),
+                    view.view(),
+                );
+            }
+        }
+        // Whatever the log gave back, the rows on screen are the filters'.
+        if let Load::Open { view, .. } = &mut self.load {
+            view.set_filters(self.rows_applied.clone());
+        }
+        self.publish_view();
+        self.sync_rows(cx);
+        self.sync_sort_tasks(None, cx);
+        cx.notify();
+    }
+
+    /// A chip's × while its step builds (`frame::stop_chip`): `sort` stops
+    /// the shown view's sort, `filter` its filters' build. One that's no
+    /// longer waiting (its build in since the page drew it) does nothing:
+    /// the page sends a chip's own command at rest.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn stop_chip(&mut self, chip: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.views().map(crate::views::Views::current) else {
+            return;
+        };
+        match chip {
+            "sort" => {
+                let waits = match &self.load {
+                    Load::Open { table, .. } => crate::table::sort_waits(table.read(cx)),
+                    _ => false,
+                };
+                if waits {
+                    self.stop_sort(view, cx);
+                }
+            }
+            "filter" if self.filtering.is_some() => self.stop_filter_task(view, window, cx),
+            _ => {}
+        }
+    }
+
+    /// A filter's build stopped (its task's Stop, a waiting chip's ×): a
+    /// view whose rows its filters are (a group's "Show rows", opened by
+    /// the step that asked them) closes, as a view whose rows a task makes
+    /// does; any other gets back the filters its rows show.
+    #[cfg(target_family = "wasm")]
+    pub(super) fn stop_filter_task(
+        &mut self,
+        view: crate::views::ViewId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let filtering = match &self.load {
+            Load::Open { views, .. } if views.current() == view => self.filtering.as_ref(),
+            Load::Open { views, .. } => views
+                .get(view)
+                .and_then(|slot| slot.payload.parked.as_ref())
+                .and_then(|parked| parked.filtering.as_ref()),
+            _ => None,
+        };
+        let ids: Vec<u32> = filtering
+            .map(|filtering| filtering.entries.iter().map(|&(id, _)| id).collect())
+            .unwrap_or_default();
+        if view != crate::views::ALL_ROWS && self.log.opening(&ids) {
+            self.close_view(view, window, cx);
+        } else {
+            self.stop_filter(view, cx);
+        }
+    }
+
     /// An asked sort's copy came out (built off the table, its rows kept
-    /// meanwhile): built, the table takes the sort, which reads it at once;
-    /// failed, the controller gives back the table's sort, said in the
-    /// frame's line.
+    /// meanwhile): the shown table takes it at once; a parked view's table
+    /// takes a sort of its own rows at once, its controller following when
+    /// it's shown (`Rows::take_landed`), and rows asked with one when it's
+    /// shown (`Parked::landing`).
     #[cfg(target_family = "wasm")]
     fn sort_built(
         &mut self,
         table: &Entity<RowTable>,
-        key: seiza_tall_table::Sort,
-        built: Result<(), String>,
+        built: crate::table::Built,
         cx: &mut Context<Self>,
     ) {
+        use crate::table::Over;
+
         seiza::marks::mark("tycho:sort-built");
-        match built {
-            Ok(()) => {
-                // Refused now (the table closed, its column hidden): the
-                // copy isn't held for a sort that won't come.
-                table.update(cx, |table, cx| {
-                    if table.set_sort(vec![key], cx).is_err() {
-                        table.delegate().forget_asked();
-                    }
-                });
-            }
-            Err(message) => {
-                if let Load::Open {
-                    table: shown, view, ..
-                } = &mut self.load
-                    && shown == table
-                {
-                    let sort = table
-                        .read(cx)
-                        .sort()
-                        .first()
-                        .map(|key| (key.column, crate::filter::Direction::of(key.direction)));
-                    view.set_sort(sort);
-                    self.publish_view();
-                    self.rows_notice(format!("Couldn't sort: {}.", refusal_words(&message)));
+        let Load::Open {
+            table: shown,
+            views,
+            ..
+        } = &mut self.load
+        else {
+            return;
+        };
+        if shown != table {
+            let parked = views.iter_mut().find_map(|view| {
+                view.payload
+                    .parked
+                    .as_mut()
+                    .filter(|parked| parked.table == *table)
+            });
+            match (parked, &built.over, &built.result) {
+                // Its view closed: nothing lands.
+                (None, ..) => table.read(cx).delegate().forget_asked(),
+                (Some(_), Over::InView, Ok(())) => {
+                    let _ = table.update(cx, |table, cx| crate::table::land(table, &built, cx));
                 }
+                // Its controller follows the table's sort when it's shown.
+                (Some(parked), Over::InView, Err(message)) => {
+                    parked.sort_cleared = Some(viewing::SortCleared::Refused(message.clone()));
+                }
+                (Some(parked), Over::Rows(_), _) => parked.landing = Some(built),
             }
+            cx.notify();
+            return;
+        }
+        self.land_shown(table, built, cx);
+    }
+
+    /// An asked sort's copy came out for the shown table, or a parked
+    /// view's rows asked with one as it's shown: the table takes the sort
+    /// (and the rows) in one update, its `Sorted` taking an arrow's into
+    /// the controller and the log; a copy that failed keeps the rows on
+    /// screen with the sort they have, said in the frame's line.
+    #[cfg(target_family = "wasm")]
+    pub(super) fn land_shown(
+        &mut self,
+        table: &Entity<RowTable>,
+        built: crate::table::Built,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::table::Over;
+
+        let before = table.read(cx).sort().to_vec();
+        let rows = match &built.over {
+            Over::InView => None,
+            Over::Rows(filter) => Some(filter.as_ref().map_or_else(
+                || {
+                    use seiza_duckdb::view::RowSource as _;
+                    table.read(cx).delegate().view().query().rows()
+                },
+                seiza_duckdb::view::Filtered::rows,
+            )),
+        };
+        // Rows asked with the sort land with their filters' entries.
+        let filtering = match rows {
+            Some(_) => {
+                let Some(filtering) = self.filtering.take_if(|filtering| filtering.copying) else {
+                    table.read(cx).delegate().forget_asked();
+                    return;
+                };
+                Some(filtering)
+            }
+            None => None,
+        };
+        let failed = built.result.clone().err();
+        let landed = match (&built.over, &failed) {
+            // The rows on screen keep the sort they have.
+            (Over::InView, Some(_)) => Ok(()),
+            _ => table.update(cx, |table, cx| crate::table::land(table, &built, cx)),
+        };
+        // Shown, its `Sorted` carries a landing to the controller.
+        table.read(cx).delegate().take_landed();
+        let after = table.read(cx).sort().to_vec();
+        // No `Sorted` comes (the table's sort is as it was): the controller
+        // takes it here, as the log has the step already.
+        if let Load::Open { view, .. } = &mut self.load
+            && after == before
+            && view.sort_keys() != after
+        {
+            view.set_sort(
+                after
+                    .first()
+                    .map(|key| (key.column, crate::filter::Direction::of(key.direction))),
+            );
+            self.publish_view();
+        }
+        if let (Some(rows), Some(filtering)) = (rows, filtering) {
+            let filters = filtering.filters.clone();
+            let entries = filtering.answered();
+            self.rows_in(rows, filters, entries, landed.err(), cx);
+        }
+        if let Some(message) = failed {
+            self.rows_notice(format!("Couldn't sort: {}.", refusal_words(&message)));
         }
         cx.notify();
     }
@@ -3831,6 +4291,13 @@ impl Workbench {
     /// table, so the log describes what's shown.
     #[cfg(target_family = "wasm")]
     fn fail_entries(&mut self, entries: &[(u32, Asked)], why: &str, cx: &mut Context<Self>) {
+        self.end_entries(entries, Some(why), cx);
+    }
+
+    /// `fail_entries`, or with no `why` the entries stopped (a chip's ×, a
+    /// task's Stop): said stopped, not refused.
+    #[cfg(target_family = "wasm")]
+    fn end_entries(&mut self, entries: &[(u32, Asked)], why: Option<&str>, cx: &mut Context<Self>) {
         let own: Vec<u32> = entries
             .iter()
             .filter(|&&(_, asked)| asked == Asked::Own)
@@ -3840,7 +4307,10 @@ impl Workbench {
             return;
         }
         let was = self.log.current_id();
-        self.log.failed(&own, why);
+        match why {
+            Some(why) => self.log.failed(&own, why),
+            None => self.log.stopped(&own),
+        }
         let reply = self.rows_reply(cx);
         if let Load::Open { view, .. } = &self.load {
             let state = view.view();
@@ -4232,10 +4702,8 @@ impl Workbench {
         // What a query out waits behind, if it's the workbench's own: read
         // every render, by `facts`.
         self.profiling.set_foreground(match &self.load {
-            Load::Open { .. } if self.filtering_now() => Some(Waiting::Filter),
-            Load::Open { table, .. } if table.read(cx).delegate().view().sorting() => {
-                Some(Waiting::Sort)
-            }
+            Load::Open { .. } if self.counting_now() => Some(Waiting::Filter),
+            Load::Open { table, .. } if table.read(cx).delegate().sorting() => Some(Waiting::Sort),
             Load::Open { .. } if self.find.out() => Some(Waiting::Find),
             _ => None,
         });
@@ -4379,32 +4847,6 @@ impl Workbench {
             self.press("open", column, Some(row), None, cx);
         }
     }
-}
-
-/// Gives `table` the sort `keys` if it has another: the source's refusal,
-/// if it refused.
-#[cfg(target_family = "wasm")]
-fn resort(
-    table: &mut RowTable,
-    keys: Vec<seiza_tall_table::Sort>,
-    sortable: bool,
-    cx: &mut Context<RowTable>,
-) -> Option<seiza_tall_table::SortRefused> {
-    use seiza_duckdb::view::RowSource as _;
-
-    if table.sort() == keys.as_slice() {
-        return None;
-    }
-    // The table's own refusal of a column not sortable is a host's
-    // mistake (a debug assertion): the source's reason instead.
-    if !sortable && !keys.is_empty() {
-        let source = table.delegate().view().query();
-        let why = source
-            .refuse_sort(source.rows())
-            .unwrap_or_else(|| "this file can't be sorted".into());
-        return Some(seiza_tall_table::SortRefused::new(why));
-    }
-    table.set_sort(keys, cx).err()
 }
 
 /// Each column's width as drawn, by index.

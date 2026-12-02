@@ -69,11 +69,17 @@ pub(super) struct Parked {
     #[cfg(target_family = "wasm")]
     pub(super) finished: Option<Finished>,
     /// Its sort's copy failed, or its task was stopped, while it was
-    /// parked: its table's sort is cleared already, and its controller's
-    /// and the log's follow when it's shown again, a refusal said then
-    /// (`Workbench::order_done`, `Workbench::stop_sort`).
+    /// parked: its table has the sort it can (none, or the one before the
+    /// one asked), and its controller and the log follow when it's shown
+    /// again, a refusal said then (`Workbench::order_done`,
+    /// `Workbench::stop_sort`, `Workbench::sort_built`).
     #[cfg(target_family = "wasm")]
     pub(super) sort_cleared: Option<SortCleared>,
+    /// Its filters' rows, asked with their sort, whose copy came out while
+    /// it was parked: given to its table when it's shown again
+    /// (`Workbench::land_shown`).
+    #[cfg(target_family = "wasm")]
+    pub(super) landing: Option<crate::table::Built>,
 }
 
 /// Why a parked view's sort was cleared.
@@ -335,6 +341,7 @@ impl Workbench {
             filtering: std::mem::replace(&mut self.filtering, target.filtering),
             finished: None,
             sort_cleared: None,
+            landing: None,
         };
         let current = views.current();
         if let Some(slot) = views.get_mut(current) {
@@ -359,24 +366,31 @@ impl Workbench {
             }
             self.find.set_term(None);
         }
-        // Its sort failed while it was parked: the controller and the log
-        // follow its table, as they do for the shown view's.
-        if let Some(cleared) = target.sort_cleared {
-            let table = match &self.load {
-                Load::Open { table, .. } => table.clone(),
-                _ => return false,
-            };
-            self.table_changed(
-                &table,
-                &seiza_tall_table::TallTableEvent::Sorted(Vec::new()),
-                cx,
-            );
-            if let SortCleared::Refused(message) = cleared {
-                self.rows_notice(format!(
-                    "Couldn't sort: {}.",
-                    super::refusal_words(&message)
-                ));
-            }
+        // Its sort failed, was stopped, or landed while it was parked
+        // (an arrow's): the controller and the log follow its table, as
+        // they do for the shown view's.
+        let table = match &self.load {
+            Load::Open { table, .. } => table.clone(),
+            _ => return false,
+        };
+        let landed = table.read(cx).delegate().take_landed();
+        // Stopped, its step is said stopped, as on the shown view; failed
+        // or landed, the table's sort is a change of the table's own.
+        if matches!(target.sort_cleared, Some(SortCleared::Stopped)) {
+            self.sort_given_back(&table, cx);
+        } else if target.sort_cleared.is_some() || landed {
+            let sort = table.read(cx).sort().to_vec();
+            self.table_changed(&table, &seiza_tall_table::TallTableEvent::Sorted(sort), cx);
+        }
+        if let Some(SortCleared::Refused(message)) = target.sort_cleared {
+            self.rows_notice(format!(
+                "Couldn't sort: {}.",
+                super::refusal_words(&message)
+            ));
+        }
+        // Its filters' rows, their sort's copy in while it was parked.
+        if let Some(built) = target.landing {
+            self.land_shown(&table, built, cx);
         }
         // An index built while it was parked, or the filters asked of it
         // (`duplicates`' count, a group's rows) still to build.
@@ -504,6 +518,7 @@ impl Workbench {
                 filtering: None,
                 finished: None,
                 sort_cleared: None,
+                landing: None,
             });
         }
         Ok(id)
@@ -548,15 +563,23 @@ impl Workbench {
             source.rows()
         };
         let mut copy = view.clone();
-        // Its sort failed or was stopped while it was parked (its own
-        // controller follows when it's shown): the copy starts without it.
-        if self
+        // Its sort failed, was stopped, or landed while it was parked (its
+        // own controller follows when it's shown): the copy starts with
+        // its table's.
+        let behind = self
             .views()
             .and_then(|views| views.get(id))
             .and_then(|slot| slot.payload.parked.as_ref())
             .is_some_and(|parked| parked.sort_cleared.is_some())
-        {
-            copy.set_sort(None);
+            || table.read(cx).delegate().landed();
+        if behind {
+            copy.set_sort(
+                table
+                    .read(cx)
+                    .sort()
+                    .first()
+                    .map(|key| (key.column, crate::filter::Direction::of(key.direction))),
+            );
         }
         if let Load::Open {
             csv: Some(load), ..
@@ -612,6 +635,7 @@ impl Workbench {
                 filtering: None,
                 finished: None,
                 sort_cleared: None,
+                landing: None,
             });
         }
         self.opened_view(
@@ -759,7 +783,11 @@ impl Workbench {
                         .settle(entry, crate::log::Reply::Answer(CLOSED.into()));
                 }
             }
+            if unshown.is_none() {
+                unshown = parked.landing.and_then(crate::table::Built::unlanded);
+            }
             parked.table.update(cx, |table, cx| {
+                table.delegate().forget_asked();
                 let view = table.delegate_mut().view_mut();
                 if let Some(index) = unshown {
                     view.discard(index);

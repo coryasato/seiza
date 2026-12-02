@@ -5,7 +5,7 @@
 //! icons it draws (each header's type badge, the popover's cue); and the
 //! popover's foot.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
@@ -15,7 +15,9 @@ use gpui_kit::{App, Hsla};
 use seiza_duckdb::arrow::QueryResult;
 use seiza_duckdb::sql::ColumnInfo;
 use seiza_duckdb::tall_table::{PageQuery, ParquetFile};
-use seiza_duckdb::view::{EngineRunner, RowSource, ViewRequest, ViewRows, ViewSettings};
+use seiza_duckdb::view::{
+    EngineRunner, Filtered, PreparedSort, RowSource, Runner, ViewRequest, ViewRows, ViewSettings,
+};
 use seiza_tall_table::{
     CellValue, ColumnKind, HeaderIcon, PageLoad, TallTableDelegate, TallTableEvent, TallTablePage,
     TallTableState,
@@ -284,21 +286,75 @@ pub fn stored_name(open: u64, n: u64) -> String {
 /// loads also kept here as a weak reference, so the page can read a row the
 /// table holds (the Row tab, a cell's menu) without a query or a second
 /// copy: a page the table drops is gone here too (`docs/DECISIONS.md`,
-/// "Table and paging", 2026-11-24).
-pub struct Rows {
-    query: ViewRows<Source, EngineRunner>,
+/// "Table and paging", 2026-11-24). A sort whose copy isn't built is asked
+/// off the table, the rows kept meanwhile (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-01): over the view's own rows, or over rows that replace them
+/// once the copy is in (a filter changed under a sort, [`Rows::ask_rows`]).
+/// Generic over the runner for the native tests; the app's is the engine.
+pub struct Rows<R: Runner = EngineRunner> {
+    query: ViewRows<Source, R>,
     /// By each page's first row: the pages read for it, a reload's and a
     /// copy's beside the cached one, until each is dropped.
     loaded: Rc<RefCell<BTreeMap<u64, Vec<Weak<QueryResult>>>>>,
-    /// The sort asked of the table whose copy builds off it, the rows
-    /// kept meanwhile.
-    asked: Rc<RefCell<Option<seiza_duckdb::view::PreparedSort<EngineRunner>>>>,
+    /// The sort asked whose copy builds off the table, and the rows it's
+    /// of: one at a time, the latest replacing the one before.
+    asked: Rc<RefCell<Option<Asked<R>>>>,
+    /// Numbers each ask, so one replaced is never told.
+    asks: u64,
     /// Told once the asked sort's copy is built (or failed).
     on_built: Option<SortBuilt>,
+    /// The table took a sort as its copy came in ([`land`]), and the
+    /// controller asked none since: a parked view's controller takes it when
+    /// it's shown ([`Rows::take_landed`]).
+    landed: Rc<Cell<bool>>,
 }
 
-/// Hears an asked sort's copy come out: its key, and whether it's built.
-type SortBuilt = Rc<dyn Fn(seiza_tall_table::Sort, Result<(), String>, &mut App)>;
+/// A sort asked off the table.
+struct Asked<R: Runner> {
+    /// Its copy; none for rows given no sort.
+    prepared: Option<PreparedSort<R>>,
+    sort: Option<seiza_tall_table::Sort>,
+    over: Over,
+    /// The view's index when it was asked over its own rows: the same
+    /// sort over other rows is another ask.
+    index: Option<String>,
+    n: u64,
+}
+
+/// The rows an asked sort's copy is of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Over {
+    /// The view's own, as the table shows them.
+    InView,
+    /// Rows that replace them once the copy is in: a filter's index, or
+    /// every row of the source (none).
+    Rows(Option<Filtered>),
+}
+
+/// An asked sort's copy came out ([`Rows::on_built`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Built {
+    /// The sort asked; none for rows given none.
+    pub sort: Option<seiza_tall_table::Sort>,
+    pub over: Over,
+    /// Whether its copy is built, or why it couldn't be.
+    pub result: Result<(), String>,
+}
+
+impl Built {
+    /// The index of rows asked with a sort whose copy failed, for a view
+    /// closed before it was given them: nothing else drops it in DuckDB.
+    /// (Built, the ask holds it still: `Rows::forget_asked` drops it.)
+    pub fn unlanded(self) -> Option<Filtered> {
+        match (self.over, self.result) {
+            (Over::Rows(filter), Err(_)) => filter,
+            _ => None,
+        }
+    }
+}
+
+/// Hears an asked sort's copy come out.
+type SortBuilt = Rc<dyn Fn(Built, &mut App)>;
 
 /// The refusal that means "asked, building": the table keeps its order and
 /// its rows, and the workbench sets the sort once the copy is in.
@@ -306,7 +362,7 @@ pub const SORT_ASKED: &str = "asked: its copy builds off the table";
 
 /// Whether a sort keeps the rows while its copy builds (`?sort_rows=reset`
 /// is the old way, for the prototype's comparison).
-fn keeps_rows() -> bool {
+pub fn keeps_rows() -> bool {
     #[cfg(target_family = "wasm")]
     {
         seiza::url::param("sort_rows").as_deref() != Some("reset")
@@ -338,21 +394,21 @@ impl TallTablePage for Page {
     }
 }
 
-impl Rows {
-    pub fn new(query: ViewRows<Source, EngineRunner>) -> Self {
+impl<R: Runner> Rows<R> {
+    pub fn new(query: ViewRows<Source, R>) -> Self {
         Self {
             query,
             loaded: Rc::default(),
             asked: Rc::default(),
+            asks: 0,
             on_built: None,
+            landed: Rc::default(),
         }
     }
 
-    /// Hears each asked sort's copy come out.
-    pub fn on_built(
-        &mut self,
-        listener: impl Fn(seiza_tall_table::Sort, Result<(), String>, &mut App) + 'static,
-    ) {
+    /// Hears each asked sort's copy come out (never one replaced or given
+    /// up first).
+    pub fn on_built(&mut self, listener: impl Fn(Built, &mut App) + 'static) {
         self.on_built = Some(Rc::new(listener));
     }
 
@@ -361,57 +417,172 @@ impl Rows {
         self.asked
             .borrow()
             .as_ref()
+            .and_then(|asked| asked.prepared.as_ref())
             .map(|prepared| prepared.table().to_owned())
     }
 
-    /// The sort asked, while its copy builds off the table.
-    pub fn asked_sort(&self) -> Option<seiza_tall_table::Sort> {
-        self.asked.borrow().as_ref().map(|prepared| prepared.key())
+    /// Whether a sort's copy builds for the view: asked off the table and
+    /// not in yet, or the one the table reads (`?sort_rows=reset`).
+    pub fn sorting(&self) -> bool {
+        self.query.sorting() || self.building_copy().is_some()
     }
 
-    /// Gives up the asked sort: its copy goes unless a view reads it.
+    /// The table of the copy asked off the table, while it builds.
+    pub fn building_copy(&self) -> Option<String> {
+        self.asked
+            .borrow()
+            .as_ref()
+            .and_then(|asked| asked.prepared.as_ref())
+            .filter(|prepared| !prepared.is_built())
+            .map(|prepared| prepared.table().to_owned())
+    }
+
+    /// The sort asked and the rows it's of, while its copy builds.
+    pub fn asked(&self) -> Option<(Option<seiza_tall_table::Sort>, Over)> {
+        self.asked
+            .borrow()
+            .as_ref()
+            .map(|asked| (asked.sort, asked.over.clone()))
+    }
+
+    /// Gives up the asked sort: its copy goes unless a view reads it, and
+    /// rows asked with it, never given to the view, are dropped.
     pub fn forget_asked(&self) {
         let given_up = self.asked.borrow_mut().take();
-        drop(given_up);
+        if let Some(given_up) = given_up {
+            self.discard(given_up);
+        }
     }
 
-    /// A sort whose copy isn't built: asked off the table, its rows kept.
-    fn ask(&mut self, key: seiza_tall_table::Sort, cx: &mut App) -> seiza_tall_table::SortRefused {
-        let refused = seiza_tall_table::SortRefused::new(SORT_ASKED);
-        if self.asked_sort() == Some(key) {
-            return refused;
+    /// An ask given up: its rows' index, if the view never took it.
+    fn discard(&self, given_up: Asked<R>) {
+        if let Over::Rows(Some(filter)) = given_up.over
+            && self.query.built().index != Some(filter.table())
+        {
+            self.query.discard(filter);
         }
-        let prepared = match self.query.prepare_sort(key, cx) {
-            Ok(prepared) => prepared,
-            Err(refused) => return refused,
+    }
+
+    /// Whether a sort by `key` is the source's own order: a grouping's
+    /// count, most first, the order its table is stored in, read with no
+    /// copy (a grouping of millions of groups would hold it twice).
+    fn own_order(&self, key: seiza_tall_table::Sort) -> bool {
+        matches!(self.query.query(), Source::Stored(stored)
+            if key.column == stored.count
+                && key.direction == seiza_tall_table::SortDirection::Descending)
+    }
+
+    /// The view reads `keys`' order now: its copy (built), or the source's
+    /// own order.
+    fn hold_sort(
+        &mut self,
+        keys: &[seiza_tall_table::Sort],
+        cx: &mut App,
+    ) -> Result<(), seiza_tall_table::SortRefused> {
+        match keys {
+            [key] if self.own_order(*key) => self.query.sort(&[], cx),
+            _ => self.query.sort(keys, cx),
+        }
+    }
+
+    /// Whether the table took a sort as its copy came in that the
+    /// controller hasn't asked for since ([`Rows::take_landed`]).
+    pub fn landed(&self) -> bool {
+        self.landed.get()
+    }
+
+    /// Whether the table took a sort as its copy came in ([`land`]) with
+    /// no sort asked of it since; asked once.
+    pub fn take_landed(&self) -> bool {
+        self.landed.replace(false)
+    }
+
+    /// Rows that replace the view's (a filter's index; none: every row of
+    /// the source), asked with `sort`: told through [`Rows::on_built`]
+    /// once its copy over them is built (with no sort, at once), the view's
+    /// rows and sort kept meanwhile. The latest ask replaces the one
+    /// before; a refusal leaves it as it was.
+    pub fn ask_rows(
+        &mut self,
+        filter: Option<Filtered>,
+        sort: Option<seiza_tall_table::Sort>,
+        cx: &mut App,
+    ) -> Result<(), seiza_tall_table::SortRefused> {
+        self.ask(sort, Over::Rows(filter), cx)
+    }
+
+    /// Asks `sort` over `over` off the table, unless the same is asked of
+    /// the same rows already.
+    fn ask(
+        &mut self,
+        sort: Option<seiza_tall_table::Sort>,
+        over: Over,
+        cx: &mut App,
+    ) -> Result<(), seiza_tall_table::SortRefused> {
+        self.landed.set(false);
+        let index = match over {
+            Over::InView => self.query.built().index.map(str::to_owned),
+            Over::Rows(_) => None,
         };
-        let (ready, table) = (prepared.ready(), prepared.table().to_owned());
-        let replaced = self.asked.borrow_mut().replace(prepared);
-        drop(replaced);
+        let same =
+            self.asked.borrow().as_ref().is_some_and(|asked| {
+                asked.sort == sort && asked.over == over && asked.index == index
+            });
+        if same {
+            return Ok(());
+        }
+        let prepared = match (sort, &over) {
+            // No copy: the source's own order (told at once).
+            (None, _) => None,
+            (Some(key), _) if self.own_order(key) => None,
+            (Some(key), Over::InView) => Some(self.query.prepare_sort(key, cx)?),
+            (Some(key), Over::Rows(filter)) => {
+                Some(self.query.prepare_sort_over(key, filter.as_ref(), cx)?)
+            }
+        };
+        let ready = prepared.as_ref().map(PreparedSort::ready);
+        self.asks += 1;
+        let n = self.asks;
+        let replaced = self.asked.borrow_mut().replace(Asked {
+            prepared,
+            sort,
+            over: over.clone(),
+            index,
+            n,
+        });
+        // The same rows asked with another sort keep their index.
+        if let Some(replaced) = replaced {
+            if replaced.over == over {
+                drop(replaced);
+            } else {
+                self.discard(replaced);
+            }
+        }
         let (asked, on_built) = (Rc::downgrade(&self.asked), self.on_built.clone());
         cx.spawn(async move |cx| {
-            let built = ready.await;
+            let result = match ready {
+                Some(ready) => ready.await,
+                None => Ok(()),
+            };
             let Some(asked) = asked.upgrade() else {
                 return;
             };
             // Asked again since, or given up: nothing to tell.
-            let current = asked
-                .borrow()
-                .as_ref()
-                .is_some_and(|prepared| prepared.table() == table);
+            let current = asked.borrow().as_ref().is_some_and(|asked| asked.n == n);
             if !current {
                 return;
             }
             // Failed, or no one to set the sort: the copy goes now.
-            if built.is_err() || on_built.is_none() {
-                asked.borrow_mut().take();
+            if result.is_err() || on_built.is_none() {
+                let gone = asked.borrow_mut().take();
+                drop(gone);
             }
             if let Some(on_built) = on_built {
-                cx.update(|cx| on_built(key, built, cx));
+                cx.update(|cx| on_built(Built { sort, over, result }, cx));
             }
         })
         .detach();
-        refused
+        Ok(())
     }
 
     pub fn query_mut(&mut self) -> &mut Source {
@@ -419,11 +590,11 @@ impl Rows {
     }
 
     /// The view over the source: its filter and sort.
-    pub fn view(&self) -> &ViewRows<Source, EngineRunner> {
+    pub fn view(&self) -> &ViewRows<Source, R> {
         &self.query
     }
 
-    pub fn view_mut(&mut self) -> &mut ViewRows<Source, EngineRunner> {
+    pub fn view_mut(&mut self) -> &mut ViewRows<Source, R> {
         &mut self.query
     }
 
@@ -447,7 +618,7 @@ impl Rows {
     }
 }
 
-impl TallTableDelegate for Rows {
+impl<R: Runner> TallTableDelegate for Rows<R> {
     type Page = Page;
     type Request = ViewRequest;
 
@@ -484,27 +655,42 @@ impl TallTableDelegate for Rows {
         keys: &[seiza_tall_table::Sort],
         cx: &mut App,
     ) -> Result<(), seiza_tall_table::SortRefused> {
-        // A grouping's count, most first, is the order it's stored in:
-        // its own order, no copy (a grouping of millions of groups would
-        // hold it twice), and taken while its table is still being made.
-        if let Source::Stored(stored) = self.query.query()
-            && let [key] = keys
-            && key.column == stored.count
-            && key.direction == seiza_tall_table::SortDirection::Descending
+        use seiza_tall_table::SortRefused;
+
+        // Rows waiting to replace the view's take the sort with them (an
+        // arrow pressed while a filter's sort builds; a clear, or the
+        // source's own order, lands them at once).
+        if let Some((_, Over::Rows(filter))) = self.asked()
+            && keys.len() <= 1
         {
+            self.ask(keys.first().copied(), Over::Rows(filter), cx)?;
+            return Err(SortRefused::new(SORT_ASKED));
+        }
+        // A grouping's count, most first, is its own order, taken while
+        // its table is still being made.
+        if let [key] = keys
+            && self.own_order(*key)
+        {
+            self.forget_asked();
             return self.query.sort(&[], cx);
         }
         if let [key] = keys
             && keeps_rows()
             && !self.query.sort_ready(keys)
         {
-            return Err(self.ask(*key, cx));
+            return match self.ask(Some(*key), Over::InView, cx) {
+                Ok(()) => Err(SortRefused::new(SORT_ASKED)),
+                // Another sort refused: the one asked before is given up
+                // with it (the controller goes back to the table's).
+                Err(refused) => {
+                    self.forget_asked();
+                    Err(refused)
+                }
+            };
         }
         let sorted = self.query.sort(keys, cx);
-        if sorted.is_ok() {
-            // The view reads its copy now, or none.
-            self.forget_asked();
-        }
+        // The view reads its copy now, or none: nothing is waited for.
+        self.forget_asked();
         sorted
     }
 
@@ -515,6 +701,102 @@ impl TallTableDelegate for Rows {
     ) -> Option<(Self::Request, seiza_tall_table::FindLoad)> {
         self.query.find(query, cx)
     }
+}
+
+/// Gives `table` the sort `keys` (the controller's), `sortable` whether
+/// its columns can be: a sort whose copy isn't built is asked off the
+/// table ([`SORT_ASKED`]), and the order on screen given back gives up the
+/// one asked; rows waiting to replace the view's take the sort with them.
+/// What the table or its source refused, if anything.
+pub fn sort_to<R: Runner>(
+    table: &mut TallTableState<Rows<R>>,
+    keys: Vec<seiza_tall_table::Sort>,
+    sortable: bool,
+    cx: &mut gpui_kit::Context<TallTableState<Rows<R>>>,
+) -> Option<seiza_tall_table::SortRefused> {
+    // The controller's sort from now on: a landing it hasn't taken is
+    // behind it.
+    table.delegate().landed.set(false);
+    if let Some((_, Over::Rows(filter))) = table.delegate().asked() {
+        return table
+            .delegate_mut()
+            .ask_rows(filter, keys.first().copied(), cx)
+            .err();
+    }
+    if table.sort() == keys.as_slice() {
+        // Back to the order on screen (cleared, or sorted as it was): the
+        // one asked is given up.
+        table.delegate().forget_asked();
+        return None;
+    }
+    // The table's own refusal of a column not sortable is a host's
+    // mistake (a debug assertion): the source's reason instead.
+    if !sortable && !keys.is_empty() {
+        table.delegate().forget_asked();
+        let source = table.delegate().view().query();
+        let why = source
+            .refuse_sort(source.rows())
+            .unwrap_or_else(|| "this file can't be sorted".into());
+        return Some(seiza_tall_table::SortRefused::new(why));
+    }
+    table.set_sort(keys, cx).err()
+}
+
+/// Whether the sort's chip waits: a sort asked whose copy still builds,
+/// the rows on screen in the order before it (rows asked under the sort
+/// they had wait on their filter's chip, not the sort's), or the copy the
+/// table reads (`?sort_rows=reset`).
+pub fn sort_waits<R: Runner>(table: &TallTableState<Rows<R>>) -> bool {
+    match table.delegate().asked() {
+        Some((Some(_), Over::InView)) => true,
+        Some((Some(sort), Over::Rows(_))) => table.sort() != [sort],
+        _ => table.delegate().view().sorting(),
+    }
+}
+
+/// An asked sort's copy came out (`built`, as [`Rows::on_built`] told it):
+/// the table takes it in one update, and with rows asked, those rows
+/// first (`replace_rows`, which asks the sort again and finds its copy
+/// built). A copy that failed gives the rows asked no sort. What the table
+/// refused, if anything (closed, or the column hidden since).
+pub fn land<R: Runner>(
+    table: &mut TallTableState<Rows<R>>,
+    built: &Built,
+    cx: &mut gpui_kit::Context<TallTableState<Rows<R>>>,
+) -> Result<(), seiza_tall_table::SortRefused> {
+    // Held until the table reads it: the view holds the copy from then.
+    let asked = table.delegate().asked.borrow_mut().take();
+    let keys = Vec::from_iter(built.sort.filter(|_| built.result.is_ok()));
+    let landed = match &built.over {
+        Over::InView if built.result.is_ok() && table.sort() != keys.as_slice() => {
+            table.set_sort(keys, cx)
+        }
+        Over::InView => Ok(()),
+        Over::Rows(filter) => {
+            let rows = filter
+                .as_ref()
+                .map_or_else(|| table.delegate().view().query().rows(), Filtered::rows);
+            table.delegate_mut().view_mut().set_filter(filter.clone());
+            // The view reads the copy now: the table tells the source its
+            // sort again only once this update ends, the ask gone by then.
+            // Refused (its source being made again), the rows still come,
+            // with no sort.
+            let held = table.delegate_mut().hold_sort(&keys, cx);
+            table.replace_rows(rows, seiza_tall_table::ViewAt::Top, cx);
+            let keys = if held.is_ok() { keys } else { Vec::new() };
+            let set = if table.sort() == keys.as_slice() {
+                Ok(())
+            } else {
+                table.set_sort(keys, cx)
+            };
+            held.and(set)
+        }
+    };
+    drop(asked);
+    if landed.is_ok() {
+        table.delegate().landed.set(true);
+    }
+    landed
 }
 
 pub type RowTable = TallTableState<Rows>;
@@ -886,4 +1168,575 @@ pub fn publish(event: &TallTableEvent) {
         ..Default::default()
     }
     .event(event);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Int64Array};
+    use arrow::ipc::writer::StreamWriter;
+    use arrow::record_batch::RecordBatch;
+    use futures::channel::oneshot;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use seiza_duckdb::EngineError;
+    use seiza_duckdb::arrow::{QueryResult, decode};
+    use seiza_duckdb::view::{Copies, Filtered, QueryLoad, Runner, ViewRows, ViewSettings};
+    use seiza_tall_table::{
+        ColumnKind, Paging, Sort, SortDirection, TallTableColumn, TallTableEvent, TallTableState,
+    };
+
+    use super::{Built, Over, Rows, SORT_ASKED, Source, Stored, land, sort_to};
+
+    type Answer = Result<QueryResult, EngineError>;
+
+    /// A copy's `CREATE` held back: its id, its SQL, where its answer goes.
+    type Held = (usize, String, oneshot::Sender<Answer>);
+
+    fn ints(name: &str, values: Vec<Option<i64>>) -> QueryResult {
+        let column = Arc::new(Int64Array::from(values)) as ArrayRef;
+        let batch = RecordBatch::try_from_iter(vec![(name, column)]).unwrap();
+        let mut out = Vec::new();
+        let mut writer = StreamWriter::try_new(&mut out, &batch.schema()).unwrap();
+        writer.write(&batch).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+        decode(out).unwrap()
+    }
+
+    /// DuckDB as the view's builds meet it: a sort's copy held until the
+    /// test releases it, an index built at once with `index_rows` rows,
+    /// the memory read small, anything else answered with nothing.
+    #[derive(Clone, Default)]
+    struct Fake {
+        sent: Rc<RefCell<Vec<String>>>,
+        held: Rc<RefCell<Vec<Held>>>,
+        cancelled: Rc<RefCell<Vec<String>>>,
+        index_rows: Rc<Cell<i64>>,
+    }
+
+    impl Fake {
+        /// The copies still building, by their `CREATE`.
+        fn building(&self) -> Vec<String> {
+            self.held
+                .borrow()
+                .iter()
+                .map(|(_, sql, _)| sql.clone())
+                .collect()
+        }
+
+        /// Builds the oldest copy still building, of `rows` rows.
+        fn release(&self, rows: i64) {
+            let (_, _, answer) = self.held.borrow_mut().remove(0);
+            let _ = answer.send(Ok(ints("Count", vec![Some(rows)])));
+        }
+    }
+
+    impl Runner for Fake {
+        type Id = usize;
+
+        fn query(&self, sql: &str) -> (usize, QueryLoad) {
+            let id = self.sent.borrow().len();
+            self.sent.borrow_mut().push(sql.to_owned());
+            if sql.starts_with("CREATE TABLE") && sql.contains(" AS SELECT * FROM") {
+                let (sender, receiver) = oneshot::channel();
+                self.held.borrow_mut().push((id, sql.to_owned(), sender));
+                return (
+                    id,
+                    Box::pin(async move { receiver.await.unwrap_or(Err(EngineError::Cancelled)) }),
+                );
+            }
+            let answer = if sql == seiza_duckdb::sql::MEMORY_SQL {
+                ints("bytes", vec![Some(10)])
+            } else if sql.starts_with("CREATE TABLE") {
+                ints("Count", vec![Some(self.index_rows.get())])
+            } else {
+                ints("x", vec![])
+            };
+            (id, Box::pin(async move { Ok(answer) }))
+        }
+
+        fn cancel(&self, id: usize) {
+            let mut held = self.held.borrow_mut();
+            if let Some(at) = held.iter().position(|(held, ..)| *held == id) {
+                let (_, sql, sender) = held.remove(at);
+                self.cancelled.borrow_mut().push(sql);
+                let _ = sender.send(Err(EngineError::Cancelled));
+            }
+        }
+    }
+
+    #[expect(
+        non_snake_case,
+        reason = "a constant's name, but `Sort::new` isn't const"
+    )]
+    fn BY_MASS() -> Sort {
+        Sort::new(1, SortDirection::Descending)
+    }
+
+    #[expect(
+        non_snake_case,
+        reason = "a constant's name, but `Sort::new` isn't const"
+    )]
+    fn BY_NAME() -> Sort {
+        Sort::new(0, SortDirection::Ascending)
+    }
+
+    struct Bench {
+        fake: Fake,
+        table: Entity<TallTableState<Rows<Fake>>>,
+        /// What `on_built` told, in order.
+        told: Rc<RefCell<Vec<Built>>>,
+        /// The sorts the table took (`Sorted`).
+        sorted: Rc<RefCell<Vec<Vec<Sort>>>>,
+    }
+
+    /// A table of 100 rows over a stored table whose count is column
+    /// `count`, its view sharing copies as the workbench's do.
+    fn bench(cx: &mut TestAppContext, count: usize) -> Bench {
+        cx.update(seiza_tall_table::init);
+        let fake = Fake::default();
+        let mut view = ViewRows::new(
+            fake.clone(),
+            Source::Stored(Stored {
+                table: "view.t".into(),
+                rows: 100,
+                paint: None,
+                repeated: 0,
+                count,
+            }),
+            vec!["name".into(), "mass".into(), "kind".into()],
+            ViewSettings {
+                database: "view".into(),
+                prefix: String::new(),
+                memory_budget: 1 << 40,
+            },
+        );
+        view.share_copies(Copies::default());
+        let mut rows = Rows::new(view);
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let telling = told.clone();
+        rows.on_built(move |built, _| telling.borrow_mut().push(built));
+        let columns = vec![
+            TallTableColumn::new("name", ColumnKind::Text).sortable(true),
+            TallTableColumn::new("mass", ColumnKind::Float).sortable(true),
+            TallTableColumn::new("kind", ColumnKind::Text).sortable(true),
+        ];
+        let table = cx.new(|cx| TallTableState::new(rows, columns, 100, Paging::default(), cx));
+        let sorted = Rc::new(RefCell::new(Vec::new()));
+        let sorting = sorted.clone();
+        cx.update(|cx| {
+            cx.subscribe(&table, move |_, event, _| {
+                if let TallTableEvent::Sorted(keys) = event {
+                    sorting.borrow_mut().push(keys.clone());
+                }
+            })
+            .detach();
+        });
+        Bench {
+            fake,
+            table,
+            told,
+            sorted,
+        }
+    }
+
+    impl Bench {
+        /// The table's sort.
+        fn sort(&self, cx: &mut TestAppContext) -> Vec<Sort> {
+            self.table.read_with(cx, |table, _| table.sort().to_vec())
+        }
+
+        /// Lands what was told last, as the workbench does.
+        fn land_told(&self, cx: &mut TestAppContext) {
+            let built = self.told.borrow().last().cloned().unwrap();
+            self.table
+                .update(cx, |table, cx| land(table, &built, cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        /// Sorts the table by `key` as an arrow's press does, its copy
+        /// built and landed.
+        fn sorted_by(&self, key: Sort, rows: i64, cx: &mut TestAppContext) {
+            let asked = self
+                .table
+                .update(cx, |table, cx| table.set_sort(vec![key], cx));
+            assert_eq!(asked.unwrap_err().message, SORT_ASKED);
+            cx.run_until_parked();
+            assert!(
+                self.table
+                    .read_with(cx, |table, _| super::sort_waits(table))
+            );
+            self.fake.release(rows);
+            cx.run_until_parked();
+            self.land_told(cx);
+            assert_eq!(self.sort(cx), [key]);
+            assert!(
+                !self
+                    .table
+                    .read_with(cx, |table, _| super::sort_waits(table))
+            );
+        }
+
+        /// An index of the view's rows over `where_sql`, of `rows` rows,
+        /// not yet given to the view.
+        fn filter(&self, where_sql: &str, rows: i64, cx: &mut TestAppContext) -> Filtered {
+            self.fake.index_rows.set(rows);
+            let job = self.table.read_with(cx, |table, _| {
+                table
+                    .delegate()
+                    .view()
+                    .filter_job(where_sql.into())
+                    .unwrap()
+            });
+            cx.foreground_executor()
+                .block_on(job.run())
+                .unwrap()
+                .unwrap()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_filter_applied_under_a_sort_keeps_the_sort(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        bench.sorted_by(BY_MASS(), 100, cx);
+        // The filter's rows asked with the sort: the rows on screen and
+        // their sort stay until the copy over the new rows is built. The
+        // filter's chip waits, not the sort's.
+        let filter = bench.filter("mass > 1", 40, cx);
+        bench.table.update(cx, |table, cx| {
+            table
+                .delegate_mut()
+                .ask_rows(Some(filter.clone()), Some(BY_MASS()), cx)
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(
+            !bench
+                .table
+                .read_with(cx, |table, _| super::sort_waits(table))
+        );
+        assert_eq!(bench.sort(cx), [BY_MASS()]);
+        assert_eq!(bench.table.read_with(cx, |table, _| table.rows()), 100);
+        bench.fake.release(40);
+        cx.run_until_parked();
+        assert_eq!(
+            bench.told.borrow().last(),
+            Some(&Built {
+                sort: Some(BY_MASS()),
+                over: Over::Rows(Some(filter.clone())),
+                result: Ok(()),
+            })
+        );
+        // Landed: the rows and the sort in one update, the sort never
+        // cleared (`replace_rows` asks it again and finds its copy).
+        bench.land_told(cx);
+        assert_eq!(bench.sort(cx), [BY_MASS()]);
+        assert_eq!(bench.table.read_with(cx, |table, _| table.rows()), 40);
+        assert!(!bench.sorted.borrow().iter().any(Vec::is_empty));
+        assert!(bench.table.read_with(cx, |table, _| {
+            table.delegate().view().built().index == Some(filter.table())
+        }));
+        // The way the prototype went, the rows replaced before their copy:
+        // the source refuses the sort after the update, and the table
+        // clears it.
+        let other = bench.filter("mass > 2", 30, cx);
+        bench.table.update(cx, |table, cx| {
+            table.delegate_mut().view_mut().set_filter(Some(other));
+            table.replace_rows(30, seiza_tall_table::ViewAt::Top, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(bench.sort(cx), []);
+    }
+
+    #[gpui_kit::test]
+    fn a_filter_changed_while_a_sort_builds_asks_the_new_rows_copy(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        let asked = bench
+            .table
+            .update(cx, |table, cx| table.set_sort(vec![BY_MASS()], cx));
+        assert_eq!(asked.unwrap_err().message, SORT_ASKED);
+        cx.run_until_parked();
+        let first = bench.fake.building();
+        assert_eq!(first.len(), 1);
+        // A filter changed meanwhile: the same sort over other rows is
+        // another copy, and the first is given up.
+        let filter = bench.filter("mass > 1", 40, cx);
+        bench.table.update(cx, |table, cx| {
+            table
+                .delegate_mut()
+                .ask_rows(Some(filter.clone()), Some(BY_MASS()), cx)
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(*bench.fake.cancelled.borrow(), first);
+        let building = bench.fake.building();
+        assert_eq!(building.len(), 1);
+        assert_ne!(building, first);
+        bench.fake.release(40);
+        cx.run_until_parked();
+        // Told once, of the new rows; never of the copy given up.
+        assert_eq!(bench.told.borrow().len(), 1);
+        assert_eq!(
+            bench.told.borrow()[0].over,
+            Over::Rows(Some(filter.clone()))
+        );
+        bench.land_told(cx);
+        assert_eq!(bench.sort(cx), [BY_MASS()]);
+        assert_eq!(bench.table.read_with(cx, |table, _| table.rows()), 40);
+        // An arrow pressed while rows wait takes them with it; a clear
+        // lands them at once, with no sort.
+        let more = bench.filter("mass > 2", 30, cx);
+        bench.table.update(cx, |table, cx| {
+            table
+                .delegate_mut()
+                .ask_rows(Some(more.clone()), Some(BY_MASS()), cx)
+                .unwrap();
+            let pressed = table.set_sort(vec![BY_NAME()], cx);
+            assert_eq!(pressed.unwrap_err().message, SORT_ASKED);
+            assert_eq!(
+                table.delegate().asked(),
+                Some((Some(BY_NAME()), Over::Rows(Some(more.clone()))))
+            );
+            let cleared = table.set_sort(Vec::new(), cx);
+            assert_eq!(cleared.unwrap_err().message, SORT_ASKED);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            bench.told.borrow().last(),
+            Some(&Built {
+                sort: None,
+                over: Over::Rows(Some(more)),
+                result: Ok(()),
+            })
+        );
+        bench.land_told(cx);
+        assert_eq!(bench.sort(cx), []);
+        assert_eq!(bench.table.read_with(cx, |table, _| table.rows()), 30);
+    }
+
+    /// Asks `key` of the table as the controller does, its copy left
+    /// building.
+    fn ask(bench: &Bench, key: Sort, cx: &mut TestAppContext) {
+        let asked = bench
+            .table
+            .update(cx, |table, cx| sort_to(table, vec![key], true, cx));
+        assert_eq!(asked.unwrap().message, SORT_ASKED);
+        cx.run_until_parked();
+        assert_eq!(bench.fake.building().len(), 1);
+    }
+
+    /// The sort asked was given up: its copy cancelled, nothing told, and
+    /// nothing lands.
+    fn given_up(bench: &Bench, told: usize, cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        assert!(bench.fake.building().is_empty());
+        assert_eq!(bench.fake.cancelled.borrow().len(), 1);
+        assert_eq!(bench.told.borrow().len(), told);
+        assert_eq!(
+            bench
+                .table
+                .read_with(cx, |table, _| table.delegate().asked()),
+            None
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_sort_cleared_while_its_copy_builds_never_lands(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        ask(&bench, BY_MASS(), cx);
+        // The table has no sort: the clear changes nothing in it.
+        let cleared = bench
+            .table
+            .update(cx, |table, cx| sort_to(table, Vec::new(), true, cx));
+        assert!(cleared.is_none());
+        given_up(&bench, 0, cx);
+        assert_eq!(bench.sort(cx), []);
+    }
+
+    #[gpui_kit::test]
+    fn a_sort_back_to_the_one_on_screen_gives_up_the_one_asked(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        bench.sorted_by(BY_NAME(), 100, cx);
+        ask(&bench, BY_MASS(), cx);
+        let back = bench
+            .table
+            .update(cx, |table, cx| sort_to(table, vec![BY_NAME()], true, cx));
+        assert!(back.is_none());
+        given_up(&bench, 1, cx);
+        assert_eq!(bench.sort(cx), [BY_NAME()]);
+    }
+
+    #[gpui_kit::test]
+    fn a_groupings_count_order_gives_up_the_sort_asked(cx: &mut TestAppContext) {
+        // Its count is `mass`: by it, most first, is its stored order.
+        let bench = bench(cx, 1);
+        ask(&bench, BY_NAME(), cx);
+        let counted = bench
+            .table
+            .update(cx, |table, cx| sort_to(table, vec![BY_MASS()], true, cx));
+        assert!(counted.is_none());
+        given_up(&bench, 0, cx);
+        assert_eq!(bench.sort(cx), [BY_MASS()]);
+    }
+
+    #[gpui_kit::test]
+    fn rows_asked_in_a_groupings_own_order_build_no_copy(cx: &mut TestAppContext) {
+        // Its count is `mass`: by it, most first, is its stored order.
+        let bench = bench(cx, 1);
+        let filter = bench.filter("mass > 1", 40, cx);
+        bench.table.update(cx, |table, cx| {
+            table
+                .delegate_mut()
+                .ask_rows(Some(filter.clone()), Some(BY_MASS()), cx)
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(bench.fake.building().is_empty());
+        assert!(
+            !bench
+                .fake
+                .sent
+                .borrow()
+                .iter()
+                .any(|sql| sql.contains(" AS SELECT * FROM"))
+        );
+        assert_eq!(bench.told.borrow().len(), 1);
+        bench.land_told(cx);
+        assert_eq!(bench.sort(cx), [BY_MASS()]);
+        assert_eq!(bench.table.read_with(cx, |table, _| table.rows()), 40);
+    }
+
+    #[gpui_kit::test]
+    fn the_count_arrow_while_rows_wait_lands_them_in_its_order(cx: &mut TestAppContext) {
+        let bench = bench(cx, 1);
+        let filter = bench.filter("mass > 1", 40, cx);
+        bench.table.update(cx, |table, cx| {
+            table
+                .delegate_mut()
+                .ask_rows(Some(filter.clone()), Some(BY_NAME()), cx)
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(bench.fake.building().len(), 1);
+        // The count's arrow: the rows go on waiting, in its order, which
+        // needs no copy, so they're told at once.
+        let pressed = bench
+            .table
+            .update(cx, |table, cx| table.set_sort(vec![BY_MASS()], cx));
+        assert_eq!(pressed.unwrap_err().message, SORT_ASKED);
+        cx.run_until_parked();
+        assert!(bench.fake.building().is_empty());
+        assert_eq!(
+            bench.told.borrow().last(),
+            Some(&Built {
+                sort: Some(BY_MASS()),
+                over: Over::Rows(Some(filter)),
+                result: Ok(()),
+            })
+        );
+        bench.land_told(cx);
+        assert_eq!(bench.sort(cx), [BY_MASS()]);
+        assert_eq!(bench.table.read_with(cx, |table, _| table.rows()), 40);
+    }
+
+    #[gpui_kit::test]
+    fn rows_whose_sort_is_refused_as_they_land_come_without_it(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        let filter = bench.filter("mass > 1", 40, cx);
+        bench.table.update(cx, |table, cx| {
+            table
+                .delegate_mut()
+                .ask_rows(Some(filter.clone()), Some(BY_NAME()), cx)
+                .unwrap();
+        });
+        cx.run_until_parked();
+        bench.fake.release(40);
+        cx.run_until_parked();
+        // Its stored table is being made again as they land: the sort is
+        // refused, the rows and the view's filter still come together.
+        bench.table.update(cx, |table, _| {
+            if let Source::Stored(stored) = table.delegate_mut().query_mut() {
+                stored.table.clear();
+            }
+        });
+        let built = bench.told.borrow().last().cloned().unwrap();
+        let landed = bench.table.update(cx, |table, cx| land(table, &built, cx));
+        assert_eq!(landed.unwrap_err().message, super::MAKING);
+        cx.run_until_parked();
+        assert_eq!(bench.sort(cx), []);
+        assert_eq!(bench.table.read_with(cx, |table, _| table.rows()), 40);
+        assert!(bench.table.read_with(cx, |table, _| {
+            table.delegate().view().built().index == Some(filter.table())
+        }));
+    }
+
+    #[gpui_kit::test]
+    fn another_sort_refused_gives_up_the_one_asked(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        ask(&bench, BY_MASS(), cx);
+        // Its stored table is being made again: any sort is refused now.
+        bench.table.update(cx, |table, _| {
+            if let Source::Stored(stored) = table.delegate_mut().query_mut() {
+                stored.table.clear();
+            }
+        });
+        let refused = bench
+            .table
+            .update(cx, |table, cx| sort_to(table, vec![BY_NAME()], true, cx));
+        assert_eq!(refused.unwrap().message, super::MAKING);
+        given_up(&bench, 0, cx);
+        assert_eq!(bench.sort(cx), []);
+    }
+
+    #[gpui_kit::test]
+    fn an_arrows_sort_landed_while_parked_is_taken_by_its_controller(cx: &mut TestAppContext) {
+        use crate::filter::Direction;
+        use crate::view::{Controller, SourceKind, SourceView};
+        use seiza_duckdb::sql::ColumnInfo;
+
+        let bench = bench(cx, 9);
+        let mut controller = Controller::of_file(
+            SourceView {
+                kind: SourceKind::Parquet,
+                name: "t.parquet".into(),
+                rows: 100,
+            },
+            &[
+                ColumnInfo::new("name", "VARCHAR"),
+                ColumnInfo::new("mass", "DOUBLE"),
+                ColumnInfo::new("kind", "VARCHAR"),
+            ],
+        );
+        // An arrow's press: the controller knows nothing of it until the
+        // table takes it. Parked, no one hears its `Sorted`.
+        bench.sorted_by(BY_MASS(), 100, cx);
+        assert_eq!(controller.sort(), None);
+        // Shown again, the workbench asks whether one landed, and the
+        // controller takes the table's sort.
+        let (landed, sort) = bench.table.read_with(cx, |table, _| {
+            (table.delegate().take_landed(), table.sort().to_vec())
+        });
+        assert!(landed);
+        assert!(controller.take(&TallTableEvent::Sorted(sort), &[0, 1, 2], 0));
+        assert_eq!(controller.sort(), Some((1, Direction::Desc)));
+        // Asked once; and a sort the controller asks since is ahead of it.
+        assert!(
+            !bench
+                .table
+                .read_with(cx, |table, _| table.delegate().take_landed())
+        );
+        bench.sorted_by(BY_NAME(), 100, cx);
+        bench.table.update(cx, |table, cx| {
+            sort_to(table, vec![BY_NAME()], true, cx);
+        });
+        assert!(
+            !bench
+                .table
+                .read_with(cx, |table, _| table.delegate().take_landed())
+        );
+    }
 }

@@ -1328,7 +1328,8 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             }
             return Err(SortRefused::new("One column at a time"));
         };
-        let copy = self.copy_for(*key, cx)?;
+        let filter = self.filter.clone();
+        let copy = self.copy_for(*key, filter.as_ref(), cx)?;
         let current = Rc::new(Cell::new(true));
         let (gate, rows) = (copy.gate.clone(), copy.rows);
         self.set_order(Some(Ordered {
@@ -1395,10 +1396,11 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     fn rows_sql_for(
         &self,
         key: seiza_tall_table::Sort,
+        filter: Option<&Filtered>,
     ) -> Result<(String, u64), seiza_tall_table::SortRefused> {
         use seiza_tall_table::{SortDirection, SortRefused};
 
-        let rows = self.rows_in_view();
+        let rows = filter.map_or_else(|| self.query.rows(), |filter| filter.rows);
         if let Some(refused) = self.query.refuse_sort(rows) {
             return Err(SortRefused::new(refused));
         }
@@ -1416,7 +1418,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             _ => "DESC",
         };
         let numbered = self.query.numbered_sql(None);
-        let source = match &self.filter {
+        let source = match filter {
             Some(filter) => kept_sql(&numbered, &filter.where_sql),
             None => numbered,
         };
@@ -1435,9 +1437,10 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     fn copy_for(
         &mut self,
         key: seiza_tall_table::Sort,
+        filter: Option<&Filtered>,
         cx: &mut App,
     ) -> Result<Rc<SortCopy<R>>, seiza_tall_table::SortRefused> {
-        let (rows_sql, rows) = self.rows_sql_for(key)?;
+        let (rows_sql, rows) = self.rows_sql_for(key, filter)?;
         // Another view's copy of the same rows in the same order, built or
         // building: read, nothing sent (`docs/DECISIONS.md`, "Table
         // source", 2026-11-30).
@@ -1554,9 +1557,25 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         key: seiza_tall_table::Sort,
         cx: &mut App,
     ) -> Result<PreparedSort<R>, seiza_tall_table::SortRefused> {
+        let filter = self.filter.clone();
+        self.prepare_sort_over(key, filter.as_ref(), cx)
+    }
+
+    /// Builds `key`'s copy of the rows `filter` keeps (none: every row of
+    /// the source), off the table and before the view is given them: a
+    /// filter changed under a sort, whose rows stay as they are until both
+    /// the index and the copy are built. Once [`PreparedSort::ready`]
+    /// answers, [`ViewRows::set_filter`] with that filter and then the
+    /// table's sort by `key` (its `replace_rows` asks it) read it at once.
+    pub fn prepare_sort_over(
+        &mut self,
+        key: seiza_tall_table::Sort,
+        filter: Option<&Filtered>,
+        cx: &mut App,
+    ) -> Result<PreparedSort<R>, seiza_tall_table::SortRefused> {
         Ok(PreparedSort {
             key,
-            copy: self.copy_for(key, cx)?,
+            copy: self.copy_for(key, filter, cx)?,
         })
     }
 
@@ -1565,7 +1584,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         match keys {
             [] => true,
             [key] => self
-                .rows_sql_for(*key)
+                .rows_sql_for(*key, self.filter.as_ref())
                 .ok()
                 .and_then(|(rows_sql, _)| self.copies.find(&rows_sql))
                 .is_some_and(|copy| copy.gate.is_built()),
@@ -1590,6 +1609,11 @@ impl<R: Runner> PreparedSort<R> {
     /// The copy's table, by name.
     pub fn table(&self) -> &str {
         &self.copy.table
+    }
+
+    /// Whether it's built (not still waiting, building, or failed).
+    pub fn is_built(&self) -> bool {
+        self.copy.gate.is_built()
     }
 
     /// Answers once it's built, or with why it couldn't be.
@@ -2431,6 +2455,108 @@ mod tests {
         cx.update(|cx| views[1].sort(&by_mass, cx)).unwrap();
         cx.run_until_parked();
         assert_ne!(views[1].copy_table(), Some(failing.table.as_str()));
+    }
+
+    #[gpui_kit::test]
+    fn a_prepared_copy_is_shared_and_goes_with_its_last_holder(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        fake.hold.borrow_mut().push("CREATE TABLE");
+        let copies = super::Copies::default();
+        let asked = Rc::new(RefCell::new(Vec::<super::SortAsked>::new()));
+        let (mut first, mut second) = (view(&fake), view(&fake));
+        for view in [&mut first, &mut second] {
+            view.share_copies(copies.clone());
+            let asking = asked.clone();
+            view.on_turn(move |sort, _: &mut App| asking.borrow_mut().push(sort));
+        }
+        let by_mass = Sort::new(1, SortDirection::Descending);
+        let one = cx.update(|cx| first.prepare_sort(by_mass, cx)).unwrap();
+        cx.run_until_parked();
+        // A second view asking the same order holds the same copy: no turn
+        // of its own, nothing sent.
+        let sent = fake.sent().len();
+        let two = cx.update(|cx| second.prepare_sort(by_mass, cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(two.table(), one.table());
+        assert_eq!(asked.borrow().len(), 1);
+        assert_eq!(fake.sent().len(), sent);
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        asked.borrow()[0].turn.give();
+        cx.run_until_parked();
+        fake.release("CREATE TABLE", count(100));
+        cx.run_until_parked();
+        let table = one.table().to_owned();
+        // Given up by one, it stays for the other; by both, it's dropped.
+        drop(one);
+        assert!(!fake.sent().iter().any(|sql| sql.starts_with("DROP")));
+        assert!(second.sort_ready(&[by_mass]));
+        drop(two);
+        assert!(
+            fake.sent()
+                .iter()
+                .any(|sql| sql.starts_with("DROP") && sql.contains(&table)),
+            "{:?}",
+            fake.sent()
+        );
+        assert!(!second.sort_ready(&[by_mass]));
+    }
+
+    #[gpui_kit::test]
+    fn a_prepared_copy_is_refused_by_the_budget(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        let mut view = view(&fake);
+        view.share_copies(super::Copies::default());
+        // Past the budget (1000 bytes) at its turn: nothing is built.
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(1 << 30));
+        let prepared = cx
+            .update(|cx| view.prepare_sort(Sort::new(1, SortDirection::Ascending), cx))
+            .unwrap();
+        cx.run_until_parked();
+        let refused = cx.foreground_executor().block_on(prepared.ready());
+        assert_eq!(
+            refused,
+            Err("DuckDB holds 1024 MiB already, too full to build on".into())
+        );
+        assert!(!fake.sent().iter().any(|sql| sql.starts_with("CREATE")));
+        assert_eq!(view.copy_table(), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_copy_prepared_over_a_filter_is_read_once_the_view_has_it(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        let mut view = view(&fake);
+        view.share_copies(super::Copies::default());
+        let by_mass = Sort::new(1, SortDirection::Descending);
+        let filter = filtered(&fake, &view, 40);
+        // Built over the filter's rows before the view takes them: its own
+        // rows (every row) aren't sorted so.
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        fake.answer("CREATE TABLE", count(40));
+        let prepared = cx
+            .update(|cx| view.prepare_sort_over(by_mass, Some(&filter), cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.foreground_executor().block_on(prepared.ready()), Ok(()));
+        let create = fake
+            .sent()
+            .into_iter()
+            .rfind(|sql| sql.starts_with("CREATE"))
+            .unwrap();
+        assert!(create.contains(KEPT), "{create}");
+        assert!(!view.sort_ready(&[by_mass]));
+        // Given the filter, the view reads the copy at once.
+        view.set_filter(Some(filter));
+        assert!(view.sort_ready(&[by_mass]));
+        let sent = fake.sent().len();
+        cx.update(|cx| view.sort(&[by_mass], cx)).unwrap();
+        assert_eq!(fake.sent().len(), sent);
+        assert_eq!(view.built().copy, Some(prepared.table()));
     }
 
     #[gpui_kit::test]

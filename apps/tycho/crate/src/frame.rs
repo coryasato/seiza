@@ -200,6 +200,10 @@ pub struct FilterFacts {
     /// with others on its column, an action that clears them and adds the
     /// others back (the grammar clears a column's filters together).
     pub remove: String,
+    /// It's asked and its rows aren't in yet (its index, or its sort's
+    /// copy of them, still builds): its chip carries the ring, and its ×
+    /// stops the build (`stop_chip`), the rows on screen kept.
+    pub waiting: bool,
 }
 
 /// The view's sort, as the toolbar's chip and the editor read it.
@@ -211,12 +215,22 @@ pub struct SortFacts {
     pub direction: &'static str,
     /// In the column's type's words: `oldest first`.
     pub words: &'static str,
+    /// It's asked and its copy still builds, the rows on screen in the
+    /// order before it: its chip carries the ring, and its × stops it
+    /// (`stop_chip`).
+    pub waiting: bool,
 }
 
 impl Tools {
     /// What `view` holds, `shown` its rows in view under the filters
-    /// applied, `counting` while the ones asked for are being built.
-    pub fn of(view: &crate::view::Controller, shown: Option<u64>, counting: bool) -> Self {
+    /// applied; `building` the filters the rows on screen show while the
+    /// ones asked for are being built (each asked one not among them
+    /// waits).
+    pub fn of(
+        view: &crate::view::Controller,
+        shown: Option<u64>,
+        building: Option<&[crate::filter::Filter]>,
+    ) -> Self {
         use crate::command::{quote, values_written};
         use crate::filter::{Kind, Values};
 
@@ -278,6 +292,7 @@ impl Tools {
                     ),
                     values,
                     remove,
+                    waiting: building.is_some_and(|applied| !applied.contains(filter)),
                 })
             })
             .collect();
@@ -285,12 +300,13 @@ impl Tools {
             column,
             direction: direction.as_str(),
             words: Kind::of(&columns[column]).order_words(direction),
+            waiting: false,
         });
         Self {
             filters,
             sort,
             shown,
-            counting,
+            counting: building.is_some(),
             unsortable: view.sort_refusal().map(str::to_owned),
             grouped: Grouped::of(view),
         }
@@ -1152,6 +1168,16 @@ mod web {
         }));
     }
 
+    /// A waiting chip's ×, `sort` or `filter`: its build stopped, the view
+    /// given back what its rows show (`Workbench::stop_chip`). A chip at
+    /// rest sends its own command instead.
+    #[wasm_bindgen]
+    pub fn stop_chip(chip: String) {
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.stop_chip(&chip, window, cx)
+        }));
+    }
+
     /// A task's Stop: task `id` canceled, a new view's closed with it.
     #[wasm_bindgen]
     pub fn task_stop(id: u32) {
@@ -1280,7 +1306,7 @@ mod tests {
             &columns,
             Of::Grouping(grouping),
         );
-        let facts = Tools::of(&grouped, None, false).grouped.unwrap();
+        let facts = Tools::of(&grouped, None, None).grouped.unwrap();
         assert_eq!(facts.keys, "launch_date by year · launch site");
         assert_eq!(facts.values, "count · sum(mass_kg)");
         assert_eq!(facts.groups, 1_281);
@@ -1289,8 +1315,8 @@ mod tests {
         grouped
             .add_filter(filter("count", crate::filter::Op::Gt, serde_json::json!(1)))
             .unwrap();
-        assert!(Tools::of(&grouped, None, false).grouped.unwrap().show_all);
-        assert_eq!(Tools::of(&file, None, false).grouped, None);
+        assert!(Tools::of(&grouped, None, None).grouped.unwrap().show_all);
+        assert_eq!(Tools::of(&file, None, None).grouped, None);
         assert_eq!(
             Grouped::from_words(Some("All rows"), 1).as_deref(),
             Some("from All rows, 1 filter")
@@ -1310,7 +1336,7 @@ mod tests {
     fn the_toolbar_reads_the_view() {
         use crate::filter::{Direction, Op};
         let mut view = view();
-        assert_eq!(Tools::of(&view, None, false), Tools::default());
+        assert_eq!(Tools::of(&view, None, None), Tools::default());
         view.add_filter(filter("mass_kg", Op::Ge, serde_json::json!(1000)))
             .unwrap();
         view.add_filter(filter(
@@ -1324,14 +1350,15 @@ mod tests {
         view.add_filter(filter("launch_date", Op::IsNull, serde_json::Value::Null))
             .unwrap();
         view.set_sort(Some((2, Direction::Asc)));
-        let tools = Tools::of(&view, Some(18_691), false);
+        let tools = Tools::of(&view, Some(18_691), None);
         assert_eq!(tools.shown, Some(18_691));
         assert_eq!(
             tools.sort,
             Some(SortFacts {
                 column: 2,
                 direction: "asc",
-                words: "oldest first"
+                words: "oldest first",
+                waiting: false,
             })
         );
         let [ge, list, le, null] = tools.filters.as_slice() else {
@@ -1362,6 +1389,26 @@ mod tests {
             assert_eq!(ops, [kept], "{}", gone.remove);
             assert_eq!(after.filters().len(), 3);
         }
+    }
+
+    #[test]
+    fn the_chips_asked_while_their_rows_build_wait() {
+        use crate::filter::Op;
+        let mut view = view();
+        view.add_filter(filter("mass_kg", Op::Ge, serde_json::json!(1000)))
+            .unwrap();
+        let applied = view.filters().to_vec();
+        view.add_filter(filter("launch_date", Op::IsNull, serde_json::Value::Null))
+            .unwrap();
+        // The second asked while the rows show the first: it alone waits.
+        let tools = Tools::of(&view, Some(18_691), Some(&applied));
+        assert!(tools.counting);
+        let waiting: Vec<_> = tools.filters.iter().map(|facts| facts.waiting).collect();
+        assert_eq!(waiting, [false, true]);
+        // Nothing building, nothing waits.
+        let tools = Tools::of(&view, Some(18_691), None);
+        assert!(!tools.counting);
+        assert!(tools.filters.iter().all(|facts| !facts.waiting));
     }
 
     #[test]

@@ -662,3 +662,12 @@ No results note: Tycho records no measurements. A1's timings are in `docs/DECISI
 - **The viewport-filled mark can't time placeholders.** It marks a frame that *becomes* filled, so a sort whose first page landed before any frame drew placeholders set no mark, and the timing script waited forever for it, read first as the app hanging. Each frame's drawn cells (`?cells`, timestamped as the frame writes them, not sampled at the next animation frame, which reads the frame before) are what tell placeholders apart.
 - **Keeping the rows keeps the old copy.** The rows on screen are read from the sort before, so it stays held while the new copy builds; on a file near the memory line the admission now refuses sooner than a sort that dropped its old copy at the press.
 - **The toolbar's count was cut because it sat inside what clips.** Every option board drew the fault at 480 px until the count moved out of the clipped part of the row; whichever thing gives way first, the count must not be inside the part that clips.
+
+## M18 part B: the engine and the controller (2026-12-01)
+
+No results note: Tycho records no measurements. The wasm's size is in PLAN's evidence; the decisions in `docs/DECISIONS.md`, "Scope", 2026-12-01.
+
+**Surprises:**
+- **Three of the four faults were one fact about the table: it tells the source its sort again only once an update ends.** A filter's rows replaced before their copy was built were refused there and the sort cleared; the first landing written dropped its prepared copy at the end of the update, so the table's own ask after it found nothing and cleared the sort too (the native test caught it); and a flag cleared on every source sort was cleared by that ask. Anything that must hold until the table asks again has to be held by the view, not the caller.
+- **A sort asked back to the order on screen never reached the source.** The table's `set_sort` does nothing for an order it has, so the ask for the sort in between lived on and landed later. The give-up belongs where the controller's sort meets the table (`table::sort_to`), not in the source.
+- **Making the table's source generic over the engine's runner moved the four cases from the browser to native tests.** A fake engine that holds a copy's `CREATE` until the test releases it, under a real tall table, is enough to replay each in order.

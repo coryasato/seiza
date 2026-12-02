@@ -128,13 +128,13 @@ impl Workbench {
         };
         self.filtering.is_some()
             || !self.tasks.list().is_empty()
-            || table.read(cx).delegate().view().sorting()
+            || table.read(cx).delegate().sorting()
             || csv
                 .as_ref()
                 .is_some_and(|load| load.state == IngestState::Loading)
             || views.list().iter().any(|view| {
                 view.payload.parked.as_ref().is_some_and(|parked| {
-                    parked.filtering.is_some() || parked.table.read(cx).delegate().view().sorting()
+                    parked.filtering.is_some() || parked.table.read(cx).delegate().sorting()
                 })
             })
     }
@@ -336,26 +336,38 @@ impl Workbench {
         let views: Vec<serde_json::Value> = stamps
             .iter()
             .map(|(id, stamp)| {
-                // A sort that failed parked is gone, its controller's
-                // following when it's shown.
-                let refused = self
+                // A sort that failed, was stopped, or landed parked is its
+                // table's, its controller's following when it's shown.
+                let parked = self
                     .views()
                     .and_then(|views| views.get(*id))
                     .and_then(|slot| slot.payload.parked.as_ref())
                     .is_some_and(|parked| parked.sort_cleared.is_some());
                 let rows = self.view_parts(*id).map(|(table, view)| {
-                    let rows = table.read(cx).delegate().view();
+                    let behind = parked || table.read(cx).delegate().landed();
+                    let sort = if behind {
+                        table
+                            .read(cx)
+                            .sort()
+                            .first()
+                            .and_then(|key| view.columns().get(key.column))
+                            .map(|column| column.name.clone())
+                    } else {
+                        view.view().sort.map(|sort| sort.column)
+                    };
+                    let delegate = table.read(cx).delegate();
+                    let rows = delegate.view();
                     (
-                        rows.sorting(),
-                        view.view()
-                            .sort
-                            .filter(|_| !refused)
-                            .map(|sort| sort.column),
+                        delegate.sorting(),
+                        sort,
                         // Each view's own: two reading one copy name it.
                         rows.built().copy.map(str::to_owned),
-                        rows.copy_table()
-                            .filter(|_| rows.sorting())
-                            .map(str::to_owned),
+                        // The copy asked off the table, or the one it reads.
+                        delegate.building_copy().or_else(|| {
+                            rows.copy_table()
+                                .filter(|_| rows.sorting())
+                                .map(str::to_owned)
+                        }),
                     )
                 });
                 serde_json::json!({
@@ -486,7 +498,7 @@ impl Workbench {
                     .view_parts(view.id)
                     .map(|(table, _)| {
                         let table = table.read(cx);
-                        (Some(table.rows()), table.delegate().view().sorting())
+                        (Some(table.rows()), table.delegate().sorting())
                     })
                     .unwrap_or((None, false));
                 Some(BuiltView {

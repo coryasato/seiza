@@ -235,12 +235,17 @@ export interface FilterFacts {
   line: string;
   /** The command that removes it alone. */
   remove: string;
+  /** Asked, its rows not in yet: its chip carries the ring, and its ×
+   *  stops the build (`stopChip('filter')`). */
+  waiting: boolean;
 }
 
 /** The toolbar's (`crate/src/frame.rs`, `Tools`). */
 export interface Tools {
   filters: FilterFacts[];
-  sort: { column: number; direction: 'asc' | 'desc'; words: string } | null;
+  /** `waiting`: asked, its copy still building, the rows on screen in the
+   *  order before it (its × is `stopChip('sort')`). */
+  sort: { column: number; direction: 'asc' | 'desc'; words: string; waiting: boolean } | null;
   /** The rows in view under a filter; null without one. */
   shown: number | null;
   /** A filter's index is being built: `shown` still counts the rows

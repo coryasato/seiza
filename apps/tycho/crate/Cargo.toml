@@ -71,3 +71,5 @@ web-sys = { workspace = true, features = [
 gpui-kit = { workspace = true, features = ["test-support"] }
 # Writes the Arrow IPC streams the reader's tests read back. Never in the app.
 arrow = { version = "60", default-features = false, features = ["ipc"] }
+# A fake engine's held answers in the table source's tests (`table.rs`).
+futures = { version = "0.3", default-features = false, features = ["std"] }

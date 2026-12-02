@@ -1019,8 +1019,9 @@ impl Workbench {
     }
 
     /// Stops task `id` (its Stop): canceled in DuckDB, and the view it was
-    /// making closes with it; a sort's Stop clears its view's sort. A
-    /// filter's index has no Stop.
+    /// making closes with it; a sort's or a filter's Stop gives its view
+    /// back what its rows show, as its chip's × does
+    /// (`Workbench::stop_sort`, `stop_filter_task`).
     pub(crate) fn stop_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.tasks.get(id).cloned() else {
             return;
@@ -1040,7 +1041,7 @@ impl Workbench {
                 }
                 self.publish_views();
             }
-            Kind::Filter => {}
+            Kind::Filter => self.stop_filter_task(task.view, window, cx),
             Kind::Group | Kind::AllRows | Kind::Duplicates => {
                 self.close_view(task.view, window, cx);
             }

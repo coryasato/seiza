@@ -407,6 +407,16 @@ impl Log {
         self.next_id - 1
     }
 
+    /// Whether one of entries `ids` opened a view and still counts its
+    /// first rows: its filters are what the view's rows are (a group's
+    /// "Show rows"), not yet made. One gone back to (`undo`, the way back)
+    /// has its rows' count already.
+    pub fn opening(&self, ids: &[u32]) -> bool {
+        self.entries.iter().any(|entry| {
+            ids.contains(&entry.id) && entry.came_from.is_some() && entry.reply == Reply::Counting
+        })
+    }
+
     /// The current entry's id.
     pub fn current_id(&self) -> Option<u32> {
         self.current().map(|entry| entry.id)
@@ -447,10 +457,65 @@ impl Log {
     /// is a refusal now, with no way back, and the current entry goes
     /// back to the one they were taken from.
     pub fn failed(&mut self, ids: &[u32], why: &str) {
+        self.ended(ids, &Reply::Error(why.to_owned()));
+    }
+
+    /// The entries `ids` asked for a build stopped before it was in (a
+    /// chip's ×, a task's Stop): each is kept, said stopped ([`STOPPED`]),
+    /// with no way back, and the current entry goes back to the one they
+    /// were taken from, as [`Log::failed`]'s do.
+    pub fn stopped(&mut self, ids: &[u32]) {
+        self.ended(ids, &Reply::Answer(STOPPED.into()));
+    }
+
+    /// The sort `sort`, which the current entry has, was stopped while its
+    /// copy built: the entry that asked for it (the first back from the
+    /// current one with it) is stopped ([`Log::stopped`]), and those after
+    /// it keep their steps over `before`, the sort the rows still show.
+    /// The entry stopped, if one asked for it (an arrow's press is no
+    /// entry until its sort is in). A view's opening step is never stopped
+    /// (its view would have no entry): one opened with the sort (a
+    /// duplicate of a view sorting) keeps its step over `before`.
+    pub fn sort_stopped(
+        &mut self,
+        sort: &crate::filter::SortView,
+        before: Option<&crate::filter::SortView>,
+    ) -> Option<u32> {
+        let mut at = self.current_index();
+        let mut chain = Vec::new();
+        while let Some(index) = at
+            && self.entries[index]
+                .view
+                .as_ref()
+                .is_some_and(|view| view.sort.as_ref() == Some(sort))
+        {
+            chain.push(index);
+            at = self.entries[index].from;
+        }
+        let asked = chain.pop()?;
+        if self.entries[asked].came_from.is_some() {
+            chain.push(asked);
+        }
+        for &index in &chain {
+            if let Some(view) = &mut self.entries[index].view {
+                view.sort = before.cloned();
+            }
+        }
+        if chain.contains(&asked) {
+            self.changed();
+            return None;
+        }
+        let id = self.entries[asked].id;
+        self.stopped(&[id]);
+        Some(id)
+    }
+
+    /// The entries `ids` end with `reply`, with no way back.
+    fn ended(&mut self, ids: &[u32], reply: &Reply) {
         let mut changed = false;
         for entry in &mut self.entries {
             if ids.contains(&entry.id) {
-                entry.reply = Reply::Error(why.to_owned());
+                entry.reply = reply.clone();
                 entry.view = None;
                 changed = true;
             }
@@ -908,6 +973,9 @@ fn blocks(old: &[usize], new: &[usize]) -> Vec<(usize, usize)> {
         .unwrap_or_default()
 }
 
+/// A step whose build was stopped before it was in, as its entry says it.
+pub const STOPPED: &str = "Stopped before it was built: the rows stayed as they were";
+
 #[cfg(test)]
 mod tests {
     use seiza_duckdb::sql::ColumnInfo;
@@ -1249,6 +1317,96 @@ mod tests {
         assert_eq!(entries[1].reply_kind, "error");
         assert!(!entries[1].back && !entries[2].back);
         assert_eq!(entries[2].reply, "Couldn't filter: DuckDB is full.");
+    }
+
+    #[test]
+    fn a_sort_stopped_while_its_copy_built_is_said_stopped() {
+        use crate::filter::{Direction, SortView};
+
+        let mut log = Log::default();
+        let open = file();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        let mut by_place = open.clone();
+        by_place.set_sort(Some((2, Direction::Asc)));
+        let place = log.step(
+            Some("sort place".into()),
+            "Sort by place".into(),
+            Reply::of(&by_place),
+            Origin::Typed,
+            1.0,
+            by_place.view(),
+        );
+        let mut by_mag = by_place.clone();
+        by_mag.set_sort(Some((1, Direction::Desc)));
+        let mag = log.step(
+            Some("sort mag desc".into()),
+            "Sort by mag, largest first".into(),
+            Reply::of(&by_mag),
+            Origin::Typed,
+            2.0,
+            by_mag.view(),
+        );
+        let mut pinned = by_mag.clone();
+        pinned.pin(2).unwrap();
+        let pin = log.step(
+            Some("pin place".into()),
+            "Pin place".into(),
+            Reply::of(&pinned),
+            Origin::Typed,
+            3.0,
+            pinned.view(),
+        );
+        // Stopped while its copy built: the rows still show the sort by
+        // place, which the pin after it keeps.
+        let stopped = by_mag.view().sort.unwrap();
+        let before = by_place.view().sort.unwrap();
+        assert_eq!(log.sort_stopped(&stopped, Some(&before)), Some(mag));
+        let entries = log.view().entries;
+        assert_eq!(entries[2].reply, STOPPED);
+        assert_eq!(entries[2].reply_kind, "answer");
+        assert!(!entries[2].back);
+        assert_eq!(log.current_id(), Some(pin));
+        let kept = log.current().unwrap().view.clone().unwrap();
+        assert_eq!(kept.sort, Some(before.clone()));
+        assert_eq!(kept.pinned, 1);
+        // `undo` from the pin goes past the stopped step, to the sort by
+        // place.
+        assert_eq!(
+            log.entries()
+                .iter()
+                .find(|entry| entry.id == pin)
+                .unwrap()
+                .from,
+            log.entries().iter().position(|entry| entry.id == place)
+        );
+        // No entry there opened a view; a view's opening step does, until
+        // its rows are counted.
+        assert!(!log.opening(&[place, mag, pin]));
+        let opened = log.opened(
+            1,
+            0,
+            Some("rows place = Kazakhstan".into()),
+            "Show rows".into(),
+            Reply::Counting,
+            Origin::Click,
+            4.0,
+            by_place.view(),
+        );
+        assert!(log.opening(&[opened]));
+        log.settle(opened, Reply::of(&by_place));
+        assert!(!log.opening(&[opened]));
+        // A sort stopped there is never its opening's: the view keeps its
+        // entry, over the sort on screen.
+        assert_eq!(log.sort_stopped(&before, None), None);
+        assert_eq!(log.current_id(), Some(opened));
+        assert_eq!(log.current().unwrap().view.as_ref().unwrap().sort, None);
+        log.show(0);
+        // A sort no entry asked for (an arrow's press) stops none.
+        let other = SortView {
+            column: "depth".into(),
+            direction: Direction::Asc,
+        };
+        assert_eq!(log.sort_stopped(&other, Some(&before)), None);
     }
 
     #[test]

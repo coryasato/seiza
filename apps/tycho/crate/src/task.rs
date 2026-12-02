@@ -40,10 +40,11 @@ pub enum Kind {
     /// `duplicates`' answer and table, for the view it was asked in; its
     /// own view opens once it's known there are some.
     Duplicates,
-    /// A sort's copy, for its view: Stop clears the sort.
+    /// A sort's copy, for its view: Stop gives back the sort its rows
+    /// show, as the sort's chip's × does.
     Sort,
-    /// A filter's index, for its view: no Stop (the filter's chip will
-    /// have its own, "The chips' wait" in `PLAN.md`).
+    /// A filter's index, for its view: Stop gives back the filters its
+    /// rows show, as a waiting filter chip's × does.
     Filter,
 }
 
@@ -53,11 +54,6 @@ impl Kind {
     /// view has.
     pub fn makes_rows(self) -> bool {
         matches!(self, Kind::Group | Kind::AllRows | Kind::Duplicates)
-    }
-
-    /// Whether its Stop does something.
-    pub fn stoppable(self) -> bool {
-        self != Kind::Filter
     }
 
     /// Whether the engine builds it at the turn the queue gives, and ends
@@ -325,7 +321,7 @@ impl Tasks {
                     reads(task.kind, task.rows)
                 },
                 making: task.kind.makes_rows() && !task.stopping,
-                stoppable: task.kind.stoppable() && !task.stopping,
+                stoppable: !task.stopping,
                 stopping: task.stopping,
             })
             .collect()
@@ -603,7 +599,7 @@ mod tests {
         // Sorted again while it waits: the latest wins.
         let (second, replaced) = sort(&mut tasks, 0, "e");
         assert_eq!(replaced, Some(first));
-        // A filter's index in the same view waits too, with no Stop.
+        // A filter's index in the same view waits too, with its Stop.
         let (filter, replaced) = tasks.add(
             Kind::Filter,
             0,
@@ -613,7 +609,7 @@ mod tests {
             0,
         );
         assert_eq!(replaced, None);
-        assert!(!tasks.facts()[2].stoppable);
+        assert!(tasks.facts()[2].stoppable);
         assert_eq!(tasks.head(), "1 running · 2 waiting, one at a time");
         tasks.remove(group);
         assert_eq!(tasks.start_next(1.0), Some(second));

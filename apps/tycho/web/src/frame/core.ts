@@ -61,6 +61,8 @@ export interface App {
   holds_read(): void;
   view_move(id: number, up: boolean): void;
   task_stop(id: number): void;
+  /** A waiting chip's ×: `sort` or `filter`. */
+  stop_chip(chip: string): void;
   /** Find's text as typed: the table's highlight and the count; empty
    *  (find closed) is no find. */
   find(term: string): void;
@@ -566,6 +568,13 @@ export const viewCalls = {
  *  grouping's or "Show all rows"' view closed with it. */
 export function stopTask(id: number): void {
   call((app) => app.task_stop(id));
+}
+
+/** A waiting chip's × (`crate/src/frame.rs`, `stop_chip`): its build
+ *  stopped, the view given back what its rows show. A chip at rest sends
+ *  its own command (`remove`, `clear sort`). */
+export function stopChip(chip: 'sort' | 'filter'): void {
+  call((app) => app.stop_chip(chip));
 }
 
 /** A column's menu's Fit, by the column's index. */
