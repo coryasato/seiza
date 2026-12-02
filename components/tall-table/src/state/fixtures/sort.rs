@@ -1,6 +1,7 @@
 //! `sort`: `sort.json`'s cycle, clicked through the arrows with its
 //! control, and the rest of the feature in a window of GPUI's test app: the
-//! arrows drawn in each state (glyphs and the host's icons), their target
+//! arrows drawn in each state (glyphs and the host's icons, in the
+//! header's colors or the host's), their target
 //! beside `select`'s header press and `resize`'s band, the widths, the
 //! refusals, and what an accepted sort does to the table.
 
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use futures::channel::oneshot;
 use gpui_kit::{
     App, AssetSource, Entity, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    TestAppContext, VisualTestContext, point, px, size,
+    TestAppContext, VisualTestContext, hsla, point, px, size,
 };
 use serde_json::Value;
 
@@ -23,7 +24,7 @@ use super::{direction_name, direction_of};
 use crate::column::{ColumnKind, Sizes, TallTableColumn, layout_columns};
 use crate::delegate::{CellValue, PageError, PageLoad, TallTableDelegate, TallTablePage};
 use crate::pages::RowState;
-use crate::sort::{Sort, SortDirection, SortIcons, SortRefused};
+use crate::sort::{Sort, SortColors, SortDirection, SortIcons, SortRefused};
 
 const SORT: &str = include_str!("../../../fixtures/sort.json");
 
@@ -316,6 +317,12 @@ impl<'a, D: TallTableDelegate> Sheet<'a, D> {
         self.read(|table| table.sort().first().copied())
     }
 
+    /// Whether column `column`'s arrow is drawn as an icon, and its color.
+    fn icon_and_color(&mut self, column: usize) -> Option<(bool, gpui_kit::Hsla)> {
+        self.arrow(column)
+            .map(|arrow| (matches!(arrow.arrow, Arrow::Icon(_)), arrow.color))
+    }
+
     /// The header's text color, full and at half.
     fn colors(&mut self) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
         use gpui_kit::component::ActiveTheme as _;
@@ -518,6 +525,78 @@ fn the_hosts_icons_or_the_glyphs(cx: &mut TestAppContext) {
         sheet.arrow(0).map(|arrow| arrow.arrow),
         Some(Arrow::Glyph('↑'))
     );
+}
+
+#[gpui_kit::test]
+fn the_hosts_colors_in_each_state(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, floats(2), false);
+    let (full, dim) = sheet.colors();
+    let colors = SortColors::new(
+        |_| hsla(0.6, 0.8, 0.5, 1.),
+        |_| hsla(0.3, 0.5, 0.5, 1.),
+        |_| hsla(0.0, 0.0, 0.5, 0.4),
+    );
+    let (sorted, hovered, rest) = (
+        hsla(0.6, 0.8, 0.5, 1.),
+        hsla(0.3, 0.5, 0.5, 1.),
+        hsla(0.0, 0.0, 0.5, 0.4),
+    );
+    sheet.update(|table, cx| table.set_sort_colors(colors, cx));
+    let away = point(px(700.), px(400.));
+    let (at, other) = (sheet.arrow_at(0), sheet.arrow_at(1));
+    // The glyphs, then the host's icons (each drawn as one): the same colors.
+    for with_icons in [false, true] {
+        if with_icons {
+            sheet.update(|table, cx| {
+                table.sort_state.assets = Some(Arc::new(Icons));
+                assert!(table.set_sort_icons(Some(icons("both.svg")), cx));
+            });
+        }
+        sheet.hover(away);
+        assert_eq!(sheet.icon_and_color(0), Some((with_icons, rest)), "at rest");
+        sheet.hover(at);
+        assert_eq!(
+            sheet.icon_and_color(0),
+            Some((with_icons, hovered)),
+            "hovered"
+        );
+        // Descending, then ascending: the sorted one's, hovered or not.
+        for _ in 0..2 {
+            sheet.click(at);
+            assert!(sheet.sort().is_some());
+            assert_eq!(
+                sheet.icon_and_color(0),
+                Some((with_icons, sorted)),
+                "sorted, hovered"
+            );
+            sheet.hover(other);
+            assert_eq!(
+                sheet.icon_and_color(0),
+                Some((with_icons, sorted)),
+                "sorted"
+            );
+            assert_eq!(
+                sheet.icon_and_color(1),
+                Some((with_icons, hovered)),
+                "another hovered"
+            );
+            sheet.hover(at);
+        }
+        sheet.click(at);
+        assert_eq!(sheet.sort(), None);
+        assert_eq!(
+            sheet.icon_and_color(0),
+            Some((with_icons, hovered)),
+            "off, still hovered"
+        );
+    }
+    // The defaults again: the header's.
+    sheet.update(|table, cx| table.set_sort_colors(SortColors::default(), cx));
+    sheet.hover(away);
+    assert_eq!(sheet.arrow(0).map(|arrow| arrow.color), Some(dim));
+    sheet.click(at);
+    sheet.hover(away);
+    assert_eq!(sheet.arrow(0).map(|arrow| arrow.color), Some(full));
 }
 
 #[gpui_kit::test]

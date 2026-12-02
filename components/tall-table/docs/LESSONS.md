@@ -1056,3 +1056,12 @@ Results: [`perf/results/2026-11-17-late-frames.md`](../perf/results/2026-11-17-l
 **Surprises:**
 - **The spec's measurement would have read nothing.** The narrow shape's one date is its last column, and at 1440 px it's past the view's right edge: a scroll from the left never draws it. A frame reading of a column checks that the column is on screen (the results' `cells` per frame against the rows × the columns it should draw) before it's specced; `perf --at-end` now reads the narrow shape at its sideways end.
 - **A feature's code reaches every app that builds its Cargo feature, set or not.** The date forms are ~7.2 KiB after wasm-opt in Tycho, Kirkwood, and three observatory levels, none of which sets a form: a column's form is read at run time, so the optimizer can't strip it. A feature folded into another (here, into `format`) costs every build of that one; part A chose it knowing the hosts (Tycho turns `format` on), but the bytes in the observatory's levels and Kirkwood were read only here.
+
+## M29: the sort arrow's color (2026-12-01)
+
+**Results:** [`perf/results/2026-12-01-m29.md`](../perf/results/2026-12-01-m29.md) (the base's and `sort`'s bytes against M28's commit, Tycho's and Kirkwood's, the smoke check and its screens in three browsers).
+
+**Surprises:**
+- **The ask's two colors were three.** "The sorted arrow's, and at rest" left out the arrow at rest under the pointer, which today draws whole: two stops would have made it borrow the sorted one's (Tycho's accent on hover reads as sorted) or lose its hover. Read each state the drawing code already tells apart before counting a setting's values.
+- **A shared type alias defined per feature clashes in a pair.** `Stop` was `paint`'s, and `header_icon`'s own without `custom-cells`; a third for `sort` would have been two `pub` items of one name in a `header-icon` and `sort` build. One definition at the root, under `cfg(any(...))`, costs nothing (an alias compiles to no bytes) and `pairs` proves it.
+- **A build's reference screens exist only where a session saved them.** No `sort` screens were kept at M28's commit, so comparing this tree's needed that commit's saved first, from a worktree (its `node_modules` linked to the main tree's). A part that will compare screens saves its parent's before it changes code, in place of a worktree after.

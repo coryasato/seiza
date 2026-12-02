@@ -8,12 +8,7 @@ use gpui_kit::{Bounds, Modifiers, Pixels, SharedString};
 
 use crate::column::Sizes;
 
-#[cfg(feature = "custom-cells")]
-pub(crate) use crate::paint::Stop;
-
-/// A theme color: resolved each frame, so a theme change follows.
-#[cfg(not(feature = "custom-cells"))]
-pub type Stop = fn(&gpui_kit::component::Theme) -> gpui_kit::Hsla;
+pub(crate) use crate::Stop;
 
 /// A column's icon (`header-icon`): an SVG from the host's asset source,
 /// its color, and its badge's fill at rest, if any. Drawn at the start of

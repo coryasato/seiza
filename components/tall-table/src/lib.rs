@@ -68,12 +68,10 @@ pub use density::Density;
 pub use find::{FindLoad, FindOutcome, FindQuery, FoundCell};
 #[cfg(feature = "format")]
 pub use format::{DateFormat, NumberFormat, Sign};
-#[cfg(all(feature = "header-icon", not(feature = "custom-cells")))]
-pub use header_icon::Stop;
 #[cfg(feature = "header-icon")]
 pub use header_icon::{HeaderIcon, HeaderIconPress};
 #[cfg(feature = "custom-cells")]
-pub use paint::{Bar, CellPaint, Domain, Ramp, Stop};
+pub use paint::{Bar, CellPaint, Domain, Ramp};
 #[cfg(feature = "popover")]
 pub use popover::{PopoverButton, PopoverCell, PopoverCells, PopoverCue};
 #[cfg(feature = "footer")]
@@ -90,8 +88,14 @@ pub use probe::{FindProbe, FoundProbe};
 #[cfg(feature = "select")]
 pub use selection::{Cell, Selectable, TallTableSelection};
 #[cfg(feature = "sort")]
-pub use sort::{Sort, SortDirection, SortIcons, SortRefused};
+pub use sort::{Sort, SortColors, SortDirection, SortIcons, SortRefused};
 pub use state::{
     ActivityOptions, Paging, TallTableEvent, TallTableState, TallTableStats, ViewAt, init,
 };
 pub use tall_table::TallTable;
+
+/// A theme color, resolved each frame, so a theme change follows (a fixed
+/// color is `|_| hsla(…)`): `custom-cells`' ramps and bars, `header-icon`'s
+/// glyph and fill, and `sort`'s arrows.
+#[cfg(any(feature = "custom-cells", feature = "header-icon", feature = "sort"))]
+pub type Stop = fn(&gpui_kit::component::Theme) -> gpui_kit::Hsla;

@@ -17,7 +17,7 @@ use gpui_kit::*;
 use super::{TallTableEvent, TallTableState, ViewAt};
 use crate::column::{LaidOutColumn, Sizes};
 use crate::delegate::TallTableDelegate;
-use crate::sort::{self as order, Sort, SortDirection, SortIcons, SortRefused};
+use crate::sort::{self as order, Sort, SortColors, SortDirection, SortIcons, SortRefused};
 
 /// The arrows drawn as glyphs of the header's face: ascending,
 /// descending, and a sortable column that isn't the sort.
@@ -58,6 +58,8 @@ pub(crate) struct SortState {
     pub(super) current: Option<Sort>,
     /// The host's icons, all three loaded; `None`: the glyphs.
     icons: Option<SortIcons>,
+    /// The arrows' colors, the host's or the header's.
+    colors: SortColors,
     /// The arrow a left press went down on: its release there sorts. By
     /// its column's index, as the sort is (with `reorder`, not its place).
     pub(super) pressed: Option<usize>,
@@ -199,6 +201,19 @@ impl<D: TallTableDelegate> TallTableState<D> {
         });
         cx.notify();
         loaded
+    }
+
+    /// Draws the arrows in `colors` (glyphs and icons alike), each resolved
+    /// every frame; [`SortColors::default`] is the header's text color, as
+    /// without a call.
+    pub fn set_sort_colors(&mut self, colors: SortColors, cx: &mut Context<Self>) {
+        self.sort_state.colors = colors;
+        cx.notify();
+    }
+
+    /// The arrows' colors in effect ([`Self::set_sort_colors`]).
+    pub fn sort_colors(&self) -> SortColors {
+        self.sort_state.colors
     }
 
     /// A click on column `column`'s arrow: the next sort in its cycle. A
@@ -431,7 +446,12 @@ impl<D: TallTableDelegate> TallTableState<D> {
             return None;
         }
         let theme = cx.theme();
-        let full = theme.table_head_foreground;
+        let colors = self.sort_state.colors;
+        let (sorted, hover, rest) = (
+            (colors.sorted)(theme),
+            (colors.hovered)(theme),
+            (colors.rest)(theme),
+        );
         let sizes = self.sizes();
         let box_px = box_width(self.glyphs.arrow_px, sizes);
         #[cfg(any(test, not(feature = "pin")))]
@@ -450,8 +470,9 @@ impl<D: TallTableDelegate> TallTableState<D> {
                 .filter(|sort| sort.column == index)
                 .map(|sort| sort.direction);
             let color = match direction {
-                None if hovered != Some(index) => full.opacity(0.5),
-                _ => full,
+                Some(_) => sorted,
+                None if hovered == Some(index) => hover,
+                None => rest,
             };
             let left = box_left - TARGET_PAD;
             let width = edge - BAND_REACH - left;

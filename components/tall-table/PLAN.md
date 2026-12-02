@@ -10,13 +10,11 @@ What's next for the tall table: the candidates for its next features, the active
 
 ## Status
 
-M1–M28, the two hardenings (between M7 and M8, and after M17), and the public API's review are done, the last on 2026-12-01: `DataTable`'s features, the observatory's and Kirkwood's asks, their follow-ups, the features tested together, `replace_rows`, the table's part of Tycho's filters, `hide`, its column visibility, `find`, its search that keeps every row, `popover`, a cell's full value with a button to the host's view of its row, `header-icon`, a column's icon the host sets, its press reported, the popover's three settings (the cue and Enter on a cut text alone, a cue that fades with a mark for the open cell, a button the popover's width), with a long value's cell drawn from its start, and `clicks`' header tap, a finger's tap on a header's arrow or band its header's press, `resize`'s fit as a call a host makes, `select`'s selection in view as a call, and `footer`, a row of the host's values kept in view under the rows (the header strip researched beside it and ended), and `format`'s date forms, a date column drawn as its period, read from the source's ISO text ([`docs/milestones.md`](docs/milestones.md)).
+M1–M29, the two hardenings (between M7 and M8, and after M17), and the public API's review are done, the last on 2026-12-01: `DataTable`'s features, the observatory's and Kirkwood's asks, their follow-ups, the features tested together, `replace_rows`, the table's part of Tycho's filters, `hide`, its column visibility, `find`, its search that keeps every row, `popover`, a cell's full value with a button to the host's view of its row, `header-icon`, a column's icon the host sets, its press reported, the popover's three settings (the cue and Enter on a cut text alone, a cue that fades with a mark for the open cell, a button the popover's width), with a long value's cell drawn from its start, and `clicks`' header tap, a finger's tap on a header's arrow or band its header's press, `resize`'s fit as a call a host makes, `select`'s selection in view as a call, and `footer`, a row of the host's values kept in view under the rows (the header strip researched beside it and ended), `format`'s date forms, a date column drawn as its period, read from the source's ISO text, and `sort`'s arrows in the host's colors ([`docs/milestones.md`](docs/milestones.md)).
 
 | Milestone | Title | Status |
 |---|---|---|
-| M28 | A date's format, a date column's shown text set by its host | Done 2026-12-01 (seven forms under `format`, read from the source's ISO text) |
-
-Next: none; every candidate waits for a host ("Candidates").
+| M29 | The sort arrow's color, set by the host | Done 2026-12-01 (`set_sort_colors`: the sorted arrow's, another's hovered, another's at rest) |
 
 **Closing a milestone:** every "done when" check passes; a milestone that changed the paging has passed `just tall-table soak` on its final build (`CLAUDE.md`, rule 5); the numbers are in `perf/results/` with a note; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry links the note; the README's Features table has the feature's row and cost, and its comparison tables the feature's row; and the spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. For a feature, also flip its row in each app's "Waiting on" table (listed under "Who's waiting", below) to *Ready* (the date and the milestone); each app adopts it in a milestone of its own.
 
@@ -115,7 +113,6 @@ In the order they're built:
 |---|---|---|---|---|
 | Tycho ([its PLAN](../../apps/tycho/PLAN.md), "Waiting on") | Multi-column sort | Its sort editor as a list, after its first release | Not planned ("Notes") | *Not ready* |
 | Tycho | Row marks | The investigator's bookmarks and tags, after its first release | Not planned ("Notes"), with row pinning's research | *Not ready* |
-| Tycho | The sort arrow's color, set by the host | Headers A draws the sorted column's arrow in the accent; the table draws it in the header's text color. Not urgent, but before Tycho's first release ships | "Follow-ups to built features" ("The sort arrow's color") | *Not ready* |
 | Tycho | Its loaded pages given up while it isn't shown, as a call of its own | A parked view's table drops its pages through `live`'s `invalidate_rows` today, which works; a call that needs no `live` would be the fitting one. Not required, and behind every other ask: Tycho isn't waiting on it | "Follow-ups to built features" ("Pages given up while a table isn't shown") | *Not ready* |
 
 Every earlier ask is built and *Ready* in its app's PLAN.
@@ -139,10 +136,6 @@ Found by the code review of 2026-11-19 (after `find` closed), a nit; fixed in a 
 ### A sort's wait
 
 Found on a phone (2026-11-22, by hand, an iPhone 13 in Safari and Chrome): every sort in the bare host froze the table for a noticeable while, its scroll included. Its in-memory source works out a column's order of 1.57 M rows inside the delegate's `sort`, on the main thread, so no frame draws until it returns; the table can show nothing then, an indicator included. Researched before anything's built: how long a sort takes on a phone; whether the bare host sorts off the main thread (or in steps) so its sorts look like a real source's; and whether the table shows a sort in progress (its arrow, the header, or the placeholders already drawn while the first page of the new order is out) for a source that sorts in the background, as Tycho's DuckDB does in a worker. The owner asked for a "working" indicator.
-
-### The sort arrow's color
-
-Asked by Tycho (2026-11-26, its sort's header icons): the table draws every arrow from `table_head_foreground`, at half its alpha on a column at rest and whole when sorted or hovered, so a host can't draw the sorted column's arrow in its accent, as Tycho's Headers A board does. The ask: the arrows' colors from the host, as a feature's theme colors come in, a `Stop` each (the sorted arrow's, and at rest), the defaults today's, so a host that sets nothing draws as now. Small; whether it rides on `SortIcons` or a setter of its own, and whether a glyph's color follows too, is its own session's call.
 
 ### Pages given up while a table isn't shown
 

@@ -2080,3 +2080,43 @@ ColumnProbe::as_written: usize                               // the bridge's `as
 - [x] **C1. In the browsers:** `just tall-table smoke` with `format`, the narrow shape, in Chromium, Firefox, and WebKit: `first_obs`' drawn cells (`__tallTableCells`) its month against the source's exact text; `?format=off`'s screens equal to the base's. *Evidence (2026-12-01):* the smoke check's date run (scrolled right to `first_obs`, past the 1440 px view at open) passes in all three: 28 cells at Month, each its exact text's month, `asWritten` 0, a mid-month cell's tooltip its exact text; at `?format=off` the 28 cells their exact text and the first screen the base's, pixel for pixel (the base build's screens saved by its own smoke run, also passing); [`perf/results/2026-12-01-m28-c.md`](../perf/results/2026-12-01-m28-c.md).
 - [x] **C2. Its cost, in the host:** the added wasm (brotli 11, after wasm-opt) against M27's, and its effect on each app that builds `format` (the observatory's market contender, Tycho), recorded in its `perf/results/` with its `check` run (root `CLAUDE.md`, rule 1; found by part B's code review); the narrow shape's scroll and fling with `first_obs` at Month against `?format=off` and the base, reference, median of 10 (throttled once, recorded); frame work within the base's range. In `perf/results/` and the README's Features row. *Evidence (2026-12-01):* the date forms +7.1 KiB after wasm-opt (+2.1 brotli) in the bare host's `format` against `7ae67dd`'s, and +7.0–7.3 KiB in every app that builds `format`, none of which sets a form: Tycho (+4.0 brotli; `just tycho check` passes, 3,073.5 KiB against 3,283.0), the observatory's market, tail, and wall levels (+2.0–3.8 brotli; `just observatory check` passes, every level's TTFP and wasm in budget), and Kirkwood (+3.0 brotli), each in its note (`apps/tycho/perf/results/` and `apps/observatory/perf/results/`, `2026-12-01-tall-table-date-format.md`). The frames read with the narrow shape at its sideways end (`perf --at-end`, the owner's choice: `first_obs` is off screen at open), 28 dates a frame: at Month, scroll 4.03 ms and fling 4.79 against the base's 4.05–4.30 and 4.71–4.79, the control 4.38 and 4.96, M27's `format` 4.17 and 4.89; throttled, scroll 11.91 against 12.78, fling 14.05 against 14.09; within the base's range. The README's `format` row; [`perf/results/2026-12-01-m28-c.md`](../perf/results/2026-12-01-m28-c.md). The code review (2026-12-01, after the measurements): six findings fixed, among them the date run leaving the view at its sideways end (a `format,resize` smoke run passes now) and a negative week-year written `-045` (now `-0045`, its test failing without the fix); `test` (2,687) and `lint` pass after them (the note's "The code review's fixes").
 - [x] **C3. Told:** the README ("Format": the date forms, the ISO contract, the reading, drawn as written and its event, the tooltip, the zone the source's; "Limits": no patterns, locales, or zone conversion); Tycho's "Waiting on" row flipped to *Ready* (the date and tall-table M28). *Evidence (2026-12-01):* the README's "Format", *A date's form* (the forms and the kinds that take them, the ISO contract, the text, drawn as written with `as_written` and `DatesAsWritten`, the tooltip, the width, the footer, the zone, the probe and `cells.json`'s `dates`), the column's line under "Use it", three "Limits" (no patterns or names, ISO text only, no zone conversion), and the Features row; Tycho's row *Ready* (2026-12-01, tall-table M28).
+
+## M29: the sort arrow's color, set by the host (closed 2026-12-01)
+
+Opened 2026-12-01, asked by Tycho (2026-11-26, "Who's waiting"): Headers A draws the sorted column's arrow in the accent, and the table draws every arrow from `table_head_foreground`. One part: small, no research beyond this spec, no paging change (no soak).
+
+```rust
+// lib.rs: one definition, public with `custom-cells`, `header-icon`, or `sort`
+// (it was `paint`'s, and `header_icon`'s without `custom-cells`).
+pub type Stop = fn(&Theme) -> Hsla;
+
+// sort.rs, behind `sort`.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct SortColors {
+    pub sorted: Stop,   // the sorted column's arrow, hovered or not; default the header's text color
+    pub hovered: Stop,  // another sortable column's, under the pointer; default the header's text color
+    pub rest: Stop,     // another sortable column's; default the header's text color at half its alpha
+}
+impl Default for SortColors { /* today's three */ }
+impl SortColors { pub fn new(sorted: Stop, hovered: Stop, rest: Stop) -> Self; }
+
+// state/sort.rs
+impl TallTableState<D> {
+    pub fn set_sort_colors(&mut self, colors: SortColors, cx: &mut Context<Self>);
+    pub fn sort_colors(&self) -> SortColors;
+}
+```
+
+**The spec:**
+
+- **A setter of its own, not a field of `SortIcons`:** the colors are the glyphs' as much as the icons', and a host may set either alone.
+- **Three stops:** two would leave the hovered arrow at rest borrowing the sorted one's (an accent on hover reads as sorted) or the rest one's (no hover). Resolved each frame (a theme change follows), never stored; drawn on the glyph and the icon alike, as today's color is.
+- **The defaults are today's,** so a host that sets nothing draws as now: no screen changes.
+- **Off by default, the base unchanged:** a type alias compiles to nothing, and the rest is behind `sort`.
+
+**Done when:**
+
+- [x] **A1. The colors drawn:** a window test sets three distinct stops and reads each state's drawn color (at rest, hovered, sorted both ways, a sorted one hovered), with glyphs and with icons, and back to the defaults; the existing arrow tests pass with no change (the defaults today's). Fails without the setter's colors reaching the draw. *Evidence (2026-12-01):* `the_hosts_colors_in_each_state` (`src/state/fixtures/sort.rs`): at rest, hovered, descending and ascending (hovered and not, another hovered beside it), and off while hovered, each with glyphs and then icons (each arrow drawn as one, the code review's finding), then `SortColors::default()` back to the header's; it fails with the default drawn in place of the host's ("at rest": the header's half against the host's); the existing arrow tests unchanged and passing.
+- [x] **A2. The base unchanged, `sort`'s bytes:** `just tall-table size --against 5715112`: the base's wasm after wasm-opt unchanged; `sort`'s added bytes recorded. *Evidence (2026-12-01):* the base 9,849.2 KiB after wasm-opt and 2,764.0 brotli at both, no feature's symbols in it; `sort` 9,933.9 → 9,934.0 KiB (+0.1; brotli 2,784.0 → 2,783.7, its swing); Tycho +113 bytes and Kirkwood +106 after wasm-opt; [`perf/results/2026-12-01-m29.md`](../perf/results/2026-12-01-m29.md).
+- [x] **A3. The runs:** `just tall-table test` and `lint`; `pairs --only clippy` and `--only doc` before the code review (the `Stop` alias's `cfg` names three features), the whole `pairs` after its fixes; `smoke` with `sort` in Chromium, Firefox, and WebKit, its reference screens equal to the last saved. *Evidence (2026-12-01):* `test` (2,689 tests) and `lint` pass; `pairs --only clippy` (169 builds, 181 s) and `--only doc` (698 s) before the code review; its three findings (a doc's map, PLAN's old follow-up, the icons pass checking icons are drawn) fixed, `lint` and the sort tests again, then the whole `pairs` (169 clippy builds, 127 pairs' tests, 169 rustdoc builds, 3,406 s); `smoke` on a `sort` build, 27 runs passing in all three browsers, and `--screens 5715112`: 12 screens pixel for pixel (`5715112`'s saved from a worktree at it, none having been kept).

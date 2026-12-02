@@ -27,8 +27,7 @@ pub struct CellPaint {
     pub text: Option<f32>,
 }
 
-/// A theme token, resolved each frame (a fixed color is `|_| hsla(…)`).
-pub type Stop = fn(&Theme) -> Hsla;
+pub(crate) use crate::Stop;
 
 /// Two or more stops, evenly spaced over 0..=1, mixed in Oklab (as CSS's
 /// `color-mix(in oklab, …)` does), so equal steps of a value look like equal

@@ -6,6 +6,7 @@
 
 use gpui_kit::SharedString;
 
+use crate::Stop;
 use crate::column::ColumnKind;
 
 /// Which way a column sorts.
@@ -112,6 +113,43 @@ impl SortIcons {
             ascending: ascending.into(),
             descending: descending.into(),
             unsorted: unsorted.into(),
+        }
+    }
+}
+
+/// The arrows' colors, glyphs and icons alike, each resolved every frame
+/// ([`TallTableState::set_sort_colors`](crate::TallTableState::set_sort_colors)).
+/// The default is the header's text color: whole for the sorted column's
+/// arrow and for another under the pointer, at half its alpha for the rest.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct SortColors {
+    /// The sorted column's arrow, hovered or not.
+    pub sorted: Stop,
+    /// Another sortable column's arrow, under the pointer.
+    pub hovered: Stop,
+    /// Another sortable column's arrow, at rest.
+    pub rest: Stop,
+}
+
+impl SortColors {
+    /// The three arrows' colors: the sorted one's, another's under the
+    /// pointer, and another's at rest.
+    pub fn new(sorted: Stop, hovered: Stop, rest: Stop) -> Self {
+        Self {
+            sorted,
+            hovered,
+            rest,
+        }
+    }
+}
+
+impl Default for SortColors {
+    fn default() -> Self {
+        Self {
+            sorted: |theme| theme.table_head_foreground,
+            hovered: |theme| theme.table_head_foreground,
+            rest: |theme| theme.table_head_foreground.opacity(0.5),
         }
     }
 }
