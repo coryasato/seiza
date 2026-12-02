@@ -689,3 +689,13 @@ No results note: Tycho records no measurements. The evidence is in `docs/milesto
 - **A view has a typed sort at once; the table has it only once the copy is in.** The checks written before the chips' wait read `__tychoView`'s sort as "landed", so one read "Sorting by…" on its chip, and a timing read a copy still building as done. A check that a sort is in reads `tycho:sorted` (the table), not the view.
 - **On a small file the chip's wait is too short to see.** On GCAT a sort's copy is in before the ring's 0.4 s, so the three-browser runs check its words alone; the ring, the × mid-build, and the frames drawn whole need ×3 or the 1 GB CSV, and run in Chromium only.
 - **A view has two copies while it re-sorts.** The one it holds (stamped and sized as its own) and the one building off the table; the review found the Engine tab's first fix traded one for the other. Any account of what a view reads has to carry both until the copy lands.
+
+## M19 part A: the check, written and run at HEAD (2026-12-02)
+
+No results note: Tycho records no measurements. The runs and what they found are in `PLAN.md`, M19's A2 and B1; the decision in `docs/DECISIONS.md`, "Scope", 2026-12-02.
+
+**Surprises:**
+- **The check changed the app it checked.** The build log wraps the bridge object Rust holds, and its `query` passed on two of the three arguments, so the app's background lane (the profile's queries, groupings, `duplicates`, "Show all rows") ran in the foreground under every check that logged builds, `sorts.ts` and `builds.ts` since they were written. Every run had to happen again, and two of the four kinds of failure seen first didn't come back. A wrapper around something the app calls passes everything on: `(...args) => query.apply(given, args)`.
+- **A seed isn't a reproduction.** The random session picks its turns by what the page shows (an arrow drawn, a chip waiting, a task listed), so the same seed takes another path when a build lands a moment earlier: seed 3 hung once, found a stray once, and passed once. Narrowing starts from the turn's line and the build log, not from the seed.
+- **A hang looked like a busy page and was an idle one.** The renderer pinned at 100% read as a loop in the app's main thread; paused, the main thread was idle, waiting on a query, and the CPU was DuckDB's worker, in the same process. The queries out name what's stuck; the stack of the page doesn't.
+- **Two of the strays were the probe's.** A view holds tables that aren't its rows' yet: an index built while it was parked, rows' index and copy waiting to land. `__tychoBuilt` named neither, so I3 read them as leaks; one was a real fault behind them (F3), found only by showing the view again.

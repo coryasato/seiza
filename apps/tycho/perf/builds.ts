@@ -55,7 +55,7 @@ const COPY_MIB = 160;
 /** The column every copy is sorted by. */
 const COLUMN = 'full_name';
 
-type Bridge = { query(sql: string, id: number): Promise<Uint8Array>; cancel(id: number): void };
+type Bridge = { query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array>; cancel(id: number): void };
 type CheckGlobal = {
   __tychoBridge?: Bridge;
   __tychoView?: { source: { name: string } } | null;
@@ -123,9 +123,10 @@ function logSql(): void {
     get: () => bridge,
     set(given: Bridge) {
       const { query } = given;
-      given.query = (sql, id) => {
+      given.query = (...args) => {
+        const [sql] = args;
         if (g.__tychoSql!.length < 200) g.__tychoSql!.push(sql);
-        return query.call(given, sql, id);
+        return query.apply(given, args);
       };
       bridge = given;
     },

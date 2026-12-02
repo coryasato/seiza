@@ -138,6 +138,27 @@ if (unknown.length) {
   process.exit(2);
 }
 
+/** A turn of the random session that takes this long hung the page: a
+ *  minute, or more where `--pace` makes its own waits longer. */
+const TURN_LIMIT_MS = Math.max(60_000, 2 * pace + 30_000);
+
+/** Where a page that stopped answering is stuck: its main thread paused
+ *  through the debugger (an interrupt, so it lands inside a busy loop), the
+ *  top of its stack by function name (the debug wasm's are Rust's). */
+async function stuckStack(page: Page): Promise<string> {
+  const read = async () => {
+    const cdp = await page.context().newCDPSession(page);
+    const paused = new Promise<{ callFrames: { functionName: string; url: string; location: { lineNumber: number } }[] }>((done) => cdp.once('Debugger.paused', done));
+    await cdp.send('Debugger.enable');
+    await cdp.send('Debugger.pause');
+    const { callFrames } = await paused;
+    const frames = callFrames.slice(0, 40).map((frame) => `      ${frame.functionName || '(anonymous)'} ${basename(frame.url)}:${frame.location.lineNumber}`);
+    await cdp.send('Debugger.resume').catch(() => {});
+    return `    stuck at:\n${frames.join('\n')}`;
+  };
+  return Promise.race([read(), new Promise<string>((done) => setTimeout(() => done('    stuck at: the debugger never paused it'), 20_000))]).catch((error: unknown) => `    stuck at: ${String(error)}`);
+}
+
 /** One scenario's page, and what its verdict reads. */
 interface Run {
   page: Page;
@@ -147,9 +168,9 @@ interface Run {
   /** DuckDB's counted memory (MiB) once the file opened and settled. */
   base: number;
   /** Stops the memory's polling: its highest and when. */
-  watched: () => Promise<{ most: number; at: number; readings: number }>;
+  watched: () => Promise<{ most: number; at: number; readings: number; pageAt: number }>;
   /** The polling's highest before the file was replaced. */
-  earlier: { most: number; at: number; readings: number };
+  earlier: { most: number; at: number; readings: number; pageAt: number };
   /** Tables seen stored uncompressed at a reading during the run. */
   loose: string[];
 }
@@ -290,7 +311,7 @@ async function open(browser: Browser, check: Check, file: string, wait = true): 
   await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(file), { timeout: TIMEOUT });
   if (!(await page.$(LIST))) await page.click('header [data-action=columns]');
   await page.waitForSelector(LIST, { timeout: TIMEOUT });
-  const run: Run = { page, check, errors, columns: [], base: 0, watched: async () => ({ most: 0, at: 0, readings: 0 }), earlier: { most: 0, at: 0, readings: 0 }, loose: [] };
+  const run: Run = { page, check, errors, columns: [], base: 0, watched: async () => ({ most: 0, at: 0, readings: 0, pageAt: 0 }), earlier: { most: 0, at: 0, readings: 0, pageAt: 0 }, loose: [] };
   if (wait) await opened(run);
   return run;
 }
@@ -301,7 +322,9 @@ async function opened(run: Run): Promise<void> {
   await idle(run.page);
   run.columns = await run.page.evaluate(() => (globalThis as CheckGlobal).__tychoView!.columns.map((column) => column.name));
   const before = await run.watched();
-  if (before.most >= run.earlier.most) run.earlier = { ...before, readings: before.readings + run.earlier.readings };
+  // Every reading counts; the highest is whichever file's was.
+  const readings = before.readings + run.earlier.readings;
+  run.earlier = before.most >= run.earlier.most ? { ...before, readings } : { ...run.earlier, readings };
   run.base = await counted(run.page);
   run.watched = watchMemory(run.page);
 }
@@ -321,6 +344,13 @@ async function verdict(run: Run, parked: boolean | 'if-seen' = false, least = 1)
   const now = await run.watched();
   const peak = now.most >= run.earlier.most ? { ...now, readings: now.readings + run.earlier.readings } : { ...run.earlier, readings: now.readings + run.earlier.readings };
   check(`I5 DuckDB's counted memory never passed the peak's line (${PEAK_LINE_MIB} MiB)`, peak.readings > 0 && peak.most <= PEAK_LINE_MIB, `at most ${peak.most} MiB, at ${peak.at.toFixed(1)} s, over ${peak.readings} readings`);
+  if (peak.most > PEAK_LINE_MIB) {
+    // What ran then: each build in flight at the highest, or ended within
+    // two seconds before it, with the statement's start.
+    for (const call of (await buildLog(page)).filter((call) => call.what.startsWith('CREATE') && call.at <= peak.pageAt && (call.done ?? Infinity) >= peak.pageAt - 2000)) {
+      console.log(`    ${(call.at / 1000).toFixed(2)} s  ${call.what}${call.done ? ` → ${call.outcome} at ${(call.done / 1000).toFixed(2)} s` : ' (no answer yet)'} · the highest at ${(peak.pageAt / 1000).toFixed(2)} s\n      ${(call.sql ?? '').replace(/\s+/g, ' ')}`);
+    }
+  }
   await checkWords(page, check, run.errors);
   // I8: every view closed, All rows cleared.
   await closeAll(page);
@@ -532,13 +562,28 @@ async function stopsScenario(run: Run): Promise<void> {
   /** Stop `task` from the list; then what it leaves, read by `after`. */
   const stop = async (task: Task | null, what: string, after: () => Promise<[boolean, string]>) => {
     if (!task) return;
+    const from = await pageNow(page);
     const pressed = await stopTask(page, task.id);
+    const to = await pageNow(page);
     if (!pressed) {
       console.log(`skip ${what}: it left the list before its Stop`);
       return;
     }
     const gone = await until(page, async () => !(await tasks(page)).some((other) => other.id === task.id), TIMEOUT);
     const [ok, detail] = await after();
+    // A filter's index stays listed a moment past its answer (its settle):
+    // a Stop pressed then has nothing left to stop. Read from the build
+    // log: that view's last index sent before the press (All rows' tables
+    // `f<n>_v<k>`, another view's `f<n>_w<id>_v<k>`) answered by it, and no
+    // cancel of it sent from the press on.
+    const log = await buildLog(page);
+    const own = task.view === 0 ? /^CREATE TABLE f\d+_v\d+$/ : new RegExp(`^CREATE TABLE f\\d+_w${task.view}_v\\d+$`);
+    const last = task.kind === 'filter' ? log.filter((call) => own.test(call.what) && call.at < from).at(-1) : undefined;
+    const canceled = !!last && log.some((call) => call.what === `cancel ${last.id}` && call.at >= from);
+    if (!ok && last?.outcome === 'ok' && last.done !== undefined && last.done <= to && !canceled) {
+      console.log(`skip ${what}: its build answered at ${(last.done / 1000).toFixed(2)} s, before its Stop landed (pressed ${(from / 1000).toFixed(2)}–${(to / 1000).toFixed(2)} s)`);
+      return;
+    }
     check(`${what}: its Stop ends it`, gone && ok, detail);
   };
   const closed = (id: number) => async (): Promise<[boolean, string]> => {
@@ -769,109 +814,134 @@ async function randomSession(run: Run): Promise<void> {
   const short: string[] = [];
   for (let turn = 0; turn < rounds; turn++) {
     const at = await pageNow(page);
-    const all = await views(page);
-    const view = pickOne(all);
-    if (!view.current) await show(page, view.id);
-    await page.waitForTimeout(Math.floor(next() * Math.min(800, pace)));
-    const grouped = view.kind === 'group';
-    const roll = next();
-    let line: string;
-    /** I7 on a sort asked on the shown view: until it lands or the turn ends. */
-    let watch: { full: number; from: number } | null = null;
-    const measure = async () => {
-      const full = await filled(page, 2000);
-      watch = full ? { full, from: await pageNow(page) } : null;
-    };
-    if (roll < 0.1) {
-      // A duplicate of the shown view, and another closed (past six views,
-      // two closed).
-      const before = await views(page);
-      await newView(page, 'duplicate');
-      const closing = before.filter((other) => !other.fixed && other.id !== view.id);
-      const shut = closing.length ? [pickOne(closing)] : [];
-      if (before.length > 6 && closing.length > 1) shut.push(closing.find((other) => other.id !== shut[0]!.id)!);
-      for (const other of shut) await closeView(page, other.id);
-      line = `duplicated, ${shut.map((other) => other.name).join(' and ') || 'none'} closed`;
-    } else if (roll < 0.4) {
-      const at = await arrows(page);
-      const target = at.length ? pickOne(at) : null;
-      const presses = 1 + Math.floor(next() * 3);
-      line = target ? `${target.name}'s arrow ×${presses}` : 'no arrow drawn';
-      if (target) {
-        await page.mouse.move(target.x, target.y);
-        await page.waitForTimeout(50);
-        if (!grouped) await measure();
-        for (let n = 0; n < presses; n++) {
-          await page.mouse.click(target.x, target.y);
-          await page.waitForTimeout(450 + Math.floor(next() * Math.min(600, pace)));
+    // Said as it starts, so a turn that never ends is named.
+    let line = 'choosing';
+    let name = '';
+    const body = async () => {
+      const all = await views(page);
+      const view = pickOne(all);
+      name = view.name;
+      if (!view.current) await show(page, view.id);
+      await page.waitForTimeout(Math.floor(next() * Math.min(800, pace)));
+      const grouped = view.kind === 'group';
+      const roll = next();
+      /** I7 on a sort asked on the shown view: until it lands or the turn ends. */
+      let watch: { full: number; from: number } | null = null;
+      const measure = async () => {
+        const full = await filled(page, 2000);
+        watch = full ? { full, from: await pageNow(page) } : null;
+      };
+      if (roll < 0.1) {
+        // A duplicate of the shown view, and another closed (past six views,
+        // two closed).
+        const before = await views(page);
+        await newView(page, 'duplicate');
+        const closing = before.filter((other) => !other.fixed && other.id !== view.id);
+        const shut = closing.length ? [pickOne(closing)] : [];
+        if (before.length > 6 && closing.length > 1) shut.push(closing.find((other) => other.id !== shut[0]!.id)!);
+        for (const other of shut) await closeView(page, other.id);
+        line = `duplicated, ${shut.map((other) => other.name).join(' and ') || 'none'} closed`;
+      } else if (roll < 0.4) {
+        const at = await arrows(page);
+        const target = at.length ? pickOne(at) : null;
+        const presses = 1 + Math.floor(next() * 3);
+        line = target ? `${target.name}'s arrow ×${presses}` : 'no arrow drawn';
+        if (target) {
+          await page.mouse.move(target.x, target.y);
+          await page.waitForTimeout(50);
+          if (!grouped) await measure();
+          for (let n = 0; n < presses; n++) {
+            await page.mouse.click(target.x, target.y);
+            await page.waitForTimeout(450 + Math.floor(next() * Math.min(600, pace)));
+          }
         }
+      } else if (roll < 0.48 && !grouped && (await sortWaits(page))) {
+        line = "the sort chip's ×";
+        await page.click('#toolbar [aria-label="Stop the sort"]');
+      } else if (roll < 0.52 && !grouped && (await page.$('#toolbar [data-tool=filter] svg.animate-spin'))) {
+        line = "a filter's Stop in its row";
+        await page.click('#toolbar [data-tool=filter]');
+        const stop = page.locator('[data-menu] [aria-label^="Stop the filter: "]').first();
+        if (await stop.count()) await stop.click();
+        else line += ' (none still building)';
+        if (await page.$('[data-menu]')) await page.keyboard.press('Escape');
+      } else if (roll < 0.56) {
+        const listed = await tasks(page);
+        const task = listed.length ? pickOne(listed) : null;
+        line = task ? `Stop ${task.label} (${task.kind}${task.running ? ', running' : ', waiting'}) from the list` : 'no task to stop';
+        if (task && !(await stopTask(page, task.id))) line += ' (gone first)';
+        if (await page.$('#tasks')) await page.keyboard.press('Escape');
+      } else if (roll < 0.6 && !grouped && (await page.$('#toolbar [aria-label="Remove the sort"]'))) {
+        line = "the sort chip's other direction";
+        await measure();
+        await otherDirection(page);
+      } else if (grouped) {
+        line = roll < 0.75 ? 'rows all' : 'clear all';
+        await command(page, line);
+      } else if (roll < 0.66) {
+        line = `jump ${Math.floor(next() * 4_000_000) + 1}`;
+        await command(page, line);
+      } else if (roll < 0.7) {
+        line = pickOne(['clear sort', 'clear filters', 'clear all']);
+        await command(page, line);
+      } else if (roll < 0.8) {
+        const column = pickOne(numeric);
+        line = next() < 0.3 ? 'filter class = MBA' : `filter ${column} > ${column === 'spkid' ? Math.floor(next() * 4_000_000) : (10 + next() * 10).toFixed(1)}`;
+        await command(page, line);
+      } else if (roll < 0.86) {
+        line = 'group class count';
+        if ((await views(page)).length < 9) await command(page, line);
+        else line += ' (skipped: nine views)';
+      } else if (roll < 0.88) {
+        line = 'duplicates class';
+        if ((await views(page)).length < 9) await command(page, line);
+        else line += ' (skipped: nine views)';
+      } else {
+        line = `sort ${pickOne(columns)}${next() < 0.5 ? ' desc' : ''}`;
+        await measure();
+        await command(page, line);
       }
-    } else if (roll < 0.48 && !grouped && (await sortWaits(page))) {
-      line = "the sort chip's ×";
-      await page.click('#toolbar [aria-label="Stop the sort"]');
-    } else if (roll < 0.52 && !grouped && (await page.$('#toolbar [data-tool=filter] svg.animate-spin'))) {
-      line = "a filter's Stop in its row";
-      await page.click('#toolbar [data-tool=filter]');
-      const stop = page.locator('[data-menu] [aria-label^="Stop the filter: "]').first();
-      if (await stop.count()) await stop.click();
-      else line += ' (none still building)';
-      if (await page.$('[data-menu]')) await page.keyboard.press('Escape');
-    } else if (roll < 0.56) {
-      const listed = await tasks(page);
-      const task = listed.length ? pickOne(listed) : null;
-      line = task ? `Stop ${task.label} (${task.kind}${task.running ? ', running' : ', waiting'}) from the list` : 'no task to stop';
-      if (task && !(await stopTask(page, task.id))) line += ' (gone first)';
-      if (await page.$('#tasks')) await page.keyboard.press('Escape');
-    } else if (roll < 0.6 && !grouped && (await page.$('#toolbar [aria-label="Remove the sort"]'))) {
-      line = "the sort chip's other direction";
-      await measure();
-      await otherDirection(page);
-    } else if (grouped) {
-      line = roll < 0.75 ? 'rows all' : 'clear all';
-      await command(page, line);
-    } else if (roll < 0.66) {
-      line = `jump ${Math.floor(next() * 4_000_000) + 1}`;
-      await command(page, line);
-    } else if (roll < 0.7) {
-      line = pickOne(['clear sort', 'clear filters', 'clear all']);
-      await command(page, line);
-    } else if (roll < 0.8) {
-      const column = pickOne(numeric);
-      line = next() < 0.3 ? 'filter class = MBA' : `filter ${column} > ${column === 'spkid' ? Math.floor(next() * 4_000_000) : (10 + next() * 10).toFixed(1)}`;
-      await command(page, line);
-    } else if (roll < 0.86) {
-      line = 'group class count';
-      if ((await views(page)).length < 9) await command(page, line);
-      else line += ' (skipped: nine views)';
-    } else if (roll < 0.88) {
-      line = 'duplicates class';
-      if ((await views(page)).length < 9) await command(page, line);
-      else line += ' (skipped: nine views)';
-    } else {
-      line = `sort ${pickOne(columns)}${next() < 0.5 ? ' desc' : ''}`;
-      await measure();
-      await command(page, line);
+      await page.waitForTimeout(Math.floor(next() * pace));
+      if (watch) {
+        const w = watch as { full: number; from: number };
+        measured++;
+        const landed = (await marksSince(page, 'tycho:sorted', w.from))[0];
+        const end = landed ?? (await pageNow(page));
+        const drawn = await page.evaluate(
+          ({ from, to }) => {
+            const samples = (globalThis as unknown as { __samples: [number, number][] }).__samples.filter(([t]) => t > from && t <= to);
+            return { frames: samples.length, fewest: Math.min(...samples.map(([, n]) => n)) };
+          },
+          { from: w.from, to: end },
+        );
+        if (drawn.frames === 0 || drawn.fewest >= w.full * 0.9) whole++;
+        else short.push(`turn ${turn + 1} (${line}): ${drawn.fewest} of ${w.full} cells`);
+      }
+      const loose = await namedLoose(page);
+      run.loose.push(...loose);
+      const said = await notice(page);
+      console.log(`  ${turn + 1}. ${view.name}: ${line}${said ? ` · notice: ${said.slice(0, 100)}` : ''}${loose.length ? ` · not compressed: ${loose.join(', ')}` : ''} (at ${(at / 1000).toFixed(2)} s)`);
+    };
+    // A turn takes seconds: one that takes a minute is a page that stopped
+    // answering, whose stack is read before the run gives up on it.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ended = await Promise.race([body().then(() => true), new Promise<false>((done) => (timer = setTimeout(() => done(false), TURN_LIMIT_MS)))]);
+    clearTimeout(timer);
+    if (!ended) {
+      console.log(`  ${turn + 1}. ${name || 'a view'}: ${line} (at ${(at / 1000).toFixed(2)} s) · no answer in ${TURN_LIMIT_MS / 1000} s`);
+      console.log(await stuckStack(page));
+      // A page waiting on DuckDB: the queries it has out, oldest first.
+      const out = await Promise.race([
+        page.evaluate(() => [...(globalThis as unknown as { __inflight: Map<number, { at: number; sql: string }> }).__inflight].map(([id, call]) => ({ id, ...call, now: performance.now() }))),
+        new Promise<null>((done) => setTimeout(() => done(null), 10_000)),
+      ]).catch(() => null);
+      if (!out) console.log('    queries out: the page never answered');
+      for (const call of out ?? []) console.log(`    query #${call.id} out for ${((call.now - call.at) / 1000).toFixed(1)} s: ${call.sql.replace(/\s+/g, ' ')}`);
+      // And the builds, drops, and cancels that led to it.
+      const builds = await Promise.race([buildLog(page), new Promise<null>((done) => setTimeout(() => done(null), 10_000))]).catch(() => null);
+      for (const call of (builds ?? []).slice(-16)) console.log(`    ${(call.at / 1000).toFixed(2)} s  ${call.what}${call.id !== undefined && !call.what.startsWith('cancel') ? ` #${call.id}` : ''}${call.done ? ` → ${call.outcome} at ${(call.done / 1000).toFixed(2)} s` : ' (no answer)'}`);
+      throw new Error(`turn ${turn + 1} (${line}) never ended: the page stopped answering`);
     }
-    await page.waitForTimeout(Math.floor(next() * pace));
-    if (watch) {
-      const w = watch as { full: number; from: number };
-      measured++;
-      const landed = (await marksSince(page, 'tycho:sorted', w.from))[0];
-      const end = landed ?? (await pageNow(page));
-      const drawn = await page.evaluate(
-        ({ from, to }) => {
-          const samples = (globalThis as unknown as { __samples: [number, number][] }).__samples.filter(([t]) => t > from && t <= to);
-          return { frames: samples.length, fewest: Math.min(...samples.map(([, n]) => n)) };
-        },
-        { from: w.from, to: end },
-      );
-      if (drawn.frames === 0 || drawn.fewest >= w.full * 0.9) whole++;
-      else short.push(`turn ${turn + 1} (${line}): ${drawn.fewest} of ${w.full} cells`);
-    }
-    const loose = await namedLoose(page);
-    run.loose.push(...loose);
-    const said = await notice(page);
-    console.log(`  ${turn + 1}. ${view.name}: ${line}${said ? ` · notice: ${said.slice(0, 100)}` : ''}${loose.length ? ` · not compressed: ${loose.join(', ')}` : ''} (at ${(at / 1000).toFixed(2)} s)`);
   }
   check('I7 every sort asked on the shown view kept its rows until it landed', short.length === 0, `${whole} of ${measured} whole${short.length ? `; ${short.slice(0, 3).join('; ')}` : ''}`);
   await settle(page);

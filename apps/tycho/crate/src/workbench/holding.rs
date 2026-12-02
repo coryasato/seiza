@@ -370,9 +370,31 @@ impl Workbench {
                         }),
                     )
                 });
+                // Rows asked with a sort: their index and built copy, held
+                // until they land, or parked once the copy failed or stopped.
+                let mut waiting = self
+                    .view_parts(*id)
+                    .map(|(table, _)| table.read(cx).delegate().waiting_tables())
+                    .unwrap_or_default();
+                let landing = self
+                    .views()
+                    .and_then(|views| views.get(*id))
+                    .and_then(|slot| slot.payload.parked.as_ref())
+                    .and_then(|parked| parked.landing.as_ref());
+                if let Some(crate::table::Built {
+                    over: crate::table::Over::Rows(Some(filter)),
+                    ..
+                }) = landing
+                    && !waiting.iter().any(|table| table == filter.table())
+                {
+                    waiting.push(filter.table().to_owned());
+                }
                 serde_json::json!({
                     "id": id,
                     "index": stamp.index,
+                    "waiting": waiting,
+                    // Built while it was parked: held until it's shown.
+                    "finished": stamp.finished,
                     "copy": rows.as_ref().and_then(|(_, _, copy, _)| copy.clone()),
                     "building": rows.as_ref().and_then(|(.., building)| building.clone()),
                     "groups": stamp.groups,

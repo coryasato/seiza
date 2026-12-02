@@ -68,6 +68,10 @@ export interface Task {
 export interface Built {
   id: number;
   index: string | null;
+  /** A parked view's filter's index, built and held until it's shown. */
+  finished: string | null;
+  /** Rows asked with a sort: their index, held until they land with its copy. */
+  waiting: string[];
   /** Its sort's copy once built: two views reading one name it alike. */
   copy: string | null;
   /** Its sort's copy while it builds or waits its turn. */
@@ -85,7 +89,7 @@ export interface Listed {
   size?: string | null;
 }
 export type CheckGlobal = {
-  __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array> };
+  __tychoBridge?: { query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array> };
   __tychoView?: { source: { name: string }; columns: { name: string }[]; sort?: { column: string; direction?: string } | null; filters?: unknown[] } | null;
   __tychoViews?: { views: Listed[]; tasks: Task[] };
   __tychoWorkbench?: { status?: string | null; notice?: { text?: string } | string | null; ingest?: string | null };
@@ -106,6 +110,8 @@ export interface Call {
   id?: number;
   done?: number;
   outcome?: string;
+  /** The statement's start, for a table no view names. */
+  sql?: string;
 }
 
 export type Check = (what: string, ok: boolean, detail: string) => void;
@@ -241,8 +247,17 @@ export async function stopTask(page: Page, id: number): Promise<boolean> {
     () => false,
   );
   if (!there) return false;
-  await stop.click();
-  return true;
+  // The task can leave the list between its Stop's drawing and the press;
+  // a Stop still drawn that can't be pressed (covered, disabled) is a
+  // fault, not a skip. (One listed stopping draws none.)
+  const pressed = await stop.click({ timeout: 3000 }).then(
+    () => true,
+    () => false,
+  );
+  if (!pressed && (await stop.count()) > 0) {
+    throw new Error(`task ${id}'s Stop is drawn and can't be pressed`);
+  }
+  return pressed;
 }
 /** A header's arrow drawn whole on the canvas, at the page's pixels. */
 export async function arrows(page: Page): Promise<{ name: string; x: number; y: number }[]> {
@@ -269,19 +284,27 @@ export function rng(seed: number): () => number {
 /** DuckDB's counted memory (the budget's figure) read every 250 ms until
  *  stopped: its highest, and when. A reading sent during a build waits for
  *  one of its slices; a build's commit holds every reading for a moment. */
-export function watchMemory(page: Page): () => Promise<{ most: number; at: number; readings: number }> {
+export function watchMemory(page: Page): () => Promise<{ most: number; at: number; readings: number; pageAt: number }> {
   let going = true;
   let most = 0;
   let at = 0;
+  // The page's clock as the highest was sent, to match the build log's.
+  let pageAt = 0;
   let readings = 0;
   const start = Date.now();
   const loop = (async () => {
     while (going) {
       const sent = Date.now();
+      // The page's clock as it's sent: a reading during a build waits for
+      // one of its slices, and its answer can come seconds later.
+      const sentAt = await page.evaluate(() => performance.now()).catch(() => 0);
       const counted = Number(await read(page, `SELECT (${MEMORY_SQL}) // 1048576`).catch(() => 'NaN'));
       if (Number.isFinite(counted)) {
         readings++;
-        if (counted > most) [most, at] = [counted, (Date.now() - start) / 1000];
+        if (counted > most) {
+          [most, at] = [counted, (Date.now() - start) / 1000];
+          pageAt = sentAt;
+        }
       }
       const wait = 250 - (Date.now() - sent);
       if (wait > 0) await new Promise((done) => setTimeout(done, wait));
@@ -290,28 +313,38 @@ export function watchMemory(page: Page): () => Promise<{ most: number; at: numbe
   return async () => {
     going = false;
     await loop;
-    return { most, at, readings };
+    return { most, at, readings, pageAt };
   };
 }
 
 /** Every `CREATE`, `DROP`, and cancel the app sends, with when it answered
  *  and how, into `__builds` (an init script). */
 export function logBuilds(): void {
-  type Call = { at: number; what: string; id?: number; done?: number; outcome?: string };
-  const g = globalThis as unknown as { __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array>; cancel(id: number): void }; __builds: Call[] };
+  type Call = { at: number; what: string; id?: number; done?: number; outcome?: string; sql?: string };
+  const g = globalThis as unknown as { __tychoBridge?: { query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array>; cancel(id: number): void }; __builds: Call[]; __inflight: Map<number, { at: number; sql: string }> };
   g.__builds = [];
+  // Every query out, built or not: a page waiting on DuckDB names it.
+  g.__inflight = new Map();
   let bridge: unknown;
   Object.defineProperty(globalThis, '__tychoBridge', {
     configurable: true,
     get: () => bridge,
     set(given: NonNullable<typeof g.__tychoBridge>) {
       const { query, cancel } = given;
-      given.query = (sql, id) => {
+      given.query = (...args) => {
+        const [sql, id] = args;
+        const out = { at: performance.now(), sql: sql.slice(0, 300) };
+        g.__inflight.set(id, out);
+        const settled = (answer: Promise<Uint8Array>) => {
+          const gone = () => g.__inflight.get(id) === out && g.__inflight.delete(id);
+          answer.then(gone, gone);
+          return answer;
+        };
         const built = /^(CREATE TABLE tycho_view\.\S+|DROP TABLE IF EXISTS tycho_view\.\S+)/.exec(sql)?.[1];
-        if (!built) return query.call(given, sql, id);
-        const call: Call = { at: performance.now(), what: built.replace(' IF EXISTS', '').replace('tycho_view.', ''), id };
+        if (!built) return settled(query.apply(given, args));
+        const call: Call = { at: performance.now(), what: built.replace(' IF EXISTS', '').replace('tycho_view.', ''), id, sql: sql.slice(0, 240) };
         g.__builds.push(call);
-        const answer = query.call(given, sql, id);
+        const answer = settled(query.apply(given, args));
         answer.then(
           () => ((call.done = performance.now()), (call.outcome = 'ok')),
           (error: unknown) => ((call.done = performance.now()), (call.outcome = String((error as Error)?.message ?? error).slice(0, 80))),
@@ -433,7 +466,7 @@ export async function namedLoose(page: Page): Promise<string[]> {
   const named = await page.evaluate(() => {
     const g = globalThis as CheckGlobal;
     const busy = new Set(g.__tychoViews!.tasks.map((task) => task.view));
-    return g.__tychoBuilt!.views.filter((view) => !busy.has(view.id)).flatMap((view) => [view.copy, view.index, view.groups]).filter((name): name is string => !!name);
+    return g.__tychoBuilt!.views.filter((view) => !busy.has(view.id)).flatMap((view) => [view.copy, view.index, view.finished, ...view.waiting, view.groups]).filter((name): name is string => !!name);
   });
   const found: string[] = [];
   for (const table of new Set(named)) {
@@ -456,10 +489,18 @@ export async function checkSizes(page: Page, check: Check, least = 0): Promise<v
   const copies = [...new Set(built.map((view) => view.copy).filter((copy): copy is string => !!copy))];
   const said = copies.map((copy) => {
     const readers = listed.filter((view) => of(view.id)?.copy === copy);
-    const others = readers.slice(1).filter((view) => !of(view.id)?.index && view.size);
+    // A reader with a table of its own says its size, not the copy's.
+    const others = readers.slice(1).filter((view) => !of(view.id)?.index && !of(view.id)?.finished && !of(view.id)?.waiting?.length && view.size);
     return { table: copy.replace(/^tycho_view\./, ''), sizes: readers.map((view) => view.size ?? null), first: readers[0]?.size ?? null, others: others.length };
   });
-  const indexes = listed.filter((view) => of(view.id)?.index).map((view) => ({ table: of(view.id)!.index!.replace(/^tycho_view\./, ''), sizes: [view.size ?? null], first: view.size ?? null, others: 0 }));
+  // Every other table a view holds: its index, one finished while parked,
+  // rows waiting to land. Each one's view says a size.
+  const indexes = listed.flatMap((view) => {
+    const held = of(view.id);
+    return [held?.index, held?.finished, ...(held?.waiting ?? [])]
+      .filter((name): name is string => !!name && name !== held?.copy)
+      .map((name) => ({ table: name.replace(/^tycho_view\./, ''), sizes: [view.size ?? null], first: view.size ?? null, others: 0 }));
+  });
   const all = [...said, ...indexes];
   // The list says a size from 1 MiB: a table under it (its blocks, 256 KiB
   // each, counted) has none to say.
@@ -483,11 +524,21 @@ export async function checkHeld(page: Page, check: Check): Promise<void> {
   const open = await openTables(page);
   const built = await builtViews(page);
   const listed = await views(page);
-  const named = new Set(built.flatMap((view) => [view.index, view.copy, view.groups]).filter((name): name is string => !!name).map((name) => name.replace(/^tycho_view\./, '')));
-  for (const view of built) console.log(`  view ${view.id}: sort ${view.sort ?? 'none'}, copy ${view.copy ?? 'none'}, index ${view.index ?? 'none'}, groups ${view.groups ?? 'none'}`);
+  const named = new Set(built.flatMap((view) => [view.index, view.finished, ...view.waiting, view.copy, view.groups]).filter((name): name is string => !!name).map((name) => name.replace(/^tycho_view\./, '')));
+  for (const view of built) console.log(`  view ${view.id}: sort ${view.sort ?? 'none'}, copy ${view.copy ?? 'none'}, index ${view.index ?? 'none'}${view.finished ? `, held parked ${view.finished}` : ''}${view.waiting.length ? `, rows waiting ${view.waiting.join(' and ')}` : ''}, groups ${view.groups ?? 'none'}`);
   console.log(`  tycho_view: ${open.join(', ') || 'none'}`);
   const strays = open.filter((table) => !named.has(table));
   const missing = [...named].filter((table) => !open.includes(table));
+  if (strays.length) {
+    // Where each came from: the views by name, and its builds and drops.
+    console.log(`  views: ${listed.map((view) => `${view.id} ${view.name}`).join('; ')}`);
+    const log = await buildLog(page);
+    for (const table of strays) {
+      for (const call of log.filter((call) => call.what.endsWith(` ${table}`) || (call.what.startsWith('cancel') && log.some((other) => other.id === call.id && other.what.endsWith(` ${table}`))))) {
+        console.log(`    ${(call.at / 1000).toFixed(2)} s  ${call.what}${call.done ? ` → ${call.outcome} at ${(call.done / 1000).toFixed(2)} s` : ''}${call.sql ? `\n      ${call.sql.replace(/\s+/g, ' ')}` : ''}`);
+      }
+    }
+  }
   check('I3 every table in tycho_view is one a view names, and every one named is there', strays.length === 0 && missing.length === 0, `${strays.length ? `strays ${strays.join(', ')}` : ''}${missing.length ? ` missing ${missing.join(', ')}` : ''}`.trim());
   const rows = new Set(listed.filter((view) => view.kind !== 'group').map((view) => view.id));
   const uncopied = built.filter((view) => rows.has(view.id) && view.sort && !view.copy);
@@ -501,8 +552,16 @@ export async function checkHeld(page: Page, check: Check): Promise<void> {
   // On ×3, what the tables hold is no more than what they are.
   const source = await page.evaluate(() => (globalThis as CheckGlobal).__tychoView?.source.name ?? '');
   if (source === 'asteroids-x3.parquet') {
-    const copies = new Set(built.map((view) => view.copy).filter(Boolean)).size;
-    const others = new Set(built.flatMap((view) => [view.index, view.groups]).filter(Boolean)).size;
+    const copied = new Set(built.map((view) => view.copy).filter((name): name is string => !!name));
+    const other = new Set(built.flatMap((view) => [view.index, view.finished, view.groups]).filter((name): name is string => !!name));
+    // Rows waiting to land hold an index (one column, its rows' numbers)
+    // and, once built, their copy (every column).
+    for (const table of new Set(built.flatMap((view) => view.waiting))) {
+      const name = table.replace(/^tycho_view\./, '');
+      const columns = Number(await read(page, `SELECT count(*) FROM duckdb_columns() WHERE database_name = 'tycho_view' AND table_name = '${name}'`));
+      (columns > 1 ? copied : other).add(table);
+    }
+    const [copies, others] = [copied.size, other.size];
     const tables = Number(await read(page, TABLES_BYTES));
     const most = (copies * X3_COPY_MIB + others * X3_OTHER_MIB + 16) * MIB;
     check("I4 the in-memory tables are no more than the views' tables", tables <= most, `${Math.round(tables / MIB)} MiB for ${copies} cop${copies === 1 ? 'y' : 'ies'} and ${others} other table(s), at most ${Math.round(most / MIB)}`);

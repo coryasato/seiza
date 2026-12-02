@@ -81,7 +81,7 @@ interface Outcome {
 
 type CheckGlobal = {
   __tychoBridge?: {
-    query(sql: string, id: number): Promise<Uint8Array>;
+    query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array>;
     registerFile(name: string, source: File | string): Promise<unknown>;
   };
   __lockCalls?: Call[];
@@ -102,13 +102,14 @@ function wrapBridge(failLoad: boolean): void {
     get: () => bridge,
     set(given: NonNullable<CheckGlobal['__tychoBridge']>) {
       const { query, registerFile } = given;
-      given.query = async (sql, id) => {
+      given.query = async (...args) => {
+        const [sql] = args;
         g.__lockCalls!.push({ at: performance.now(), kind: 'query', what: sql });
         if (sql === 'LOAD parquet' && g.__lockFailLoad) {
           await new Promise((resolve) => setTimeout(resolve, 2000));
           throw new Error('LOAD parquet failed on purpose (the lockdown check)');
         }
-        return query.call(given, sql, id);
+        return query.apply(given, args);
       };
       given.registerFile = (name, source) => {
         g.__lockCalls!.push({ at: performance.now(), kind: 'register', what: name });

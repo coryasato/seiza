@@ -427,6 +427,29 @@ impl<R: Runner> Rows<R> {
         self.query.sorting() || self.building_copy().is_some()
     }
 
+    /// Rows asked with a sort, held until they land: their index, and their
+    /// copy once it's built (`__tychoBuilt`'s `waiting`, while measuring;
+    /// a copy still building is `building_copy`).
+    pub fn waiting_tables(&self) -> Vec<String> {
+        let asked = self.asked.borrow();
+        let Some(asked) = asked.as_ref() else {
+            return Vec::new();
+        };
+        let Over::Rows(filter) = &asked.over else {
+            return Vec::new();
+        };
+        let copy = asked
+            .prepared
+            .as_ref()
+            .filter(|prepared| prepared.is_built())
+            .map(|prepared| prepared.table().to_owned());
+        filter
+            .iter()
+            .map(|filter| filter.table().to_owned())
+            .chain(copy)
+            .collect()
+    }
+
     /// The table of the copy asked off the table, while it builds.
     pub fn building_copy(&self) -> Option<String> {
         self.asked
