@@ -481,6 +481,30 @@ impl Log {
         sort: &crate::filter::SortView,
         before: Option<&crate::filter::SortView>,
     ) -> Option<u32> {
+        self.sort_ended(sort, before, &Reply::Answer(STOPPED.into()))
+    }
+
+    /// The sort `sort`, which the current entry has, couldn't be built
+    /// (its copy failed, or was refused at its admission): the entry that
+    /// asked for it is a refusal, `why`, as [`Log::failed`]'s are, the
+    /// rest as [`Log::sort_stopped`] keeps them.
+    pub fn sort_failed(
+        &mut self,
+        sort: &crate::filter::SortView,
+        before: Option<&crate::filter::SortView>,
+        why: &str,
+    ) -> Option<u32> {
+        self.sort_ended(sort, before, &Reply::Error(why.to_owned()))
+    }
+
+    /// [`Log::sort_stopped`] and [`Log::sort_failed`]: the entry that
+    /// asked for `sort` ends with `reply`.
+    fn sort_ended(
+        &mut self,
+        sort: &crate::filter::SortView,
+        before: Option<&crate::filter::SortView>,
+        reply: &Reply,
+    ) -> Option<u32> {
         let mut at = self.current_index();
         let mut chain = Vec::new();
         while let Some(index) = at
@@ -506,7 +530,7 @@ impl Log {
             return None;
         }
         let id = self.entries[asked].id;
-        self.stopped(&[id]);
+        self.ended(&[id], reply);
         Some(id)
     }
 
@@ -1407,6 +1431,48 @@ mod tests {
             direction: Direction::Asc,
         };
         assert_eq!(log.sort_stopped(&other, Some(&before)), None);
+    }
+
+    #[test]
+    fn a_sort_whose_copy_failed_is_a_refusal() {
+        use crate::filter::Direction;
+
+        let mut log = Log::default();
+        let open = file();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        let mut by_place = open.clone();
+        by_place.set_sort(Some((2, Direction::Asc)));
+        let place = log.step(
+            Some("sort place".into()),
+            "Sort by place".into(),
+            Reply::of(&by_place),
+            Origin::Typed,
+            1.0,
+            by_place.view(),
+        );
+        let mut by_mag = by_place.clone();
+        by_mag.set_sort(Some((1, Direction::Desc)));
+        let mag = log.step(
+            Some("sort mag desc".into()),
+            "Sort by mag, largest first".into(),
+            Reply::of(&by_mag),
+            Origin::Typed,
+            2.0,
+            by_mag.view(),
+        );
+        let failed = by_mag.view().sort.unwrap();
+        let before = by_place.view().sort.unwrap();
+        assert_eq!(
+            log.sort_failed(&failed, Some(&before), "no room"),
+            Some(mag)
+        );
+        let entries = log.view().entries;
+        assert_eq!(entries[2].reply, "no room");
+        assert_eq!(entries[2].reply_kind, "error");
+        assert!(!entries[2].back);
+        // The current entry is the sort the rows show, so `undo` never asks
+        // for the failed copy again.
+        assert_eq!(log.current_id(), Some(place));
     }
 
     #[test]

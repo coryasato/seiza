@@ -671,3 +671,11 @@ No results note: Tycho records no measurements. The wasm's size is in PLAN's evi
 - **Three of the four faults were one fact about the table: it tells the source its sort again only once an update ends.** A filter's rows replaced before their copy was built were refused there and the sort cleared; the first landing written dropped its prepared copy at the end of the update, so the table's own ask after it found nothing and cleared the sort too (the native test caught it); and a flag cleared on every source sort was cleared by that ask. Anything that must hold until the table asks again has to be held by the view, not the caller.
 - **A sort asked back to the order on screen never reached the source.** The table's `set_sort` does nothing for an order it has, so the ask for the sort in between lived on and landed later. The give-up belongs where the controller's sort meets the table (`table::sort_to`), not in the source.
 - **Making the table's source generic over the engine's runner moved the four cases from the browser to native tests.** A fake engine that holds a copy's `CREATE` until the test releases it, under a real tall table, is enough to replay each in order.
+
+## M18 part C: the chips, in the DOM (2026-12-02)
+
+No results note: Tycho records no measurements. The decisions in `docs/DECISIONS.md`, "Scope", 2026-12-02.
+
+**Surprises:**
+- **A fit that only steps back on a resize never steps forward on one.** The first `useFit` measured overflow after each render and widened on the ResizeObserver, so a narrowed window, which renders nothing, left the row clipped (overflow 122 px at 1280) until something else re-rendered. The observer has to measure both ways.
+- **The ring couldn't follow the task.** A sort's task exists only after its hold, and a view sharing a copy has none of its own, so the chip times its own wait.

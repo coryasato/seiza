@@ -251,6 +251,10 @@ export interface Tools {
   /** A filter's index is being built: `shown` still counts the rows
    *  before it. */
   counting: boolean;
+  /** The rows on screen are of filters no longer asked (one removed, or
+   *  all cleared) while the rows asked build: no filter's chip waits, so
+   *  the Filter control carries the ring alone. */
+  rebuilding: boolean;
   /** Why the file can't be sorted, if it can't. */
   unsortable: string | null;
   /** A grouped view's chips and words; null in a view of rows. */
@@ -472,7 +476,7 @@ export const INITIAL: FrameState = {
   answer: null,
   active: null,
   columns: [],
-  tools: { filters: [], sort: null, shown: null, counting: false, unsortable: null, grouped: null },
+  tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null },
   find: { term: null, text: null, error: false, stepping: false, landed: false, opens: 0 },
   profiles: [],
   nullShares: {},

@@ -2604,9 +2604,10 @@ impl Workbench {
                     // Its index built, only its sort's copy to come: the
                     // count is known, its chips still wait.
                     tools.counting = self.counting_now();
-                    if let Some(sort) = &mut tools.sort {
-                        sort.waiting = crate::table::sort_waits(table.read(cx));
-                    }
+                    // An arrow's sort is the table's until it lands: the
+                    // chip names the sort asked, not the controller's.
+                    let (sort, waiting) = crate::table::sort_chip(table.read(cx), view.sort());
+                    tools.sort = crate::frame::SortFacts::of(view, sort, waiting);
                     if let Some(grouped) = &mut tools.grouped {
                         self.grouped_tools(grouped, view, table.read(cx));
                     }
@@ -3841,6 +3842,18 @@ impl Workbench {
     /// on screen), and the controller takes the table's sort.
     #[cfg(target_family = "wasm")]
     pub(super) fn sort_given_back(&mut self, table: &Entity<RowTable>, cx: &mut Context<Self>) {
+        self.sort_ended(table, None, cx);
+    }
+
+    /// [`Self::sort_given_back`], the step said stopped, or with `failed`
+    /// a refusal in those words (its copy couldn't be built).
+    #[cfg(target_family = "wasm")]
+    pub(super) fn sort_ended(
+        &mut self,
+        table: &Entity<RowTable>,
+        failed: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let Load::Open { view, .. } = &mut self.load else {
             return;
         };
@@ -3856,7 +3869,10 @@ impl Workbench {
         if let Some(asked) = asked
             && Some(&asked) != before.as_ref()
         {
-            self.log.sort_stopped(&asked, before.as_ref());
+            match failed {
+                Some(why) => self.log.sort_failed(&asked, before.as_ref(), why),
+                None => self.log.sort_stopped(&asked, before.as_ref()),
+            };
         }
         // The stopped step was current (an action's other steps with it):
         // the view goes back to the entry before it, as a failed filter's
@@ -3911,6 +3927,15 @@ impl Workbench {
             if filtering.copying {
                 parked.table.read(cx).delegate().forget_asked();
             }
+            // Its rows' copy in already (built or failed): they never
+            // come, and their index goes, however they were asked.
+            if let Some(index) = parked
+                .landing
+                .take()
+                .and_then(crate::table::Built::unlanded)
+            {
+                parked.table.read(cx).delegate().view().discard(index);
+            }
             // Asked by `undo` or the way back alone: the log's current
             // entry is what it asked, so it's built again when shown.
             if !filtering
@@ -3923,14 +3948,6 @@ impl Workbench {
                 self.publish_views();
                 cx.notify();
                 return;
-            }
-            // Its rows' copy in already: they never come.
-            if let Some(index) = parked
-                .landing
-                .take()
-                .and_then(crate::table::Built::unlanded)
-            {
-                parked.table.read(cx).delegate().view().discard(index);
             }
             parked.view.set_filters(parked.rows_applied.clone());
             let ids = |wanted: Asked| -> Vec<u32> {
@@ -4107,7 +4124,8 @@ impl Workbench {
     /// view's rows asked with one as it's shown: the table takes the sort
     /// (and the rows) in one update, its `Sorted` taking an arrow's into
     /// the controller and the log; a copy that failed keeps the rows on
-    /// screen with the sort they have, said in the frame's line.
+    /// screen with the sort they have, said in the frame's line, and the
+    /// step that asked for it a refusal in the log (`Log::sort_failed`).
     #[cfg(target_family = "wasm")]
     pub(super) fn land_shown(
         &mut self,
@@ -4148,9 +4166,14 @@ impl Workbench {
         // Shown, its `Sorted` carries a landing to the controller.
         table.read(cx).delegate().take_landed();
         let after = table.read(cx).sort().to_vec();
-        // No `Sorted` comes (the table's sort is as it was): the controller
-        // takes it here, as the log has the step already.
-        if let Load::Open { view, .. } = &mut self.load
+        if let (Over::InView, Some(message)) = (&built.over, &failed) {
+            // The rows keep the sort they show; the step that asked for the
+            // one that failed is a refusal, so `undo` never asks it again.
+            let why = format!("Couldn't sort: {}.", refusal_words(message));
+            self.sort_ended(table, Some(&why), cx);
+        } else if let Load::Open { view, .. } = &mut self.load
+            // No `Sorted` comes (the table's sort is as it was): the
+            // controller takes it here, as the log has the step already.
             && after == before
             && view.sort_keys() != after
         {

@@ -90,6 +90,10 @@ pub struct Tools {
     /// A filter's index is being built: `filters` are the ones asked for,
     /// and `shown` still counts the rows of the ones before them.
     pub counting: bool,
+    /// The rows on screen are of filters no longer asked (one removed, or
+    /// all cleared) while the rows asked build, so no filter's chip
+    /// waits: the Filter control carries the ring alone.
+    pub rebuilding: bool,
     /// Why the file can't be sorted, if it can't: no arrow, and the
     /// editor says so.
     pub unsortable: Option<String>,
@@ -221,6 +225,24 @@ pub struct SortFacts {
     pub waiting: bool,
 }
 
+impl SortFacts {
+    /// `sort` on `view`'s columns, in its column's words; none for none.
+    pub fn of(
+        view: &crate::view::Controller,
+        sort: Option<(usize, crate::filter::Direction)>,
+        waiting: bool,
+    ) -> Option<Self> {
+        let (column, direction) = sort?;
+        let info = view.columns().get(column)?;
+        Some(Self {
+            column,
+            direction: direction.as_str(),
+            words: crate::filter::Kind::of(info).order_words(direction),
+            waiting,
+        })
+    }
+}
+
 impl Tools {
     /// What `view` holds, `shown` its rows in view under the filters
     /// applied; `building` the filters the rows on screen show while the
@@ -247,7 +269,7 @@ impl Tools {
                 .map(crate::command::value_written)
                 .collect()
         };
-        let filters = view
+        let filters: Vec<FilterFacts> = view
             .filters()
             .iter()
             .enumerate()
@@ -296,13 +318,10 @@ impl Tools {
                 })
             })
             .collect();
-        let sort = view.sort().map(|(column, direction)| SortFacts {
-            column,
-            direction: direction.as_str(),
-            words: Kind::of(&columns[column]).order_words(direction),
-            waiting: false,
-        });
+        let sort = SortFacts::of(view, view.sort(), false);
+        let rebuilding = building.is_some() && !filters.iter().any(|facts| facts.waiting);
         Self {
+            rebuilding,
             filters,
             sort,
             shown,
@@ -1405,10 +1424,24 @@ mod tests {
         assert!(tools.counting);
         let waiting: Vec<_> = tools.filters.iter().map(|facts| facts.waiting).collect();
         assert_eq!(waiting, [false, true]);
+        assert!(!tools.rebuilding);
         // Nothing building, nothing waits.
         let tools = Tools::of(&view, Some(18_691), None);
         assert!(!tools.counting);
+        assert!(!tools.rebuilding);
         assert!(tools.filters.iter().all(|facts| !facts.waiting));
+        // A filter removed (or all cleared) while the rows asked build:
+        // no chip asked them, so the control alone waits.
+        let both = view.filters().to_vec();
+        let mut fewer = self::view();
+        fewer
+            .add_filter(filter("mass_kg", Op::Ge, serde_json::json!(1000)))
+            .unwrap();
+        let tools = Tools::of(&fewer, Some(18_691), Some(&both));
+        assert!(tools.filters.iter().all(|facts| !facts.waiting));
+        assert!(tools.rebuilding);
+        let tools = Tools::of(&self::view(), Some(18_691), Some(&both));
+        assert!(tools.filters.is_empty() && tools.rebuilding);
     }
 
     #[test]

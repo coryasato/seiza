@@ -754,6 +754,23 @@ pub fn sort_waits<R: Runner>(table: &TallTableState<Rows<R>>) -> bool {
     }
 }
 
+/// The sort the toolbar's chip names, and whether it waits: a sort asked
+/// over the rows on screen while its copy builds, a header arrow's among
+/// them, which the controller (`controller`, its sort) hears of only as it
+/// lands; else the controller's.
+pub fn sort_chip<R: Runner>(
+    table: &TallTableState<Rows<R>>,
+    controller: Option<(usize, crate::filter::Direction)>,
+) -> (Option<(usize, crate::filter::Direction)>, bool) {
+    if let Some((Some(key), Over::InView)) = table.delegate().asked() {
+        return (
+            Some((key.column, crate::filter::Direction::of(key.direction))),
+            true,
+        );
+    }
+    (controller, controller.is_some() && sort_waits(table))
+}
+
 /// An asked sort's copy came out (`built`, as [`Rows::on_built`] told it):
 /// the table takes it in one update, and with rows asked, those rows
 /// first (`replace_rows`, which asks the sort again and finds its copy
@@ -930,6 +947,22 @@ pub fn settle(table: &mut RowTable, cx: &mut gpui_kit::Context<RowTable>) {
         cx,
     );
     debug_assert!(drawn, "the sort's icons are embedded");
+    // The sorted column's arrow in the accent, as Headers A draws it; the
+    // others the table's own (the header's text color, half at rest). Read
+    // from the token file every frame, so a theme change follows.
+    table.set_sort_colors(
+        seiza_tall_table::SortColors::new(
+            sorted_arrow,
+            |theme| theme.table_head_foreground,
+            |theme| theme.table_head_foreground.opacity(0.5),
+        ),
+        cx,
+    );
+}
+
+/// The sorted column's arrow: the theme's accent (`--accent`).
+fn sorted_arrow(theme: &Theme) -> Hsla {
+    Hsla::from(crate::theme::tokens(theme.is_dark()).accent)
 }
 
 /// The popover's foot, as the Popover board draws it: one row, "Focus row
@@ -1397,6 +1430,39 @@ mod tests {
                 .unwrap()
                 .unwrap()
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_sort_chip_names_an_arrows_sort_while_its_copy_builds(cx: &mut TestAppContext) {
+        use crate::filter::Direction;
+        let bench = bench(cx, 9);
+        let chip = |controller, cx: &mut TestAppContext| {
+            bench
+                .table
+                .read_with(cx, |table, _| super::sort_chip(table, controller))
+        };
+        // An arrow's press on an unsorted view: the controller has no sort
+        // until it lands, and the chip names the one asked.
+        let asked = bench
+            .table
+            .update(cx, |table, cx| table.set_sort(vec![BY_MASS()], cx));
+        assert_eq!(asked.unwrap_err().message, SORT_ASKED);
+        cx.run_until_parked();
+        assert_eq!(chip(None, cx), (Some((1, Direction::Desc)), true));
+        // Under another sort, the asked one still, not the controller's.
+        assert_eq!(
+            chip(Some((0, Direction::Asc)), cx),
+            (Some((1, Direction::Desc)), true)
+        );
+        bench.fake.release(100);
+        cx.run_until_parked();
+        bench.land_told(cx);
+        // Landed: the controller's, at rest.
+        assert_eq!(
+            chip(Some((1, Direction::Desc)), cx),
+            (Some((1, Direction::Desc)), false)
+        );
+        assert_eq!(chip(None, cx), (None, false));
     }
 
     #[gpui_kit::test]

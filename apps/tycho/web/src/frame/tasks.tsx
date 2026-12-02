@@ -15,8 +15,9 @@
  *   placeholder rows show through, the task on the haze; Stop closes the
  *   view. Its row in the views list shows a ring (`views.tsx`).
  * - **A sort's copy and a filter's index** are tasks too (`making` false):
- *   their view isn't new, so no haze; its row's ring, and the top bar's
- *   list, where a sort's Stop clears it (a filter's index has no Stop).
+ *   their view isn't new, so no haze; its row's ring, the chip that asked
+ *   its own (the toolbar's, `useShownAfter`), and the top bar's list,
+ *   where Stop gives back what the rows show, as the chip's × does.
  *   One stopped while DuckDB builds it stays in the list, stopping, until
  *   DuckDB answers the cancel: the next waits for it, and says so.
  * - **The top bar's button** (`TasksButton`, Task 3), there only while a
@@ -53,6 +54,31 @@ export function useShownTasks(tasks: TaskFacts[]): TaskFacts[] {
     return () => clearTimeout(timer);
   });
   return tasks.filter((task) => now - seen.get(task.id)! >= SHOWN_AFTER);
+}
+
+/** When the page first saw each chip's wait on, by its name, and whose
+ *  it was (the view's id). */
+const waits = new Map<string, { whose: string; since: number }>();
+
+/** Whether the wait `name` (`filter`, `sort`) of `whose` (the shown
+ *  view) has been on for `SHOWN_AFTER`: a chip's wait drawn as a task is
+ *  (Task 2), so a quick sort or filter never flashes its ring. Kept by
+ *  name, so every place that draws it (the control, the filters' list
+ *  opened meanwhile) draws it from the same moment; another view's wait
+ *  starts its own. */
+export function useShownAfter(name: string, whose: string, on: boolean): boolean {
+  const [, redraw] = useState(0);
+  const now = typeof performance === 'undefined' ? 0 : performance.now();
+  const wait = waits.get(name);
+  if (!on) waits.delete(name);
+  else if (wait?.whose !== whose) waits.set(name, { whose, since: now });
+  const left = on ? waits.get(name)!.since + SHOWN_AFTER - now : null;
+  useEffect(() => {
+    if (left === null || left <= 0) return;
+    const timer = setTimeout(() => redraw((n) => n + 1), left + 1);
+    return () => clearTimeout(timer);
+  });
+  return left !== null && left <= 0;
 }
 
 /** The views whose rows a task is making (the app's `reading`), once

@@ -26,17 +26,27 @@
  * filters are the same list), no Columns, what it was made of, and its
  * groups; with filters of its own, "Show all 511 rows" (`rows all`) at its
  * right, before Find.
+ *
+ * A sort or a filter still building (Task 2; `docs/DECISIONS.md`, "Scope",
+ * 2026-12-01, the chips' wait): the rows stay as they were, and the chip
+ * that asked carries the ring in its icon's place once the wait is 0.4 s
+ * old (`useShownAfter`), the sort's label the asked sort "· sorting…" and
+ * the count "shown as they were until it answers", the filters' list the
+ * ring on the asking filter's row; its × stops the build (`stopChip`) and
+ * gives back what the rows show. The count is never cut: what's before it
+ * gives way first (`useFit`).
  */
 
 import { Drawer } from '@base-ui/react/drawer';
 import { Popover } from '@base-ui/react/popover';
 import { Select } from '@base-ui/react/select';
-import { createContext, Fragment, type ReactNode, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, Fragment, type ReactNode, type RefObject, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ShowHideList, SHOW_HIDE_POPUP } from './columns.tsx';
-import { act, appNow, askProfileFor, canvasKeys, closeFind, getFind, setLogOpen, setSheetTab, subscribeFind } from './core.ts';
+import { act, appNow, askProfileFor, canvasKeys, closeFind, getFind, setLogOpen, setSheetTab, stopChip, subscribeFind } from './core.ts';
 import { FindBar, FindButton, useFind } from './find.tsx';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
+import { Ring, useShownAfter } from './tasks.tsx';
 import type { ColumnFacts, ColumnType, Completion, FilterFacts, FrameState, Grouped, PanelProfile } from './state.ts';
 
 /** What the toolbar has open: the filters' list, the filter editor (on
@@ -84,7 +94,7 @@ const count = (n: number) => n.toLocaleString('en-US');
 
 /** "29,118 of 71,431 rows", or with nothing filtered "71,431 rows"; at a
  *  phone the rows in view alone. */
-function RowCount({ state, phone }: { state: FrameState; phone: boolean }) {
+function RowCount({ state, phone, note }: { state: FrameState; phone: boolean; note: boolean }) {
   const total = state.file?.rows ?? 0;
   const shown = state.tools.shown;
   // The filters asked for aren't counted yet: no count beside them that
@@ -96,20 +106,26 @@ function RowCount({ state, phone }: { state: FrameState; phone: boolean }) {
       </span>
     );
   return (
-    <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle tabular-nums">
-      <span className="text-foreground">{count(shown ?? total)}</span>
-      {shown === null || phone ? ' rows' : ` of ${count(total)} rows`}
-    </span>
+    <>
+      <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle tabular-nums">
+        <span className="text-foreground">{count(shown ?? total)}</span>
+        {shown === null || phone ? ' rows' : ` of ${count(total)} rows`}
+      </span>
+      {note && <SortNote />}
+    </>
   );
 }
 
+/** A sort's copy builds: the rows are in the order before it (Task 2).
+ *  Beside the count, never in it: the checks read the count's text. */
+const SortNote = () => <span data-count-note className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle">shown as they were until it answers</span>;
+
 /** A grouped view's count: "10 groups", or while its filters are built
  *  "Counting groups…"; and what it was made of before it, at a wide page. */
-function GroupCount({ state, grouped, phone }: { state: FrameState; grouped: Grouped; phone: boolean }) {
+function GroupCount({ state, grouped, note }: { state: FrameState; grouped: Grouped; note: boolean }) {
   const n = state.tools.shown ?? grouped.groups;
   return (
     <>
-      {grouped.from && !phone && <span className="shrink-0 pl-1 text-xs whitespace-nowrap text-foreground-subtle">{grouped.from}</span>}
       <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle tabular-nums">
         {grouped.reading ? (
           'Reading groups…'
@@ -121,13 +137,20 @@ function GroupCount({ state, grouped, phone }: { state: FrameState; grouped: Gro
           </>
         )}
       </span>
+      {note && !grouped.reading && !state.tools.counting && <SortNote />}
     </>
   );
 }
 
+/** What a grouped view was made from: "from All rows, 1 filter", the
+ *  last of the row to give way (the fit's last step). */
+function GroupFrom({ grouped }: { grouped: Grouped }) {
+  return grouped.from && <span data-from className="shrink-0 pl-1 text-xs whitespace-nowrap text-foreground-subtle">{grouped.from}</span>;
+}
+
 /** A grouped view's keys' and values' chips: what it is, not a control
  *  (Grouping 1). At a phone its keys' icon and how many. */
-function GroupChips({ grouped, phone }: { grouped: Grouped; phone: boolean }) {
+function GroupChips({ grouped, phone, cut }: { grouped: Grouped; phone: boolean; cut: boolean }) {
   const keys = grouped.keyCount;
   if (phone)
     return (
@@ -142,9 +165,9 @@ function GroupChips({ grouped, phone }: { grouped: Grouped; phone: boolean }) {
         <Icon name="group" size={13} />
         <span>Group: {grouped.keys}</span>
       </span>
-      <span data-values className={`flex h-[26px] shrink-0 items-center gap-1.5 rounded-md pr-[9px] pl-2 text-[12.5px] whitespace-nowrap ${ON}`}>
-        <Icon name="hash" size={13} />
-        <span>{grouped.values}</span>
+      <span data-values title={cut ? grouped.values : undefined} className={`flex h-[26px] items-center gap-1.5 rounded-md pr-[9px] pl-2 text-[12.5px] whitespace-nowrap ${cut ? 'min-w-[46px] shrink' : 'shrink-0'} ${ON}`}>
+        <Icon name="hash" size={13} className="shrink-0" />
+        <span className="min-w-0 truncate">{grouped.values}</span>
       </span>
     </>
   );
@@ -173,6 +196,9 @@ const CHIP = 'flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md text-
 const ON = 'bg-accent-tint text-accent';
 const OFF = 'border border-border text-foreground-muted hover:bg-surface-raised hover:text-foreground';
 
+/** The shown view's id, whose waits the chips draw. */
+const shownView = (state: FrameState) => String(state.views.find((view) => view.current)?.id ?? '');
+
 /** A sort's arrow as the chip writes it. */
 const arrow = (direction: 'asc' | 'desc') => (direction === 'asc' ? '↑' : '↓');
 
@@ -188,9 +214,16 @@ interface Control {
   aria: string;
   on: boolean;
   chevron?: boolean;
+  /** Its build is under way and drawn (past the task component's 0.4 s):
+   *  the ring in its icon's place (Task 2; the chips' wait, a). */
+  ring: boolean;
+  /** The sort's: asked, its copy still building, so its × stops it
+   *  (`stopChip('sort')`) and gives back the order on screen. */
+  waiting?: boolean;
 }
 
-function controls(state: FrameState): Control[] {
+/** `rings`: which control's wait is drawn, the filter's and the sort's. */
+function controls(state: FrameState, rings: { filter: boolean; sort: boolean } = { filter: false, sort: false }): Control[] {
   const { filters, sort } = state.tools;
   const hidden = state.columns.filter((column) => column.hidden).length;
   const sortName = sort && state.columns.find((column) => column.index === sort.column)?.name;
@@ -201,19 +234,33 @@ function controls(state: FrameState): Control[] {
           icon: 'filter',
           label: `Filters · ${count(filters.length)}`,
           short: count(filters.length),
-          aria: `${count(filters.length)} filter${filters.length === 1 ? '' : 's'}`,
+          aria: `${count(filters.length)} filter${filters.length === 1 ? '' : 's'}${rings.filter ? ', filtering' : ''}`,
           on: true,
           chevron: true,
+          ring: rings.filter,
         }
-      : { kind: 'filter', icon: 'filter', label: 'Filter', short: null, aria: 'Filter', on: false },
+      : { kind: 'filter', icon: 'filter', label: 'Filter', short: null, aria: rings.filter ? 'Filter, filtering' : 'Filter', on: false, ring: rings.filter },
     sort && sortName
-      ? { kind: 'sort', icon: 'sort', label: `${sortName} ${arrow(sort.direction)}`, short: '1', aria: `Sorted by ${sortName}, ${sort.words}`, on: true }
-      : { kind: 'sort', icon: 'sort', label: 'Sort', short: null, aria: 'Sort', on: false },
+      ? {
+          kind: 'sort',
+          icon: 'sort',
+          label: `${sortName} ${arrow(sort.direction)}${rings.sort ? ' · sorting…' : ''}`,
+          short: '1',
+          aria: `${sort.waiting ? 'Sorting' : 'Sorted'} by ${sortName}, ${sort.words}`,
+          on: true,
+          ring: rings.sort,
+          waiting: sort.waiting,
+        }
+      : { kind: 'sort', icon: 'sort', label: 'Sort', short: null, aria: 'Sort', on: false, ring: false },
     hidden
-      ? { kind: 'columns', icon: 'eyeoff', label: `${count(hidden)} hidden`, short: count(hidden), aria: `${count(hidden)} hidden column${hidden === 1 ? '' : 's'}`, on: true }
-      : { kind: 'columns', icon: 'columns', label: 'Columns', short: null, aria: 'Columns', on: false },
+      ? { kind: 'columns', icon: 'eyeoff', label: `${count(hidden)} hidden`, short: count(hidden), aria: `${count(hidden)} hidden column${hidden === 1 ? '' : 's'}`, on: true, ring: false }
+      : { kind: 'columns', icon: 'columns', label: 'Columns', short: null, aria: 'Columns', on: false, ring: false },
   ];
 }
+
+/** A control's icon, or its ring while its build is drawn: the ring keeps
+ *  the icon's place, so a build never widens the row. */
+const ControlIcon = ({ control }: { control: Control }) => (control.ring ? <Ring size={13} /> : <Icon name={control.icon} size={13} />);
 
 /** The kind a control opens: the filters' chip their list, Filter the
  *  editor. */
@@ -267,15 +314,17 @@ function Chip({ control, state, compact }: { control: Control; state: FrameState
           aria-label={control.aria}
           className={`${CHIP} h-full ${compact ? 'px-2 tabular-nums' : removable ? 'pr-1 pl-2' : control.chevron ? 'pr-1.5 pl-2' : 'pr-[9px] pl-2'}`}
         >
-          <Icon name={control.icon} size={13} />
+          <ControlIcon control={control} />
           {compact ? control.short && <span>{control.short}</span> : <span>{control.label}</span>}
           {control.chevron && !compact && <Icon name="chevd" size={11} />}
         </Popover.Trigger>
         {removable && (
           <button
             type="button"
-            aria-label="Remove the sort"
-            onClick={() => act('clear sort')}
+            aria-label={control.waiting ? 'Stop the sort' : 'Remove the sort'}
+            // While its copy builds, × gives back the sort the rows show
+            // (the chips' wait, c); at rest it clears the sort.
+            onClick={() => (control.waiting ? stopChip('sort') : act('clear sort'))}
             className="mr-[5px] flex size-[18px] cursor-pointer items-center justify-center rounded hover:bg-accent-tint"
           >
             <Icon name="x" size={11} />
@@ -334,6 +383,8 @@ function Inside({ current, state, phone }: { current: Open; state: FrameState; p
 function FilterList({ state, phone }: { state: FrameState; phone: boolean }) {
   const done = useDone();
   const { filters } = state.tools;
+  // The control's wait, by the same name and the same test.
+  const ring = useShownAfter('filter', shownView(state), state.tools.rebuilding || filters.some((filter) => filter.waiting));
   // The last filter removed: nothing left to list, and the table takes the
   // keys, as after any action that ends the list.
   useEffect(() => {
@@ -356,7 +407,7 @@ function FilterList({ state, phone }: { state: FrameState; phone: boolean }) {
       </div>
       <ul className="m-0 max-h-[min(320px,50dvh)] list-none overflow-y-auto px-1.5 py-1">
         {filters.map((filter, i) => (
-          <FilterRow key={`${i}:${filter.line}`} filter={filter} column={state.columns.find((column) => column.index === filter.column)} phone={phone} />
+          <FilterRow key={`${i}:${filter.line}`} filter={filter} column={state.columns.find((column) => column.index === filter.column)} phone={phone} ring={ring} />
         ))}
       </ul>
       <div className="border-t border-border p-1.5">
@@ -376,22 +427,27 @@ function FilterList({ state, phone }: { state: FrameState; phone: boolean }) {
 /** A filter's values as its words read them: `1 and 10`, `mb, mww`. */
 const spoken = (filter: FilterFacts) => (filter.op === 'between' ? filter.values.join(' and ') : filter.values.join(', '));
 
-function FilterRow({ filter, column, phone }: { filter: FilterFacts; column: ColumnFacts | undefined; phone: boolean }) {
+function FilterRow({ filter, column, phone, ring }: { filter: FilterFacts; column: ColumnFacts | undefined; phone: boolean; ring: boolean }) {
   if (!column) return null;
   const values = spoken(filter);
   // A group's rows compare a period of the column: `launch_date (year)`.
   const name = filter.period ? `${column.name} (${filter.period})` : column.name;
   return (
     <li className={`flex items-center gap-2 pr-0.5 pl-1.5 ${phone ? 'h-11' : 'h-8'}`}>
-      <Badge kind={column.type} />
+      {/* The filter that asked, while its build is drawn: the ring in its
+          badge's place (the chips' wait, a). */}
+      {ring && filter.waiting ? <Ring size={13} /> : <Badge kind={column.type} />}
       <span className="min-w-0 flex-1 truncate text-[12.5px]" title={`${name} ${filter.words}${values ? ` ${values}` : ''}`}>
         <span className="text-foreground">{name}</span> <span className="text-foreground-subtle">{filter.words}</span>
         {values && <span className="font-mono text-xs text-foreground"> {values}</span>}
       </span>
+      {ring && filter.waiting && <span className="shrink-0 text-[11.5px] whitespace-nowrap text-foreground-subtle">filtering…</span>}
       <button
         type="button"
-        aria-label={`Remove the filter: ${name} ${filter.words}${values ? ` ${values}` : ''}`}
-        onClick={() => act(filter.remove)}
+        aria-label={`${filter.waiting ? 'Stop the filter' : 'Remove the filter'}: ${name} ${filter.words}${values ? ` ${values}` : ''}`}
+        // While its rows build, × gives back the filters on screen (the
+        // chips' wait, c); at rest it removes this filter alone.
+        onClick={() => (filter.waiting ? stopChip('filter') : act(filter.remove))}
         className={`flex shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-foreground-subtle hover:bg-surface-raised hover:text-foreground ${phone ? 'size-9' : 'size-6'}`}
       >
         <Icon name="x" size={12} />
@@ -938,10 +994,61 @@ function IconControl({ control }: { control: Control }) {
       }}
       className={`${CHIP} h-[26px] px-2 tabular-nums ${control.on ? ON : OFF}`}
     >
-      <Icon name={control.icon} size={13} />
+      <ControlIcon control={control} />
       {control.short && <span>{control.short}</span>}
     </button>
   );
+}
+
+/**
+ * How far the toolbar has given way to keep its count whole (the chips'
+ * wait, b: `docs/DECISIONS.md`, "Scope", 2026-12-01), each step only when
+ * the one before still doesn't fit:
+ *
+ * 1. the sort's note after the count ("shown as they were…") goes;
+ * 2. the Filter and Sort controls take their icon form (find's);
+ * 3. the values' chip is cut with an ellipsis, down to its least;
+ * 4. "from All rows, 1 filter" goes.
+ *
+ * The count and Find never clip: they sit outside the box that does.
+ */
+const FIT_STEPS = 4;
+
+/** The fit's step for what the toolbar holds now (`key`, its words),
+ *  measured before it paints: the clipping box (`clip`) overflows, so
+ *  the next step is taken, and the row's width that step needed is kept
+ *  (`needs`), so the row widening past it steps back. Another `key`
+ *  starts again from the first. */
+function useFit(row: RefObject<HTMLElement | null>, clip: RefObject<HTMLElement | null>, key: string, on: boolean): number {
+  const [fit, setFit] = useState<{ key: string; step: number; needs: number[] }>({ key, step: 0, needs: [] });
+  const now = fit.key === key ? fit : { key, step: 0, needs: [] };
+  if (now !== fit) setFit(now);
+  useLayoutEffect(() => {
+    const box = clip.current;
+    const whole = row.current;
+    if (!on || !box || !whole || now.step >= FIT_STEPS) return;
+    const over = box.scrollWidth - box.clientWidth;
+    if (over > 1) setFit({ key, step: now.step + 1, needs: [...now.needs.slice(0, now.step), whole.clientWidth + over] });
+  });
+  useEffect(() => {
+    const whole = row.current;
+    if (!on || !whole) return;
+    // Narrower: the next step, if it overflows now; wider: the step
+    // before, once the row holds what that one needed.
+    const watch = new ResizeObserver(() =>
+      setFit((last) => {
+        const box = clip.current;
+        const over = box ? box.scrollWidth - box.clientWidth : 0;
+        if (over > 1 && last.step < FIT_STEPS) return { ...last, step: last.step + 1, needs: [...last.needs.slice(0, last.step), whole.clientWidth + over] };
+        let step = last.step;
+        for (let need = last.needs[step - 1]; step > 0 && need !== undefined && whole.clientWidth >= need; need = last.needs[step - 1]) step--;
+        return step === last.step ? last : { ...last, step };
+      }),
+    );
+    watch.observe(whole);
+    return () => watch.disconnect();
+  }, [on]);
+  return on ? now.step : 0;
 }
 
 /** The toolbar, while a file is open. */
@@ -958,19 +1065,35 @@ export function Toolbar({ state }: { state: FrameState }) {
   // Cmd/Ctrl+F with a popover or a sheet open: it closes, and find takes
   // focus.
   useEffect(() => subscribeFind(closeForFind), []);
-  if (!state.file) return null;
+  // Each chip's wait, drawn as a task is: past 0.4 s (Task 2).
+  const rings = {
+    filter: useShownAfter('filter', shownView(state), state.tools.rebuilding || state.tools.filters.some((filter) => filter.waiting)),
+    sort: useShownAfter('sort', shownView(state), !!state.tools.sort?.waiting),
+  };
+  const row = useRef<HTMLDivElement>(null);
+  const clip = useRef<HTMLDivElement>(null);
   const grouped = state.tools.grouped;
   // A grouped view's columns are its own few: no Columns control.
-  const all = controls(state).filter((control) => !grouped || control.kind !== 'columns' || control.on);
+  const all = controls(state, rings).filter((control) => !grouped || control.kind !== 'columns' || control.on);
+  const fitKey = JSON.stringify([all.map((control) => control.label), grouped?.keys, grouped?.values, grouped?.from, state.tools.shown, state.tools.counting, grouped?.reading, rings.sort, finding]);
+  const step = useFit(row, clip, fitKey, !phone && !!state.file);
+  if (!state.file) return null;
+  // The sort's note, while its copy builds (Task 2), at a wide page.
+  const note = rings.sort && !phone && step < 1;
+  const compact = finding || step >= 2;
   return (
     <div className="flex flex-col border-b border-border bg-background [grid-area:tools]">
-      <div id="toolbar" role="toolbar" aria-label="The view" className="flex h-10 items-center justify-between gap-2 pr-2 pl-2.5">
-        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-          {grouped && !finding && <GroupChips grouped={grouped} phone={phone} />}
-          {phone
-            ? all.map((control) => <IconControl key={control.kind} control={control} />)
-            : all.map((control) => <Chip key={control.kind} control={control} state={state} compact={finding} />)}
-          {grouped ? <GroupCount state={state} grouped={grouped} phone={phone || finding} /> : <RowCount state={state} phone={phone} />}
+      <div ref={row} id="toolbar" role="toolbar" aria-label="The view" className="flex h-10 items-center justify-between gap-2 pr-2 pl-2.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {/* What gives way (`useFit`); the count after it never clips. */}
+          <div ref={clip} data-clip className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+            {grouped && !finding && <GroupChips grouped={grouped} phone={phone} cut={step >= 3} />}
+            {phone
+              ? all.map((control) => <IconControl key={control.kind} control={control} />)
+              : all.map((control) => <Chip key={control.kind} control={control} state={state} compact={compact} />)}
+            {grouped && !phone && !finding && step < 4 && <GroupFrom grouped={grouped} />}
+          </div>
+          {grouped ? <GroupCount state={state} grouped={grouped} note={note} /> : <RowCount state={state} phone={phone} note={note} />}
         </div>
         <div className="flex shrink-0 items-center">
           {grouped?.showAll && !(finding && !phone) && <ShowAll grouped={grouped} phone={phone} />}
