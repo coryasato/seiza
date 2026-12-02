@@ -501,6 +501,9 @@ struct Filtering {
     /// screen stay until it's in (`docs/DECISIONS.md`, "Scope",
     /// 2026-12-01).
     copying: bool,
+    /// While copying, the count the toolbar shows: its index's rows
+    /// (none for every row of the source), known before the rows are.
+    shown: Option<u64>,
 }
 
 #[cfg(target_family = "wasm")]
@@ -518,13 +521,14 @@ impl Filtering {
 
     /// Its index built, its sort's copy asked over its rows: it waits on
     /// for the copy.
-    fn copying(filters: Vec<crate::filter::Filter>, entries: Waiting) -> Self {
+    fn copying(filters: Vec<crate::filter::Filter>, entries: Waiting, shown: Option<u64>) -> Self {
         Self {
             handle: None,
             filters,
             entries,
             task: None,
             copying: true,
+            shown,
         }
     }
 }
@@ -2509,6 +2513,20 @@ impl Workbench {
         false
     }
 
+    /// The count of rows a filter's index found, while its rows wait for
+    /// their sort's copy: the chips are the new filters', so the count is
+    /// too (`Some(None)`: every row of the source), not the rows on screen.
+    fn copying_shown(&self) -> Option<Option<u64>> {
+        #[cfg(target_family = "wasm")]
+        return self
+            .filtering
+            .as_ref()
+            .filter(|filtering| filtering.copying)
+            .map(|filtering| filtering.shown);
+        #[cfg(not(target_family = "wasm"))]
+        None
+    }
+
     /// What the page's frame shows ([`crate::frame`]).
     fn frame_view(&self, cx: &App) -> FrameView {
         let engine = cx.try_global::<EngineStatus>().cloned().unwrap_or_default();
@@ -2594,11 +2612,14 @@ impl Workbench {
             }),
             tools: match &self.load {
                 Load::Open { view, table, .. } => {
-                    let mut tools = crate::frame::Tools::of(
-                        view,
+                    let shown = self.copying_shown().unwrap_or_else(|| {
                         (!self.rows_applied.is_empty()
                             || table.read(cx).delegate().view().filtered())
-                        .then(|| table.read(cx).rows()),
+                        .then(|| table.read(cx).rows())
+                    });
+                    let mut tools = crate::frame::Tools::of(
+                        view,
+                        shown,
                         self.filtering_now().then_some(self.rows_applied.as_slice()),
                     );
                     // Its index built, only its sort's copy to come: the
@@ -3295,7 +3316,7 @@ impl Workbench {
                         })
                         .is_ok()
                 {
-                    self.filtering = Some(Filtering::copying(wanted, Vec::new()));
+                    self.filtering = Some(Filtering::copying(wanted, Vec::new(), None));
                     cx.notify();
                     return true;
                 }
@@ -3364,6 +3385,7 @@ impl Workbench {
                             entries,
                             task: Some(task),
                             copying: false,
+                            shown: None,
                         });
                         if let Some(views) = self.views() {
                             let (id, name) = (views.current(), views.shown().name.text());
@@ -3538,7 +3560,7 @@ impl Workbench {
                     });
                 let refused = match asked {
                     Some(Ok(())) => {
-                        self.filtering = Some(Filtering::copying(filters, entries));
+                        self.filtering = Some(Filtering::copying(filters, entries, Some(rows)));
                         cx.notify();
                         return;
                     }

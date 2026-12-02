@@ -679,3 +679,13 @@ No results note: Tycho records no measurements. The decisions in `docs/DECISIONS
 **Surprises:**
 - **A fit that only steps back on a resize never steps forward on one.** The first `useFit` measured overflow after each render and widened on the ResizeObserver, so a narrowed window, which renders nothing, left the row clipped (overflow 122 px at 1280) until something else re-rendered. The observer has to measure both ways.
 - **The ring couldn't follow the task.** A sort's task exists only after its hold, and a view sharing a copy has none of its own, so the chip times its own wait.
+
+## M18 part D: the browser check, the docs, and the close (2026-12-02)
+
+No results note: Tycho records no measurements. The evidence is in `docs/milestones.md`, M18's D1.
+
+**Surprises:**
+- **Moving the copy off the table hid it from the Engine tab's sharing.** The tab knew which views share a copy by the table each one reads, and a copy building off the table isn't one any table reads yet, so two views asking one sort each showed a copy of its own until it landed. Only `sorts --shared` asked that question; the native tests of the ask never looked at the tab. What a view will read has to be found through its ask, not its table.
+- **A view has a typed sort at once; the table has it only once the copy is in.** The checks written before the chips' wait read `__tychoView`'s sort as "landed", so one read "Sorting by…" on its chip, and a timing read a copy still building as done. A check that a sort is in reads `tycho:sorted` (the table), not the view.
+- **On a small file the chip's wait is too short to see.** On GCAT a sort's copy is in before the ring's 0.4 s, so the three-browser runs check its words alone; the ring, the × mid-build, and the frames drawn whole need ×3 or the 1 GB CSV, and run in Chromium only.
+- **A view has two copies while it re-sorts.** The one it holds (stamped and sized as its own) and the one building off the table; the review found the Engine tab's first fix traded one for the other. Any account of what a view reads has to carry both until the copy lands.

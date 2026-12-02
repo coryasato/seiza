@@ -12,6 +12,7 @@
 // 2. `group` typed with one key and every summary (`count`, `sum`, `avg`,
 //    `min`, `max`, `distinct(col)`, `median(col)`, `count(col)`): its view
 //    "by orbit", its columns, and its groups.
+//    The toolbar's count never cut off, both panels open (and again in 5).
 // 3. "Show rows" from a cell's menu on the largest group: the view's rows
 //    are its group's count. `undo` closes that view, back to "by orbit".
 // 4. The NULL group (`filter orbit is null` in the grouped view), its
@@ -217,6 +218,26 @@ async function showRows(page: Page, column: string, row: number): Promise<{ grou
   return { group: group ? Number(group.replaceAll(',', '')) : null, rows: count.n, label, count: count.text, name: (await shown(page)).name };
 }
 
+/** The toolbar's count never cut off (both panels open at 1440): the box
+ *  that clips (`[data-clip]`) doesn't overflow, and the count sits whole
+ *  inside the toolbar, its text unclipped. */
+async function toolbarFits(page: Page, what: string, check: Check): Promise<void> {
+  await frames(page);
+  const fit = await page.evaluate(() => {
+    const bar = document.querySelector('#toolbar')!.getBoundingClientRect();
+    const clip = document.querySelector('#toolbar [data-clip]') as HTMLElement | null;
+    const count = document.querySelector('#toolbar [data-count]') as HTMLElement | null;
+    const box = count?.getBoundingClientRect();
+    return {
+      overflow: clip ? clip.scrollWidth - clip.clientWidth : null,
+      inside: !!box && box.right <= bar.right + 0.5 && box.width > 0,
+      whole: !!count && count.scrollWidth <= count.clientWidth,
+      count: count?.textContent?.trim() ?? '',
+    };
+  });
+  check(`the toolbar's count never cut off (${what})`, fit.overflow !== null && fit.overflow <= 0 && fit.inside && fit.whole, JSON.stringify(fit));
+}
+
 async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await openSample(page);
   await page.click('header [data-action=log]');
@@ -275,6 +296,8 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
     `${groups.text}; ${chips}; columns ${columns.join(', ')}`,
   );
 
+  await toolbarFits(page, 'by orbit, every summary', check);
+
   // 3. "Show rows" on the largest group, then `undo`.
   const largest = await showRows(page, 'count', 0);
   check("a group's rows are its count (one key)", largest.group !== null && largest.group === largest.rows && /^orbit = /.test(largest.name), `"${largest.label}" → "${largest.name}", ${largest.count}`);
@@ -298,6 +321,8 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await showing(page, 'by orbit');
   await command(page, 'clear all');
   await command(page, 'filter count > 1000');
+  await idle(page);
+  await toolbarFits(page, 'by orbit, a filter of its own', check);
   await idle(page);
   const button = await text(page, '#toolbar [data-action-show-all]');
   // The groups' rows aren't counted before they're asked for ("Show all

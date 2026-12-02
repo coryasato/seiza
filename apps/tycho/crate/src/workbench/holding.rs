@@ -413,7 +413,11 @@ impl Workbench {
         struct Reads {
             id: ViewId,
             name: String,
+            /// The copy the table reads (built, or building on the table).
             copy: Option<String>,
+            /// A copy building off the table, which the view reads once
+            /// it's in: views asking one sort share it meanwhile.
+            building: Option<String>,
             groups: Option<String>,
         }
         let reads: Vec<Reads> = views
@@ -427,6 +431,9 @@ impl Workbench {
                     let held = rows.sorting() || rows.built().copy.is_some();
                     rows.copy_table().filter(|_| held).map(str::to_owned)
                 }),
+                building: self
+                    .view_parts(view.id)
+                    .and_then(|(table, _)| table.read(cx).delegate().building_copy()),
                 groups: view
                     .payload
                     .stored
@@ -436,30 +443,37 @@ impl Workbench {
             .collect();
         // Who else reads `table` (by `pick`), if `id` is the first; else
         // the first, whose it is.
-        let shared = |id: ViewId, table: Option<&String>, pick: fn(&Reads) -> Option<&String>| {
-            let readers: Vec<&Reads> = match table {
-                Some(table) => reads
-                    .iter()
-                    .filter(|other| pick(other) == Some(table))
-                    .collect(),
-                None => Vec::new(),
+        let shared =
+            |id: ViewId, table: Option<&String>, pick: fn(&Reads) -> [Option<&String>; 2]| {
+                let readers: Vec<&Reads> = match table {
+                    Some(table) => reads
+                        .iter()
+                        .filter(|other| pick(other).contains(&Some(table)))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                match readers.split_first() {
+                    Some((first, others)) if first.id == id => (
+                        others.iter().map(|other| other.name.clone()).collect(),
+                        None,
+                    ),
+                    Some((first, _)) => (Vec::new(), Some(first.name.clone())),
+                    None => (Vec::new(), None),
+                }
             };
-            match readers.split_first() {
-                Some((first, others)) if first.id == id => (
-                    others.iter().map(|other| other.name.clone()).collect(),
-                    None,
-                ),
-                Some((first, _)) => (Vec::new(), Some(first.name.clone())),
-                None => (Vec::new(), None),
-            }
-        };
         let shares = |id: ViewId| {
             let Some(me) = reads.iter().find(|view| view.id == id) else {
                 return crate::holds::Shares::default();
             };
-            let (copy_with, copy_of) = shared(id, me.copy.as_ref(), |view| view.copy.as_ref());
+            // Said of the copy the view holds (stamped and sized as its
+            // own: `built_stamps`) if it has one, else of the one building
+            // off the table; a view reads either.
+            let (copy_with, copy_of) =
+                shared(id, me.copy.as_ref().or(me.building.as_ref()), |view| {
+                    [view.copy.as_ref(), view.building.as_ref()]
+                });
             let (groups_with, groups_of) =
-                shared(id, me.groups.as_ref(), |view| view.groups.as_ref());
+                shared(id, me.groups.as_ref(), |view| [view.groups.as_ref(), None]);
             crate::holds::Shares {
                 copy_with,
                 groups_with,

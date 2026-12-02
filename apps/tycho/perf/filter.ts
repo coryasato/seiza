@@ -33,12 +33,22 @@
 // At 390×760 with touch: the toolbar a 40 px row of icons (Filter, Sort,
 // Columns, Find; no words), a filter's icon showing its count, and find on
 // a second row under it, the first unchanged.
+// In Chromium, on `data/drop/asteroids-x3.parquet` and the ~1 GB CSV
+// (filtered to `H > 18`, under the sort's limit), each if built, the chips'
+// wait (`large`, below): a sort typed, one by the chip's editor, and one by
+// an arrow, each named by its chip
+// at once, its ring past 0.4 s, every frame drawn whole while its copy
+// builds, and its × giving back the sort on screen; a sort left to land
+// once its copy is in; `filter H > 15` ringing the Filter control, stopped
+// from its row (no file: `skip`).
 // No console errors, in each browser.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
 // Usage: node apps/tycho/perf/filter.ts [url] [--only chromium,firefox,webkit]
 
+import { existsSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 
@@ -48,6 +58,19 @@ const TIMEOUT = 60_000;
 const STEP = 10_000;
 const MOD = 'ControlOrMeta';
 const ALL = '71,431';
+/** The chips' wait's files (`just tycho drop-files x3.parquet x6.csv`): ×3,
+ *  and the ~1 GB CSV filtered under the sort's limit. */
+const DROP = join(import.meta.dirname, '../data/drop');
+const LARGE = [
+  { name: 'x3', file: join(DROP, 'asteroids-x3.parquet'), build: 'x3.parquet', setup: [] as string[] },
+  { name: '1 GB CSV', file: join(DROP, 'asteroids-x6.csv'), build: 'x6.csv', setup: ['filter H > 18'] },
+];
+const LONG = 300_000;
+const cellsUrl = (() => {
+  const u = new URL(url);
+  u.searchParams.set('cells', '');
+  return u.href;
+})();
 
 type Value = string | number | boolean | (string | number | boolean)[];
 
@@ -300,7 +323,8 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await command(page, 'sort launch_date desc');
   const typedSort = await until(page, view, (v) => v?.sort?.column === 'launch_date', TIMEOUT);
   const sortEntry = await newest(page, (e) => e?.command === 'sort launch_date desc');
-  const chip = await page.getAttribute('#toolbar [data-tool=sort]', 'aria-label').catch(() => null);
+  // The view has the sort at once; the chip says "Sorting by" until its copy is in.
+  const chip = await until(page, (p) => p.getAttribute('#toolbar [data-tool=sort]', 'aria-label').catch(() => null), (label) => label?.startsWith('Sorted') ?? false, TIMEOUT);
   check(
     '`sort launch_date desc` typed, the chip named for it',
     typedSort?.sort?.direction === 'desc' && sortEntry?.origin === 'typed' && chip === 'Sorted by launch_date, newest first',
@@ -514,6 +538,215 @@ async function phone(page: Page, browser: string, check: Check): Promise<void> {
   void browser;
 }
 
+/** Each frame's drawn cells (`?cells`: the frame sets `__tychoCells`), with
+ *  when it drew them; an init script, so it's in place before the app. */
+const SAMPLER = () => {
+  const g = globalThis as unknown as { __samples: [number, number][] };
+  g.__samples = [];
+  let cells: unknown[] | undefined;
+  Object.defineProperty(globalThis, '__tychoCells', {
+    configurable: true,
+    get: () => cells,
+    set: (value: unknown[]) => {
+      cells = value;
+      g.__samples.push([performance.now(), value?.length ?? 0]);
+      // A 1 GB CSV's copy can take minutes at 120 fps: kept whole well past it.
+      if (g.__samples.length > 400_000) g.__samples.splice(0, 200_000);
+    },
+  });
+};
+
+/** The sort's chip and the Filter control as drawn: each control's name,
+ *  whether its icon is the ring, the sort's ×'s name, and the count's note. */
+const chips = (page: Page) =>
+  page.evaluate(() => {
+    const tool = (kind: string) => {
+      const el = document.querySelector(`#toolbar [data-tool=${kind}]`);
+      return { aria: el?.getAttribute('aria-label') ?? '', ring: !!el?.querySelector('svg.animate-spin') };
+    };
+    return {
+      sort: tool('sort'),
+      filter: tool('filter'),
+      x: document.querySelector('#toolbar [aria-label="Stop the sort"], #toolbar [aria-label="Remove the sort"]')?.getAttribute('aria-label') ?? null,
+      note: !!document.querySelector('#toolbar [data-count-note]'),
+    };
+  });
+
+/** What the frames drew since `from` (the page's clock): the fewest cells,
+ *  and the cells the viewport holds (read at the ask). */
+const drawnSince = (page: Page, from: number, to = Infinity) =>
+  page.evaluate(
+    ({ from, to }) => {
+      const samples = (globalThis as unknown as { __samples: [number, number][] }).__samples.filter(([t]) => t > from && t <= to);
+      const fewest = Math.min(...samples.map(([, n]) => n));
+      const at = samples.find(([, n]) => n === fewest)?.[0];
+      return { frames: samples.length, fewest, at: at === undefined ? null : Math.round(at - from) };
+    },
+    { from, to: to === Infinity ? Number.MAX_VALUE : to },
+  );
+/** Frames were drawn, the viewport was full at the ask, and none drew short
+ *  of it: never a pass on no samples. */
+const wholeFrames = (drawn: { frames: number; fewest: number }, full: number) => full > 0 && drawn.frames > 0 && drawn.fewest >= full * 0.9;
+const marksSince = (page: Page, name: string, from: number) =>
+  page.evaluate(({ name, from }) => performance.getEntriesByName(name).filter((e) => e.startTime > from).map((e) => e.startTime), { name, from });
+const built = (page: Page) =>
+  page.evaluate(() => ((globalThis as unknown as { __tychoBuilt?: { views: { sorting: boolean }[] } }).__tychoBuilt?.views ?? []).some((v) => v.sorting));
+
+/** The chips' wait, in Chromium on `data/drop/asteroids-x3.parquet` (4.2 M
+ *  rows, whose sort's copy takes seconds): a sort typed and one by a
+ *  header's arrow, each named by its chip at once ("Sorting by …"), its
+ *  ring only past the task component's 0.4 s, the count's note, every
+ *  frame drawn whole while its copy builds (the table takes the sort only
+ *  once the copy is in), and its × ("Stop the sort") giving back the sort
+ *  on screen, said stopped in the log; then a sort left to land, the table
+ *  taking it after its copy; and `filter H > 15`, the Filter control's ring
+ *  and its row's "Stop the filter: …", which gives the filters back. */
+const large = (file: string, setup: string[]) => async (page: Page, _browser: string, check: Check): Promise<void> => {
+  await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
+  await chooser.setFiles(file);
+  await until(page, view, (v) => v?.source.name === basename(file), TIMEOUT);
+  // A CSV loads in chunks: sorted and filtered once it's in.
+  await page.waitForFunction(() => (globalThis as { __tychoWorkbench?: { ingest?: string | null } }).__tychoWorkbench?.ingest !== 'loading', null, { timeout: LONG, polling: 500 });
+  for (const line of setup) {
+    await command(page, line);
+    await until(page, view, (v) => filters(v).length > 0, LONG);
+  }
+  const start = await counted(page);
+  const setupFilters = showFilters(await view(page));
+  await page.click('header [data-action=log]');
+  await page.waitForSelector('#log li[data-entry]', { timeout: STEP });
+  await page.waitForTimeout(1000);
+  const full = await page.evaluate(() => ((globalThis as unknown as { __tychoCells?: unknown[] }).__tychoCells ?? []).length);
+  const now = () => page.evaluate(() => performance.now());
+
+  /** A sort asked (by `ask`) and stopped by its ×: what the chip showed. */
+  /** Until the last frame drew the viewport whole: a landing's first page
+   *  loaded, so its short frames are never read as the next step's. */
+  const filled = () =>
+    page.waitForFunction(
+      (full) => {
+        const samples = (globalThis as unknown as { __samples: [number, number][] }).__samples;
+        return (samples.at(-1)?.[1] ?? 0) >= full * 0.9;
+      },
+      full,
+      { timeout: TIMEOUT, polling: 50 },
+    );
+  const stopped = async (what: string, ask: () => Promise<void>, before: View['sort'] | null, name: RegExp) => {
+    await filled();
+    const from = await now();
+    await ask();
+    // The wait starts at the ask's last key or press, so the ring's 0.4 s is
+    // judged only on a chip first seen soon after it.
+    const asked = await now();
+    const early = await until(page, chips, (c) => /^Sorting by/.test(c.sort.aria), 2000);
+    const t0 = (await now()) - asked;
+    check(`${what}: its chip names the asked sort at once`, name.test(early.sort.aria) && early.x === 'Stop the sort', `${t0.toFixed(0)} ms after the ask: ${JSON.stringify(early)}`);
+    if (t0 < 300) check(`${what}: no ring before 0.4 s`, !early.sort.ring, `${t0.toFixed(0)} ms: ring ${early.sort.ring}`);
+    else check(`${what}: no ring before 0.4 s`, true, `not judged: the chip first read ${t0.toFixed(0)} ms after the ask`);
+    const ringed = await until(page, chips, (c) => c.sort.ring, 3000);
+    check(`${what}: the ring and the count's note after 0.4 s`, ringed.sort.ring && ringed.note, JSON.stringify(ringed));
+    const building = await built(page);
+    check(`${what}: still building when stopped`, building, building ? 'its copy building' : 'its copy was in before the × (too fast to stop: a larger file?)');
+    if (!building) {
+      // Nothing to stop: the sort before it put back, the steps after it run.
+      await command(page, before ? `sort ${before.column} ${before.direction}` : 'clear sort');
+      await until(page, async (p) => ({ v: await view(p), c: await chips(p), b: await built(p) }), (s) => !s.b && showSort(s.v) === JSON.stringify(before ?? null) && !/^Sorting/.test(s.c.sort.aria), LONG);
+      return;
+    }
+    await page.click('#toolbar [aria-label="Stop the sort"]');
+    const after = await until(page, async (p) => ({ v: await view(p), c: await chips(p), b: await built(p) }), (s) => !s.b && !/^Sorting/.test(s.c.sort.aria), TIMEOUT);
+    check(`${what}: × gives back the sort on screen`, showSort(after.v) === JSON.stringify(before ?? null), `sort ${showSort(after.v)}, chip ${JSON.stringify(after.c.sort)}`);
+    const drawn = await drawnSince(page, from);
+    check(`${what}: every frame drawn whole while it built`, wholeFrames(drawn, full), `${drawn.fewest} of ${full} cells (at ${drawn.at} ms), ${drawn.frames} frames`);
+    const taken = (await marksSince(page, 'tycho:sorted', from)).length;
+    check(`${what}: the table never took it`, taken === 0, `${taken} tycho:sorted marks`);
+  };
+
+  // A sort typed, stopped: no sort before it.
+  await stopped('sort H desc typed', () => command(page, 'sort H desc'), null, /^Sorting by H, largest first$/);
+  const entry = await newest(page, (e) => e?.reply.startsWith('Stopped') ?? false);
+  check('a stopped sort is said stopped in the log', entry?.command === 'sort H desc', showEntry(entry));
+
+  // A sort left to land.
+  await filled();
+  const from = await now();
+  await command(page, 'sort H desc');
+  // The view has it at once; the table, once its copy is in.
+  await until(page, (p) => marksSince(p, 'tycho:sorted', from), (marks) => marks.length > 0, LONG);
+  const landed = await view(page);
+  const sorted = await marksSince(page, 'tycho:sorted', from);
+  const copy = await marksSince(page, 'tycho:sort-built', from);
+  check('sort H desc lands', landed?.sort?.direction === 'desc', showSort(landed));
+  check('the table takes it once its copy is in', copy.length > 0 && sorted.length > 0 && sorted[0]! >= copy[0]!, `built ${copy.map((t) => (t - from).toFixed(0))}, sorted ${sorted.map((t) => (t - from).toFixed(0))} ms`);
+  const whole = await drawnSince(page, from, sorted[0]);
+  check('every frame drawn whole while its copy built', wholeFrames(whole, full), `${whole.fewest} of ${full} cells, ${whole.frames} frames`);
+  // After the sort, the copy's first page loads: said, not judged.
+  const next = await page.evaluate(
+    ({ at, full }) => (globalThis as unknown as { __samples: [number, number][] }).__samples.filter(([t, n]) => t > at && n < full * 0.9).length,
+    { at: sorted[0]!, full },
+  );
+  check("frames drawn short after the table took it (the copy's first page)", true, `${next}`);
+  const rested = await until(page, chips, (c) => /^Sorted by H/.test(c.sort.aria) && !c.sort.ring && !c.note);
+  check('the chip at rest after', rested.x === 'Remove the sort', JSON.stringify(rested));
+
+  // The sort's chip: its editor's other direction, stopped: back to H desc.
+  await stopped(
+    'the chip\'s other direction',
+    async () => {
+      await page.click('#toolbar [data-tool=sort]');
+      await page.locator('[data-menu] [role=radio][aria-checked=false]').click();
+      await page.keyboard.press('Escape');
+    },
+    landed?.sort ?? null,
+    /^Sorting by H, /,
+  );
+
+  // A header's arrow, stopped: back to H.
+  const l = await layout(page);
+  const canvas = await page.evaluate(() => document.querySelector('#table-slot canvas')!.getBoundingClientRect().right);
+  const other = l.columns.find((c) => c.arrow && c.name !== 'H' && c.name !== 'full_name' && l.left + c.x + c.width <= canvas);
+  if (!other?.arrow) check('a header drawn whole with an arrow', false, 'none');
+  else {
+    const at = { x: l.left + other.x + other.arrow.x + other.arrow.width / 2, y: l.top - l.rowHeight / 2 };
+    // Moved to first (WebKit's hover), pressed with no wait after.
+    await page.mouse.move(at.x, at.y);
+    await frames(page);
+    await page.waitForTimeout(450);
+    await stopped(`${other.name}'s arrow`, () => page.mouse.click(at.x, at.y), landed?.sort ?? null, new RegExp(`^Sorting by ${other.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, `));
+  }
+
+  // A long filter seen running, stopped from its row.
+  await command(page, 'filter H > 15');
+  const ring = await until(page, chips, (c) => c.filter.ring, 3000);
+  check('filter H > 15: the Filter control rings', ring.filter.ring && /filtering$/.test(ring.filter.aria), JSON.stringify(ring.filter));
+  await page.click('#toolbar [data-tool=filter]');
+  const stop = page.locator('[data-menu] [aria-label^="Stop the filter: H"]');
+  const listed = await stop.count().catch(() => 0);
+  check("its row in the filters' list says Stop", listed === 1, `${listed} rows`);
+  if (listed === 1) await stop.click();
+  else await page.keyboard.press('Escape');
+  const back = await until(page, async (p) => ({ v: await view(p), c: await chips(p) }), (s) => showFilters(s.v) === setupFilters && !s.c.filter.ring, TIMEOUT);
+  check('its Stop gives the filters back', showFilters(back.v) === setupFilters && showSort(back.v) === showSort(landed), `filters ${showFilters(back.v)}, sort ${showSort(back.v)}, ${JSON.stringify(back.c.filter)}`);
+  const count = await counted(page);
+  check('the count as before', count.text === start.text, `${count.text}, was ${start.text}`);
+
+  // The same filter left to run under the sort: once its index is counted,
+  // the count is its rows' while their copy builds, never the old rows'.
+  await command(page, 'filter H > 15');
+  const seen = new Set<string>();
+  const done = await until(
+    page,
+    async (p) => ({ c: await chips(p), count: await countText(p) }),
+    (s) => {
+      if (s.c.filter.ring && !/Counting/.test(s.count)) seen.add(s.count);
+      return !s.c.filter.ring && !/Counting|filtering/.test(s.count + s.c.filter.aria) && s.count !== start.text;
+    },
+    LONG,
+  );
+  check("while its rows' copy builds, the count is the filter's", seen.size > 0 && [...seen].every((text) => text === done.count), `while waiting ${JSON.stringify([...seen])}, landed "${done.count}"`);
+};
+
 /** `--only firefox,webkit` or `--only=firefox,webkit`: those browsers alone.
  *  Any other flag is refused, so a misspelled one never runs all three. */
 const onlyAt = process.argv.findIndex((arg) => arg === '--only' || arg.startsWith('--only='));
@@ -536,7 +769,7 @@ const ENGINES = [
 ].filter((engine) => !only || only.includes(engine.name)) as { name: string; type: BrowserType }[];
 
 /** A page with its errors collected, run through `drive`. */
-async function runIn(context: BrowserContext, name: string, drive: (page: Page, browser: string, check: Check) => Promise<void>, at: string): Promise<Outcome[]> {
+async function runIn(context: BrowserContext, name: string, drive: (page: Page, browser: string, check: Check) => Promise<void>, at: string, href = url.href): Promise<Outcome[]> {
   const errors: string[] = [];
   const outcomes: Outcome[] = [];
   try {
@@ -545,7 +778,7 @@ async function runIn(context: BrowserContext, name: string, drive: (page: Page, 
     page.on('console', (message) => {
       if (message.type() === 'error') errors.push(message.text());
     });
-    await page.goto(url.href);
+    await page.goto(href);
     await drive(page, name, (what, ok, detail) => outcomes.push({ what, ok, detail }));
   } catch (error) {
     outcomes.push({ what: 'the run finished', ok: false, detail: error instanceof Error ? error.message.split('\n')[0]! : String(error) });
@@ -564,6 +797,16 @@ for (const { name, type } of ENGINES) {
     await desk.close();
     const touch = await browser.newContext({ viewport: { width: 390, height: 760 }, hasTouch: true });
     outcomes.push(...(await runIn(touch, name, phone, '390')));
+    for (const big of name === 'chromium' ? LARGE : []) {
+      if (!existsSync(big.file)) {
+        outcomes.push({ what: `${big.name}: skip`, ok: true, detail: `${basename(big.file)} isn't built (just tycho drop-files ${big.build})` });
+        continue;
+      }
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await context.addInitScript(SAMPLER);
+      outcomes.push(...(await runIn(context, name, large(big.file, big.setup), big.name, cellsUrl)));
+      await context.close();
+    }
   } finally {
     await browser.close();
   }
