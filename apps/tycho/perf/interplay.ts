@@ -40,7 +40,9 @@
 //   and then the second's, on the shown view, then again while another
 //   view's copy builds (so both wait); the first's takes that filter and
 //   its step alone, the second's step kept (read in the log); then the
-//   second's Stop first, the first's step counted once its index is in.
+//   second's Stop first, the first's step counted once its index is in;
+//   then a filter added and the landed one cleared while its index waits,
+//   and its Stop: no filter left, the clear's step answered.
 // - stops: Stop from the top bar's list on each kind waiting (a sort, a
 //   filter's index, a grouping, `duplicates`, "Show all rows") behind a
 //   running sort, then the running sort, then each kind but the sort
@@ -65,7 +67,13 @@
 // another closed; every table a view names read compressed after each
 // turn, and I7 read on each sort asked on the shown view.
 //
-// Usage: node apps/tycho/perf/interplay.ts [url] [--only scenarios] [--random [seed] [--rounds n] [--pace ms]]
+// Every step not taken (a build that ended before its press) is said as
+// it's skipped and listed again at its scenario's end, since a pass is
+// evidence only of the steps taken. `--no-skip` fails a skip of a step
+// that is a fault's reproduction (the filters' Stops in `filters`, the
+// parked view's Stop in `stops`).
+//
+// Usage: node apps/tycho/perf/interplay.ts [url] [--only scenarios] [--random [seed] [--rounds n] [--pace ms]] [--no-skip]
 
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -80,6 +88,7 @@ import {
   TIMEOUT,
   type Check,
   type CheckGlobal,
+  type Skip,
   type Task,
   arrows,
   buildLog,
@@ -133,6 +142,7 @@ const random = process.argv.includes('--random');
 const seed = random ? Number(flag('--random')) || 1 : 1;
 const rounds = Number(flag('--rounds') ?? 40);
 const pace = Number(flag('--pace') ?? 2500);
+const noSkip = process.argv.includes('--no-skip');
 const SCENARIOS = ['burst', 'chips', 'filters', 'stops', 'closes', 'replace', 'csv'] as const;
 type Scenario = (typeof SCENARIOS)[number];
 const only = (flag('--only')?.split(',').filter(Boolean) ?? [...SCENARIOS]) as Scenario[];
@@ -238,6 +248,8 @@ async function workerStacks(page: Page, times = 3): Promise<string> {
 interface Run {
   page: Page;
   check: Check;
+  /** A step not taken, kept for the verdict (`--no-skip` fails a fault's). */
+  skip: Skip;
   errors: string[];
   columns: string[];
   /** DuckDB's counted memory (MiB) once the file opened and settled. */
@@ -319,7 +331,7 @@ async function kept(run: Run, what: string, full: number, from: number, to?: num
   );
   if (!full) {
     const tail = await run.page.evaluate(() => (globalThis as unknown as { __samples: [number, number][] }).__samples.slice(-6).map(([t, n]) => `${n}@${Math.round(t)}`).join(' '));
-    console.log(`skip I7 ${what}: the viewport wasn't drawn whole before the ask (last frames: ${tail})`);
+    run.skip(`I7 ${what}`, `the viewport wasn't drawn whole before the ask (last frames: ${tail})`);
     return;
   }
   run.check(`I7 ${what}: the rows kept while it built`, drawn.frames > 0 && drawn.fewest >= full * 0.9, `${drawn.fewest} of ${full} cells (at ${drawn.at} ms), ${drawn.frames} frames`);
@@ -392,7 +404,7 @@ async function taskOf(page: Page, kind: Task['kind'], view?: number, timeout = 5
 }
 const loading = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest === 'loading');
 
-async function open(browser: Browser, check: Check, file: string, wait = true): Promise<Run> {
+async function open(browser: Browser, check: Check, skip: Skip, file: string, wait = true): Promise<Run> {
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -409,7 +421,7 @@ async function open(browser: Browser, check: Check, file: string, wait = true): 
   await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(file), { timeout: TIMEOUT });
   if (!(await page.$(LIST))) await page.click('header [data-action=columns]');
   await page.waitForSelector(LIST, { timeout: TIMEOUT });
-  const run: Run = { page, check, errors, columns: [], base: 0, watched: async () => ({ most: 0, at: 0, readings: 0, pageAt: 0 }), earlier: { most: 0, at: 0, readings: 0, pageAt: 0 }, loose: [] };
+  const run: Run = { page, check, skip, errors, columns: [], base: 0, watched: async () => ({ most: 0, at: 0, readings: 0, pageAt: 0 }), earlier: { most: 0, at: 0, readings: 0, pageAt: 0 }, loose: [] };
   if (wait) await opened(run);
   return run;
 }
@@ -435,7 +447,7 @@ async function verdict(run: Run, parked: boolean | 'if-seen' = false, least = 1)
   const { page, check } = run;
   await settle(page);
   await checkOneAtATime(page, check, least);
-  await checkListed(page, check, parked);
+  await checkListed(page, check, parked, run.skip);
   await checkHeld(page, check);
   check('I4 every table a view named was compressed at each reading', run.loose.length === 0, run.loose.slice(0, 4).join('; '));
   await checkSizes(page, check);
@@ -474,7 +486,7 @@ async function stopSort(run: Run, what: string, ask: () => Promise<void>): Promi
   if (!waiting || !(await sortWaits(page))) {
     const sorted = (await marksSince(page, 'tycho:sorted', from)).map((t) => Math.round(t - from));
     const chip = await page.evaluate(() => document.querySelector('#toolbar [data-tool=sort]')?.getAttribute('aria-label') ?? '');
-    console.log(`skip ${what}: its sort ${waiting ? 'landed before its ×' : 'never waited'} (view ${await viewSort(page)}, was ${back}; chip "${chip}"; tycho:sorted at ${sorted.join(', ') || 'none'} ms; tasks ${(await tasks(page)).map((task) => task.label).join('; ') || 'none'})`);
+    run.skip(what, `its sort ${waiting ? 'landed before its ×' : 'never waited'} (view ${await viewSort(page)}, was ${back}; chip "${chip}"; tycho:sorted at ${sorted.join(', ') || 'none'} ms; tasks ${(await tasks(page)).map((task) => task.label).join('; ') || 'none'})`);
     await settle(page);
     return;
   }
@@ -502,7 +514,7 @@ async function burstScenario(run: Run): Promise<void> {
     const all = await tasks(page);
     const both = all.filter((task) => kinds.includes(task.kind));
     const words = all.map((task) => `${task.label}${task.running ? ' (running)' : ' (waiting)'}`).join('; ');
-    if (both.length < 2) console.log(`skip ${what}: only ${words || 'nothing'} was queued when the second was asked`);
+    if (both.length < 2) run.skip(what, `only ${words || 'nothing'} was queued when the second was asked`);
     else check(what, both.filter((task) => task.running).length === 1, words);
     await idle(page);
     await command(page, 'undo');
@@ -577,12 +589,12 @@ async function chipsScenario(run: Run): Promise<void> {
     await until(page, async () => !(await sortWaits(page)), TIMEOUT);
     const [sort, filters] = [await viewSort(page), await filterCount(page)];
     check("a sort waiting on its filter's index: × keeps the filter", sort === 'none' && filters === 1, `sort ${sort}, ${filters} filter(s)`);
-  } else console.log("skip a sort waiting on its filter's index: it landed before its ×");
+  } else run.skip("a sort waiting on its filter's index", 'it landed before its ×');
   const stoppedFilter = await stopFilterRow(page, 'H');
   if (stoppedFilter === true) {
     await until(page, async () => (await filterCount(page)) === 0, TIMEOUT);
     check("that filter's Stop gives back no filter", (await filterCount(page)) === 0, `${await filterCount(page)} filter(s)`);
-  } else console.log(`skip that filter's Stop: its index was in before it${stoppedFilter === 'removed' ? ', the click removing it' : ''}`);
+  } else run.skip("that filter's Stop", `its index was in before it${stoppedFilter === 'removed' ? ', the click removing it' : ''}`);
   // To the sort's ×: the filter may land after it, its first page drawn short.
   await kept(run, "a filter and the sort waiting on it", full, start, stoppedAt);
   await verdict(run);
@@ -626,7 +638,7 @@ async function filtersScenario(run: Run): Promise<void> {
     // Its index landed first: the click removed it (its own step's reply
     // kept), and the landing's first page, drawn short by design, is in
     // I7's window, which nothing here marks the end of.
-    if (first === 'removed') console.log(`skip ${what}: the first's index landed before its Stop, the click removing it; I7 not read`);
+    if (first === 'removed') run.skip(`${what}: the first's Stop`, "its index landed before it, the click removing it; I7 not read", true);
     if (first === true) {
       // The second is kept, its index asked again on its own: read until
       // it's the one filter.
@@ -638,15 +650,15 @@ async function filtersScenario(run: Run): Promise<void> {
       // said stopped, the second's kept.
       const [columns, first, second] = [await filterColumns(page), await replyOf(page, 'filter H > 15'), await replyOf(page, 'filter class = MBA')];
       check(`${what}: the first's Stop takes its own step alone`, columns === 'class' && !!first?.startsWith(STOPPED) && second !== null && !second.startsWith(STOPPED), `filters ${columns || 'none'}; H's step ${JSON.stringify(first)}, class's ${JSON.stringify(second)}`);
-    } else if (!first) console.log(`skip ${what}: the first's index was in before its Stop`);
+    } else if (!first) run.skip(`${what}: the first's Stop`, 'its index was in before it', true);
     const second = await stopFilterRow(page, 'class');
     if (second === true) last = await pageNow(page);
     if (second === true) {
       await until(page, async () => (await filterCount(page)) === (first ? 0 : 1), TIMEOUT);
       const filters = await filterCount(page);
       check(`${what}: the second's Stop gives back the filters on screen`, filters === (first ? 0 : 1), `${filters} filter(s)`);
-    } else if (second === 'removed') console.log(`skip ${what}: the second's index landed before its Stop, the click removing it`);
-    else console.log(`skip ${what}: no row of the second says Stop (${await filterCount(page)} filter(s) on the view)`);
+    } else if (second === 'removed') run.skip(`${what}: the second's Stop`, 'its index landed before it, the click removing it', true);
+    else run.skip(`${what}: the second's Stop`, `no row of it says Stop (${await filterCount(page)} filter(s) on the view)`, true);
     // To the last Stop: a filter left to land draws its first page short.
     if (last && first !== 'removed' && second !== 'removed') await kept(run, what, full, from, last);
     await idle(page);
@@ -675,9 +687,37 @@ async function filtersScenario(run: Run): Promise<void> {
     await idle(page);
     const [columns, first] = [await filterColumns(page), await replyOf(page, 'filter H > 15')];
     check("the later's Stop: the earlier's step current again, counted", columns === 'H' && !!first && / of [\d,]+ rows/.test(first), `filters ${columns || 'none'}; H's step ${JSON.stringify(first)}`);
-  } else console.log(`skip the later's Stop: its index was in before it${later === 'removed' ? ', the click removing it' : ''}`);
+  } else run.skip("the later's Stop", `its index was in before it${later === 'removed' ? ', the click removing it' : ''}`, true);
   await command(page, 'clear all');
   await idle(page);
+  // A Stop that leaves no filter over rows that keep one: `class` landed,
+  // then behind another view's copy `H` added and `class` cleared (one
+  // build of H alone, the clear's step waiting on it), then H's Stop. No
+  // filter is left, and the clear's step is answered with every row, as a
+  // clear at rest is, never left counting: at once, or with a sort once
+  // every row's copy lands.
+  const noneLeft = async (what: string, otherSort: string, sort?: string) => {
+    if (sort) await command(page, `sort ${sort}`);
+    await command(page, 'filter class = MBA');
+    await idle(page);
+    await show(page, other.id);
+    await command(page, `sort ${otherSort}`);
+    await taskOf(page, 'sort', other.id, 5000);
+    await show(page, 0);
+    await command(page, 'filter H > 15');
+    await command(page, 'clear filter class');
+    await page.waitForTimeout(600);
+    const alone = await stopFilterRow(page, 'H');
+    if (alone === true) {
+      await idle(page);
+      const [columns, sorted, added, cleared] = [await filterColumns(page), await viewSort(page), await replyOf(page, 'filter H > 15'), await replyOf(page, 'clear filter class')];
+      check(`${what}: no filter left, the clear's step answered`, columns === '' && sorted === (sort ?? 'none') && !!added?.startsWith(STOPPED) && !!cleared && /^[\d,]+ rows/.test(cleared), `filters ${columns || 'none'}, sort ${sorted}; H's step ${JSON.stringify(added)}, the clear's ${JSON.stringify(cleared)}`);
+    } else run.skip(what, `H's index was in before its Stop${alone === 'removed' ? ', the click removing it' : ''}`, true);
+    await command(page, 'clear all');
+    await idle(page);
+  };
+  await noneLeft('a Stop leaving no filter over rows that keep one', 'class');
+  await noneLeft('the same on a sorted view', 'pdes', 'spkid asc');
   await verdict(run);
 }
 
@@ -710,14 +750,15 @@ async function stopsScenario(run: Run): Promise<void> {
   const kinds = { '"Show all rows"': allRows, 'the filter': filter, 'the grouping': group, '`duplicates`': duplicates, 'the sort': waitingSort };
   const missing = Object.entries(kinds).filter(([, task]) => !task).map(([kind]) => kind);
   check('every kind queued behind a running sort', !!sort && missing.length === 0, `${5 - missing.length} of 5 queued${missing.length ? `; not queued: ${missing.join(', ')}` : ''}${sort ? '' : '; no sort running'}`);
-  /** Stop `task` from the list; then what it leaves, read by `after`. */
-  const stop = async (task: Task | null, what: string, after: () => Promise<[boolean, string]>) => {
-    if (!task) return;
+  /** Stop `task` from the list; then what it leaves, read by `after`.
+   *  `reproduction`: the step is a fault's (`--no-skip` fails its skip). */
+  const stop = async (task: Task | null, what: string, after: () => Promise<[boolean, string]>, reproduction = false) => {
+    if (!task) return run.skip(what, 'its task was never listed', reproduction);
     const from = await pageNow(page);
     const pressed = await stopTask(page, task.id);
     const to = await pageNow(page);
     if (!pressed) {
-      console.log(`skip ${what}: it left the list before its Stop`);
+      run.skip(what, 'it left the list before its Stop', reproduction);
       return;
     }
     const gone = await until(page, async () => !(await tasks(page)).some((other) => other.id === task.id), TIMEOUT);
@@ -732,7 +773,7 @@ async function stopsScenario(run: Run): Promise<void> {
     const last = task.kind === 'filter' ? log.filter((call) => own.test(call.what) && call.at < from).at(-1) : undefined;
     const canceled = !!last && log.some((call) => call.what === `cancel ${last.id}` && call.at >= from);
     if (!ok && last?.outcome === 'ok' && last.done !== undefined && last.done <= to && !canceled) {
-      console.log(`skip ${what}: its build answered at ${(last.done / 1000).toFixed(2)} s, before its Stop landed (pressed ${(from / 1000).toFixed(2)}–${(to / 1000).toFixed(2)} s)`);
+      run.skip(what, `its build answered at ${(last.done / 1000).toFixed(2)} s, before its Stop landed (pressed ${(from / 1000).toFixed(2)}–${(to / 1000).toFixed(2)} s)`, reproduction);
       return;
     }
     check(`${what}: its Stop ends it`, gone && ok, detail);
@@ -762,7 +803,7 @@ async function stopsScenario(run: Run): Promise<void> {
     const task = await taskOf(page, kind, undefined, 3000);
     const shown = task && (await page.waitForSelector(`header [data-tasks]`, { timeout: 2000 }).catch(() => null));
     if (!task || !shown) {
-      console.log(`skip ${what}: it ended before its Stop showed`);
+      run.skip(what, 'it ended before its Stop showed');
       await settle(page);
       return;
     }
@@ -798,7 +839,7 @@ async function stopsScenario(run: Run): Promise<void> {
     const [filters, sort] = [await filterColumns(page), await viewSort(page)];
     const sent = (await buildLog(page)).filter((call) => call.at >= from && /^CREATE TABLE /.test(call.what)).map((call) => call.what);
     return [filters === 'class' && sort === 'none' && sent.length === 0, `filters ${filters || 'none'}, sort ${sort}; since it was shown: ${sent.join(', ') || 'no CREATE'}`];
-  });
+  }, true);
   await settle(page);
   await verdict(run, true, 2);
 }
@@ -859,7 +900,7 @@ async function closesScenario(run: Run): Promise<void> {
 async function replaceScenario(run: Run): Promise<void> {
   const { page, check } = run;
   if (!existsSync(OTHER)) {
-    console.log(`skip replace: ${OTHER} isn't built (just tycho data)`);
+    run.skip('replace', `${OTHER} isn't built (just tycho data)`);
     await run.page.context().close();
     return;
   }
@@ -1128,7 +1169,7 @@ if (missing.length) {
   process.exit(1);
 }
 const browser = await chromium.launch();
-const { check, failures } = makeCheck();
+const { check, failures, skip, skipped } = makeCheck({ noSkip });
 const scenarios: Record<Scenario, { file: string; wait?: boolean; drive: (run: Run) => Promise<void> }> = {
   burst: { file: X3, drive: burstScenario },
   chips: { file: X3, drive: chipsScenario },
@@ -1152,16 +1193,17 @@ const firstLines = (error: unknown): string => {
 try {
   for (const name of random ? ['random'] : only) {
     const before = failures();
+    const skippedBefore = skipped().length;
     const started = Date.now();
     console.log(`\n== ${name} ==`);
     try {
       if (name === 'random') {
-        const run = await open(browser, check, X3);
+        const run = await open(browser, check, skip, X3);
         await randomSession(run);
         await run.page.context().close();
       } else {
         const { file, wait, drive } = scenarios[name as Scenario];
-        const run = await open(browser, check, file, wait ?? true);
+        const run = await open(browser, check, skip, file, wait ?? true);
         try {
           await drive(run);
         } catch (error) {
@@ -1173,7 +1215,10 @@ try {
     } catch (error) {
       check(`${name} ran to its end`, false, firstLines(error));
     }
-    outcomes.push(`${name}: ${failures() - before ? `FAIL (${failures() - before})` : 'pass'} in ${((Date.now() - started) / 1000).toFixed(0)} s`);
+    // What it didn't take: a pass is evidence only of the steps it took.
+    const its = skipped().slice(skippedBefore);
+    if (its.length) console.log(`  ${name} skipped ${its.length} step(s):\n${its.map((line) => `    ${line}`).join('\n')}`);
+    outcomes.push(`${name}: ${failures() - before ? `FAIL (${failures() - before})` : 'pass'} in ${((Date.now() - started) / 1000).toFixed(0)} s${its.length ? `, ${its.length} step(s) skipped` : ''}`);
   }
 } finally {
   await browser.close();

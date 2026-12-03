@@ -3637,10 +3637,13 @@ impl Workbench {
             cx.notify();
             return;
         }
+        // Every row again (no filter, no index: a sort's copy of them
+        // landed) is said as a step at rest says it, with no "of".
+        let shown = self.shown_rows(cx).map(|_| rows);
         let Load::Open { view, .. } = &self.load else {
             return;
         };
-        let reply = crate::log::Reply::shown(view, Some(rows));
+        let reply = crate::log::Reply::shown(view, shown);
         for (id, _) in entries {
             self.log.settle(id, reply.clone());
         }
@@ -4119,7 +4122,8 @@ impl Workbench {
             .any(|&(_, asked)| asked == Asked::Restored);
         // A step that only added filters, and a rest that isn't the rows
         // on screen (with nothing to build again, nothing would count the
-        // steps waiting).
+        // steps waiting). A rest of no filter over rows that keep one is
+        // every row again, its steps counted here (`count_every_row`).
         let step = self
             .log
             .filter_step(&filtering.filters, &filter)
@@ -4165,23 +4169,62 @@ impl Workbench {
         }
         // The rest's index, asked again: their entries go on counting
         // (`sync_rows` takes them back), its task replacing the one stopped.
-        self.uncounted = Some((step.wanted.clone(), entries));
-        match current {
+        // No index is built for none: those steps are counted below.
+        let every_row = step.wanted.is_empty();
+        let kept = if every_row {
+            entries
+        } else {
+            self.uncounted = Some((step.wanted.clone(), entries));
+            Vec::new()
+        };
+        let applied = match current {
             // The step stopped was the current one: the view goes back to
             // the entry before it, its filters the rest's.
-            Some(state) => {
-                let _ = self.give_back(&state, cx);
-            }
+            Some(state) => self.give_back(&state, cx).is_ok(),
             None => {
                 if let Load::Open { view, .. } = &mut self.load {
                     view.set_filters(step.wanted);
                 }
-                self.sync_rows(cx);
+                let applied = self.sync_rows(cx);
                 self.publish_view();
+                applied
             }
+        };
+        if every_row {
+            self.count_every_row(kept, applied, cx);
         }
         self.sync_sort_tasks(None, cx);
         cx.notify();
+    }
+
+    /// The steps a filter's Stop kept waiting for every row (the rest no
+    /// filter, over rows that keep one), once `sync_rows` has asked them,
+    /// counted as an index counts its own (`rows_in`): with what it built
+    /// for none (a sort's copy of every row, or every group's rows'
+    /// condition), as it lands; with nothing built, at once, or failed
+    /// with the sort `sync_rows` couldn't give (`applied`). Never through
+    /// `uncounted`, whose steps left for no filter (a clear undone before
+    /// its copy landed) aren't counted again.
+    #[cfg(target_family = "wasm")]
+    fn count_every_row(&mut self, entries: Waiting, applied: bool, cx: &mut Context<Self>) {
+        if let Some(filtering) = &mut self.filtering
+            && filtering.filters.is_empty()
+        {
+            filtering.entries.extend(entries);
+            return;
+        }
+        if applied {
+            let reply = self.rows_reply(cx);
+            for (id, _) in entries {
+                self.log.settle(id, reply.clone());
+            }
+        } else {
+            let why = self
+                .notice
+                .as_ref()
+                .map_or_else(|| "Couldn't sort.".into(), |notice| notice.text.to_string());
+            self.fail_entries(&entries, &why, cx);
+        }
     }
 
     /// A filter's build stopped (its task's Stop, a waiting chip's ×): a

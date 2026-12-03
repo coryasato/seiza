@@ -37,14 +37,23 @@ pub const PEAK_LINE: u64 = DUCKDB_LIMIT - 256 * MIB;
 
 /// The line a build is admitted under: [`PEAK_LINE`], or with `?bench` a
 /// `?peak_line_mib=` from the URL, which a check lowers to see a build
-/// refused (`perf/group.ts`).
+/// refused (`perf/group.ts`; [`line_under`]).
 #[cfg(target_family = "wasm")]
 pub fn line() -> u64 {
-    seiza::url::has_param("bench")
-        .then(|| seiza::url::param("peak_line_mib"))
-        .flatten()
-        .and_then(|value| value.parse::<u64>().ok())
-        .map_or(PEAK_LINE, |mib| mib.saturating_mul(MIB))
+    line_under(
+        seiza::url::has_param("bench")
+            .then(|| seiza::url::param("peak_line_mib"))
+            .flatten()
+            .as_deref(),
+    )
+}
+
+/// The line under a check's `?peak_line_mib=` (`mib`): it only lowers
+/// [`PEAK_LINE`], never raises it, so no page admits a build past DuckDB's
+/// own limit. A value that isn't a number keeps the line.
+pub fn line_under(mib: Option<&str>) -> u64 {
+    mib.and_then(|value| value.parse::<u64>().ok())
+        .map_or(PEAK_LINE, |mib| mib.saturating_mul(MIB).min(PEAK_LINE))
 }
 
 /// A sort's peak over its rows' width, in tenths: measured 2.1–2.3 (×3's
@@ -236,6 +245,19 @@ fn mib(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_checks_line_only_lowers_the_peaks_line() {
+        assert_eq!(line_under(None), PEAK_LINE);
+        assert_eq!(line_under(Some("96")), 96 * MIB);
+        assert_eq!(line_under(Some("0")), 0);
+        // Raised past it, it stays the line: whether its bytes saturate
+        // (u64::MAX MiB) or it's too large to read as a number at all.
+        assert_eq!(line_under(Some("100000")), PEAK_LINE);
+        assert_eq!(line_under(Some(&u64::MAX.to_string())), PEAK_LINE);
+        assert_eq!(line_under(Some("99999999999999999999999")), PEAK_LINE);
+        assert_eq!(line_under(Some("lots")), PEAK_LINE);
+    }
 
     /// The asteroids' columns, as `asteroids-x3.parquet` has them.
     fn asteroids() -> Vec<ColumnInfo> {

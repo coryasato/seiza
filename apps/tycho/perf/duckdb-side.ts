@@ -115,15 +115,27 @@ export interface Call {
 }
 
 export type Check = (what: string, ok: boolean, detail: string) => void;
-/** A check that counts its failures. */
-export function makeCheck(): { check: Check; failures: () => number } {
+/** A step not taken, `why` said: a build ended before its press. A guard
+ *  that skips hides the fault it guards, so each is kept for the run's
+ *  verdict, and a fault's `reproduction` skipped fails under `noSkip`. */
+export type Skip = (what: string, why: string, reproduction?: boolean) => void;
+/** A check that counts its failures, and the steps it skipped. */
+export function makeCheck({ noSkip = false } = {}): { check: Check; failures: () => number; skip: Skip; skipped: () => string[] } {
   let failed = 0;
+  const skips: string[] = [];
+  const check: Check = (what, ok, detail) => {
+    if (!ok) failed++;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? `: ${detail}` : ''}`);
+  };
   return {
-    check: (what, ok, detail) => {
-      if (!ok) failed++;
-      console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? `: ${detail}` : ''}`);
-    },
+    check,
     failures: () => failed,
+    skip: (what, why, reproduction = false) => {
+      skips.push(`${what}: ${why}${reproduction ? " (a fault's reproduction)" : ''}`);
+      if (reproduction && noSkip) check(`${what} (--no-skip)`, false, `skipped: ${why}`);
+      else console.log(`skip ${what}: ${why}`);
+    },
+    skipped: () => [...skips],
   };
 }
 
@@ -466,8 +478,8 @@ export async function checkOneAtATime(page: Page, check: Check, least = 1): Prom
  *  sort's task listed, or another view reading its copy has (missing past
  *  the sort's hold plus 300 ms fails). `parked` false skips the second;
  *  `'if-seen'` says and skips it where no view was sorted while parked
- *  (a short or unlucky random session). */
-export async function checkListed(page: Page, check: Check, parked: boolean | 'if-seen'): Promise<void> {
+ *  (a short or unlucky random session), through `skip` where one is kept. */
+export async function checkListed(page: Page, check: Check, parked: boolean | 'if-seen', skip: Skip = (what, why) => console.log(`skip ${what}: ${why}`)): Promise<void> {
   const samples = await page.evaluate(() => (globalThis as unknown as { __taskSamples: Sample[] }).__taskSamples);
   const calls = await buildLog(page);
   const end = samples.at(-1)?.at ?? 0;
@@ -500,7 +512,7 @@ export async function checkListed(page: Page, check: Check, parked: boolean | 'i
     }
   }
   if (parked === 'if-seen' && seen === 0) {
-    console.log("skip I2 a parked view's sort is in the tasks' list: no view was sorted while parked");
+    skip("I2 a parked view's sort is in the tasks' list", 'no view was sorted while parked');
     return;
   }
   check("I2 a parked view's sort is in the tasks' list while it builds or waits", seen > 0 && missed === 0, `${seen} parked sorts sampled, ${missed} missing past the hold`);
