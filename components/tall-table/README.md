@@ -61,6 +61,7 @@ A page (`TallTablePage`) answers `value(row, column)` with a `CellValue` (`Null`
 - `set_column_icon(index, icon, cx)` (`header-icon`; a column's icon read back from `columns()`, `header_icon()`): below.
 - `set_footer(values, cx)`, `footer()` (`footer`): below.
 - `retry_failed(cx)`: loads failed pages again, after the host repaired the source.
+- `republish_probes(cx)`: the next frame reports `Probe`, `Layout`, and `Scrollbar` (with `group-headers`, `Groups`) again, unchanged or not; each is otherwise reported only when it changes. For a host that publishes several tables' probes to one place, as it shows one again.
 - `close(cx)`: cancels its reads (a copy's too, with no event) and starts no more (a table being replaced); after it, nothing reads or cancels again (a second `close`, `set_rows`, which only moves the scrollbar).
 - `stats(now)`: pages loaded, in flight, draining, cache bytes, and, with `with_activity(ActivityOptions)`, rows/s and the share of frames with every visible row loaded.
 - `delegate()`, `delegate_mut()`, `rows()`, `visible_rows()`, `columns()`, `focus_handle()`, `has_failed_reads()`.

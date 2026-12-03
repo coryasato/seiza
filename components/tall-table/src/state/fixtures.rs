@@ -127,6 +127,10 @@ mod footer;
 /// the swap, and its meeting with each feature built.
 mod replace;
 
+/// `republish_probes`, in every build: each probe's event reported again
+/// at the next frame, unchanged, and once.
+mod probes;
+
 const PAGING: &str = include_str!("../../fixtures/paging.json");
 
 /// A fixture case's `hidden` places (`hide`; `fixtures/README.md`), none

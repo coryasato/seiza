@@ -20,6 +20,9 @@ pub(crate) struct GroupState {
     pub(crate) drawn: Vec<groups::Cell>,
     /// The cells the layout probe last reported.
     pub(super) published: Vec<groups::Cell>,
+    /// Report the cells drawn at the next frame, changed or not
+    /// (`republish_probes`).
+    pub(super) republish: bool,
     /// The fixture's and the window tests' negative controls.
     #[cfg(test)]
     pub(crate) control: groups::Control,
@@ -252,7 +255,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
     /// Whether the groups drawn differ from those the layout probe last
     /// reported; marks them reported.
     pub(super) fn groups_moved(&mut self) -> bool {
-        if self.group_state.drawn == self.group_state.published {
+        let republish = std::mem::take(&mut self.group_state.republish);
+        if !republish && self.group_state.drawn == self.group_state.published {
             return false;
         }
         self.group_state.published = self.group_state.drawn.clone();

@@ -60,6 +60,9 @@ interface Case {
   /** Run and settled before the build. */
   setup: string[];
   build: string;
+  /** Refused at its admission (its estimate past what's free), so not
+   *  measured: with `--estimate`, a pass only if refused. */
+  refused?: true;
 }
 const CASES: Case[] = [
   { name: 'sort-x3', file: 'asteroids-x3.parquet', setup: [], build: 'sort H' },
@@ -81,7 +84,7 @@ const CASES: Case[] = [
   { name: 'rows-all-x3-many', file: 'asteroids-x3.parquet', setup: ['duplicates pdes'], build: 'rows all' },
   { name: 'duplicates-x3-many', file: 'asteroids-x3.parquet', setup: [], build: 'duplicates pdes' },
   { name: 'sort-csv', file: 'asteroids-x6.csv', setup: ['filter H > 18'], build: 'sort H' },
-  { name: 'sort-csv-wide', file: 'asteroids-x6.csv', setup: ['filter class = MBA'], build: 'sort H' },
+  { name: 'sort-csv-wide', file: 'asteroids-x6.csv', setup: ['filter class = MBA'], build: 'sort H', refused: true },
   { name: 'index-x27', file: 'asteroids-x27.parquet', setup: [], build: 'filter H > 15' },
   { name: 'index-x27-text', file: 'asteroids-x27.parquet', setup: [], build: 'filter class = MBA' },
   { name: 'group-x27-few', file: 'asteroids-x27.parquet', setup: [], build: 'group class count median(H)' },
@@ -155,6 +158,8 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
       await idle(page);
     }
     const rows = await page.evaluate(() => document.querySelector('[data-count]')?.textContent ?? '');
+    // A setup step's notice dismissed, so the one read after is the build's.
+    if (await page.$('[data-notice] [aria-label=Dismiss]')) await page.click('[data-notice] [aria-label=Dismiss]');
     const before = await both(page);
     const readings: { at: number; counted: number; tables: number }[] = [];
     let polling = true;
@@ -193,8 +198,13 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
       (errors.length ? `  errors: ${errors[0]!.slice(0, 120)}` : '');
     console.log(line);
     if (process.argv.includes('--trace')) console.log('  ' + readings.map((r) => `${r.at.toFixed(1)}s ${r.counted.toFixed(0)}/${r.tables.toFixed(0)}`).join(' · '));
-    // A build refused at its admission peaks at nothing: never a pass.
-    if (estimated != null && notice.includes(FREE_SOME)) return `${test.name}: refused at its admission, so not measured`;
+    // A build refused at its admission peaks at nothing: a pass only where
+    // the case expects it, and one that should be refused fails if built.
+    const refused = notice.includes(FREE_SOME);
+    if (estimate && refused !== !!test.refused) {
+      return refused ? `${test.name}: refused at its admission, so not measured` : `${test.name}: built, where its admission should refuse it`;
+    }
+    if (estimate && !refused && estimated == null) return `${test.name}: no estimate read from its task`;
     return estimated != null && over > estimated / MIB ? `${test.name}: peak ${over.toFixed(0)} MiB over its estimate of ${(estimated / MIB).toFixed(0)}` : null;
   } finally {
     await context.close();

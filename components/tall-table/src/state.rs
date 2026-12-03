@@ -1458,6 +1458,22 @@ impl<D: TallTableDelegate> TallTableState<D> {
         }
     }
 
+    /// Forgets what the probes last reported, so the next frame reports
+    /// [`TallTableEvent::Probe`], [`TallTableEvent::Layout`], and
+    /// [`TallTableEvent::Scrollbar`] (and `group-headers`' `Groups`) again,
+    /// changed or not: for a host that publishes several tables' probes to
+    /// one place, as it shows one of them again.
+    pub fn republish_probes(&mut self, cx: &mut Context<Self>) {
+        self.published_layout = None;
+        self.published_probe = None;
+        self.published_scrollbar = None;
+        #[cfg(feature = "group-headers")]
+        {
+            self.group_state.republish = true;
+        }
+        cx.notify();
+    }
+
     /// Whether any page's read failed and hasn't been retried.
     pub fn has_failed_reads(&self) -> bool {
         self.cache.has_failed()

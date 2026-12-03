@@ -273,22 +273,46 @@ export async function stopTask(page: Page, id: number): Promise<boolean> {
   }
   return pressed;
 }
-/** A header's arrow drawn whole on the canvas, at the page's pixels. */
+/** A header's arrow drawn whole on the canvas, at the page's pixels, read
+ *  from the shown view's layout. Every table publishes to the one layout
+ *  probe, and the table shown publishes it again at its next frame: one
+ *  that isn't the shown view's (its columns, their order, widths, or hidden
+ *  flags, as `__tychoView` has them) past 10 s fails: the switch's frame
+ *  waits on builds answering, though `switched` waits for it first. */
 export async function arrows(page: Page): Promise<{ name: string; x: number; y: number }[]> {
-  return page.evaluate(() => {
-    const probe = (globalThis as unknown as { __tychoTableLayout?: { left: number; top: number; rowHeight: number; columns: { name: string; x: number; width: number; arrow?: { x: number; width: number } | null }[] } }).__tychoTableLayout;
-    const canvas = document.querySelector('#table-slot canvas')?.getBoundingClientRect();
-    if (!probe || !canvas) return [];
-    // The layout is the last table's to publish one, and a parked table
-    // shown again at the same size publishes none: a layout naming a
-    // column the shown view hasn't is another view's, and has no arrow
-    // here (pressed, it lands on this view's header, whose menu opens).
-    const shown = new Set(((globalThis as CheckGlobal).__tychoView?.columns ?? []).map((column) => column.name));
-    if (probe.columns.some((column) => !shown.has(column.name))) return [];
-    return probe.columns
-      .filter((c) => c.arrow && c.x + c.arrow.x + c.arrow.width < canvas.width - 40)
-      .map((c) => ({ name: c.name, x: canvas.left + probe.left + c.x + c.arrow!.x + c.arrow!.width / 2, y: canvas.top + probe.top - probe.rowHeight / 2 }));
-  });
+  const read = () =>
+    page.evaluate(() => {
+      type Column = { name: string; x: number; width: number; hidden?: boolean; arrow?: { x: number; width: number } | null };
+      const probe = (globalThis as unknown as { __tychoTableLayout?: { left: number; top: number; rowHeight: number; columns: Column[] } }).__tychoTableLayout;
+      const view = (globalThis as unknown as { __tychoView?: { columns: { name: string; width?: number; hidden?: boolean }[] } | null }).__tychoView;
+      const canvas = document.querySelector('#table-slot canvas')?.getBoundingClientRect();
+      // No file open: no arrow to press.
+      if (!view) return { mine: true, at: [], seen: '' };
+      if (!probe || !canvas) return { mine: false, at: [], seen: 'no layout' };
+      const columns = view.columns;
+      const mine =
+        probe.columns.length === columns.length &&
+        probe.columns.every((column, place) => {
+          const shown = columns[place]!;
+          return (
+            column.name === shown.name &&
+            !!column.hidden === !!shown.hidden &&
+            (shown.width === undefined || shown.hidden || Math.abs(column.width - shown.width) < 0.5)
+          );
+        });
+      const seen = probe.columns.map((column) => `${column.name}${column.hidden ? ' (hidden)' : ''} ${column.width}`).join(', ');
+      const at = probe.columns
+        .filter((c) => !c.hidden && c.arrow && c.x + c.arrow.x + c.arrow.width < canvas.width - 40)
+        .map((c) => ({ name: c.name, x: canvas.left + probe.left + c.x + c.arrow!.x + c.arrow!.width / 2, y: canvas.top + probe.top - probe.rowHeight / 2 }));
+      return { mine, at, seen };
+    });
+  const until = Date.now() + 10_000;
+  for (;;) {
+    const { mine, at, seen } = await read();
+    if (mine) return at;
+    if (Date.now() > until) throw new Error(`the layout probe isn't the shown view's 10 s on: ${seen}`);
+    await page.waitForTimeout(100);
+  }
 }
 
 export function rng(seed: number): () => number {

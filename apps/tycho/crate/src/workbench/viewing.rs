@@ -418,6 +418,12 @@ impl Workbench {
         if let Load::Open { table, .. } = &self.load {
             let focus = table.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
+            // Every table's probes go to the same globals, and a table
+            // publishes only what changed since its own last: the shown
+            // one's next frame publishes its probe, layout, and scrollbar
+            // again. (The bridge's feature globals, the selection and the
+            // hidden flags, still change only on their own events.)
+            table.update(cx, |table, cx| table.republish_probes(cx));
         }
         self.publish_view();
         cx.notify();

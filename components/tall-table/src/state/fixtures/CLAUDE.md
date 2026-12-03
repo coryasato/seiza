@@ -24,7 +24,7 @@ A file a feature, each built with its feature (`flash.rs` with `live` and `custo
 ## Files
 
 ```
-src/state/fixtures/ # paint.rs, live.rs, flash.rs, follow.rs, resize.rs, select.rs, sort.rs, pin.rs, density.rs, format.rs, dates.rs (`format`'s date forms: `cells.json`'s `dates`), copy.rs, reorder.rs, groups.rs, click.rs, hide.rs, find.rs, popover.rs, header_icon.rs, footer.rs, header_tap.rs (`clicks`' header tap, with `sort`, `resize`, `select`, and `header-icon`) and replace.rs (no fixture of their own: the window's checks only; `hide`'s `hidden` cases run in each fixture's own file; `replace.rs` in every build, its reads pinned by `paging.json`)
+src/state/fixtures/ # paint.rs, live.rs, flash.rs, follow.rs, resize.rs, select.rs, sort.rs, pin.rs, density.rs, format.rs, dates.rs (`format`'s date forms: `cells.json`'s `dates`), copy.rs, reorder.rs, groups.rs, click.rs, hide.rs, find.rs, popover.rs, header_icon.rs, footer.rs, header_tap.rs (`clicks`' header tap, with `sort`, `resize`, `select`, and `header-icon`), replace.rs, and probes.rs (`republish_probes`; no fixture of their own: the window's checks only; `hide`'s `hidden` cases run in each fixture's own file; `replace.rs` and `probes.rs` in every build, `replace.rs`' reads pinned by `paging.json`)
 ```
 
 ## Commands
