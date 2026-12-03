@@ -726,6 +726,14 @@ async function filtersScenario(run: Run): Promise<void> {
     await page.waitForTimeout(600);
     const alone = await stopFilterRow(page, 'H');
     if (alone === true) {
+      // The clear's step, current again and waiting for its copy of every
+      // row: counting meanwhile, never left "Not counted" (said when H's
+      // build replaced the one it waited for).
+      if (current) {
+        const [meanwhile, waits] = [await replyOf(page, 'clear filter class'), (await builtViews(page)).find((view) => view.id === 0)?.sorting ?? false];
+        if (waits) check(`${what}: the clear's step counting while its copy waits`, !!meanwhile && /^Counting/.test(meanwhile), `the clear's ${JSON.stringify(meanwhile)}`);
+        else run.skip(`${what}: the clear's step while its copy waits`, 'its copy of every row was in before the reply was read');
+      }
       await idle(page);
       const [columns, sorted, added, cleared] = [await filterColumns(page), await viewSort(page), await replyOf(page, 'filter H > 15'), await replyOf(page, 'clear filter class')];
       check(`${what}: no filter left, the clear's step answered`, columns === '' && sorted === (sort ?? 'none') && !!added?.startsWith(STOPPED) && !!cleared && /^[\d,]+ rows/.test(cleared), `filters ${columns || 'none'}, sort ${sorted}; H's step ${JSON.stringify(added)}, the clear's ${JSON.stringify(cleared)}`);

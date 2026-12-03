@@ -4266,7 +4266,15 @@ impl Workbench {
         if let Some(filtering) = &mut self.filtering
             && filtering.filters.is_empty()
         {
-            filtering.entries.extend(entries);
+            filtering.entries.extend(entries.iter().copied());
+            // Counting again until it lands, as `sync_rows` says of the
+            // steps an index takes back: one was said not counted when
+            // the build it waited for was replaced.
+            for (id, asked) in entries {
+                if asked != Asked::Restored {
+                    self.log.settle(id, crate::log::Reply::Counting);
+                }
+            }
             return;
         }
         let reply = self.rows_reply(cx);
@@ -4579,8 +4587,12 @@ impl Workbench {
         }
         if self.log.current_id() != was
             && let Some(state) = self.log.current().and_then(|entry| entry.view.clone())
+            && let Err(refused) = self.give_back(&state, cx)
+            && !self.notice.as_ref().is_some_and(|notice| notice.error)
         {
-            let _ = self.give_back(&state, cx);
+            // A state the controller refuses (not expected): said, never
+            // dropped, unless the failure that ended the steps is up.
+            self.notice = Some(Notice::new(refused.into(), true, About::Back));
         }
     }
 

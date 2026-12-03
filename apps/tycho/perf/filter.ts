@@ -39,8 +39,12 @@
 // an arrow, each named by its chip
 // at once, its ring past 0.4 s, every frame drawn whole while its copy
 // builds, and its × giving back the sort on screen; a sort left to land
-// once its copy is in; `filter H > 15` ringing the Filter control, stopped
-// from its row (no file: `skip`).
+// once its copy is in; a filter stopped from its row while its index builds
+// (`filter full_name contains a`) and once its count shows and its rows'
+// copy waits (`filter H > 15`, the Filter control ringing), each phase and
+// what it dropped read from the build log (`duckdb-side.ts`); then
+// `filter H > 15` left to run, its count read wherever its copy waits
+// (no file: `skip`).
 // No console errors, in each browser.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
@@ -51,6 +55,7 @@ import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { buildLog, logBuilds, type Built, type Call } from './duckdb-side.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -599,8 +604,10 @@ const built = (page: Page) =>
  *  frame drawn whole while its copy builds (the table takes the sort only
  *  once the copy is in), and its × ("Stop the sort") giving back the sort
  *  on screen, said stopped in the log; then a sort left to land, the table
- *  taking it after its copy; and `filter H > 15`, the Filter control's ring
- *  and its row's "Stop the filter: …", which gives the filters back. */
+ *  taking it after its copy; a filter's row's "Stop the filter: …" pressed
+ *  while it counts and after its count, each giving the filters back and
+ *  dropping what it built; and `filter H > 15` left to run, the count its
+ *  rows' while their copy waits and builds. */
 const large = (file: string, setup: string[]) => async (page: Page, _browser: string, check: Check): Promise<void> => {
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
@@ -716,35 +723,81 @@ const large = (file: string, setup: string[]) => async (page: Page, _browser: st
     await stopped(`${other.name}'s arrow`, () => page.mouse.click(at.x, at.y), landed?.sort ?? null, new RegExp(`^Sorting by ${other.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, `));
   }
 
-  // A long filter seen running, stopped from its row.
-  await command(page, 'filter H > 15');
-  const ring = await until(page, chips, (c) => c.filter.ring, 3000);
-  check('filter H > 15: the Filter control rings', ring.filter.ring && /filtering$/.test(ring.filter.aria), JSON.stringify(ring.filter));
-  await page.click('#toolbar [data-tool=filter]');
-  const stop = page.locator('[data-menu] [aria-label^="Stop the filter: H"]');
-  const listed = await stop.count().catch(() => 0);
-  check("its row in the filters' list says Stop", listed === 1, `${listed} rows`);
-  if (listed === 1) await stop.click();
-  else await page.keyboard.press('Escape');
-  const back = await until(page, async (p) => ({ v: await view(p), c: await chips(p) }), (s) => showFilters(s.v) === setupFilters && !s.c.filter.ring, TIMEOUT);
-  check('its Stop gives the filters back', showFilters(back.v) === setupFilters && showSort(back.v) === showSort(landed), `filters ${showFilters(back.v)}, sort ${showSort(back.v)}, ${JSON.stringify(back.c.filter)}`);
-  const count = await counted(page);
-  check('the count as before', count.text === start.text, `${count.text}, was ${start.text}`);
+  // What the shown view has built in DuckDB: its rows asked under a sort
+  // wait (`sorting`, their index in `waiting`) until their copy is in.
+  const viewBuilt = () => page.evaluate(() => (globalThis as unknown as { __tychoBuilt: { views: Built[] } }).__tychoBuilt.views[0]!);
+  const callsSince = async (at: number) => (await buildLog(page)).filter((call) => call.at >= at);
+  const showCalls = (calls: Call[]) => calls.map((call) => `${call.what}${call.done ? ` → ${call.outcome}` : ''}`).join('; ') || 'nothing sent';
+
+  /** `line` asked and stopped from its row in the filters' list, pressed
+   *  while its index builds (`counting`) or once its count shows and its
+   *  rows' copy waits (`counted`). Which it was is read from DuckDB's side
+   *  (the build log), never taken from the toolbar: a press that missed its
+   *  phase fails, so a pass covers both. */
+  const stoppedFilter = async (line: string, column: string, when: 'counting' | 'counted') => {
+    const what = `${line}, stopped ${when === 'counting' ? 'while it counts' : 'after its count'}`;
+    const from = await now();
+    await command(page, line);
+    if (when === 'counted') {
+      const waiting = await until(page, async (p) => ({ b: await viewBuilt(), count: await countText(p) }), (s) => s.b.sorting && !/Counting/.test(s.count), LONG);
+      check(`${what}: the count is the filter's before its copy is in`, / rows$/.test(waiting.count) && waiting.b.waiting.length > 0, `"${waiting.count}", waiting ${JSON.stringify(waiting.b.waiting)}`);
+      const ring = await until(page, chips, (c) => c.filter.ring, 3000);
+      check(`${what}: the Filter control rings`, ring.filter.ring && /filtering$/.test(ring.filter.aria), JSON.stringify(ring.filter));
+    }
+    await page.click('#toolbar [data-tool=filter]');
+    const stop = page.locator(`[data-menu] [aria-label^="Stop the filter: ${column} "]`);
+    await stop.waitFor({ timeout: 2000 }).catch(() => {});
+    const listed = await stop.count().catch(() => 0);
+    check(`${what}: its row in the filters' list says Stop`, listed === 1, `${listed} rows`);
+    if (listed === 1) await stop.click();
+    if (await page.$('[data-menu]')) await page.keyboard.press('Escape');
+    const back = await until(page, async (p) => ({ v: await view(p), c: await chips(p), b: await viewBuilt() }), (s) => showFilters(s.v) === setupFilters && !s.c.filter.ring && !s.b.sorting && s.b.waiting.length === 0, TIMEOUT);
+    check(`${what}: its Stop gives the filters back`, showFilters(back.v) === setupFilters && showSort(back.v) === showSort(landed), `filters ${showFilters(back.v)}, sort ${showSort(back.v)}, ${JSON.stringify(back.c.filter)}`);
+    const count = await counted(page);
+    check(`${what}: the count as before`, count.text === start.text, `${count.text}, was ${start.text}`);
+    // DuckDB's side: every `CREATE` the ask sent answered, and its table dropped.
+    const dropped = (calls: Call[]) => {
+      const creates = calls.filter((call) => call.what.startsWith('CREATE'));
+      return creates.length > 0 && creates.every((create) => create.done !== undefined && calls.some((call) => call.what === create.what.replace('CREATE', 'DROP') && call.at >= create.at && call.done !== undefined));
+    };
+    const calls = await until(page, () => callsSince(from), dropped, TIMEOUT).catch(() => callsSince(from));
+    const index = calls.find((call) => call.what.startsWith('CREATE'));
+    const canceled = !!index && calls.some((call) => call.what === `cancel ${index.id}`) && index.outcome !== 'ok';
+    check(`${what}: pressed in its phase`, when === 'counting' ? canceled : index?.outcome === 'ok', `${when === 'counting' ? "its index's CREATE canceled" : "its index's CREATE answered"}: ${showCalls(calls)}`);
+    check(`${what}: what it built is dropped`, dropped(calls), showCalls(calls));
+  };
+
+  // A long filter stopped from its row in each phase: a text's index takes
+  // long enough to press while it counts; `H > 15` once its count shows.
+  await stoppedFilter('filter full_name contains a', 'full_name', 'counting');
+  await stoppedFilter('filter H > 15', 'H', 'counted');
 
   // The same filter left to run under the sort: once its index is counted,
-  // the count is its rows' while their copy builds, never the old rows'.
+  // the count is its rows' while their copy waits and builds, never the old
+  // rows'. Read wherever the copy waits (the view's `sorting`), not only
+  // under the ring: an index in before the wait is 0.4 s old shows its
+  // count on a control still at rest, its copy not yet sent. (The count
+  // needn't differ from the one before: on the CSV, `H > 15` keeps every
+  // row its setup's `H > 18` does.)
+  const before = await viewBuilt();
+  const from2 = await now();
   await command(page, 'filter H > 15');
   const seen = new Set<string>();
+  let rang = false;
   const done = await until(
     page,
-    async (p) => ({ c: await chips(p), count: await countText(p) }),
+    async (p) => ({ c: await chips(p), count: await countText(p), b: await viewBuilt() }),
     (s) => {
-      if (s.c.filter.ring && !/Counting/.test(s.count)) seen.add(s.count);
-      return !s.c.filter.ring && !/Counting|filtering/.test(s.count + s.c.filter.aria) && s.count !== start.text;
+      if (s.b.sorting && !/Counting/.test(s.count)) seen.add(s.count);
+      if (s.b.sorting && s.c.filter.ring) rang = true;
+      return !s.b.sorting && s.b.waiting.length === 0 && s.b.index !== null && s.b.index !== before.index && !s.c.filter.ring && !/Counting|filtering/.test(s.count + s.c.filter.aria);
     },
     LONG,
   );
   check("while its rows' copy builds, the count is the filter's", seen.size > 0 && [...seen].every((text) => text === done.count), `while waiting ${JSON.stringify([...seen])}, landed "${done.count}"`);
+  check('the Filter control rings while its copy builds', rang, `${rang}`);
+  const creates = (await callsSince(from2)).filter((call) => call.what.startsWith('CREATE'));
+  check('its index and its copy each built once, the copy after the index', creates.length === 2 && creates.every((call) => call.outcome === 'ok') && creates[1]!.at >= (creates[0]!.done ?? Infinity) && done.b.copy === `tycho_view.${creates[1]!.what.replace('CREATE TABLE ', '')}`, `${showCalls(creates)}; the view's copy ${done.b.copy}`);
 };
 
 /** `--only firefox,webkit` or `--only=firefox,webkit`: those browsers alone.
@@ -804,6 +857,7 @@ for (const { name, type } of ENGINES) {
       }
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       await context.addInitScript(SAMPLER);
+      await context.addInitScript(logBuilds);
       outcomes.push(...(await runIn(context, name, large(big.file, big.setup), big.name, cellsUrl)));
       await context.close();
     }
