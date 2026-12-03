@@ -240,6 +240,25 @@ impl PartialEq for LogView {
     }
 }
 
+/// A filter's step, found to stop that filter alone
+/// ([`Log::filter_step`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilterStep {
+    /// Its entry.
+    pub id: u32,
+    /// The filters it added: they go with it.
+    pub removed: Vec<crate::filter::Filter>,
+    /// The filters asked once it's stopped: those of the build without
+    /// them.
+    pub wanted: Vec<crate::filter::Filter>,
+    /// It only added filters: none cleared, the sort as it was. A step
+    /// that did more can't be taken out of the steps after it, so the
+    /// whole build stops instead.
+    pub only_adds: bool,
+    /// The entries after it on the walk, by index.
+    after: Vec<usize>,
+}
+
 #[derive(Debug, Default)]
 pub struct Log {
     entries: Vec<Entry>,
@@ -466,6 +485,92 @@ impl Log {
     /// were taken from, as [`Log::failed`]'s do.
     pub fn stopped(&mut self, ids: &[u32]) {
         self.ended(ids, &Reply::Answer(STOPPED.into()));
+    }
+
+    /// The step that added `filter`, one of `filters` whose index builds,
+    /// to stop that filter alone (its row's Stop in the filters' list;
+    /// `docs/DECISIONS.md`, "Scope", 2026-12-02): found walking back from
+    /// the current entry while each has it (a filter typed while another's
+    /// index builds replaces that build, so the first's step no longer
+    /// waits for it). None if no step added it, or a view's opening did.
+    /// Nothing changes until [`Log::stop_filter_step`].
+    pub fn filter_step(
+        &self,
+        filters: &[crate::filter::Filter],
+        filter: &crate::filter::Filter,
+    ) -> Option<FilterStep> {
+        let has = |index: usize| {
+            self.entries[index]
+                .view
+                .as_ref()
+                .is_some_and(|view| view.filters.contains(filter))
+        };
+        let mut walk = Vec::new();
+        let mut at = self.current_index();
+        while let Some(index) = at
+            && has(index)
+        {
+            walk.push(index);
+            at = self.entries[index].from;
+        }
+        let adder = walk.pop()?;
+        let entry = &self.entries[adder];
+        let state = entry.view.as_ref()?;
+        if entry.came_from.is_some() {
+            return None;
+        }
+        let before = at.and_then(|index| self.entries[index].view.as_ref());
+        let (before_filters, before_sort) = before.map_or((&[][..], None), |view| {
+            (view.filters.as_slice(), view.sort.as_ref())
+        });
+        let removed: Vec<crate::filter::Filter> = state
+            .filters
+            .iter()
+            .filter(|added| !before_filters.contains(added))
+            .cloned()
+            .collect();
+        Some(FilterStep {
+            id: entry.id,
+            wanted: filters
+                .iter()
+                .filter(|kept| !removed.contains(kept))
+                .cloned()
+                .collect(),
+            only_adds: before_filters
+                .iter()
+                .all(|kept| state.filters.contains(kept))
+                && state.sort.as_ref() == before_sort,
+            removed,
+            after: walk,
+        })
+    }
+
+    /// `step` stopped, as [`Log::stopped`]'s are: the filters it added go
+    /// with it, and the entries after it on the walk keep their steps,
+    /// their states without them.
+    pub fn stop_filter_step(&mut self, step: &FilterStep) {
+        for &index in &step.after {
+            if let Some(view) = &mut self.entries[index].view {
+                view.filters.retain(|kept| !step.removed.contains(kept));
+            }
+        }
+        self.stopped(&[step.id]);
+    }
+
+    /// Whether entry `id`'s step changed the filters of the state it was
+    /// taken from.
+    pub fn changes_filters(&self, id: u32) -> bool {
+        let Some(entry) = self.entries.iter().find(|entry| entry.id == id) else {
+            return false;
+        };
+        let before = entry
+            .from
+            .and_then(|index| self.entries[index].view.as_ref())
+            .map_or(&[][..], |view| view.filters.as_slice());
+        entry
+            .view
+            .as_ref()
+            .is_some_and(|view| view.filters != before)
     }
 
     /// The sort `sort`, which the current entry has, was stopped while its
@@ -1473,6 +1578,181 @@ mod tests {
         // The current entry is the sort the rows show, so `undo` never asks
         // for the failed copy again.
         assert_eq!(log.current_id(), Some(place));
+    }
+
+    #[test]
+    fn one_filter_stopped_of_a_shared_build_takes_its_step_alone() {
+        use crate::filter::{Filter, Op, Values};
+
+        let filter = |column: &str| Filter {
+            period: None,
+            column: column.into(),
+            op: Op::IsNull,
+            value: Values::None,
+        };
+        let (mag, place) = (filter("mag"), filter("place"));
+        let mut log = Log::default();
+        let open = file();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        let mut by_mag = open.clone();
+        by_mag.add_filter(mag.clone()).unwrap();
+        let first = log.step(
+            Some("filter mag is null".into()),
+            "Keep rows where mag has no value".into(),
+            Reply::Counting,
+            Origin::Typed,
+            1.0,
+            by_mag.view(),
+        );
+        // Typed while mag's index builds: one index of both, mag's step
+        // no longer waiting for it.
+        let mut both = by_mag.clone();
+        both.add_filter(place.clone()).unwrap();
+        let second = log.step(
+            Some("filter place is null".into()),
+            "Keep rows where place has no value".into(),
+            Reply::Counting,
+            Origin::Typed,
+            2.0,
+            both.view(),
+        );
+        let mut pinned = both.clone();
+        pinned.pin(2).unwrap();
+        let pin = log.step(
+            Some("pin place".into()),
+            "Pin place".into(),
+            Reply::Counting,
+            Origin::Typed,
+            3.0,
+            pinned.view(),
+        );
+        let filters = both.view().filters;
+        // Found, then stopped: the step's id, the filters asked after it,
+        // and whether it only added filters.
+        let stop = |log: &mut Log, filters: &[Filter], filter: &Filter| {
+            let step = log.filter_step(filters, filter)?;
+            log.stop_filter_step(&step);
+            Some((step.id, step.wanted, step.only_adds))
+        };
+        assert!(log.changes_filters(first) && log.changes_filters(second));
+        assert!(!log.changes_filters(pin));
+        // A filter no step asked: nothing changes.
+        assert_eq!(stop(&mut log, &filters, &filter("time")), None);
+        // mag's row's Stop: its step stopped, place's kept, and the pin
+        // after it, each over place alone.
+        assert_eq!(
+            stop(&mut log, &filters, &mag),
+            Some((first, vec![place.clone()], true))
+        );
+        let entries = log.view().entries;
+        assert_eq!(entries[1].reply, STOPPED);
+        assert!(!entries[1].back);
+        assert_eq!(entries[2].reply, "Counting the rows…");
+        assert!(entries[2].back && entries[3].back);
+        assert_eq!(log.current_id(), Some(pin));
+        let state = |id: u32| {
+            log.entries()
+                .iter()
+                .find(|entry| entry.id == id)
+                .and_then(|entry| entry.view.clone())
+                .unwrap()
+        };
+        assert_eq!(state(second).filters, vec![place.clone()]);
+        assert_eq!(state(pin).filters, vec![place.clone()]);
+        assert_eq!(state(pin).pinned, 1);
+        // `undo` from place's step goes past the stopped one, to the
+        // opening.
+        let from = |id: u32| {
+            log.entries()
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap()
+                .from
+        };
+        assert_eq!(from(second), Some(0));
+
+        // An action that asked both: either's Stop stops the action, and
+        // both go.
+        let mut log = Log::default();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        let action = log.step(
+            Some("filter mag is null\nfilter place is null".into()),
+            "Keep rows where mag has no value\nKeep rows where place has no value".into(),
+            Reply::Counting,
+            Origin::Typed,
+            1.0,
+            both.view(),
+        );
+        assert_eq!(
+            stop(&mut log, &filters, &place),
+            Some((action, Vec::new(), true))
+        );
+        assert_eq!(log.view().entries[1].reply, STOPPED);
+        assert_eq!(
+            log.current_id(),
+            log.view().entries.first().map(|entry| entry.id)
+        );
+        // A view whose rows the filter is (a group's "Show rows") keeps its
+        // opening: the workbench closes that view instead.
+        let mut by_place = open.clone();
+        by_place.add_filter(place.clone()).unwrap();
+        log.opened(
+            1,
+            0,
+            Some("rows place is null".into()),
+            "Show rows".into(),
+            Reply::Counting,
+            Origin::Click,
+            2.0,
+            by_place.view(),
+        );
+        assert_eq!(log.filter_step(std::slice::from_ref(&place), &place), None);
+
+        // A step that did more than add filters (one cleared, a sort set)
+        // can't be taken out of the steps after it: the workbench stops
+        // the whole build.
+        let mut log = Log::default();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        log.step(
+            Some("filter mag is null".into()),
+            "Keep rows where mag has no value".into(),
+            Reply::of(&by_mag),
+            Origin::Typed,
+            1.0,
+            by_mag.view(),
+        );
+        let mut swapped = by_place.clone();
+        log.step(
+            Some("clear filter mag\nfilter place is null".into()),
+            "Clear the filter on mag\nKeep rows where place has no value".into(),
+            Reply::Counting,
+            Origin::Typed,
+            2.0,
+            swapped.view(),
+        );
+        let step = log
+            .filter_step(std::slice::from_ref(&place), &place)
+            .unwrap();
+        assert!(!step.only_adds);
+        swapped.add_filter(mag.clone()).unwrap();
+        swapped.set_sort(Some((2, crate::filter::Direction::Asc)));
+        log.step(
+            Some("filter mag is null\nsort place".into()),
+            "Keep rows where mag has no value\nSort by place".into(),
+            Reply::Counting,
+            Origin::Typed,
+            3.0,
+            swapped.view(),
+        );
+        let step = log.filter_step(&swapped.view().filters, &mag).unwrap();
+        assert!(!step.only_adds);
+        // Nothing changed until it's stopped.
+        assert!(
+            log.view()
+                .entries
+                .iter()
+                .all(|entry| entry.reply != STOPPED)
+        );
     }
 
     #[test]

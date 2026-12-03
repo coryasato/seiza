@@ -32,8 +32,9 @@
  * that asked carries the ring in its icon's place once the wait is 0.4 s
  * old (`useShownAfter`), the sort's label the asked sort "· sorting…" and
  * the count "shown as they were until it answers", the filters' list the
- * ring on the asking filter's row; its × stops the build (`stopChip`) and
- * gives back what the rows show. The count is never cut: what's before it
+ * ring on the asking filter's row; the sort's × stops its build
+ * (`stopChip`) and gives back the order on screen, a filter's row's × that
+ * filter alone (`stopFilter`). The count is never cut: what's before it
  * gives way first (`useFit`).
  */
 
@@ -42,7 +43,7 @@ import { Popover } from '@base-ui/react/popover';
 import { Select } from '@base-ui/react/select';
 import { createContext, Fragment, type ReactNode, type RefObject, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ShowHideList, SHOW_HIDE_POPUP } from './columns.tsx';
-import { act, appNow, askProfileFor, canvasKeys, closeFind, getFind, setLogOpen, setSheetTab, stopChip, subscribeFind } from './core.ts';
+import { act, appNow, askProfileFor, canvasKeys, closeFind, getFind, setLogOpen, setSheetTab, stopChip, stopFilter, subscribeFind } from './core.ts';
 import { FindBar, FindButton, useFind } from './find.tsx';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
@@ -445,9 +446,9 @@ function FilterRow({ filter, column, phone, ring }: { filter: FilterFacts; colum
       <button
         type="button"
         aria-label={`${filter.waiting ? 'Stop the filter' : 'Remove the filter'}: ${name} ${filter.words}${values ? ` ${values}` : ''}`}
-        // While its rows build, × gives back the filters on screen (the
-        // chips' wait, c); at rest it removes this filter alone.
-        onClick={() => (filter.waiting ? stopChip('filter') : act(filter.remove))}
+        // While its rows build, × stops this filter alone, the others
+        // asked with it built again on their own; at rest it removes it.
+        onClick={() => (filter.waiting ? stopFilter(filter.line) : act(filter.remove))}
         className={`flex shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-foreground-subtle hover:bg-surface-raised hover:text-foreground ${phone ? 'size-9' : 'size-6'}`}
       >
         <Icon name="x" size={12} />

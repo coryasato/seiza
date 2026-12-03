@@ -236,7 +236,8 @@ export interface FilterFacts {
   /** The command that removes it alone. */
   remove: string;
   /** Asked, its rows not in yet: its chip carries the ring, and its ×
-   *  stops the build (`stopChip('filter')`). */
+   *  stops it alone (`stopFilter(line)`), the others asked with it built
+   *  again on their own. */
   waiting: boolean;
 }
 

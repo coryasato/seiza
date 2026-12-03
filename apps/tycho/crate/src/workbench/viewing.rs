@@ -391,6 +391,12 @@ impl Workbench {
         // Its filters' rows, their sort's copy in while it was parked.
         if let Some(built) = target.landing {
             self.land_shown(&table, built, cx);
+            // Its `Sorted` comes after this update, past `sync_rows` below,
+            // which would ask the controller's sort again (rows waiting
+            // with a sort whose task was stopped land with none): the
+            // controller takes the table's sort now, as it would from it.
+            let sort = table.read(cx).sort().to_vec();
+            self.table_changed(&table, &seiza_tall_table::TallTableEvent::Sorted(sort), cx);
         }
         // An index built while it was parked, or the filters asked of it
         // (`duplicates`' count, a group's rows) still to build.

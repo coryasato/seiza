@@ -38,11 +38,15 @@
 //   then that filter stopped from its row in the filters' list.
 // - filters: a filter added while another's index builds, the first's ×
 //   and then the second's, on the shown view, then again while another
-//   view's copy builds (so both wait).
+//   view's copy builds (so both wait); the first's takes that filter and
+//   its step alone, the second's step kept (read in the log); then the
+//   second's Stop first, the first's step counted once its index is in.
 // - stops: Stop from the top bar's list on each kind waiting (a sort, a
 //   filter's index, a grouping, `duplicates`, "Show all rows") behind a
 //   running sort, then the running sort, then each kind but the sort
-//   running alone (said and skipped where it ends before its Stop shows).
+//   running alone (said and skipped where it ends before its Stop shows);
+//   then a parked view's rows waiting for their sort's copy, stopped while
+//   another is shown: shown again, its filter and no sort, nothing built.
 // - closes: a view closed while its sort builds, while it waits, and while
 //   its shared copy builds for a duplicate; Close all with builds running
 //   and waiting.
@@ -490,8 +494,26 @@ async function chipsScenario(run: Run): Promise<void> {
   await verdict(run);
 }
 
+/** The reply drawn on the log's newest entry for `line`, its command. */
+const replyOf = (page: Page, line: string) =>
+  page.$$eval(
+    '#log li[data-entry]',
+    (items, line) =>
+      items
+        .filter((item) => item.querySelector('[data-command]')?.textContent === line)
+        .map((item) => item.children[1]?.textContent ?? '')
+        .at(-1) ?? null,
+    line,
+  );
+const filterColumns = (page: Page) => page.evaluate(() => (((globalThis as CheckGlobal).__tychoView?.filters ?? []) as { column: string }[]).map((filter) => filter.column).join(', '));
+const STOPPED = 'Stopped before it was built';
+
 async function filtersScenario(run: Run): Promise<void> {
   const { page, check } = run;
+  // The log open before any frame is read, so its panel moves no viewport
+  // mid-check: each step's reply is read there.
+  await page.click('header [data-action=log]');
+  await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
   const twoFilters = async (what: string) => {
     const full = await filled(page);
     const from = await pageNow(page);
@@ -502,12 +524,16 @@ async function filtersScenario(run: Run): Promise<void> {
     const first = await stopFilterRow(page, 'H');
     if (first) last = await pageNow(page);
     if (first) {
-      // The second is kept over the filters on screen, asked again a moment
-      // after (its log entry rebased): read until it's back.
+      // The second is kept, its index asked again on its own: read until
+      // it's the one filter.
       const trail: number[] = [];
       await until(page, async () => (trail.push(await filterCount(page)), trail.at(-1) === 1), 10_000);
       const filters = await filterCount(page);
       check(`${what}: the first's Stop leaves the second`, filters === 1, `${filters} filter(s); read ${[...new Set(trail)].join(' → ')}`);
+      // That filter alone (docs/DECISIONS.md, "Scope", 2026-12-02): its step
+      // said stopped, the second's kept.
+      const [columns, first, second] = [await filterColumns(page), await replyOf(page, 'filter H > 15'), await replyOf(page, 'filter class = MBA')];
+      check(`${what}: the first's Stop takes its own step alone`, columns === 'class' && !!first?.startsWith(STOPPED) && second !== null && !second.startsWith(STOPPED), `filters ${columns || 'none'}; H's step ${JSON.stringify(first)}, class's ${JSON.stringify(second)}`);
     } else console.log(`skip ${what}: the first's index was in before its Stop`);
     const second = await stopFilterRow(page, 'class');
     if (second) last = await pageNow(page);
@@ -528,6 +554,24 @@ async function filtersScenario(run: Run): Promise<void> {
   await taskOf(page, 'sort', other.id, 5000);
   await show(page, 0);
   await twoFilters("two filters while another view's copy builds");
+  // The later's Stop first: the earlier's step is current again, and is
+  // counted once its index is in (its build was replaced by the one
+  // stopped, which said it not counted). Behind another view's copy, so
+  // the filters' index still waits at the press.
+  await show(page, other.id);
+  await command(page, 'sort name');
+  await taskOf(page, 'sort', other.id, 5000);
+  await show(page, 0);
+  await command(page, 'filter H > 15');
+  await command(page, 'filter class = MBA');
+  await page.waitForTimeout(600);
+  if (await stopFilterRow(page, 'class')) {
+    await idle(page);
+    const [columns, first] = [await filterColumns(page), await replyOf(page, 'filter H > 15')];
+    check("the later's Stop: the earlier's step current again, counted", columns === 'H' && !!first && / of [\d,]+ rows/.test(first), `filters ${columns || 'none'}; H's step ${JSON.stringify(first)}`);
+  } else console.log("skip the later's Stop: its index was in before it");
+  await command(page, 'clear all');
+  await idle(page);
   await verdict(run);
 }
 
@@ -628,6 +672,27 @@ async function stopsScenario(run: Run): Promise<void> {
   await running('`duplicates` running', 'duplicates', () => command(page, 'duplicates class, H'), (task) => closed(task.view));
   await show(page, grouping);
   await running('"Show all rows" running', 'allRows', () => command(page, 'rows all'), (task) => closed(task.view));
+  // A parked view's rows waiting for their copy, its Stop pressed from the
+  // list while another is shown: shown again, the filter with no sort, as
+  // the same Stop gives a shown view ("rows waiting with it go on waiting
+  // with the sort before, or with none if it was the same sort";
+  // docs/DECISIONS.md, "Scope", 2026-12-01), and no copy built again.
+  const waiting = await newView(page, 'all rows');
+  await command(page, 'sort name');
+  await settle(page);
+  await command(page, 'filter class = MBA');
+  const rowsCopy = await taskOf(page, 'sort', waiting.id, 30_000);
+  await show(page, 0);
+  await stop(rowsCopy, "a parked view's rows' copy", async () => {
+    const from = await pageNow(page);
+    await show(page, waiting.id);
+    // Read once it settles: a copy asked again is built by then.
+    await settle(page);
+    const [filters, sort] = [await filterColumns(page), await viewSort(page)];
+    const sent = (await buildLog(page)).filter((call) => call.at >= from && /^CREATE TABLE /.test(call.what)).map((call) => call.what);
+    return [filters === 'class' && sort === 'none' && sent.length === 0, `filters ${filters || 'none'}, sort ${sort}; since it was shown: ${sent.join(', ') || 'no CREATE'}`];
+  });
+  await settle(page);
   await verdict(run, true, 2);
 }
 

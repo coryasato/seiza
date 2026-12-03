@@ -4042,27 +4042,127 @@ impl Workbench {
     }
 
     /// A chip's × while its step builds (`frame::stop_chip`): `sort` stops
-    /// the shown view's sort, `filter` its filters' build. One that's no
-    /// longer waiting (its build in since the page drew it) does nothing:
-    /// the page sends a chip's own command at rest.
+    /// the shown view's sort (a filter's row has its own,
+    /// `stop_one_filter`). One that's no longer waiting (its build in
+    /// since the page drew it) does nothing: the page sends a chip's own
+    /// command at rest.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn stop_chip(&mut self, chip: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn stop_chip(&mut self, chip: &str, cx: &mut Context<Self>) {
         let Some(view) = self.views().map(crate::views::Views::current) else {
             return;
         };
-        match chip {
-            "sort" => {
-                let waits = match &self.load {
-                    Load::Open { table, .. } => crate::table::sort_waits(table.read(cx)),
-                    _ => false,
-                };
-                if waits {
-                    self.stop_sort(view, cx);
-                }
-            }
-            "filter" if self.filtering.is_some() => self.stop_filter_task(view, window, cx),
-            _ => {}
+        let waits = match &self.load {
+            Load::Open { table, .. } => crate::table::sort_waits(table.read(cx)),
+            _ => false,
+        };
+        if chip == "sort" && waits {
+            self.stop_sort(view, cx);
         }
+    }
+
+    /// A waiting filter's row's Stop, the filter named by its command
+    /// (`frame::filter_command`): that filter alone stopped
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-02). Its step is said
+    /// stopped, the filters the others asked keep their steps, and their
+    /// index is built again without it (`Log::filter_step`). The whole
+    /// build stops, as its task's Stop does, where that is the same act
+    /// or the step can't be taken alone: the rest are the rows on screen,
+    /// the step did more than add filters (one cleared, a sort), a view
+    /// opened by the filters (closed), or a build `undo` or the way back
+    /// gave back.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn stop_one_filter(
+        &mut self,
+        line: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.views().map(crate::views::Views::current) else {
+            return;
+        };
+        let (Load::Open { table, .. }, Some(filtering)) = (&self.load, &self.filtering) else {
+            return;
+        };
+        // Its rows in since the page drew it: nothing is waiting.
+        let Some(filter) = filtering
+            .filters
+            .iter()
+            .find(|filter| crate::frame::filter_command(filter) == line)
+            .filter(|filter| !self.rows_applied.contains(filter))
+            .cloned()
+        else {
+            return;
+        };
+        let ids: Vec<u32> = filtering.entries.iter().map(|&(id, _)| id).collect();
+        let restored = filtering
+            .entries
+            .iter()
+            .any(|&(_, asked)| asked == Asked::Restored);
+        // A step that only added filters, and a rest that isn't the rows
+        // on screen (with nothing to build again, nothing would count the
+        // steps waiting).
+        let step = self
+            .log
+            .filter_step(&filtering.filters, &filter)
+            .filter(|step| step.only_adds && step.wanted != self.rows_applied);
+        let Some(step) = step.filter(|_| !restored && !self.log.opening(&ids)) else {
+            self.stop_filter_task(id, window, cx);
+            return;
+        };
+        let table = table.clone();
+        let was = self.log.current_id();
+        self.log.stop_filter_step(&step);
+        let Some(filtering) = self.filtering.take() else {
+            return;
+        };
+        if filtering.copying {
+            table.read(cx).delegate().forget_asked();
+        }
+        let mut entries: Waiting = filtering
+            .entries
+            .iter()
+            .filter(|&&(entry, _)| entry != step.id)
+            .copied()
+            .collect();
+        filtering.stop();
+        let current = self
+            .log
+            .current()
+            .and_then(|entry| entry.view.clone())
+            .filter(|_| self.log.current_id() != was);
+        // The step stopped was the current one: the entry it was taken
+        // from is current again, its step (said not counted when the build
+        // it waited for was replaced) waiting for the rest's index now.
+        if current.is_some()
+            && let Some(now) = self.log.current_id()
+            && !entries.iter().any(|&(entry, _)| entry == now)
+        {
+            let asked = if self.log.changes_filters(now) {
+                Asked::Own
+            } else {
+                Asked::Later
+            };
+            entries.push((now, asked));
+        }
+        // The rest's index, asked again: their entries go on counting
+        // (`sync_rows` takes them back), its task replacing the one stopped.
+        self.uncounted = Some((step.wanted.clone(), entries));
+        match current {
+            // The step stopped was the current one: the view goes back to
+            // the entry before it, its filters the rest's.
+            Some(state) => {
+                let _ = self.give_back(&state, cx);
+            }
+            None => {
+                if let Load::Open { view, .. } = &mut self.load {
+                    view.set_filters(step.wanted);
+                }
+                self.sync_rows(cx);
+                self.publish_view();
+            }
+        }
+        self.sync_sort_tasks(None, cx);
+        cx.notify();
     }
 
     /// A filter's build stopped (its task's Stop, a waiting chip's ×): a

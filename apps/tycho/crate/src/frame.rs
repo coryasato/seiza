@@ -205,8 +205,8 @@ pub struct FilterFacts {
     /// others back (the grammar clears a column's filters together).
     pub remove: String,
     /// It's asked and its rows aren't in yet (its index, or its sort's
-    /// copy of them, still builds): its chip carries the ring, and its ×
-    /// stops the build (`stop_chip`), the rows on screen kept.
+    /// copy of them, still builds): its chip carries the ring, and its
+    /// row's × stops it alone (`stop_filter`), the rows on screen kept.
     pub waiting: bool,
 }
 
@@ -243,6 +243,35 @@ impl SortFacts {
     }
 }
 
+/// A filter's values as a command writes each.
+fn written(filter: &crate::filter::Filter) -> Vec<String> {
+    use crate::filter::Values;
+
+    let values: Vec<_> = match &filter.value {
+        Values::None => Vec::new(),
+        Values::One(value) => vec![value],
+        Values::Many(values) => values.iter().collect(),
+    };
+    values
+        .into_iter()
+        .map(crate::command::value_written)
+        .collect()
+}
+
+/// The command that adds `filter`: its row's `line` in the filters' list,
+/// which names it to its row's Stop (`stop_filter`).
+pub fn filter_command(filter: &crate::filter::Filter) -> String {
+    format!(
+        "filter {}{} {}{}",
+        crate::command::quote(&filter.column),
+        filter
+            .period
+            .map_or(String::new(), |period| format!(" by {period}")),
+        filter.op,
+        crate::command::values_written(filter.op, &written(filter))
+    )
+}
+
 impl Tools {
     /// What `view` holds, `shown` its rows in view under the filters
     /// applied; `building` the filters the rows on screen show while the
@@ -253,22 +282,11 @@ impl Tools {
         shown: Option<u64>,
         building: Option<&[crate::filter::Filter]>,
     ) -> Self {
-        use crate::command::{quote, values_written};
-        use crate::filter::{Kind, Values};
+        use crate::command::quote;
+        use crate::filter::Kind;
 
         let columns = view.columns();
         let index_of = |name: &str| columns.iter().position(|column| column.name == name);
-        let written = |filter: &crate::filter::Filter| -> Vec<String> {
-            let values: Vec<_> = match &filter.value {
-                Values::None => Vec::new(),
-                Values::One(value) => vec![value],
-                Values::Many(values) => values.iter().collect(),
-            };
-            values
-                .into_iter()
-                .map(crate::command::value_written)
-                .collect()
-        };
         let filters: Vec<FilterFacts> = view
             .filters()
             .iter()
@@ -304,14 +322,7 @@ impl Tools {
                     op: filter.op.as_str(),
                     words: filter.op.words(kind),
                     period: filter.period.map(|period| period.as_str()),
-                    line: format!(
-                        "filter {shown}{} {}{}",
-                        filter
-                            .period
-                            .map_or(String::new(), |period| format!(" by {period}")),
-                        filter.op,
-                        values_written(filter.op, &values)
-                    ),
+                    line: filter_command(filter),
                     values,
                     remove,
                     waiting: building.is_some_and(|applied| !applied.contains(filter)),
@@ -1187,13 +1198,24 @@ mod web {
         }));
     }
 
-    /// A waiting chip's ×, `sort` or `filter`: its build stopped, the view
-    /// given back what its rows show (`Workbench::stop_chip`). A chip at
-    /// rest sends its own command instead.
+    /// A waiting chip's ×, `sort` (the one the page draws): its build
+    /// stopped, the view given back what its rows show
+    /// (`Workbench::stop_chip`). A chip at rest sends its own command
+    /// instead.
     #[wasm_bindgen]
     pub fn stop_chip(chip: String) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.stop_chip(&chip, cx)
+        }));
+    }
+
+    /// A waiting filter's row's Stop in the filters' list, the filter named
+    /// by its `line`: that filter alone stopped, the rest's index built
+    /// again (`Workbench::stop_one_filter`).
+    #[wasm_bindgen]
+    pub fn stop_filter(line: String) {
         send(on_workbench(move |workbench, window, cx| {
-            workbench.stop_chip(&chip, window, cx)
+            workbench.stop_one_filter(&line, window, cx)
         }));
     }
 

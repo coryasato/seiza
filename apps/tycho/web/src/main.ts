@@ -27,6 +27,7 @@ import init, {
   view_move,
   task_stop,
   stop_chip,
+  stop_filter,
   profile,
   fit,
   open_file,
@@ -158,6 +159,7 @@ const hydrate = () => {
     view_move,
     task_stop,
     stop_chip,
+    stop_filter,
   });
   // GPUI took focus for its own input as its window opened.
   focusFirstScreen();

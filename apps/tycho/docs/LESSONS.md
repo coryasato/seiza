@@ -699,3 +699,11 @@ No results note: Tycho records no measurements. The runs and what they found are
 - **A seed isn't a reproduction.** The random session picks its turns by what the page shows (an arrow drawn, a chip waiting, a task listed), so the same seed takes another path when a build lands a moment earlier: seed 3 hung once, found a stray once, and passed once. Narrowing starts from the turn's line and the build log, not from the seed.
 - **A hang looked like a busy page and was an idle one.** The renderer pinned at 100% read as a loop in the app's main thread; paused, the main thread was idle, waiting on a query, and the CPU was DuckDB's worker, in the same process. The queries out name what's stuck; the stack of the page doesn't.
 - **Two of the strays were the probe's.** A view holds tables that aren't its rows' yet: an index built while it was parked, rows' index and copy waiting to land. `__tychoBuilt` named neither, so I3 read them as leaks; one was a real fault behind them (F3), found only by showing the view again.
+
+## M19 part B: what the runs found, fixed (2026-12-02, sessions 1 to 5)
+
+No results note: Tycho records no measurements. Each fault's fix, test, and run again are in `PLAN.md`, M19's B1; the decisions in `docs/DECISIONS.md`, "Scope", 2026-12-02.
+
+**Surprises:**
+- **Session 1 (F1, F3): the build's own list of steps couldn't name a filter's step.** A filter typed while another's index builds replaces that build, and the first's step leaves it, said not counted, so a Stop matched against the build's entries found only the second's and fell back to stopping both: the first fix passed its native test and failed the page. The step is in the log's history (back from the current entry while each has the filter), not in what's waiting.
+- **Session 1: a parked view's landing ran ahead of its own event.** Rows that waited for their copy land as the view is shown, and `switch_view` then runs `sync_rows` in the same update, before the table's `Sorted` reaches the controller: the controller still had the stopped sort and asked its copy again. On a shown view nothing runs between the two, which is why the same Stop worked there. Whatever runs after a table change in the same update reads the controller, so the controller has to be told in that update.
