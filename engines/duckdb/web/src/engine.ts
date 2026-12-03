@@ -16,6 +16,7 @@ import ehModule from '@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url';
 import mvpModule from '@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url';
 import type { FileInfo } from './bridge.ts';
 import { extensionDir } from './extensions.ts';
+import { Lanes } from './lanes.ts';
 
 /** `base`, if it's a path ending in `/`; Vite's `BASE_URL` without one. */
 function extensionBase(base: string = import.meta.env.BASE_URL): string {
@@ -167,7 +168,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
           return { name, size: source.size, bytesRead };
         })(),
       ),
-    query: (sql, signal, options) => guard(lanes.run(options?.background ?? false, signal, (between) => runQuery(db, sql, signal, between))),
+    query: (sql, signal, options) => guard(lanes.run(options?.background ?? false, sql, signal, (between) => runQuery(db, sql, signal, between))),
   };
 }
 
@@ -320,49 +321,6 @@ function startWorker(scriptUrl: string): Worker {
     `importScripts(${JSON.stringify(script)});\n`;
   // Not revoked: that could race the worker's own fetch of it; it's one small blob.
   return new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
-}
-
-/**
- * The foreground queries in flight, which background ones wait for. One per
- * engine: a replaced engine starts with none.
- */
-class Lanes {
-  private foreground = 0;
-  private waiting = new Set<() => void>();
-
-  /** Runs `query`, counted as foreground unless `background`; it calls
-   *  `between` before it starts and between its slices. */
-  async run<T>(background: boolean, signal: AbortSignal, query: (between: () => Promise<void>) => Promise<T>): Promise<T> {
-    if (background) return query(() => this.clear(signal));
-    this.foreground++;
-    try {
-      return await query(async () => {});
-    } finally {
-      if (--this.foreground === 0) {
-        const waiting = [...this.waiting];
-        this.waiting.clear();
-        for (const wake of waiting) wake();
-      }
-    }
-  }
-
-  /** Resolves once no foreground query is in flight, or rejects when
-   *  `signal` aborts first. */
-  private async clear(signal: AbortSignal): Promise<void> {
-    while (this.foreground > 0) {
-      signal.throwIfAborted();
-      await new Promise<void>((resolve) => {
-        const wake = () => {
-          signal.removeEventListener('abort', wake);
-          this.waiting.delete(wake);
-          resolve();
-        };
-        this.waiting.add(wake);
-        signal.addEventListener('abort', wake, { once: true });
-      });
-    }
-    signal.throwIfAborted();
-  }
 }
 
 /** What a canceled query's connection runs so DuckDB rolls it back

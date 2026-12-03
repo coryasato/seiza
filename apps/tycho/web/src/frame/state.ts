@@ -260,6 +260,9 @@ export interface Tools {
   unsortable: string | null;
   /** A grouped view's chips and words; null in a view of rows. */
   grouped: Grouped | null;
+  /** The view's own rows or groups couldn't be made (refused, or failed in
+   *  DuckDB): nothing to count, its error said in the views list. */
+  failed: boolean;
 }
 
 /** A grouped view's part of the toolbar (`crate/src/frame.rs`,
@@ -477,7 +480,7 @@ export const INITIAL: FrameState = {
   answer: null,
   active: null,
   columns: [],
-  tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null },
+  tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null, failed: false },
   find: { term: null, text: null, error: false, stepping: false, landed: false, opens: 0 },
   profiles: [],
   nullShares: {},

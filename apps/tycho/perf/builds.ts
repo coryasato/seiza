@@ -24,11 +24,26 @@
 //   drops its old one. Once the sort's task has ended: its copy is stored
 //   compressed and `base`'s memory given back (the tables hold one copy),
 //   with no `CHECKPOINT` from the script.
-// - **DuckDB's own behavior** (`control`): the same drop during a raw
-//   `CREATE`, which nothing checkpoints after: its table must come out
-//   uncompressed. If it doesn't, DuckDB no longer needs the engine's
-//   checkpoint after a build (the engine's `CLAUDE.md`, "DuckDB-Wasm
-//   1.32.0 gotchas"), and the run says so.
+// - **A build beside an index's page reads** (`reader-join`): a filtered
+//   copy built while another connection reads an index's pages as the app
+//   does (its slice's bounds, then the slice joined to the file's rows), one
+//   after another. Each read spans several of DuckDB's slices; the copy's
+//   commit checkpoints `tycho_view`, which waits for every reader of its
+//   tables, and in DuckDB-Wasm's one thread a reader paused between slices
+//   never ends: the worker spun for good (`seiza-duckdb`'s `docs/DECISIONS.md`,
+//   "Engine and bridge", 2026-12-02). Two copies, one after another,
+//   DuckDB's memory read every 250 ms too, each sent just after a read of
+//   the index in the background lane, which then waits for it: paused at
+//   the commit every time. Each must answer within a minute, and the
+//   background read too, reads landing beside them, the last stored
+//   compressed.
+// - **A drop held for a build** (`drop-waits`): the same drop sent during
+//   a raw `CREATE`, which nothing checkpoints after. A write to a database
+//   waits for its other queries there (the engine's lanes), so the drop
+//   answers only after the `CREATE`, and the table comes out compressed: a
+//   drop committing mid-build, which left it uncompressed (the engine's
+//   `CLAUDE.md`, "DuckDB-Wasm 1.32.0 gotchas"), can't happen through the
+//   bridge.
 // Compressed means every segment `persistent` (`pragma_storage_info`), read
 // before any `CHECKPOINT` but the app's. No console errors.
 //
@@ -64,7 +79,7 @@ type CheckGlobal = {
   __tychoSql?: string[];
 };
 
-type Kind = 'cancel' | 'drop-during-sort' | 'control';
+type Kind = 'cancel' | 'drop-during-sort' | 'reader-join' | 'drop-waits';
 interface Case {
   name: string;
   kind: Kind;
@@ -87,7 +102,8 @@ const CASES: Case[] = [
     })),
   ),
   { name: 'drop-during-sort', kind: 'drop-during-sort' },
-  { name: 'control', kind: 'control' },
+  { name: 'reader-join', kind: 'reader-join' },
+  { name: 'drop-waits', kind: 'drop-waits' },
 ];
 
 let nextId = 950_000;
@@ -273,17 +289,123 @@ async function dropDuringSort(page: Page, which: Case, buildMs: number, check: C
   check(`${which.name}: base's memory is given back (the tables hold one copy)`, tables <= COPY_MIB, `${tables} MiB in tables`);
 }
 
-async function control(page: Page, which: Case, source: string, buildMs: number, check: Check): Promise<void> {
+/** How many copies `reader-join` builds beside the reads. */
+const READER_BUILDS = 2;
+/** The filter `reader-join`'s index and copy keep: most of the file's rows. */
+const KEEP = `CASE WHEN ("class" = 'MBA') THEN true ELSE false END`;
+const kept = (source: string) => `SELECT * EXCLUDE (__seiza_keep) FROM (SELECT *, ${KEEP} AS __seiza_keep FROM (${source})) WHERE __seiza_keep`;
+
+async function readerJoin(page: Page, which: Case, source: string, check: Check): Promise<void> {
+  const index = await timed(page, `CREATE TABLE tycho_view.idx AS SELECT __seiza_row FROM (${kept(source)}) ORDER BY __seiza_row`, null);
+  if (index.outcome !== 'ok') throw new Error(`the index: ${index.outcome}`);
+  // As the engine does after every build (`view::checkpoint`).
+  await send(page, 'CHECKPOINT tycho_view');
+  // The app's page read of an index (`view.rs`' `rows_relation`): the
+  // slice's bounds, then the slice joined to the file's rows between them
+  // (not decoded here: a margin around its place reads them).
+  await page.evaluate((source) => {
+    const g = globalThis as CheckGlobal & { __reader?: { on: boolean; reads: number; failed: string[] } };
+    const state = { on: true, reads: 0, failed: [] as string[] };
+    g.__reader = state;
+    let id = 990_000;
+    let at = 0;
+    void (async () => {
+      while (state.on) {
+        at = (at + 104_729 * 1024) % 4_000_000;
+        const from = at - (at % 1024);
+        const lo = Math.max(0, Math.floor(from * 1.1) - 4096);
+        const slice = `FROM tycho_view.idx WHERE rowid >= ${from} AND rowid < ${from + 1024}`;
+        try {
+          await g.__tychoBridge!.query(`SELECT min(__seiza_row) AS lo, max(__seiza_row) AS hi ${slice}`, id++);
+          await g.__tychoBridge!.query(
+            `SELECT * EXCLUDE (__seiza_at, __seiza_row) FROM (SELECT i.__seiza_at, s.* FROM (SELECT __seiza_row, rowid AS __seiza_at ${slice}) i ` +
+              `JOIN (${source} WHERE file_row_number >= ${lo} AND file_row_number < ${lo + 16_384}) s ON s.__seiza_row = i.__seiza_row) ORDER BY __seiza_at`,
+            id++,
+          );
+          state.reads++;
+        } catch (error) {
+          state.failed.push(String((error as Error)?.message ?? error).slice(0, 80));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+    })();
+  }, source);
+  // And DuckDB's memory read every 250 ms, as the app's poll and the
+  // checks' readings do.
+  await page.evaluate(() => {
+    const g = globalThis as CheckGlobal & { __polling?: { on: boolean } };
+    g.__polling = { on: true };
+    let id = 985_000;
+    void (async () => {
+      while (g.__polling!.on) {
+        await g.__tychoBridge!.query("SELECT sum(memory_usage_bytes) FROM duckdb_memory() WHERE tag <> 'EXTERNAL_FILE_CACHE'", id++).catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    })();
+  });
+  // Each copy sent just after a page's read of the index in the background
+  // lane, which spans several slices: its first slice takes the
+  // index's lock, then it waits for the foreground build, so it's paused at
+  // the commit every time, not by chance (the reads above meet it by
+  // chance, run to run from 1 build in 9 to 2 in 3 before the fix).
+  const builds: string[] = [];
+  for (let n = 1; n <= READER_BUILDS; n++) {
+    const paused = page.evaluate(
+      ([source, id]) =>
+        (globalThis as CheckGlobal).__tychoBridge!.query(
+          `SELECT * EXCLUDE (__seiza_at, __seiza_row) FROM (SELECT i.__seiza_at, s.* FROM (SELECT __seiza_row, rowid AS __seiza_at FROM tycho_view.idx ` +
+            `WHERE rowid >= 1048576 AND rowid < 1049600) i JOIN (${source} WHERE file_row_number >= 1000000 AND file_row_number < 1400000) s ON s.__seiza_row = i.__seiza_row) ORDER BY __seiza_at`,
+          id as number,
+          { background: true },
+        ).then(
+          () => 'ok',
+          (error: unknown) => String((error as Error)?.message ?? error).slice(0, 80),
+        ),
+      [source, 980_000 + n] as const,
+    );
+    await page.waitForTimeout(50);
+    const copy = `CREATE TABLE tycho_view.after AS SELECT * FROM (${kept(source)}) ORDER BY "neo" ${n % 2 ? 'DESC' : 'ASC'} NULLS LAST, __seiza_row`;
+    const built = await Promise.race([
+      timed(page, copy, null),
+      new Promise<{ outcome: string; ms: number }>((done) => setTimeout(() => done({ outcome: 'no answer', ms: 60_000 }), 60_000)),
+    ]);
+    if (built.outcome === 'no answer') {
+      check(`${which.name}: each copy answers beside the reads`, false, `copy ${n}: no answer in 60 s, DuckDB's worker stuck in the commit's checkpoint (${builds.join('; ') || 'none before it'})`);
+      // The loops stopped, so nothing more is sent to a stuck worker.
+      await page.evaluate(() => {
+        const g = globalThis as { __polling?: { on: boolean }; __reader?: { on: boolean } };
+        g.__polling!.on = false;
+        g.__reader!.on = false;
+      });
+      return;
+    }
+    const read = await paused;
+    const stored = built.outcome === 'ok' ? await loose(page, 'after') : `not built: ${built.outcome}`;
+    builds.push(`copy ${n} ${built.outcome} in ${seconds(built.ms)}, ${stored} not persistent, the background read ${read}`);
+    if (read !== 'ok') check(`${which.name}: the background read answers`, false, `copy ${n}: ${read}`);
+    if (n < READER_BUILDS) await send(page, 'DROP TABLE tycho_view.after');
+    else check(`${which.name}: the last copy is stored compressed`, stored.startsWith('0/'), `${stored} segments not persistent`);
+  }
+  await page.evaluate(() => ((globalThis as { __polling?: { on: boolean } }).__polling!.on = false));
+  const reader = await stopReader(page);
+  check(
+    `${which.name}: each copy answers beside the reads`,
+    reader.reads > 0 && reader.failed.length === 0,
+    `${builds.join('; ')}; ${reader.reads} reads landing meanwhile${reader.failed.length ? `, failed: ${reader.failed[0]}` : ''}`,
+  );
+}
+
+async function dropWaits(page: Page, which: Case, source: string, buildMs: number, check: Check): Promise<void> {
   const dropMs = Math.round(DROP_AT * buildMs);
-  const [built, drop] = await Promise.all([timed(page, copySql('meanwhile', source, 'DESC'), null), dropBaseIn(page, dropMs)]);
+  const started = Date.now();
+  const [built, drop] = await Promise.all([
+    timed(page, copySql('meanwhile', source, 'DESC'), null).then((built) => ({ ...built, at: Date.now() - started })),
+    dropBaseIn(page, dropMs).then((drop) => ({ ...drop, at: Date.now() - started })),
+  ]);
   const stored = built.outcome === 'ok' ? await loose(page, 'meanwhile') : `not built: ${built.outcome}`;
-  const tables = await tablesMib(page);
-  const said = `${stored} segments not persistent, ${tables} MiB in tables; base dropped ${seconds(dropMs)} in (${drop.outcome} in ${seconds(drop.ms)}), the CREATE answered in ${seconds(built.ms)}`;
-  const uncompressed = /^[1-9]/.test(stored);
-  check(`${which.name}: a raw CREATE with a DROP meanwhile still comes out uncompressed`, uncompressed, uncompressed ? said : `${said}. DuckDB no longer needs the engine's checkpoint after a build: read the engine's gotcha again`);
-  const t = Date.now();
-  const checkpoint = await send(page, 'CHECKPOINT tycho_view');
-  console.log(`      CHECKPOINT tycho_view: ${checkpoint ?? 'ran'} in ${Date.now() - t} ms; then ${await loose(page, 'meanwhile')} not persistent, ${await tablesMib(page)} MiB in tables`);
+  const said = `base's drop sent ${seconds(dropMs)} in, answered at ${seconds(drop.at)} (${drop.outcome}); the CREATE answered at ${seconds(built.at)}`;
+  check(`${which.name}: the drop answers after the build`, drop.outcome === 'ok' && drop.at >= built.at, said);
+  check(`${which.name}: the build is stored compressed`, stored.startsWith('0/'), `${stored} segments not persistent`);
 }
 
 if (!existsSync(file)) {
@@ -318,7 +440,8 @@ for (const which of CASES.filter((one) => !only || only.includes(one.name))) {
     console.log(`  ${which.name}: base built in ${seconds(base.ms)}`);
     if (which.kind === 'cancel') await cancelCase(page, which, source, buildMs, check);
     else if (which.kind === 'drop-during-sort') await dropDuringSort(page, which, buildMs, check);
-    else await control(page, which, source, buildMs, check);
+    else if (which.kind === 'reader-join') await readerJoin(page, which, source, check);
+    else await dropWaits(page, which, source, buildMs, check);
   } catch (error) {
     check(`${which.name}: the case finished`, false, error instanceof Error ? error.message.split('\n')[0]! : String(error));
   } finally {

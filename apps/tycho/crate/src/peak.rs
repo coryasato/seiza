@@ -35,6 +35,18 @@ pub const DUCKDB_LIMIT: u64 = 3174 * MIB;
 /// build.
 pub const PEAK_LINE: u64 = DUCKDB_LIMIT - 256 * MIB;
 
+/// The line a build is admitted under: [`PEAK_LINE`], or with `?bench` a
+/// `?peak_line_mib=` from the URL, which a check lowers to see a build
+/// refused (`perf/group.ts`).
+#[cfg(target_family = "wasm")]
+pub fn line() -> u64 {
+    seiza::url::has_param("bench")
+        .then(|| seiza::url::param("peak_line_mib"))
+        .flatten()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map_or(PEAK_LINE, |mib| mib.saturating_mul(MIB))
+}
+
 /// A sort's peak over its rows' width, in tenths: measured 2.1–2.3 (×3's
 /// 4.7 M rows sorted by a number and by text, filtered to 4.2 M and 1.9 M,
 /// and the 1 GB CSV filtered to 3.7 M), so 2.5.
@@ -196,10 +208,15 @@ pub fn row_bytes(columns: &[ColumnInfo], text: u64) -> u64 {
 /// or none if it fits under [`PEAK_LINE`]. Said after "Couldn't sort:"
 /// and its kin.
 pub fn refusal(held: u64, estimate: u64) -> Option<String> {
-    if held.saturating_add(estimate) <= PEAK_LINE {
+    refusal_under(PEAK_LINE, held, estimate)
+}
+
+/// [`refusal`] under `line` in place of [`PEAK_LINE`].
+pub fn refusal_under(line: u64, held: u64, estimate: u64) -> Option<String> {
+    if held.saturating_add(estimate) <= line {
         return None;
     }
-    let free = PEAK_LINE.saturating_sub(held);
+    let free = line.saturating_sub(held);
     let free = if free < MIB {
         "none is free".to_owned()
     } else {

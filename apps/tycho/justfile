@@ -108,7 +108,7 @@ check: lint build
 home-paths: build
     node {{root}}/shared-web/perf/home-paths.ts {{web}}/dist/assets/tycho_bg-*.wasm --control tycho
 
-# fmt, clippy (wasm target and native host; Tycho, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, plus no milestone references outside the history files (check-terms).
+# fmt, clippy (wasm target and native host; Tycho, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the DuckDB engine's lanes' tests, plus no milestone references outside the history files (check-terms).
 lint:
     cd {{root}} && node shared-web/scripts/check-terms.ts
     cargo fmt --all --check
@@ -117,6 +117,7 @@ lint:
     npm run typecheck --workspace @seiza/tycho-web
     @if [ -d {{app_dir}}/data/node_modules ]; then npx tsc -p {{app_dir}}/data; else echo "skipped data/ typecheck: its deps install with \`just tycho data-deps\`"; fi
     node --test {{app_dir}}/data/gcat-dates.test.ts
+    node --test {{root}}/engines/duckdb/web/src/lanes.test.ts
 
 # Compile the crate and generate JS bindings into web/pkg/.
 wasm profile="debug":

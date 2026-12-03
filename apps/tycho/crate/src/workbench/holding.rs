@@ -252,7 +252,7 @@ impl Workbench {
             if !read.unwrap_or(false) {
                 return Ok(());
             }
-            match crate::peak::refusal(reading.counted, estimate) {
+            match crate::peak::refusal_under(crate::peak::line(), reading.counted, estimate) {
                 None => {
                     let _ = this.update(cx, |this, cx| {
                         this.poll_build(engine, id, reading.counted, cx);

@@ -163,6 +163,77 @@ async function stuckStack(page: Page): Promise<string> {
   return Promise.race([read(), new Promise<string>((done) => setTimeout(() => done('    stuck at: the debugger never paused it'), 20_000))]).catch((error: unknown) => `    stuck at: ${String(error)}`);
 }
 
+/** Where DuckDB's worker is (its `blob:` one): paused through the debugger
+ *  `times` times a second apart, each pause's top frames, so a slice that
+ *  never returns shows the function it loops in. Playwright's sessions
+ *  don't route a child target's messages, so the worker is reached through
+ *  `Target.sendMessageToTarget`. */
+async function workerStacks(page: Page, times = 3): Promise<string> {
+  const lines: string[] = [];
+  let detach = async () => {};
+  // Set once the read is given up, so its loop pauses the worker no more.
+  let stopped = false;
+  const read = async () => {
+    const cdp = await page.context().newCDPSession(page);
+    const { targetInfos } = (await cdp.send('Target.getTargets')) as { targetInfos: { targetId: string; type: string; url: string }[] };
+    const worker = targetInfos.find((target) => target.type === 'worker' && target.url.startsWith('blob:'));
+    if (!worker) {
+      lines.push('    the worker: none found');
+      return;
+    }
+    const { sessionId } = (await cdp.send('Target.attachToTarget', { targetId: worker.targetId, flatten: false })) as { sessionId: string };
+    let next = 1;
+    const waiting = new Map<number, (result: unknown) => void>();
+    const events: ((method: string, params: unknown) => void)[] = [];
+    cdp.on('Target.receivedMessageFromTarget', (event: { sessionId: string; message: string }) => {
+      if (event.sessionId !== sessionId) return;
+      const message = JSON.parse(event.message) as { id?: number; result?: unknown; method?: string; params?: unknown };
+      if (message.id !== undefined) waiting.get(message.id)?.(message.result);
+      else if (message.method) for (const listen of events) listen(message.method, message.params);
+    });
+    // Each message given 5 s: a reply that never comes ends the read, not the run.
+    const send = (method: string, params: object = {}) =>
+      Promise.race([
+        new Promise<unknown>((done) => {
+          const id = next++;
+          waiting.set(id, done);
+          void cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method, params }) }).catch(() => done(null));
+        }),
+        new Promise<null>((done) => setTimeout(() => done(null), 5_000)),
+      ]);
+    // Whatever happens, the worker is left running and the debugger gone.
+    detach = async () => {
+      await send('Debugger.resume');
+      await send('Debugger.disable');
+      await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+      await cdp.detach().catch(() => {});
+    };
+    // Given up before it attached: detached at once.
+    if (stopped) return void (await detach());
+    type Frame = { functionName: string; url: string; location: { lineNumber: number; columnNumber?: number } };
+    await send('Debugger.enable');
+    for (let time = 0; time < times && !stopped; time++) {
+      const paused = new Promise<Frame[]>((done) => events.push((method, params) => method === 'Debugger.paused' && done((params as { callFrames: Frame[] }).callFrames)));
+      void send('Debugger.pause');
+      const frames = await Promise.race([paused, new Promise<null>((done) => setTimeout(() => done(null), 5_000))]);
+      lines.push(`    the worker, pause ${time + 1}:`);
+      if (!frames) lines.push('      never paused');
+      else for (const frame of frames.slice(0, 30)) lines.push(`      ${frame.functionName || '(anonymous)'} ${basename(frame.url).slice(0, 40)}:${frame.location.lineNumber}:${frame.location.columnNumber ?? 0}`);
+      await send('Debugger.resume');
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+  };
+  try {
+    await Promise.race([read(), new Promise<void>((done) => setTimeout(() => (lines.push('    the worker: its stack stopped coming'), done()), 40_000))]);
+  } catch (error) {
+    lines.push(`    the worker: ${String(error)}`);
+  } finally {
+    stopped = true;
+    await detach().catch(() => {});
+  }
+  return lines.join('\n');
+}
+
 /** One scenario's page, and what its verdict reads. */
 interface Run {
   page: Page;
@@ -1031,6 +1102,7 @@ async function randomSession(run: Run): Promise<void> {
     if (!ended) {
       console.log(`  ${turn + 1}. ${name || 'a view'}: ${line} (at ${(at / 1000).toFixed(2)} s) · no answer in ${TURN_LIMIT_MS / 1000} s`);
       console.log(await stuckStack(page));
+      console.log(await workerStacks(page));
       // A page waiting on DuckDB: the queries it has out, oldest first.
       const out = await Promise.race([
         page.evaluate(() => [...(globalThis as unknown as { __inflight: Map<number, { at: number; sql: string }> }).__inflight].map(([id, call]) => ({ id, ...call, now: performance.now() }))),

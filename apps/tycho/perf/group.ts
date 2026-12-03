@@ -26,6 +26,11 @@
 // 8. In Chromium, with `data/drop/asteroids-x27.parquet` built: a grouping
 //    with a median shown under its haze, its Stop closing its view (no
 //    file: `skip`).
+// 9. A view refused at its admission, in a page with the peak's line
+//    lowered (`?peak_line_mib=`, `crate/src/peak.rs`' `line`): at 2 MiB,
+//    `group orbit` refused, its count "Groups couldn't be made"; at 96 MiB,
+//    the grouping built and its "Show all rows" refused, its count "Rows
+//    couldn't be made"; each its error, in Tycho's words, on its row.
 // At 390×760 with touch: a grouping typed, and the views from the top
 // bar's button, both listed.
 // No console errors.
@@ -56,6 +61,7 @@ interface ViewProbe {
   kind: string;
   current: boolean;
   reading: boolean;
+  error: string | null;
 }
 interface TaskProbe {
   id: number;
@@ -442,8 +448,48 @@ const ENGINES = [
   { name: 'webkit', type: webkit },
 ].filter((engine) => !only || only.includes(engine.name)) as { name: string; type: BrowserType }[];
 
+/** A view refused at its admission (`crate/src/peak.rs`' words), its error
+ *  on its row in the list, and its count saying it couldn't be made. */
+async function failedCount(page: Page, check: Check, what: string, words: string): Promise<void> {
+  const failed = await until(page, shown, (view) => view.error !== null).catch(() => null);
+  const count = await until(page, (page) => text(page, '#toolbar [data-count]'), (text) => text === words).catch(() => null);
+  check(
+    `${what} refused at its admission says its count couldn't be made`,
+    !!failed?.error && /needs about [\d,]+ MiB of DuckDB's memory while it builds/.test(failed.error) && count === words,
+    `"${failed?.name}": ${failed?.error ?? 'no error'}; the count "${count ?? (await text(page, '#toolbar [data-count]'))}"`,
+  );
+}
+
+/** Under the peak's line lowered to 2 MiB (`?peak_line_mib=`, `peak.rs`'
+ *  `line`), under a grouping of the sample's estimate: `group orbit`
+ *  refused. */
+async function refusedGroup(page: Page, _browser: string, check: Check): Promise<void> {
+  await openSample(page);
+  await page.click('header [data-action=columns]');
+  await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
+  await command(page, 'group orbit');
+  await showing(page, 'by orbit');
+  await failedCount(page, check, 'a grouping', "Groups couldn't be made");
+}
+
+/** Under the peak's line lowered to 96 MiB: a grouping fits, its "Show all
+ *  rows" (an index, 128 MiB at least) doesn't. */
+async function refusedRows(page: Page, _browser: string, check: Check): Promise<void> {
+  await openSample(page);
+  await page.click('header [data-action=columns]');
+  await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
+  await command(page, 'group orbit');
+  await showing(page, 'by orbit');
+  await counted(page, (n) => n === 10, 'groups');
+  await command(page, 'filter count > 1000');
+  await idle(page);
+  await page.click('#toolbar [data-action-show-all]');
+  await showing(page, 'rows of by orbit');
+  await failedCount(page, check, '"Show all rows"', "Rows couldn't be made");
+}
+
 /** A page with its errors collected, run through `drive`. */
-async function runIn(context: BrowserContext, name: string, drive: (page: Page, browser: string, check: Check) => Promise<void>, at: string): Promise<Outcome[]> {
+async function runIn(context: BrowserContext, name: string, drive: (page: Page, browser: string, check: Check) => Promise<void>, at: string, params: Record<string, string> = {}): Promise<Outcome[]> {
   const errors: string[] = [];
   const outcomes: Outcome[] = [];
   try {
@@ -452,7 +498,9 @@ async function runIn(context: BrowserContext, name: string, drive: (page: Page, 
     page.on('console', (message) => {
       if (message.type() === 'error') errors.push(message.text());
     });
-    await page.goto(url.href);
+    const at = new URL(url.href);
+    for (const [key, value] of Object.entries(params)) at.searchParams.set(key, value);
+    await page.goto(at.href);
     await drive(page, name, (what, ok, detail) => outcomes.push({ what, ok, detail }));
   } catch (error) {
     outcomes.push({ what: 'the run finished', ok: false, detail: error instanceof Error ? error.message.split('\n').slice(0, 3).join(' / ') : String(error) });
@@ -469,6 +517,11 @@ for (const { name, type } of ENGINES) {
     const desk = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     outcomes = await runIn(desk, name, wide, '1440');
     await desk.close();
+    for (const [drive, line] of [[refusedGroup, '2'], [refusedRows, '96']] as const) {
+      const low = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      outcomes.push(...(await runIn(low, name, drive, `1440, line ${line} MiB`, { peak_line_mib: line })));
+      await low.close();
+    }
     const touch = await browser.newContext({ viewport: { width: 390, height: 760 }, hasTouch: true });
     outcomes.push(...(await runIn(touch, name, phone, '390')));
   } finally {

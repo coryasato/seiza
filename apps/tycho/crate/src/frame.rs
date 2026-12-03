@@ -99,6 +99,10 @@ pub struct Tools {
     pub unsortable: Option<String>,
     /// A grouped view's own chips and words (Grouping 1, Duplicates 1).
     pub grouped: Option<Grouped>,
+    /// The view's own rows or groups couldn't be made (its grouping,
+    /// `duplicates`, or "Show all rows" refused at its admission, or failed
+    /// in DuckDB): nothing to count, its error said in the views list.
+    pub failed: bool,
 }
 
 /// A grouped view's part of the toolbar.
@@ -339,6 +343,7 @@ impl Tools {
             counting: building.is_some(),
             unsortable: view.sort_refusal().map(str::to_owned),
             grouped: Grouped::of(view),
+            failed: false,
         }
     }
 }

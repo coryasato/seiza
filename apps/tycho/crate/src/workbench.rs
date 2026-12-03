@@ -2126,10 +2126,15 @@ impl Workbench {
             Some(views.get(from)?.name.text())
         });
         grouped.from = crate::frame::Grouped::from_words(from.as_deref(), grouping.filters.len());
-        grouped.reading = matches!(
-            table.delegate().view().query(),
-            crate::table::Source::Stored(stored) if stored.table.is_empty()
-        );
+        // A table that failed stays unnamed too: it isn't being read.
+        let failed = self
+            .views()
+            .is_some_and(|views| views.shown().payload.failed.is_some());
+        grouped.reading = !failed
+            && matches!(
+                table.delegate().view().query(),
+                crate::table::Source::Stored(stored) if stored.table.is_empty()
+            );
         if let crate::table::Source::Stored(stored) = table.delegate().view().query()
             && let [filter] = view.filters()
             && view
@@ -2632,6 +2637,9 @@ impl Workbench {
                     if let Some(grouped) = &mut tools.grouped {
                         self.grouped_tools(grouped, view, table.read(cx));
                     }
+                    tools.failed = self
+                        .views()
+                        .is_some_and(|views| views.shown().payload.failed.is_some());
                     tools
                 }
                 _ => crate::frame::Tools::default(),

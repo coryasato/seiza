@@ -94,10 +94,12 @@ export function openFilterEditor(column: number, back: HTMLElement | null): void
 const count = (n: number) => n.toLocaleString('en-US');
 
 /** "29,118 of 71,431 rows", or with nothing filtered "71,431 rows"; at a
- *  phone the rows in view alone. */
+ *  phone the rows in view alone; "Rows couldn't be made" if the view's own
+ *  rows failed (the list says why). */
 function RowCount({ state, phone, note }: { state: FrameState; phone: boolean; note: boolean }) {
   const total = state.file?.rows ?? 0;
   const shown = state.tools.shown;
+  if (state.tools.failed) return <Failed what="Rows" />;
   // The filters asked for aren't counted yet: no count beside them that
   // would read as theirs.
   if (state.tools.counting)
@@ -117,14 +119,24 @@ function RowCount({ state, phone, note }: { state: FrameState; phone: boolean; n
   );
 }
 
+/** A view whose own rows or groups failed: its count's place. */
+const Failed = ({ what }: { what: 'Rows' | 'Groups' }) => (
+  <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-error">
+    {what} couldn't be made
+  </span>
+);
+
 /** A sort's copy builds: the rows are in the order before it (Task 2).
  *  Beside the count, never in it: the checks read the count's text. */
 const SortNote = () => <span data-count-note className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle">shown as they were until it answers</span>;
 
-/** A grouped view's count: "10 groups", or while its filters are built
- *  "Counting groups…"; and what it was made of before it, at a wide page. */
+/** A grouped view's count: "10 groups", "Reading groups…" while its table
+ *  is made, "Counting groups…" while its filters are built, or "Groups
+ *  couldn't be made" if its table failed (the list says why); and what it
+ *  was made of before it, at a wide page. */
 function GroupCount({ state, grouped, note }: { state: FrameState; grouped: Grouped; note: boolean }) {
   const n = state.tools.shown ?? grouped.groups;
+  if (state.tools.failed) return <Failed what="Groups" />;
   return (
     <>
       <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle tabular-nums">
@@ -1076,7 +1088,7 @@ export function Toolbar({ state }: { state: FrameState }) {
   const grouped = state.tools.grouped;
   // A grouped view's columns are its own few: no Columns control.
   const all = controls(state, rings).filter((control) => !grouped || control.kind !== 'columns' || control.on);
-  const fitKey = JSON.stringify([all.map((control) => control.label), grouped?.keys, grouped?.values, grouped?.from, state.tools.shown, state.tools.counting, grouped?.reading, rings.sort, finding]);
+  const fitKey = JSON.stringify([all.map((control) => control.label), grouped?.keys, grouped?.values, grouped?.from, state.tools.shown, state.tools.counting, grouped?.reading, state.tools.failed, rings.sort, finding]);
   const step = useFit(row, clip, fitKey, !phone && !!state.file);
   if (!state.file) return null;
   // The sort's note, while its copy builds (Task 2), at a wide page.
