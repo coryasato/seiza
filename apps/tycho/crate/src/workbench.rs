@@ -3637,12 +3637,17 @@ impl Workbench {
             cx.notify();
             return;
         }
-        // Every row again (no filter, no index: a sort's copy of them
-        // landed) is said as a step at rest says it, with no "of".
-        let shown = self.shown_rows(cx).map(|_| rows);
         let Load::Open { view, .. } = &self.load else {
             return;
         };
+        // Every row again (no filter, no index: a sort's copy of them
+        // landed) is said as a step at rest says it, with no "of". Read
+        // from the filters and what the view is made of, as `sync_rows`
+        // decides what to build, never from the table's index: every
+        // group's rows are some of the file's with no filter.
+        let chosen = !self.rows_applied.is_empty()
+            || matches!(view.of(), Some(crate::view::Of::AllRows { .. }));
+        let shown = chosen.then_some(rows);
         let reply = crate::log::Reply::shown(view, shown);
         for (id, _) in entries {
             self.log.settle(id, reply.clone());
@@ -4133,6 +4138,18 @@ impl Workbench {
             return;
         };
         let table = table.clone();
+        // The step is the current one: the view goes back to the entry it
+        // was taken from. A state the controller refuses can't be gone
+        // back to, so the step can't be taken alone: the whole build
+        // stops, before the log is touched.
+        if Some(step.id) == self.log.current_id()
+            && let Some(crate::log::Undo::To(target)) = self.log.undo()
+            && let Load::Open { view, .. } = &self.load
+            && (**view).clone().restore(&target.view).is_err()
+        {
+            self.stop_filter_task(id, window, cx);
+            return;
+        }
         let was = self.log.current_id();
         self.log.stop_filter_step(&step);
         let Some(filtering) = self.filtering.take() else {
@@ -4167,63 +4184,94 @@ impl Workbench {
             };
             entries.push((now, asked));
         }
-        // The rest's index, asked again: their entries go on counting
+        // The filters asked: those of the entry gone back to where the
+        // step stopped was the current one, else the rest's. They're the
+        // same filters (a step that only added leaves the entry before
+        // it the rest), but what's counted follows the ones `sync_rows`
+        // is given.
+        let asked = match &current {
+            Some(state) => state.filters.clone(),
+            None => step.wanted,
+        };
+        // Their index, asked again: their entries go on counting
         // (`sync_rows` takes them back), its task replacing the one stopped.
-        // No index is built for none: those steps are counted below.
-        let every_row = step.wanted.is_empty();
-        let kept = if every_row {
+        // No index is built for none, nor for the rows on screen: those
+        // steps are counted below.
+        let every_row = asked.is_empty() || asked == self.rows_applied;
+        let mut kept = if every_row {
             entries
         } else {
-            self.uncounted = Some((step.wanted.clone(), entries));
+            self.uncounted = Some((asked.clone(), entries));
             Vec::new()
         };
         let applied = match current {
             // The step stopped was the current one: the view goes back to
-            // the entry before it, its filters the rest's.
-            Some(state) => self.give_back(&state, cx).is_ok(),
+            // the entry before it.
+            Some(state) => match self.give_back(&state, cx) {
+                Ok(applied) => applied,
+                // Checked above, so not expected: the controller, left as
+                // it was with the stopped filter in it, takes the filters
+                // its rows show, and the way back's refusal is said.
+                Err(why) => {
+                    if let Load::Open { view, .. } = &mut self.load {
+                        view.set_filters(self.rows_applied.clone());
+                    }
+                    self.sync_rows(cx);
+                    self.publish_view();
+                    self.notice = Some(Notice::new(why.into(), true, About::Back));
+                    false
+                }
+            },
             None => {
                 if let Load::Open { view, .. } = &mut self.load {
-                    view.set_filters(step.wanted);
+                    view.set_filters(asked.clone());
                 }
                 let applied = self.sync_rows(cx);
                 self.publish_view();
                 applied
             }
         };
-        if every_row {
-            self.count_every_row(kept, applied, cx);
+        if !applied {
+            // What was asked couldn't be given (the way back, the filters'
+            // index, or the sort over every row): the steps kept fail with
+            // the reason said, those no index took back among them (this
+            // Stop's own: with none asked, `uncounted` is another's).
+            if !every_row
+                && let Some((_, waiting)) = self.uncounted.take_if(|(filters, _)| *filters == asked)
+            {
+                kept.extend(waiting);
+            }
+            let why = self
+                .notice
+                .as_ref()
+                .filter(|notice| notice.error && matches!(notice.about, About::Rows | About::Back))
+                .map_or_else(|| "Couldn't sort.".into(), |notice| notice.text.to_string());
+            self.fail_entries(&kept, &why, cx);
+        } else if every_row {
+            self.count_every_row(kept, cx);
         }
         self.sync_sort_tasks(None, cx);
         cx.notify();
     }
 
     /// The steps a filter's Stop kept waiting for every row (the rest no
-    /// filter, over rows that keep one), once `sync_rows` has asked them,
+    /// filter, over rows that keep one), once `sync_rows` has given them,
     /// counted as an index counts its own (`rows_in`): with what it built
     /// for none (a sort's copy of every row, or every group's rows'
-    /// condition), as it lands; with nothing built, at once, or failed
-    /// with the sort `sync_rows` couldn't give (`applied`). Never through
+    /// condition), as it lands; with nothing built, at once. Never through
     /// `uncounted`, whose steps left for no filter (a clear undone before
     /// its copy landed) aren't counted again.
     #[cfg(target_family = "wasm")]
-    fn count_every_row(&mut self, entries: Waiting, applied: bool, cx: &mut Context<Self>) {
+    fn count_every_row(&mut self, entries: Waiting, cx: &mut Context<Self>) {
         if let Some(filtering) = &mut self.filtering
             && filtering.filters.is_empty()
         {
             filtering.entries.extend(entries);
             return;
         }
-        if applied {
-            let reply = self.rows_reply(cx);
-            for (id, _) in entries {
-                self.log.settle(id, reply.clone());
-            }
-        } else {
-            let why = self
-                .notice
-                .as_ref()
-                .map_or_else(|| "Couldn't sort.".into(), |notice| notice.text.to_string());
-            self.fail_entries(&entries, &why, cx);
+        let reply = self.rows_reply(cx);
+        for (id, _) in entries {
+            self.log.settle(id, reply.clone());
         }
     }
 
@@ -4510,13 +4558,14 @@ impl Workbench {
             .filter(|&&(_, asked)| asked == Asked::Own)
             .map(|&(id, _)| id)
             .collect();
-        if own.is_empty() {
-            return;
-        }
         let was = self.log.current_id();
-        match why {
-            Some(why) => self.log.failed(&own, why),
-            None => self.log.stopped(&own),
+        // With none its own, the `Later` ones still keep their steps over
+        // what's in effect, never left counting.
+        if !own.is_empty() {
+            match why {
+                Some(why) => self.log.failed(&own, why),
+                None => self.log.stopped(&own),
+            }
         }
         let reply = self.rows_reply(cx);
         if let Load::Open { view, .. } = &self.load {

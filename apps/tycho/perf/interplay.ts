@@ -42,7 +42,9 @@
 //   its step alone, the second's step kept (read in the log); then the
 //   second's Stop first, the first's step counted once its index is in;
 //   then a filter added and the landed one cleared while its index waits,
-//   and its Stop: no filter left, the clear's step answered.
+//   and its Stop: no filter left, the clear's step answered, on a view
+//   unsorted, sorted, and sorted with the clear first (the step stopped
+//   the current one); each copy the filters wait behind read building.
 // - stops: Stop from the top bar's list on each kind waiting (a sort, a
 //   filter's index, a grouping, `duplicates`, "Show all rows") behind a
 //   running sort, then the running sort, then each kind but the sort
@@ -616,6 +618,16 @@ const STOPPED = 'Stopped before it was built';
 
 async function filtersScenario(run: Run): Promise<void> {
   const { page, check } = run;
+  // The copy the filters wait behind: a setup that queued nothing would
+  // read as a race (each Stop skipped, its index in first).
+  const behind = async (what: string, view: number) => {
+    const task = await taskOf(page, 'sort', view, 5000);
+    // Not listed in 5 s is a slow machine's or a copy built between two
+    // readings as well as a setup that queued nothing: said, a skip that
+    // `--no-skip` fails, not a failure of its own.
+    if (task) check(`${what}: another view's copy builds`, true, `${task.label}${task.running ? ' (running)' : ' (waiting)'}`);
+    else run.skip(`${what}: another view's copy builds`, 'no sort listed for it in 5 s', true);
+  };
   // The log open before any frame is read, so its panel moves no viewport
   // mid-check: each step's reply is read there.
   await page.click('header [data-action=log]');
@@ -657,8 +669,11 @@ async function filtersScenario(run: Run): Promise<void> {
       await until(page, async () => (await filterCount(page)) === (first ? 0 : 1), TIMEOUT);
       const filters = await filterCount(page);
       check(`${what}: the second's Stop gives back the filters on screen`, filters === (first ? 0 : 1), `${filters} filter(s)`);
-    } else if (second === 'removed') run.skip(`${what}: the second's Stop`, 'its index landed before it, the click removing it', true);
-    else run.skip(`${what}: the second's Stop`, `no row of it says Stop (${await filterCount(page)} filter(s) on the view)`, true);
+    }
+    // After the first's skip (the shared index in before either Stop) the
+    // second's is its consequence: one race, one failure under `--no-skip`.
+    else if (second === 'removed') run.skip(`${what}: the second's Stop`, 'its index landed before it, the click removing it', first === true);
+    else run.skip(`${what}: the second's Stop`, `no row of it says Stop (${await filterCount(page)} filter(s) on the view)${first === true ? '' : ", as the first's skip left it"}`, first === true);
     // To the last Stop: a filter left to land draws its first page short.
     if (last && first !== 'removed' && second !== 'removed') await kept(run, what, full, from, last);
     await idle(page);
@@ -668,7 +683,7 @@ async function filtersScenario(run: Run): Promise<void> {
   await twoFilters('two filters on the shown view');
   const other = await newView(page, 'all rows');
   await command(page, 'sort spkid');
-  await taskOf(page, 'sort', other.id, 5000);
+  await behind('two filters', other.id);
   await show(page, 0);
   await twoFilters("two filters while another view's copy builds");
   // The later's Stop first: the earlier's step is current again, and is
@@ -677,7 +692,7 @@ async function filtersScenario(run: Run): Promise<void> {
   // the filters' index still waits at the press.
   await show(page, other.id);
   await command(page, 'sort name');
-  await taskOf(page, 'sort', other.id, 5000);
+  await behind("the later's Stop", other.id);
   await show(page, 0);
   await command(page, 'filter H > 15');
   await command(page, 'filter class = MBA');
@@ -696,16 +711,18 @@ async function filtersScenario(run: Run): Promise<void> {
   // filter is left, and the clear's step is answered with every row, as a
   // clear at rest is, never left counting: at once, or with a sort once
   // every row's copy lands.
-  const noneLeft = async (what: string, otherSort: string, sort?: string) => {
+  // `current`: the clear first (under a sort its copy of every row waits,
+  // the rows keeping `class` meanwhile), then `H` added, so the step
+  // stopped is the current one and the view goes back to the clear's.
+  const noneLeft = async (what: string, otherSort: string, sort?: string, current = false) => {
     if (sort) await command(page, `sort ${sort}`);
     await command(page, 'filter class = MBA');
     await idle(page);
     await show(page, other.id);
     await command(page, `sort ${otherSort}`);
-    await taskOf(page, 'sort', other.id, 5000);
+    await behind(what, other.id);
     await show(page, 0);
-    await command(page, 'filter H > 15');
-    await command(page, 'clear filter class');
+    for (const line of current ? ['clear filter class', 'filter H > 15'] : ['filter H > 15', 'clear filter class']) await command(page, line);
     await page.waitForTimeout(600);
     const alone = await stopFilterRow(page, 'H');
     if (alone === true) {
@@ -718,6 +735,7 @@ async function filtersScenario(run: Run): Promise<void> {
   };
   await noneLeft('a Stop leaving no filter over rows that keep one', 'class');
   await noneLeft('the same on a sorted view', 'pdes', 'spkid asc');
+  await noneLeft('the same, the step stopped the current one', 'H', 'spkid asc', true);
   await verdict(run);
 }
 
