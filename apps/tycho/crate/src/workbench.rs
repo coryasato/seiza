@@ -3395,7 +3395,12 @@ impl Workbench {
                                 format!("Filtering {name}"),
                                 format!("the filter of {name}"),
                                 Some(rows),
-                                crate::peak::Build::Index { rows },
+                                crate::peak::Build::Index {
+                                    rows,
+                                    // Every group's rows read through their
+                                    // grouping's condition, over the file's.
+                                    condition: all_rows.then_some(crate::peak::Condition { rows }),
+                                },
                                 turn,
                                 cx,
                             );
@@ -3711,11 +3716,17 @@ impl Workbench {
         let Some((id, name, build)) = readers.first().copied().and_then(|id| {
             let (table, controller) = self.view_parts(id)?;
             let name = controller.columns().get(asked.column)?.name.clone();
-            // Its copy holds every column of the rows in view.
-            let text = table.read(cx).delegate().view().query().bytes_per_row();
+            // Its copy holds every column of the rows in view, read through
+            // every group's rows' condition where its view has one, which
+            // DuckDB evaluates over the file's rows.
+            use seiza_duckdb::view::RowSource as _;
+            let query = table.read(cx).delegate().view().query();
+            let condition = matches!(controller.of(), Some(crate::view::Of::AllRows { .. }))
+                .then(|| crate::peak::Condition { rows: query.rows() });
             let build = crate::peak::Build::Sort {
                 rows: asked.rows,
-                row_bytes: crate::peak::row_bytes(controller.columns(), text),
+                row_bytes: crate::peak::row_bytes(controller.columns(), query.bytes_per_row()),
+                condition,
             };
             Some((id, name, build))
         }) else {

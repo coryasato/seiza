@@ -279,6 +279,12 @@ export async function arrows(page: Page): Promise<{ name: string; x: number; y: 
     const probe = (globalThis as unknown as { __tychoTableLayout?: { left: number; top: number; rowHeight: number; columns: { name: string; x: number; width: number; arrow?: { x: number; width: number } | null }[] } }).__tychoTableLayout;
     const canvas = document.querySelector('#table-slot canvas')?.getBoundingClientRect();
     if (!probe || !canvas) return [];
+    // The layout is the last table's to publish one, and a parked table
+    // shown again at the same size publishes none: a layout naming a
+    // column the shown view hasn't is another view's, and has no arrow
+    // here (pressed, it lands on this view's header, whose menu opens).
+    const shown = new Set(((globalThis as CheckGlobal).__tychoView?.columns ?? []).map((column) => column.name));
+    if (probe.columns.some((column) => !shown.has(column.name))) return [];
     return probe.columns
       .filter((c) => c.arrow && c.x + c.arrow.x + c.arrow.width < canvas.width - 40)
       .map((c) => ({ name: c.name, x: canvas.left + probe.left + c.x + c.arrow!.x + c.arrow!.width / 2, y: canvas.top + probe.top - probe.rowHeight / 2 }));

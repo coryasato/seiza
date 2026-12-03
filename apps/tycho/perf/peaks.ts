@@ -12,7 +12,8 @@
 // sent during a `CREATE` in the foreground waits for one of its slices).
 // With `--estimate`, each case's estimate as the app makes it is read from
 // the tasks' `estimate` and printed beside its peak, and a peak over its
-// estimate fails.
+// estimate fails, and so does a case refused at its admission (its peak
+// is nothing).
 //
 // Usage: node apps/tycho/perf/peaks.ts [url] [--only cases] [--every ms] [--estimate]
 
@@ -37,6 +38,13 @@ const COUNTED = (() => {
   if (!sql) throw new Error("couldn't read MEMORY_SQL from the engine's sql.rs");
   return `coalesce((${sql}), 0)`;
 })();
+// The words every refusal at a build's admission ends with.
+const FREE_SOME = (() => {
+  const source = readFileSync(join(import.meta.dirname, '../crate/src/peak.rs'), 'utf8');
+  const words = source.match(/pub const FREE_SOME: &str = "([^"]+)";/)?.[1];
+  if (!words) throw new Error("couldn't read FREE_SOME from the crate's peak.rs");
+  return words;
+})();
 const TABLES = "coalesce((SELECT sum(memory_usage_bytes) FROM duckdb_memory() WHERE tag = 'IN_MEMORY_TABLE'), 0)";
 
 type CheckGlobal = {
@@ -58,6 +66,20 @@ const CASES: Case[] = [
   { name: 'sort-x3-text', file: 'asteroids-x3.parquet', setup: [], build: 'sort full_name' },
   { name: 'sort-x3-filtered', file: 'asteroids-x3.parquet', setup: ['filter class = MBA'], build: 'sort H' },
   { name: 'sort-x3-narrow', file: 'asteroids-x3.parquet', setup: ['filter H > 18'], build: 'sort H' },
+  // A view with a condition: "Show all rows"' rows are read through its
+  // grouping's `EXISTS`, which the copy and the index evaluate again.
+  { name: 'sort-x3-pdes', file: 'asteroids-x3.parquet', setup: [], build: 'sort pdes' },
+  { name: 'sort-x3-rows-all', file: 'asteroids-x3.parquet', setup: ['duplicates class', 'rows all'], build: 'sort pdes' },
+  { name: 'index-x3', file: 'asteroids-x3.parquet', setup: [], build: 'filter H > 15' },
+  { name: 'index-x3-text', file: 'asteroids-x3.parquet', setup: [], build: 'filter class = MBA' },
+  { name: 'index-x3-rows-all',file: 'asteroids-x3.parquet', setup: ['duplicates class', 'rows all'], build: 'filter H > 15' },
+  { name: 'sort-x3-rows-narrow', file: 'asteroids-x3.parquet', setup: ['duplicates class', 'rows all', 'filter H > 18'], build: 'sort H' },
+  // Its grouping over 1.57 M groups (every pdes three times on ×3).
+  { name: 'sort-x3-rows-many',file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'sort H' },
+  { name: 'index-x3-rows-many', file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'filter H > 15' },
+  { name: 'rows-all-x3', file: 'asteroids-x3.parquet', setup: ['duplicates class'], build: 'rows all' },
+  { name: 'rows-all-x3-many', file: 'asteroids-x3.parquet', setup: ['duplicates pdes'], build: 'rows all' },
+  { name: 'duplicates-x3-many', file: 'asteroids-x3.parquet', setup: [], build: 'duplicates pdes' },
   { name: 'sort-csv', file: 'asteroids-x6.csv', setup: ['filter H > 18'], build: 'sort H' },
   { name: 'sort-csv-wide', file: 'asteroids-x6.csv', setup: ['filter class = MBA'], build: 'sort H' },
   { name: 'index-x27', file: 'asteroids-x27.parquet', setup: [], build: 'filter H > 15' },
@@ -69,6 +91,7 @@ const CASES: Case[] = [
   { name: 'duplicates-x27-many', file: 'asteroids-x27.parquet', setup: [], build: 'duplicates pdes' },
   { name: 'duplicates-x27-wide', file: 'asteroids-x27.parquet', setup: [], build: 'duplicates full_name, pdes, class, H, a, e' },
   { name: 'rows-all-x27', file: 'asteroids-x27.parquet', setup: ['group class count'], build: 'rows all' },
+  { name: 'rows-all-x27-many', file: 'asteroids-x27.parquet', setup: ['duplicates pdes'], build: 'rows all' },
 ];
 
 let nextId = 700_000;
@@ -170,6 +193,8 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
       (errors.length ? `  errors: ${errors[0]!.slice(0, 120)}` : '');
     console.log(line);
     if (process.argv.includes('--trace')) console.log('  ' + readings.map((r) => `${r.at.toFixed(1)}s ${r.counted.toFixed(0)}/${r.tables.toFixed(0)}`).join(' · '));
+    // A build refused at its admission peaks at nothing: never a pass.
+    if (estimated != null && notice.includes(FREE_SOME)) return `${test.name}: refused at its admission, so not measured`;
     return estimated != null && over > estimated / MIB ? `${test.name}: peak ${over.toFixed(0)} MiB over its estimate of ${(estimated / MIB).toFixed(0)}` : null;
   } finally {
     await context.close();

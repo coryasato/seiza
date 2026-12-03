@@ -1067,6 +1067,16 @@ const scenarios: Record<Scenario, { file: string; wait?: boolean; drive: (run: R
   csv: { file: SMALL_CSV, wait: false, drive: csvScenario },
 };
 const outcomes: string[] = [];
+// An error's first line, and for Playwright's a timeout's locator (its
+// call log's first entry), so a failure names what it waited for.
+const firstLines = (error: unknown): string => {
+  // Its call log is colored: the codes go first.
+  const lines = String((error as Error)?.message ?? error)
+    .replace(/\x1b\[[0-9;]*m/g, '')
+    .split('\n');
+  const waited = lines.find((line) => /^\s*- waiting for /.test(line));
+  return lines[0]! + (waited ? ` (${waited.trim().slice(2)})` : '');
+};
 try {
   for (const name of random ? ['random'] : only) {
     const before = failures();
@@ -1083,13 +1093,13 @@ try {
         try {
           await drive(run);
         } catch (error) {
-          check(`${name} ran to its end`, false, String((error as Error)?.message ?? error).split('\n')[0]!);
+          check(`${name} ran to its end`, false, firstLines(error));
           await printBuilds(run.page).catch(() => {});
         }
         await run.page.context().close().catch(() => {});
       }
     } catch (error) {
-      check(`${name} ran to its end`, false, String((error as Error)?.message ?? error).split('\n')[0]!);
+      check(`${name} ran to its end`, false, firstLines(error));
     }
     outcomes.push(`${name}: ${failures() - before ? `FAIL (${failures() - before})` : 'pass'} in ${((Date.now() - started) / 1000).toFixed(0)} s`);
   }

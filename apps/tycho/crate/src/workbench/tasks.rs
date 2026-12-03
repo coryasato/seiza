@@ -403,7 +403,10 @@ impl Workbench {
                     label,
                     format!("the {base}"),
                     rows,
-                    crate::peak::Build::Index { rows: file_rows },
+                    crate::peak::Build::Index {
+                        rows: file_rows,
+                        condition: Some(crate::peak::Condition { rows: file_rows }),
+                    },
                     Work::AllRows {
                         view: id,
                         entry,
