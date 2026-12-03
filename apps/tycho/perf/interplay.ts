@@ -218,6 +218,24 @@ async function filled(page: Page, timeout = 5000): Promise<number> {
   if (!rested) return 0;
   return page.evaluate(() => (globalThis as unknown as { __samples: [number, number][] }).__samples.at(-1)![1]);
 }
+/** Until a frame is drawn after the table's canvas has kept one width for
+ *  300 ms (a panel opened or closed moves it): the mouse moved over the
+ *  table if GPUI draws none of its own within a second. */
+async function drawnAtSize(page: Page): Promise<void> {
+  const width = () => page.evaluate(() => document.querySelector('#table-slot canvas')?.clientWidth ?? 0);
+  for (let tries = 0, last = -1; tries < 20; tries++) {
+    const now = await width();
+    if (now === last) break;
+    last = now;
+    await page.waitForTimeout(300);
+  }
+  const since = await pageNow(page);
+  const drawn = () => page.waitForFunction((since) => (globalThis as unknown as { __samples: [number, number][] }).__samples.some(([t]) => t > since), since, { timeout: 1000 }).then(() => true, () => false);
+  if (await drawn()) return;
+  const box = await page.locator('#table-slot canvas').first().boundingBox();
+  if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  if (!(await drawn())) console.log('  no frame drawn at the table\'s width after its panel moved: its cells read from the last');
+}
 /** I7: every frame drawn between `from` and `to` (the page's clock) whole. */
 async function kept(run: Run, what: string, full: number, from: number, to?: number): Promise<void> {
   const drawn = await run.page.evaluate(
@@ -256,8 +274,13 @@ async function until(page: Page, test: () => Promise<boolean>, timeout = TIMEOUT
 /** Whether the sort's chip waits (its × is "Stop the sort"). */
 const sortWaits = (page: Page) => page.$('#toolbar [aria-label="Stop the sort"]').then((el) => !!el);
 /** The filters' list opened from the toolbar, its row's Stop pressed for
- *  the filter on `column`: false if no row of it says Stop. */
-async function stopFilterRow(page: Page, column: string): Promise<boolean> {
+ *  the filter on `column`: false if no row of it says Stop, `'removed'` if
+ *  its index landed between finding the row and the click, which then
+ *  pressed the same button saying "Remove the filter: …" (read in the log,
+ *  open: the click's `clear filter`). */
+async function stopFilterRow(page: Page, column: string): Promise<boolean | 'removed'> {
+  const clears = () => page.$$eval('#log li[data-entry] [data-command]', (commands, line) => commands.filter((command) => command.textContent === line).length, `clear filter ${column}`);
+  const before = await clears();
   await page.click('#toolbar [data-tool=filter]');
   await page.waitForSelector('[data-menu]', { timeout: TIMEOUT });
   const stop = page.locator(`[data-menu] [aria-label^="Stop the filter: ${column} "]`);
@@ -268,7 +291,7 @@ async function stopFilterRow(page: Page, column: string): Promise<boolean> {
   await stop.click();
   await page.waitForTimeout(300);
   if (await page.$('[data-menu]')) await page.keyboard.press('Escape');
-  return true;
+  return (await clears()) > before ? 'removed' : true;
 }
 /** The sort's chip's editor: its other direction chosen. */
 async function otherDirection(page: Page): Promise<void> {
@@ -485,10 +508,10 @@ async function chipsScenario(run: Run): Promise<void> {
     check("a sort waiting on its filter's index: × keeps the filter", sort === 'none' && filters === 1, `sort ${sort}, ${filters} filter(s)`);
   } else console.log("skip a sort waiting on its filter's index: it landed before its ×");
   const stoppedFilter = await stopFilterRow(page, 'H');
-  if (stoppedFilter) {
+  if (stoppedFilter === true) {
     await until(page, async () => (await filterCount(page)) === 0, TIMEOUT);
     check("that filter's Stop gives back no filter", (await filterCount(page)) === 0, `${await filterCount(page)} filter(s)`);
-  } else console.log("skip that filter's Stop: its index was in before it");
+  } else console.log(`skip that filter's Stop: its index was in before it${stoppedFilter === 'removed' ? ', the click removing it' : ''}`);
   // To the sort's ×: the filter may land after it, its first page drawn short.
   await kept(run, "a filter and the sort waiting on it", full, start, stoppedAt);
   await verdict(run);
@@ -514,16 +537,26 @@ async function filtersScenario(run: Run): Promise<void> {
   // mid-check: each step's reply is read there.
   await page.click('header [data-action=log]');
   await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
+  // The panel narrows the table, but GPUI may draw nothing at its new
+  // width until something moves it: a frame drawn after the canvas has
+  // settled, so the viewport's cells are read at that width.
+  await drawnAtSize(page);
   const twoFilters = async (what: string) => {
     const full = await filled(page);
     const from = await pageNow(page);
     await command(page, 'filter H > 15');
     await command(page, 'filter class = MBA');
-    await page.waitForTimeout(600);
+    // Pressed at once: the row says Stop as soon as its filter waits, and
+    // on the shown view, with nothing else building, the shared index of
+    // both lands in about a second.
     let last = 0;
     const first = await stopFilterRow(page, 'H');
-    if (first) last = await pageNow(page);
-    if (first) {
+    if (first === true) last = await pageNow(page);
+    // Its index landed first: the click removed it (its own step's reply
+    // kept), and the landing's first page, drawn short by design, is in
+    // I7's window, which nothing here marks the end of.
+    if (first === 'removed') console.log(`skip ${what}: the first's index landed before its Stop, the click removing it; I7 not read`);
+    if (first === true) {
       // The second is kept, its index asked again on its own: read until
       // it's the one filter.
       const trail: number[] = [];
@@ -534,16 +567,17 @@ async function filtersScenario(run: Run): Promise<void> {
       // said stopped, the second's kept.
       const [columns, first, second] = [await filterColumns(page), await replyOf(page, 'filter H > 15'), await replyOf(page, 'filter class = MBA')];
       check(`${what}: the first's Stop takes its own step alone`, columns === 'class' && !!first?.startsWith(STOPPED) && second !== null && !second.startsWith(STOPPED), `filters ${columns || 'none'}; H's step ${JSON.stringify(first)}, class's ${JSON.stringify(second)}`);
-    } else console.log(`skip ${what}: the first's index was in before its Stop`);
+    } else if (!first) console.log(`skip ${what}: the first's index was in before its Stop`);
     const second = await stopFilterRow(page, 'class');
-    if (second) last = await pageNow(page);
-    if (second) {
+    if (second === true) last = await pageNow(page);
+    if (second === true) {
       await until(page, async () => (await filterCount(page)) === (first ? 0 : 1), TIMEOUT);
       const filters = await filterCount(page);
       check(`${what}: the second's Stop gives back the filters on screen`, filters === (first ? 0 : 1), `${filters} filter(s)`);
-    } else console.log(`skip ${what}: no row of the second says Stop (${await filterCount(page)} filter(s) on the view)`);
+    } else if (second === 'removed') console.log(`skip ${what}: the second's index landed before its Stop, the click removing it`);
+    else console.log(`skip ${what}: no row of the second says Stop (${await filterCount(page)} filter(s) on the view)`);
     // To the last Stop: a filter left to land draws its first page short.
-    if (last) await kept(run, what, full, from, last);
+    if (last && first !== 'removed' && second !== 'removed') await kept(run, what, full, from, last);
     await idle(page);
     await command(page, 'clear all');
     await idle(page);
@@ -565,11 +599,12 @@ async function filtersScenario(run: Run): Promise<void> {
   await command(page, 'filter H > 15');
   await command(page, 'filter class = MBA');
   await page.waitForTimeout(600);
-  if (await stopFilterRow(page, 'class')) {
+  const later = await stopFilterRow(page, 'class');
+  if (later === true) {
     await idle(page);
     const [columns, first] = [await filterColumns(page), await replyOf(page, 'filter H > 15')];
     check("the later's Stop: the earlier's step current again, counted", columns === 'H' && !!first && / of [\d,]+ rows/.test(first), `filters ${columns || 'none'}; H's step ${JSON.stringify(first)}`);
-  } else console.log("skip the later's Stop: its index was in before it");
+  } else console.log(`skip the later's Stop: its index was in before it${later === 'removed' ? ', the click removing it' : ''}`);
   await command(page, 'clear all');
   await idle(page);
   await verdict(run);
@@ -601,8 +636,9 @@ async function stopsScenario(run: Run): Promise<void> {
   const waitingSort = await taskOf(page, 'sort', sorted.id, 5000);
   const queued = await tasks(page);
   console.log(`  queued: ${queued.map((task) => `${task.label} (${task.kind}, ${task.running ? 'running' : 'waiting'})`).join('; ')}`);
-  const kinds = [allRows, filter, group, duplicates, waitingSort];
-  check('every kind queued behind a running sort', !!sort && kinds.every(Boolean), `${kinds.filter(Boolean).length} of 5 queued`);
+  const kinds = { '"Show all rows"': allRows, 'the filter': filter, 'the grouping': group, '`duplicates`': duplicates, 'the sort': waitingSort };
+  const missing = Object.entries(kinds).filter(([, task]) => !task).map(([kind]) => kind);
+  check('every kind queued behind a running sort', !!sort && missing.length === 0, `${5 - missing.length} of 5 queued${missing.length ? `; not queued: ${missing.join(', ')}` : ''}${sort ? '' : '; no sort running'}`);
   /** Stop `task` from the list; then what it leaves, read by `after`. */
   const stop = async (task: Task | null, what: string, after: () => Promise<[boolean, string]>) => {
     if (!task) return;

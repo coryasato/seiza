@@ -197,9 +197,20 @@ export const builtViews = (page: Page) => page.evaluate(() => (globalThis as Che
 export const shownSort = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoView?.sort?.column ?? null);
 export const pageNow = (page: Page) => page.evaluate(() => performance.now());
 
+/** Until GPUI has the keys again after a view switch: the switch focuses
+ *  the shown table, but its hidden input takes the page's focus only at
+ *  GPUI's next frame, which builds answering can hold back past 100 ms. A
+ *  command bar opened before it closes under its typing, the line going to
+ *  the canvas (it was read as a build never queued). Given up after 2 s:
+ *  a switch that focuses nothing goes on. */
+export async function switched(page: Page): Promise<void> {
+  await page.waitForFunction(() => document.activeElement?.matches('body > textarea') ?? false, null, { timeout: 2000 }).catch(() => {});
+}
 export async function show(page: Page, id: number): Promise<void> {
+  const shown = (await views(page)).find((view) => view.current)?.id === id;
   await page.click(`#views li[data-view="${id}"] button`);
   await page.waitForFunction((id) => (globalThis as CheckGlobal).__tychoViews!.views.find((v) => v.current)?.id === id, id, { timeout: TIMEOUT });
+  if (!shown) await switched(page);
 }
 /** A view from the list's New view: a duplicate of the shown one, or a new
  *  view of all rows. Shown once it's made. */
@@ -208,16 +219,19 @@ export async function newView(page: Page, which: 'duplicate' | 'all rows'): Prom
   await page.click(`${LIST} [data-new-view]`);
   await page.locator('[data-plus-menu] [role=menuitem]').nth(which === 'duplicate' ? 2 : 3).click();
   await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, before + 1, { timeout: TIMEOUT });
+  await switched(page);
   return (await views(page)).find((view) => view.current)!;
 }
 /** Closes a view from its row's menu: Close, or for a view a task is
  *  making, its one item, "Stop reading …". */
 export async function closeView(page: Page, id: number): Promise<void> {
+  const shown = (await views(page)).find((view) => view.current)?.id === id;
   await page.click(`#views li[data-view="${id}"] [data-view-menu]`);
   await page.waitForSelector('[data-row-menu]', { timeout: TIMEOUT });
   await page.locator('[data-row-menu] [role=menuitem]', { hasText: /^(Close|Stop reading)/ }).first().click();
   await page.waitForSelector('[data-row-menu]', { state: 'detached', timeout: TIMEOUT });
   await page.waitForFunction((id) => !(globalThis as CheckGlobal).__tychoViews!.views.some((view) => view.id === id), id, { timeout: TIMEOUT });
+  if (shown) await switched(page);
 }
 /** Close all, from the Engine tab, asked and answered. Nothing to close:
  *  nothing pressed. */
