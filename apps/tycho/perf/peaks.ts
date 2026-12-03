@@ -13,7 +13,9 @@
 // With `--estimate`, each case's estimate as the app makes it is read from
 // the tasks' `estimate` and printed beside its peak, and a peak over its
 // estimate fails, and so does a case refused at its admission (its peak
-// is nothing).
+// is nothing: a sort's or a filter's said in the notice, a grouping's,
+// `duplicates`', or "Show all rows"' on its view, read in the log). A view
+// that failed otherwise fails its case, with or without `--estimate`.
 //
 // Usage: node apps/tycho/perf/peaks.ts [url] [--only cases] [--every ms] [--estimate]
 
@@ -50,7 +52,7 @@ const TABLES = "coalesce((SELECT sum(memory_usage_bytes) FROM duckdb_memory() WH
 type CheckGlobal = {
   __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array> };
   __tychoView?: { source: { name: string } } | null;
-  __tychoViews?: { views: { id: number; current: boolean }[]; tasks: { kind: string; running: boolean; estimate?: number | null }[] };
+  __tychoViews?: { views: { id: number; current: boolean; error?: boolean }[]; tasks: { kind: string; running: boolean; estimate?: number | null }[] };
   __tychoWorkbench?: { status?: string | null; ingest?: string | null; rows?: number | null };
 };
 
@@ -82,7 +84,14 @@ const CASES: Case[] = [
   { name: 'index-x3-rows-many', file: 'asteroids-x3.parquet', setup: ['duplicates pdes', 'rows all'], build: 'filter H > 15' },
   { name: 'rows-all-x3', file: 'asteroids-x3.parquet', setup: ['duplicates class'], build: 'rows all' },
   { name: 'rows-all-x3-many', file: 'asteroids-x3.parquet', setup: ['duplicates pdes'], build: 'rows all' },
+  // A grouping on the smaller file: its groups, not its rows, drive it
+  // where they're many (1.57 M, every pdes three times).
+  { name: 'group-x3-few', file: 'asteroids-x3.parquet', setup: [], build: 'group class count median(H)' },
+  { name: 'group-x3-many', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes count avg(H)' },
+  { name: 'group-x3-median', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes count median(H)' },
+  { name: 'duplicates-x3-few', file: 'asteroids-x3.parquet', setup: [], build: 'duplicates class' },
   { name: 'duplicates-x3-many', file: 'asteroids-x3.parquet', setup: [], build: 'duplicates pdes' },
+  { name: 'duplicates-x3-wide', file: 'asteroids-x3.parquet', setup: [], build: 'duplicates full_name, pdes, class, H, a, e' },
   { name: 'sort-csv', file: 'asteroids-x6.csv', setup: ['filter H > 18'], build: 'sort H' },
   { name: 'sort-csv-wide', file: 'asteroids-x6.csv', setup: ['filter class = MBA'], build: 'sort H', refused: true },
   { name: 'index-x27', file: 'asteroids-x27.parquet', setup: [], build: 'filter H > 15' },
@@ -125,12 +134,22 @@ async function command(page: Page, line: string): Promise<void> {
 }
 const busy = () => {
   const g = globalThis as CheckGlobal;
+  // A view that failed reads nothing more, though its count may still say
+  // "Reading groups…" for good (PLAN.md).
+  if (g.__tychoViews!.views.find((view) => view.current)?.error) return false;
   const count = document.querySelector('[data-count]')?.textContent ?? '';
   return g.__tychoViews!.tasks.length > 0 || /Counting|Filtering|Reading/.test(count) || /Filtering|Sorting/.test(g.__tychoWorkbench?.status ?? '');
 };
 async function idle(page: Page): Promise<void> {
   await page.waitForTimeout(500);
-  await page.waitForFunction(`!(${busy.toString()})()`, null, { timeout: LONG, polling: 100 });
+  await page.waitForFunction(`!(${busy.toString()})()`, null, { timeout: LONG, polling: 100 }).catch(async (error: unknown) => {
+    // What still looks busy, so a wait that never ends says why.
+    const state = await page.evaluate(() => {
+      const g = globalThis as CheckGlobal;
+      return JSON.stringify({ tasks: g.__tychoViews!.tasks, count: document.querySelector('[data-count]')?.textContent, status: g.__tychoWorkbench?.status });
+    });
+    throw new Error(`${error instanceof Error ? error.message.split('\n')[0] : String(error)}; still busy: ${state.slice(0, 400)}`);
+  });
   await page.waitForTimeout(1500);
 }
 const f = (n: number) => n.toFixed(0).padStart(6);
@@ -156,6 +175,9 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     for (const line of test.setup) {
       await command(page, line);
       await idle(page);
+      if (await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.views.find((view) => view.current)?.error ?? false)) {
+        throw new Error(`its setup's "${line}" failed, so its build isn't measured`);
+      }
     }
     const rows = await page.evaluate(() => document.querySelector('[data-count]')?.textContent ?? '');
     // A setup step's notice dismissed, so the one read after is the build's.
@@ -190,7 +212,15 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     const peakTables = Math.max(before.tables, ...readings.map((reading) => reading.tables));
     const kept = after.tables - before.tables;
     const over = peak - before.counted;
-    const notice = await page.evaluate(() => document.querySelector('[data-notice-text]')?.textContent ?? '');
+    let notice = await page.evaluate(() => document.querySelector('[data-notice-text]')?.textContent ?? '');
+    // A grouping's, `duplicates`', or "Show all rows"' refusal is said on
+    // its view (its `error`, its words in the log's entry), not the notice.
+    if (await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.views.find((view) => view.current)?.error ?? false)) {
+      if (!(await page.$('#log'))) await page.click('header [data-action=log]');
+      await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
+      const entries = await page.evaluate(() => [...document.querySelectorAll('#log li[data-entry]')].map((entry) => entry.textContent ?? ''));
+      notice = `the view failed: ${entries.findLast((entry) => entry.includes(FREE_SOME)) ?? entries.at(-1) ?? ''}`;
+    }
     const line =
       `${test.name.padEnd(20)} ${rows.slice(0, 34).padEnd(34)} ${f(before.counted)} ${f(peak)} ${f(over)} ${f(peakTables - before.tables)} ${f(kept)} ${(over / Math.max(kept, 1)).toFixed(1).padStart(6)} ${String(readings.length).padStart(4)} ${took.toFixed(1).padStart(6)}` +
       (estimated != null ? ` ${f(estimated / MIB)}${over > estimated / MIB ? ' OVER' : ''}` : '') +
@@ -204,6 +234,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     if (estimate && refused !== !!test.refused) {
       return refused ? `${test.name}: refused at its admission, so not measured` : `${test.name}: built, where its admission should refuse it`;
     }
+    if (!refused && notice.startsWith('the view failed')) return `${test.name}: ${notice.slice(0, 200)}`;
     if (estimate && !refused && estimated == null) return `${test.name}: no estimate read from its task`;
     return estimated != null && over > estimated / MIB ? `${test.name}: peak ${over.toFixed(0)} MiB over its estimate of ${(estimated / MIB).toFixed(0)}` : null;
   } finally {

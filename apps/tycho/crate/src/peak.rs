@@ -13,8 +13,9 @@
 //! sort's copy peaks at about 2.1–2.3 times its rows' width as read here
 //! (the sort's buffers, then the copy written uncompressed until it
 //! commits; ~11 times what it keeps), an index at about 17 bytes a row it
-//! reads, a grouping at up to 2.2 bytes a row for each column it reads on
-//! the ×27 file's 1.57 M groups. A view whose rows are kept by a
+//! reads, a grouping by its groups and the columns it reads, not its rows
+//! (up to 286 MiB over 1.57 M groups, on ×3 and ×27 alike), never more
+//! than its rows could need. A view whose rows are kept by a
 //! grouping's condition ("Show all rows") costs every build over it that
 //! condition again, read over the file's rows ([`Condition`]). Each
 //! carries a margin over the largest measured.
@@ -52,11 +53,20 @@ const INDEX_ROW: u64 = 20;
 const CONDITION_FIXED: u64 = 128 * MIB;
 const CONDITION_ROW: u64 = 28;
 
-/// A grouping's peak a row it reads, for each column it reads: measured
-/// up to 2.2 (×27, two columns over 1.57 M groups, 159–178 MiB; six,
-/// 277). Its groups, which drive it, aren't known before it's built: past
-/// this, DuckDB's own error is said on its view.
-const GROUP_ROW_COLUMN: u64 = 3;
+/// A grouping's peak, fixed and for each column it reads: its groups drive
+/// it, not the rows it reads, and aren't known before it's built.
+/// Measured over 1.57 M groups, the same on ×3 (4.7 M rows) and ×27 (42
+/// M): one column 93 MiB, two 178–224 (a median among them), six 251–286;
+/// a few groups 2 MiB. So 192 MiB and 32 a column; past that many groups,
+/// DuckDB's own error is said on its view.
+const GROUP_FIXED: u64 = 192 * MIB;
+const GROUP_COLUMN: u64 = 32 * MIB;
+
+/// A grouping's peak a row it reads, fixed and for each column, which
+/// caps the reserve above: it has no more groups than rows, each measured
+/// at 62 bytes for one column, 150 for two, 191 for six.
+const GROUP_ROW: u64 = 64;
+const GROUP_ROW_COLUMN: u64 = 56;
 
 /// The words a refusal for memory ends with, which the notice's "What it
 /// holds" goes with.
@@ -120,9 +130,14 @@ impl Build {
             Build::Index { rows, condition } => rows
                 .saturating_mul(INDEX_ROW)
                 .saturating_add(condition.map_or(0, Condition::index)),
-            Build::Group { rows, columns } => rows
-                .saturating_mul(columns.max(1))
-                .saturating_mul(GROUP_ROW_COLUMN),
+            Build::Group { rows, columns } => {
+                let columns = columns.max(1);
+                let reserve = GROUP_FIXED.saturating_add(columns.saturating_mul(GROUP_COLUMN));
+                let groups = rows.saturating_mul(
+                    GROUP_ROW.saturating_add(columns.saturating_mul(GROUP_ROW_COLUMN)),
+                );
+                reserve.min(groups)
+            }
         }
     }
 }
@@ -281,20 +296,6 @@ mod tests {
             }),
             807
         );
-        // ×27 grouped by two columns: 159–178; `duplicates` of six: 277.
-        assert_eq!(
-            peak(Build::Group {
-                rows: 42_323_121,
-                columns: 2
-            }),
-            242
-        );
-        assert!(
-            peak(Build::Group {
-                rows: 42_323_121,
-                columns: 6
-            }) > 277
-        );
     }
 
     #[test]
@@ -355,6 +356,26 @@ mod tests {
         // The margin's cost, decided: with another view's copy of ×3 held
         // (151 MiB), the sort is refused, though it would peak near 2,673.
         assert!(refusal(161 * MIB, sorted * MIB).is_some());
+    }
+
+    #[test]
+    fn a_groupings_estimate_follows_its_groups_not_its_rows() {
+        let peak = |rows: u64, columns: u64| Build::Group { rows, columns }.estimate() / MIB;
+        // Over 1.57 M groups, ×3 (4.7 M rows) and ×27 (42 M) alike:
+        // `duplicates pdes` (one column) 93 on both; `group pdes count
+        // avg(H)` (two) 224 and 178, with a median the same; six columns
+        // 286 and 251.
+        for rows in [4_702_569, 42_323_121] {
+            assert!(peak(rows, 1) > 93, "{rows}");
+            assert!(peak(rows, 2) > 224, "{rows}");
+            assert!(peak(rows, 6) > 286, "{rows}");
+        }
+        // The file's rows don't move it: ×27 is estimated as ×3 is.
+        assert_eq!(peak(4_702_569, 2), peak(42_323_121, 2));
+        assert_eq!(peak(42_323_121, 2), 256);
+        // A small file can't have more groups than rows: GCAT's 71,431
+        // grouped by two columns.
+        assert!(peak(71_431, 2) < 16);
     }
 
     #[test]

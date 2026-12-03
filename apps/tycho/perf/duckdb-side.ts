@@ -283,14 +283,18 @@ export async function arrows(page: Page): Promise<{ name: string; x: number; y: 
   const read = () =>
     page.evaluate(() => {
       type Column = { name: string; x: number; width: number; hidden?: boolean; arrow?: { x: number; width: number } | null };
-      const probe = (globalThis as unknown as { __tychoTableLayout?: { left: number; top: number; rowHeight: number; columns: Column[] } }).__tychoTableLayout;
-      const view = (globalThis as unknown as { __tychoView?: { columns: { name: string; width?: number; hidden?: boolean }[] } | null }).__tychoView;
+      const probe = (globalThis as unknown as { __tychoTableLayout?: { left: number; top: number; rowHeight: number; pinned?: number; columns: Column[] } }).__tychoTableLayout;
+      const view = (globalThis as unknown as { __tychoView?: { pinned?: number; columns: { name: string; width?: number; hidden?: boolean }[] } | null }).__tychoView;
       const canvas = document.querySelector('#table-slot canvas')?.getBoundingClientRect();
       // No file open: no arrow to press.
       if (!view) return { mine: true, at: [], seen: '' };
       if (!probe || !canvas) return { mine: false, at: [], seen: 'no layout' };
       const columns = view.columns;
+      // Views of one file name the same columns: their widths, hidden
+      // flags, and pinned count tell them apart. (No check here scrolls
+      // sideways, so a column's place is its `x`.)
       const mine =
+        (probe.pinned ?? 0) === (view.pinned ?? 0) &&
         probe.columns.length === columns.length &&
         probe.columns.every((column, place) => {
           const shown = columns[place]!;
@@ -300,7 +304,7 @@ export async function arrows(page: Page): Promise<{ name: string; x: number; y: 
             (shown.width === undefined || shown.hidden || Math.abs(column.width - shown.width) < 0.5)
           );
         });
-      const seen = probe.columns.map((column) => `${column.name}${column.hidden ? ' (hidden)' : ''} ${column.width}`).join(', ');
+      const seen = `${probe.pinned ?? 0} pinned: ` + probe.columns.map((column) => `${column.name}${column.hidden ? ' (hidden)' : ''} ${column.width}`).join(', ');
       const at = probe.columns
         .filter((c) => !c.hidden && c.arrow && c.x + c.arrow.x + c.arrow.width < canvas.width - 40)
         .map((c) => ({ name: c.name, x: canvas.left + probe.left + c.x + c.arrow!.x + c.arrow!.width / 2, y: canvas.top + probe.top - probe.rowHeight / 2 }));
