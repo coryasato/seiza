@@ -41,6 +41,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M18 | The chips' wait: a sort's rows kept while its copy builds, the chips' ring and ×, a long filter seen running, the grouped toolbar's count, and the sort arrow's accent | Done 2026-12-02 |
 | M19 | Builds under every interplay: every way a build starts and stops, at random and in the owner's steps, checked from DuckDB's side, and what it found fixed; the rows' bookkeeping left for a state machine, next | Done 2026-12-03 |
 | M20 | The rows' state machine: a view's rows' bookkeeping as one pure, natively tested type | Done 2026-12-04 |
+| — | Docs session: the trim, so a session loads less before any code | **Next** (asked by the owner 2026-12-03, for right after M20's close; below) |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -59,7 +60,19 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None open. Next, a session of its own: the docs trim (superseded decisions archived, Tycho's `CLAUDE.md` files split, a word cap in `lint`). Then the roadmap's first item, "When DuckDB runs out".
+None open. Next comes the docs session below, then the roadmap's first item, "When DuckDB runs out".
+
+### Next: the docs trim (a session, not a milestone)
+
+**Why:** a session that touches the crate and one check loads about 21,000 words of `CLAUDE.md` before any code (this file's, `crate/`'s 7,400, `perf/`'s 9,200), and `docs/DECISIONS.md` has grown to about 50,000 words, mostly current bullets grown into narratives of how each fault was found. Asked by the owner 2026-12-03, while opening M20, for right after its close. M20 did only its own area's cleanup (E2).
+
+**Not in it:** `docs/milestones.md` and `docs/LESSONS.md` stay as they are: they're history, and nothing loads them on its own. No lesson becomes an auto-loaded rule unless the rule changes what a session does. No code changes.
+
+**Done when:**
+- [ ] **1. Tycho's `CLAUDE.md` files split and condensed** with the `split-claude-md` skill (the observatory's files are the model): pass 1 splits verbatim, pass 2 condenses, each reviewed before the next. `crate/` (about 7,400 words), `perf/` (about 9,200), and `web/` (about 4,600) first. The skill's audit holds: nothing lost, nothing said twice, and no rule hidden by the new layout. Text that `.claude/rules/` already holds is dropped, not split.
+- [ ] **2. `docs/DECISIONS.md` trimmed.** A *Superseded* bullet moves whole to an archive file (`docs/decisions-archive.md`, by area), leaving a one-line pointer, so a grep finds only what's current. A current bullet is cut to the ruling, its numbers, and its *[source]*: the mechanism goes to the `CLAUDE.md` or the code it describes, and the story of how it was found to `docs/milestones.md`, where it usually already is. Moving superseded bullets changes the root's "never deleted" rule (root `CLAUDE.md`, "Docs: one home per fact"), so that change is a bullet in the root `docs/DECISIONS.md` and an edit to that row first. While there, fix the two links to the research files M20's close removed (`docs/LESSONS.md`, M20 part A; `docs/DECISIONS.md`, "Scope", 2026-12-03, "A view's rows are one state machine…").
+- [ ] **3. A word cap on every `CLAUDE.md`,** enforced by `just <app> lint` beside `check-terms` (`shared-web/scripts/`), not as a step of a skill. The cap's number is decided in the session, from what the split leaves, and recorded in the root `docs/DECISIONS.md`.
+- [ ] **4.** `just tycho lint` passes; the word counts before and after are given; a commit message per part, never a commit.
 
 ---
 
