@@ -1,0 +1,2025 @@
+//! The machine's model test: random sequences of every event it takes,
+//! over several views' machines and one fake engine ([`Model`]), with what
+//! must always hold checked after every event ([`Model::check`]).
+//!
+//! A sequence is plain data ([`Do`]), made from a seed ([`sequence`]) and
+//! defined whatever came before it: an event for a view that isn't there,
+//! or a job that isn't out, does nothing. So a sequence that fails is
+//! shortened by deleting its events one at a time while it still fails
+//! ([`shorten`]), and printed as a test to paste below ([`pasted`]).
+//!
+//! Three things are held of every sequence:
+//!
+//! - [`Model::always`]: the invariants after every event, and after a
+//!   drain (every view shown, every job out landed) everything at rest;
+//! - [`Model::parked`]: a view parked and shown again around any stretch
+//!   of it ends where it would have without;
+//! - [`Model::undone`]: `undo` pressed again and again goes to an earlier
+//!   entry each time and says no going back refused twice.
+//!
+//! `cargo test -p tycho rows::model` runs [`COUNT`] seeds from 1;
+//! `ROWS_MODEL_SEED` and `ROWS_MODEL_COUNT` set the first and how many.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Once;
+
+use super::tests::{Logged, Reply, by, filter, write};
+use super::*;
+
+/// The seeds an ordinary run tries.
+const COUNT: u64 = 3_000;
+
+/// `Z` keeps no row.
+const FILTERS: [&str; 4] = ["A", "B", "C", "Z"];
+const SORTS: [&str; 2] = ["s", "t"];
+const MOST_VIEWS: usize = 4;
+const WHY: &str = "it needs more memory than is free";
+const REFUSED: &str = "Couldn't go back: a column is gone.";
+
+/// One thing that happens. The first field of most is the view, by the
+/// order the views opened in (0 is the file's own).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Do {
+    /// A step adding a filter (one already there: a step changing nothing).
+    Filter(usize, &'static str),
+    /// A step clearing one.
+    Clear(usize, &'static str),
+    /// A step setting the sort, or clearing it.
+    Sort(usize, Option<&'static str>),
+    /// A step that changes no rows.
+    Hide(usize),
+    /// An action adding a filter and setting the sort.
+    FilterSort(usize, &'static str, &'static str),
+    /// A step clearing one filter and adding another.
+    Swap(usize, &'static str, &'static str),
+    /// A header arrow's sort.
+    Arrow(usize, Option<&'static str>),
+    Undo(usize),
+    /// The way back on the view's n-th entry that has one.
+    Back(usize, usize),
+    /// The view's job out is in.
+    Land(usize),
+    /// It failed, or was refused.
+    Fail(usize),
+    /// The answer of a job the view gave up, its n-th: in (`true`) or
+    /// failed.
+    Late(usize, usize, bool),
+    /// An answer for a job the view never started.
+    Stray(usize, bool),
+    StopBuild(usize),
+    StopSort(usize),
+    /// A filter's row's Stop; `true`: the controller would refuse the
+    /// state it goes back to.
+    StopFilter(usize, &'static str, bool),
+    /// A view opens, parked: every group's rows, its rows a task's to
+    /// make, and the filter and sort it opens with.
+    Open(bool, bool, Option<&'static str>, Option<&'static str>),
+    /// The rows a task makes for the view are in.
+    Made(usize),
+    Park(usize),
+    Show(usize),
+    Close(usize),
+    /// The file is replaced.
+    Replace,
+    /// [`Model::parked`]'s park and show, the pair it leaves out to
+    /// compare.
+    Away(usize),
+    Return(usize),
+}
+
+impl Do {
+    fn word(&self) -> &'static str {
+        match self {
+            Do::Filter(..) => "filter",
+            Do::Clear(..) => "clear",
+            Do::Sort(..) => "sort",
+            Do::Hide(..) => "hide",
+            Do::FilterSort(..) => "filter_sort",
+            Do::Swap(..) => "swap",
+            Do::Arrow(..) => "arrow",
+            Do::Undo(..) => "undo",
+            Do::Back(..) => "back",
+            Do::Land(..) => "land",
+            Do::Fail(..) => "fail",
+            Do::Late(..) => "late",
+            Do::Stray(..) => "stray",
+            Do::StopBuild(..) => "stop_build",
+            Do::StopSort(..) => "stop_sort",
+            Do::StopFilter(..) => "stop_filter",
+            Do::Open(..) => "open",
+            Do::Made(..) => "made",
+            Do::Park(..) | Do::Away(..) => "park",
+            Do::Show(..) | Do::Return(..) => "show",
+            Do::Close(..) => "close",
+            Do::Replace => "replace",
+        }
+    }
+}
+
+/// Which Stop was pressed.
+enum Stopped {
+    Build,
+    Sort,
+    /// One filter's, and whether the filter waited to be stopped.
+    Filter(Filter, bool),
+}
+
+/// What a sort's copy is of: views sorted alike over the same rows read
+/// one (the engine's `Copies`).
+#[derive(Debug, Clone, PartialEq)]
+struct Key {
+    /// The view whose condition the rows keep (every group's rows); none
+    /// for the file's.
+    source: Option<usize>,
+    filters: Vec<Filter>,
+    sort: SortView,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Makes {
+    Index(Vec<Filter>),
+    Copy(Key),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ran {
+    Running,
+    GivenUp,
+    In,
+    Failed,
+}
+
+/// A job the fake engine was asked for.
+#[derive(Debug)]
+struct Asked {
+    view: usize,
+    makes: Makes,
+    ran: Ran,
+    /// The event that started it.
+    started: usize,
+}
+
+/// A sorted copy in the engine's pool, kept while anything holds it: a
+/// view's wait or a view's table, each named by the job that asked.
+#[derive(Debug)]
+struct Shared {
+    key: Key,
+    holders: BTreeSet<JobId>,
+}
+
+struct View {
+    machine: Machine,
+    conditioned: bool,
+    current: Option<EntryId>,
+    controller: Rows,
+    /// What its table draws, and the index and the copy it reads.
+    table: Rows,
+    table_index: Option<JobId>,
+    table_copy: Option<JobId>,
+    notices: Vec<Notice>,
+    /// Jobs given up whose answer may still come.
+    late: Vec<JobId>,
+}
+
+/// What a run reached.
+#[derive(Debug, Default, Clone)]
+struct Tally {
+    events: u64,
+    /// Events by kind ([`KINDS`]) and the stage they met.
+    cells: [[u64; 4]; KINDS.len()],
+    jobs: u64,
+    /// A view's wait that joined a copy another view held.
+    joined: u64,
+    /// Events after which two views' tables read one copy.
+    together: u64,
+    stopped_back: u64,
+    couldnt_go_back: u64,
+    rewritten: u64,
+    couldnt_keep_sort: u64,
+    arrows_landed: u64,
+    closed_itself: u64,
+    parked_compared: u64,
+    undone: u64,
+}
+
+const KINDS: [&str; 16] = [
+    "opened",
+    "a step",
+    "an arrow",
+    "back",
+    "index in",
+    "copy in",
+    "failed",
+    "a stale answer",
+    "stop build",
+    "stop sort",
+    "stop filter",
+    "made",
+    "parked",
+    "shown",
+    "closed",
+    "replaced",
+];
+
+impl Tally {
+    fn add(&mut self, other: &Tally) {
+        self.events += other.events;
+        for (mine, theirs) in self.cells.iter_mut().zip(&other.cells) {
+            for (mine, theirs) in mine.iter_mut().zip(theirs) {
+                *mine += theirs;
+            }
+        }
+        self.jobs += other.jobs;
+        self.joined += other.joined;
+        self.together += other.together;
+        self.stopped_back += other.stopped_back;
+        self.couldnt_go_back += other.couldnt_go_back;
+        self.rewritten += other.rewritten;
+        self.couldnt_keep_sort += other.couldnt_keep_sort;
+        self.arrows_landed += other.arrows_landed;
+        self.closed_itself += other.closed_itself;
+        self.parked_compared += other.parked_compared;
+        self.undone += other.undone;
+    }
+
+    fn said(&self) -> String {
+        let mut said = format!(
+            "{} events, {} jobs; a copy joined {} times, two tables on one copy after {} events; \
+             steps added: {} stopped going back, {} couldn't go back ({} rewritten), {} couldn't \
+             keep the sort, {} an arrow's; {} views closed themselves; parked compared {} times, \
+             undo chains {}\n",
+            self.events,
+            self.jobs,
+            self.joined,
+            self.together,
+            self.stopped_back,
+            self.couldnt_go_back,
+            self.rewritten,
+            self.couldnt_keep_sort,
+            self.arrows_landed,
+            self.closed_itself,
+            self.parked_compared,
+            self.undone,
+        );
+        let _ = writeln!(
+            said,
+            "{:<16}{:>13}{:>13}{:>13}{:>13}",
+            "", "at rest", "index", "rows' copy", "sort's copy"
+        );
+        for (kind, cells) in KINDS.iter().zip(&self.cells) {
+            let _ = writeln!(
+                said,
+                "{kind:<16}{:>13}{:>13}{:>13}{:>13}",
+                cells[0], cells[1], cells[2], cells[3]
+            );
+        }
+        said
+    }
+}
+
+/// Several views' machines, one log, and one fake engine: the indexes it
+/// has made (one owner each), its pool of sorted copies (held by waits and
+/// tables), and every job asked of it, answered when the sequence says.
+struct Model {
+    views: Vec<View>,
+    /// One log for every view: ids are indices.
+    log: Vec<Logged>,
+    owner: Vec<usize>,
+    /// Entries answered for good with their rows.
+    landed: Vec<bool>,
+    jobs: BTreeMap<JobId, Asked>,
+    /// Indexes built and not dropped.
+    indexes: BTreeSet<JobId>,
+    copies: Vec<Shared>,
+    ids: Ids,
+    /// The file was replaced: the log went with it.
+    gone: bool,
+    /// The event being carried out, counted from 0.
+    at: usize,
+    /// Each answer a view's job out got: the event, the view, the event
+    /// that started the job.
+    answers: Vec<(usize, usize, usize)>,
+    /// Before each event, whether each view was parked.
+    hidden: Vec<Vec<bool>>,
+    tally: Tally,
+}
+
+fn rows_of(filters: &[&str], sort: Option<&str>) -> Rows {
+    Rows {
+        filters: filters.iter().map(|column| filter(column)).collect(),
+        sort: sort.map(by),
+    }
+}
+
+/// The rows an index of `filters` keeps: the same whichever job built it.
+fn count_of(filters: &[Filter]) -> u64 {
+    if filters.iter().any(|filter| filter.column == "Z") {
+        0
+    } else {
+        1000 >> filters.len()
+    }
+}
+
+/// A machine without the ids it was last handed, to compare.
+fn facts(machine: &Machine) -> Machine {
+    Machine {
+        jobs: 0,
+        next_entry: 0,
+        fell: false,
+        ..machine.clone()
+    }
+}
+
+fn stage_index(stage: Stage) -> usize {
+    match stage {
+        Stage::AtRest => 0,
+        Stage::Index => 1,
+        Stage::RowsCopy => 2,
+        Stage::SortCopy => 3,
+    }
+}
+
+impl Model {
+    /// A file just opened: view 0, entry 0, every row, shown.
+    fn new() -> Self {
+        Self {
+            views: vec![View {
+                machine: Machine::file(0),
+                conditioned: false,
+                current: Some(0),
+                controller: Rows::default(),
+                table: Rows::default(),
+                table_index: None,
+                table_copy: None,
+                notices: Vec::new(),
+                late: Vec::new(),
+            }],
+            log: vec![Logged {
+                reply: Reply::Said(Said::Rows(None)),
+                state: Some(Rows::default()),
+                from: None,
+                rewritten: 0,
+            }],
+            owner: vec![0],
+            landed: vec![true],
+            jobs: BTreeMap::new(),
+            indexes: BTreeSet::new(),
+            copies: Vec::new(),
+            ids: Ids::default(),
+            gone: false,
+            at: 0,
+            answers: Vec::new(),
+            hidden: Vec::new(),
+            tally: Tally::default(),
+        }
+    }
+
+    // What's held of a sequence.
+
+    /// The invariants hold after every event, and after a drain
+    /// everything is at rest.
+    fn always(events: &[Do]) -> Tally {
+        let mut model = Self::new();
+        model.play(events);
+        model.drain();
+        model.tally
+    }
+
+    /// `events` with one [`Do::Away`] and a [`Do::Return`] after it ends,
+    /// drained, where it ends without them. Held only of a stretch the
+    /// view is shown through, with no answer in it for a job started in
+    /// it (a parked view starts none until it's shown): any other passes.
+    /// Whether it was compared.
+    fn parked(events: &[Do]) -> bool {
+        let pair: Vec<(usize, Do)> = events
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, event)| matches!(event, Do::Away(_) | Do::Return(_)))
+            .collect();
+        let [(from, Do::Away(view)), (to, Do::Return(back))] = pair[..] else {
+            return false;
+        };
+        if view != back {
+            return false;
+        }
+        // The stretch, as indices of the events without the pair.
+        let stretch = from..to - 1;
+        let plain: Vec<Do> = events
+            .iter()
+            .copied()
+            .filter(|event| !matches!(event, Do::Away(_) | Do::Return(_)))
+            .collect();
+        let mut without = Self::new();
+        without.play(&plain);
+        let shown_at_its_start = match without.hidden.get(stretch.start) {
+            Some(hidden) => hidden.get(view) == Some(&false),
+            None => without
+                .views
+                .get(view)
+                .is_some_and(|view| !view.machine.parked),
+        };
+        let shown_through = plain[stretch.clone()]
+            .iter()
+            .all(|event| *event != Do::Park(view) && *event != Do::Show(view));
+        let answered_inside = without.answers.iter().any(|&(at, of, started)| {
+            of == view && stretch.contains(&at) && started >= stretch.start
+        });
+        if !shown_at_its_start || !shown_through || answered_inside {
+            return false;
+        }
+        without.drain();
+        let mut with = Self::new();
+        with.play(events);
+        with.drain();
+        let (with, without) = (with.ending(), without.ending());
+        assert!(
+            with == without,
+            "parked and shown, a view ends elsewhere: with them\n{with}\nwithout\n{without}"
+        );
+        true
+    }
+
+    /// After `events`, `undo` pressed on `view` again and again, its jobs
+    /// landing or failing between as `seed` says and nothing else
+    /// happening, goes to an entry earlier in the log each time, so it
+    /// ends at the view's first; and no going back is said refused twice.
+    fn undone(events: &[Do], view: usize, seed: u64) -> bool {
+        let mut model = Self::new();
+        model.play(events);
+        if !model.open(view) {
+            return false;
+        }
+        let mut rng = Rng::new(seed);
+        let before = model.log.len();
+        let mut last: Option<EntryId> = None;
+        while model.open(view) {
+            let target = model.views[view]
+                .current
+                .and_then(|current| model.log[current as usize].from);
+            let Some(target) = target else {
+                break;
+            };
+            if let Some(last) = last {
+                assert!(
+                    target < last,
+                    "undo again and again: after entry {last} it asks entry {target}, no earlier"
+                );
+            }
+            last = Some(target);
+            model.apply(Do::Undo(view));
+            match rng.below(4) {
+                0 => {}
+                1 => model.apply(Do::Land(view)),
+                2 => model.apply(Do::Fail(view)),
+                _ => {
+                    model.apply(Do::Land(view));
+                    model.apply(Do::Land(view));
+                }
+            }
+        }
+        let mut refused = Vec::new();
+        for entry in &model.log[before..] {
+            if let Reply::Added(Added::CouldntGoBack { to, .. }) = &entry.reply {
+                assert!(
+                    !refused.contains(to),
+                    "undo again and again: two steps say going back to entry {to} was refused"
+                );
+                refused.push(*to);
+            }
+        }
+        true
+    }
+
+    fn play(&mut self, events: &[Do]) {
+        for event in events {
+            self.apply(*event);
+        }
+    }
+
+    /// Every view shown and every job out landed, until none is; then
+    /// what holds at the end.
+    fn drain(&mut self) {
+        for view in 0..self.views.len() {
+            self.apply(Do::Made(view));
+            self.apply(Do::Show(view));
+        }
+        for _ in 0..100 {
+            let out: Vec<usize> = (0..self.views.len())
+                .filter(|&view| self.views[view].machine.job().is_some())
+                .collect();
+            if out.is_empty() {
+                break;
+            }
+            for view in out {
+                self.apply(Do::Land(view));
+            }
+        }
+        for (id, job) in &self.jobs {
+            assert!(
+                job.ran != Ran::Running,
+                "drained: job {} of view {} never ended",
+                id.0,
+                job.view
+            );
+        }
+        for (at, view) in self.views.iter().enumerate() {
+            if view.machine.is_closed() {
+                continue;
+            }
+            assert!(
+                view.machine.stage() == Stage::AtRest,
+                "drained: view {at} isn't at rest"
+            );
+            assert!(
+                view.table == *view.machine.shown() && view.table == view.controller,
+                "drained: view {at}'s table, rows, and controller differ"
+            );
+        }
+        if !self.gone {
+            for (id, entry) in self.log.iter().enumerate() {
+                assert!(
+                    entry.reply != Reply::Said(Said::Counting),
+                    "drained: entry {id} still counts"
+                );
+            }
+        }
+    }
+
+    /// Where everything ended, without the jobs' ids, to compare.
+    fn ending(&self) -> String {
+        let mut ending = String::new();
+        for (at, view) in self.views.iter().enumerate() {
+            if view.machine.is_closed() {
+                let _ = writeln!(ending, "view {at}: closed");
+            } else {
+                let _ = writeln!(
+                    ending,
+                    "view {at}: {:?}\n  controller {:?}\n  table {:?}\n  notices {:?}",
+                    facts(&view.machine),
+                    view.controller,
+                    view.table,
+                    view.notices
+                );
+            }
+        }
+        if !self.gone {
+            for (id, entry) in self.log.iter().enumerate() {
+                let _ = writeln!(ending, "entry {id}: {entry:?}");
+            }
+        }
+        ending
+    }
+
+    // The events.
+
+    fn open(&self, view: usize) -> bool {
+        self.views
+            .get(view)
+            .is_some_and(|view| !view.machine.is_closed())
+    }
+
+    fn apply(&mut self, action: Do) {
+        self.hidden
+            .push(self.views.iter().map(|view| view.machine.parked).collect());
+        match action {
+            Do::Filter(view, column) => self.step(view, |rows| {
+                let filter = filter(column);
+                if !rows.filters.contains(&filter) {
+                    rows.filters.push(filter);
+                }
+            }),
+            Do::Clear(view, column) => {
+                self.step(view, |rows| {
+                    rows.filters.retain(|kept| kept.column != column)
+                });
+            }
+            Do::Sort(view, sort) => self.step(view, |rows| rows.sort = sort.map(by)),
+            Do::Hide(view) => self.step(view, |_| {}),
+            Do::FilterSort(view, column, sort) => self.step(view, |rows| {
+                let filter = filter(column);
+                if !rows.filters.contains(&filter) {
+                    rows.filters.push(filter);
+                }
+                rows.sort = Some(by(sort));
+            }),
+            Do::Swap(view, out, column) => self.step(view, |rows| {
+                rows.filters.retain(|kept| kept.column != out);
+                let filter = filter(column);
+                if !rows.filters.contains(&filter) {
+                    rows.filters.push(filter);
+                }
+            }),
+            Do::Arrow(view, sort) => {
+                if self.open(view) {
+                    self.send(view, Event::Arrow { sort: sort.map(by) });
+                }
+            }
+            Do::Undo(view) => {
+                if self.open(view) {
+                    let target = self.views[view]
+                        .current
+                        .and_then(|current| self.log[current as usize].from);
+                    if let Some(target) = target {
+                        self.go_back(view, target);
+                    }
+                }
+            }
+            Do::Back(view, nth) => {
+                if self.open(view) && !self.gone {
+                    let ways: Vec<EntryId> = (0..self.log.len())
+                        .filter(|&id| self.owner[id] == view && self.log[id].state.is_some())
+                        .map(|id| id as EntryId)
+                        .collect();
+                    if !ways.is_empty() {
+                        self.go_back(view, ways[nth % ways.len()]);
+                    }
+                }
+            }
+            Do::Land(view) => self.land(view),
+            Do::Fail(view) => self.fail(view),
+            Do::Late(view, nth, lands) => self.late(view, nth, lands),
+            Do::Stray(view, lands) => self.stray(view, lands),
+            Do::StopBuild(view) => {
+                if self.open(view) {
+                    self.stop(view, Event::StopBuild { refused: None }, Stopped::Build);
+                }
+            }
+            Do::StopSort(view) => {
+                if self.open(view) {
+                    // Asked of the machine first: where the Stop would
+                    // end no step, it is the visitor's own step.
+                    match self.views[view].machine.sort_step() {
+                        Some(sort) => self.step(view, |rows| rows.sort = sort),
+                        None => {
+                            self.stop(view, Event::StopSort, Stopped::Sort);
+                        }
+                    }
+                }
+            }
+            Do::StopFilter(view, column, refuses) => self.stop_filter(view, column, refuses),
+            Do::Open(conditioned, making, column, sort) => {
+                self.open_view(conditioned, making, column, sort);
+            }
+            Do::Made(view) => {
+                if self.open(view) && self.views[view].machine.making {
+                    self.send(view, Event::Made);
+                }
+            }
+            Do::Park(view) | Do::Away(view) => {
+                if self.open(view) {
+                    self.send(view, Event::Parked);
+                }
+            }
+            Do::Show(view) | Do::Return(view) => {
+                if self.open(view) {
+                    self.send(view, Event::Shown);
+                }
+            }
+            Do::Close(view) => {
+                // The file's own view closes only with the file.
+                if view != 0 && self.open(view) {
+                    self.send(view, Event::Closed);
+                    self.table_dropped(view);
+                }
+            }
+            Do::Replace => {
+                for view in 0..self.views.len() {
+                    if self.open(view) {
+                        self.send(view, Event::Replaced);
+                        self.table_dropped(view);
+                    }
+                }
+                self.gone = true;
+            }
+        }
+        self.note_landed();
+        self.check();
+        self.at += 1;
+    }
+
+    /// A step of the visitor's: its entry, the controller, then the event.
+    fn step(&mut self, view: usize, change: impl FnOnce(&mut Rows)) {
+        if !self.open(view) {
+            return;
+        }
+        let mut rows = self.views[view].controller.clone();
+        change(&mut rows);
+        let entry = self.log.len() as EntryId;
+        self.log.push(Logged {
+            reply: Reply::None,
+            state: Some(rows.clone()),
+            from: self.views[view].current,
+            rewritten: 0,
+        });
+        self.owner.push(view);
+        self.landed.push(false);
+        self.views[view].current = Some(entry);
+        self.views[view].controller = rows.clone();
+        self.send(view, Event::Step { entry, rows });
+    }
+
+    fn go_back(&mut self, view: usize, entry: EntryId) {
+        let rows = self.log[entry as usize]
+            .state
+            .clone()
+            .expect("an entry with a way back");
+        self.views[view].current = Some(entry);
+        self.views[view].controller = rows.clone();
+        self.send(view, Event::Back { entry, rows });
+    }
+
+    fn open_view(
+        &mut self,
+        conditioned: bool,
+        making: bool,
+        column: Option<&'static str>,
+        sort: Option<&'static str>,
+    ) {
+        if self.gone || self.views.len() == MOST_VIEWS {
+            return;
+        }
+        let rows = Rows {
+            filters: column.map(filter).into_iter().collect(),
+            sort: sort.map(by),
+        };
+        let entry = self.log.len() as EntryId;
+        self.log.push(Logged {
+            reply: Reply::None,
+            state: Some(rows.clone()),
+            from: None,
+            rewritten: 0,
+        });
+        let view = self.views.len();
+        self.owner.push(view);
+        self.landed.push(false);
+        self.views.push(View {
+            machine: Machine::view(conditioned, making),
+            conditioned,
+            current: Some(entry),
+            controller: rows.clone(),
+            table: Rows::default(),
+            table_index: None,
+            table_copy: None,
+            notices: Vec::new(),
+            late: Vec::new(),
+        });
+        self.send(view, Event::Opened { entry, rows });
+    }
+
+    /// The view's job out is in.
+    fn land(&mut self, view: usize) {
+        let Some(id) = self.views.get(view).and_then(|view| view.machine.job()) else {
+            return;
+        };
+        let job = self.jobs.get_mut(&id).expect("a job the engine was asked");
+        job.ran = Ran::In;
+        self.answers.push((self.at, view, job.started));
+        match &job.makes {
+            Makes::Index(filters) => {
+                let count = count_of(filters);
+                self.indexes.insert(id);
+                self.send(view, Event::IndexIn { job: id, count });
+            }
+            Makes::Copy(_) => {
+                self.send(view, Event::CopyIn { job: id });
+            }
+        }
+    }
+
+    /// The view's job out failed or was refused.
+    fn fail(&mut self, view: usize) {
+        let Some(id) = self.views.get(view).and_then(|view| view.machine.job()) else {
+            return;
+        };
+        // The branch held to be unreachable: an index failed, and no
+        // waiting step asked its filters (`Machine::index_failed`).
+        let machine = &self.views[view].machine;
+        if let Some(job) = machine.job.as_ref().filter(|job| job.build == Build::Index) {
+            let waited = machine
+                .waiting()
+                .into_iter()
+                .any(|index| machine.pending[index].rows.filters == job.filters);
+            if !waited {
+                panic!(
+                    "an index failed with no step waiting: view {view}'s job {}",
+                    id.0
+                );
+            }
+        }
+        let job = self.jobs.get_mut(&id).expect("a job the engine was asked");
+        job.ran = Ran::Failed;
+        self.answers.push((self.at, view, job.started));
+        self.release(id);
+        self.send(
+            view,
+            Event::Failed {
+                job: id,
+                why: WHY.into(),
+            },
+        );
+    }
+
+    /// The answer of a job the view gave up, arriving after.
+    fn late(&mut self, view: usize, nth: usize, lands: bool) {
+        let Some(late) = self.views.get_mut(view).map(|view| &mut view.late) else {
+            return;
+        };
+        if late.is_empty() {
+            return;
+        }
+        let id = late.remove(nth % late.len());
+        let event = match (&self.jobs[&id].makes, lands) {
+            (_, false) => Event::Failed {
+                job: id,
+                why: WHY.into(),
+            },
+            (Makes::Index(filters), true) => {
+                // The engine made it all the same.
+                self.indexes.insert(id);
+                Event::IndexIn {
+                    job: id,
+                    count: count_of(filters),
+                }
+            }
+            (Makes::Copy(_), true) => Event::CopyIn { job: id },
+        };
+        self.stale(view, event, id, lands, true);
+    }
+
+    /// An answer for a job this view's machine never started: another
+    /// view's job out, or none's.
+    fn stray(&mut self, view: usize, lands: bool) {
+        if view >= self.views.len() {
+            return;
+        }
+        let id = self
+            .jobs
+            .iter()
+            .find(|(_, job)| job.view != view && job.ran == Ran::Running)
+            .map_or(JobId(self.ids.job + 1000), |(id, _)| *id);
+        let event = if lands {
+            Event::IndexIn { job: id, count: 7 }
+        } else {
+            Event::Failed {
+                job: id,
+                why: WHY.into(),
+            }
+        };
+        // Its effects aren't carried out: the job is another's.
+        self.stale(view, event, id, lands, false);
+    }
+
+    /// An answer naming a job that isn't the one out changes nothing, and
+    /// only drops what the job made.
+    fn stale(&mut self, view: usize, event: Event, id: JobId, lands: bool, carry_out: bool) {
+        let before = facts(&self.views[view].machine);
+        let effects = if carry_out {
+            self.send(view, event)
+        } else {
+            self.count_cell(view, &event);
+            self.views[view].machine.handle(event, &mut self.ids)
+        };
+        assert!(
+            facts(&self.views[view].machine) == before,
+            "a stale answer changed view {view}'s machine: job {}",
+            id.0
+        );
+        let dropped = if lands {
+            vec![Effect::DropTable { job: id }]
+        } else {
+            Vec::new()
+        };
+        assert!(
+            effects == dropped,
+            "a stale answer did more than drop what its job made: {effects:?}"
+        );
+    }
+
+    /// A filter's row's Stop, as the workbench sends it: asked of the
+    /// machine first, and the whole build's Stop where the controller
+    /// would refuse the state it goes back to.
+    fn stop_filter(&mut self, view: usize, column: &'static str, refuses: bool) {
+        if !self.open(view) {
+            return;
+        }
+        let filter = filter(column);
+        let waited = self.views[view].machine.filter_waits(&filter);
+        let back_to = self.views[view]
+            .machine
+            .filter_step(&filter)
+            .and_then(|step| step.back_to);
+        if back_to.is_some() && refuses {
+            let said = self.stop(
+                view,
+                Event::StopBuild {
+                    refused: Some(REFUSED.into()),
+                },
+                Stopped::Build,
+            );
+            let notice = Effect::Notice(Notice::Back(REFUSED.into()));
+            assert!(
+                said.contains(&notice) || self.views[view].machine.held().contains(&notice),
+                "a going back refused during a Stop wasn't said"
+            );
+        } else {
+            self.stop(
+                view,
+                Event::StopFilter {
+                    filter: filter.clone(),
+                },
+                Stopped::Filter(filter, waited),
+            );
+        }
+    }
+
+    /// A Stop of the visitor's, with what's held of every one.
+    fn stop(&mut self, view: usize, event: Event, stopped: Stopped) -> Vec<Effect> {
+        let before = self.before_stop(view);
+        let arrow = self.views[view].machine.arrow();
+        let effects = self.send(view, event);
+        self.answered(view, &before, arrow, &stopped, &effects);
+        self.after_stop(view, before, stopped);
+        effects
+    }
+
+    /// A Stop that met something to stop leaves an answer in the log: a
+    /// step said stopped, or a step added. A view it closes is answered
+    /// by its closing, and a sort's Stop that would end no step is sent
+    /// as the visitor's own step (`Machine::sort_step`), never as this.
+    fn answered(
+        &self,
+        view: usize,
+        before: &(Rows, Rows, Stage),
+        arrow: bool,
+        stopped: &Stopped,
+        effects: &[Effect],
+    ) {
+        let (_, asked, stage) = before;
+        let met = match stopped {
+            Stopped::Build => matches!(stage, Stage::Index | Stage::RowsCopy),
+            Stopped::Filter(_, waited) => *waited,
+            Stopped::Sort => {
+                matches!(stage, Stage::RowsCopy | Stage::SortCopy) && asked.sort.is_some()
+            }
+        };
+        // An arrow's sort stopped says nothing: no step asked it.
+        let exempt = arrow && matches!(stopped, Stopped::Sort);
+        if !met || exempt || self.views[view].machine.is_closed() {
+            return;
+        }
+        let said = effects.iter().any(|effect| {
+            matches!(
+                effect,
+                Effect::Ended { .. } | Effect::StepAdded { again: false, .. }
+            )
+        });
+        assert!(
+            said,
+            "a Stop left no answer in the log: view {view} asked {asked:?} at {stage:?}"
+        );
+    }
+
+    fn before_stop(&self, view: usize) -> (Rows, Rows, Stage) {
+        let machine = &self.views[view].machine;
+        (
+            machine.shown().clone(),
+            machine.asked().clone(),
+            machine.stage(),
+        )
+    }
+
+    /// A Stop stops what it names, and never puts rows on screen the view
+    /// hasn't had or doesn't still ask.
+    ///
+    /// What it names: after the build's Stop nothing is built; after one
+    /// filter's, the filter isn't asked; after the sort's, what's asked
+    /// isn't what was. (Each where the Stop met something to stop: a
+    /// press on a stale control does nothing.)
+    ///
+    /// The rows: what they were, but where the table of transitions lands
+    /// them at once, a sort's Stop over rows to come that then need no
+    /// copy, and one filter's Stop that leaves every row asked with no
+    /// sort.
+    fn after_stop(&self, view: usize, before: (Rows, Rows, Stage), stopped: Stopped) {
+        let machine = &self.views[view].machine;
+        if machine.is_closed() {
+            return;
+        }
+        let (shown, asked, stage) = before;
+        let now = machine.shown();
+        match &stopped {
+            Stopped::Build => assert!(
+                !matches!(stage, Stage::Index | Stage::RowsCopy)
+                    || (machine.stage() == Stage::AtRest && *now == shown),
+                "the build's Stop left view {view} building: asked {:?}, shown {now:?}",
+                machine.asked()
+            ),
+            Stopped::Filter(filter, waited) => assert!(
+                !waited || !machine.asked().filters.contains(filter),
+                "a filter's Stop left view {view} asking it: {:?}",
+                machine.asked()
+            ),
+            Stopped::Sort => assert!(
+                !matches!(stage, Stage::RowsCopy | Stage::SortCopy)
+                    || asked.sort.is_none()
+                    || *machine.asked() != asked,
+                "the sort's Stop left view {view} asking what it asked: {asked:?}"
+            ),
+        }
+        if *now == shown {
+            return;
+        }
+        let landed = match &stopped {
+            Stopped::Build => false,
+            // Over the rows on screen they stay; rows to come come,
+            // unsorted.
+            Stopped::Sort => {
+                stage == Stage::RowsCopy && now.filters == asked.filters && now.sort.is_none()
+            }
+            // Every row, where no sort is asked.
+            Stopped::Filter(filter, _) => {
+                now.filters.is_empty()
+                    && now.sort.is_none()
+                    && !self.views[view].conditioned
+                    && asked.filters.contains(filter)
+            }
+        };
+        assert!(
+            landed && now == machine.asked(),
+            "a Stop put rows on screen: view {view} had {shown:?}, asked {asked:?}, has {now:?}"
+        );
+    }
+
+    // The engine, the log, and the table: effects carried out.
+
+    fn count_cell(&mut self, view: usize, event: &Event) {
+        let machine = &self.views[view].machine;
+        let own = |job: &JobId| machine.job() == Some(*job);
+        let kind = match event {
+            Event::Opened { .. } => 0,
+            Event::Step { .. } => 1,
+            Event::Arrow { .. } => 2,
+            Event::Back { .. } => 3,
+            Event::IndexIn { job, .. } if own(job) => 4,
+            Event::CopyIn { job } if own(job) => 5,
+            Event::Failed { job, .. } if own(job) => 6,
+            Event::IndexIn { .. } | Event::CopyIn { .. } | Event::Failed { .. } => 7,
+            Event::StopBuild { .. } => 8,
+            Event::StopSort => 9,
+            Event::StopFilter { .. } => 10,
+            Event::Made => 11,
+            Event::Parked => 12,
+            Event::Shown => 13,
+            Event::Closed => 14,
+            Event::Replaced => 15,
+        };
+        self.tally.events += 1;
+        if !machine.is_closed() {
+            self.tally.cells[kind][stage_index(machine.stage())] += 1;
+        }
+    }
+
+    fn send(&mut self, view: usize, event: Event) -> Vec<Effect> {
+        self.count_cell(view, &event);
+        self.ids.entry = self.log.len() as EntryId;
+        let effects = self.views[view].machine.handle(event, &mut self.ids);
+        for effect in &effects {
+            self.carry_out(view, effect);
+        }
+        effects
+    }
+
+    fn carry_out(&mut self, at: usize, effect: &Effect) {
+        match effect {
+            Effect::StartIndex { job, filters } => {
+                self.start(at, *job, Makes::Index(filters.clone()));
+            }
+            Effect::StartCopy {
+                job,
+                sort,
+                over,
+                index,
+            } => {
+                let view = &self.views[at];
+                let filters = match (over, index) {
+                    (Over::OnScreen, None) => view.table.filters.clone(),
+                    (Over::OnScreen, Some(_)) => {
+                        panic!("a copy of the rows on screen names an index in hand")
+                    }
+                    (Over::ToCome, Some(index)) => {
+                        assert!(
+                            self.indexes.contains(index),
+                            "a copy over an index that isn't built: job {}",
+                            index.0
+                        );
+                        match &self.jobs[index].makes {
+                            Makes::Index(filters) => filters.clone(),
+                            Makes::Copy(_) => panic!("a copy over a copy"),
+                        }
+                    }
+                    (Over::ToCome, None) => {
+                        assert!(
+                            !view.conditioned,
+                            "a copy of every row for a view whose every row is an index"
+                        );
+                        Vec::new()
+                    }
+                };
+                let key = Key {
+                    source: view.conditioned.then_some(at),
+                    filters,
+                    sort: sort.clone(),
+                };
+                match self.copies.iter_mut().find(|copy| copy.key == key) {
+                    Some(copy) => {
+                        self.tally.joined += 1;
+                        copy.holders.insert(*job);
+                    }
+                    None => self.copies.push(Shared {
+                        key: key.clone(),
+                        holders: BTreeSet::from([*job]),
+                    }),
+                }
+                self.start(at, *job, Makes::Copy(key));
+            }
+            Effect::GiveUp { job } => {
+                let asked = self
+                    .jobs
+                    .get_mut(job)
+                    .expect("a job given up that never was");
+                assert!(
+                    asked.view == at && asked.ran == Ran::Running,
+                    "a job ended twice: view {at} gives up job {}, which {:?}",
+                    job.0,
+                    asked.ran
+                );
+                asked.ran = Ran::GivenUp;
+                self.views[at].late.push(*job);
+                self.release(*job);
+            }
+            Effect::DropTable { job } => {
+                let asked = self.jobs.get(job).expect("a table dropped that never was");
+                assert!(
+                    asked.view == at,
+                    "view {at} drops what view {}'s job made",
+                    asked.view
+                );
+                self.indexes.remove(job);
+                self.release(*job);
+            }
+            Effect::TableTakes { rows, from, copy } => self.table_takes(at, rows, *from, *copy),
+            Effect::Says { entry, said } => {
+                self.entry_named(at, *entry);
+                assert!(
+                    matches!(said, Said::Rows(_)) || !self.landed[*entry as usize],
+                    "a step that landed is said {said:?}: entry {entry}"
+                );
+                write(&mut self.log, &mut self.views[at].current, effect);
+                if let Said::Rows(count) = said {
+                    self.counted(at, *entry, *count);
+                }
+            }
+            Effect::Ended { entry, how } => {
+                self.entry_named(at, *entry);
+                assert!(
+                    !self.landed[*entry as usize],
+                    "a step that landed is said {how:?}: entry {entry}"
+                );
+                write(&mut self.log, &mut self.views[at].current, effect);
+            }
+            Effect::Rebased { entry, .. } => {
+                self.entry_named(at, *entry);
+                assert!(
+                    !self.landed[*entry as usize],
+                    "a step that landed is rebased: entry {entry}"
+                );
+                write(&mut self.log, &mut self.views[at].current, effect);
+            }
+            Effect::StepAdded {
+                id,
+                again,
+                from,
+                step,
+                ..
+            } => {
+                assert!(!self.gone, "a step added to a log that's gone");
+                if let From::Before(entry) = from {
+                    self.entry_named(at, *entry);
+                }
+                if *again {
+                    self.entry_named(at, *id);
+                    self.tally.rewritten += 1;
+                } else {
+                    self.owner.push(at);
+                    self.landed.push(true);
+                    match step {
+                        Added::StoppedBack => self.tally.stopped_back += 1,
+                        Added::CouldntGoBack { .. } => self.tally.couldnt_go_back += 1,
+                        Added::CouldntKeepSort { .. } => self.tally.couldnt_keep_sort += 1,
+                        Added::Sorted { .. } => self.tally.arrows_landed += 1,
+                    }
+                }
+                write(&mut self.log, &mut self.views[at].current, effect);
+                if let Effect::StepAdded {
+                    id, count, rows, ..
+                } = effect
+                {
+                    self.counted(at, *id, *count);
+                    // `undo` from a sort that couldn't be kept asks other
+                    // rows: never the ones just refused.
+                    if let Added::CouldntKeepSort { sort, .. } = step {
+                        let refused = Rows {
+                            filters: rows.filters.clone(),
+                            sort: Some(sort.clone()),
+                        };
+                        let taken_from = self.log[*id as usize]
+                            .from
+                            .and_then(|from| self.log[from as usize].state.as_ref());
+                        assert!(
+                            taken_from != Some(&refused),
+                            "a sort that couldn't be kept is asked again by undo: entry {id}"
+                        );
+                    }
+                }
+            }
+            Effect::Controller { rows, back_to } => {
+                if let Some(entry) = back_to {
+                    assert!(
+                        self.views[at].current == Some(*entry),
+                        "the controller goes back to entry {entry}, the log's current is {:?}",
+                        self.views[at].current
+                    );
+                }
+                self.views[at].controller = rows.clone();
+            }
+            Effect::ViewClosed => {
+                self.tally.closed_itself += 1;
+                self.table_dropped(at);
+            }
+            Effect::Notice(notice) => self.views[at].notices.push(notice.clone()),
+        }
+    }
+
+    fn start(&mut self, view: usize, job: JobId, makes: Makes) {
+        let machine = &self.views[view].machine;
+        assert!(
+            !machine.parked && !machine.making,
+            "view {view} starts a build while it's parked, or before its rows are made"
+        );
+        assert!(
+            !self
+                .jobs
+                .values()
+                .any(|job| job.view == view && job.ran == Ran::Running),
+            "view {view} starts a build beside another of its own"
+        );
+        self.tally.jobs += 1;
+        let again = self.jobs.insert(
+            job,
+            Asked {
+                view,
+                makes,
+                ran: Ran::Running,
+                started: self.at,
+            },
+        );
+        assert!(again.is_none(), "job {} is named twice", job.0);
+    }
+
+    /// `job`'s hold on its copy is over; the copy goes with its last.
+    fn release(&mut self, job: JobId) {
+        for copy in &mut self.copies {
+            copy.holders.remove(&job);
+        }
+        self.copies.retain(|copy| !copy.holders.is_empty());
+    }
+
+    /// The view's table is dropped: what it read goes with it.
+    fn table_dropped(&mut self, view: usize) {
+        if let Some(index) = self.views[view].table_index.take() {
+            self.indexes.remove(&index);
+        }
+        if let Some(copy) = self.views[view].table_copy.take() {
+            self.release(copy);
+        }
+    }
+
+    /// An entry's count is its own rows': those its filters keep. (Not
+    /// checked of every group's rows, whose first index a task may make.)
+    fn counted(&self, view: usize, entry: EntryId, count: Option<u64>) {
+        if self.views[view].conditioned {
+            return;
+        }
+        let filters = match &self.log[entry as usize].state {
+            Some(rows) => &rows.filters,
+            None => panic!("entry {entry} is counted with no state"),
+        };
+        let theirs = (!filters.is_empty()).then(|| count_of(filters));
+        assert!(
+            count == theirs,
+            "entry {entry} is counted with other rows' count: {count:?} for {filters:?}"
+        );
+    }
+
+    fn entry_named(&self, view: usize, entry: EntryId) {
+        assert!(!self.gone, "an entry named in a log that's gone: {entry}");
+        assert!(
+            self.owner.get(entry as usize) == Some(&view),
+            "view {view} names entry {entry}, which isn't its own"
+        );
+    }
+
+    /// The table takes rows: read from tables that are built, for exactly
+    /// those rows. It drops what it read before.
+    fn table_takes(&mut self, at: usize, rows: &Rows, from: RowsFrom, copy: Option<JobId>) {
+        assert!(
+            !self.views[at].machine.parked,
+            "a parked view's table takes rows"
+        );
+        match from {
+            RowsFrom::OnScreen => assert!(
+                rows.filters == self.views[at].table.filters,
+                "the table keeps its rows under other filters: {:?}",
+                rows.filters
+            ),
+            RowsFrom::Index(job) => {
+                let built = self.indexes.contains(&job)
+                    && self.jobs[&job].view == at
+                    && self.jobs[&job].makes == Makes::Index(rows.filters.clone());
+                assert!(
+                    built,
+                    "the table takes an index that isn't built for its rows: job {}",
+                    job.0
+                );
+                if let Some(old) = self.views[at].table_index.replace(job) {
+                    self.indexes.remove(&old);
+                }
+            }
+            RowsFrom::EveryRow => {
+                assert!(
+                    rows.filters.is_empty() && !self.views[at].conditioned,
+                    "the table takes every row for {:?}",
+                    rows.filters
+                );
+                if let Some(old) = self.views[at].table_index.take() {
+                    self.indexes.remove(&old);
+                }
+            }
+        }
+        match (copy, &rows.sort) {
+            (None, None) => {}
+            (Some(job), Some(sort)) => {
+                let asked = &self.jobs[&job];
+                let fits = matches!(&asked.makes, Makes::Copy(key)
+                    if key.sort == *sort && key.filters == rows.filters);
+                let held = self
+                    .copies
+                    .iter()
+                    .any(|shared| shared.holders.contains(&job));
+                assert!(
+                    asked.view == at && asked.ran == Ran::In && fits && held,
+                    "the table reads a copy that isn't built for its rows: job {}",
+                    job.0
+                );
+            }
+            _ => panic!("the table takes {:?} with copy {copy:?}", rows.sort),
+        }
+        if let Some(old) = std::mem::replace(&mut self.views[at].table_copy, copy) {
+            self.release(old);
+        }
+        self.views[at].table = rows.clone();
+    }
+
+    /// An entry answered with its rows that waits no longer has landed.
+    fn note_landed(&mut self) {
+        if self.gone {
+            return;
+        }
+        for (id, entry) in self.log.iter().enumerate() {
+            let machine = &self.views[self.owner[id]].machine;
+            if matches!(entry.reply, Reply::Said(Said::Rows(_)))
+                && !machine
+                    .pending()
+                    .any(|waiting| waiting.entry as usize == id)
+            {
+                self.landed[id] = true;
+            }
+        }
+    }
+
+    // What holds after every event.
+
+    /// What a view's table draws once the effects held for it are given:
+    /// its rows, its index, its copy.
+    fn drawn(&self, at: usize) -> (Rows, Option<JobId>, Option<JobId>) {
+        let view = &self.views[at];
+        let mut drawn = (view.table.clone(), view.table_index, view.table_copy);
+        for held in view.machine.held() {
+            if let Effect::TableTakes { rows, from, copy } = held {
+                drawn.0 = rows.clone();
+                match from {
+                    RowsFrom::OnScreen => {}
+                    RowsFrom::Index(job) => drawn.1 = Some(*job),
+                    RowsFrom::EveryRow => drawn.1 = None,
+                }
+                drawn.2 = *copy;
+            }
+        }
+        drawn
+    }
+
+    fn check(&mut self) {
+        let mut owned = BTreeSet::new();
+        let mut holding = BTreeSet::new();
+        for (at, view) in self.views.iter().enumerate() {
+            let machine = &view.machine;
+            let running: Vec<(&JobId, &Asked)> = self
+                .jobs
+                .iter()
+                .filter(|(_, job)| job.view == at && job.ran == Ran::Running)
+                .collect();
+            if machine.is_closed() {
+                assert!(running.is_empty(), "closed, view {at}'s job runs on");
+                assert!(
+                    view.table_index.is_none() && view.table_copy.is_none(),
+                    "closed, view {at}'s table is still there"
+                );
+                continue;
+            }
+            // The filters and sort asked are the controller's, and the
+            // log's current entry says them.
+            assert!(
+                *machine.asked() == view.controller,
+                "what view {at} asks isn't the controller's: {:?}, {:?}",
+                machine.asked(),
+                view.controller
+            );
+            assert!(
+                machine.current() == view.current,
+                "view {at}'s current entry isn't the log's: {:?}, {:?}",
+                machine.current(),
+                view.current
+            );
+            assert!(
+                !machine.arrow() || machine.asked != machine.logged,
+                "view {at} has an arrow's sort asked that its entry asks too"
+            );
+            if !machine.arrow() && !self.gone {
+                let state = view
+                    .current
+                    .and_then(|id| self.log[id as usize].state.as_ref());
+                assert!(
+                    state == Some(&view.controller),
+                    "view {at}'s current entry doesn't say what's asked: {state:?}, {:?}",
+                    view.controller
+                );
+            }
+            // The job out is the one running, and builds what's asked.
+            let out: Vec<JobId> = machine.job().into_iter().collect();
+            let ran: Vec<JobId> = running.iter().map(|(id, _)| **id).collect();
+            assert!(
+                out == ran,
+                "view {at}'s job out isn't the one running: {out:?}, {ran:?}"
+            );
+            for (id, job) in &running {
+                let gives = match &job.makes {
+                    Makes::Index(filters) => *filters == machine.asked().filters,
+                    Makes::Copy(key) => {
+                        key.filters == machine.asked().filters
+                            && Some(&key.sort) == machine.asked().sort.as_ref()
+                    }
+                };
+                assert!(
+                    gives,
+                    "view {at}'s job {} doesn't build what's asked: {:?} for {:?}",
+                    id.0,
+                    job.makes,
+                    machine.asked()
+                );
+                if matches!(job.makes, Makes::Copy(_)) {
+                    holding.insert(**id);
+                }
+            }
+            // At rest nothing waits; anywhere else a build is out, unless
+            // the view starts none yet.
+            if machine.stage() == Stage::AtRest {
+                assert!(
+                    machine.pending().next().is_none(),
+                    "at rest, view {at} has steps pending"
+                );
+                assert!(
+                    machine.job().is_none() && machine.in_hand().is_none(),
+                    "at rest, view {at} holds a build"
+                );
+                assert!(
+                    !machine.arrow(),
+                    "at rest, view {at} has an arrow's sort asked"
+                );
+            } else if !machine.parked && !machine.making {
+                assert!(
+                    machine.job().is_some(),
+                    "view {at} waits for rows with no build out"
+                );
+            }
+            assert!(
+                machine.parked || machine.held().is_empty(),
+                "shown, view {at} holds effects"
+            );
+            // The table draws what the machine has as shown, through
+            // tables built for it.
+            let (rows, index, copy) = self.drawn(at);
+            assert!(
+                rows == *machine.shown(),
+                "view {at}'s table doesn't draw what's shown: {rows:?}, {:?}",
+                machine.shown()
+            );
+            if !view.conditioned {
+                assert!(
+                    index.is_some() != rows.filters.is_empty(),
+                    "view {at}'s table reads index {index:?} for {:?}",
+                    rows.filters
+                );
+            }
+            assert!(
+                copy.is_some() == rows.sort.is_some(),
+                "view {at}'s table reads copy {copy:?} for {:?}",
+                rows.sort
+            );
+            // Every index has one owner, every copy its holders.
+            owned.extend(view.table_index);
+            owned.extend(machine.in_hand());
+            holding.extend(view.table_copy);
+            for held in machine.held() {
+                if let Effect::TableTakes { from, copy, .. } = held {
+                    if let RowsFrom::Index(job) = from {
+                        owned.insert(*job);
+                    }
+                    holding.extend(*copy);
+                }
+            }
+        }
+        assert!(
+            self.indexes == owned,
+            "an index with no owner, or an owner with none: built {:?}, owned {owned:?}",
+            self.indexes
+        );
+        let held: BTreeSet<JobId> = self
+            .copies
+            .iter()
+            .flat_map(|copy| copy.holders.iter().copied())
+            .collect();
+        assert!(
+            held == holding,
+            "a copy held by nothing, or a holder with none: held {held:?}, named {holding:?}"
+        );
+        // No entry counts unless its view's machine holds it.
+        if !self.gone {
+            for (id, entry) in self.log.iter().enumerate() {
+                if entry.reply == Reply::Said(Said::Counting) {
+                    let waits = self.views[self.owner[id]]
+                        .machine
+                        .pending()
+                        .any(|waiting| waiting.entry as usize == id);
+                    assert!(waits, "entry {id} counts with nothing to count it");
+                }
+            }
+        }
+        let together = self.copies.iter().any(|copy| {
+            let tables = self
+                .views
+                .iter()
+                .filter(|view| {
+                    view.table_copy
+                        .is_some_and(|job| copy.holders.contains(&job))
+                })
+                .count();
+            tables > 1
+        });
+        self.tally.together += u64::from(together);
+    }
+}
+
+// The generator.
+
+/// splitmix64: a seed's sequence is the same everywhere.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        mixed ^ (mixed >> 31)
+    }
+
+    fn below(&mut self, limit: u64) -> u64 {
+        self.next() % limit
+    }
+
+    fn one_in(&mut self, of: u64) -> bool {
+        self.below(of) == 0
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len() as u64) as usize]
+    }
+
+    fn sort(&mut self) -> Option<&'static str> {
+        (!self.one_in(4)).then(|| self.pick(&SORTS))
+    }
+
+    /// A view, the first ones most often.
+    fn view(&mut self) -> usize {
+        match self.below(20) {
+            0..=9 => 0,
+            10..=15 => 1,
+            16..=18 => 2,
+            _ => 3,
+        }
+    }
+
+    fn open(&mut self) -> Do {
+        let column = self.one_in(2).then(|| self.pick(&FILTERS));
+        let sort = self.one_in(2).then(|| self.pick(&SORTS));
+        Do::Open(self.one_in(4), self.one_in(4), column, sort)
+    }
+
+    fn event(&mut self) -> Do {
+        let view = self.view();
+        match self.below(100) {
+            0..=9 => Do::Filter(view, self.pick(&FILTERS)),
+            10..=14 => Do::Clear(view, self.pick(&FILTERS)),
+            15..=20 => Do::Sort(view, self.sort()),
+            21..=24 => Do::Hide(view),
+            25..=27 => Do::FilterSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
+            28..=29 => Do::Swap(view, self.pick(&FILTERS), self.pick(&FILTERS)),
+            30..=33 => Do::Arrow(view, self.sort()),
+            34..=41 => Do::Undo(view),
+            42..=45 => Do::Back(view, self.below(8) as usize),
+            46..=59 => Do::Land(view),
+            60..=64 => Do::Fail(view),
+            65..=67 => Do::Late(view, self.below(4) as usize, !self.one_in(3)),
+            68..=69 => Do::Stray(view, self.one_in(2)),
+            70..=74 => Do::StopBuild(view),
+            75..=79 => Do::StopSort(view),
+            80..=85 => Do::StopFilter(view, self.pick(&FILTERS), self.one_in(4)),
+            86..=89 => Do::Park(view),
+            90..=93 => Do::Show(view),
+            94..=95 => self.open(),
+            96..=97 => Do::Made(view),
+            98 => Do::Close(view),
+            _ if self.one_in(6) => Do::Replace,
+            _ => Do::Show(view),
+        }
+    }
+}
+
+impl Rng {
+    /// An event that does something where `model` is: a job out is
+    /// answered or stopped more often than not, a filter cleared or
+    /// stopped is one that's asked, a parked view is shown, and a going
+    /// back refused is asked again.
+    fn likely(&mut self, model: &Model) -> Do {
+        let open: Vec<usize> = (0..model.views.len())
+            .filter(|&view| model.open(view))
+            .collect();
+        if open.is_empty() {
+            return self.event();
+        }
+        let building: Vec<usize> = open
+            .iter()
+            .copied()
+            .filter(|&view| model.views[view].machine.job().is_some())
+            .collect();
+        let view = if !building.is_empty() && self.one_in(2) {
+            self.pick(&building)
+        } else {
+            self.pick(&open)
+        };
+        let machine = &model.views[view].machine;
+        let asked: Vec<&'static str> = FILTERS
+            .iter()
+            .copied()
+            .filter(|column| {
+                let asked = &machine.asked().filters;
+                asked.iter().any(|filter| filter.column == *column)
+            })
+            .collect();
+        let one_asked = |rng: &mut Rng| {
+            if !asked.is_empty() && !rng.one_in(4) {
+                rng.pick(&asked)
+            } else {
+                rng.pick(&FILTERS)
+            }
+        };
+        if machine.parked && self.one_in(3) {
+            return Do::Show(view);
+        }
+        if machine.making && self.one_in(3) {
+            return Do::Made(view);
+        }
+        if let Some(refusal) = &machine.refusal
+            && self.one_in(2)
+        {
+            let nth = (0..model.log.len())
+                .filter(|&id| model.owner[id] == view && model.log[id].state.is_some())
+                .position(|id| id as EntryId == refusal.to);
+            if let Some(nth) = nth {
+                return Do::Back(view, nth);
+            }
+        }
+        if machine.job().is_some() {
+            match self.below(100) {
+                0..=29 => Do::Land(view),
+                30..=39 => Do::Fail(view),
+                40..=47 => Do::StopBuild(view),
+                48..=55 => Do::StopSort(view),
+                56..=65 => Do::StopFilter(view, one_asked(self), self.one_in(5)),
+                66..=75 => Do::Filter(view, self.pick(&FILTERS)),
+                76..=79 => Do::Clear(view, one_asked(self)),
+                80..=83 => Do::Sort(view, self.sort()),
+                84..=86 => Do::Hide(view),
+                87..=91 => Do::Undo(view),
+                92..=93 => Do::Back(view, self.below(8) as usize),
+                94..=95 => Do::Arrow(view, self.sort()),
+                96..=97 => Do::Park(view),
+                _ => Do::Late(view, self.below(4) as usize, !self.one_in(3)),
+            }
+        } else {
+            match self.below(100) {
+                0..=24 => Do::Filter(view, self.pick(&FILTERS)),
+                25..=32 => Do::Clear(view, one_asked(self)),
+                33..=44 => Do::Sort(view, self.sort()),
+                45..=49 => Do::Hide(view),
+                50..=53 => Do::FilterSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
+                54..=56 => Do::Swap(view, one_asked(self), self.pick(&FILTERS)),
+                57..=62 => Do::Arrow(view, self.sort()),
+                63..=76 => Do::Undo(view),
+                77..=82 => Do::Back(view, self.below(8) as usize),
+                83..=86 => Do::Park(view),
+                87..=89 => Do::Show(view),
+                90..=92 => self.open(),
+                93..=94 => Do::Late(view, self.below(4) as usize, !self.one_in(3)),
+                95 => Do::Stray(view, self.one_in(2)),
+                96 => Do::Close(view),
+                97 => Do::StopBuild(view),
+                98 => Do::StopSort(view),
+                _ => Do::StopFilter(view, one_asked(self), self.one_in(5)),
+            }
+        }
+    }
+}
+
+/// The sequence a seed makes. Most events are chosen knowing where the
+/// ones before left things ([`Rng::likely`]), so a run reaches the
+/// machine's far corners; one in five is any event at all
+/// ([`Rng::event`]), since a late answer and a press on a stale control
+/// arrive in states that didn't ask for them. The sequence itself is
+/// plain data, and means something with any of its events deleted.
+fn sequence(seed: u64) -> Vec<Do> {
+    let mut rng = Rng::new(seed);
+    let mut model = Model::new();
+    let mut events = Vec::new();
+    for _ in 0..6 + rng.below(50) {
+        let event = if rng.one_in(5) {
+            rng.event()
+        } else {
+            rng.likely(&model)
+        };
+        events.push(event);
+        // It fails here: the sequence so far is the one to report.
+        if quietly(|| model.apply(event)).is_err() {
+            break;
+        }
+    }
+    events
+}
+
+/// `events` with a view parked and shown again around a stretch of them,
+/// chosen by `rng`: [`Model::parked`] says whether the stretch is one it
+/// holds anything of.
+fn with_a_view_away(events: &[Do], rng: &mut Rng) -> Vec<Do> {
+    let view = rng.view();
+    let from = rng.below(events.len() as u64 + 1) as usize;
+    let to = (from + rng.below(12) as usize).min(events.len());
+    let mut with = events.to_vec();
+    with.insert(to, Do::Return(view));
+    with.insert(from, Do::Away(view));
+    with
+}
+
+// A failure, shortened and printed.
+
+thread_local! {
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `run`, a panic caught and unsaid: its message.
+fn quietly<T>(run: impl FnOnce() -> T) -> Result<T, String> {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let said = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            if !QUIET.get() {
+                said(panic);
+            }
+        }));
+    });
+    QUIET.set(true);
+    let ran = catch_unwind(AssertUnwindSafe(run));
+    QUIET.set(false);
+    ran.map_err(|panic| {
+        panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|why| (*why).to_owned()))
+            .unwrap_or_else(|| "a panic with no words".to_owned())
+    })
+}
+
+/// What kind of failure `why` is: its words up to the detail.
+fn kind(why: &str) -> &str {
+    why.split([':', '\n']).next().unwrap_or(why)
+}
+
+/// `events` with every event taken out that can be while they still fail.
+fn shorten(mut events: Vec<Do>, fails: impl Fn(&[Do]) -> bool) -> Vec<Do> {
+    loop {
+        let mut cut = false;
+        let mut at = 0;
+        while at < events.len() {
+            let mut without = events.clone();
+            without.remove(at);
+            if fails(&without) {
+                events = without;
+                cut = true;
+            } else {
+                at += 1;
+            }
+        }
+        if !cut {
+            return events;
+        }
+    }
+}
+
+/// A failing sequence as a test to paste: named for its events, `call`
+/// what's held of it (`Model::always(&[`, `]);`).
+fn pasted(events: &[Do], call: (&str, &str)) -> String {
+    let mut name = String::from("found");
+    for event in events.iter().take(8) {
+        name.push('_');
+        name.push_str(event.word());
+    }
+    if events.len() > 8 {
+        name.push_str("_and_more");
+    }
+    let mut test = format!("#[test]\nfn {name}() {{\n    {}\n", call.0);
+    for event in events {
+        let _ = writeln!(test, "        Do::{event:?},");
+    }
+    let _ = write!(test, "    {}\n}}", call.1);
+    test
+}
+
+/// `run` holds of `events`, or the test fails with the shortest sequence
+/// that fails the same way.
+fn hold<T>(seed: u64, events: &[Do], call: (&str, &str), run: impl Fn(&[Do]) -> T) -> T {
+    match quietly(|| run(events)) {
+        Ok(ran) => ran,
+        Err(why) => {
+            let short = shorten(events.to_vec(), |events| {
+                quietly(|| run(events)).is_err_and(|other| kind(&other) == kind(&why))
+            });
+            let why = quietly(|| run(&short)).err().unwrap_or(why);
+            panic!(
+                "seed {seed}: {why}\n\nThe shortest sequence that still fails, as a test to \
+                 paste into rows/model.rs:\n\n{}\n",
+                pasted(&short, call)
+            );
+        }
+    }
+}
+
+fn from_env(name: &str, or: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|set| set.parse().ok())
+        .unwrap_or(or)
+}
+
+#[test]
+fn random_sequences_hold_what_must_always_hold() {
+    let first = from_env("ROWS_MODEL_SEED", 1);
+    let count = from_env("ROWS_MODEL_COUNT", COUNT);
+    let mut tally = Tally::default();
+    let end = first.saturating_add(count);
+    for seed in first..end {
+        let events = sequence(seed);
+        let ran = hold(seed, &events, ("Model::always(&[", "]);"), Model::always);
+        tally.add(&ran);
+
+        let mut rng = Rng::new(seed ^ 0x5EED);
+        let away = with_a_view_away(&events, &mut rng);
+        let compared = hold(seed, &away, ("Model::parked(&[", "]);"), Model::parked);
+        tally.parked_compared += u64::from(compared);
+
+        let (view, chain) = (rng.view(), rng.below(1000));
+        let close = format!("], {view}, {chain});");
+        let pressed = hold(seed, &events, ("Model::undone(&[", &close), |events| {
+            Model::undone(events, view, chain)
+        });
+        tally.undone += u64::from(pressed);
+    }
+    println!(
+        "seeds from {first}, {} of them: {}",
+        end - first,
+        tally.said()
+    );
+    // The run reached what it's for: views sharing a copy, every step
+    // the machine adds, and every kind of event. Held of the seeds an
+    // ordinary run tries, and any run that starts with them.
+    if first == 1 && count >= COUNT {
+        assert!(
+            tally.joined > 0 && tally.together > 0,
+            "no two views read one copy"
+        );
+        assert!(
+            tally.stopped_back > 0
+                && tally.couldnt_go_back > 0
+                && tally.rewritten > 0
+                && tally.couldnt_keep_sort > 0
+                && tally.arrows_landed > 0
+                && tally.closed_itself > 0,
+            "a step the machine adds was never added"
+        );
+        assert!(tally.parked_compared > count / 10 && tally.undone > count / 10);
+        for (kind, cells) in KINDS.iter().zip(&tally.cells) {
+            assert!(cells.iter().sum::<u64>() > 0, "never sent: {kind}");
+        }
+    }
+}
+
+#[test]
+fn a_failing_sequence_is_shortened_by_deleting_events() {
+    // Fails while an undo comes somewhere after a filter of A.
+    let fails = |events: &[Do]| {
+        let filtered = events.iter().position(|event| *event == Do::Filter(0, "A"));
+        let undone = events.iter().rposition(|event| *event == Do::Undo(0));
+        matches!((filtered, undone), (Some(filtered), Some(undone)) if filtered < undone)
+    };
+    let events = sequence(7)
+        .into_iter()
+        .chain([Do::Filter(0, "A"), Do::Hide(1), Do::Land(0), Do::Undo(0)])
+        .chain(sequence(8))
+        .collect();
+    let short = shorten(events, fails);
+    assert_eq!(short.len(), 2);
+    assert!(fails(&short));
+}
+
+#[test]
+fn a_failing_sequence_is_printed_as_a_test_to_paste() {
+    let events = [
+        Do::Open(false, true, Some("A"), None),
+        Do::Sort(0, Some("s")),
+        Do::StopFilter(1, "B", false),
+        Do::Late(0, 2, true),
+    ];
+    assert_eq!(
+        pasted(&events, ("Model::undone(&[", "], 1, 17);")),
+        r#"#[test]
+fn found_open_sort_stop_filter_late() {
+    Model::undone(&[
+        Do::Open(false, true, Some("A"), None),
+        Do::Sort(0, Some("s")),
+        Do::StopFilter(1, "B", false),
+        Do::Late(0, 2, true),
+    ], 1, 17);
+}"#
+    );
+}
+
+#[test]
+fn a_violation_is_caught_with_its_words() {
+    let caught = quietly(|| {
+        let mut model = Model::new();
+        model.play(&[Do::Filter(0, "A")]);
+        // The table takes rows the machine never gave it.
+        model.views[0].table = rows_of(&["B"], None);
+        model.apply(Do::Hide(0));
+    });
+    assert_eq!(
+        caught.as_ref().map_err(|why| kind(why)),
+        Err("view 0's table doesn't draw what's shown")
+    );
+}
