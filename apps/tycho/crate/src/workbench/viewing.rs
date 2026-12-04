@@ -327,6 +327,8 @@ impl Workbench {
         // the shown one's are given what they held, and start what they
         // waited to.
         self.rows_event(current, crate::rows::Event::Parked, cx);
+        // A refusal's line about the view parked goes; its log keeps it.
+        self.clear_other_views_line(id);
         self.rows_event(id, crate::rows::Event::Shown, cx);
         if let Load::Open { table, .. } = &self.load {
             let focus = table.read(cx).focus_handle().clone();

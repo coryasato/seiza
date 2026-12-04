@@ -280,7 +280,7 @@ sorts url="http://localhost:5173/" *args:
 
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet (and x6.csv, the
 # CSV fixture, and gcat.parquet): every way a build starts and stops, each
-# scenario in a fresh page (--only burst,chips,filters,stops,closes,replace,csv),
+# scenario in a fresh page (--only burst,chips,filters,stops,refusals,closes,replace,csv),
 # or the owner's session at random (--random [seed], --rounds n, --pace ms);
 # checked from DuckDB's side: one build at a time, every build listed, no
 # stray or uncompressed table, no refusal in DuckDB's words, the rows kept,

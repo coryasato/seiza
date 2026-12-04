@@ -213,7 +213,7 @@ export const pageNow = (page: Page) => page.evaluate(() => performance.now());
  *  the shown table, but its hidden input takes the page's focus only at
  *  GPUI's next frame, which builds answering can hold back past 100 ms. A
  *  command bar opened before it closes under its typing, the line going to
- *  the canvas (it was read as a build never queued). Given up after 2 s:
+ *  the canvas. Given up after 2 s:
  *  a switch that focuses nothing goes on. */
 export async function switched(page: Page): Promise<void> {
   await page.waitForFunction(() => document.activeElement?.matches('body > textarea') ?? false, null, { timeout: 2000 }).catch(() => {});
@@ -584,8 +584,7 @@ const X3_OTHER_MIB = 16;
 /** Before a run's invariants are read: a parked view whose index was built
  *  while it was parked holds it (`finished`) and gets its rows, and its
  *  sort's copy with them, only when it's shown again; shown here, so I3
- *  reads its copy and never passes over it (seed 4, a duplicate parked as
- *  its index built), then the view shown before, so what follows reads the
+ *  reads its copy and never passes over it, then the view shown before, so what follows reads the
  *  same page. Ahead of I1 and I2, which judge the builds this starts too.
  *  A refusal said meanwhile is the check's own doing: each view's, for
  *  I3's line (`checkHeld`), told by the notices said since (`__notices`),

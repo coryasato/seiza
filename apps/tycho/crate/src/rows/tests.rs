@@ -2,9 +2,11 @@
 //! and table that only carry its effects out ([`World`]). After every
 //! event the world checks what must always hold ([`World::check`]).
 //!
-//! The first fourteen are the faults the machine replaces, as "must hold"
-//! (the table of transitions' "The cases, traced"); then the cells the
-//! owner decided, one each.
+//! The first fourteen are the sequences the machine was built to get
+//! right, each as what must hold after it; then the cells the owner
+//! decided (`docs/DECISIONS.md`, "Scope", 2026-12-03), one each; then what
+//! the model test found, each shortened to its fewest events; last, what
+//! the browser runs found of a refusal's line and its fallback.
 
 use std::collections::BTreeSet;
 
@@ -53,6 +55,26 @@ pub(super) struct Logged {
     pub(super) from: Option<EntryId>,
     /// Times a step the machine added was written again.
     pub(super) rewritten: u32,
+}
+
+/// A line saying something was refused: a filter, a sort, a way back.
+pub(super) fn refusal(notice: &Notice) -> bool {
+    matches!(
+        notice,
+        Notice::CouldntFilter(_) | Notice::CouldntSort(_) | Notice::Back(_)
+    )
+}
+
+/// The frame's line after `notice`, as the workbench keeps it: a refusal's
+/// until the visitor's clear, "no row matches" until rows land.
+pub(super) fn keep_line(line: &mut Option<Notice>, notice: &Notice) {
+    match notice {
+        Notice::Cleared if line.as_ref().is_some_and(refusal) => *line = None,
+        Notice::Landed if *line == Some(Notice::NoRows) => *line = None,
+        Notice::NoRows if line.is_none() => *line = Some(Notice::NoRows),
+        Notice::Cleared | Notice::Landed | Notice::NoRows => {}
+        refused => *line = Some(refused.clone()),
+    }
 }
 
 /// The fake log carries out an effect on its entries: `log` every view's,
@@ -131,7 +153,10 @@ struct World {
     started: Vec<Effect>,
     /// Indexes built and not dropped.
     tables: BTreeSet<JobId>,
+    /// The lines said, but the clears.
     notices: Vec<Notice>,
+    /// The frame's line.
+    line: Option<Notice>,
     closed: bool,
     /// A state the controller would refuse to restore.
     refuses: Option<Rows>,
@@ -185,6 +210,7 @@ impl World {
             started: Vec::new(),
             tables: BTreeSet::new(),
             notices: Vec::new(),
+            line: None,
             closed: false,
             refuses: None,
             ids: Ids::default(),
@@ -253,7 +279,12 @@ impl World {
                 self.controller = rows.clone();
             }
             Effect::ViewClosed => self.closed = true,
-            Effect::Notice(notice) => self.notices.push(notice.clone()),
+            Effect::Notice(notice) => {
+                if !matches!(notice, Notice::Cleared | Notice::Landed) {
+                    self.notices.push(notice.clone());
+                }
+                keep_line(&mut self.line, notice);
+            }
         }
     }
 
@@ -1161,6 +1192,7 @@ fn an_arrows_sort_has_its_entry_once_it_lands() {
 
     world.send(Event::Arrow {
         sort: Some(by("a")),
+        pressed: true,
     });
     // The controller has it from the press; the log, once it's in.
     assert_eq!(world.controller, rows(&[], Some("a")));
@@ -1181,6 +1213,7 @@ fn an_arrows_sort_stopped_says_nothing() {
     let entries = world.log.len();
     world.send(Event::Arrow {
         sort: Some(by("a")),
+        pressed: true,
     });
 
     world.stop_sort();
@@ -1197,6 +1230,7 @@ fn an_arrow_pressed_while_an_index_builds_goes_with_its_rows() {
 
     world.send(Event::Arrow {
         sort: Some(by("a")),
+        pressed: true,
     });
     // The index builds on; the copy is asked over it once it's in.
     assert_eq!(world.job(), index);
@@ -1347,6 +1381,7 @@ fn a_filter_stopped_under_an_arrows_sort_says_no_going_back() {
     let mut world = World::file();
     world.send(Event::Arrow {
         sort: Some(by("x")),
+        pressed: true,
     });
     // Typed while the arrow's copy builds: its state carries the sort.
     let a = world.step(rows(&["A"], Some("x")));
@@ -1482,6 +1517,7 @@ fn an_arrows_sort_goes_with_a_filter_that_fails() {
     world.step(rows(&["C"], Some("s")));
     world.send(Event::Arrow {
         sort: Some(by("t")),
+        pressed: true,
     });
 
     world.fail("it needs more memory than is free");
@@ -1555,4 +1591,141 @@ fn a_going_back_is_kept_while_a_step_taken_from_it_is_gone_back_to() {
     assert!(world.counted(hide, Some(10)));
     assert_eq!(world.table, rows(&["A"], None));
     assert!(world.running.is_empty());
+}
+
+// A refusal's line, and the fallback a refused sort goes back to, as the
+// browser runs found them (`docs/DECISIONS.md`, "Scope", 2026-12-04).
+
+#[test]
+fn a_refusals_line_stays_while_its_fallbacks_rows_land() {
+    // Parked: a duplicate sorted by `a`, `sort b` refused, shown.
+    let mut world = World::view(false, false, rows(&[], Some("a")));
+    let b = world.step(rows(&[], Some("b")));
+    world.send(Event::Parked);
+    world.fail("no memory");
+    assert_eq!(
+        *world.reply(b),
+        Reply::Ended(End::Failed("no memory".into()))
+    );
+    assert_eq!(world.line, None, "held while parked");
+    world.send(Event::Shown);
+    let refused = Some(Notice::CouldntSort("no memory".into()));
+    assert_eq!(world.line, refused);
+    // Back to its opening's sort, whose copy is built again and lands in
+    // an event of its own: the line stays.
+    assert_eq!(world.controller, rows(&[], Some("a")));
+    world.copy_in();
+    assert_eq!(world.table, rows(&[], Some("a")));
+    assert_eq!(world.line, refused);
+
+    // Shown throughout, the same.
+    let mut world = World::view(false, false, rows(&[], Some("a")));
+    world.step(rows(&[], Some("b")));
+    world.fail("no memory");
+    world.copy_in();
+    assert_eq!(world.table, rows(&[], Some("a")));
+    assert_eq!(world.line, refused);
+    // The visitor's next action clears it.
+    world.step(rows(&["A"], Some("a")));
+    assert_eq!(world.line, None);
+}
+
+#[test]
+fn an_unfiltered_openings_sort_that_cant_be_kept_is_a_step_taken_from_nothing() {
+    let mut world = World::view(false, false, rows(&[], Some("a")));
+    let b = world.step(rows(&[], Some("b")));
+    world.send(Event::Parked);
+    world.fail("no memory for b");
+    world.send(Event::Shown);
+    world.fail("no memory for a");
+    // The rows stay unsorted, the sort's step failed, and a step says the
+    // opening's sort couldn't be kept, taken from nothing.
+    assert_eq!(world.table, Rows::default());
+    assert_eq!(world.controller, Rows::default());
+    assert_eq!(
+        *world.reply(b),
+        Reply::Ended(End::Failed("no memory for b".into()))
+    );
+    let said = world.current.expect("a current entry");
+    assert_eq!(
+        world.log[said as usize].reply,
+        Reply::Added(Added::CouldntKeepSort {
+            sort: by("a"),
+            why: "no memory for a".into()
+        })
+    );
+    assert_eq!(world.log[said as usize].from, None);
+    assert_eq!(
+        world.line,
+        Some(Notice::CouldntSort("no memory for a".into()))
+    );
+    // The opening keeps its sort: the way back on it asks it again.
+    assert_eq!(world.log[0].state, Some(rows(&[], Some("a"))));
+    assert_eq!(world.undo(), None);
+    world.back(0);
+    assert_eq!(world.controller, rows(&[], Some("a")));
+    assert!(!world.running.is_empty());
+}
+
+#[test]
+fn a_held_refusal_outlasts_a_stop_on_its_parked_view() {
+    let mut world = World::view(false, false, rows(&[], Some("a")));
+    world.step(rows(&[], Some("b")));
+    world.send(Event::Parked);
+    world.fail("no memory");
+    // A Stop from the Engine tab, the view still parked: nothing seen is
+    // cleared.
+    world.stop_sort();
+    assert_eq!(world.line, None);
+    world.send(Event::Shown);
+    assert_eq!(world.line, Some(Notice::CouldntSort("no memory".into())));
+}
+
+#[test]
+fn only_the_visitors_action_that_meets_something_clears_a_refusals_line() {
+    let mut world = World::view(false, false, rows(&[], Some("a")));
+    world.step(rows(&[], Some("b")));
+    world.fail("no memory");
+    world.copy_in();
+    let refused = Some(Notice::CouldntSort("no memory".into()));
+    assert_eq!(world.line, refused);
+    // The table's own clear of a sort it refused: no press.
+    world.send(Event::Arrow {
+        sort: None,
+        pressed: false,
+    });
+    assert_eq!(world.table, Rows::default());
+    assert_eq!(world.line, refused);
+    // Presses and Stops that meet nothing.
+    world.send(Event::Arrow {
+        sort: None,
+        pressed: true,
+    });
+    world.send(Event::StopSort);
+    world.send(Event::StopBuild { refused: None });
+    world.send(Event::StopFilter {
+        filter: filter("A"),
+    });
+    assert_eq!(world.line, refused);
+    world.send(Event::Arrow {
+        sort: Some(by("c")),
+        pressed: true,
+    });
+    assert_eq!(world.line, None);
+}
+
+#[test]
+fn the_way_back_clears_a_refused_way_backs_line() {
+    // A Stop's way back refused, said in the line.
+    let mut world = World::file();
+    world.step(rows(&["B"], None));
+    let b_and_c = world.step(rows(&["B", "C"], None));
+    world.refuses = Some(rows(&["B"], None));
+    world.stop_filter("C");
+    assert!(matches!(world.line, Some(Notice::Back(_))));
+    // The way back is the visitor's: its event clears the line first,
+    // the one place that does.
+    world.back(0);
+    assert_eq!(world.line, None);
+    assert_ne!(world.current, Some(b_and_c));
 }

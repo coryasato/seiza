@@ -357,7 +357,7 @@ pub enum Taking {
 type CopyBuilt = Rc<dyn Fn(JobId, Result<(), String>, &mut App)>;
 
 /// Hears a header arrow's press: the sort it asks (none: cleared).
-type ArrowPressed = Rc<dyn Fn(Option<seiza_tall_table::Sort>, &mut App)>;
+type ArrowPressed = Rc<dyn Fn(Option<seiza_tall_table::Sort>, bool, &mut App)>;
 
 /// The refusal that means "asked, building": the table keeps its order and
 /// its rows, and takes the sort once the machine lands it.
@@ -401,10 +401,11 @@ impl<R: Runner> Rows<R> {
         self.on_built = Some(Rc::new(listener));
     }
 
-    /// Hears each header arrow's press, after the update it came in.
+    /// Hears each header arrow's press, after the update it came in, and
+    /// the table's own clear of a sort it refused (`false`: no press).
     pub fn on_arrow(
         &mut self,
-        listener: impl Fn(Option<seiza_tall_table::Sort>, &mut App) + 'static,
+        listener: impl Fn(Option<seiza_tall_table::Sort>, bool, &mut App) + 'static,
     ) {
         self.on_arrow = Some(Rc::new(listener));
     }
@@ -659,7 +660,7 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
             if held.is_err() && !keys.is_empty() {
                 self.reads.clear();
                 if let Some(on_arrow) = self.on_arrow.clone() {
-                    cx.defer(move |cx| on_arrow(None, cx));
+                    cx.defer(move |cx| on_arrow(None, false, cx));
                 }
             }
             return held;
@@ -672,7 +673,7 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
         // them). Told after this update, the table's own.
         if let Some(on_arrow) = self.on_arrow.clone() {
             let sort = keys.first().copied();
-            cx.defer(move |cx| on_arrow(sort, cx));
+            cx.defer(move |cx| on_arrow(sort, true, cx));
         }
         Err(seiza_tall_table::SortRefused::new(SORT_ASKED))
     }
@@ -1307,7 +1308,7 @@ mod tests {
         rows.on_built(move |job, result, _| telling.borrow_mut().push((job, result)));
         let pressed = Rc::new(RefCell::new(Vec::new()));
         let pressing = pressed.clone();
-        rows.on_arrow(move |sort, _| pressing.borrow_mut().push(sort));
+        rows.on_arrow(move |sort, _, _| pressing.borrow_mut().push(sort));
         let columns = vec![
             TallTableColumn::new("name", ColumnKind::Text).sortable(true),
             TallTableColumn::new("mass", ColumnKind::Float).sortable(true),

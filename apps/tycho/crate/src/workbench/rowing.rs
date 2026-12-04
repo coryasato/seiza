@@ -109,7 +109,7 @@ impl Workbench {
     }
 
     /// The view whose table is `table`, shown or parked.
-    fn view_of(&self, table: &Entity<RowTable>) -> Option<ViewId> {
+    pub(super) fn view_of(&self, table: &Entity<RowTable>) -> Option<ViewId> {
         let views = self.views()?;
         views
             .list()
@@ -167,14 +167,14 @@ impl Workbench {
         };
         let effects = slot.payload.machine.handle(event, &mut ids);
         self.rowing.ids = ids;
-        // A refusal said in this event stays: the rows that land after it
-        // (without the sort that couldn't be kept) don't clear its line.
-        let mut refused = false;
-        let mut closes = false;
+        // A view that closes says its refusal on the view shown in its
+        // place: a line about whichever is shown.
+        let closes = effects.contains(&Effect::ViewClosed);
+        let about = (!closes).then_some(view);
         for effect in effects {
             match effect {
-                Effect::Notice(notice) => self.rows_said(notice, &mut refused),
-                Effect::ViewClosed => closes = true,
+                Effect::Notice(notice) => self.rows_said(notice, about),
+                Effect::ViewClosed => {}
                 effect => self.carry(view, effect, failed, cx),
             }
         }
@@ -240,11 +240,11 @@ impl Workbench {
                 // The table couldn't take the sort (not expected): said,
                 // and the view's rows follow the order it kept.
                 if let Err(refused) = landed {
-                    self.rows_notice(format!(
-                        "Couldn't sort: {}.",
-                        refusal_words(&refused.message)
-                    ));
-                    self.arrow_pressed(&table, table.read(cx).sort().first().copied(), cx);
+                    self.rows_notice(
+                        format!("Couldn't sort: {}.", refusal_words(&refused.message)),
+                        Some(view),
+                    );
+                    self.arrow_pressed(&table, table.read(cx).sort().first().copied(), false, cx);
                 }
             }
             Effect::Controller { rows, back_to } => self.controller_takes(view, &rows, back_to, cx),
@@ -281,40 +281,37 @@ impl Workbench {
         }
     }
 
-    /// A line of the frame's notice about the rows. `refused`: a refusal
-    /// was said in this event.
-    fn rows_said(&mut self, notice: crate::rows::Notice, refused: &mut bool) {
+    /// A line of the frame's notice about the rows, of view `about` (none:
+    /// of whichever is shown).
+    fn rows_said(&mut self, notice: crate::rows::Notice, about: Option<ViewId>) {
         use crate::rows::Notice as Said;
 
         match notice {
-            Said::CouldntFilter(why) => {
-                *refused = true;
-                self.rows_notice(format!("Couldn't filter: {why}."));
-            }
-            Said::CouldntSort(why) => {
-                *refused = true;
-                self.rows_notice(format!("Couldn't sort: {why}."));
-            }
+            Said::CouldntFilter(why) => self.rows_notice(format!("Couldn't filter: {why}."), about),
+            Said::CouldntSort(why) => self.rows_notice(format!("Couldn't sort: {why}."), about),
             Said::Back(why) => {
-                *refused = true;
-                self.notice = Some(Notice::new(why.into(), true, About::Back));
+                self.notice = Some(Notice::new(why.into(), true, About::Back).of(about));
             }
-            Said::NoRows | Said::Cleared if *refused => {}
-            Said::Cleared => self.clear_rows_notice(),
+            // The visitor acted: a refusal's line goes.
+            Said::Cleared => self.clear_notice_about(&[About::Refused, About::Back]),
+            Said::Landed => self.clear_notice_about(&[About::NoRows]),
             // A filter that leaves no row is applied, and said. A view
             // that says why it has none (`duplicates` with nothing
             // repeating) has said it.
             Said::NoRows => {
-                self.clear_rows_notice();
+                self.clear_notice_about(&[About::NoRows]);
                 let answered = self
                     .views()
                     .is_some_and(|views| views.shown().payload.answer.is_some());
                 if self.notice.is_none() && !answered {
-                    self.notice = Some(Notice::new(
-                        "No row matches the filters: undo, or clear one.".into(),
-                        false,
-                        About::Rows,
-                    ));
+                    self.notice = Some(
+                        Notice::new(
+                            "No row matches the filters: undo, or clear one.".into(),
+                            false,
+                            About::NoRows,
+                        )
+                        .of(about),
+                    );
                 }
             }
         }
@@ -585,6 +582,7 @@ impl Workbench {
         &mut self,
         table: &Entity<RowTable>,
         key: Option<seiza_tall_table::Sort>,
+        pressed: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(view) = self.view_of(table) else {
@@ -594,7 +592,7 @@ impl Workbench {
             return;
         };
         let sort = key.and_then(|key| sort_view(controller, key));
-        self.rows_event(view, Event::Arrow { sort }, cx);
+        self.rows_event(view, Event::Arrow { sort, pressed }, cx);
     }
 
     /// View `view`'s controller takes `rows`; with `back_to`, the whole
@@ -825,14 +823,6 @@ impl Workbench {
         }
         match self.restore(&target.view, window, cx) {
             Ok(true) => {
-                // A refused way back's line goes with the next that works.
-                if self
-                    .notice
-                    .as_ref()
-                    .is_some_and(|notice| notice.about == About::Back)
-                {
-                    self.notice = None;
-                }
                 self.went_back(&target, cx);
             }
             Ok(false) => return,

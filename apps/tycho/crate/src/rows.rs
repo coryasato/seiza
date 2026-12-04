@@ -30,8 +30,86 @@
 //! facts and written to the log as they change ([`Said`]), never kept
 //! beside them.
 //!
-//! The table of transitions, cell by cell, with the decision behind each:
-//! `docs/research/tycho-rows-transitions.md` at the repo's root.
+//! # The rules, by event
+//!
+//! The decisions behind each are `docs/DECISIONS.md`, "Scope", 2026-12-01
+//! to 2026-12-04; each case has its test in `rows/tests.rs`.
+//!
+//! - **A step** (a command, a click, a drag) makes `asked` its rows: pending
+//!   as own if it changed them, as later if it didn't while a job is out,
+//!   else answered at once. An arrow's sort is `asked`'s with no entry
+//!   until it lands; a step taken after it carries it.
+//! - **`undo`, the way back** make `asked` the entry's rows: a pending entry
+//!   keeps how it came, any other comes back, unless its rows are on screen.
+//! - **A job's index or copy is in:** an index is held in hand; a copy
+//!   lands. Rest (`asked` is `shown` again, nothing landed) settles the
+//!   pending as a land does: each entry whose filters are those shown is
+//!   counted, every other "Not counted" for good, and none waits on.
+//! - **A filter's build failed or was refused:** the waiting steps that asked
+//!   its filters end, failed with the reason; a view it opened closes.
+//! - **Rows whose sort can't be had come without it,** whenever the refusal
+//!   comes: the rows land unsorted, their steps counted, and losing a sort
+//!   an earlier step or the view's opening set adds "Couldn't keep the
+//!   sort by *column*: *why*. The rows are unsorted" (filtered or not; the
+//!   opening keeps its sort, for the way back to ask again). A step that
+//!   itself set the sort fails, and what the entry left current asks is
+//!   asked again: a duplicate whose own sort is refused goes back to its
+//!   opening's.
+//! - **Stop of the build** ends every waiting step, stopped; nothing is built
+//!   again. A view still counting its first rows closes.
+//! - **Stop of the sort:** the step that set it is said stopped, those after
+//!   keep theirs over the sort on screen. Where no waiting step set it, the
+//!   workbench sends "Clear the sort" (or the sort on screen) as a step in
+//!   its place ([`Machine::sort_step`]): every Stop that meets something
+//!   leaves an answer in the log. An arrow's says nothing.
+//! - **Stop of one filter:** the step that added it is said stopped, the
+//!   entries after it lose it, and the rest are built again (no filter over
+//!   rows that keep one: every row, through its sort's copy where sorted).
+//!   The whole build stops instead where no pending step added it, its step
+//!   opened the view or did more than add, or the rest are on screen
+//!   ([`Machine::filter_step`] says which).
+//! - **Parked, shown:** the same transitions; a parked view holds the
+//!   notice's lines until it's shown and starts no build until then. Its
+//!   rows land on its table as they come in.
+//! - **Closed, replaced:** every job given up, every table its rows held
+//!   dropped; a copy goes with its last reader (the engine's `Copies`).
+//!
+//! **Ending the pending** (a Stop, a failure): the steps waiting, back from
+//! the current entry through the entries each was taken from while each is
+//! pending. Own: said stopped or failed, the current entry going back past
+//! it. Later: kept over the rows on screen, counted. Back: left as it was;
+//! where one is among them and none is own, nothing went forward, so a
+//! step is added: "Stopped going back: the rows stayed as they were", or
+//! for a failure "Couldn't go back to *its words*: *why*. The rows stayed
+//! as they were" (rewritten, not added again, if refused again). A step
+//! saying something couldn't be had is taken from the entry before the one
+//! refused (from nothing, for a view's opening), so `undo` from it always
+//! moves back.
+//!
+//! **The notice's lines:** a refusal's (a filter's, a sort's, a way back's)
+//! stays until the visitor's next action on the view shown: each of their
+//! events that meets something (a step, `undo` and the way back, an
+//! arrow's press, a Stop of what builds) clears it first, before any
+//! refusal it says itself. What the machine hears of its jobs never clears
+//! it, nor does the table's own clear of a sort it refused, so rows that
+//! land after a refusal (its fallback's) leave it said. The frame has one
+//! line: shown another view, the workbench drops one about the parked
+//! view's rows (a refusal, the log keeping it, or "No row matches", no
+//! longer true of what's on screen), and keeps one said on the view shown
+//! in a closed one's place. "No row matches" describes the rows on screen: set and
+//! cleared by their landing. A parked view's lines are held, and an action
+//! on it (a Stop from the Engine tab) clears none: a held line was never
+//! seen.
+//!
+//! **What never reaches it:** anything a source refuses before a build is
+//! asked (filters that don't compile, a file still loading or that can't
+//! be sorted, a state the controller won't restore) is checked by the
+//! workbench first and refuses the whole action.
+//!
+//! **A new way the rows change** (a kind of build, of refusal, of view) is
+//! an event or an effect here, its rule written above and its case in
+//! `rows/tests.rs` before the code, and the model test (`rows/model.rs`)
+//! run over more seeds; never a field or a branch in the workbench.
 
 use crate::filter::{Filter, SortView};
 
@@ -187,7 +265,12 @@ pub enum Notice {
     Back(String),
     /// "No row matches the filters: undo, or clear one."
     NoRows,
-    /// Rows landed: a line about a filter or a sort refused goes.
+    /// Rows landed: a "no row matches" line goes. A refusal's stays.
+    Landed,
+    /// The visitor acted on the view shown: a refusal's line (a filter's,
+    /// a sort's, a way back's) goes. The event's first effect, before any
+    /// refusal it says; never sent for a parked view, whose held lines
+    /// wait to be seen.
     Cleared,
 }
 
@@ -199,7 +282,12 @@ pub enum Event {
     /// A step (a command, a click, a drag): its entry, the rows after it.
     Step { entry: EntryId, rows: Rows },
     /// A header arrow's sort, the table's own: no entry until it lands.
-    Arrow { sort: Option<SortView> },
+    /// `pressed`: the visitor's press; else the table cleared a sort it
+    /// refused, which clears no refusal's line.
+    Arrow {
+        sort: Option<SortView>,
+        pressed: bool,
+    },
     /// `undo` or the way back made `entry` current, its state `rows`.
     Back { entry: EntryId, rows: Rows },
     /// A job's index is built, keeping `count` rows.
@@ -643,10 +731,23 @@ impl Machine {
             }
             return out;
         }
+        // The visitor's own events, where they meet something: a refusal's
+        // line already seen goes.
+        let acted = match &event {
+            Event::Step { .. } | Event::Back { .. } => true,
+            Event::Arrow { sort, pressed } => *pressed && *sort != self.asked.sort,
+            Event::StopBuild { .. } => matches!(self.stage(), Stage::Index | Stage::RowsCopy),
+            Event::StopSort => matches!(self.stage(), Stage::RowsCopy | Stage::SortCopy),
+            Event::StopFilter { filter } => self.filter_waits(filter),
+            _ => false,
+        };
+        if acted && !self.parked {
+            out.push(Effect::Notice(Notice::Cleared));
+        }
         match event {
             Event::Opened { entry, rows } => self.opened(entry, rows, &mut out),
             Event::Step { entry, rows } => self.step(entry, rows, &mut out),
-            Event::Arrow { sort } => self.arrow_pressed(sort, &mut out),
+            Event::Arrow { sort, .. } => self.arrow_pressed(sort, &mut out),
             Event::Back { entry, rows } => self.back(entry, rows, &mut out),
             Event::IndexIn { job, count } => self.index_in(job, count, &mut out),
             Event::CopyIn { job } => self.copy_in(job, &mut out),
@@ -975,7 +1076,7 @@ impl Machine {
             if count == Some(0) {
                 Notice::NoRows
             } else {
-                Notice::Cleared
+                Notice::Landed
             },
             out,
         );
@@ -1109,8 +1210,9 @@ impl Machine {
                 self.follow(out);
                 self.plan(out);
             }
-            // The sort on screen stays; the steps keep theirs over it.
-            (None, Over::OnScreen) => {
+            // The rows on screen keep a sort of their own, which stays;
+            // the steps keep theirs over it.
+            (None, Over::OnScreen) if self.shown.sort.is_some() => {
                 let before = self.shown.sort.clone();
                 let carrying: Vec<EntryId> = waiting
                     .iter()
@@ -1127,15 +1229,17 @@ impl Machine {
                 self.follow(out);
                 self.plan(out);
             }
-            // An earlier step set it: the rows come without it, their
-            // steps counted with the states they asked, and a step says
-            // the sort couldn't be kept. It is taken from the entry before
-            // the first that asked these rows (the one left current, and
-            // any step before it that changed none), so `undo` from it
-            // asks other rows. A view's opening has none before it: the
-            // step is taken from nothing, and `undo` from it is `undo` of
-            // the view's first step.
-            (None, Over::ToCome) => {
+            // An earlier step set it, or the view's opening asked it: the
+            // rows come (or stay) without it, their steps counted with the
+            // states they asked, and a step says the sort couldn't be
+            // kept. It is taken from the entry before the first that asked
+            // these rows (the one left current, and any step before it
+            // that changed none), so `undo` from it asks other rows. A
+            // view's opening has none before it: the step is taken from
+            // nothing, and `undo` from it is `undo` of the view's first
+            // step; the opening keeps its sort, asked again by the way
+            // back on it.
+            (None, _) => {
                 let first = waiting
                     .iter()
                     .map(|&index| &self.pending[index])

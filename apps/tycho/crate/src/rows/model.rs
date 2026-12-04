@@ -26,7 +26,7 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Once;
 
-use super::tests::{Logged, Reply, by, filter, write};
+use super::tests::{Logged, Reply, by, filter, keep_line, refusal, write};
 use super::*;
 
 /// The seeds an ordinary run tries.
@@ -179,7 +179,11 @@ struct View {
     table: Rows,
     table_index: Option<JobId>,
     table_copy: Option<JobId>,
+    /// The notice's lines it said, but the clears (the visitor's, which a
+    /// parked view never sends, and the rows landing).
     notices: Vec<Notice>,
+    /// The frame's line, as the workbench keeps it from them.
+    line: Option<Notice>,
     /// Jobs given up whose answer may still come.
     late: Vec<JobId>,
 }
@@ -199,6 +203,8 @@ struct Tally {
     couldnt_go_back: u64,
     rewritten: u64,
     couldnt_keep_sort: u64,
+    /// Rows that landed under a refusal's line, which stayed.
+    refusal_kept: u64,
     arrows_landed: u64,
     closed_itself: u64,
     parked_compared: u64,
@@ -239,6 +245,7 @@ impl Tally {
         self.couldnt_go_back += other.couldnt_go_back;
         self.rewritten += other.rewritten;
         self.couldnt_keep_sort += other.couldnt_keep_sort;
+        self.refusal_kept += other.refusal_kept;
         self.arrows_landed += other.arrows_landed;
         self.closed_itself += other.closed_itself;
         self.parked_compared += other.parked_compared;
@@ -249,8 +256,8 @@ impl Tally {
         let mut said = format!(
             "{} events, {} jobs; a copy joined {} times, two tables on one copy after {} events; \
              steps added: {} stopped going back, {} couldn't go back ({} rewritten), {} couldn't \
-             keep the sort, {} an arrow's; {} views closed themselves; parked compared {} times, \
-             undo chains {}\n",
+             keep the sort, {} an arrow's; rows landed under a refusal's line {} times; {} views \
+             closed themselves; parked compared {} times, undo chains {}\n",
             self.events,
             self.jobs,
             self.joined,
@@ -259,6 +266,7 @@ impl Tally {
             self.couldnt_go_back,
             self.rewritten,
             self.couldnt_keep_sort,
+            self.refusal_kept,
             self.arrows_landed,
             self.closed_itself,
             self.parked_compared,
@@ -355,6 +363,7 @@ impl Model {
                 table_index: None,
                 table_copy: None,
                 notices: Vec::new(),
+                line: None,
                 late: Vec::new(),
             }],
             log: vec![Logged {
@@ -615,7 +624,13 @@ impl Model {
             }),
             Do::Arrow(view, sort) => {
                 if self.open(view) {
-                    self.send(view, Event::Arrow { sort: sort.map(by) });
+                    self.send(
+                        view,
+                        Event::Arrow {
+                            sort: sort.map(by),
+                            pressed: true,
+                        },
+                    );
                 }
             }
             Do::Undo(view) => {
@@ -765,6 +780,7 @@ impl Model {
             table_index: None,
             table_copy: None,
             notices: Vec::new(),
+            line: None,
             late: Vec::new(),
         });
         self.send(view, Event::Opened { entry, rows });
@@ -1000,7 +1016,7 @@ impl Model {
     /// isn't what was. (Each where the Stop met something to stop: a
     /// press on a stale control does nothing.)
     ///
-    /// The rows: what they were, but where the table of transitions lands
+    /// The rows: what they were, but where the machine's rules land
     /// them at once, a sort's Stop over rows to come that then need no
     /// copy, and one filter's Stop that leaves every row asked with no
     /// sort.
@@ -1086,9 +1102,33 @@ impl Model {
     fn send(&mut self, view: usize, event: Event) -> Vec<Effect> {
         self.count_cell(view, &event);
         self.ids.entry = self.log.len() as EntryId;
+        let acted = matches!(
+            event,
+            Event::Step { .. }
+                | Event::Back { .. }
+                | Event::Arrow { .. }
+                | Event::StopBuild { .. }
+                | Event::StopSort
+                | Event::StopFilter { .. }
+        );
+        let refused = self.views[view].line.as_ref().is_some_and(refusal);
         let effects = self.views[view].machine.handle(event, &mut self.ids);
         for effect in &effects {
             self.carry_out(view, effect);
+        }
+        // A refusal's line stays until the visitor acts on the view: what
+        // the machine hears of its jobs, rows landing among it, never
+        // clears it.
+        let open = !self.views[view].machine.is_closed();
+        if refused && !acted && open {
+            assert!(
+                self.views[view].line.as_ref().is_some_and(refusal),
+                "view {view}: a refusal's line was cleared by no action of the visitor's"
+            );
+            let landed = effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::TableTakes { .. }));
+            self.tally.refusal_kept += u64::from(landed);
         }
         effects
     }
@@ -1260,7 +1300,13 @@ impl Model {
                 self.tally.closed_itself += 1;
                 self.table_dropped(at);
             }
-            Effect::Notice(notice) => self.views[at].notices.push(notice.clone()),
+            Effect::Notice(notice) => {
+                let view = &mut self.views[at];
+                if !matches!(notice, Notice::Cleared | Notice::Landed) {
+                    view.notices.push(notice.clone());
+                }
+                keep_line(&mut view.line, notice);
+            }
         }
     }
 
@@ -1954,6 +2000,7 @@ fn random_sequences_hold_what_must_always_hold() {
                 && tally.couldnt_go_back > 0
                 && tally.rewritten > 0
                 && tally.couldnt_keep_sort > 0
+                && tally.refusal_kept > 0
                 && tally.arrows_landed > 0
                 && tally.closed_itself > 0,
             "a step the machine adds was never added"

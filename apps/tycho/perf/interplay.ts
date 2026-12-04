@@ -1168,7 +1168,7 @@ async function closesScenario(run: Run): Promise<void> {
   check('a shared copy building, its first view closed: built once, for the duplicate', once.length === 1 && !!copy, `${once.length} CREATE(s), ${d.name}'s copy ${copy ?? 'none'}`);
   // A sorted view's duplicate parked while its own index builds: the index
   // is held parked (`finished`), its rows and their copy given only once
-  // it's shown (seed 4's I3, met by chance). A text's index on ×3 takes
+  // it's shown. A text's index on ×3 takes
   // about 1.4 s, long enough to switch away inside it.
   await newView(page, 'all rows');
   await command(page, 'filter full_name contains a');

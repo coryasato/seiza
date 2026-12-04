@@ -13,8 +13,10 @@
 //    lists with a sort's copy has its copy there.
 // 2. Every view with a copy in `tycho_view` is in the tab.
 // 3. Each view, shown in turn: one whose sort is still in its controller
-//    has its copy (else its pages would fail), and one with no copy has
-//    no sort, or says why.
+//    reads a copy in `tycho_view` (its own, or one it shares, by
+//    `__tychoBuilt`'s `copy`; else its pages would fail), and one with no
+//    copy has no sort, or says why. A duplicate whose own sort was refused
+//    goes back to its opening's (`docs/DECISIONS.md`, "Scope", 2026-12-04).
 // 4. The tab lists every view the list has, in its order, and its Close
 //    all asks about every view but All rows.
 // 5. No sort is refused by DuckDB's own memory limit ("Out of Memory
@@ -24,9 +26,18 @@
 //    DuckDB's counted memory, polled every 250 ms throughout, never passes
 //    the peak's line, and every view holding a copy has a size.
 // 6. A sort refused while its view is parked holds nothing, a duplicate
-//    of its view starts with no sort, and its view, shown, has no sort
-//    and says why. Only where memory filled: the
+//    of its view starts with the sort it went back to, and its view,
+//    shown, keeps that sort and says why. Only where memory filled: the
 //    default, past ten copies of ×3.
+// 7. The sort a refused one goes back to, refused too: under the peak's
+//    line lowered to one sort's peak alone (`?peak_line_mib=`), a
+//    duplicate made while its view's sort builds, sorted by another
+//    column and parked, is refused beside its view's copy; its view
+//    closed and a third sorted (its copy held), the duplicate shown asks
+//    its opening's sort again, refused beside that copy. It ends
+//    unsorted, the log saying both ("Couldn't sort" on its step,
+//    "Couldn't keep the sort by …", taken from nothing), the notice the
+//    latest, and `undo` from it closes the view. ×3 only.
 // A duplicate reads its view's copy (`--shared`), so each one here is
 // sorted by another column, which builds its own.
 // Every sort settles once the shown view is idle, parked ones too
@@ -84,6 +95,7 @@ const file = process.argv.slice(2).find((arg) => arg.endsWith('.parquet')) ?? jo
 const wait = process.argv.includes('--wait');
 const most = process.argv.includes('--views') ? Number(process.argv[process.argv.indexOf('--views') + 1]) : 12;
 const shared = process.argv.includes('--shared');
+const X3 = basename(file) === 'asteroids-x3.parquet';
 
 /** Two lines run one after the other, the bar opened again for the second
  *  as soon as the first has closed it: inside the app's hold. The ms
@@ -230,13 +242,16 @@ if (!existsSync(file)) {
 }
 const browser = await chromium.launch();
 const { check, failures: failed } = makeCheck();
-try {
+
+/** The file opened in a page of its own, `params` in its URL. */
+async function load(params: Record<string, string> = {}): Promise<{ page: Page; errors: string[]; columns: string[] }> {
+  const at = new URL(url.href);
+  for (const [key, value] of Object.entries(params)) at.searchParams.set(key, value);
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   const errors: string[] = [];
-  const notices: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   if (shared) await page.addInitScript(logBuilds);
-  await page.goto(url.href);
+  await page.goto(at.href);
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
   await chooser.setFiles(file);
@@ -245,6 +260,60 @@ try {
   const columns = (await page.evaluate(() => (globalThis as CheckGlobal).__tychoView!.columns.map((column) => column.name))).slice(0, most);
   if (!(await page.$(LIST))) await page.click('header [data-action=columns]');
   await page.waitForSelector(LIST, { timeout: TIMEOUT });
+  return { page, errors, columns };
+}
+
+/** 7. The sort a refused one goes back to, refused too, under the line
+ *  lowered to `line` MiB: one sort's peak fits alone, not beside a copy. */
+async function fallbackRefused(line: number): Promise<void> {
+  const { page, errors, columns } = await load({ peak_line_mib: String(line) });
+  const [a, b, c] = [columns[1]!, columns[2]!, columns[3]!];
+  console.log(`\nthe sort a refused one goes back to, refused too: the peak's line at ${line} MiB`);
+  try {
+    if (!(await page.$('#log li[data-entry]'))) await page.click('header [data-action=log]');
+    await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
+    const entries = () => page.$$eval('#log li[data-entry]', (items) => items.map((item) => item.textContent ?? ''));
+    const sorting = () => page.waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.tasks.some((task) => task.kind === 'sort' && task.running), null, { timeout: TIMEOUT });
+    const first = await newView(page, 'all rows');
+    await command(page, `sort ${a}`);
+    await sorting();
+    const twin = await newView(page, 'duplicate');
+    await command(page, `sort ${b}`);
+    await show(page, first.id);
+    await settle(page);
+    const parked = (await builtViews(page)).find((view) => view.id === twin.id);
+    check(`${twin.name}'s sort by ${b}, parked, is refused beside ${first.name}'s copy`, !parked?.copy && (await entries()).some((entry) => entry.includes(`sort ${b}`) && /Couldn't sort/.test(entry)), `copy ${parked?.copy ?? 'none'}; the step: ${(await entries()).find((entry) => entry.includes(`sort ${b}`)) ?? 'none'}`);
+    await closeView(page, first.id);
+    await newView(page, 'all rows');
+    await command(page, `sort ${c}`);
+    await settle(page);
+    await show(page, twin.id);
+    await settle(page);
+    const sort = await shownSort(page);
+    const said = await notice(page);
+    const log = await entries();
+    const lost = log.find((entry) => entry.includes(`Couldn't keep the sort by ${a}`));
+    check(`shown, it asks ${a} again, refused too: unsorted`, sort === null, `sort ${sort ?? 'none'}`);
+    check('…the log says both', !!lost && /The rows are unsorted/.test(lost) && log.some((entry) => entry.includes(`sort ${b}`) && /Couldn't sort/.test(entry)), lost ?? 'no step saying the sort couldn\'t be kept');
+    // The latest is a's: its reason, said in its step (the free MiB tell
+    // the two refusals apart).
+    const why = said.match(/^Couldn't sort: (.*)\.$/)?.[1];
+    check(`…the notice the latest refusal, ${a}'s`, !!why && !!lost?.includes(why), said || 'none');
+    const before = (await views(page)).length;
+    await command(page, 'undo');
+    const closed = await page
+      .waitForFunction((id) => !(globalThis as CheckGlobal).__tychoViews!.views.some((view) => view.id === id), twin.id, { timeout: TIMEOUT })
+      .then(() => true, () => false);
+    check('`undo` from that step closes the view', closed, `${(await views(page)).length} views, were ${before}`);
+    check('no page errors under the lowered line', errors.length === 0, errors.slice(0, 3).join(' | '));
+  } finally {
+    await page.context().close().catch(() => {});
+  }
+}
+
+try {
+  const { page, errors, columns } = await load();
+  const notices: string[] = [];
 
   if (shared) {
     await sharedSession(page, columns, errors);
@@ -303,7 +372,7 @@ try {
   check(`DuckDB's counted memory never passed the peak's line (${PEAK_LINE_MIB} MiB)`, peak.readings > 0 && peak.most <= PEAK_LINE_MIB, `at most ${peak.most} MiB, at ${peak.at.toFixed(1)} s, over ${peak.readings} readings`);
   const copies = built.filter((view) => view.copy).length;
   // ×3: each copy ~151 MiB, each sort's estimated peak ~2,041.
-  if (basename(file) === 'asteroids-x3.parquet' && all.length >= 8) {
+  if (X3 && all.length >= 8) {
     check('about six copies of ×3 are built where ten started', copies >= 5 && copies <= 7, `${copies} copies in ${all.length} views`);
   }
   await checkSizes(page, check, 1);
@@ -332,12 +401,17 @@ try {
     await page.click(`#views li[data-view="${view.id}"] button`);
     await page.waitForFunction((id) => (globalThis as CheckGlobal).__tychoViews!.views.find((v) => v.current)?.id === id, view.id, { timeout: TIMEOUT });
     await page.waitForTimeout(1500);
+    await idle(page);
     const sort = await shownSort(page);
-    const tables = byView.get(view.id) ?? [];
+    // Its own copy or one it shares: a parked view's fallback is asked
+    // when it's shown.
+    const copy = (await builtViews(page)).find((built) => built.id === view.id)?.copy ?? null;
+    const now = await openTables(page);
+    const reads = !!copy && now.includes(copy.replace(/^tycho_view\./, ''));
     const said = await notice(page);
     notices.push(said);
-    const ok = sort ? tables.length > 0 : true;
-    check(`${view.name} (view ${view.id}) sorted${sort ? ` by ${sort}` : ' by nothing'} holds ${tables.length} table(s)`, ok, said ? `notice: ${said}` : '');
+    const ok = sort ? reads : true;
+    check(`${view.name} (view ${view.id}) sorted${sort ? ` by ${sort} reads ${copy ?? 'no copy'}` : ' by nothing'}`, ok, said ? `notice: ${said}` : '');
   }
   // 6. A sort refused while its view is parked: room for one more copy
   // made, a view sorted and duplicated at once, the duplicate (which reads
@@ -368,14 +442,15 @@ try {
     const row = await page.locator(`#engine [data-engine-view="${copy.id}"]`).textContent({ timeout: TIMEOUT });
     check(`the first of two queued sorts builds (${last.name})`, !!first?.copy, `copy ${first?.copy ?? 'none'}`);
     check(`the second, refused while parked, holds nothing (${copy.name})`, !second?.copy && /Nothing built/.test(row ?? ''), `copy ${second?.copy ?? 'none'}; the tab: "${row}"`);
-    // Duplicated before it's shown, the copy starts without that sort.
+    // Duplicated before it's shown, the copy starts with the sort its view
+    // went back to.
     const count = (await views(page)).length;
     await page.click(`#views li[data-view="${copy.id}"] [data-view-menu]`);
     await page.locator('[data-row-menu] [role=menuitem]', { hasText: 'Duplicate' }).click();
     await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, count + 1, { timeout: TIMEOUT });
     await page.waitForTimeout(1000);
     const twin = await shownSort(page);
-    check('a duplicate of it starts with no sort', twin === null, `sort ${twin ?? 'none'}`);
+    check(`a duplicate of it starts with the sort it went back to, ${columns[1]}`, twin === columns[1], `sort ${twin ?? 'none'}`);
     // An earlier refusal dismissed, so the one read is the show's.
     if (await page.$('[data-notice] [aria-label=Dismiss]')) await page.click('[data-notice] [aria-label=Dismiss]');
     await page.waitForSelector('[data-notice]', { state: 'detached', timeout: TIMEOUT });
@@ -385,16 +460,28 @@ try {
     const sort = await shownSort(page);
     const said = await notice(page);
     notices.push(said);
-    check('shown, it has no sort, and says why', sort === null && /^Couldn't sort: /.test(said), `sort ${sort ?? 'none'}; notice: ${said}`);
+    check(`shown, it keeps ${columns[1]}, and says why`, sort === columns[1] && /^Couldn't sort: /.test(said), `sort ${sort ?? 'none'}; notice: ${said}`);
   }
   const raw = notices.filter((said) => /Out of Memory Error/.test(said));
   check("no sort is refused by DuckDB's own limit, past the budget", raw.length === 0, raw[0]?.slice(0, 120) ?? '');
   // Only where the line is reached: ×3 with enough views sorted.
-  if (basename(file) === 'asteroids-x3.parquet' && all.length >= 8) {
+  if (X3 && all.length >= 8) {
     const admitted = notices.filter((said) => /while it builds/.test(said));
     check('a sort past the peak\'s line is refused in Tycho\'s words', admitted.length > 0, admitted[0]?.slice(0, 160) ?? notices.filter(Boolean)[0]?.slice(0, 160) ?? 'no refusal said');
   }
   check('no page errors', errors.length === 0, errors.join(' | '));
+  await page.context().close();
+
+  // 7., at one sort's peak alone, read from a sort's task.
+  if (X3 && columns.length < 4) console.log(`skip 7: it sorts by three columns, and --views gives ${columns.length}`);
+  if (X3 && columns.length >= 4) {
+    const { page: probe } = await load();
+    await command(probe, `sort ${columns[0]} desc`);
+    await probe.waitForFunction(() => ((globalThis as CheckGlobal).__tychoViews!.tasks as unknown as { kind: string; estimate?: number }[]).some((task) => task.kind === 'sort' && !!task.estimate), null, { timeout: TIMEOUT });
+    const estimate = await probe.evaluate(() => ((globalThis as CheckGlobal).__tychoViews!.tasks as unknown as { kind: string; estimate?: number }[]).find((task) => task.kind === 'sort')?.estimate ?? 0);
+    await probe.context().close();
+    await fallbackRefused(Math.ceil(estimate / 2 ** 20) + 75);
+  }
 } finally {
   await browser.close();
 }

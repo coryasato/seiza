@@ -401,6 +401,14 @@ struct Notice {
         expect(dead_code, reason = "only the web build sets one")
     )]
     about: About,
+    /// The view a refusal's line is about: it goes when another view is
+    /// shown. None: about whichever is shown (one said on the view shown
+    /// in a closed one's place).
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        expect(dead_code, reason = "only the web build sets one")
+    )]
+    view: Option<crate::views::ViewId>,
     /// Its number, a new one each time one is said: the page shows the
     /// same refusal again after it was dismissed
     /// (`crate::frame::NoticeView::id`).
@@ -422,8 +430,15 @@ impl Notice {
             text,
             error,
             about,
+            view: None,
             id,
         }
+    }
+
+    /// About view `view` alone.
+    #[cfg(target_family = "wasm")]
+    fn of(self, view: Option<crate::views::ViewId>) -> Self {
+        Self { view, ..self }
     }
 
     /// As the page draws it over the table's foot: a refusal in the
@@ -471,16 +486,20 @@ fn refusal_words(why: &str) -> String {
 )]
 enum About {
     File,
-    /// A way back refused: cleared by the next that works.
+    /// A way back refused: cleared by the visitor's next action on the
+    /// rows, or the next way back that works.
     Back,
     /// A copy refused: cleared by the next that starts.
     Copy,
     /// A menu's or the column list's command refused (a click's, which no
     /// bar is open to answer): cleared by the next click's command.
     Click,
-    /// A filter or a sort that couldn't be made: cleared by the next that
-    /// works.
-    Rows,
+    /// A filter or a sort that couldn't be made: cleared by the visitor's
+    /// next action on the rows (`rows::Notice::Cleared`), never by rows
+    /// landing after it.
+    Refused,
+    /// No row matches the filters: cleared by the next rows to land.
+    NoRows,
 }
 
 #[cfg_attr(
@@ -1560,12 +1579,13 @@ impl Workbench {
                 };
                 let _ = builder.update(cx, |this, cx| this.copy_built(&table, job, result, cx));
             });
-            // An arrow's press is an event for its view's rows.
-            table.delegate_mut().on_arrow(move |sort, cx| {
+            // An arrow's press is an event for its view's rows, as is
+            // the table's own clear of a sort it refused.
+            table.delegate_mut().on_arrow(move |sort, pressed, cx| {
                 let Some(table) = pressed_table.upgrade() else {
                     return;
                 };
-                let _ = weak.update(cx, |this, cx| this.arrow_pressed(&table, sort, cx));
+                let _ = weak.update(cx, |this, cx| this.arrow_pressed(&table, sort, pressed, cx));
             });
             let view = table.delegate_mut().view_mut();
             // A sort another view's copy holds already is read from it
@@ -1637,7 +1657,8 @@ impl Workbench {
                 if let TallTableEvent::SortRefused(_, refused) = event
                     && refused.message != crate::table::SORT_ASKED
                 {
-                    this.notice = Some(Notice::new(format!("Couldn't sort: {}.", refusal_words(&refused.message)).into(), true, About::Rows));
+                    let view = this.view_of(&table);
+                    this.rows_notice(format!("Couldn't sort: {}.", refusal_words(&refused.message)), view);
                     cx.notify();
                 }
                 this.table_pressed(&table, event, cx);
@@ -3210,22 +3231,34 @@ impl Workbench {
         self.publish_views();
     }
 
-    /// The frame's line about the rows (a filter or a sort refused, a
-    /// filter that left no row) goes, once one works.
+    /// The frame's line goes if it's about one of `about`.
     #[cfg(target_family = "wasm")]
-    fn clear_rows_notice(&mut self) {
+    fn clear_notice_about(&mut self, about: &[About]) {
         if self
             .notice
             .as_ref()
-            .is_some_and(|notice| notice.about == About::Rows)
+            .is_some_and(|notice| about.contains(&notice.about))
         {
             self.notice = None;
         }
     }
 
+    /// A filter or a sort refused, said in the frame's line, about `view`.
     #[cfg(target_family = "wasm")]
-    fn rows_notice(&mut self, text: String) {
-        self.notice = Some(Notice::new(text.into(), true, About::Rows));
+    fn rows_notice(&mut self, text: String, view: Option<crate::views::ViewId>) {
+        self.notice = Some(Notice::new(text.into(), true, About::Refused).of(view));
+    }
+
+    /// View `shown` is shown: a line about another view's rows goes.
+    #[cfg(target_family = "wasm")]
+    fn clear_other_views_line(&mut self, shown: crate::views::ViewId) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| !outlives_switch(notice.about, notice.view, shown))
+        {
+            self.notice = None;
+        }
     }
 
     /// The bar's answer.
@@ -3699,5 +3732,38 @@ impl Render for Workbench {
                 Load::Open { table, .. } => Some(TallTable::new(table)),
                 _ => None,
             })
+    }
+}
+
+/// Whether the frame's line, about `about` and view `view`, stays when
+/// view `shown` is shown: a line about another view's rows (a refusal, no
+/// row matching) goes, since it no longer says what's on screen; one that
+/// names no view (said in a closed view's place) stays.
+#[cfg(any(target_family = "wasm", test))]
+fn outlives_switch(
+    about: About,
+    view: Option<crate::views::ViewId>,
+    shown: crate::views::ViewId,
+) -> bool {
+    !(matches!(about, About::Refused | About::Back | About::NoRows)
+        && view.is_some_and(|view| view != shown))
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::{About, outlives_switch};
+
+    #[test]
+    fn a_line_about_another_views_rows_goes_when_one_is_shown() {
+        // A view with no matching rows, then one with rows shown: its
+        // "No row matches" goes, as a refusal's does.
+        assert!(!outlives_switch(About::NoRows, Some(1), 0));
+        assert!(!outlives_switch(About::Refused, Some(1), 0));
+        assert!(!outlives_switch(About::Back, Some(1), 0));
+        // Shown again, or said in a closed view's place: it stays.
+        assert!(outlives_switch(About::NoRows, Some(0), 0));
+        assert!(outlives_switch(About::Refused, None, 0));
+        // Lines not about a view's rows aren't the switch's.
+        assert!(outlives_switch(About::Click, Some(1), 0));
     }
 }
