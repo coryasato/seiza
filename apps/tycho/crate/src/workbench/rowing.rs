@@ -241,7 +241,9 @@ impl Workbench {
                 // read weren't held (not expected): said, and the view's
                 // rows follow the order it kept. Loud while measuring, so a
                 // check that meets it fails: what the machine believes is
-                // on screen may not be (`PLAN.md`, "Open questions").
+                // on screen may not be. Kept here as a fallback
+                // (`docs/DECISIONS.md`, "Scope", 2026-12-04): if a check
+                // meets it, it becomes a machine event, not another branch.
                 if let Err(refused) = landed {
                     crate::targets::unexpected(&format!(
                         "the table refused a land: {}",
