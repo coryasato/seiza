@@ -16,7 +16,7 @@ use gpui_kit::*;
 use super::{About, Load, Notice, Workbench, refusal_words};
 use crate::filter::{Filter, SortView};
 use crate::log::Building;
-use crate::rows::{Effect, Event, JobId, Machine, Over, Rows, RowsFrom, Said};
+use crate::rows::{Effect, Event, JobId, Machine, Over, Rows, RowsFrom};
 use crate::table::{CopyOf, RowTable, Taking};
 use crate::task::TaskId;
 use crate::view::{Controller, Of, ViewState};
@@ -237,9 +237,16 @@ impl Workbench {
                 let landed = table.update(cx, |table, cx| {
                     crate::table::land(table, from, keys, copy, cx)
                 });
-                // The table couldn't take the sort (not expected): said,
-                // and the view's rows follow the order it kept.
+                // The table couldn't take the sort, or the rows it was to
+                // read weren't held (not expected): said, and the view's
+                // rows follow the order it kept. Loud while measuring, so a
+                // check that meets it fails: what the machine believes is
+                // on screen may not be (`PLAN.md`, "Open questions").
                 if let Err(refused) = landed {
+                    crate::targets::unexpected(&format!(
+                        "the table refused a land: {}",
+                        refused.message
+                    ));
                     self.rows_notice(
                         format!("Couldn't sort: {}.", refusal_words(&refused.message)),
                         Some(view),
@@ -249,27 +256,10 @@ impl Workbench {
             }
             Effect::Controller { rows, back_to } => self.controller_takes(view, &rows, back_to, cx),
             Effect::ViewClosed | Effect::Notice(_) => {}
-            mut effect @ (Effect::Says { .. }
+            effect @ (Effect::Says { .. }
             | Effect::Ended { .. }
             | Effect::Rebased { .. }
             | Effect::StepAdded { .. }) => {
-                // Every group's rows are some of the file's with no filter
-                // of their own: "every row" is what their table starts
-                // with, counted.
-                if matches!(controller.of(), Some(Of::AllRows { .. })) {
-                    let rows = table.read(cx).delegate().view().rows_in_view();
-                    match &mut effect {
-                        Effect::Says {
-                            said: Said::Rows(count @ None),
-                            ..
-                        }
-                        | Effect::StepAdded {
-                            count: count @ None,
-                            ..
-                        } => *count = Some(rows),
-                        _ => {}
-                    }
-                }
                 let with = crate::log::Carrying {
                     view,
                     controller,
@@ -631,16 +621,16 @@ impl Workbench {
             });
             controller.set_pinned(pinned);
         }
-        // A state the controller refuses (not expected: a Stop checks it
-        // first): said, never dropped.
+        // A state the controller refuses (a failure's, which nothing
+        // checks first): the view's rows say it, held while it's parked.
         if let Some(why) = refused {
-            self.notice = Some(Notice::new(why.into(), true, About::Back));
+            self.rows_event(view, Event::BackRefused { why }, cx);
         }
     }
 
     /// Stop of view `view`'s filters' build (its task's Stop). Checked
-    /// first, as one filter's Stop is: where it would make an earlier
-    /// entry current again and the controller refuses its state, the Stop
+    /// first, as every Stop is: where it would make an earlier entry
+    /// current again and the controller refuses its state, the Stop
     /// carries the refusal.
     pub(super) fn stop_build(&mut self, view: ViewId, cx: &mut Context<Self>) {
         let stop = Event::StopBuild { refused: None };
@@ -683,7 +673,11 @@ impl Workbench {
             return;
         };
         let Some(sort) = step else {
-            return self.rows_event(view, Event::StopSort, cx);
+            // Checked first, as every Stop is: where it would make an
+            // earlier entry current again and the controller refuses its
+            // state, the Stop carries the refusal.
+            let refused = self.falls_back_refused(view, &Event::StopSort { refused: None });
+            return self.rows_event(view, Event::StopSort { refused }, cx);
         };
         let Some((_, controller)) = self.view_parts_mut(view) else {
             return;
@@ -715,9 +709,9 @@ impl Workbench {
     /// A waiting filter's row's Stop, the filter named by its command
     /// (`frame::filter_command`): that filter alone, or the whole build
     /// where its step can't be taken alone, which the view's rows decide.
-    /// Checked here first: where the Stop would make an earlier entry
-    /// current again and the controller refuses its state, the whole
-    /// build stops, with the refusal.
+    /// Checked first, as every Stop is: where it would make an earlier
+    /// entry current again and the controller refuses its state, the Stop
+    /// carries the refusal.
     pub(crate) fn stop_one_filter(&mut self, line: &str, cx: &mut Context<Self>) {
         let Some(view) = self.views().map(crate::views::Views::current) else {
             return;
@@ -734,21 +728,12 @@ impl Workbench {
         else {
             return;
         };
-        let back_to = machine.filter_step(&filter).and_then(|step| step.back_to);
-        let refused = back_to.and_then(|id| self.state_refused(view, id));
-        // Where its step can't be taken alone, the build's Stop it becomes
-        // is checked the same way.
-        let event = match refused {
-            Some(why) => Event::StopBuild { refused: Some(why) },
-            None => {
-                let stop = Event::StopFilter { filter };
-                match self.falls_back_refused(view, &stop) {
-                    Some(why) => Event::StopBuild { refused: Some(why) },
-                    None => stop,
-                }
-            }
+        let stop = Event::StopFilter {
+            filter: filter.clone(),
+            refused: None,
         };
-        self.rows_event(view, event, cx);
+        let refused = self.falls_back_refused(view, &stop);
+        self.rows_event(view, Event::StopFilter { filter, refused }, cx);
     }
 
     /// View `view` is closing: its rows give up what they wait for and

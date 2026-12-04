@@ -38,6 +38,8 @@ const SORTS: [&str; 2] = ["s", "t"];
 const MOST_VIEWS: usize = 4;
 const WHY: &str = "it needs more memory than is free";
 const REFUSED: &str = "Couldn't go back: a column is gone.";
+/// Every group's rows a task's index keeps.
+const MADE: u64 = 600;
 
 /// One thing that happens. The first field of most is the view, by the
 /// order the views opened in (0 is the file's own).
@@ -55,6 +57,8 @@ enum Do {
     FilterSort(usize, &'static str, &'static str),
     /// A step clearing one filter and adding another.
     Swap(usize, &'static str, &'static str),
+    /// An action clearing a filter and setting the sort.
+    ClearSort(usize, &'static str, &'static str),
     /// A header arrow's sort.
     Arrow(usize, Option<&'static str>),
     Undo(usize),
@@ -70,10 +74,14 @@ enum Do {
     /// An answer for a job the view never started.
     Stray(usize, bool),
     StopBuild(usize),
-    StopSort(usize),
+    /// The sort's Stop; `true`: the controller would refuse the state it
+    /// goes back to.
+    StopSort(usize, bool),
     /// A filter's row's Stop; `true`: the controller would refuse the
     /// state it goes back to.
     StopFilter(usize, &'static str, bool),
+    /// The controller refused the state the log fell back to.
+    Refused(usize),
     /// A view opens, parked: every group's rows, its rows a task's to
     /// make, and the filter and sort it opens with.
     Open(bool, bool, Option<&'static str>, Option<&'static str>),
@@ -99,6 +107,7 @@ impl Do {
             Do::Hide(..) => "hide",
             Do::FilterSort(..) => "filter_sort",
             Do::Swap(..) => "swap",
+            Do::ClearSort(..) => "clear_sort",
             Do::Arrow(..) => "arrow",
             Do::Undo(..) => "undo",
             Do::Back(..) => "back",
@@ -109,6 +118,7 @@ impl Do {
             Do::StopBuild(..) => "stop_build",
             Do::StopSort(..) => "stop_sort",
             Do::StopFilter(..) => "stop_filter",
+            Do::Refused(..) => "refused",
             Do::Open(..) => "open",
             Do::Made(..) => "made",
             Do::Park(..) | Do::Away(..) => "park",
@@ -122,6 +132,9 @@ impl Do {
 /// Which Stop was pressed.
 enum Stopped {
     Build,
+    /// A sort's or a filter's Stop whose way back the controller refuses:
+    /// the whole build stops in its place.
+    Whole,
     Sort,
     /// One filter's, and whether the filter waited to be stopped.
     Filter(Filter, bool),
@@ -211,7 +224,7 @@ struct Tally {
     undone: u64,
 }
 
-const KINDS: [&str; 16] = [
+const KINDS: [&str; 17] = [
     "opened",
     "a step",
     "an arrow",
@@ -228,6 +241,7 @@ const KINDS: [&str; 16] = [
     "shown",
     "closed",
     "replaced",
+    "back refused",
 ];
 
 impl Tally {
@@ -622,6 +636,10 @@ impl Model {
                     rows.filters.push(filter);
                 }
             }),
+            Do::ClearSort(view, out, sort) => self.step(view, |rows| {
+                rows.filters.retain(|kept| kept.column != out);
+                rows.sort = Some(by(sort));
+            }),
             Do::Arrow(view, sort) => {
                 if self.open(view) {
                     self.send(
@@ -663,14 +681,25 @@ impl Model {
                     self.stop(view, Event::StopBuild { refused: None }, Stopped::Build);
                 }
             }
-            Do::StopSort(view) => {
+            Do::StopSort(view, refuses) => {
                 if self.open(view) {
                     // Asked of the machine first: where the Stop would
                     // end no step, it is the visitor's own step.
                     match self.views[view].machine.sort_step() {
                         Some(sort) => self.step(view, |rows| rows.sort = sort),
                         None => {
-                            self.stop(view, Event::StopSort, Stopped::Sort);
+                            let stop = Event::StopSort { refused: None };
+                            let refused = self.refused(view, &stop, refuses);
+                            let stopped = if refused.is_some() {
+                                Stopped::Whole
+                            } else {
+                                Stopped::Sort
+                            };
+                            let whole = matches!(stopped, Stopped::Whole);
+                            let effects = self.stop(view, Event::StopSort { refused }, stopped);
+                            if whole {
+                                self.said_refused(view, &effects);
+                            }
                         }
                     }
                 }
@@ -681,7 +710,14 @@ impl Model {
             }
             Do::Made(view) => {
                 if self.open(view) && self.views[view].machine.making {
-                    self.send(view, Event::Made);
+                    let count = self.views[view].conditioned.then_some(MADE);
+                    self.send(view, Event::Made { count });
+                }
+            }
+            Do::Refused(view) => {
+                if self.open(view) {
+                    let why = REFUSED.to_owned();
+                    self.send(view, Event::BackRefused { why });
                 }
             }
             Do::Park(view) | Do::Away(view) => {
@@ -924,32 +960,52 @@ impl Model {
         }
         let filter = filter(column);
         let waited = self.views[view].machine.filter_waits(&filter);
-        let back_to = self.views[view]
-            .machine
-            .filter_step(&filter)
-            .and_then(|step| step.back_to);
-        if back_to.is_some() && refuses {
-            let said = self.stop(
-                view,
-                Event::StopBuild {
-                    refused: Some(REFUSED.into()),
-                },
-                Stopped::Build,
-            );
-            let notice = Effect::Notice(Notice::Back(REFUSED.into()));
-            assert!(
-                said.contains(&notice) || self.views[view].machine.held().contains(&notice),
-                "a going back refused during a Stop wasn't said"
-            );
+        let stop = Event::StopFilter {
+            filter: filter.clone(),
+            refused: None,
+        };
+        let refused = self.refused(view, &stop, refuses);
+        if refused.is_some() {
+            // The whole build stops in its place.
+            let event = Event::StopFilter { filter, refused };
+            let effects = self.stop(view, event, Stopped::Whole);
+            self.said_refused(view, &effects);
         } else {
-            self.stop(
-                view,
-                Event::StopFilter {
-                    filter: filter.clone(),
-                },
-                Stopped::Filter(filter, waited),
-            );
+            self.stop(view, stop, Stopped::Filter(filter, waited));
         }
+    }
+
+    /// Why the controller refuses the state of the entry `stop` makes
+    /// current, where `refuses` says it would: the Stop tried first on a
+    /// copy of the view's machine, as the workbench tries it
+    /// (`Workbench::falls_back_refused`).
+    fn refused(&self, view: usize, stop: &Event, refuses: bool) -> Option<String> {
+        let mut ids = self.ids;
+        ids.entry = self.log.len() as EntryId;
+        let falls_back = self.views[view]
+            .machine
+            .clone()
+            .handle(stop.clone(), &mut ids)
+            .iter()
+            .any(|effect| {
+                matches!(
+                    effect,
+                    Effect::Controller {
+                        back_to: Some(_),
+                        ..
+                    }
+                )
+            });
+        (refuses && falls_back).then(|| REFUSED.to_owned())
+    }
+
+    /// A Stop's way back refused was said, or held for the view's showing.
+    fn said_refused(&self, view: usize, effects: &[Effect]) {
+        let notice = Effect::Notice(Notice::Back(REFUSED.into()));
+        assert!(
+            effects.contains(&notice) || self.views[view].machine.held().contains(&notice),
+            "a going back refused during a Stop wasn't said"
+        );
     }
 
     /// A Stop of the visitor's, with what's held of every one.
@@ -977,6 +1033,7 @@ impl Model {
         let (_, asked, stage) = before;
         let met = match stopped {
             Stopped::Build => matches!(stage, Stage::Index | Stage::RowsCopy),
+            Stopped::Whole => *stage != Stage::AtRest,
             Stopped::Filter(_, waited) => *waited,
             Stopped::Sort => {
                 matches!(stage, Stage::RowsCopy | Stage::SortCopy) && asked.sort.is_some()
@@ -1034,6 +1091,11 @@ impl Model {
                 "the build's Stop left view {view} building: asked {:?}, shown {now:?}",
                 machine.asked()
             ),
+            Stopped::Whole => assert!(
+                stage == Stage::AtRest || (machine.stage() == Stage::AtRest && *now == shown),
+                "a refused Stop left view {view} building: asked {:?}, shown {now:?}",
+                machine.asked()
+            ),
             Stopped::Filter(filter, waited) => assert!(
                 !waited || !machine.asked().filters.contains(filter),
                 "a filter's Stop left view {view} asking it: {:?}",
@@ -1050,7 +1112,7 @@ impl Model {
             return;
         }
         let landed = match &stopped {
-            Stopped::Build => false,
+            Stopped::Build | Stopped::Whole => false,
             // Over the rows on screen they stay; rows to come come,
             // unsorted.
             Stopped::Sort => {
@@ -1085,13 +1147,14 @@ impl Model {
             Event::Failed { job, .. } if own(job) => 6,
             Event::IndexIn { .. } | Event::CopyIn { .. } | Event::Failed { .. } => 7,
             Event::StopBuild { .. } => 8,
-            Event::StopSort => 9,
+            Event::StopSort { .. } => 9,
             Event::StopFilter { .. } => 10,
-            Event::Made => 11,
+            Event::Made { .. } => 11,
             Event::Parked => 12,
             Event::Shown => 13,
             Event::Closed => 14,
             Event::Replaced => 15,
+            Event::BackRefused { .. } => 16,
         };
         self.tally.events += 1;
         if !machine.is_closed() {
@@ -1108,7 +1171,7 @@ impl Model {
                 | Event::Back { .. }
                 | Event::Arrow { .. }
                 | Event::StopBuild { .. }
-                | Event::StopSort
+                | Event::StopSort { .. }
                 | Event::StopFilter { .. }
         );
         let refused = self.views[view].line.as_ref().is_some_and(refusal);
@@ -1702,7 +1765,8 @@ impl Rng {
             10..=14 => Do::Clear(view, self.pick(&FILTERS)),
             15..=20 => Do::Sort(view, self.sort()),
             21..=24 => Do::Hide(view),
-            25..=27 => Do::FilterSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
+            25..=26 => Do::FilterSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
+            27 => Do::ClearSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
             28..=29 => Do::Swap(view, self.pick(&FILTERS), self.pick(&FILTERS)),
             30..=33 => Do::Arrow(view, self.sort()),
             34..=41 => Do::Undo(view),
@@ -1712,10 +1776,11 @@ impl Rng {
             65..=67 => Do::Late(view, self.below(4) as usize, !self.one_in(3)),
             68..=69 => Do::Stray(view, self.one_in(2)),
             70..=74 => Do::StopBuild(view),
-            75..=79 => Do::StopSort(view),
+            75..=79 => Do::StopSort(view, self.one_in(4)),
             80..=85 => Do::StopFilter(view, self.pick(&FILTERS), self.one_in(4)),
             86..=89 => Do::Park(view),
-            90..=93 => Do::Show(view),
+            90..=92 => Do::Show(view),
+            93 => Do::Refused(view),
             94..=95 => self.open(),
             96..=97 => Do::Made(view),
             98 => Do::Close(view),
@@ -1784,10 +1849,11 @@ impl Rng {
                 0..=29 => Do::Land(view),
                 30..=39 => Do::Fail(view),
                 40..=47 => Do::StopBuild(view),
-                48..=55 => Do::StopSort(view),
+                48..=55 => Do::StopSort(view, self.one_in(5)),
                 56..=65 => Do::StopFilter(view, one_asked(self), self.one_in(5)),
                 66..=75 => Do::Filter(view, self.pick(&FILTERS)),
-                76..=79 => Do::Clear(view, one_asked(self)),
+                76..=78 => Do::Clear(view, one_asked(self)),
+                79 => Do::ClearSort(view, one_asked(self), self.pick(&SORTS)),
                 80..=83 => Do::Sort(view, self.sort()),
                 84..=86 => Do::Hide(view),
                 87..=91 => Do::Undo(view),
@@ -1802,7 +1868,8 @@ impl Rng {
                 25..=32 => Do::Clear(view, one_asked(self)),
                 33..=44 => Do::Sort(view, self.sort()),
                 45..=49 => Do::Hide(view),
-                50..=53 => Do::FilterSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
+                50..=52 => Do::FilterSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
+                53 => Do::ClearSort(view, one_asked(self), self.pick(&SORTS)),
                 54..=56 => Do::Swap(view, one_asked(self), self.pick(&FILTERS)),
                 57..=62 => Do::Arrow(view, self.sort()),
                 63..=76 => Do::Undo(view),
@@ -1814,7 +1881,7 @@ impl Rng {
                 95 => Do::Stray(view, self.one_in(2)),
                 96 => Do::Close(view),
                 97 => Do::StopBuild(view),
-                98 => Do::StopSort(view),
+                98 => Do::StopSort(view, self.one_in(5)),
                 _ => Do::StopFilter(view, one_asked(self), self.one_in(5)),
             }
         }

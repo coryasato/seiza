@@ -233,7 +233,7 @@ async function sharedSession(page: Page, columns: string[], errors: string[]): P
   else check(`two sorts typed ${apart} ms apart send one CREATE`, two.length === 1, two.join(', ') || 'none');
   const shownNow = await shownSort(page);
   check('the second is the sort', shownNow === columns[0], `sort ${shownNow ?? 'none'}`);
-  check('no page errors', errors.length === 0, errors.join(' | '));
+  check('no page or console errors', errors.length === 0, errors.join(' | '));
 }
 
 if (!existsSync(file)) {
@@ -250,6 +250,11 @@ async function load(params: Record<string, string> = {}): Promise<{ page: Page; 
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  // A path the app holds not to happen says so as a console error while
+  // measuring (`targets::unexpected`): it fails the run.
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
   if (shared) await page.addInitScript(logBuilds);
   await page.goto(at.href);
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
@@ -305,7 +310,7 @@ async function fallbackRefused(line: number): Promise<void> {
       .waitForFunction((id) => !(globalThis as CheckGlobal).__tychoViews!.views.some((view) => view.id === id), twin.id, { timeout: TIMEOUT })
       .then(() => true, () => false);
     check('`undo` from that step closes the view', closed, `${(await views(page)).length} views, were ${before}`);
-    check('no page errors under the lowered line', errors.length === 0, errors.slice(0, 3).join(' | '));
+    check('no page or console errors under the lowered line', errors.length === 0, errors.slice(0, 3).join(' | '));
   } finally {
     await page.context().close().catch(() => {});
   }
@@ -469,7 +474,7 @@ try {
     const admitted = notices.filter((said) => /while it builds/.test(said));
     check('a sort past the peak\'s line is refused in Tycho\'s words', admitted.length > 0, admitted[0]?.slice(0, 160) ?? notices.filter(Boolean)[0]?.slice(0, 160) ?? 'no refusal said');
   }
-  check('no page errors', errors.length === 0, errors.join(' | '));
+  check('no page or console errors', errors.length === 0, errors.join(' | '));
   await page.context().close();
 
   // 7., at one sort's peak alone, read from a sort's task.

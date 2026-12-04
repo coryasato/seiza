@@ -14,6 +14,30 @@ pub fn measuring() -> bool {
     MEASURING.with(|measuring| *measuring)
 }
 
+/// A path held not to happen, met: a console error while [`measuring`],
+/// which every browser check fails on, so a check that reaches it says so
+/// rather than passing over it. Nothing for a visitor: what the path says
+/// on the page is its caller's.
+#[cfg_attr(
+    not(target_family = "wasm"),
+    expect(dead_code, reason = "only the web build lands rows on a table")
+)]
+pub fn unexpected(what: &str) {
+    #[cfg(target_family = "wasm")]
+    if measuring() {
+        console_error(&format!("tycho: not expected: {what}"));
+    }
+    #[cfg(not(target_family = "wasm"))]
+    let _ = what;
+}
+
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = error)]
+    fn console_error(text: &str);
+}
+
 /// Whether the page asked for every visible cell's text (`?cells`, with
 /// `?perf` or `?bench`): the table's drawn cells, published to
 /// `globalThis.__tychoCells` every frame. Off in the perf runs, which it

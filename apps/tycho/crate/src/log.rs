@@ -736,6 +736,8 @@ impl Log {
                     Said::Counting => Reply::Counting,
                     Said::NotCounted => Reply::Answer(NOT_COUNTED.into()),
                     Said::Closed => Reply::Answer(VIEW_CLOSED.into()),
+                    Said::GoingBackStopped => Reply::Answer(BACK_STOPPED.into()),
+                    Said::GoingBackFailed => Reply::Answer(BACK_FAILED.into()),
                 };
                 self.settle(*entry, reply);
             }
@@ -1110,6 +1112,11 @@ fn blocks(old: &[usize], new: &[usize]) -> Vec<(usize, usize)> {
 pub const STOPPED_BACK: &str = "Stopped going back: the rows stayed as they were";
 /// The reply of a step still counting when its view closed.
 pub const VIEW_CLOSED: &str = "Not counted: its view closed first.";
+/// The reply of a step the way back went to, counting, when that going
+/// back's build was stopped: left as it was, its way back tries again.
+pub const BACK_STOPPED: &str = "Not counted: going back to it stopped.";
+/// The same, when that going back's build failed or was refused.
+pub const BACK_FAILED: &str = "Not counted: couldn't go back to it.";
 
 /// A sort's command and its words, as a click's step says them; none
 /// clears it.
@@ -1662,7 +1669,7 @@ mod tests {
     fn a_sorts_stop_over_undos_build_adds_the_step_and_keeps_the_rows() {
         let (mut world, place, _) = two_sorts_and_undo();
         assert_eq!(world.machine.sort_step(), None);
-        world.send(crate::rows::Event::StopSort);
+        world.send(crate::rows::Event::StopSort { refused: None });
         let current = world.log.current().unwrap().clone();
         assert_eq!(current.words, STOPPED_BACK);
         assert_eq!(current.reply.text(), "1,204 rows · 4 columns");
@@ -1802,7 +1809,7 @@ mod tests {
             2.0,
             file().view(),
         );
-        world.send(crate::rows::Event::StopSort);
+        world.send(crate::rows::Event::StopSort { refused: None });
         assert_eq!(world.log.shown(), 1);
         assert_eq!(world.log.current_id(), Some(other));
         let added = world.log.current_of(ALL_ROWS).unwrap();

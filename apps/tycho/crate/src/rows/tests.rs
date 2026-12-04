@@ -57,6 +57,9 @@ pub(super) struct Logged {
     pub(super) rewritten: u32,
 }
 
+/// How the World's controller refuses a state ([`World::refuses`]).
+const REFUSED: &str = "Couldn't go back: a column is gone.";
+
 /// A line saying something was refused: a filter, a sort, a way back.
 pub(super) fn refusal(notice: &Notice) -> bool {
     matches!(
@@ -380,27 +383,40 @@ impl World {
         self.send(Event::Back { entry, rows });
     }
 
+    /// Why the controller would refuse the state of the entry `stop`
+    /// makes current, as the workbench checks a Stop before it sends it
+    /// (`Workbench::falls_back_refused`): tried on a copy of the machine.
+    fn refused(&self, stop: Event) -> Option<String> {
+        let mut ids = self.ids;
+        ids.entry = self.log.len() as EntryId;
+        let back_to = self
+            .machine
+            .clone()
+            .handle(stop, &mut ids)
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Controller { back_to, .. } => back_to,
+                _ => None,
+            })?;
+        let state = self.log[back_to as usize].state.clone();
+        (state.is_some() && state == self.refuses).then(|| REFUSED.to_owned())
+    }
+
     /// A filter's row's Stop, as the workbench sends it: checked first
     /// against a state the controller would refuse.
     fn stop_filter(&mut self, column: &str) {
         let filter = filter(column);
-        let refused = self
-            .machine
-            .filter_step(&filter)
-            .and_then(|step| step.back_to)
-            .and_then(|entry| self.log[entry as usize].state.clone())
-            .filter(|state| self.refuses.as_ref() == Some(state));
-        match refused {
-            Some(_) => self.send(Event::StopBuild {
-                refused: Some("Couldn't go back: a column is gone.".into()),
-            }),
-            None => self.send(Event::StopFilter { filter }),
-        };
+        let refused = self.refused(Event::StopFilter {
+            filter: filter.clone(),
+            refused: None,
+        });
+        self.send(Event::StopFilter { filter, refused });
     }
 
     /// The sort's Stop, as the workbench sends it: asked of the machine
-    /// first, and the visitor's own step where it would end none. That
-    /// step's entry.
+    /// first, and the visitor's own step where it would end none; else
+    /// checked against a state the controller would refuse. That step's
+    /// entry.
     fn stop_sort(&mut self) -> Option<EntryId> {
         match self.machine.sort_step() {
             Some(sort) => {
@@ -411,7 +427,8 @@ impl World {
                 Some(self.step(rows))
             }
             None => {
-                self.send(Event::StopSort);
+                let refused = self.refused(Event::StopSort { refused: None });
+                self.send(Event::StopSort { refused });
                 None
             }
         }
@@ -701,7 +718,7 @@ fn case_8_a_step_between_two_filters() {
 }
 
 #[test]
-fn case_9_a_build_with_only_later_steps_says_no_going_back() {
+fn case_9_a_stop_with_the_visitors_own_step_waiting_behind_a_later_one() {
     let mut world = World::file();
     let a = world.step(rows(&["A"], None));
     let hide = world.step(rows(&["A"], None));
@@ -1167,7 +1184,7 @@ fn a_view_a_task_makes_builds_once_its_rows_are_in() {
     // Its reply is its task's.
     assert_eq!(*world.reply(0), Reply::None);
 
-    world.send(Event::Made);
+    world.send(Event::Made { count: None });
     assert_eq!(world.building(), Some(vec![filter("count")]));
     world.index_in(3);
     assert_eq!(world.table, rows(&["count"], None));
@@ -1406,7 +1423,7 @@ fn a_sorts_stop_over_a_going_back_and_a_sort_typed_after_builds_nothing() {
     world.undo();
     let sort_c = world.step(rows(&[], Some("c")));
 
-    let effects = world.send(Event::StopSort);
+    let effects = world.send(Event::StopSort { refused: None });
     // c's step stopped, and the going back with it: sort b stays, and no
     // copy of a is started where one was just stopped.
     assert!(world.stopped(sort_c));
@@ -1701,10 +1718,11 @@ fn only_the_visitors_action_that_meets_something_clears_a_refusals_line() {
         sort: None,
         pressed: true,
     });
-    world.send(Event::StopSort);
+    world.send(Event::StopSort { refused: None });
     world.send(Event::StopBuild { refused: None });
     world.send(Event::StopFilter {
         filter: filter("A"),
+        refused: None,
     });
     assert_eq!(world.line, refused);
     world.send(Event::Arrow {
@@ -1728,4 +1746,249 @@ fn the_way_back_clears_a_refused_way_backs_line() {
     world.back(0);
     assert_eq!(world.line, None);
     assert_ne!(world.current, Some(b_and_c));
+}
+
+// What the review of the machine's contract found (2026-12-04): every
+// Stop checked as the others are, a task's rows' count the machine's, and
+// a state refused as the log falls back said by the machine.
+
+#[test]
+fn a_sorts_stop_whose_way_back_is_refused_stops_the_whole_build() {
+    let mut world = World::file();
+    let b = world.step(rows(&["B"], None));
+    let sorted = world.step(rows(&["B"], Some("s")));
+    world.index_in(10);
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+    // The sort's Stop alone would make B's step current again, whose state
+    // the controller would refuse.
+    world.refuses = Some(rows(&["B"], None));
+
+    world.stop_sort();
+    // The whole build stopped in its place, as one filter's Stop does:
+    // both steps, the rows on screen kept, the refusal said.
+    assert!(world.stopped(b));
+    assert!(world.stopped(sorted));
+    assert_eq!(world.controller, Rows::default());
+    assert_eq!(world.table, Rows::default());
+    assert!(world.running.is_empty());
+    assert_eq!(world.line, Some(Notice::Back(REFUSED.into())));
+}
+
+#[test]
+fn a_sorts_stop_whose_way_back_is_taken_stops_the_sort_alone() {
+    // As above, with nothing refused: the sort's step alone stops, and B's
+    // rows come.
+    let mut world = World::file();
+    let b = world.step(rows(&["B"], None));
+    let sorted = world.step(rows(&["B"], Some("s")));
+    world.index_in(10);
+
+    world.stop_sort();
+    assert!(world.stopped(sorted));
+    assert!(world.counted(b, Some(10)));
+    assert_eq!(world.table, rows(&["B"], None));
+    assert_eq!(world.line, None);
+}
+
+#[test]
+fn a_view_a_task_makes_counts_the_rows_it_was_made_with() {
+    // Every group's rows: their index is the task's, so the machine knows
+    // their count only as it's told.
+    let mut world = World::view(true, true, Rows::default());
+    world.send(Event::Made { count: Some(700) });
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+    // A step that changes no rows, and a sort over the rows on screen:
+    // each counted with the task's rows.
+    let hide = world.step(Rows::default());
+    assert!(world.counted(hide, Some(700)));
+    let sorted = world.step(rows(&[], Some("s")));
+    world.copy_in();
+    assert!(world.counted(sorted, Some(700)));
+}
+
+#[test]
+fn a_state_refused_as_the_log_falls_back_is_said_held_while_parked() {
+    let mut world = World::file();
+    world.send(Event::BackRefused {
+        why: REFUSED.into(),
+    });
+    assert_eq!(world.line, Some(Notice::Back(REFUSED.into())));
+
+    // Parked: held until it's shown, as every line about its rows is.
+    let mut world = World::file();
+    world.send(Event::Parked);
+    world.send(Event::BackRefused {
+        why: REFUSED.into(),
+    });
+    assert!(world.notices.is_empty());
+    world.send(Event::Shown);
+    assert_eq!(world.line, Some(Notice::Back(REFUSED.into())));
+}
+
+#[test]
+fn a_sorts_stop_takes_what_its_action_added_from_the_steps_after() {
+    // From the model test (seed 36900): an action adding a filter and
+    // setting the sort, the same action again (a step that changes no
+    // rows), the filter's index in. The sort's Stop says the action
+    // stopped, whole: the step after it keeps its step over the rows on
+    // screen, never the filter of a step said stopped.
+    let mut world = World::file();
+    let action = world.step(rows(&["Z"], Some("s")));
+    let again = world.step(rows(&["Z"], Some("s")));
+    world.index_in(0);
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+
+    world.stop_sort();
+    assert!(world.stopped(action));
+    assert_eq!(world.controller, Rows::default());
+    assert_eq!(world.table, Rows::default());
+    assert!(world.running.is_empty());
+    assert!(world.counted(again, None));
+}
+
+#[test]
+fn a_sorts_stop_gives_the_steps_after_what_its_action_cleared() {
+    // An action clearing the filter on screen and setting the sort, then a
+    // step that changes no rows: the sort's Stop gives that step the
+    // filter back, the rows on screen.
+    let mut world = World::file();
+    world.step(rows(&["A"], None));
+    world.index_in(10);
+    let action = world.step(rows(&[], Some("s")));
+    let again = world.step(rows(&[], Some("s")));
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+
+    world.stop_sort();
+    assert!(world.stopped(action));
+    assert_eq!(world.controller, rows(&["A"], None));
+    assert_eq!(world.table, rows(&["A"], None));
+    assert!(world.running.is_empty());
+    assert!(world.counted(again, Some(10)));
+}
+
+#[test]
+fn a_sorts_failure_takes_what_its_action_changed_from_the_steps_after() {
+    // From the model test (seed 40360): an action adding a filter and
+    // setting the sort, then a step that changes no rows (a hide), and the
+    // sort's copy refused. The action fails whole: the step after it keeps
+    // its own step over the rows the action was taken from, never a filter
+    // only the failed step asked.
+    let mut world = World::sorted();
+    let action = world.step(rows(&["B"], Some("x")));
+    let hide = world.step(rows(&["B"], Some("x")));
+    world.index_in(5);
+    world.fail("it needs more memory than is free");
+
+    assert!(matches!(world.reply(action), Reply::Ended(End::Failed(_))));
+    assert_eq!(world.controller, rows(&[], Some("s")));
+    assert_eq!(world.table, rows(&[], Some("s")));
+    assert!(world.running.is_empty());
+    assert_eq!(world.log[hide as usize].state, Some(rows(&[], Some("s"))));
+}
+
+#[test]
+fn a_sorts_failure_keeps_the_steps_after_their_own_filters() {
+    // As above, with a filter typed after the action: it keeps its own
+    // filter over the rows the action was taken from, built again.
+    let mut world = World::sorted();
+    world.step(rows(&["B"], Some("x")));
+    let c = world.step(rows(&["B", "C"], Some("x")));
+    world.index_in(5);
+    world.fail("it needs more memory than is free");
+
+    assert_eq!(world.controller, rows(&["C"], Some("s")));
+    assert_eq!(world.building(), Some(vec![filter("C")]));
+    world.index_in(7);
+    world.copy_in();
+    assert_eq!(world.table, rows(&["C"], Some("s")));
+    assert!(world.counted(c, Some(7)));
+}
+
+impl World {
+    /// From the model test (seed 106887): a hide taken while the way
+    /// back's build runs, the way back elsewhere (the going back it waited
+    /// behind left behind), then the way back on the hide, whose build is
+    /// that going back's now. The hide's entry.
+    fn lone_later() -> (Self, EntryId) {
+        let mut world = World::file();
+        world.step(rows(&["C"], None));
+        world.step(rows(&["C"], None));
+        world.step(rows(&["C", "B"], None));
+        world.fail("the value isn't a number");
+        world.back(0);
+        world.back(2);
+        let hide = world.step(rows(&["C"], None));
+        world.back(1);
+        world.back(hide);
+        assert_eq!(world.machine.stage(), Stage::Index);
+        assert!(
+            world
+                .machine
+                .pending()
+                .all(|waiting| waiting.came == Came::Later)
+        );
+        (world, hide)
+    }
+}
+
+#[test]
+fn a_stop_where_only_a_later_step_gone_back_to_waits_stops_going_back() {
+    let (mut world, hide) = World::lone_later();
+    world.send(Event::StopBuild { refused: None });
+    // Its build was the going back's: the hide is left as it was, as a
+    // going back is, said never counted, and a step says the going back
+    // stopped, the rows as they were.
+    assert_eq!(world.stopped_back(), 1);
+    assert!(world.says(hide, Said::GoingBackStopped));
+    assert_eq!(world.log[hide as usize].state, Some(rows(&["C"], None)));
+    assert_eq!(world.controller, Rows::default());
+    assert!(world.running.is_empty());
+    // Its way back tries again.
+    world.back(hide);
+    assert_eq!(world.building(), Some(vec![filter("C")]));
+}
+
+#[test]
+fn a_failure_where_only_a_later_step_gone_back_to_waits_is_a_going_back_refused() {
+    let (mut world, hide) = World::lone_later();
+    world.fail("it needs more memory than is free");
+    // As any going back refused (Q1 of the table): a step names the entry
+    // it couldn't reach, the rows as they were; the hide left as it was.
+    let said = world.log.last().expect("a step");
+    assert_eq!(
+        said.reply,
+        Reply::Added(Added::CouldntGoBack {
+            to: hide,
+            why: "it needs more memory than is free".into()
+        })
+    );
+    assert!(world.says(hide, Said::GoingBackFailed));
+    assert_eq!(world.log[hide as usize].state, Some(rows(&["C"], None)));
+    assert_eq!(world.controller, Rows::default());
+    assert!(world.running.is_empty());
+}
+
+#[test]
+fn a_sorts_failure_gives_the_steps_after_the_filters_on_screen_in_their_order() {
+    // From the code review of the fix above: the rows on screen are
+    // [N, B]; a step clearing N waits; an action clears B, adds C, and
+    // sets the sort; steps after it add N, then B. The sort's copy fails:
+    // the last step's own filters, without C, are the ones on screen, in
+    // the screen's order, so nothing is built and it's counted.
+    let mut world = World::file();
+    world.step(rows(&["N"], None));
+    world.index_in(10);
+    world.step(rows(&["N", "B"], None));
+    world.index_in(5);
+    world.step(rows(&["B"], None));
+    world.step(rows(&["C"], Some("s")));
+    world.step(rows(&["C", "N"], Some("s")));
+    let last = world.step(rows(&["C", "N", "B"], Some("s")));
+    world.index_in(5);
+    world.fail("it needs more memory than is free");
+
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+    assert_eq!(world.controller, rows(&["N", "B"], None));
+    assert!(world.running.is_empty());
+    assert!(world.counted(last, Some(5)));
 }

@@ -52,13 +52,18 @@
 //!   an earlier step or the view's opening set adds "Couldn't keep the
 //!   sort by *column*: *why*. The rows are unsorted" (filtered or not; the
 //!   opening keeps its sort, for the way back to ask again). A step that
-//!   itself set the sort fails, and what the entry left current asks is
+//!   itself set the sort fails, whole: the steps after it lose what it
+//!   changed of the filters too (what it added goes, what it cleared comes
+//!   back), keeping their own, and what the entry left current asks is
 //!   asked again: a duplicate whose own sort is refused goes back to its
 //!   opening's.
 //! - **Stop of the build** ends every waiting step, stopped; nothing is built
 //!   again. A view still counting its first rows closes.
 //! - **Stop of the sort:** the step that set it is said stopped, those after
-//!   keep theirs over the sort on screen. Where no waiting step set it, the
+//!   keep theirs over the sort on screen. Where that step changed the
+//!   filters too and a step after it waits that sets no sort, the whole
+//!   build stops instead: the action goes back whole, and the steps after
+//!   it never keep a filter it brought, nor lose one it cleared. Where no waiting step set it, the
 //!   workbench sends "Clear the sort" (or the sort on screen) as a step in
 //!   its place ([`Machine::sort_step`]): every Stop that meets something
 //!   leaves an answer in the log. An arrow's says nothing.
@@ -67,7 +72,18 @@
 //!   rows that keep one: every row, through its sort's copy where sorted).
 //!   The whole build stops instead where no pending step added it, its step
 //!   opened the view or did more than add, or the rest are on screen
-//!   ([`Machine::filter_step`] says which).
+//!   (`Machine::filter_step` says which).
+//! - **A Stop whose way back the controller would refuse** (each Stop's
+//!   `refused`: the holder tries the Stop on a copy first, and the
+//!   controller won't take the state of the entry it makes current): the
+//!   whole build stops in its place, the refusal said, as a way back
+//!   refused. The build's Stop, the sort's, and one filter's alike.
+//! - **A state the controller refused as the log fell back to it**
+//!   (`BackRefused`: a failure's, which nothing checks first, or a Stop's
+//!   whose whole build falls back there too): it took the rows, and the
+//!   refusal is said as a way back refused.
+//! - **The rows a task makes are in** (`Made`): their count is the rows on
+//!   screen's from then.
 //! - **Parked, shown:** the same transitions; a parked view holds the
 //!   notice's lines until it's shown and starts no build until then. Its
 //!   rows land on its table as they come in.
@@ -84,7 +100,12 @@
 //! as they were" (rewritten, not added again, if refused again). A step
 //! saying something couldn't be had is taken from the entry before the one
 //! refused (from nothing, for a view's opening), so `undo` from it always
-//! moves back.
+//! moves back. Where only later steps wait (the going back they waited
+//! behind left behind by the way back elsewhere, then the way back on one
+//! of them), their build is that going back's: the step gone back to is
+//! left as it was, as a going back is, its reply "Not counted: going back
+//! to it stopped" (or "couldn't go back to it", with the failure's step),
+//! and the steps under it are kept over the rows on screen.
 //!
 //! **The notice's lines:** a refusal's (a filter's, a sort's, a way back's)
 //! stays until the visitor's next action on the view shown: each of their
@@ -103,8 +124,10 @@
 //!
 //! **What never reaches it:** anything a source refuses before a build is
 //! asked (filters that don't compile, a file still loading or that can't
-//! be sorted, a state the controller won't restore) is checked by the
-//! workbench first and refuses the whole action.
+//! be sorted) is checked by the workbench first and refuses the whole
+//! action; so is `undo` or the way back to a state the controller won't
+//! restore. A state it won't restore as the log falls back (a Stop's, a
+//! failure's) reaches it: `refused` on each Stop, and `BackRefused`.
 //!
 //! **A new way the rows change** (a kind of build, of refusal, of view) is
 //! an event or an effect here, its rule written above and its case in
@@ -205,6 +228,12 @@ pub enum Said {
     NotCounted,
     /// "Not counted: its view closed first."
     Closed,
+    /// "Not counted: going back to it stopped." A later step the way back
+    /// went to, left as it was when that going back's build stopped.
+    GoingBackStopped,
+    /// "Not counted: couldn't go back to it." The same, the build failed
+    /// or refused.
+    GoingBackFailed,
 }
 
 /// How an entry ended without its rows.
@@ -296,17 +325,26 @@ pub enum Event {
     CopyIn { job: JobId },
     /// A job failed, or was refused as it was asked or at its admission.
     Failed { job: JobId, why: String },
-    /// Stop of the filter's build (its task, its chip's ×). `refused`: a
-    /// way back the controller would refuse, which made one filter's Stop
-    /// this one; said in the notice.
+    /// Stop of the filter's build (its task, its chip's ×). `refused`, on
+    /// every Stop: the controller would refuse the state of the entry the
+    /// Stop makes current, in these words (the holder tries the Stop on a
+    /// copy first); the whole build stops in its place, the refusal said.
     StopBuild { refused: Option<String> },
     /// Stop of the sort (its task, its chip's ×).
-    StopSort,
+    StopSort { refused: Option<String> },
     /// Stop of one filter (its row's ×).
-    StopFilter { filter: Filter },
+    StopFilter {
+        filter: Filter,
+        refused: Option<String>,
+    },
     /// The rows a task makes for the view are in (a grouping's table, every
-    /// group's rows' index): it may build from now on.
-    Made,
+    /// group's rows' index), `count` of them (none: every row of its
+    /// source): it may build from now on.
+    Made { count: Option<u64> },
+    /// The controller refused the state of the entry the log fell back to
+    /// (an [`Effect::Controller`]'s `back_to`), in these words: it took the
+    /// rows, the rest of its state stayed.
+    BackRefused { why: String },
     /// Another view is shown in its place.
     Parked,
     /// It is shown again.
@@ -399,12 +437,9 @@ pub struct Waiting<'a> {
 
 /// The step one filter's Stop would take out ([`Machine::filter_step`]).
 #[derive(Debug, Clone, PartialEq)]
-pub struct FilterStep {
+struct FilterStep {
     /// The step that added the filter.
-    pub entry: EntryId,
-    /// It is the current entry: the one it was taken from would be current
-    /// again, its state the controller's to take.
-    pub back_to: Option<EntryId>,
+    entry: EntryId,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -425,6 +460,26 @@ struct Pending {
     /// Its reply is a task's (a view whose rows a task makes): none is
     /// written for it here.
     quiet: bool,
+}
+
+impl Pending {
+    /// `filters`, a later step's, without what this step changed of them:
+    /// the filters before it that are still there or that it cleared, in
+    /// their order, then those added since that it didn't add.
+    fn without(&self, filters: &[Filter]) -> Vec<Filter> {
+        let before = &self.before.filters;
+        let cleared = |kept: &Filter| !self.rows.filters.contains(kept);
+        before
+            .iter()
+            .filter(|kept| filters.contains(kept) || cleared(kept))
+            .chain(
+                filters
+                    .iter()
+                    .filter(|added| !before.contains(added) && !self.added.contains(added)),
+            )
+            .cloned()
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -640,7 +695,7 @@ impl Machine {
     /// waiting step that added `filter` and did nothing else, where the
     /// filters left aren't the rows on screen. None: the whole build stops
     /// instead ([`Event::StopBuild`]), or nothing waits for `filter`.
-    pub fn filter_step(&self, filter: &Filter) -> Option<FilterStep> {
+    fn filter_step(&self, filter: &Filter) -> Option<FilterStep> {
         if !self.filter_waits(filter) {
             return None;
         }
@@ -663,12 +718,7 @@ impl Machine {
             .filter(|kept| !adder.added.contains(kept))
             .collect();
         let on_screen = !self.unbuilt && rest.iter().copied().eq(self.shown.filters.iter());
-        (alone && !on_screen).then(|| FilterStep {
-            entry: adder.id,
-            back_to: (self.current == Some(adder.id))
-                .then_some(adder.from)
-                .flatten(),
-        })
+        (alone && !on_screen).then_some(FilterStep { entry: adder.id })
     }
 
     /// The step a sort's Stop is, where it would end none: no waiting
@@ -737,8 +787,8 @@ impl Machine {
             Event::Step { .. } | Event::Back { .. } => true,
             Event::Arrow { sort, pressed } => *pressed && *sort != self.asked.sort,
             Event::StopBuild { .. } => matches!(self.stage(), Stage::Index | Stage::RowsCopy),
-            Event::StopSort => matches!(self.stage(), Stage::RowsCopy | Stage::SortCopy),
-            Event::StopFilter { filter } => self.filter_waits(filter),
+            Event::StopSort { .. } => matches!(self.stage(), Stage::RowsCopy | Stage::SortCopy),
+            Event::StopFilter { filter, .. } => self.filter_waits(filter),
             _ => false,
         };
         if acted && !self.parked {
@@ -754,29 +804,30 @@ impl Machine {
             Event::Failed { job, why } => self.failed(job, why, &mut out),
             Event::StopBuild { refused } => {
                 if matches!(self.stage(), Stage::Index | Stage::RowsCopy) {
-                    if let Some(why) = refused {
-                        // Always said: where the Stop closes the view, on
-                        // the view shown in its place, so never held.
-                        if self.opening_waits() {
-                            out.push(Effect::Notice(Notice::Back(why)));
-                        } else {
-                            self.notice(Notice::Back(why), &mut out);
-                        }
-                    }
-                    self.stop_build(&mut out);
+                    self.stop_whole(refused, &mut out);
                 }
             }
-            Event::StopSort => {
+            Event::StopSort { refused } => {
                 if matches!(self.stage(), Stage::RowsCopy | Stage::SortCopy) {
-                    self.stop_sort(&mut out);
+                    match refused {
+                        Some(why) => self.stop_whole(Some(why), &mut out),
+                        None => self.stop_sort(&mut out),
+                    }
                 }
             }
-            Event::StopFilter { filter } => self.stop_filter(&filter, &mut out),
-            Event::Made => {
-                self.making = false;
+            Event::StopFilter { filter, refused } => match refused {
+                Some(why) if self.filter_waits(&filter) => self.stop_whole(Some(why), &mut out),
+                _ => self.stop_filter(&filter, &mut out),
+            },
+            Event::Made { count } => {
+                // The rows on screen are the task's: their count with them.
+                if std::mem::take(&mut self.making) {
+                    self.count = count;
+                }
                 self.unbuilt = false;
                 self.plan(&mut out);
             }
+            Event::BackRefused { why } => self.notice(Notice::Back(why), &mut out),
             Event::Parked => self.parked = true,
             Event::Shown => {
                 self.parked = false;
@@ -1140,7 +1191,7 @@ impl Machine {
         self.notice(Notice::CouldntFilter(why.clone()), out);
         let own = waiting.iter().any(|(_, came)| *came == Came::Own);
         let back = waiting.iter().any(|(_, came)| *came == Came::Back);
-        if back && !own {
+        if (back || self.lone_later().is_some()) && !own {
             self.back_refused(why, out);
         } else {
             for &(id, came) in &waiting {
@@ -1183,7 +1234,7 @@ impl Machine {
         let back = waiting
             .iter()
             .any(|&index| self.pending[index].came == Came::Back);
-        if back && !own {
+        if (back || self.lone_later().is_some()) && !own {
             self.back_refused(why, out);
             return self.plan(out);
         }
@@ -1196,15 +1247,23 @@ impl Machine {
             (Some(at), _) => {
                 let asker = &self.pending[waiting[at]];
                 let (id, before) = (asker.id, asker.before.sort.clone());
-                // Those after it keep their steps over the sort before it.
-                let after: Vec<EntryId> = waiting[..at]
+                // Those after it keep their steps over the rows before it:
+                // its sort goes, and what it changed of the filters.
+                let after: Vec<(EntryId, Rows)> = waiting[..at]
                     .iter()
                     .map(|&index| &self.pending[index])
-                    .filter(|entry| entry.rows.sort.as_ref() == Some(&sort))
-                    .map(|entry| entry.id)
+                    .map(|entry| {
+                        let sort = if entry.rows.sort.as_ref() == Some(&sort) {
+                            before.clone()
+                        } else {
+                            entry.rows.sort.clone()
+                        };
+                        let filters = self.on_screen_order(asker.without(&entry.rows.filters));
+                        (entry.id, Rows { filters, sort })
+                    })
                     .collect();
-                for entry in after {
-                    self.resort(entry, before.clone(), out);
+                for (entry, rows) in after {
+                    self.rebase(entry, rows, out);
                 }
                 self.end(id, End::Failed(why), out);
                 self.follow(out);
@@ -1268,15 +1327,31 @@ impl Machine {
             .into_iter()
             .map(|index| (self.pending[index].id, self.pending[index].came))
             .collect();
-        let Some(&(to, _)) = waiting.iter().find(|(_, came)| *came == Came::Back) else {
+        // The entry gone back to: a going back, or the later step the way
+        // back went to where only later steps wait.
+        let lone = self.lone_later();
+        let Some(to) = waiting
+            .iter()
+            .find(|(_, came)| *came == Came::Back)
+            .map(|&(id, _)| id)
+            .or(lone)
+        else {
             return;
         };
         for &(id, came) in &waiting {
-            if came == Came::Later {
+            if came == Came::Later && id != to {
                 self.rebase(id, self.shown.clone(), out);
             }
         }
         self.pending.retain(|entry| entry.id != to);
+        // Left as it was, as a going back is; a later step's reply, which
+        // said it was counting, says why it never will.
+        if lone == Some(to) {
+            out.push(Effect::Says {
+                entry: to,
+                said: Said::GoingBackFailed,
+            });
+        }
         self.give_up(out);
         self.drop_in_hand(out);
         self.logged = self.shown.clone();
@@ -1314,6 +1389,22 @@ impl Machine {
 
     // The Stops.
 
+    /// Stop of the whole build, a way back the controller would refuse
+    /// said first: any Stop whose own would make that state current comes
+    /// here in its place.
+    fn stop_whole(&mut self, refused: Option<String>, out: &mut Vec<Effect>) {
+        if let Some(why) = refused {
+            // Always said: where the Stop closes the view, on the view
+            // shown in its place, so never held.
+            if self.opening_waits() {
+                out.push(Effect::Notice(Notice::Back(why)));
+            } else {
+                self.notice(Notice::Back(why), out);
+            }
+        }
+        self.stop_build(out);
+    }
+
     /// Stop of the whole build: every waiting step ends, and the rows stay
     /// as they are. A view it opened closes.
     fn stop_build(&mut self, out: &mut Vec<Effect>) {
@@ -1327,22 +1418,33 @@ impl Machine {
             .into_iter()
             .map(|index| (self.pending[index].id, self.pending[index].came))
             .collect();
+        let lone = self.lone_later();
         self.give_up(out);
         self.drop_in_hand(out);
         let own = waiting.iter().any(|(_, came)| *came == Came::Own);
-        let back = waiting.iter().any(|(_, came)| *came == Came::Back);
         for &(id, came) in &waiting {
             match came {
                 Came::Own => self.end(id, End::Stopped, out),
+                // The step the way back went to: left as it was, as a
+                // going back is.
+                Came::Later if Some(id) == lone => {
+                    self.pending.retain(|entry| entry.id != id);
+                    out.push(Effect::Says {
+                        entry: id,
+                        said: Said::GoingBackStopped,
+                    });
+                }
                 Came::Later => self.rebase(id, self.shown.clone(), out),
                 // Left as it was.
                 Came::Back => self.pending.retain(|entry| entry.id != id),
                 Came::Opened => {}
             }
         }
-        // Nothing went forward, or the entry left current isn't the rows
-        // on screen: a step says the going back stopped.
-        let stayed = (back && !own) || self.logged != self.shown;
+        // Nothing went forward (no step of the visitor's own waited: a
+        // going back's build, or later steps' whose going back was left
+        // behind), or the entry left current isn't the rows on screen: a
+        // step says the going back stopped.
+        let stayed = (!own && !waiting.is_empty()) || self.logged != self.shown;
         self.arrow = false;
         self.logged = self.shown.clone();
         self.follow(out);
@@ -1396,6 +1498,22 @@ impl Machine {
             && gone_to.as_ref() == Some(&sort)
             && steps[1..].iter().all(sets)
         {
+            return self.stop_build(out);
+        }
+        // A step it ends that changed the filters too, with a step after
+        // it that it doesn't end: the action goes back whole, so that step
+        // would ask other filters than it waits for. The whole build stops.
+        let ends = |index: usize| {
+            let entry = &self.pending[index];
+            entry.came == Came::Own && entry.sorts && entry.rows.sort.is_some()
+        };
+        let kept_over = waiting.iter().enumerate().any(|(at, &index)| {
+            let entry = &self.pending[index];
+            ends(index)
+                && (!entry.added.is_empty() || entry.removes)
+                && waiting[at + 1..].iter().any(|&after| !ends(after))
+        });
+        if kept_over {
             return self.stop_build(out);
         }
         // The sort the first of them started from. The one stopped is
@@ -1503,6 +1621,28 @@ impl Machine {
             at = entry.from;
         }
         found
+    }
+
+    /// `filters` in the order the rows on screen have them, where they're
+    /// the same filters: a list rebuilt from a step's (`Pending::without`)
+    /// compares in order, and the same filters in another order would
+    /// build an index for the rows on screen.
+    fn on_screen_order(&self, filters: Vec<Filter>) -> Vec<Filter> {
+        let shown = &self.shown.filters;
+        let same = filters.len() == shown.len() && filters.iter().all(|kept| shown.contains(kept));
+        if same { shown.clone() } else { filters }
+    }
+
+    /// The later step the way back went to, where only later steps wait:
+    /// the going back they waited behind was left behind by the way back
+    /// elsewhere, so their build is this going back's. Its id.
+    fn lone_later(&self) -> Option<EntryId> {
+        let chain = self.waiting();
+        let lone = chain
+            .iter()
+            .all(|&index| self.pending[index].came == Came::Later);
+        let first = *chain.first()?;
+        lone.then(|| self.pending[first].id)
     }
 
     /// The view's opening is among the waiting steps: a Stop of the build

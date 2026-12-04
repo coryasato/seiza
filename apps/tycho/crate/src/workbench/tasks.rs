@@ -835,9 +835,10 @@ impl Workbench {
                 self.read_stored(view, table, &stored, cx);
                 self.log.settle(entry, reply.clone());
                 self.say_for(ask, "answer", reply.text(), false, cx);
-                // Its rows are in: its own filters and sort, if it has
-                // some, are built from here.
-                self.rows_event(view, crate::rows::Event::Made, cx);
+                // Its rows are in, every group of its table: its own
+                // filters and sort, if it has some, are built from here.
+                let made = crate::rows::Event::Made { count: None };
+                self.rows_event(view, made, cx);
             }
             Ok(Outcome::Filtered(_)) => {}
             Err(why) => self.view_failed(view, entry, ask, "Couldn't group", why, cx),
@@ -911,7 +912,8 @@ impl Workbench {
                     });
                     self.log.settle(entry, reply.clone());
                     self.say_for(ask, "answer", reply.text(), false, cx);
-                    self.rows_event(view, crate::rows::Event::Made, cx);
+                    let made = crate::rows::Event::Made { count: Some(rows) };
+                    self.rows_event(view, made, cx);
                 }
             }
             Ok(Outcome::Stored { .. }) => {}
@@ -977,7 +979,8 @@ impl Workbench {
         self.log.settle(entry, Reply::Answer(words.clone()));
         self.say_for(ask, "answer", words, false, cx);
         // The count's filter it's read through, built from here.
-        self.rows_event(view, crate::rows::Event::Made, cx);
+        let made = crate::rows::Event::Made { count: None };
+        self.rows_event(view, made, cx);
         self.publish_view();
         self.publish_views();
     }
