@@ -738,6 +738,7 @@ impl Log {
                     Said::Closed => Reply::Answer(VIEW_CLOSED.into()),
                     Said::GoingBackStopped => Reply::Answer(BACK_STOPPED.into()),
                     Said::GoingBackFailed => Reply::Answer(BACK_FAILED.into()),
+                    Said::Unmade => Reply::Answer(UNMADE.into()),
                 };
                 self.settle(*entry, reply);
             }
@@ -1112,6 +1113,9 @@ fn blocks(old: &[usize], new: &[usize]) -> Vec<(usize, usize)> {
 pub const STOPPED_BACK: &str = "Stopped going back: the rows stayed as they were";
 /// The reply of a step still counting when its view closed.
 pub const VIEW_CLOSED: &str = "Not counted: its view closed first.";
+/// A step's reply on a view whose task couldn't make its rows: nothing was
+/// counted, so no number is said.
+pub const UNMADE: &str = "Not counted: this view's rows couldn't be made.";
 /// The reply of a step the way back went to, counting, when that going
 /// back's build was stopped: left as it was, its way back tries again.
 pub const BACK_STOPPED: &str = "Not counted: going back to it stopped.";

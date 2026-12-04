@@ -84,6 +84,15 @@
 //!   refusal is said as a way back refused.
 //! - **The rows a task makes are in** (`Made`): their count is the rows on
 //!   screen's from then.
+//! - **The task making them failed** (`Unmade`): the view has no rows, and
+//!   never will. Its opening's reply is the task's, as `Made`'s is; an
+//!   arrow pressed meanwhile goes, its sort never had; a step taken
+//!   meanwhile is said not counted ("this view's rows couldn't be made"),
+//!   never a count. From then nothing is built: an arrow does nothing,
+//!   whatever a step asks is said not counted at once, and `undo` and the
+//!   way back answer nothing, so every entry keeps its reply, the opening
+//!   its task's error. A task answers once: whichever comes first is its
+//!   answer, and the other changes nothing.
 //! - **Parked, shown:** the same transitions; a parked view holds the
 //!   notice's lines until it's shown and starts no build until then. Its
 //!   rows land on its table as they come in.
@@ -234,6 +243,9 @@ pub enum Said {
     /// "Not counted: couldn't go back to it." The same, the build failed
     /// or refused.
     GoingBackFailed,
+    /// "Not counted: this view's rows couldn't be made." A step on a view
+    /// whose task failed: nothing was counted, so no number is said.
+    Unmade,
 }
 
 /// How an entry ended without its rows.
@@ -341,6 +353,10 @@ pub enum Event {
     /// group's rows' index), `count` of them (none: every row of its
     /// source): it may build from now on.
     Made { count: Option<u64> },
+    /// The task making the view's rows failed or was refused: it has
+    /// none, and never will. Its opening's reply is the task's, as
+    /// `Made`'s is.
+    Unmade,
     /// The controller refused the state of the entry the log fell back to
     /// (an [`Effect::Controller`]'s `back_to`), in these words: it took the
     /// rows, the rest of its state stayed.
@@ -534,6 +550,9 @@ pub struct Machine {
     conditioned: bool,
     /// A task still makes its rows: it starts no build.
     making: bool,
+    /// The task that made its rows failed: it has none, and builds
+    /// nothing.
+    unmade: bool,
     /// Not shown: it starts no build, and its notice's lines wait in
     /// `held`.
     parked: bool,
@@ -586,6 +605,7 @@ impl Machine {
             refusal: None,
             conditioned: false,
             making: false,
+            unmade: false,
             parked: false,
             held: Vec::new(),
             closed: false,
@@ -674,6 +694,22 @@ impl Machine {
         } else {
             Stage::Index
         }
+    }
+
+    /// What a step answered with the rows on screen says: their count, or
+    /// on a view whose task made none, that nothing was counted.
+    fn on_screen(&self) -> Said {
+        if self.unmade {
+            Said::Unmade
+        } else {
+            Said::Rows(self.count)
+        }
+    }
+
+    /// Whether the rows on screen are those the filters asked, so their
+    /// table's count is the view's, whatever their sort waits for.
+    pub fn count_known(&self) -> bool {
+        matches!(self.stage(), Stage::AtRest | Stage::SortCopy)
     }
 
     /// Whether the sort asked waits for its copy: the sort's chip waits.
@@ -785,7 +821,7 @@ impl Machine {
         // line already seen goes.
         let acted = match &event {
             Event::Step { .. } | Event::Back { .. } => true,
-            Event::Arrow { sort, pressed } => *pressed && *sort != self.asked.sort,
+            Event::Arrow { sort, pressed } => *pressed && *sort != self.asked.sort && !self.unmade,
             Event::StopBuild { .. } => matches!(self.stage(), Stage::Index | Stage::RowsCopy),
             Event::StopSort { .. } => matches!(self.stage(), Stage::RowsCopy | Stage::SortCopy),
             Event::StopFilter { filter, .. } => self.filter_waits(filter),
@@ -827,6 +863,11 @@ impl Machine {
                 self.unbuilt = false;
                 self.plan(&mut out);
             }
+            Event::Unmade => {
+                if std::mem::take(&mut self.making) {
+                    self.unmade(&mut out);
+                }
+            }
             Event::BackRefused { why } => self.notice(Notice::Back(why), &mut out),
             Event::Parked => self.parked = true,
             Event::Shown => {
@@ -865,7 +906,7 @@ impl Machine {
         } else if !self.making {
             out.push(Effect::Says {
                 entry,
-                said: Said::Rows(self.count),
+                said: self.on_screen(),
             });
         }
         self.asked = rows;
@@ -891,7 +932,7 @@ impl Machine {
         if came == Came::Later && self.stage() == Stage::AtRest {
             out.push(Effect::Says {
                 entry,
-                said: Said::Rows(self.count),
+                said: self.on_screen(),
             });
             return;
         }
@@ -920,7 +961,8 @@ impl Machine {
     }
 
     fn arrow_pressed(&mut self, sort: Option<SortView>, out: &mut Vec<Effect>) {
-        if sort == self.asked.sort {
+        // No rows to sort.
+        if sort == self.asked.sort || self.unmade {
             return;
         }
         self.refusal = None;
@@ -957,6 +999,9 @@ impl Machine {
         match self.pending.iter_mut().find(|waiting| waiting.id == entry) {
             // Still pending: it keeps how it came.
             Some(waiting) => waiting.rows = rows.clone(),
+            // A view whose task made no rows counts nothing: the entry
+            // keeps its reply, the opening its task's error.
+            None if self.unmade => {}
             None if rows != self.shown || self.unbuilt => self.pending.push(Pending {
                 id: entry,
                 rows: rows.clone(),
@@ -1007,6 +1052,24 @@ impl Machine {
         }
     }
 
+    /// The task making its rows failed: none are on screen, nor ever will
+    /// be. The opening's reply is the task's; an arrow pressed meanwhile
+    /// goes, its sort never had; the steps taken meanwhile are said not
+    /// counted.
+    fn unmade(&mut self, out: &mut Vec<Effect>) {
+        self.unmade = true;
+        self.unbuilt = false;
+        self.pending.retain(|entry| !entry.quiet);
+        if std::mem::take(&mut self.arrow) {
+            self.asked = self.logged.clone();
+            out.push(Effect::Controller {
+                rows: self.asked.clone(),
+                back_to: None,
+            });
+        }
+        self.plan(out);
+    }
+
     fn failed(&mut self, id: JobId, why: String, out: &mut Vec<Effect>) {
         let Some(job) = self.job.take_if(|job| job.id == id) else {
             return;
@@ -1023,6 +1086,13 @@ impl Machine {
     /// it.
     fn plan(&mut self, out: &mut Vec<Effect>) {
         if self.closed {
+            return;
+        }
+        // 0. A view whose task made no rows has none whatever is asked:
+        // nothing is built, every step said not counted at once.
+        if self.unmade {
+            self.shown = self.asked.clone();
+            self.settle(out);
             return;
         }
         // 1. What's asked is what's shown: nothing is built.
@@ -1147,7 +1217,7 @@ impl Machine {
     fn settle(&mut self, out: &mut Vec<Effect>) {
         for entry in std::mem::take(&mut self.pending) {
             let said = if entry.rows.filters == self.shown.filters {
-                Said::Rows(self.count)
+                self.on_screen()
             } else if entry.came == Came::Back {
                 continue;
             } else {
@@ -1789,6 +1859,7 @@ impl Machine {
     /// keeps the reply it has.
     fn say(&mut self, out: &mut Vec<Effect>) {
         let settled = self.settled();
+        let on_screen = self.on_screen();
         for entry in &mut self.pending {
             if entry.came == Came::Back || entry.quiet {
                 continue;
@@ -1796,7 +1867,7 @@ impl Machine {
             let said = if entry.rows.filters != self.asked.filters {
                 Said::NotCounted
             } else if settled {
-                Said::Rows(self.count)
+                on_screen.clone()
             } else {
                 Said::Counting
             };

@@ -204,10 +204,11 @@ impl Workbench {
                 let Some((table, controller)) = self.view_parts(view.id) else {
                     continue;
                 };
-                // Counted once its table draws the rows it asks.
+                // Counted once its table draws the rows its filters ask,
+                // whatever its sort waits for.
                 let counted = self
                     .machine(view.id)
-                    .is_some_and(|machine| machine.stage() == crate::rows::Stage::AtRest)
+                    .is_some_and(crate::rows::Machine::count_known)
                     .then(|| table.read(cx).rows());
                 let own = controller.filters().len();
                 match controller.of() {

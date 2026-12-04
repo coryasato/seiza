@@ -87,6 +87,8 @@ enum Do {
     Open(bool, bool, Option<&'static str>, Option<&'static str>),
     /// The rows a task makes for the view are in.
     Made(usize),
+    /// The task making the view's rows failed.
+    Unmade(usize),
     Park(usize),
     Show(usize),
     Close(usize),
@@ -121,6 +123,7 @@ impl Do {
             Do::Refused(..) => "refused",
             Do::Open(..) => "open",
             Do::Made(..) => "made",
+            Do::Unmade(..) => "unmade",
             Do::Park(..) | Do::Away(..) => "park",
             Do::Show(..) | Do::Return(..) => "show",
             Do::Close(..) => "close",
@@ -199,6 +202,10 @@ struct View {
     line: Option<Notice>,
     /// Jobs given up whose answer may still come.
     late: Vec<JobId>,
+    /// A task makes its rows and hasn't answered: the fake engine's, kept
+    /// apart from the machine's `making`, so a task's answer the machine
+    /// never takes in is seen.
+    task: bool,
 }
 
 /// What a run reached.
@@ -224,7 +231,7 @@ struct Tally {
     undone: u64,
 }
 
-const KINDS: [&str; 17] = [
+const KINDS: [&str; 18] = [
     "opened",
     "a step",
     "an arrow",
@@ -242,6 +249,7 @@ const KINDS: [&str; 17] = [
     "closed",
     "replaced",
     "back refused",
+    "unmade",
 ];
 
 impl Tally {
@@ -379,6 +387,7 @@ impl Model {
                 notices: Vec::new(),
                 line: None,
                 late: Vec::new(),
+                task: false,
             }],
             log: vec![Logged {
                 reply: Reply::Said(Said::Rows(None)),
@@ -541,6 +550,12 @@ impl Model {
                 self.apply(Do::Land(view));
             }
         }
+        for (at, view) in self.views.iter().enumerate() {
+            assert!(
+                view.machine.is_closed() || !view.machine.making,
+                "drained: view {at}'s task answered, and its rows still wait for it"
+            );
+        }
         for (id, job) in &self.jobs {
             assert!(
                 job.ran != Ran::Running,
@@ -557,8 +572,10 @@ impl Model {
                 view.machine.stage() == Stage::AtRest,
                 "drained: view {at} isn't at rest"
             );
+            // A view whose task made no rows draws none, whatever it asks.
             assert!(
-                view.table == *view.machine.shown() && view.table == view.controller,
+                view.machine.unmade
+                    || view.table == *view.machine.shown() && view.table == view.controller,
                 "drained: view {at}'s table, rows, and controller differ"
             );
         }
@@ -708,10 +725,16 @@ impl Model {
             Do::Open(conditioned, making, column, sort) => {
                 self.open_view(conditioned, making, column, sort);
             }
+            // A task answers once, made or not.
             Do::Made(view) => {
-                if self.open(view) && self.views[view].machine.making {
+                if self.open(view) && std::mem::take(&mut self.views[view].task) {
                     let count = self.views[view].conditioned.then_some(MADE);
                     self.send(view, Event::Made { count });
+                }
+            }
+            Do::Unmade(view) => {
+                if self.open(view) && std::mem::take(&mut self.views[view].task) {
+                    self.send(view, Event::Unmade);
                 }
             }
             Do::Refused(view) => {
@@ -818,6 +841,7 @@ impl Model {
             notices: Vec::new(),
             line: None,
             late: Vec::new(),
+            task: making,
         });
         self.send(view, Event::Opened { entry, rows });
     }
@@ -1155,6 +1179,7 @@ impl Model {
             Event::Closed => 14,
             Event::Replaced => 15,
             Event::BackRefused { .. } => 16,
+            Event::Unmade => 17,
         };
         self.tally.events += 1;
         if !machine.is_closed() {
@@ -1281,6 +1306,13 @@ impl Model {
                     matches!(said, Said::Rows(_)) || !self.landed[*entry as usize],
                     "a step that landed is said {said:?}: entry {entry}"
                 );
+                // Nothing counted is said so only of a view whose task
+                // made no rows.
+                assert!(
+                    (*said == Said::Unmade) == self.views[at].machine.unmade
+                        || !matches!(said, Said::Rows(_) | Said::Unmade),
+                    "entry {entry} of view {at} is said {said:?}"
+                );
                 write(&mut self.log, &mut self.views[at].current, effect);
                 if let Said::Rows(count) = said {
                     self.counted(at, *entry, *count);
@@ -1376,8 +1408,8 @@ impl Model {
     fn start(&mut self, view: usize, job: JobId, makes: Makes) {
         let machine = &self.views[view].machine;
         assert!(
-            !machine.parked && !machine.making,
-            "view {view} starts a build while it's parked, or before its rows are made"
+            !machine.parked && !machine.making && !machine.unmade,
+            "view {view} starts a build while it's parked, before its rows are made, or with none made"
         );
         assert!(
             !self
@@ -1634,6 +1666,19 @@ impl Model {
                 machine.parked || machine.held().is_empty(),
                 "shown, view {at} holds effects"
             );
+            // A view whose task made no rows is at rest, builds nothing,
+            // and its table reads nothing built.
+            if machine.unmade {
+                let (_, index, copy) = self.drawn(at);
+                assert!(
+                    machine.stage() == Stage::AtRest
+                        && !machine.sort_waits()
+                        && index.is_none()
+                        && copy.is_none(),
+                    "view {at} has no rows made, yet waits or reads a table"
+                );
+                continue;
+            }
             // The table draws what the machine has as shown, through
             // tables built for it.
             let (rows, index, copy) = self.drawn(at);
@@ -1782,7 +1827,8 @@ impl Rng {
             90..=92 => Do::Show(view),
             93 => Do::Refused(view),
             94..=95 => self.open(),
-            96..=97 => Do::Made(view),
+            96 => Do::Made(view),
+            97 => Do::Unmade(view),
             98 => Do::Close(view),
             _ if self.one_in(6) => Do::Replace,
             _ => Do::Show(view),
@@ -1831,8 +1877,12 @@ impl Rng {
         if machine.parked && self.one_in(3) {
             return Do::Show(view);
         }
-        if machine.making && self.one_in(3) {
-            return Do::Made(view);
+        if model.views[view].task && self.one_in(3) {
+            return if self.one_in(3) {
+                Do::Unmade(view)
+            } else {
+                Do::Made(view)
+            };
         }
         if let Some(refusal) = &machine.refusal
             && self.one_in(2)

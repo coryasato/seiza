@@ -123,6 +123,9 @@ fn number(value: seiza_duckdb::arrow::Value<'_>) -> Option<f64> {
 
 /// Why a stored table being made isn't filtered or sorted yet.
 pub const MAKING: &str = "The groups are still being read: filter and sort them once they're in";
+/// Why a view whose rows couldn't be made isn't sorted (its controller's
+/// `unsortable`, said as "Couldn't sort: …").
+pub const UNMADE: &str = "this view's rows couldn't be made";
 
 impl Stored {
     fn page_sql(&self, rows: Range<u64>) -> String {

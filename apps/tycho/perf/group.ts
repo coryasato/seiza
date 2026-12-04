@@ -30,7 +30,8 @@
 //    lowered (`?peak_line_mib=`, `crate/src/peak.rs`' `line`): at 2 MiB,
 //    `group orbit` refused, its count "Groups couldn't be made"; at 96 MiB,
 //    the grouping built and its "Show all rows" refused, its count "Rows
-//    couldn't be made"; each its error, in Tycho's words, on its row.
+//    couldn't be made"; each its error, in Tycho's words, on its row, and
+//    no header of it drawing a sort arrow (the layout's `arrow`).
 // At 390×760 with touch: a grouping typed, and the views from the top
 // bar's button, both listed.
 // No console errors.
@@ -72,7 +73,7 @@ interface Layout {
   left: number;
   top: number;
   rowHeight: number;
-  columns: { name: string; x: number; width: number }[];
+  columns: { name: string; x: number; width: number; arrow?: unknown }[];
 }
 type CheckGlobal = {
   __tychoView?: { source: { name: string }; columns: { name: string }[]; filters?: { column: string; op: string }[] } | null;
@@ -458,6 +459,10 @@ async function failedCount(page: Page, check: Check, what: string, words: string
     !!failed?.error && /needs about [\d,]+ MiB of DuckDB's memory while it builds/.test(failed.error) && count === words,
     `"${failed?.name}": ${failed?.error ?? 'no error'}; the count "${count ?? (await text(page, '#toolbar [data-count]'))}"`,
   );
+  // No rows to sort: no header draws an arrow, so no press does nothing.
+  const arrows = (page: Page) => page.evaluate(() => ((globalThis as CheckGlobal).__tychoTableLayout?.columns ?? []).filter((column) => column.arrow).map((column) => column.name));
+  const left = await until(page, arrows, (names) => names.length === 0);
+  check(`${what} refused at its admission draws no sort arrow`, left.length === 0, left.length ? `arrows on ${left.join(', ')}` : 'none');
 }
 
 /** Under the peak's line lowered to 2 MiB (`?peak_line_mib=`, `peak.rs`'

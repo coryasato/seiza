@@ -70,9 +70,10 @@
 //   go back to …: …. The rows stayed as they were"), `undo` from it going
 //   to the entry before; and a filter cleared under a sort whose copy of
 //   every row is refused ("Couldn't keep the sort by …: …. The rows are
-//   unsorted"), `undo` from it asking the rows before the clear. (A view's
-//   opening whose sort can't be kept isn't reached: a duplicate reads its
-//   original's copy. The log's native test reads it.)
+//   unsorted"), `undo` from it asking the rows before the clear; then the
+//   invariants read once a run settles, I5's line the lowered one. (A
+//   view's opening whose sort can't be kept isn't reached: a duplicate
+//   reads its original's copy. The log's native test reads it.)
 // - closes: a view closed while its sort builds, while it waits, and while
 //   its shared copy builds for a duplicate; a sorted view's duplicate
 //   parked while its own index builds, holding it with no copy, then shown:
@@ -472,8 +473,9 @@ async function opened(run: Run): Promise<void> {
 /** The invariants read once a run settles, then Close all and I8. */
 /** `parked`: I2's parked sorts required, said and skipped where none was
  *  seen, or not read. `least`: the builds a run must have queued for I1 to
- *  compare. */
-async function verdict(run: Run, parked: boolean | 'if-seen' = false, least = 1): Promise<void> {
+ *  compare. `line`: the peak's line the run's builds were admitted under
+ *  (MiB), a lowered one where `?peak_line_mib=` set it. */
+async function verdict(run: Run, parked: boolean | 'if-seen' = false, least = 1, line = PEAK_LINE_MIB): Promise<void> {
   const { page, check } = run;
   await settle(page);
   const refusals = await landHeld(page);
@@ -484,8 +486,8 @@ async function verdict(run: Run, parked: boolean | 'if-seen' = false, least = 1)
   await checkSizes(page, check);
   const now = await run.watched();
   const peak = now.most >= run.earlier.most ? { ...now, readings: now.readings + run.earlier.readings } : { ...run.earlier, readings: now.readings + run.earlier.readings };
-  check(`I5 DuckDB's counted memory never passed the peak's line (${PEAK_LINE_MIB} MiB)`, peak.readings > 0 && peak.most <= PEAK_LINE_MIB, `at most ${peak.most} MiB, at ${peak.at.toFixed(1)} s, over ${peak.readings} readings`);
-  if (peak.most > PEAK_LINE_MIB) {
+  check(`I5 DuckDB's counted memory never passed the peak's line (${line} MiB)`, peak.readings > 0 && peak.most <= line, `at most ${peak.most} MiB, at ${peak.at.toFixed(1)} s, over ${peak.readings} readings`);
+  if (peak.most > line) {
     // What ran then: each build in flight at the highest, or ended within
     // two seconds before it, with the statement's start.
     for (const call of (await buildLog(page)).filter((call) => call.what.startsWith('CREATE') && call.at <= peak.pageAt && (call.done ?? Infinity) >= peak.pageAt - 2000)) {
@@ -1124,6 +1126,9 @@ async function refusalsScenario(run: Run): Promise<void> {
     await settle(page);
     check('`undo` from that step asks the rows before the clear, their sort with them', (await state()) === SORTED, await state());
     check('no page or console errors under the lowered line', low.errors.length === 0, low.errors.slice(0, 3).join(' | '));
+    // What every scenario's builds leave, read from DuckDB's side: a
+    // refused going back or a sort that couldn't be kept leaves no table.
+    await verdict(low, false, 1, line);
   } finally {
     await page.context().close().catch(() => {});
   }

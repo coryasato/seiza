@@ -861,8 +861,14 @@ impl Controller {
 
     /// The file can't be sorted, and `why`: no header draws an arrow.
     pub fn unsortable(mut self, why: String) -> Self {
-        self.unsortable = Some(why);
+        self.set_unsortable(why);
         self
+    }
+
+    /// The same, of a view already made (one whose rows couldn't be made):
+    /// its table takes it once its columns are given again.
+    pub fn set_unsortable(&mut self, why: String) {
+        self.unsortable = Some(why);
     }
 
     /// The sort as the table's keys.

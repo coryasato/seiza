@@ -60,19 +60,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None open. Next come the two sessions below, the rows' fix-ups first, then the rest of the docs trim, then the roadmap's first item, "When DuckDB runs out".
-
-### Next: the rows' fix-ups (a session, not a milestone)
-
-**Why:** the code review of the docs trim's split (2026-12-04) read M20's commits too and found three faults in them, each checked against the code. Asked by the owner as a session of its own, right after the split, before the docs trim goes on.
-
-**Not in it:** anything the review didn't find; the docs trim's work.
-
-**Done when:**
-- [ ] **1. A view whose task fails is told to its rows' machine.** `Workbench::view_failed` (`crate/src/workbench/tasks.rs`) changes the slot and the log but sends the machine nothing, and only `Event::Made` clears its `making`, so the machine never starts a build for that view again: an arrow pressed on a failed "Show all rows" leaves its sort chip waiting for good, and `undo` there leaves "Counting the rows…" in the log. A task's failure becomes an event (or `Made` with a failure) that ends `making` and answers the opening still pending, its rule in `rows.rs`'s header and its case in `rows/tests.rs` first, then the model test over more seeds (`.claude/rules/tycho/rows.md`).
-- [ ] **2. A view's count is said while its sort's copy builds.** `view_lines` (`crate/src/workbench/viewing.rs`) and the count a grouping expects (`crate/src/workbench/tasks.rs`) read the count only at `Stage::AtRest`, so a view sorting says "not counted yet" though its filters are on screen and its count known. Counted whenever the machine is settled (`AtRest` or `SortCopy`), checked natively or in `perf/views.ts`.
-- [ ] **3. `interplay.ts`' `refusals` scenario runs the DuckDB-side checks.** It's the one scenario that never calls `verdict()`, so a refused going-back that left a table behind would pass. It calls it; if the lowered peak line fails only the peak's check, a flag skips that check alone, said in the script's header.
-- [ ] **4.** The native tests, the model test, `just tycho lint`, and the checks each fix touches (`just tycho interplay --only refusals`, `views`, `filter`) pass; `/code-review` before the commit message; a commit message, never a commit.
+None open. Next comes the session below, the rest of the docs trim, then the roadmap's first item, "When DuckDB runs out". The rows' fix-ups, the session before it, are in `docs/milestones.md`.
 
 ### Next: the docs trim (a session, not a milestone)
 

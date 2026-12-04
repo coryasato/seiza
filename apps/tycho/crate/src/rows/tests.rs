@@ -1192,6 +1192,95 @@ fn a_view_a_task_makes_builds_once_its_rows_are_in() {
 }
 
 #[test]
+fn a_view_whose_task_fails_has_no_rows_and_builds_nothing() {
+    // From the code review of the rows' machine: "Show all rows" whose
+    // task fails. Before the fix the machine never heard, so an arrow's
+    // sort waited for good and a step said "Counting the rows…" for good.
+    let mut world = World::view(true, true, Rows::default());
+    world.send(Event::Unmade);
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+    assert!(!world.machine.making);
+    // Its opening's reply is its task's (the workbench writes the error).
+    assert_eq!(*world.reply(0), Reply::None);
+    assert_eq!(world.machine.pending().count(), 0);
+
+    // An arrow does nothing: nothing to sort, nothing waits.
+    world.send(Event::Arrow {
+        sort: Some(by("s")),
+        pressed: true,
+    });
+    assert!(!world.machine.sort_waits());
+    assert_eq!(world.controller, Rows::default());
+    // A drag's step is answered at once, with no number: nothing was
+    // counted.
+    let drag = world.step(Rows::default());
+    assert!(world.says(drag, Said::Unmade));
+    // And `undo` back to the opening asks nothing.
+    world.undo();
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+    world.send(Event::Shown);
+    assert!(world.started.is_empty());
+    assert!(world.running.is_empty());
+}
+
+#[test]
+fn a_step_taken_while_a_task_makes_the_rows_is_answered_when_it_fails() {
+    // A drag while the task runs waits for its rows; the task fails: its
+    // step says it wasn't counted, never "Counting" for good, nor a count.
+    let mut world = World::view(false, true, rows(&["count"], None));
+    let drag = world.step(rows(&["count"], None));
+    assert!(world.says(drag, Said::Counting));
+    // An arrow pressed meanwhile: its sort goes with the rows it waited for.
+    world.send(Event::Arrow {
+        sort: Some(by("s")),
+        pressed: true,
+    });
+    world.send(Event::Unmade);
+    assert!(world.says(drag, Said::Unmade));
+    assert_eq!(world.controller, rows(&["count"], None));
+    assert!(!world.machine.arrow());
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+    assert!(world.started.is_empty());
+    // A late `Made` changes nothing: the task's answer came once.
+    world.send(Event::Made { count: None });
+    assert!(world.started.is_empty());
+}
+
+#[test]
+fn going_back_to_a_failed_views_opening_keeps_its_error() {
+    // From the code review of the fix above: `duplicates` fails, the
+    // visitor clears its count's filter (a step that changes the rows),
+    // then `undo`. The opening's reply is its task's error: the way back
+    // answers nothing, so it isn't written over with a count.
+    let mut world = World::view(false, true, rows(&["count"], None));
+    world.send(Event::Unmade);
+    let clear = world.step(Rows::default());
+    assert!(world.says(clear, Said::Unmade));
+    assert_eq!(world.undo(), Some(0));
+    assert_eq!(*world.reply(0), Reply::None);
+    // The way back to the clear: its reply kept too.
+    world.back(clear);
+    assert!(world.says(clear, Said::Unmade));
+    assert_eq!(*world.reply(0), Reply::None);
+    assert!(world.started.is_empty());
+}
+
+#[test]
+fn a_sorts_copy_building_over_the_rows_on_screen_leaves_their_count_known() {
+    // From the code review of the rows' machine: the views list and a
+    // grouping's estimate read the table's count once the filters on
+    // screen are the ones asked, whatever the sort waits for.
+    let mut world = World::two_filters_landed();
+    assert!(world.machine.count_known());
+    world.step(rows(&["A", "B"], Some("s")));
+    assert_eq!(world.machine.stage(), Stage::SortCopy);
+    assert!(world.machine.count_known());
+    // An index building: the rows on screen aren't the ones asked.
+    world.step(rows(&["A"], Some("s")));
+    assert!(!world.machine.count_known());
+}
+
+#[test]
 fn a_duplicate_of_every_groups_rows_builds_their_index_with_no_filter() {
     let mut world = World::view(true, false, Rows::default());
     // No filter asked, and still an index: their grouping's condition.

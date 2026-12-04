@@ -149,6 +149,21 @@ enum Outcome {
     Filtered(seiza_duckdb::view::Filtered),
 }
 
+impl Outcome {
+    /// An answer of a kind its task's work never gives: not expected, and
+    /// loud while measuring (`targets::unexpected`), what it built dropped,
+    /// since no view reads it. Its view is said failed by the caller.
+    fn unexpected(self, cx: &App) {
+        crate::targets::unexpected("a task's answer of the wrong kind");
+        let table = match &self {
+            Outcome::Stored { table, .. } => table.as_str(),
+            Outcome::Filtered(filtered) => filtered.table(),
+        };
+        let engine = cx.global::<seiza_duckdb::Engine>();
+        drop(engine.query(&format!("DROP TABLE IF EXISTS {table}")).1);
+    }
+}
+
 /// The waiting tasks' work, and the one running.
 #[derive(Default)]
 pub(super) struct Works {
@@ -197,13 +212,13 @@ impl Workbench {
         let file_columns = file.columns().to_vec();
         let file_rows = file.view().source.rows;
         let scan = scan_of(&source);
-        // The rows the shown view keeps, once its filters' index is built.
-        // Unknown while an action's filter is still being built: counted
-        // by the task then.
+        // The rows the shown view keeps, once its filters' index is built,
+        // whatever its sort waits for. Unknown while an action's filter is
+        // still being built: counted by the task then.
         let expected = match &self.load {
             Load::Open { table, .. } => self
                 .shown_machine()
-                .is_some_and(|machine| machine.stage() == crate::rows::Stage::AtRest)
+                .is_some_and(crate::rows::Machine::count_known)
                 .then(|| table.read(cx).rows()),
             _ => None,
         };
@@ -840,7 +855,13 @@ impl Workbench {
                 let made = crate::rows::Event::Made { count: None };
                 self.rows_event(view, made, cx);
             }
-            Ok(Outcome::Filtered(_)) => {}
+            // A grouping's task answers with what it stored, never an
+            // index: said all the same, so its view's rows never wait on.
+            Ok(wrong @ Outcome::Filtered(_)) => {
+                wrong.unexpected(cx);
+                let why = Some("its answer wasn't a grouping".to_owned());
+                self.view_failed(view, entry, ask, "Couldn't group", why, cx);
+            }
             Err(why) => self.view_failed(view, entry, ask, "Couldn't group", why, cx),
         }
         self.publish_view();
@@ -916,7 +937,13 @@ impl Workbench {
                     self.rows_event(view, made, cx);
                 }
             }
-            Ok(Outcome::Stored { .. }) => {}
+            // Its task answers with an index, never a stored table: said
+            // all the same, so its view's rows never wait on.
+            Ok(wrong @ Outcome::Stored { .. }) => {
+                wrong.unexpected(cx);
+                let why = Some("its answer wasn't an index".to_owned());
+                self.view_failed(view, entry, ask, "Couldn't read the rows", why, cx);
+            }
             Err(why) => self.view_failed(view, entry, ask, "Couldn't read the rows", why, cx),
         }
         self.publish_view();
@@ -944,7 +971,8 @@ impl Workbench {
             Ok(Outcome::Stored { table, stored }) => (table, stored),
             // A grouping's task answers with what it stored, never an
             // index: said all the same, so the entry never waits on.
-            Ok(Outcome::Filtered(_)) => {
+            Ok(wrong @ Outcome::Filtered(_)) => {
+                wrong.unexpected(cx);
                 let why = Some("its answer wasn't a grouping".to_owned());
                 return self.view_failed(view, entry, ask, "Couldn't find them", why, cx);
             }
@@ -986,7 +1014,9 @@ impl Workbench {
     }
 
     /// View `view`'s rows couldn't be made: it stays, with none, and says
-    /// why, as its entry and the bar do.
+    /// why, as its entry and the bar do; its rows hear it, so nothing of
+    /// theirs waits for the task. Every way a task's answer fails ends
+    /// here.
     fn view_failed(
         &mut self,
         view: ViewId,
@@ -1006,8 +1036,20 @@ impl Workbench {
         {
             slot.payload.failed = Some(why.clone());
         }
+        // No header draws an arrow: there are no rows to sort, and a press
+        // that did nothing would look broken.
+        if let Some((table, controller)) = self.view_parts_mut(view) {
+            controller.set_unsortable(crate::table::UNMADE.to_owned());
+            let calls = controller.calls();
+            let pinned = table.update(cx, |table, cx| {
+                calls.arrange(true, table, cx);
+                table.pinned()
+            });
+            controller.set_pinned(pinned);
+        }
         self.log.settle(entry, Reply::Error(why.clone()));
         self.say_for(ask, "refused", why, true, cx);
+        self.rows_event(view, crate::rows::Event::Unmade, cx);
         self.publish_views();
     }
 
