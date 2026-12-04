@@ -68,6 +68,16 @@ pub struct Rows {
     pub sort: Option<SortView>,
 }
 
+impl Rows {
+    /// The rows a view state asks.
+    pub fn of(state: &crate::view::ViewState) -> Self {
+        Self {
+            filters: state.filters.clone(),
+            sort: state.sort.clone(),
+        }
+    }
+}
+
 /// How a pending entry came to wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Came {

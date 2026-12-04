@@ -773,7 +773,7 @@ impl Workbench {
             && let Some(parked) = slot.parked
         {
             // Entries still counting its rows never will.
-            const CLOSED: &str = "Not counted: its view closed first.";
+            use crate::log::VIEW_CLOSED as CLOSED;
             let mut counting = Vec::new();
             if let Some(filtering) = parked.filtering {
                 counting.extend(filtering.entries.iter().map(|&(id, _)| id));

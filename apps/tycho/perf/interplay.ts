@@ -35,7 +35,10 @@
 // - chips: a sort typed, the sort chip's other direction, a sort asked
 //   while another view's copy builds, and one waiting on its own filter's
 //   index, each stopped by its × mid-build, the sort on screen given back;
-//   then that filter stopped from its row in the filters' list.
+//   then that filter stopped from its row in the filters' list; then two
+//   sorts landed, `undo`, and the chip's × while the first's copy builds
+//   again: the rows keep their sort, one step says the going back
+//   stopped, the first sort's step as it was.
 // - filters: a filter added while another's index builds, the first's ×
 //   and then the second's, on the shown view, then again while another
 //   view's copy builds (so both wait); the first's takes that filter and
@@ -613,6 +616,35 @@ async function chipsScenario(run: Run): Promise<void> {
   } else run.skip("that filter's Stop", `its index was in before it${stoppedFilter === 'removed' ? ', the click removing it' : ''}`);
   // To the sort's ×: the filter may land after it, its first page drawn short.
   await kept(run, "a filter and the sort waiting on it", full, start, stoppedAt);
+  // A sort's Stop over `undo`'s build: two sorts landed, `undo` (the
+  // first's copy, dropped when the second landed, asked again), and the
+  // chip's × while it builds. The build is the going back's, not the first
+  // sort's own step's: the rows keep the second sort, one step says the
+  // going back stopped, and the first's step, landed long before, is as it
+  // was. Columns no other view here sorts by, so each copy is built.
+  const undone = "a sort's Stop over `undo`'s build";
+  await settle(page);
+  await newView(page, 'all rows');
+  if (!(await page.$('#log li[data-entry]'))) await page.click('header [data-action=log]');
+  await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
+  await command(page, 'sort diameter desc');
+  await settle(page);
+  await command(page, 'sort full_name asc');
+  await settle(page);
+  const [second, landed] = [await viewSort(page), await replyOf(page, 'sort diameter desc')];
+  const saidBack = () => page.$$eval('#log li[data-entry]', (items) => items.filter((item) => (item.textContent ?? '').includes('Stopped going back')).length);
+  const backBefore = await saidBack();
+  await command(page, 'undo');
+  const waits = await until(page, () => sortWaits(page), 3000);
+  await page.waitForTimeout(600);
+  if (!waits || !(await sortWaits(page))) run.skip(undone, `the first sort's copy, asked again, ${waits ? 'landed before its ×' : 'never waited'}`, true);
+  else {
+    await page.click('#toolbar [aria-label="Stop the sort"]');
+    await until(page, async () => !(await sortWaits(page)), TIMEOUT);
+    await page.waitForTimeout(500);
+    const [sort, first, back] = [await viewSort(page), await replyOf(page, 'sort diameter desc'), (await saidBack()) - backBefore];
+    check(`${undone}: the rows keep their sort, a step says the going back stopped, the first sort's step as it was`, sort === second && first === landed && back === 1, `sort ${sort}, was ${second}; the first sort's step ${JSON.stringify(first)}, was ${JSON.stringify(landed)}; ${back} step(s) saying the going back stopped`);
+  }
   await verdict(run);
 }
 

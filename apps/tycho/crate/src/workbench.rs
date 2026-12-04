@@ -481,11 +481,6 @@ enum About {
     Rows,
 }
 
-/// The step a Stop of `undo`'s or the way back's build leaves: the rows on
-/// screen stayed.
-#[cfg(target_family = "wasm")]
-const STOPPED_BACK: &str = "Stopped going back: the rows stayed as they were";
-
 /// A filter's index being built (`Workbench::sync_rows`).
 #[cfg(target_family = "wasm")]
 struct Filtering {
@@ -5190,18 +5185,7 @@ fn drawn_widths(table: &Entity<RowTable>, cx: &App) -> Vec<f32> {
 }
 
 #[cfg(target_family = "wasm")]
-use crate::log::NOT_COUNTED;
-
-/// `text` with its first letter lowercased: a step's words inside a
-/// sentence.
-#[cfg(target_family = "wasm")]
-fn lowercase_first(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_lowercase(), chars.as_str()),
-        None => String::new(),
-    }
-}
+use crate::log::{NOT_COUNTED, STOPPED_BACK, lowercase_first};
 
 /// A line kept in the log as written, cut at 200 characters (a pasted
 /// text can be long).

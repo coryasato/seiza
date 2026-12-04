@@ -259,6 +259,38 @@ pub struct FilterStep {
     after: Vec<usize>,
 }
 
+/// What [`Log::carry`] writes a view's rows' effect with.
+pub struct Carrying<'a> {
+    /// The view whose rows they are, shown or not.
+    pub view: ViewId,
+    /// Its controller, as the effects before this one left it.
+    pub controller: &'a Controller,
+    /// What the job that failed was building, for a step that failed
+    /// with it.
+    pub failed: Building,
+    /// Wall-clock ms since the epoch ([`now`]).
+    pub at: f64,
+}
+
+/// What a view's rows were building when it couldn't be built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Building {
+    /// A filter's index.
+    Index,
+    /// A sort's copy.
+    Copy,
+}
+
+impl Building {
+    /// A failed step's reply, as the frame's notice says it.
+    pub fn words(self, why: &str) -> String {
+        match self {
+            Self::Index => format!("Couldn't filter: {why}."),
+            Self::Copy => format!("Couldn't sort: {why}."),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Log {
     entries: Vec<Entry>,
@@ -759,20 +791,7 @@ impl Log {
         }
         // A header's arrow, or a sort the source refused cleared.
         if before.sort() != after.sort() {
-            let (command, words) = match after.sort() {
-                Some((index, direction)) => {
-                    let column = &after.columns()[index];
-                    let name = quote(&column.name);
-                    (
-                        format!("sort {name} {}", direction.as_str()),
-                        format!(
-                            "Sort by {name}, {}",
-                            crate::filter::Kind::of(column).order_words(direction)
-                        ),
-                    )
-                }
-                None => ("clear sort".to_owned(), "Clear the sort".to_owned()),
-            };
+            let (command, words) = sort_words(after, after.sort());
             self.step(Some(command), words, reply, Origin::Click, at, view);
             return;
         }
@@ -881,6 +900,153 @@ impl Log {
         self.showing = target.view_id;
         self.set_current(target.view_id, target.index);
         self.changed();
+    }
+
+    /// The id the next entry gets: a view's rows are told it with each
+    /// event, so a step they add names itself ([`crate::rows::Ids`]).
+    pub fn next_id(&self) -> u32 {
+        self.next_id
+    }
+
+    /// Carries out one of a view's rows' effects (`crate::rows`), if it is
+    /// the log's: an entry's reply, an entry ended, an entry kept over
+    /// other rows, a step added. Whether it was. The words are written
+    /// here, as every word of the log is; nothing is decided here.
+    pub fn carry(&mut self, effect: &crate::rows::Effect, with: &Carrying<'_>) -> bool {
+        use crate::rows::{Effect, End, Said};
+
+        match effect {
+            Effect::Says { entry, said } => {
+                let reply = match said {
+                    Said::Rows(count) => Reply::shown(with.controller, *count),
+                    Said::Counting => Reply::Counting,
+                    Said::NotCounted => Reply::Answer(NOT_COUNTED.into()),
+                    Said::Closed => Reply::Answer(VIEW_CLOSED.into()),
+                };
+                self.settle(*entry, reply);
+            }
+            Effect::Ended { entry, how } => match how {
+                End::Stopped => self.stopped(&[*entry]),
+                End::Failed(why) => self.failed(&[*entry], &with.failed.words(why)),
+            },
+            Effect::Rebased { entry, rows } => {
+                if let Some(entry) = self.entries.iter_mut().find(|found| found.id == *entry)
+                    && let Some(view) = &mut entry.view
+                {
+                    view.filters.clone_from(&rows.filters);
+                    view.sort.clone_from(&rows.sort);
+                    self.changed();
+                }
+            }
+            Effect::StepAdded {
+                id,
+                again,
+                from,
+                step,
+                rows,
+                count,
+            } => {
+                let (command, words) = self.added_words(step, with.controller);
+                let mut state = with.controller.view();
+                state.filters.clone_from(&rows.filters);
+                state.sort.clone_from(&rows.sort);
+                let reply = Reply::shown(with.controller, *count);
+                self.add(*id, *again, *from, command, words, reply, state, with);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// A step a view's rows added ([`Log::carry`]): entry `id`, current in
+    /// its view, shown or not. Taken from the view's current entry, or
+    /// from the entry the named one was taken from, so `undo` from it
+    /// passes the one that couldn't be had; where that one was its view's
+    /// first, from none, and `undo` closes the view, as from its opening.
+    /// `again`: entry `id` is there, and is written again.
+    #[expect(clippy::too_many_arguments, reason = "an entry's every field")]
+    fn add(
+        &mut self,
+        id: u32,
+        again: bool,
+        from: crate::rows::From,
+        command: Option<String>,
+        words: String,
+        reply: Reply,
+        state: ViewState,
+        with: &Carrying<'_>,
+    ) {
+        use crate::rows::From;
+
+        if again {
+            if let Some(index) = self.entries.iter().position(|entry| entry.id == id) {
+                let entry = &mut self.entries[index];
+                entry.words = words;
+                entry.reply = reply;
+                entry.view = Some(state);
+                entry.at = with.at;
+                self.set_current(with.view, index);
+                self.changed();
+            }
+            return;
+        }
+        debug_assert_eq!(id, self.next_id, "the step's id is the log's next");
+        let named = match from {
+            From::Current => None,
+            From::Before(entry) => self.entries.iter().find(|found| found.id == entry),
+        };
+        let taken =
+            named.map(|entry| (entry.from, entry.came_from.filter(|_| entry.from.is_none())));
+        let showing = std::mem::replace(&mut self.showing, with.view);
+        self.push(command, words, reply, Origin::Click, with.at, Some(state));
+        if let (Some((from, came_from)), Some(last)) = (taken, self.entries.last_mut()) {
+            last.from = from;
+            last.came_from = came_from;
+        }
+        self.showing = showing;
+    }
+
+    /// The command and the words of a step a view's rows added.
+    fn added_words(
+        &self,
+        step: &crate::rows::Added,
+        controller: &Controller,
+    ) -> (Option<String>, String) {
+        use crate::rows::Added;
+
+        match step {
+            Added::StoppedBack => (None, STOPPED_BACK.to_owned()),
+            Added::CouldntGoBack { to, why } => {
+                let named = self
+                    .entries
+                    .iter()
+                    .find(|entry| entry.id == *to)
+                    .map(|entry| lowercase_first(&entry.words.replace('\n', ", ")))
+                    .unwrap_or_default();
+                (
+                    None,
+                    format!("Couldn't go back to {named}: {why}. The rows stayed as they were"),
+                )
+            }
+            Added::CouldntKeepSort { sort, why } => (
+                None,
+                format!(
+                    "Couldn't keep the sort by {}: {why}. The rows are unsorted",
+                    quote(&sort.column)
+                ),
+            ),
+            Added::Sorted { sort } => {
+                let sort = sort.as_ref().and_then(|sort| {
+                    let index = controller
+                        .columns()
+                        .iter()
+                        .position(|column| column.name == sort.column)?;
+                    Some((index, sort.direction))
+                });
+                let (command, words) = sort_words(controller, sort);
+                (Some(command), words)
+            }
+        }
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -1124,6 +1290,42 @@ fn blocks(old: &[usize], new: &[usize]) -> Vec<(usize, usize)> {
         })
         .find(|found| !found.is_empty())
         .unwrap_or_default()
+}
+
+/// The step a Stop of a build `undo` or the way back asked adds.
+pub const STOPPED_BACK: &str = "Stopped going back: the rows stayed as they were";
+/// The reply of a step still counting when its view closed.
+pub const VIEW_CLOSED: &str = "Not counted: its view closed first.";
+
+/// A sort's command and its words, as a click's step says them; none
+/// clears it.
+fn sort_words(
+    view: &Controller,
+    sort: Option<(usize, crate::filter::Direction)>,
+) -> (String, String) {
+    match sort {
+        Some((index, direction)) => {
+            let column = &view.columns()[index];
+            let name = quote(&column.name);
+            (
+                format!("sort {name} {}", direction.as_str()),
+                format!(
+                    "Sort by {name}, {}",
+                    crate::filter::Kind::of(column).order_words(direction)
+                ),
+            )
+        }
+        None => ("clear sort".to_owned(), "Clear the sort".to_owned()),
+    }
+}
+
+/// `text` with its first letter small, to name a step inside a sentence.
+pub fn lowercase_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_lowercase(), chars.as_str()),
+        None => String::new(),
+    }
 }
 
 /// A step whose filters' index was replaced by a later filter's before it
@@ -1613,6 +1815,320 @@ mod tests {
     /// builds (its step and the pin's said not counted), and the second's
     /// Stop: the pin is current again, and both wait for the first's index
     /// again, found back from the current entry.
+    /// A view's rows' machine over the log and a controller, as the
+    /// workbench holds them: events in, the log's effects carried out by
+    /// [`Log::carry`], the controller's by hand.
+    struct Carried {
+        machine: crate::rows::Machine,
+        log: Log,
+        view: ViewId,
+        controller: Controller,
+        ids: crate::rows::Ids,
+        /// The job started last.
+        job: Option<crate::rows::JobId>,
+        building: Building,
+    }
+
+    impl Carried {
+        fn file() -> Self {
+            let mut log = Log::default();
+            let controller = file();
+            log.open("quakes.csv", &controller, Origin::Drop, 0.0);
+            let opening = log.current_id().unwrap();
+            Self {
+                machine: crate::rows::Machine::file(opening),
+                log,
+                view: ALL_ROWS,
+                controller,
+                ids: crate::rows::Ids::default(),
+                job: None,
+                building: Building::Index,
+            }
+        }
+
+        fn send(&mut self, event: crate::rows::Event) {
+            use crate::rows::Effect;
+
+            self.ids.entry = self.log.next_id();
+            for effect in self.machine.handle(event, &mut self.ids) {
+                let with = Carrying {
+                    view: self.view,
+                    controller: &self.controller,
+                    failed: self.building,
+                    at: 9.0,
+                };
+                if self.log.carry(&effect, &with) {
+                    continue;
+                }
+                match effect {
+                    Effect::StartIndex { job, .. } => {
+                        self.job = Some(job);
+                        self.building = Building::Index;
+                    }
+                    Effect::StartCopy { job, .. } => {
+                        self.job = Some(job);
+                        self.building = Building::Copy;
+                    }
+                    Effect::Controller { rows, .. } => self.take(&rows),
+                    _ => {}
+                }
+            }
+            // What the workbench must keep: the log's current entry is the
+            // machine's, and says what the controller asks.
+            let showing = self.log.shown();
+            self.log.show(self.view);
+            assert_eq!(self.log.current_id(), self.machine.current());
+            if !self.machine.arrow() {
+                let state = self.log.current().unwrap().view.clone().unwrap();
+                assert_eq!(crate::rows::Rows::of(&state), self.rows());
+            }
+            self.log.show(showing);
+        }
+
+        fn take(&mut self, rows: &crate::rows::Rows) {
+            self.controller.set_filters(rows.filters.clone());
+            let sort = rows.sort.as_ref().map(|sort| {
+                let index = self
+                    .controller
+                    .columns()
+                    .iter()
+                    .position(|column| column.name == sort.column)
+                    .unwrap();
+                (index, sort.direction)
+            });
+            self.controller.set_sort(sort);
+        }
+
+        fn rows(&self) -> crate::rows::Rows {
+            crate::rows::Rows::of(&self.controller.view())
+        }
+
+        /// A typed step that leaves the controller on `rows`: its entry.
+        fn step(&mut self, words: &str, rows: &crate::rows::Rows) -> u32 {
+            self.take(rows);
+            let entry = self.log.step(
+                Some(words.to_lowercase()),
+                words.into(),
+                Reply::Counting,
+                Origin::Typed,
+                1.0,
+                self.controller.view(),
+            );
+            self.send(crate::rows::Event::Step {
+                entry,
+                rows: self.rows(),
+            });
+            entry
+        }
+
+        /// `undo`, or the way back to `id`.
+        fn back(&mut self, target: &Target) {
+            self.controller.restore(&target.view).unwrap();
+            self.log.go(target);
+            let entry = self.log.current_id().unwrap();
+            self.send(crate::rows::Event::Back {
+                entry,
+                rows: self.rows(),
+            });
+        }
+
+        fn copy_in(&mut self) {
+            let job = self.job.take().unwrap();
+            self.send(crate::rows::Event::CopyIn { job });
+        }
+
+        fn failed(&mut self, why: &str) {
+            let job = self.job.take().unwrap();
+            self.send(crate::rows::Event::Failed {
+                job,
+                why: why.into(),
+            });
+        }
+
+        fn reply(&self, id: u32) -> String {
+            let entry = self.log.entries().iter().find(|entry| entry.id == id);
+            entry.unwrap().reply.text()
+        }
+    }
+
+    fn sorted(column: &str) -> crate::rows::Rows {
+        crate::rows::Rows {
+            filters: Vec::new(),
+            sort: Some(crate::filter::SortView {
+                column: column.into(),
+                direction: crate::filter::Direction::Asc,
+            }),
+        }
+    }
+
+    /// Two sorts landed and `undo`, the first's copy asked again.
+    fn two_sorts_and_undo() -> (Carried, u32, u32) {
+        let mut world = Carried::file();
+        let place = world.step("Sort by place", &sorted("place"));
+        world.copy_in();
+        let mag = world.step("Sort by mag", &sorted("mag"));
+        world.copy_in();
+        assert_eq!(world.reply(place), "1,204 rows · 4 columns");
+        let Some(Undo::To(target)) = world.log.undo() else {
+            panic!("undo goes to the first sort");
+        };
+        world.back(&target);
+        assert_eq!(world.log.current_id(), Some(place));
+        (world, place, mag)
+    }
+
+    #[test]
+    fn a_sorts_stop_over_undos_build_adds_the_step_and_keeps_the_rows() {
+        let (mut world, place, _) = two_sorts_and_undo();
+        assert_eq!(world.machine.sort_step(), None);
+        world.send(crate::rows::Event::StopSort);
+        let current = world.log.current().unwrap().clone();
+        assert_eq!(current.words, STOPPED_BACK);
+        assert_eq!(current.reply.text(), "1,204 rows · 4 columns");
+        assert_eq!(current.view.unwrap().sort, sorted("mag").sort);
+        assert_eq!(world.rows(), sorted("mag"));
+        // The first sort's step, landed long before, is as it was, and
+        // `undo` from the Stop's step asks it again.
+        assert_eq!(world.reply(place), "1,204 rows · 4 columns");
+        assert_eq!(
+            world.log.undo_target().map(|to| to.words),
+            Some("Sort by place".into())
+        );
+    }
+
+    #[test]
+    fn a_going_back_refused_is_a_step_undo_passes_and_is_rewritten() {
+        let (mut world, place, mag) = two_sorts_and_undo();
+        world.failed("it needs about 2,040 MiB");
+        let refusal = world.log.current().unwrap().clone();
+        assert_eq!(
+            refusal.words,
+            "Couldn't go back to sort by place: it needs about 2,040 MiB. \
+             The rows stayed as they were"
+        );
+        assert_eq!(refusal.command, None);
+        assert_eq!(refusal.view.unwrap().sort, sorted("mag").sort);
+        assert_eq!(world.rows(), sorted("mag"));
+        assert_eq!(world.reply(place), "1,204 rows · 4 columns");
+        // Taken from the entry before the one that couldn't be had.
+        assert_eq!(
+            world.log.undo_target().map(|to| to.words),
+            Some("Opened quakes.csv".into())
+        );
+        // The same going back, refused again: the step is written again.
+        let entries = world.log.entries().len();
+        let target = world.log.back_target(place).unwrap();
+        world.back(&target);
+        world.failed("it needs about 2,050 MiB");
+        assert_eq!(world.log.entries().len(), entries);
+        assert_eq!(world.log.current_id(), Some(refusal.id));
+        assert!(world.log.current().unwrap().words.contains("2,050 MiB"));
+        assert!(world.log.back_target(mag).is_some());
+    }
+
+    #[test]
+    fn a_step_whose_index_failed_is_a_refusal_in_the_notices_words() {
+        let mut world = Carried::file();
+        let opening = world.log.current_id().unwrap();
+        let filtered = crate::rows::Rows {
+            filters: vec![crate::filter::Filter {
+                column: "mag".into(),
+                period: None,
+                op: crate::filter::Op::NotNull,
+                value: crate::filter::Values::None,
+            }],
+            sort: None,
+        };
+        let step = world.step("Filter mag is not null", &filtered);
+        assert_eq!(world.reply(step), "Counting the rows…");
+        world.failed("DuckDB's memory is full");
+        assert_eq!(
+            world.reply(step),
+            "Couldn't filter: DuckDB's memory is full."
+        );
+        assert_eq!(world.log.current_id(), Some(opening));
+        assert!(world.log.back_target(step).is_none());
+        assert_eq!(world.rows(), crate::rows::Rows::default());
+    }
+
+    #[test]
+    fn a_views_opening_whose_sort_cant_be_kept_adds_a_step_undo_closes_from() {
+        // Its rows are to come (a filter's), their sort's copy with them:
+        // over the rows on screen the opening would only lose its sort.
+        let mut world = Carried::file();
+        let mut asked = sorted("place");
+        asked.filters = vec![crate::filter::Filter {
+            column: "mag".into(),
+            period: None,
+            op: crate::filter::Op::NotNull,
+            value: crate::filter::Values::None,
+        }];
+        world.take(&asked);
+        let opening = world.log.opened(
+            1,
+            ALL_ROWS,
+            None,
+            "Duplicated All rows".into(),
+            Reply::Counting,
+            Origin::Click,
+            1.0,
+            world.controller.view(),
+        );
+        world.view = 1;
+        world.machine = crate::rows::Machine::view(false, false);
+        world.send(crate::rows::Event::Opened {
+            entry: opening,
+            rows: asked.clone(),
+        });
+        world.send(crate::rows::Event::Shown);
+        let job = world.job.take().unwrap();
+        world.send(crate::rows::Event::IndexIn { job, count: 900 });
+        world.failed("it needs about 2,040 MiB");
+        let current = world.log.current().unwrap().clone();
+        assert_eq!(
+            current.words,
+            "Couldn't keep the sort by place: it needs about 2,040 MiB. The rows are unsorted"
+        );
+        assert_eq!(current.view_id, 1);
+        assert_eq!(current.view.unwrap().sort, None);
+        assert_eq!(current.reply.text(), "900 of 1,204 rows · 4 columns");
+        assert_eq!(world.rows().sort, None);
+        assert_eq!(world.rows().filters, asked.filters);
+        assert_eq!(world.reply(opening), "900 of 1,204 rows · 4 columns");
+        // Taken from nothing: `undo` closes the view, as from its opening.
+        assert!(matches!(
+            world.log.undo(),
+            Some(Undo::Close {
+                view: 1,
+                to: ALL_ROWS,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_parked_views_step_is_added_in_its_view_and_the_shown_ones_kept() {
+        let (mut world, ..) = two_sorts_and_undo();
+        // Another view is shown: the log's shown view isn't this one.
+        world.send(crate::rows::Event::Parked);
+        let other = world.log.opened(
+            1,
+            ALL_ROWS,
+            None,
+            "New view of all rows".into(),
+            Reply::of(&file()),
+            Origin::Click,
+            2.0,
+            file().view(),
+        );
+        world.send(crate::rows::Event::StopSort);
+        assert_eq!(world.log.shown(), 1);
+        assert_eq!(world.log.current_id(), Some(other));
+        let added = world.log.current_of(ALL_ROWS).unwrap();
+        assert_eq!(added.words, STOPPED_BACK);
+        assert_eq!(added.view_id, ALL_ROWS);
+    }
+
     #[test]
     fn steps_said_not_counted_wait_again_once_the_later_filter_is_stopped() {
         use crate::filter::{Filter, Op, Values};
