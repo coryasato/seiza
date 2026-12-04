@@ -21,6 +21,7 @@ pub mod peak;
 pub mod preview;
 pub mod profile;
 pub mod row;
+pub mod rows;
 #[cfg(target_family = "wasm")]
 mod selftest;
 pub mod table;

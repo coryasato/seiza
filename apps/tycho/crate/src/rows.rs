@@ -1,0 +1,1476 @@
+//! A view's rows as one state machine (`docs/DECISIONS.md`, "Scope",
+//! 2026-12-03): which filters and sort the rows on screen have, which are
+//! asked, the one build out for them, and the log's steps that wait for it.
+//! Pure: no GPUI, no engine, no clock. Events come in ([`Machine::handle`]),
+//! effects go out as data ([`Effect`]), and whoever holds the machine only
+//! carries them out, in order.
+//!
+//! The same for a shown view and a parked one: a parked view's effects that
+//! touch its table or the frame's notice are held and given when it's shown,
+//! and it starts no build until then. Every event is defined in every
+//! [`Stage`]; one that has nothing to do returns no effect.
+//!
+//! Five facts, and everything else read from them:
+//!
+//! - `shown`: the rows the view's table draws;
+//! - `asked`: the rows the controller holds;
+//! - `job`: the one build out, named by a [`JobId`] the machine gave it. An
+//!   answer naming any other job changes nothing and drops what it made;
+//! - `in_hand`: an index built for `asked`'s filters whose rows wait for
+//!   their sort's copy;
+//! - `pending`: the log's entries not answered yet, each with how it came
+//!   ([`Came`]), kept for as long as its rows can still be counted.
+//!
+//! After every event one rule decides what's built ([`Machine::plan`]):
+//! nothing where `asked` is `shown`; the filters' index where they differ
+//! and none is in hand; the sort's copy once the rows are settled; else the
+//! rows land. "Counting the rows…" and "Not counted" are read from the
+//! facts and written to the log as they change ([`Said`]), never kept
+//! beside them.
+//!
+//! The table of transitions, cell by cell, with the decision behind each:
+//! `docs/research/tycho-rows-transitions.md` at the repo's root.
+
+use crate::filter::{Filter, SortView};
+
+#[cfg(test)]
+mod tests;
+
+/// A log entry's id (`crate::log::Entry::id`).
+pub type EntryId = u32;
+
+/// The machine's name for one wait of its view's for a table: an index, or
+/// a sort's copy. Two views waiting on one copy have two. Drawn from the
+/// holder's one counter ([`Ids::job`]), so no two machines ever give the
+/// same id, whichever view or file each is for: an answer brought to the
+/// wrong machine is a stale one, and only drops what its job made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct JobId(pub u64);
+
+/// The ids a machine takes as it handles an event, the holder's to keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Ids {
+    /// The id the log gives its next entry, set before each event: a step
+    /// the machine adds takes it (and the ids after it), so its effects
+    /// name their own entries.
+    pub entry: EntryId,
+    /// The next job's id: one counter for every machine the holder has,
+    /// across views and files, never set back.
+    pub job: u64,
+}
+
+/// A view's rows: the filters that keep them and the order they're read in.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rows {
+    pub filters: Vec<Filter>,
+    pub sort: Option<SortView>,
+}
+
+/// How a pending entry came to wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Came {
+    /// Its step changed the rows.
+    Own,
+    /// A step taken meanwhile that didn't.
+    Later,
+    /// `undo` or the way back made it current, and it wasn't pending.
+    Back,
+    /// It opened its view.
+    Opened,
+}
+
+/// Where a view's rows are, read from the facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// `shown` is `asked`.
+    AtRest,
+    /// The asked filters' index builds.
+    Index,
+    /// The rows are settled (their index in hand, or every row) and their
+    /// sort's copy builds, or they're about to land.
+    RowsCopy,
+    /// The filters are the ones on screen and a sort's copy builds.
+    SortCopy,
+}
+
+/// The rows a sort's copy is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Over {
+    /// Those the table draws.
+    OnScreen,
+    /// Rows that replace them once the copy is in.
+    ToCome,
+}
+
+/// What a pending entry's reply reads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Said {
+    /// Its rows' count; none for every row of the source.
+    Rows(Option<u64>),
+    /// "Counting the rows…".
+    Counting,
+    /// "Not counted: a later step changed the filters first."
+    NotCounted,
+    /// "Not counted: its view closed first."
+    Closed,
+}
+
+/// How an entry ended without its rows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum End {
+    /// "Stopped before it was built".
+    Stopped,
+    /// A refusal, in these words.
+    Failed(String),
+}
+
+/// Where the rows the table takes come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowsFrom {
+    /// Those it draws already: only the sort changes.
+    OnScreen,
+    /// The index this job built.
+    Index(JobId),
+    /// Every row of the source.
+    EveryRow,
+}
+
+/// The entry a step the machine adds is taken from: where `undo` goes
+/// from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    /// The current entry, as any step.
+    Current,
+    /// The entry this one was taken from: a step saying something couldn't
+    /// be had skips the entry that couldn't, so `undo` always moves back.
+    Before(EntryId),
+}
+
+/// A step the machine adds to the log.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Added {
+    /// A Stop of a build `undo` or the way back asked: "Stopped going
+    /// back: the rows stayed as they were".
+    StoppedBack,
+    /// A going back refused: "Couldn't go back to *its words*: *why*. The
+    /// rows stayed as they were".
+    CouldntGoBack { to: EntryId, why: String },
+    /// Rows that came without the sort an earlier step set: "Couldn't keep
+    /// the sort by *column*: *why*. The rows are unsorted".
+    CouldntKeepSort { sort: SortView, why: String },
+    /// A header arrow's sort, in: "Sort by *column*", or "Clear the sort".
+    Sorted { sort: Option<SortView> },
+}
+
+/// A line for the frame's notice.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Notice {
+    /// "Couldn't filter: *why*."
+    CouldntFilter(String),
+    /// "Couldn't sort: *why*."
+    CouldntSort(String),
+    /// A way back the controller refused during a Stop.
+    Back(String),
+    /// "No row matches the filters: undo, or clear one."
+    NoRows,
+    /// Rows landed: a line about a filter or a sort refused goes.
+    Cleared,
+}
+
+/// What happened to a view's rows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// The view opened with `rows`, `entry` its first.
+    Opened { entry: EntryId, rows: Rows },
+    /// A step (a command, a click, a drag): its entry, the rows after it.
+    Step { entry: EntryId, rows: Rows },
+    /// A header arrow's sort, the table's own: no entry until it lands.
+    Arrow { sort: Option<SortView> },
+    /// `undo` or the way back made `entry` current, its state `rows`.
+    Back { entry: EntryId, rows: Rows },
+    /// A job's index is built, keeping `count` rows.
+    IndexIn { job: JobId, count: u64 },
+    /// A job's copy is built.
+    CopyIn { job: JobId },
+    /// A job failed, or was refused as it was asked or at its admission.
+    Failed { job: JobId, why: String },
+    /// Stop of the filter's build (its task, its chip's ×). `refused`: a
+    /// way back the controller would refuse, which made one filter's Stop
+    /// this one; said in the notice.
+    StopBuild { refused: Option<String> },
+    /// Stop of the sort (its task, its chip's ×).
+    StopSort,
+    /// Stop of one filter (its row's ×).
+    StopFilter { filter: Filter },
+    /// The rows a task makes for the view are in (a grouping's table, every
+    /// group's rows' index): it may build from now on.
+    Made,
+    /// Another view is shown in its place.
+    Parked,
+    /// It is shown again.
+    Shown,
+    /// The view closes.
+    Closed,
+    /// The file is replaced or closed: the log goes with it.
+    Replaced,
+}
+
+/// What the holder carries out, in order. A closed list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    /// Start `filters`' index as `job`.
+    StartIndex {
+        job: JobId,
+        filters: Vec<Filter>,
+    },
+    /// Start (or join) the copy sorted by `sort` as `job`: of the rows on
+    /// screen, or of rows to come, those `index` built (none: every row).
+    StartCopy {
+        job: JobId,
+        sort: SortView,
+        over: Over,
+        index: Option<JobId>,
+    },
+    /// `job`'s wait is over: canceled if it runs, and whatever it makes
+    /// isn't wanted (a copy another view reads stays that view's).
+    GiveUp {
+        job: JobId,
+    },
+    /// The table takes `rows` in one update: its rows from `from`, read
+    /// through `copy` where they're sorted by one.
+    TableTakes {
+        rows: Rows,
+        from: RowsFrom,
+        copy: Option<JobId>,
+    },
+    /// What `job` made is dropped, unless a view holds it.
+    DropTable {
+        job: JobId,
+    },
+    /// `entry`'s reply reads `said`.
+    Says {
+        entry: EntryId,
+        said: Said,
+    },
+    /// `entry` ended without its rows: no way back, and the log's current
+    /// entry goes back past it.
+    Ended {
+        entry: EntryId,
+        how: End,
+    },
+    /// `entry` keeps its step over `rows`.
+    Rebased {
+        entry: EntryId,
+        rows: Rows,
+    },
+    /// A step is added as entry `id`, its state `rows` and its reply
+    /// their `count`, current from now on. `again`: entry `id` is there
+    /// already (the same going back, refused again): rewritten and made
+    /// current, none added.
+    StepAdded {
+        id: EntryId,
+        again: bool,
+        from: From,
+        step: Added,
+        rows: Rows,
+        count: Option<u64>,
+    },
+    /// The controller's filters and sort are `rows`. `back_to`: the log's
+    /// current entry fell back to this one, whose whole state the
+    /// controller takes, with these rows.
+    Controller {
+        rows: Rows,
+        back_to: Option<EntryId>,
+    },
+    /// The view closes: its first rows were stopped or couldn't be had.
+    ViewClosed,
+    Notice(Notice),
+}
+
+/// A pending entry, as a reader sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Waiting<'a> {
+    pub entry: EntryId,
+    pub came: Came,
+    pub rows: &'a Rows,
+}
+
+/// The step one filter's Stop would take out ([`Machine::filter_step`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilterStep {
+    /// The step that added the filter.
+    pub entry: EntryId,
+    /// It is the current entry: the one it was taken from would be current
+    /// again, its state the controller's to take.
+    pub back_to: Option<EntryId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Pending {
+    id: EntryId,
+    rows: Rows,
+    came: Came,
+    /// The entry it was taken from, and that entry's rows then.
+    from: Option<EntryId>,
+    before: Rows,
+    /// What its step changed: the filters it added, whether it removed
+    /// one, whether it changed the sort.
+    added: Vec<Filter>,
+    removes: bool,
+    sorts: bool,
+    /// What its reply reads, as last written.
+    said: Option<Said>,
+    /// Its reply is a task's (a view whose rows a task makes): none is
+    /// written for it here.
+    quiet: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Build {
+    Index,
+    Copy { sort: SortView, over: Over },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Job {
+    id: JobId,
+    filters: Vec<Filter>,
+    build: Build,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct InHand {
+    job: JobId,
+    filters: Vec<Filter>,
+    count: u64,
+}
+
+/// The step that said a going back was refused, while it can be rewritten.
+#[derive(Debug, Clone, PartialEq)]
+struct Refusal {
+    step: EntryId,
+    to: EntryId,
+    /// The same going back was asked again from it.
+    retrying: bool,
+}
+
+/// One view's rows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Machine {
+    shown: Rows,
+    /// `shown`'s rows; none for every row of the source.
+    count: Option<u64>,
+    /// No rows are chosen yet: a view of every group's rows before its
+    /// index, which it needs whatever is asked.
+    unbuilt: bool,
+    asked: Rows,
+    job: Option<Job>,
+    in_hand: Option<InHand>,
+    pending: Vec<Pending>,
+    /// The log's current entry for this view, and its rows: `asked`, but
+    /// for a header arrow's sort, which has no entry until it lands.
+    current: Option<EntryId>,
+    logged: Rows,
+    arrow: bool,
+    refusal: Option<Refusal>,
+    /// Every row is an index too (every group's rows keep a condition).
+    conditioned: bool,
+    /// A task still makes its rows: it starts no build.
+    making: bool,
+    /// Not shown: it starts no build, and `held` waits.
+    parked: bool,
+    held: Vec<Effect>,
+    closed: bool,
+    /// The holder's next job id and next entry id, for this event
+    /// ([`Ids`]).
+    jobs: u64,
+    next_entry: EntryId,
+    /// The current entry fell back in this event.
+    fell: bool,
+}
+
+impl Machine {
+    /// The file's first view, shown, at rest on every row: `entry` is the
+    /// file's opening.
+    pub fn file(entry: EntryId) -> Self {
+        Self {
+            current: Some(entry),
+            ..Self::blank()
+        }
+    }
+
+    /// A view just made, not shown yet, its table on every row of its
+    /// source: [`Event::Opened`] gives it its rows. `conditioned`: every
+    /// group's rows, an index whatever is asked. `making`: a task makes its
+    /// rows, until [`Event::Made`].
+    pub fn view(conditioned: bool, making: bool) -> Self {
+        Self {
+            unbuilt: conditioned,
+            conditioned,
+            making,
+            parked: true,
+            ..Self::blank()
+        }
+    }
+
+    fn blank() -> Self {
+        Self {
+            shown: Rows::default(),
+            count: None,
+            unbuilt: false,
+            asked: Rows::default(),
+            job: None,
+            in_hand: None,
+            pending: Vec::new(),
+            current: None,
+            logged: Rows::default(),
+            arrow: false,
+            refusal: None,
+            conditioned: false,
+            making: false,
+            parked: false,
+            held: Vec::new(),
+            closed: false,
+            jobs: 0,
+            next_entry: 0,
+            fell: false,
+        }
+    }
+
+    /// The rows the table draws.
+    pub fn shown(&self) -> &Rows {
+        &self.shown
+    }
+
+    /// The rows asked: the controller's, after every event.
+    pub fn asked(&self) -> &Rows {
+        &self.asked
+    }
+
+    /// The job out.
+    pub fn job(&self) -> Option<JobId> {
+        self.job.as_ref().map(|job| job.id)
+    }
+
+    /// The job whose index is in hand.
+    pub fn in_hand(&self) -> Option<JobId> {
+        self.in_hand.as_ref().map(|held| held.job)
+    }
+
+    /// The log's current entry for this view.
+    pub fn current(&self) -> Option<EntryId> {
+        self.current
+    }
+
+    /// A header arrow's sort is asked, with no entry yet: the one case
+    /// where `asked` isn't the current entry's rows.
+    pub fn arrow(&self) -> bool {
+        self.arrow
+    }
+
+    /// The entries not answered yet, oldest first.
+    pub fn pending(&self) -> impl Iterator<Item = Waiting<'_>> {
+        self.pending.iter().map(|entry| Waiting {
+            entry: entry.id,
+            came: entry.came,
+            rows: &entry.rows,
+        })
+    }
+
+    /// Effects waiting for the view to be shown.
+    pub fn held(&self) -> &[Effect] {
+        &self.held
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// The filters are the ones on screen.
+    fn settled(&self) -> bool {
+        self.asked.filters == self.shown.filters && !self.unbuilt
+    }
+
+    /// Every row of the source is asked, with nothing to build for it.
+    fn every_row(&self) -> bool {
+        self.asked.filters.is_empty() && !self.conditioned
+    }
+
+    /// The index in hand is the asked filters'.
+    fn in_hand_fits(&self) -> bool {
+        self.in_hand
+            .as_ref()
+            .is_some_and(|held| held.filters == self.asked.filters)
+    }
+
+    /// Where the rows are. Read from what's asked, not from the job: a
+    /// parked view that hasn't started its build is where a shown one that
+    /// has would be, so every event does the same to both.
+    pub fn stage(&self) -> Stage {
+        if self.asked == self.shown && !self.unbuilt {
+            Stage::AtRest
+        } else if self.settled() {
+            Stage::SortCopy
+        } else if self.every_row() || self.in_hand_fits() {
+            Stage::RowsCopy
+        } else {
+            Stage::Index
+        }
+    }
+
+    /// The step one filter's Stop would take out alone, if it can be: a
+    /// waiting step that added `filter` and did nothing else, where the
+    /// filters left aren't the rows on screen. None: the whole build stops
+    /// instead ([`Event::StopBuild`]), or nothing waits for `filter`.
+    pub fn filter_step(&self, filter: &Filter) -> Option<FilterStep> {
+        if !self.filter_waits(filter) {
+            return None;
+        }
+        // Back from the current entry while each has the filter: the last
+        // is the step that brought it.
+        let adder = self
+            .waiting()
+            .into_iter()
+            .map(|index| &self.pending[index])
+            .take_while(|entry| entry.rows.filters.contains(filter))
+            .last()?;
+        let alone = adder.came == Came::Own
+            && adder.added.contains(filter)
+            && !adder.removes
+            && !adder.sorts;
+        let rest: Vec<&Filter> = self
+            .asked
+            .filters
+            .iter()
+            .filter(|kept| !adder.added.contains(kept))
+            .collect();
+        let on_screen = !self.unbuilt && rest.iter().copied().eq(self.shown.filters.iter());
+        (alone && !on_screen).then(|| FilterStep {
+            entry: adder.id,
+            back_to: (self.current == Some(adder.id))
+                .then_some(adder.from)
+                .flatten(),
+        })
+    }
+
+    /// `filter` is asked and not on screen while its rows are built.
+    fn filter_waits(&self, filter: &Filter) -> bool {
+        matches!(self.stage(), Stage::Index | Stage::RowsCopy)
+            && self.asked.filters.contains(filter)
+            && (self.unbuilt || !self.shown.filters.contains(filter))
+    }
+
+    /// `event` happened. `ids` are the holder's: the id the log gives its
+    /// next entry, and the next job's ([`Ids`]); each one taken is counted
+    /// off. What to carry out, in order.
+    pub fn handle(&mut self, event: Event, ids: &mut Ids) -> Vec<Effect> {
+        self.next_entry = ids.entry;
+        self.jobs = ids.job;
+        let out = self.heard(event);
+        ids.entry = self.next_entry;
+        ids.job = self.jobs;
+        out
+    }
+
+    fn heard(&mut self, event: Event) -> Vec<Effect> {
+        let mut out = Vec::new();
+        self.fell = false;
+        if self.closed {
+            // Only a late answer is left to hear: what it made goes.
+            if let Event::IndexIn { job, .. } | Event::CopyIn { job } = event {
+                out.push(Effect::DropTable { job });
+            }
+            return out;
+        }
+        match event {
+            Event::Opened { entry, rows } => self.opened(entry, rows, &mut out),
+            Event::Step { entry, rows } => self.step(entry, rows, &mut out),
+            Event::Arrow { sort } => self.arrow_pressed(sort, &mut out),
+            Event::Back { entry, rows } => self.back(entry, rows, &mut out),
+            Event::IndexIn { job, count } => self.index_in(job, count, &mut out),
+            Event::CopyIn { job } => self.copy_in(job, &mut out),
+            Event::Failed { job, why } => self.failed(job, why, &mut out),
+            Event::StopBuild { refused } => {
+                if matches!(self.stage(), Stage::Index | Stage::RowsCopy) {
+                    if let Some(why) = refused {
+                        self.notice(Notice::Back(why), &mut out);
+                    }
+                    self.stop_build(&mut out);
+                }
+            }
+            Event::StopSort => {
+                if matches!(self.stage(), Stage::RowsCopy | Stage::SortCopy) {
+                    self.stop_sort(&mut out);
+                }
+            }
+            Event::StopFilter { filter } => self.stop_filter(&filter, &mut out),
+            Event::Made => {
+                self.making = false;
+                self.unbuilt = false;
+                self.plan(&mut out);
+            }
+            Event::Parked => self.parked = true,
+            Event::Shown => {
+                self.parked = false;
+                out.append(&mut self.held);
+                self.plan(&mut out);
+            }
+            Event::Closed => self.close(&mut out),
+            Event::Replaced => {
+                self.pending.clear();
+                self.close(&mut out);
+            }
+        }
+        self.say(&mut out);
+        out
+    }
+
+    // The events.
+
+    fn opened(&mut self, entry: EntryId, rows: Rows, out: &mut Vec<Effect>) {
+        self.current = Some(entry);
+        self.logged = rows.clone();
+        if rows != self.shown || self.unbuilt {
+            self.pending.push(Pending {
+                id: entry,
+                rows: rows.clone(),
+                came: Came::Opened,
+                from: None,
+                before: self.shown.clone(),
+                added: Vec::new(),
+                removes: false,
+                sorts: false,
+                said: None,
+                quiet: self.making,
+            });
+        } else if !self.making {
+            out.push(Effect::Says {
+                entry,
+                said: Said::Rows(self.count),
+            });
+        }
+        self.asked = rows;
+        self.plan(out);
+    }
+
+    fn step(&mut self, entry: EntryId, rows: Rows, out: &mut Vec<Effect>) {
+        self.refusal = None;
+        self.arrow = false;
+        // What it changed is read against the controller's rows, an
+        // arrow's sort among them; where it goes back to if it ends is the
+        // entry it was taken from, which never had that sort.
+        let before = self.asked.clone();
+        let taken_from = self.logged.clone();
+        let came = if rows == before {
+            Came::Later
+        } else {
+            Came::Own
+        };
+        let from = self.current.replace(entry);
+        self.logged = rows.clone();
+        // Nothing waits and it changed nothing: answered at once.
+        if came == Came::Later && self.stage() == Stage::AtRest {
+            out.push(Effect::Says {
+                entry,
+                said: Said::Rows(self.count),
+            });
+            return;
+        }
+        self.pending.push(Pending {
+            id: entry,
+            came,
+            from,
+            added: rows
+                .filters
+                .iter()
+                .filter(|filter| !before.filters.contains(filter))
+                .cloned()
+                .collect(),
+            removes: before
+                .filters
+                .iter()
+                .any(|filter| !rows.filters.contains(filter)),
+            sorts: rows.sort != before.sort,
+            before: taken_from,
+            rows: rows.clone(),
+            said: None,
+            quiet: false,
+        });
+        self.asked = rows;
+        self.plan(out);
+    }
+
+    fn arrow_pressed(&mut self, sort: Option<SortView>, out: &mut Vec<Effect>) {
+        if sort == self.asked.sort {
+            return;
+        }
+        self.refusal = None;
+        self.asked.sort = sort;
+        // Pressed back to the sort the steps asked: no arrow's left.
+        self.arrow = self.asked != self.logged;
+        out.push(Effect::Controller {
+            rows: self.asked.clone(),
+            back_to: None,
+        });
+        self.plan(out);
+    }
+
+    fn back(&mut self, entry: EntryId, rows: Rows, out: &mut Vec<Effect>) {
+        // The same going back, asked again from the step that said it was
+        // refused: refused again, that step is rewritten.
+        match &mut self.refusal {
+            Some(refusal) if self.current == Some(refusal.step) && refusal.to == entry => {
+                refusal.retrying = true;
+            }
+            _ => self.refusal = None,
+        }
+        self.arrow = false;
+        // One gone back to before is left behind.
+        self.pending
+            .retain(|waiting| waiting.came != Came::Back || waiting.id == entry);
+        match self.pending.iter_mut().find(|waiting| waiting.id == entry) {
+            // Still pending: it keeps how it came.
+            Some(waiting) => waiting.rows = rows.clone(),
+            None if rows != self.shown || self.unbuilt => self.pending.push(Pending {
+                id: entry,
+                rows: rows.clone(),
+                came: Came::Back,
+                from: None,
+                before: rows.clone(),
+                added: Vec::new(),
+                removes: false,
+                sorts: false,
+                said: None,
+                quiet: false,
+            }),
+            None => {}
+        }
+        self.current = Some(entry);
+        self.logged = rows.clone();
+        self.asked = rows;
+        self.plan(out);
+    }
+
+    fn index_in(&mut self, id: JobId, count: u64, out: &mut Vec<Effect>) {
+        match self
+            .job
+            .take_if(|job| job.id == id && job.build == Build::Index)
+        {
+            Some(job) => {
+                self.in_hand = Some(InHand {
+                    job: id,
+                    filters: job.filters,
+                    count,
+                });
+                self.plan(out);
+            }
+            // Not the job out: nothing changes, and what it made goes.
+            None => out.push(Effect::DropTable { job: id }),
+        }
+    }
+
+    fn copy_in(&mut self, id: JobId, out: &mut Vec<Effect>) {
+        let ours = self
+            .job
+            .as_ref()
+            .is_some_and(|job| job.id == id && job.build != Build::Index);
+        if ours {
+            self.land(Some(id), out);
+        } else {
+            out.push(Effect::DropTable { job: id });
+        }
+    }
+
+    fn failed(&mut self, id: JobId, why: String, out: &mut Vec<Effect>) {
+        let Some(job) = self.job.take_if(|job| job.id == id) else {
+            return;
+        };
+        match job.build {
+            Build::Index => self.index_failed(job.filters, why, out),
+            Build::Copy { over, .. } => self.sort_failed(over, why, out),
+        }
+    }
+
+    // The plan, and landing.
+
+    /// What to build for what's asked, run after every event that changes
+    /// it.
+    fn plan(&mut self, out: &mut Vec<Effect>) {
+        if self.closed {
+            return;
+        }
+        // 1. What's asked is what's shown: nothing is built.
+        if self.asked == self.shown && !self.unbuilt {
+            self.give_up(out);
+            self.drop_in_hand(out);
+            // At rest nothing waits: the pending are settled as a land
+            // settles them.
+            self.settle(out);
+            // An arrow pressed back to the order on screen over a sort a
+            // step asked: its entry, so the log says what's shown.
+            if std::mem::take(&mut self.arrow) && self.logged != self.shown {
+                let sort = self.shown.sort.clone();
+                self.add(Added::Sorted { sort }, From::Current, out);
+            }
+            return;
+        }
+        if self.settled() || !self.in_hand_fits() {
+            self.drop_in_hand(out);
+        }
+        // 2. The filters differ and no index for them is in hand.
+        if !self.settled() && !self.every_row() && !self.in_hand_fits() {
+            let filters = self.asked.filters.clone();
+            self.want(filters, Build::Index, out);
+            return;
+        }
+        // 3. The rows are settled and their sort needs its copy.
+        if let Some(sort) = self.asked.sort.clone() {
+            let over = if self.settled() {
+                Over::OnScreen
+            } else {
+                Over::ToCome
+            };
+            let filters = self.asked.filters.clone();
+            self.want(filters, Build::Copy { sort, over }, out);
+            return;
+        }
+        // 4. Nothing left to build: they land.
+        self.give_up(out);
+        self.land(None, out);
+    }
+
+    /// The job out is `build` for `filters`: kept if it is already, else
+    /// started in place of any other. A view that isn't shown, or whose
+    /// rows a task still makes, starts none: the plan runs again then.
+    fn want(&mut self, filters: Vec<Filter>, build: Build, out: &mut Vec<Effect>) {
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|job| job.filters == filters && job.build == build)
+        {
+            return;
+        }
+        self.give_up(out);
+        if self.parked || self.making {
+            return;
+        }
+        let id = JobId(self.jobs);
+        self.jobs += 1;
+        out.push(match &build {
+            Build::Index => Effect::StartIndex {
+                job: id,
+                filters: filters.clone(),
+            },
+            Build::Copy { sort, over } => Effect::StartCopy {
+                job: id,
+                sort: sort.clone(),
+                over: *over,
+                index: self.in_hand.as_ref().map(|held| held.job),
+            },
+        });
+        self.job = Some(Job { id, filters, build });
+    }
+
+    /// The table takes what's asked, through `copy` if its sort has one:
+    /// `shown` is `asked`, every pending entry whose filters these are is
+    /// answered with their count, and every other is said not counted for
+    /// good.
+    fn land(&mut self, copy: Option<JobId>, out: &mut Vec<Effect>) {
+        self.job = None;
+        self.refusal = None;
+        let (from, count) = if self.settled() {
+            self.drop_in_hand(out);
+            (RowsFrom::OnScreen, self.count)
+        } else {
+            match self.in_hand.take() {
+                Some(held) => (RowsFrom::Index(held.job), Some(held.count)),
+                None => (RowsFrom::EveryRow, None),
+            }
+        };
+        self.shown = self.asked.clone();
+        self.count = count;
+        self.unbuilt = false;
+        self.hold(
+            Effect::TableTakes {
+                rows: self.shown.clone(),
+                from,
+                copy,
+            },
+            out,
+        );
+        self.notice(
+            if count == Some(0) {
+                Notice::NoRows
+            } else {
+                Notice::Cleared
+            },
+            out,
+        );
+        self.settle(out);
+        // An arrow's sort has its entry now.
+        if std::mem::take(&mut self.arrow) && self.logged != self.shown {
+            let sort = self.shown.sort.clone();
+            self.add(Added::Sorted { sort }, From::Current, out);
+        }
+    }
+
+    /// Every pending entry is answered for good and leaves, the rows on
+    /// screen being what's asked (they landed, or they were asked back):
+    /// with their count where its filters are theirs, else not counted.
+    /// One that came back to other filters is left as it was. From here an
+    /// entry counts again only if `undo` or the way back makes it current.
+    fn settle(&mut self, out: &mut Vec<Effect>) {
+        for entry in std::mem::take(&mut self.pending) {
+            let said = if entry.rows.filters == self.shown.filters {
+                Said::Rows(self.count)
+            } else if entry.came == Came::Back {
+                continue;
+            } else {
+                Said::NotCounted
+            };
+            if !entry.quiet && entry.said.as_ref() != Some(&said) {
+                out.push(Effect::Says {
+                    entry: entry.id,
+                    said,
+                });
+            }
+        }
+    }
+
+    // A build that couldn't be had.
+
+    /// `failed`'s index couldn't be built: the waiting steps that asked
+    /// those filters end, and what the entry left current asks is asked
+    /// again.
+    fn index_failed(&mut self, failed: Vec<Filter>, why: String, out: &mut Vec<Effect>) {
+        let waiting: Vec<(EntryId, Came)> = self
+            .waiting()
+            .into_iter()
+            .map(|index| &self.pending[index])
+            .filter(|entry| entry.rows.filters == failed)
+            .map(|entry| (entry.id, entry.came))
+            .collect();
+        // A view's first rows: it closes, its opening a refusal.
+        if let Some(&(opening, _)) = waiting.iter().find(|(_, came)| *came == Came::Opened) {
+            self.pending.retain(|entry| entry.id != opening);
+            out.push(Effect::Ended {
+                entry: opening,
+                how: End::Failed(why.clone()),
+            });
+            out.push(Effect::ViewClosed);
+            // Said on the view shown in its place, so never held.
+            out.push(Effect::Notice(Notice::CouldntFilter(why)));
+            self.close(out);
+            return;
+        }
+        self.notice(Notice::CouldntFilter(why.clone()), out);
+        let own = waiting.iter().any(|(_, came)| *came == Came::Own);
+        let back = waiting.iter().any(|(_, came)| *came == Came::Back);
+        if back && !own {
+            self.back_refused(why, out);
+        } else {
+            for &(id, came) in &waiting {
+                match came {
+                    Came::Own => self.end(id, End::Failed(why.clone()), out),
+                    Came::Later => self.rebase(id, self.shown.clone(), out),
+                    Came::Back | Came::Opened => {}
+                }
+            }
+            // No step asked them (not expected): said, and nothing is
+            // asked again by this failure. The log and the controller stay
+            // as they are, agreeing; the next event plans afresh.
+            if waiting.is_empty() {
+                return;
+            }
+            self.follow(out);
+        }
+        self.plan(out);
+    }
+
+    /// A sort's copy couldn't be built, `over` the rows on screen or rows
+    /// to come: the step that asked the sort fails, and what the entry
+    /// left current asks is asked again; with no such step, rows to come
+    /// land without it and a step says the sort couldn't be kept.
+    fn sort_failed(&mut self, over: Over, why: String, out: &mut Vec<Effect>) {
+        self.notice(Notice::CouldntSort(why.clone()), out);
+        let Some(sort) = self.asked.sort.clone() else {
+            return self.plan(out);
+        };
+        // An arrow's: no step asked it, so the sort the steps asked is
+        // asked in its place.
+        if std::mem::take(&mut self.arrow) {
+            self.follow(out);
+            return self.plan(out);
+        }
+        let waiting = self.waiting();
+        let own = waiting
+            .iter()
+            .any(|&index| self.pending[index].came == Came::Own);
+        let back = waiting
+            .iter()
+            .any(|&index| self.pending[index].came == Came::Back);
+        if back && !own {
+            self.back_refused(why, out);
+            return self.plan(out);
+        }
+        // The latest waiting step that set this sort.
+        let asker = waiting.iter().position(|&index| {
+            let entry = &self.pending[index];
+            entry.came == Came::Own && entry.sorts && entry.rows.sort.as_ref() == Some(&sort)
+        });
+        match (asker, over) {
+            (Some(at), _) => {
+                let asker = &self.pending[waiting[at]];
+                let (id, before) = (asker.id, asker.before.sort.clone());
+                // Those after it keep their steps over the sort before it.
+                let after: Vec<EntryId> = waiting[..at]
+                    .iter()
+                    .map(|&index| &self.pending[index])
+                    .filter(|entry| entry.rows.sort.as_ref() == Some(&sort))
+                    .map(|entry| entry.id)
+                    .collect();
+                for entry in after {
+                    self.resort(entry, before.clone(), out);
+                }
+                self.end(id, End::Failed(why), out);
+                self.follow(out);
+                self.plan(out);
+            }
+            // The sort on screen stays; the steps keep theirs over it.
+            (None, Over::OnScreen) => {
+                let before = self.shown.sort.clone();
+                let carrying: Vec<EntryId> = waiting
+                    .iter()
+                    .map(|&index| &self.pending[index])
+                    .filter(|entry| entry.came != Came::Back)
+                    .map(|entry| entry.id)
+                    .collect();
+                for entry in carrying {
+                    self.resort(entry, before.clone(), out);
+                }
+                if self.logged.sort.as_ref() == Some(&sort) {
+                    self.logged.sort = before;
+                }
+                self.follow(out);
+                self.plan(out);
+            }
+            // An earlier step set it: the rows come without it, their
+            // steps counted with the states they asked, and a step says
+            // the sort couldn't be kept, taken from the entry before the
+            // one left current so `undo` moves on (a view's opening has
+            // none before it: from the opening itself).
+            (None, Over::ToCome) => {
+                let opening = waiting
+                    .first()
+                    .is_some_and(|&index| self.pending[index].came == Came::Opened);
+                let from = self
+                    .current
+                    .filter(|_| !opening)
+                    .map_or(From::Current, From::Before);
+                self.asked.sort = None;
+                self.land(None, out);
+                out.push(Effect::Controller {
+                    rows: self.asked.clone(),
+                    back_to: None,
+                });
+                self.add(Added::CouldntKeepSort { sort, why }, from, out);
+            }
+        }
+    }
+
+    /// A build `undo` or the way back alone asked couldn't be had: a step
+    /// names the entry it couldn't reach, its state the rows on screen,
+    /// taken from the entry before that one. The same going back refused
+    /// again from that step rewrites it.
+    fn back_refused(&mut self, why: String, out: &mut Vec<Effect>) {
+        let waiting: Vec<(EntryId, Came)> = self
+            .waiting()
+            .into_iter()
+            .map(|index| (self.pending[index].id, self.pending[index].came))
+            .collect();
+        let Some(&(to, _)) = waiting.iter().find(|(_, came)| *came == Came::Back) else {
+            return;
+        };
+        for &(id, came) in &waiting {
+            if came == Came::Later {
+                self.rebase(id, self.shown.clone(), out);
+            }
+        }
+        self.pending.retain(|entry| entry.id != to);
+        self.give_up(out);
+        self.drop_in_hand(out);
+        self.logged = self.shown.clone();
+        self.follow(out);
+        let step = Added::CouldntGoBack { to, why };
+        match self
+            .refusal
+            .take_if(|refusal| refusal.retrying && refusal.to == to)
+        {
+            Some(refusal) => {
+                out.push(Effect::StepAdded {
+                    id: refusal.step,
+                    again: true,
+                    from: From::Before(to),
+                    step,
+                    rows: self.shown.clone(),
+                    count: self.count,
+                });
+                self.current = Some(refusal.step);
+                self.refusal = Some(Refusal {
+                    retrying: false,
+                    ..refusal
+                });
+            }
+            None => {
+                let step = self.add(step, From::Before(to), out);
+                self.refusal = Some(Refusal {
+                    step,
+                    to,
+                    retrying: false,
+                });
+            }
+        }
+    }
+
+    // The Stops.
+
+    /// Stop of the whole build: every waiting step ends, and the rows stay
+    /// as they are. A view it opened closes.
+    fn stop_build(&mut self, out: &mut Vec<Effect>) {
+        let waiting: Vec<(EntryId, Came)> = self
+            .waiting()
+            .into_iter()
+            .map(|index| (self.pending[index].id, self.pending[index].came))
+            .collect();
+        if waiting.iter().any(|(_, came)| *came == Came::Opened) {
+            out.push(Effect::ViewClosed);
+            self.close(out);
+            return;
+        }
+        self.give_up(out);
+        self.drop_in_hand(out);
+        let own = waiting.iter().any(|(_, came)| *came == Came::Own);
+        let back = waiting.iter().any(|(_, came)| *came == Came::Back);
+        for &(id, came) in &waiting {
+            match came {
+                Came::Own => self.end(id, End::Stopped, out),
+                Came::Later => self.rebase(id, self.shown.clone(), out),
+                // Left as it was.
+                Came::Back => self.pending.retain(|entry| entry.id != id),
+                Came::Opened => {}
+            }
+        }
+        // Nothing went forward, or the entry left current isn't the rows
+        // on screen: a step says the going back stopped.
+        let stayed = (back && !own) || self.logged != self.shown;
+        self.arrow = false;
+        self.logged = self.shown.clone();
+        self.follow(out);
+        if stayed {
+            self.add(Added::StoppedBack, From::Current, out);
+        }
+        self.plan(out);
+    }
+
+    /// Stop of the sort: every waiting step that set a sort is said
+    /// stopped (an action that did more goes back whole), the steps after
+    /// keep theirs over the sort before, and rows to come wait on with it,
+    /// or with none if it's the sort on screen.
+    fn stop_sort(&mut self, out: &mut Vec<Effect>) {
+        let Some(sort) = self.asked.sort.clone() else {
+            return;
+        };
+        // An arrow's says nothing: the sort the steps asked is asked.
+        if std::mem::take(&mut self.arrow) {
+            self.follow(out);
+            return self.plan(out);
+        }
+        // Oldest first.
+        let mut waiting = self.waiting();
+        waiting.reverse();
+        let own = waiting
+            .iter()
+            .any(|&index| self.pending[index].came == Came::Own);
+        let back = waiting
+            .iter()
+            .any(|&index| self.pending[index].came == Came::Back);
+        // `undo` or the way back alone asked it: the going back stops
+        // whole. So does one under steps of the visitor's own over the
+        // rows on screen: ending those alone would leave its sort asked,
+        // a copy started as one was stopped.
+        if back && (!own || self.settled()) {
+            return self.stop_build(out);
+        }
+        // The sort the first of them started from; the one stopped, where
+        // it's the sort the rows on screen have, is none.
+        let unless_stopped = |before: Option<SortView>| before.filter(|before| *before != sort);
+        let mut now = match waiting.first().map(|&index| &self.pending[index]) {
+            Some(first) if first.came == Came::Back => first.rows.sort.clone(),
+            Some(first) if first.came == Came::Opened => unless_stopped(self.shown.sort.clone()),
+            Some(first) => unless_stopped(first.before.sort.clone()),
+            None => unless_stopped(self.shown.sort.clone()),
+        };
+        let steps: Vec<(EntryId, Came, bool, Option<SortView>)> = waiting
+            .iter()
+            .map(|&index| &self.pending[index])
+            .map(|entry| (entry.id, entry.came, entry.sorts, entry.rows.sort.clone()))
+            .collect();
+        for (id, came, sorts, asked) in steps {
+            match came {
+                Came::Back => now = asked,
+                Came::Own if sorts && asked.is_some() => self.end(id, End::Stopped, out),
+                // A sort cleared stays cleared.
+                Came::Own if sorts => now = None,
+                _ if asked != now => self.resort(id, now.clone(), out),
+                _ => {}
+            }
+        }
+        if waiting.is_empty() {
+            self.logged.sort = now;
+        }
+        self.follow(out);
+        self.plan(out);
+    }
+
+    /// Stop of one filter: its step is said stopped, the steps after it
+    /// lose what it added, and the rest is asked. The whole build stops
+    /// instead where that's the same act or its step can't be taken alone
+    /// ([`Machine::filter_step`]).
+    fn stop_filter(&mut self, filter: &Filter, out: &mut Vec<Effect>) {
+        if !self.filter_waits(filter) {
+            return;
+        }
+        let Some(step) = self.filter_step(filter) else {
+            return self.stop_build(out);
+        };
+        let Some(adder) = self.pending.iter().find(|entry| entry.id == step.entry) else {
+            return;
+        };
+        let added = adder.added.clone();
+        let after: Vec<(EntryId, Rows)> = self
+            .waiting()
+            .into_iter()
+            .map(|index| &self.pending[index])
+            .take_while(|entry| entry.id != step.entry)
+            .map(|entry| {
+                let mut rows = entry.rows.clone();
+                rows.filters.retain(|kept| !added.contains(kept));
+                (entry.id, rows)
+            })
+            .collect();
+        for (id, rows) in after {
+            self.rebase(id, rows, out);
+        }
+        self.end(step.entry, End::Stopped, out);
+        self.arrow = false;
+        self.follow(out);
+        self.plan(out);
+    }
+
+    /// The view closes (or its file does): its wait is given up, what it
+    /// holds and never showed goes, and entries still counting never will.
+    fn close(&mut self, out: &mut Vec<Effect>) {
+        for entry in &self.pending {
+            if entry.said == Some(Said::Counting) {
+                out.push(Effect::Says {
+                    entry: entry.id,
+                    said: Said::Closed,
+                });
+            }
+        }
+        self.pending.clear();
+        self.give_up(out);
+        self.drop_in_hand(out);
+        // Rows landed while it was parked, never given to its table.
+        for held in self.held.drain(..) {
+            if let Effect::TableTakes { from, copy, .. } = held {
+                if let RowsFrom::Index(job) = from {
+                    out.push(Effect::DropTable { job });
+                }
+                if let Some(job) = copy {
+                    out.push(Effect::DropTable { job });
+                }
+            }
+        }
+        self.closed = true;
+    }
+
+    // The pieces.
+
+    /// The waiting steps: back from the current entry through the entries
+    /// each was taken from, while each is pending, as indices into
+    /// `pending`, latest first. One that came back or opened the view is
+    /// the last: what it was taken from isn't waiting.
+    fn waiting(&self) -> Vec<usize> {
+        let mut found = Vec::new();
+        let mut at = self.current;
+        while let Some(id) = at
+            && let Some(index) = self.pending.iter().position(|entry| entry.id == id)
+            && !found.contains(&index)
+        {
+            found.push(index);
+            let entry = &self.pending[index];
+            if matches!(entry.came, Came::Back | Came::Opened) {
+                break;
+            }
+            at = entry.from;
+        }
+        found
+    }
+
+    /// Entry `id` ends without its rows: the entries taken from it are
+    /// taken from the one before it, and the current entry falls back
+    /// there if it was this one.
+    fn end(&mut self, id: EntryId, how: End, out: &mut Vec<Effect>) {
+        let Some(at) = self.pending.iter().position(|entry| entry.id == id) else {
+            return;
+        };
+        let ended = self.pending.remove(at);
+        out.push(Effect::Ended { entry: id, how });
+        for entry in &mut self.pending {
+            if entry.from == Some(id) {
+                entry.from = ended.from;
+                entry.before = ended.before.clone();
+            }
+        }
+        if self.current == Some(id) {
+            self.current = ended.from;
+            self.logged = self
+                .pending
+                .iter()
+                .find(|entry| Some(entry.id) == ended.from)
+                .map_or(ended.before, |entry| entry.rows.clone());
+            self.fell = true;
+            // Current again without waiting, over rows that aren't on
+            // screen: it came back, as one `undo` goes to does, so what
+            // it asks is a going back's to stop or to be refused.
+            if let Some(from) = ended.from
+                && !self.pending.iter().any(|entry| entry.id == from)
+                && (self.logged != self.shown || self.unbuilt)
+            {
+                self.pending.push(Pending {
+                    id: from,
+                    rows: self.logged.clone(),
+                    came: Came::Back,
+                    from: None,
+                    before: self.logged.clone(),
+                    added: Vec::new(),
+                    removes: false,
+                    sorts: false,
+                    said: None,
+                    quiet: false,
+                });
+            }
+        }
+    }
+
+    /// Entry `id` keeps its step over `rows`.
+    fn rebase(&mut self, id: EntryId, rows: Rows, out: &mut Vec<Effect>) {
+        let Some(entry) = self.pending.iter_mut().find(|entry| entry.id == id) else {
+            return;
+        };
+        if entry.rows == rows {
+            return;
+        }
+        entry.rows = rows.clone();
+        if self.current == Some(id) {
+            self.logged = rows.clone();
+        }
+        out.push(Effect::Rebased { entry: id, rows });
+    }
+
+    /// Entry `id` keeps its step over the sort `sort`.
+    fn resort(&mut self, id: EntryId, sort: Option<SortView>, out: &mut Vec<Effect>) {
+        if let Some(entry) = self.pending.iter().find(|entry| entry.id == id) {
+            let rows = Rows {
+                filters: entry.rows.filters.clone(),
+                sort,
+            };
+            self.rebase(id, rows, out);
+        }
+    }
+
+    /// What's asked is the current entry's rows again, and the controller
+    /// follows.
+    fn follow(&mut self, out: &mut Vec<Effect>) {
+        let fell = std::mem::take(&mut self.fell);
+        if self.asked != self.logged || fell {
+            self.asked = self.logged.clone();
+            out.push(Effect::Controller {
+                rows: self.asked.clone(),
+                back_to: self.current.filter(|_| fell),
+            });
+        }
+    }
+
+    /// Adds a step whose state is the rows on screen: current from now on.
+    /// Its id.
+    fn add(&mut self, step: Added, from: From, out: &mut Vec<Effect>) -> EntryId {
+        let id = self.next_entry;
+        self.next_entry += 1;
+        out.push(Effect::StepAdded {
+            id,
+            again: false,
+            from,
+            step,
+            rows: self.shown.clone(),
+            count: self.count,
+        });
+        self.current = Some(id);
+        self.logged = self.shown.clone();
+        id
+    }
+
+    fn give_up(&mut self, out: &mut Vec<Effect>) {
+        if let Some(job) = self.job.take() {
+            out.push(Effect::GiveUp { job: job.id });
+        }
+    }
+
+    fn drop_in_hand(&mut self, out: &mut Vec<Effect>) {
+        if let Some(held) = self.in_hand.take() {
+            out.push(Effect::DropTable { job: held.job });
+        }
+    }
+
+    /// An effect on the view's table or the frame's notice: at once, or
+    /// when a parked view is shown.
+    fn hold(&mut self, effect: Effect, out: &mut Vec<Effect>) {
+        if self.parked {
+            self.held.push(effect);
+        } else {
+            out.push(effect);
+        }
+    }
+
+    fn notice(&mut self, notice: Notice, out: &mut Vec<Effect>) {
+        self.hold(Effect::Notice(notice), out);
+    }
+
+    /// Each pending entry's reply, written where what it reads changed:
+    /// counting where its filters are the ones asked and not on screen,
+    /// not counted where they aren't the ones asked. One that came back
+    /// keeps the reply it has.
+    fn say(&mut self, out: &mut Vec<Effect>) {
+        let settled = self.settled();
+        for entry in &mut self.pending {
+            if entry.came == Came::Back || entry.quiet {
+                continue;
+            }
+            let said = if entry.rows.filters != self.asked.filters {
+                Said::NotCounted
+            } else if settled {
+                Said::Rows(self.count)
+            } else {
+                Said::Counting
+            };
+            if entry.said.as_ref() != Some(&said) {
+                out.push(Effect::Says {
+                    entry: entry.id,
+                    said: said.clone(),
+                });
+                entry.said = Some(said);
+            }
+        }
+    }
+}

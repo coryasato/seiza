@@ -1,0 +1,1371 @@
+//! The machine's cases, each a named sequence over a fake log, controller,
+//! and table that only carry its effects out ([`World`]). After every
+//! event the world checks what must always hold ([`World::check`]).
+//!
+//! The first fourteen are the faults the machine replaces, as "must hold"
+//! (the table of transitions' "The cases, traced"); then the cells the
+//! owner decided, one each.
+
+use std::collections::BTreeSet;
+
+use super::*;
+use crate::filter::{Direction, Op, Values};
+
+fn filter(column: &str) -> Filter {
+    Filter {
+        column: column.into(),
+        period: None,
+        op: Op::NotNull,
+        value: Values::None,
+    }
+}
+
+fn by(column: &str) -> SortView {
+    SortView {
+        column: column.into(),
+        direction: Direction::Asc,
+    }
+}
+
+fn rows(filters: &[&str], sort: Option<&str>) -> Rows {
+    Rows {
+        filters: filters.iter().map(|column| filter(column)).collect(),
+        sort: sort.map(by),
+    }
+}
+
+/// An entry's reply in the fake log.
+#[derive(Debug, Clone, PartialEq)]
+enum Reply {
+    /// Not written yet.
+    None,
+    Said(Said),
+    Ended(End),
+    /// A step the machine added.
+    Added(Added),
+}
+
+#[derive(Debug, Clone)]
+struct Logged {
+    reply: Reply,
+    /// None once it ended: no way back.
+    state: Option<Rows>,
+    from: Option<EntryId>,
+    /// Times a step the machine added was written again.
+    rewritten: u32,
+}
+
+/// The fake log, controller, table, and engine around one machine.
+struct World {
+    machine: Machine,
+    /// Entry ids are indices.
+    log: Vec<Logged>,
+    current: Option<EntryId>,
+    controller: Rows,
+    /// What the table draws, and the index it reads.
+    table: Rows,
+    table_index: Option<JobId>,
+    /// Jobs started and not ended.
+    running: BTreeSet<JobId>,
+    /// Every job started, with what it builds.
+    started: Vec<Effect>,
+    /// Indexes built and not dropped.
+    tables: BTreeSet<JobId>,
+    notices: Vec<Notice>,
+    closed: bool,
+    /// A state the controller would refuse to restore.
+    refuses: Option<Rows>,
+    /// The holder's ids: the jobs' counter is one for every machine.
+    ids: Ids,
+}
+
+impl World {
+    /// A file just opened: entry 0, every row.
+    fn file() -> Self {
+        Self::around(
+            Machine::file(0),
+            vec![Logged {
+                reply: Reply::Said(Said::Rows(None)),
+                state: Some(Rows::default()),
+                from: None,
+                rewritten: 0,
+            }],
+            Some(0),
+        )
+    }
+
+    /// A view opened with `rows`, then shown.
+    fn view(conditioned: bool, making: bool, opening: Rows) -> Self {
+        let mut world = Self::around(Machine::view(conditioned, making), Vec::new(), None);
+        world.log.push(Logged {
+            reply: Reply::None,
+            state: Some(opening.clone()),
+            from: None,
+            rewritten: 0,
+        });
+        world.current = Some(0);
+        world.controller = opening.clone();
+        world.send(Event::Opened {
+            entry: 0,
+            rows: opening,
+        });
+        world.send(Event::Shown);
+        world
+    }
+
+    fn around(machine: Machine, log: Vec<Logged>, current: Option<EntryId>) -> Self {
+        Self {
+            machine,
+            log,
+            current,
+            controller: Rows::default(),
+            table: Rows::default(),
+            table_index: None,
+            running: BTreeSet::new(),
+            started: Vec::new(),
+            tables: BTreeSet::new(),
+            notices: Vec::new(),
+            closed: false,
+            refuses: None,
+            ids: Ids::default(),
+        }
+    }
+
+    fn send(&mut self, event: Event) -> Vec<Effect> {
+        // A job's answer ends it.
+        match &event {
+            Event::IndexIn { job, .. } => {
+                self.running.remove(job);
+                self.tables.insert(*job);
+            }
+            Event::CopyIn { job } | Event::Failed { job, .. } => {
+                self.running.remove(job);
+            }
+            _ => {}
+        }
+        self.ids.entry = self.log.len() as EntryId;
+        let effects = self.machine.handle(event, &mut self.ids);
+        for effect in &effects {
+            self.carry_out(effect);
+        }
+        self.check();
+        effects
+    }
+
+    fn carry_out(&mut self, effect: &Effect) {
+        match effect {
+            Effect::StartIndex { job, .. } | Effect::StartCopy { job, .. } => {
+                assert!(self.running.is_empty(), "a build started beside another");
+                self.running.insert(*job);
+                self.started.push(effect.clone());
+            }
+            Effect::GiveUp { job } => {
+                assert!(self.running.remove(job), "a job given up twice");
+            }
+            Effect::DropTable { job } => {
+                self.tables.remove(job);
+            }
+            Effect::TableTakes { rows, from, .. } => {
+                self.table = rows.clone();
+                match from {
+                    RowsFrom::OnScreen => {}
+                    RowsFrom::Index(job) => {
+                        // The table drops the index it read.
+                        if let Some(old) = self.table_index.replace(*job) {
+                            self.tables.remove(&old);
+                        }
+                    }
+                    RowsFrom::EveryRow => {
+                        if let Some(old) = self.table_index.take() {
+                            self.tables.remove(&old);
+                        }
+                    }
+                }
+            }
+            Effect::Says { entry, said } => {
+                self.log[*entry as usize].reply = Reply::Said(said.clone());
+            }
+            Effect::Ended { entry, how } => {
+                let ended = &mut self.log[*entry as usize];
+                ended.reply = Reply::Ended(how.clone());
+                ended.state = None;
+                // As `Log::ended`: every `from` and the current entry go
+                // back past the entries with no state.
+                let past = |log: &[Logged], mut at: Option<EntryId>| {
+                    while let Some(id) = at
+                        && log[id as usize].state.is_none()
+                    {
+                        at = log[id as usize].from;
+                    }
+                    at
+                };
+                for index in 0..self.log.len() {
+                    self.log[index].from = past(&self.log, self.log[index].from);
+                }
+                self.current = past(&self.log, self.current);
+            }
+            Effect::Rebased { entry, rows } => {
+                self.log[*entry as usize].state = Some(rows.clone());
+            }
+            Effect::StepAdded {
+                id,
+                again,
+                from,
+                step,
+                rows,
+                ..
+            } => {
+                let from = match from {
+                    From::Current => self.current,
+                    From::Before(entry) => self.log[*entry as usize].from,
+                };
+                if *again {
+                    let entry = &mut self.log[*id as usize];
+                    entry.reply = Reply::Added(step.clone());
+                    entry.rewritten += 1;
+                } else {
+                    assert_eq!(
+                        *id as usize,
+                        self.log.len(),
+                        "the machine's id for its step"
+                    );
+                    self.log.push(Logged {
+                        reply: Reply::Added(step.clone()),
+                        state: Some(rows.clone()),
+                        from,
+                        rewritten: 0,
+                    });
+                }
+                self.current = Some(*id);
+            }
+            Effect::Controller { rows, back_to } => {
+                if let Some(entry) = back_to {
+                    assert_eq!(self.current, Some(*entry), "the log fell back there too");
+                }
+                self.controller = rows.clone();
+            }
+            Effect::ViewClosed => self.closed = true,
+            Effect::Notice(notice) => self.notices.push(notice.clone()),
+        }
+    }
+
+    /// What holds after every event.
+    fn check(&self) {
+        if self.machine.is_closed() {
+            assert!(self.running.is_empty(), "a closed view's job runs on");
+            return;
+        }
+        assert_eq!(
+            *self.machine.asked(),
+            self.controller,
+            "asked is the controller's"
+        );
+        assert_eq!(self.machine.current(), self.current, "one current entry");
+        if !self.machine.arrow() {
+            let state = self
+                .current
+                .and_then(|id| self.log[id as usize].state.clone());
+            assert_eq!(
+                state,
+                Some(self.controller.clone()),
+                "the log says what's asked"
+            );
+        }
+        let job: BTreeSet<JobId> = self.machine.job().into_iter().collect();
+        assert_eq!(self.running, job, "the job out is the one running");
+        // No entry counts unless the machine holds it.
+        for (id, entry) in self.log.iter().enumerate() {
+            if entry.reply == Reply::Said(Said::Counting) {
+                assert!(
+                    self.machine
+                        .pending()
+                        .any(|waiting| waiting.entry == id as EntryId),
+                    "entry {id} counts with nothing to count it"
+                );
+            }
+        }
+        // Every index is its view's rows' or its machine's.
+        let held = self
+            .machine
+            .held()
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::TableTakes {
+                    from: RowsFrom::Index(job),
+                    ..
+                } => Some(*job),
+                _ => None,
+            });
+        let owned: BTreeSet<JobId> = self
+            .table_index
+            .into_iter()
+            .chain(self.machine.in_hand())
+            .chain(held)
+            .collect();
+        assert_eq!(
+            self.tables, owned,
+            "an index with no owner, or an owner with none"
+        );
+    }
+
+    /// A step that leaves the view on `rows`: its entry.
+    fn step(&mut self, rows: Rows) -> EntryId {
+        let entry = self.log.len() as EntryId;
+        self.log.push(Logged {
+            reply: Reply::None,
+            state: Some(rows.clone()),
+            from: self.current,
+            rewritten: 0,
+        });
+        self.current = Some(entry);
+        self.controller = rows.clone();
+        self.send(Event::Step { entry, rows });
+        entry
+    }
+
+    /// `undo`: back to the entry the current one was taken from.
+    fn undo(&mut self) -> Option<EntryId> {
+        let target = self.log[self.current? as usize].from?;
+        self.back(target);
+        Some(target)
+    }
+
+    /// The way back on `entry`.
+    fn back(&mut self, entry: EntryId) {
+        let rows = self.log[entry as usize]
+            .state
+            .clone()
+            .expect("an entry with a way back");
+        self.current = Some(entry);
+        self.controller = rows.clone();
+        self.send(Event::Back { entry, rows });
+    }
+
+    /// A filter's row's Stop, as the workbench sends it: checked first
+    /// against a state the controller would refuse.
+    fn stop_filter(&mut self, column: &str) {
+        let filter = filter(column);
+        let refused = self
+            .machine
+            .filter_step(&filter)
+            .and_then(|step| step.back_to)
+            .and_then(|entry| self.log[entry as usize].state.clone())
+            .filter(|state| self.refuses.as_ref() == Some(state));
+        match refused {
+            Some(_) => self.send(Event::StopBuild {
+                refused: Some("Couldn't go back: a column is gone.".into()),
+            }),
+            None => self.send(Event::StopFilter { filter }),
+        };
+    }
+
+    fn job(&self) -> JobId {
+        self.machine.job().expect("a job out")
+    }
+
+    /// The job out is in: an index keeping `count` rows.
+    fn index_in(&mut self, count: u64) {
+        let job = self.job();
+        self.send(Event::IndexIn { job, count });
+    }
+
+    fn copy_in(&mut self) {
+        let job = self.job();
+        self.send(Event::CopyIn { job });
+    }
+
+    fn fail(&mut self, why: &str) {
+        let job = self.job();
+        self.send(Event::Failed {
+            job,
+            why: why.into(),
+        });
+    }
+
+    fn reply(&self, entry: EntryId) -> &Reply {
+        &self.log[entry as usize].reply
+    }
+
+    fn counted(&self, entry: EntryId, count: Option<u64>) -> bool {
+        *self.reply(entry) == Reply::Said(Said::Rows(count))
+    }
+
+    fn says(&self, entry: EntryId, said: Said) -> bool {
+        *self.reply(entry) == Reply::Said(said)
+    }
+
+    fn stopped(&self, entry: EntryId) -> bool {
+        *self.reply(entry) == Reply::Ended(End::Stopped)
+    }
+
+    /// The steps saying a going back stopped.
+    fn stopped_back(&self) -> usize {
+        self.log
+            .iter()
+            .filter(|entry| entry.reply == Reply::Added(Added::StoppedBack))
+            .count()
+    }
+
+    /// The filters' index the job out builds.
+    fn building(&self) -> Option<Vec<Filter>> {
+        let job = self.machine.job()?;
+        self.started.iter().find_map(|effect| match effect {
+            Effect::StartIndex { job: id, filters } if *id == job => Some(filters.clone()),
+            _ => None,
+        })
+    }
+
+    /// Filters `[A]` landed keeping 10 rows, then `[A, B]` keeping 5:
+    /// entries 1 and 2.
+    fn two_filters_landed() -> Self {
+        let mut world = Self::file();
+        world.step(rows(&["A"], None));
+        world.index_in(10);
+        world.step(rows(&["A", "B"], None));
+        world.index_in(5);
+        assert_eq!(world.table, rows(&["A", "B"], None));
+        world
+    }
+
+    /// A view sorted by `s`, its copy landed: entry 1.
+    fn sorted() -> Self {
+        let mut world = Self::file();
+        world.step(rows(&[], Some("s")));
+        world.copy_in();
+        assert_eq!(world.table, rows(&[], Some("s")));
+        world
+    }
+}
+
+// The fourteen cases.
+
+#[test]
+fn case_1_a_stop_of_one_filter_of_a_shared_build() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    let b = world.step(rows(&["A", "B"], None));
+    assert!(world.says(a, Said::NotCounted));
+    assert!(world.says(b, Said::Counting));
+
+    world.stop_filter("A");
+    // A gone, its step stopped; B's step kept, its index built alone.
+    assert!(world.stopped(a));
+    assert_eq!(world.controller, rows(&["B"], None));
+    assert_eq!(world.building(), Some(vec![filter("B")]));
+    assert!(world.says(b, Said::Counting));
+    world.index_in(7);
+    assert!(world.counted(b, Some(7)));
+    assert_eq!(world.table, rows(&["B"], None));
+}
+
+#[test]
+fn case_2_a_parked_views_rows_copy_stopped() {
+    let mut world = World::sorted();
+    let a = world.step(rows(&["A"], Some("s")));
+    world.index_in(5);
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+    world.send(Event::Parked);
+
+    world.send(Event::StopSort);
+    // The log and the controller at once; the table when it's shown.
+    assert_eq!(world.controller, rows(&["A"], None));
+    assert!(world.counted(a, Some(5)));
+    assert_eq!(world.table, rows(&[], Some("s")));
+
+    let shown = world.send(Event::Shown);
+    // The filter, no sort, nothing built again.
+    assert_eq!(world.table, rows(&["A"], None));
+    assert!(world.running.is_empty());
+    assert!(
+        !shown
+            .iter()
+            .any(|effect| matches!(effect, Effect::StartIndex { .. } | Effect::StartCopy { .. }))
+    );
+}
+
+#[test]
+fn case_3_a_stop_leaving_no_filter_over_rows_that_keep_one() {
+    let mut world = World::file();
+    world.step(rows(&["A"], None));
+    world.index_in(10);
+    let b = world.step(rows(&["A", "B"], None));
+    let clear = world.step(rows(&["B"], None));
+
+    world.stop_filter("B");
+    // No filter, the clear's step counted with every row, at once.
+    assert!(world.stopped(b));
+    assert_eq!(world.table, Rows::default());
+    assert!(world.counted(clear, None));
+    assert!(world.running.is_empty());
+}
+
+#[test]
+fn case_3_the_same_sorted_counts_the_clear_once_its_copy_lands() {
+    let mut world = World::sorted();
+    world.step(rows(&["A"], Some("s")));
+    world.index_in(10);
+    world.copy_in();
+    world.step(rows(&["A", "B"], Some("s")));
+    let clear = world.step(rows(&["B"], Some("s")));
+
+    world.stop_filter("B");
+    // Every row through the sort's copy of them: counting until it lands.
+    assert!(world.says(clear, Said::Counting));
+    assert_eq!(world.table, rows(&["A"], Some("s")));
+    world.copy_in();
+    assert!(world.counted(clear, None));
+    assert_eq!(world.table, rows(&[], Some("s")));
+}
+
+#[test]
+fn case_4_a_refused_sort_brings_the_rows_without_it() {
+    let mut world = World::sorted();
+    world.step(rows(&["A"], Some("s")));
+    world.index_in(10);
+    world.copy_in();
+    world.step(rows(&["A", "B"], Some("s")));
+    let clear = world.step(rows(&["B"], Some("s")));
+    world.stop_filter("B");
+
+    world.fail("it needs more memory than is free");
+    // Every row unsorted, the clear's step counted, a step saying the
+    // sort couldn't be kept: its state the filters with no sort.
+    assert_eq!(world.table, Rows::default());
+    assert!(world.counted(clear, None));
+    assert_eq!(world.controller, Rows::default());
+    let said = world.log.last().expect("a step");
+    assert_eq!(
+        said.reply,
+        Reply::Added(Added::CouldntKeepSort {
+            sort: by("s"),
+            why: "it needs more memory than is free".into()
+        })
+    );
+    assert_eq!(said.state, Some(Rows::default()));
+    // The clear's step keeps the state it asked, sort and all.
+    assert_eq!(world.log[clear as usize].state, Some(rows(&[], Some("s"))));
+    assert!(world.notices.contains(&Notice::CouldntSort(
+        "it needs more memory than is free".into()
+    )));
+}
+
+#[test]
+fn case_5_a_going_back_refused_during_a_stop_is_said() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    let b = world.step(rows(&["A", "B"], None));
+    // The controller would refuse the state B's Stop goes back to.
+    world.refuses = Some(rows(&["A"], None));
+
+    world.stop_filter("B");
+    // The whole build stopped, the refusal said, log and controller agree
+    // (the world checks that after every event).
+    assert!(world.stopped(a));
+    assert!(world.stopped(b));
+    assert!(
+        world
+            .notices
+            .iter()
+            .any(|notice| matches!(notice, Notice::Back(_)))
+    );
+    assert_eq!(world.controller, Rows::default());
+    assert!(world.running.is_empty());
+}
+
+#[test]
+fn case_6_a_clears_step_counts_while_its_copy_waits() {
+    let mut world = World::sorted();
+    world.step(rows(&["A"], Some("s")));
+    world.index_in(10);
+    world.copy_in();
+    let clear = world.step(rows(&[], Some("s")));
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+    let b = world.step(rows(&["B"], Some("s")));
+    assert!(world.says(clear, Said::NotCounted));
+
+    world.stop_filter("B");
+    // The stopped step was current: the clear's is again, counting until
+    // its copy lands.
+    assert!(world.stopped(b));
+    assert_eq!(world.current, Some(clear));
+    assert!(world.says(clear, Said::Counting));
+    world.copy_in();
+    assert!(world.counted(clear, None));
+}
+
+#[test]
+fn case_7_a_parked_views_stop_of_the_build_undo_asked() {
+    let mut world = World::two_filters_landed();
+    let a = world.undo().expect("an entry to go back to");
+    let hide = world.step(rows(&["A"], None));
+    world.send(Event::Parked);
+
+    world.send(Event::StopBuild { refused: None });
+    // Rows stay [A, B]; a step says the going back stopped; the hide's
+    // step is counted over them.
+    assert_eq!(world.stopped_back(), 1);
+    assert_eq!(world.controller, rows(&["A", "B"], None));
+    assert!(world.counted(hide, Some(5)));
+    assert_eq!(
+        world.log[hide as usize].state,
+        Some(rows(&["A", "B"], None))
+    );
+    assert!(world.counted(a, Some(10)));
+
+    // Nothing built on show.
+    let shown = world.send(Event::Shown);
+    assert!(shown.is_empty());
+    assert_eq!(world.table, rows(&["A", "B"], None));
+}
+
+#[test]
+fn case_8_a_step_between_two_filters() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    let hide = world.step(rows(&["A"], None));
+    let b = world.step(rows(&["A", "B"], None));
+    assert!(world.says(a, Said::NotCounted));
+    assert!(world.says(hide, Said::NotCounted));
+
+    world.stop_filter("B");
+    assert!(world.stopped(b));
+    assert_eq!(world.current, Some(hide));
+    assert!(world.says(a, Said::Counting));
+    assert!(world.says(hide, Said::Counting));
+    // A's own step counted once its index is in, and the hide's.
+    world.index_in(9);
+    assert!(world.counted(a, Some(9)));
+    assert!(world.counted(hide, Some(9)));
+}
+
+#[test]
+fn case_9_a_build_with_only_later_steps_says_no_going_back() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    let hide = world.step(rows(&["A"], None));
+    world.step(rows(&["A", "B"], None));
+    world.stop_filter("B");
+
+    world.send(Event::StopBuild { refused: None });
+    // A's step stopped, the hide's kept over every row; nothing went
+    // back, so no step says it stopped.
+    assert!(world.stopped(a));
+    assert!(world.counted(hide, None));
+    assert_eq!(world.stopped_back(), 0);
+    assert_eq!(world.current, Some(hide));
+    assert_eq!(world.controller, Rows::default());
+}
+
+#[test]
+fn case_10_undos_entry_is_never_a_builds_own() {
+    let mut world = World::two_filters_landed();
+    let a = world.undo().expect("an entry to go back to");
+    let c = world.step(rows(&["A", "C"], None));
+    world.stop_filter("C");
+    assert!(world.stopped(c));
+    assert_eq!(world.building(), Some(vec![filter("A")]));
+
+    world.send(Event::StopBuild { refused: None });
+    // Rows stay [A, B]; one step says the going back stopped; A's step
+    // keeps its count.
+    assert_eq!(world.table, rows(&["A", "B"], None));
+    assert_eq!(world.controller, rows(&["A", "B"], None));
+    assert_eq!(world.stopped_back(), 1);
+    assert!(world.counted(a, Some(10)));
+    assert!(world.running.is_empty());
+}
+
+#[test]
+fn case_11_the_same_where_a_was_never_counted() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    world.step(rows(&["A", "B"], None));
+    world.index_in(5);
+    // Said not counted for good when B landed, and no longer pending.
+    assert!(world.says(a, Said::NotCounted));
+    assert_eq!(world.machine.pending().count(), 0);
+
+    world.undo();
+    // How it came is kept, not read from its reply.
+    let came: Vec<Came> = world.machine.pending().map(|entry| entry.came).collect();
+    assert_eq!(came, [Came::Back]);
+    let c = world.step(rows(&["A", "C"], None));
+    world.stop_filter("C");
+    assert!(world.stopped(c));
+
+    world.send(Event::StopBuild { refused: None });
+    assert_eq!(world.table, rows(&["A", "B"], None));
+    assert_eq!(world.controller, rows(&["A", "B"], None));
+    assert_eq!(world.stopped_back(), 1);
+    // Left as it was: never said stopped.
+    assert!(world.says(a, Said::NotCounted));
+}
+
+#[test]
+fn case_12_a_refusal_is_said_whatever_notice_is_up() {
+    let mut world = World::file();
+    world.step(rows(&["A"], None));
+    world.fail("the value isn't a number");
+    assert_eq!(
+        world.notices,
+        [Notice::CouldntFilter("the value isn't a number".into())]
+    );
+
+    // An old line about the rows still up, a Stop's way back refused: no
+    // transition reads the notice, so the refusal is its own effect.
+    world.step(rows(&["B"], None));
+    world.step(rows(&["B", "C"], None));
+    world.refuses = Some(rows(&["B"], None));
+    world.stop_filter("C");
+    assert!(matches!(world.notices.last(), Some(Notice::Back(_))));
+    assert_eq!(world.notices.len(), 2);
+}
+
+#[test]
+fn case_13_a_going_back_refused_is_a_step() {
+    let mut world = World::two_filters_landed();
+    let a = world.undo().expect("an entry to go back to");
+
+    world.fail("it needs about 2,040 MiB, and 310 MiB is free");
+    // A step names the entry it couldn't reach; the rows stayed.
+    let step = world.log.last().expect("a step");
+    assert_eq!(
+        step.reply,
+        Reply::Added(Added::CouldntGoBack {
+            to: a,
+            why: "it needs about 2,040 MiB, and 310 MiB is free".into()
+        })
+    );
+    assert_eq!(step.state, Some(rows(&["A", "B"], None)));
+    assert_eq!(world.table, rows(&["A", "B"], None));
+    assert_eq!(world.controller, rows(&["A", "B"], None));
+    assert!(world.counted(a, Some(10)));
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+}
+
+#[test]
+fn case_14_a_sorts_stop_over_undos_build() {
+    let mut world = World::file();
+    let sort_a = world.step(rows(&[], Some("a")));
+    world.copy_in();
+    world.step(rows(&[], Some("b")));
+    world.copy_in();
+    world.undo();
+    assert_eq!(world.machine.stage(), Stage::SortCopy);
+
+    world.send(Event::StopSort);
+    // The rows keep sort b; one step says the going back stopped; sort
+    // a's step is as it was.
+    assert_eq!(world.table, rows(&[], Some("b")));
+    assert_eq!(world.controller, rows(&[], Some("b")));
+    assert_eq!(world.stopped_back(), 1);
+    assert!(world.counted(sort_a, None));
+    assert!(world.log[sort_a as usize].state.is_some());
+    assert!(world.running.is_empty());
+}
+
+// The decided cells.
+
+#[test]
+fn a_going_back_refused_again_rewrites_its_step() {
+    let mut world = World::two_filters_landed();
+    let a = world.undo().expect("an entry to go back to");
+    world.fail("no memory");
+    let entries = world.log.len();
+    let step = world.current.expect("the refusal's step");
+
+    // Tried again, the way back on the refused entry, from that step.
+    world.back(a);
+    world.fail("still no memory");
+    assert_eq!(world.log.len(), entries);
+    assert_eq!(world.current, Some(step));
+    assert_eq!(world.log[step as usize].rewritten, 1);
+    assert_eq!(
+        *world.reply(step),
+        Reply::Added(Added::CouldntGoBack {
+            to: a,
+            why: "still no memory".into()
+        })
+    );
+}
+
+#[test]
+fn undo_from_a_refusals_step_goes_to_the_entry_before_the_one_refused() {
+    let mut world = World::two_filters_landed();
+    let a = world.undo().expect("an entry to go back to");
+    world.fail("no memory");
+
+    // Not A again: the entry A was taken from, so `undo` always moves.
+    let target = world.undo().expect("an entry to go back to");
+    assert_ne!(target, a);
+    assert_eq!(target, 0);
+    assert_eq!(world.table, Rows::default());
+    assert_eq!(world.undo(), None);
+}
+
+#[test]
+fn a_parked_view_starts_nothing_until_it_is_shown() {
+    let mut world = World::sorted();
+    world.step(rows(&["A"], Some("s")));
+    world.send(Event::Parked);
+
+    // Its index runs on and lands; the copy it needs isn't asked.
+    world.index_in(5);
+    assert!(world.running.is_empty());
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+
+    let shown = world.send(Event::Shown);
+    assert!(shown.iter().any(|effect| matches!(
+        effect,
+        Effect::StartCopy {
+            over: Over::ToCome,
+            ..
+        }
+    )));
+    world.copy_in();
+    assert_eq!(world.table, rows(&["A"], Some("s")));
+}
+
+#[test]
+fn a_parked_sorts_stop_is_said_at_once() {
+    let mut world = World::file();
+    let sort = world.step(rows(&[], Some("a")));
+    world.send(Event::Parked);
+
+    world.send(Event::StopSort);
+    assert!(world.stopped(sort));
+    assert_eq!(world.controller, Rows::default());
+    assert_eq!(world.current, Some(0));
+}
+
+#[test]
+fn a_parked_sorts_failure_is_said_at_once_and_its_notice_on_show() {
+    let mut world = World::file();
+    let sort = world.step(rows(&[], Some("a")));
+    world.send(Event::Parked);
+
+    world.fail("no memory");
+    assert_eq!(
+        *world.reply(sort),
+        Reply::Ended(End::Failed("no memory".into()))
+    );
+    assert_eq!(world.controller, Rows::default());
+    assert!(world.notices.is_empty());
+
+    world.send(Event::Shown);
+    assert_eq!(world.notices, [Notice::CouldntSort("no memory".into())]);
+}
+
+#[test]
+fn a_stale_jobs_answer_changes_nothing() {
+    let mut world = World::file();
+    world.step(rows(&["A"], None));
+    let stale = world.job();
+    world.step(rows(&["A", "B"], None));
+    assert_ne!(world.job(), stale);
+    let before = world.machine.clone();
+
+    // In, or failed, after it was replaced: only what it made goes.
+    let effects = world.send(Event::IndexIn {
+        job: stale,
+        count: 3,
+    });
+    assert_eq!(effects, [Effect::DropTable { job: stale }]);
+    assert_eq!(world.machine, before);
+    let effects = world.send(Event::Failed {
+        job: stale,
+        why: "late".into(),
+    });
+    assert!(effects.is_empty());
+    assert_eq!(world.machine, before);
+    let effects = world.send(Event::CopyIn { job: stale });
+    assert_eq!(effects, [Effect::DropTable { job: stale }]);
+    assert_eq!(world.machine, before);
+}
+
+#[test]
+fn a_stop_of_the_whole_build_stops_every_waiting_step() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    let b = world.step(rows(&["A", "B"], None));
+
+    let effects = world.send(Event::StopBuild { refused: None });
+    // Both said stopped, the rows as they were, nothing built again.
+    assert!(world.stopped(a));
+    assert!(world.stopped(b));
+    assert_eq!(world.current, Some(0));
+    assert_eq!(world.controller, Rows::default());
+    assert!(world.running.is_empty());
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::StartIndex { .. }))
+    );
+    assert_eq!(world.stopped_back(), 0);
+}
+
+#[test]
+fn rest_settles_a_step_left_behind_as_a_land_does() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    // Cleared before it landed: the view is at rest, and nothing waits.
+    world.step(Rows::default());
+    assert!(world.says(a, Said::NotCounted));
+    assert_eq!(world.machine.pending().count(), 0);
+
+    // The same filter typed afresh has its own count on its own line;
+    // the old step's line doesn't change.
+    let again = world.step(rows(&["A"], None));
+    assert!(world.says(a, Said::NotCounted));
+    assert!(world.says(again, Said::Counting));
+    world.index_in(10);
+    assert!(world.counted(again, Some(10)));
+    assert!(world.says(a, Said::NotCounted));
+}
+
+#[test]
+fn the_same_with_a_land_between() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    world.step(rows(&["B"], None));
+    world.index_in(5);
+    assert!(world.says(a, Said::NotCounted));
+    world.step(Rows::default());
+
+    let again = world.step(rows(&["A"], None));
+    world.index_in(10);
+    assert!(world.counted(again, Some(10)));
+    assert!(world.says(a, Said::NotCounted));
+}
+
+#[test]
+fn a_step_left_at_rest_and_gone_back_to_came_back() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    world.undo();
+    assert!(world.says(a, Said::NotCounted));
+    let b = world.step(rows(&["B"], None));
+
+    world.send(Event::StopBuild { refused: None });
+    // B's step stopped; A's wasn't waiting, and keeps its way back.
+    assert!(world.stopped(b));
+    assert!(world.says(a, Said::NotCounted));
+    assert!(world.log[a as usize].state.is_some());
+
+    // Gone back to, it came back: its line stays as it was, and a Stop
+    // says the going back stopped, never that its step did.
+    world.back(a);
+    let came: Vec<Came> = world.machine.pending().map(|entry| entry.came).collect();
+    assert_eq!(came, [Came::Back]);
+    assert!(world.says(a, Said::NotCounted));
+    world.send(Event::StopBuild { refused: None });
+    assert!(world.says(a, Said::NotCounted));
+    assert_eq!(world.stopped_back(), 1);
+}
+
+#[test]
+fn a_step_gone_back_to_while_it_still_waits_is_its_own() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    let b = world.step(rows(&["A", "B"], None));
+    // Its build replaced, never at rest since: it is pending still.
+    world.back(a);
+    assert!(world.says(a, Said::Counting));
+    assert!(world.says(b, Said::NotCounted));
+
+    world.send(Event::StopBuild { refused: None });
+    assert!(world.stopped(a));
+    assert_eq!(world.stopped_back(), 0);
+    // At rest, B's step is not counted for good.
+    assert!(world.says(b, Said::NotCounted));
+    assert_eq!(world.machine.pending().count(), 0);
+}
+
+#[test]
+fn an_entry_a_stop_leaves_current_came_back() {
+    let mut world = World::two_filters_landed();
+    let d = world.step(rows(&["A", "B", "D"], None));
+    world.index_in(2);
+    let b = world.undo().expect("an entry to go back to");
+    let c = world.step(rows(&["A", "B", "C"], None));
+    // Away to A's entry (its index asked), and back to C's step while it
+    // still waits: B's entry no longer does.
+    world.back(1);
+    world.back(c);
+    let waiting: Vec<EntryId> = world.machine.pending().map(|entry| entry.entry).collect();
+    assert_eq!(waiting, [c]);
+
+    // C stopped from its row: B's entry is current again, over rows that
+    // aren't on screen, so it came back.
+    world.stop_filter("C");
+    assert!(world.stopped(c));
+    assert_eq!(world.current, Some(b));
+    assert_eq!(world.building(), Some(vec![filter("A"), filter("B")]));
+    let came: Vec<Came> = world.machine.pending().map(|entry| entry.came).collect();
+    assert_eq!(came, [Came::Back]);
+
+    // Its index refused: a going back refused, a step naming it.
+    world.fail("no memory");
+    assert_eq!(
+        world.log.last().map(|entry| entry.reply.clone()),
+        Some(Reply::Added(Added::CouldntGoBack {
+            to: b,
+            why: "no memory".into()
+        }))
+    );
+    assert_eq!(world.controller, rows(&["A", "B", "D"], None));
+    assert!(world.counted(b, Some(5)));
+    assert!(world.counted(d, Some(2)));
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+}
+
+#[test]
+fn two_machines_never_give_the_same_job_id() {
+    let mut first = World::file();
+    first.step(rows(&["A"], None));
+    let stale = first.job();
+    // Another machine (another view, or the next file's), on the holder's
+    // same counter.
+    let mut second = World::file();
+    second.ids = first.ids;
+    second.step(rows(&["A"], None));
+    assert_ne!(second.job(), stale);
+    let before = second.machine.clone();
+
+    // The first's answer, brought to the wrong machine: stale, dropped.
+    let effects = second.send(Event::IndexIn {
+        job: stale,
+        count: 3,
+    });
+    assert_eq!(effects, [Effect::DropTable { job: stale }]);
+    assert_eq!(second.machine, before);
+}
+
+#[test]
+fn a_failed_filter_leaves_an_earlier_step_to_count() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    let b = world.step(rows(&["A", "B"], None));
+
+    world.fail("the value isn't a number");
+    // B's step is the refusal; A's index is asked again, its step
+    // counting.
+    assert_eq!(
+        *world.reply(b),
+        Reply::Ended(End::Failed("the value isn't a number".into()))
+    );
+    assert_eq!(world.current, Some(a));
+    assert_eq!(world.building(), Some(vec![filter("A")]));
+    assert!(world.says(a, Said::Counting));
+    world.index_in(4);
+    assert!(world.counted(a, Some(4)));
+}
+
+#[test]
+fn a_view_whose_first_rows_fail_closes() {
+    let mut world = World::view(false, false, rows(&["A"], None));
+    assert!(world.says(0, Said::Counting));
+
+    world.fail("DuckDB's memory is full");
+    assert!(world.closed);
+    assert!(world.machine.is_closed());
+    assert_eq!(
+        *world.reply(0),
+        Reply::Ended(End::Failed("DuckDB's memory is full".into()))
+    );
+    assert_eq!(
+        world.notices,
+        [Notice::CouldntFilter("DuckDB's memory is full".into())]
+    );
+}
+
+#[test]
+fn a_view_whose_first_rows_are_stopped_closes() {
+    let mut world = World::view(false, false, rows(&["A"], None));
+
+    world.send(Event::StopBuild { refused: None });
+    assert!(world.closed);
+    assert!(world.says(0, Said::Closed));
+    assert!(world.running.is_empty());
+}
+
+#[test]
+fn a_view_opened_on_its_tables_rows_is_answered_at_once() {
+    let world = World::view(false, false, Rows::default());
+    assert!(world.counted(0, None));
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+    assert!(world.started.is_empty());
+}
+
+#[test]
+fn a_view_a_task_makes_builds_once_its_rows_are_in() {
+    // `duplicates`: its count's filter asked from its opening.
+    let mut world = World::view(false, true, rows(&["count"], None));
+    assert!(world.started.is_empty());
+    // Its reply is its task's.
+    assert_eq!(*world.reply(0), Reply::None);
+
+    world.send(Event::Made);
+    assert_eq!(world.building(), Some(vec![filter("count")]));
+    world.index_in(3);
+    assert_eq!(world.table, rows(&["count"], None));
+    assert_eq!(*world.reply(0), Reply::None);
+}
+
+#[test]
+fn a_duplicate_of_every_groups_rows_builds_their_index_with_no_filter() {
+    let mut world = World::view(true, false, Rows::default());
+    // No filter asked, and still an index: their grouping's condition.
+    assert_eq!(world.building(), Some(Vec::new()));
+    assert!(world.says(0, Said::Counting));
+    world.index_in(40);
+    assert!(world.counted(0, Some(40)));
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+}
+
+#[test]
+fn an_arrows_sort_has_its_entry_once_it_lands() {
+    let mut world = World::file();
+    let entries = world.log.len();
+
+    world.send(Event::Arrow {
+        sort: Some(by("a")),
+    });
+    // The controller has it from the press; the log, once it's in.
+    assert_eq!(world.controller, rows(&[], Some("a")));
+    assert_eq!(world.log.len(), entries);
+    world.copy_in();
+    assert_eq!(
+        world.log.last().map(|entry| entry.reply.clone()),
+        Some(Reply::Added(Added::Sorted {
+            sort: Some(by("a"))
+        }))
+    );
+    assert_eq!(world.table, rows(&[], Some("a")));
+}
+
+#[test]
+fn an_arrows_sort_stopped_says_nothing() {
+    let mut world = World::file();
+    let entries = world.log.len();
+    world.send(Event::Arrow {
+        sort: Some(by("a")),
+    });
+
+    world.send(Event::StopSort);
+    assert_eq!(world.log.len(), entries);
+    assert_eq!(world.controller, Rows::default());
+    assert!(world.running.is_empty());
+}
+
+#[test]
+fn an_arrow_pressed_while_an_index_builds_goes_with_its_rows() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    let index = world.job();
+
+    world.send(Event::Arrow {
+        sort: Some(by("a")),
+    });
+    // The index builds on; the copy is asked over it once it's in.
+    assert_eq!(world.job(), index);
+    world.index_in(6);
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+    world.copy_in();
+    assert_eq!(world.table, rows(&["A"], Some("a")));
+    assert!(world.counted(a, Some(6)));
+}
+
+#[test]
+fn a_sorts_stop_says_its_step_stopped_and_keeps_the_steps_after() {
+    let mut world = World::sorted();
+    let sort = world.step(rows(&[], Some("x")));
+    let hide = world.step(rows(&[], Some("x")));
+
+    world.send(Event::StopSort);
+    assert!(world.stopped(sort));
+    // The hide keeps its step over the sort on screen.
+    assert_eq!(world.current, Some(hide));
+    assert_eq!(world.log[hide as usize].state, Some(rows(&[], Some("s"))));
+    assert_eq!(world.controller, rows(&[], Some("s")));
+    assert_eq!(world.table, rows(&[], Some("s")));
+}
+
+#[test]
+fn a_sorts_stop_inside_an_action_goes_back_whole() {
+    let mut world = World::file();
+    // `filter A; sort x`, one action.
+    let action = world.step(rows(&["A"], Some("x")));
+    world.index_in(5);
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+
+    world.send(Event::StopSort);
+    assert!(world.stopped(action));
+    assert_eq!(world.current, Some(0));
+    assert_eq!(world.controller, Rows::default());
+    assert_eq!(world.table, Rows::default());
+    assert!(world.tables.is_empty());
+}
+
+#[test]
+fn rows_waiting_under_another_sort_wait_on_with_the_one_on_screen() {
+    let mut world = World::sorted();
+    let a = world.step(rows(&["A"], Some("s")));
+    let sort = world.step(rows(&["A"], Some("x")));
+    world.index_in(5);
+
+    world.send(Event::StopSort);
+    // The sort's step stopped; the filter's rows wait on for their copy
+    // in the order on screen.
+    assert!(world.stopped(sort));
+    assert_eq!(world.current, Some(a));
+    assert_eq!(world.controller, rows(&["A"], Some("s")));
+    assert!(matches!(
+        world.started.last(),
+        Some(Effect::StartCopy { sort, over: Over::ToCome, .. }) if *sort == by("s")
+    ));
+    world.copy_in();
+    assert!(world.counted(a, Some(5)));
+    assert_eq!(world.table, rows(&["A"], Some("s")));
+}
+
+#[test]
+fn a_step_that_set_a_sort_that_cant_be_had_fails() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    let sort = world.step(rows(&["A"], Some("x")));
+    world.index_in(5);
+
+    world.fail("no memory");
+    // The sort's step fails with the reason; the rows land without it,
+    // the filter's step counted. No step says a sort was lost: none was.
+    assert_eq!(
+        *world.reply(sort),
+        Reply::Ended(End::Failed("no memory".into()))
+    );
+    assert_eq!(world.current, Some(a));
+    assert_eq!(world.table, rows(&["A"], None));
+    assert!(world.counted(a, Some(5)));
+    assert!(
+        !world
+            .log
+            .iter()
+            .any(|entry| matches!(entry.reply, Reply::Added(Added::CouldntKeepSort { .. })))
+    );
+}
+
+#[test]
+fn a_sort_on_screen_that_fails_is_its_steps_refusal() {
+    let mut world = World::sorted();
+    let sort = world.step(rows(&[], Some("x")));
+
+    world.fail("no memory");
+    assert_eq!(
+        *world.reply(sort),
+        Reply::Ended(End::Failed("no memory".into()))
+    );
+    assert_eq!(world.controller, rows(&[], Some("s")));
+    assert_eq!(world.table, rows(&[], Some("s")));
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+}
+
+#[test]
+fn a_filter_cleared_and_typed_back_is_answered_with_the_rows_on_screen() {
+    let mut world = World::file();
+    world.step(rows(&["A"], None));
+    world.index_in(10);
+    let clear = world.step(Rows::default());
+    assert_eq!(world.table, Rows::default());
+    assert!(world.counted(clear, None));
+
+    // Asked, then asked back before it lands.
+    let a = world.step(rows(&["A"], None));
+    let back = world.step(Rows::default());
+    assert!(world.counted(back, None));
+    assert!(world.says(a, Said::NotCounted));
+    assert!(world.running.is_empty());
+}
+
+#[test]
+fn a_view_closed_while_it_counts_says_so() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    world.index_in(10);
+    let b = world.step(rows(&["A", "B"], None));
+    world.send(Event::Parked);
+    let held = world.job();
+    world.index_in(5);
+    // Landed while parked: its index is held for its table.
+    assert_eq!(world.machine.held().len(), 2);
+    assert!(world.tables.contains(&held));
+
+    world.send(Event::Closed);
+    assert!(world.counted(a, Some(10)));
+    assert!(world.counted(b, Some(5)));
+    // The index its table never took goes with it; the one it reads is
+    // the table's to drop.
+    assert!(!world.tables.contains(&held));
+    assert_eq!(
+        world.tables,
+        world.table_index.into_iter().collect::<BTreeSet<_>>()
+    );
+    assert!(world.running.is_empty());
+}
+
+#[test]
+fn a_filter_stopped_under_an_arrows_sort_says_no_going_back() {
+    let mut world = World::file();
+    world.send(Event::Arrow {
+        sort: Some(by("x")),
+    });
+    // Typed while the arrow's copy builds: its state carries the sort.
+    let a = world.step(rows(&["A"], Some("x")));
+
+    world.send(Event::StopBuild { refused: None });
+    // The step stopped, the view back on the opening's rows: the arrow's
+    // sort, which no entry before it had, goes with the step.
+    assert!(world.stopped(a));
+    assert_eq!(world.current, Some(0));
+    assert_eq!(world.controller, Rows::default());
+    assert_eq!(world.stopped_back(), 0);
+    assert!(world.running.is_empty());
+}
+
+#[test]
+fn a_sorts_stop_over_a_going_back_and_a_sort_typed_after_builds_nothing() {
+    let mut world = World::file();
+    let sort_a = world.step(rows(&[], Some("a")));
+    world.copy_in();
+    world.step(rows(&[], Some("b")));
+    world.copy_in();
+    world.undo();
+    let sort_c = world.step(rows(&[], Some("c")));
+
+    let effects = world.send(Event::StopSort);
+    // c's step stopped, and the going back with it: sort b stays, and no
+    // copy of a is started where one was just stopped.
+    assert!(world.stopped(sort_c));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::StartCopy { .. }))
+    );
+    assert_eq!(world.table, rows(&[], Some("b")));
+    assert_eq!(world.controller, rows(&[], Some("b")));
+    assert_eq!(world.stopped_back(), 1);
+    assert!(world.counted(sort_a, None));
+}
+
+#[test]
+fn a_view_closed_mid_build_gives_its_job_up() {
+    let mut world = World::file();
+    let a = world.step(rows(&["A"], None));
+    let job = world.job();
+
+    let effects = world.send(Event::Closed);
+    assert!(effects.contains(&Effect::GiveUp { job }));
+    assert!(world.says(a, Said::Closed));
+    // Its answer, late: only its table goes.
+    let effects = world.send(Event::IndexIn { job, count: 1 });
+    assert_eq!(effects, [Effect::DropTable { job }]);
+}
