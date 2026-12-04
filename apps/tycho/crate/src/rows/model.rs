@@ -1336,10 +1336,6 @@ impl Model {
     /// The table takes rows: read from tables that are built, for exactly
     /// those rows. It drops what it read before.
     fn table_takes(&mut self, at: usize, rows: &Rows, from: RowsFrom, copy: Option<JobId>) {
-        assert!(
-            !self.views[at].machine.parked,
-            "a parked view's table takes rows"
-        );
         match from {
             RowsFrom::OnScreen => assert!(
                 rows.filters == self.views[at].table.filters,

@@ -64,6 +64,15 @@
 //   then a parked view's index that `undo` alone asked, a step taken after
 //   it, stopped the same way: the rows on screen stay, a step says so, the
 //   later step counted over them, and shown again nothing is built.
+// - refusals: under a peak's line lowered so a sort's copy of every row
+//   fits alone and not beside another view's, the two steps a refusal adds
+//   to the log, read on the page: `undo` whose copy is refused ("Couldn't
+//   go back to …: …. The rows stayed as they were"), `undo` from it going
+//   to the entry before; and a filter cleared under a sort whose copy of
+//   every row is refused ("Couldn't keep the sort by …: …. The rows are
+//   unsorted"), `undo` from it asking the rows before the clear. (A view's
+//   opening whose sort can't be kept isn't reached: a duplicate reads its
+//   original's copy. The log's native test reads it.)
 // - closes: a view closed while its sort builds, while it waits, and while
 //   its shared copy builds for a duplicate; a sorted view's duplicate
 //   parked while its own index builds, holding it with no copy, then shown:
@@ -88,7 +97,8 @@
 // it's skipped and listed again at its scenario's end, since a pass is
 // evidence only of the steps taken. `--no-skip` fails a skip of a step
 // that is a fault's reproduction (the filters' Stops in `filters`, the
-// parked view's Stop in `stops`).
+// parked view's Stop in `stops`, a filter's row's Stop in `chips`, and a
+// filter's index stopped running alone in `stops`).
 //
 // Usage: node apps/tycho/perf/interplay.ts [url] [--only scenarios] [--random [seed] [--rounds n] [--pace ms]] [--no-skip]
 
@@ -161,7 +171,7 @@ const seed = random ? Number(flag('--random')) || 1 : 1;
 const rounds = Number(flag('--rounds') ?? 40);
 const pace = Number(flag('--pace') ?? 2500);
 const noSkip = process.argv.includes('--no-skip');
-const SCENARIOS = ['burst', 'chips', 'filters', 'stops', 'closes', 'replace', 'csv'] as const;
+const SCENARIOS = ['burst', 'chips', 'filters', 'stops', 'refusals', 'closes', 'replace', 'csv'] as const;
 type Scenario = (typeof SCENARIOS)[number];
 const only = (flag('--only')?.split(',').filter(Boolean) ?? [...SCENARIOS]) as Scenario[];
 const unknown = only.filter((name) => !SCENARIOS.includes(name));
@@ -422,7 +432,7 @@ async function taskOf(page: Page, kind: Task['kind'], view?: number, timeout = 5
 }
 const loading = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest === 'loading');
 
-async function open(browser: Browser, check: Check, skip: Skip, file: string, wait = true): Promise<Run> {
+async function open(browser: Browser, check: Check, skip: Skip, file: string, wait = true, params: Record<string, string> = {}): Promise<Run> {
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -432,7 +442,9 @@ async function open(browser: Browser, check: Check, skip: Skip, file: string, wa
   await page.addInitScript(logBuilds);
   await page.addInitScript(sampleTasks);
   await page.addInitScript(sampleCells);
-  await page.goto(url.href);
+  const at = new URL(url.href);
+  for (const [key, value] of Object.entries(params)) at.searchParams.set(key, value);
+  await page.goto(at.href);
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
   await chooser.setFiles(file);
@@ -609,11 +621,18 @@ async function chipsScenario(run: Run): Promise<void> {
     const [sort, filters] = [await viewSort(page), await filterCount(page)];
     check("a sort waiting on its filter's index: × keeps the filter", sort === 'none' && filters === 1, `sort ${sort}, ${filters} filter(s)`);
   } else run.skip("a sort waiting on its filter's index", 'it landed before its ×');
-  const stoppedFilter = await stopFilterRow(page, 'H');
+  // Then a filter's row's Stop, over the one landed: a text filter, which
+  // reads long enough to be stopped (`H > 15`'s index is in by the sort's
+  // ×, which waits for it). A skip of it fails under `--no-skip`.
+  await settle(page);
+  const landedFilters = await filterColumns(page);
+  await command(page, 'filter full_name contains a');
+  await page.waitForTimeout(400);
+  const stoppedFilter = await stopFilterRow(page, 'full_name');
   if (stoppedFilter === true) {
-    await until(page, async () => (await filterCount(page)) === 0, TIMEOUT);
-    check("that filter's Stop gives back no filter", (await filterCount(page)) === 0, `${await filterCount(page)} filter(s)`);
-  } else run.skip("that filter's Stop", `its index was in before it${stoppedFilter === 'removed' ? ', the click removing it' : ''}`);
+    await until(page, async () => (await filterColumns(page)) === landedFilters, TIMEOUT);
+    check("a filter's row's Stop gives back the filters on screen", (await filterColumns(page)) === landedFilters, `filters ${(await filterColumns(page)) || 'none'}, were ${landedFilters || 'none'}`);
+  } else run.skip("a filter's row's Stop", `its index was in before it${stoppedFilter === 'removed' ? ', the click removing it' : ''}`, true);
   // To the sort's ×: the filter may land after it, its first page drawn short.
   await kept(run, "a filter and the sort waiting on it", full, start, stoppedAt);
   // A sort's Stop over `undo`'s build: two sorts landed, `undo` (the
@@ -925,23 +944,26 @@ async function stopsScenario(run: Run): Promise<void> {
   await stop(sort, 'the running sort', unsorted(0));
   await settle(page);
   // Each kind but the sort running alone, stopped once the list shows it.
-  const running = async (what: string, kind: Task['kind'], ask: () => Promise<void>, after: (task: Task) => () => Promise<[boolean, string]>) => {
+  const running = async (what: string, kind: Task['kind'], ask: () => Promise<void>, after: (task: Task) => () => Promise<[boolean, string]>, reproduction = false) => {
     await ask();
     const task = await taskOf(page, kind, undefined, 3000);
     const shown = task && (await page.waitForSelector(`header [data-tasks]`, { timeout: 2000 }).catch(() => null));
     if (!task || !shown) {
-      run.skip(what, 'it ended before its Stop showed');
+      run.skip(what, 'it ended before its Stop showed', reproduction);
       await settle(page);
       return;
     }
-    await stop(task, what, after(task));
+    await stop(task, what, after(task), reproduction);
     await settle(page);
   };
   await show(page, 0);
-  await running("a filter's index running", 'filter', () => command(page, 'filter H > 15'), () => async () => {
+  // A text filter, which reads long enough to be stopped (`H > 15`'s index
+  // left the list before its Stop, so the step never ran): a skip of it
+  // fails under `--no-skip`.
+  await running("a filter's index running", 'filter', () => command(page, 'filter full_name contains a'), () => async () => {
     const filters = await filterCount(page);
     return [filters === 0, `${filters} filter(s)`];
-  });
+  }, true);
   await running('a grouping running', 'group', () => command(page, 'group class, H count'), (task) => closed(task.view));
   await show(page, 0);
   await running('`duplicates` running', 'duplicates', () => command(page, 'duplicates class, H'), (task) => closed(task.view));
@@ -1015,6 +1037,96 @@ async function stopsScenario(run: Run): Promise<void> {
   }
   await settle(page);
   await verdict(run, true, 2);
+}
+
+/** The two steps a refusal adds to the log, each read on the page, under a
+ *  peak's line lowered so a sort's copy of every row fits alone and not
+ *  beside another (`?peak_line_mib=`, `crate/src/peak.rs`' `line`): the
+ *  sort's estimate is read from its task on the page opened first, the
+ *  line set 75 MiB over it on a second, where a copy held is ~143 MiB. */
+async function refusalsScenario(run: Run): Promise<void> {
+  const { check } = run;
+  await command(run.page, 'sort spkid desc');
+  const first = await taskOf(run.page, 'sort', 0, 5000);
+  const estimate = first ? await run.page.evaluate((id) => ((globalThis as CheckGlobal).__tychoViews!.tasks as unknown as { id: number; estimate: number }[]).find((task) => task.id === id)?.estimate ?? 0, first.id) : 0;
+  await run.page.context().close();
+  if (!estimate) {
+    check("a sort's estimate read from its task", false, first ? 'its task has none' : 'no task listed');
+    return;
+  }
+  const line = Math.ceil(estimate / 2 ** 20) + 75;
+  console.log(`  a sort's copy of every row: about ${Math.round(estimate / 2 ** 20)} MiB estimated; the peak's line at ${line} MiB`);
+  const low = await open(browser, check, run.skip, X3, true, { peak_line_mib: String(line) });
+  const page = low.page;
+  try {
+    if (!(await page.$('#log li[data-entry]'))) await page.click('header [data-action=log]');
+    await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
+    const entries = () => page.$$eval('#log li[data-entry]', (items) => items.map((item) => item.textContent ?? ''));
+    const said = async (words: RegExp, timeout = 60_000) => {
+      let found: string | undefined;
+      await until(page, async () => !!(found = (await entries()).find((entry) => words.test(entry))), timeout);
+      return found;
+    };
+    const state = async () => `filters ${(await filterColumns(page)) || 'none'}, sort ${await viewSort(page)}`;
+    const SORTED = 'filters neo, sort spkid desc';
+    /** A step's reply is its rows' count. */
+    const isCount = (reply: string | null) => !!reply && / rows · \d+ columns?$/.test(reply);
+    // A sort of every row alone fits; a filter that keeps few rows, whose
+    // copy is small; another view's copy held beside them.
+    await command(page, 'sort spkid desc');
+    await settle(page);
+    await command(page, 'filter neo = true');
+    await settle(page);
+    const kept = await replyOf(page, 'filter neo = true');
+    check('a sort, then a filter keeping few rows, land under the lowered line', (await state()) === SORTED && isCount(kept), `${await state()}; the filter's step ${JSON.stringify(kept)}`);
+    const other = await newView(page, 'all rows');
+    await command(page, 'sort full_name asc');
+    await settle(page);
+    check("another view's copy of every row fits beside them", (await viewSort(page)) === 'full_name asc', `view ${other.id}: sort ${await viewSort(page)}`);
+    await show(page, 0);
+    // A going back refused: `undo` asks the sort's copy of every row again,
+    // which no longer fits beside the other view's.
+    const before = await replyOf(page, 'sort spkid desc');
+    await command(page, 'undo');
+    const back = await said(/Couldn't go back to /);
+    check(
+      'a going back refused is a step, in its words',
+      !!back && /Couldn't go back to sort by spkid[^:]*: .*needs about [\d,]+ MiB.*\. The rows stayed as they were/.test(back),
+      back ?? 'no such step',
+    );
+    await settle(page);
+    check('…the rows stay as they were, the step gone back to as it was', (await state()) === SORTED && (await replyOf(page, 'sort spkid desc')) === before, `${await state()}; the sort's step ${JSON.stringify(await replyOf(page, 'sort spkid desc'))}, was ${JSON.stringify(before)}`);
+    check('…and the notice says why', /Couldn't sort: /.test(await notice(page)), await notice(page));
+    // `undo` from it passes the entry that couldn't be had.
+    await command(page, 'undo');
+    await until(page, async () => (await state()) === 'filters none, sort none', TIMEOUT);
+    await settle(page);
+    check('`undo` from that step goes to the entry before the one refused', (await state()) === 'filters none, sort none', await state());
+    // A sort that can't be kept: the filter and its sort again, then the
+    // filter cleared, whose rows' copy doesn't fit.
+    await command(page, 'filter neo = true');
+    await settle(page);
+    await command(page, 'sort spkid desc');
+    await settle(page);
+    check('the filter and its sort land again', (await state()) === SORTED, await state());
+    await command(page, 'clear filter neo');
+    const lost = await said(/Couldn't keep the sort by /);
+    check(
+      "a sort that can't be kept is a step, in its words",
+      !!lost && /Couldn't keep the sort by spkid: .*needs about [\d,]+ MiB.*\. The rows are unsorted/.test(lost),
+      lost ?? 'no such step',
+    );
+    await settle(page);
+    const cleared = await replyOf(page, 'clear filter neo');
+    check('…the rows come without it, the clear\'s step counted', (await state()) === 'filters none, sort none' && isCount(cleared), `${await state()}; the clear's step ${JSON.stringify(cleared)}`);
+    await command(page, 'undo');
+    await until(page, async () => (await state()) === SORTED, 60_000);
+    await settle(page);
+    check('`undo` from that step asks the rows before the clear, their sort with them', (await state()) === SORTED, await state());
+    check('no page or console errors under the lowered line', low.errors.length === 0, low.errors.slice(0, 3).join(' | '));
+  } finally {
+    await page.context().close().catch(() => {});
+  }
 }
 
 async function closesScenario(run: Run): Promise<void> {
@@ -1373,6 +1485,7 @@ const scenarios: Record<Scenario, { file: string; wait?: boolean; drive: (run: R
   chips: { file: X3, drive: chipsScenario },
   filters: { file: X3, drive: filtersScenario },
   stops: { file: X3, drive: stopsScenario },
+  refusals: { file: X3, drive: refusalsScenario },
   closes: { file: X3, drive: closesScenario },
   replace: { file: X3, drive: replaceScenario },
   csv: { file: SMALL_CSV, wait: false, drive: csvScenario },

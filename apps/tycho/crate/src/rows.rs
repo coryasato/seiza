@@ -5,9 +5,11 @@
 //! effects go out as data ([`Effect`]), and whoever holds the machine only
 //! carries them out, in order.
 //!
-//! The same for a shown view and a parked one: a parked view's effects that
-//! touch its table or the frame's notice are held and given when it's shown,
-//! and it starts no build until then. Every event is defined in every
+//! The same for a shown view and a parked one, but for what needs it shown:
+//! a parked view's lines for the frame's notice are held and said when it's
+//! shown, and it starts no build until then. What only changes what its
+//! table holds is carried out at once: its rows land on its table as they
+//! come in, so the tables they replace go then, not at its showing. Every event is defined in every
 //! [`Stage`]; one that has nothing to do returns no effect.
 //!
 //! Five facts, and everything else read from them:
@@ -389,7 +391,8 @@ pub struct Machine {
     conditioned: bool,
     /// A task still makes its rows: it starts no build.
     making: bool,
-    /// Not shown: it starts no build, and `held` waits.
+    /// Not shown: it starts no build, and its notice's lines wait in
+    /// `held`.
     parked: bool,
     held: Vec<Effect>,
     closed: bool,
@@ -489,7 +492,7 @@ impl Machine {
         })
     }
 
-    /// Effects waiting for the view to be shown.
+    /// The notice's lines waiting for the view to be shown.
     pub fn held(&self) -> &[Effect] {
         &self.held
     }
@@ -528,6 +531,21 @@ impl Machine {
         } else {
             Stage::Index
         }
+    }
+
+    /// Whether the sort asked waits for its copy: the sort's chip waits.
+    /// Rows asked under the sort they have wait on their filter's chip.
+    pub fn sort_waits(&self) -> bool {
+        matches!(self.stage(), Stage::RowsCopy | Stage::SortCopy)
+            && self.asked.sort.is_some()
+            && self.asked.sort != self.shown.sort
+    }
+
+    /// The asked filters' rows, known before they're on screen: their
+    /// index is in hand, or they're every row (none), and their sort's
+    /// copy builds.
+    pub fn counted(&self) -> Option<Option<u64>> {
+        (self.stage() == Stage::RowsCopy).then(|| self.in_hand.as_ref().map(|held| held.count))
     }
 
     /// The step one filter's Stop would take out alone, if it can be: a
@@ -946,14 +964,13 @@ impl Machine {
         self.shown = self.asked.clone();
         self.count = count;
         self.unbuilt = false;
-        self.hold(
-            Effect::TableTakes {
-                rows: self.shown.clone(),
-                from,
-                copy,
-            },
-            out,
-        );
+        // At once, parked or not: a table not drawn changes nothing a
+        // visitor sees, and the tables these rows replace go now.
+        out.push(Effect::TableTakes {
+            rows: self.shown.clone(),
+            from,
+            copy,
+        });
         self.notice(
             if count == Some(0) {
                 Notice::NoRows
@@ -1357,17 +1374,7 @@ impl Machine {
         self.pending.clear();
         self.give_up(out);
         self.drop_in_hand(out);
-        // Rows landed while it was parked, never given to its table.
-        for held in self.held.drain(..) {
-            if let Effect::TableTakes { from, copy, .. } = held {
-                if let RowsFrom::Index(job) = from {
-                    out.push(Effect::DropTable { job });
-                }
-                if let Some(job) = copy {
-                    out.push(Effect::DropTable { job });
-                }
-            }
-        }
+        self.held.clear();
         self.closed = true;
     }
 
@@ -1518,8 +1525,8 @@ impl Machine {
         }
     }
 
-    /// An effect on the view's table or the frame's notice: at once, or
-    /// when a parked view is shown.
+    /// A line for the frame's notice: at once, or when a parked view is
+    /// shown.
     fn hold(&mut self, effect: Effect, out: &mut Vec<Effect>) {
         if self.parked {
             self.held.push(effect);

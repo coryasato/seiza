@@ -1,17 +1,15 @@
 // What a sort draws while its copy builds, by hand, in Chromium: the
 // placeholders between the table's sort and the first page of a built copy
-// (`PLAN.md`, "The chips' wait"). Each file in a fresh page, once a sort resets the
-// table at once (`?sort_rows=reset`, the way before) and once the copy is
-// built off the table first (the default): each sort's line, from the
-// command's Enter, says when the table took the sort (`tycho:sorted`), when
-// the copy was in (`tycho:sort-built`, kept mode only), and when the
-// viewport was filled after it (`tycho:viewport-filled`): placeholders are
-// drawn from the sort to the fill. In kept mode the rows are the old ones
-// until the sort; in reset mode the sort is at the press. Then, on ×3, a
+// (`PLAN.md`, "The chips' wait"). Each file in a fresh page, the copy
+// built off the table first: each sort's line, from the command's Enter,
+// says when the table took the sort (`tycho:sorted`), when the copy was in
+// (`tycho:sort-built`), and when the viewport was filled after it
+// (`tycho:viewport-filled`): placeholders are drawn from the sort to the
+// fill, and the rows are the old ones until the sort. Then, on ×3, a
 // header's arrow pressed (the delegate's `sort`, refused as asked) must
 // sort too, logged from a click.
 //
-// Usage: node apps/tycho/perf/sort-rows.ts [url] [--only x3,csv] [--mode reset|kept]
+// Usage: node apps/tycho/perf/sort-rows.ts [url] [--only x3,csv]
 
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -102,7 +100,7 @@ const SAMPLER = () => {
 interface Timed {
   /** When the table took the sort, from the Enter or the press. */
   sorted: number;
-  /** When its copy was in (kept mode). */
+  /** When its copy was in. */
   built: number | null;
   /** The first frame after the sort with the viewport's cells drawn again. */
   filled: number;
@@ -149,13 +147,13 @@ async function timed(page: Page, asked: { at: number; full: number }, timeout = 
 const ms = (n: number | null) => (n == null ? '     -' : n.toFixed(0).padStart(6));
 const row = (t: Timed) => `${ms(t.built)} ${ms(t.sorted)} ${ms(t.filled)} ${ms(t.filled - t.sorted)} ${String(t.short).padStart(5)} ${`${t.fewest}/${t.full}`.padStart(9)}`;
 
-async function run(browser: Browser, test: FileCase, mode: 'reset' | 'kept'): Promise<string[]> {
+async function run(browser: Browser, test: FileCase): Promise<string[]> {
+  const mode = 'kept';
   const failures: string[] = [];
   const path = join(DROP, test.file);
   const url = new URL(base);
   url.searchParams.set('bench', '');
   url.searchParams.set('cells', '');
-  if (mode === 'reset') url.searchParams.set('sort_rows', 'reset');
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await context.addInitScript(SAMPLER);
   const page = await context.newPage();
@@ -190,7 +188,7 @@ async function run(browser: Browser, test: FileCase, mode: 'reset' | 'kept'): Pr
         `${test.name.padEnd(4)} ${mode.padEnd(5)} ${line.padEnd(15)} ${rows.slice(0, 26).padEnd(26)} ${row(t)}  ${sort ? `${sort.column} ${sort.direction}` : 'none'}`,
       );
       if (!sort) failures.push(`${test.name} ${mode}: "${line}" left no sort`);
-      if (mode === 'kept' && t.fewest < t.full * 0.9) failures.push(`${test.name} kept: "${line}" drew ${t.fewest} of ${t.full} cells while its copy built`);
+      if (t.fewest < t.full * 0.9) failures.push(`${test.name} kept: "${line}" drew ${t.fewest} of ${t.full} cells while its copy built`);
     }
     // A header's arrow, the delegate's sort.
     if (test.name === 'x3') {
@@ -241,9 +239,7 @@ try {
       console.log(`${test.name} skip: ${test.file} isn't built`);
       continue;
     }
-    for (const mode of (process.argv.includes('--mode') ? [process.argv[process.argv.indexOf('--mode') + 1]] : ['reset', 'kept']) as ('reset' | 'kept')[]) {
-      failures.push(...(await run(browser, test, mode).catch((error: unknown) => [`${test.name} ${mode}: ${error instanceof Error ? error.message : String(error)}`])));
-    }
+    failures.push(...(await run(browser, test).catch((error: unknown) => [`${test.name}: ${error instanceof Error ? error.message : String(error)}`])));
   }
 } finally {
   await browser.close();

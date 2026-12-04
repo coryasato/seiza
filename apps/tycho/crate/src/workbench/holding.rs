@@ -88,24 +88,24 @@ impl Workbench {
             .map(|view| {
                 let mut stamp = Stamp::default();
                 if let Some((table, _)) = self.view_parts(view.id) {
-                    let built = table.read(cx).delegate().view().built();
+                    let rows = table.read(cx).delegate();
+                    let built = rows.view().built();
                     stamp.index = built.index.map(str::to_owned);
-                    if let Some(copy) = built.copy
+                    // The copy it reads, or one built that it holds until
+                    // its rows land (parked, or waiting on their index).
+                    let copy = built
+                        .copy
+                        .map(str::to_owned)
+                        .or_else(|| rows.held_copies(true).into_iter().next());
+                    if let Some(copy) = copy
                         && !copies.contains(&copy)
                     {
-                        copies.push(copy);
-                        stamp.copy = Some(copy.to_owned());
+                        copies.push(copy.clone());
+                        stamp.copy = Some(copy);
                     }
+                    // An index built and held, in DuckDB already.
+                    stamp.finished = rows.held_indexes().into_iter().next();
                 }
-                // Built while it was parked, and in DuckDB already.
-                stamp.finished = view
-                    .payload
-                    .parked
-                    .as_ref()
-                    .and_then(|parked| parked.finished.as_ref())
-                    .and_then(|finished| finished.result.as_ref().ok())
-                    .and_then(Option::as_ref)
-                    .map(|filtered| filtered.table().to_owned());
                 if let Some(stored) = &view.payload.stored
                     && !groups.contains(&stored.name)
                 {
@@ -126,16 +126,20 @@ impl Workbench {
         else {
             return false;
         };
-        self.filtering.is_some()
+        views
+            .list()
+            .iter()
+            .any(|view| view.payload.machine.job().is_some())
             || !self.tasks.list().is_empty()
             || table.read(cx).delegate().sorting()
             || csv
                 .as_ref()
                 .is_some_and(|load| load.state == IngestState::Loading)
             || views.list().iter().any(|view| {
-                view.payload.parked.as_ref().is_some_and(|parked| {
-                    parked.filtering.is_some() || parked.table.read(cx).delegate().sorting()
-                })
+                view.payload
+                    .parked
+                    .as_ref()
+                    .is_some_and(|parked| parked.table.read(cx).delegate().sorting())
             })
     }
 
@@ -336,33 +340,18 @@ impl Workbench {
         let views: Vec<serde_json::Value> = stamps
             .iter()
             .map(|(id, stamp)| {
-                // A sort that failed, was stopped, or landed parked is its
-                // table's, its controller's following when it's shown.
-                let parked = self
-                    .views()
-                    .and_then(|views| views.get(*id))
-                    .and_then(|slot| slot.payload.parked.as_ref())
-                    .is_some_and(|parked| parked.sort_cleared.is_some());
                 let rows = self.view_parts(*id).map(|(table, view)| {
-                    let behind = parked || table.read(cx).delegate().landed();
-                    let sort = if behind {
-                        table
-                            .read(cx)
-                            .sort()
-                            .first()
-                            .and_then(|key| view.columns().get(key.column))
-                            .map(|column| column.name.clone())
-                    } else {
-                        view.view().sort.map(|sort| sort.column)
-                    };
                     let delegate = table.read(cx).delegate();
                     let rows = delegate.view();
                     (
                         delegate.sorting(),
-                        sort,
+                        view.view().sort.map(|sort| sort.column),
                         // Each view's own: two reading one copy name it.
-                        rows.built().copy.map(str::to_owned),
-                        // The copy asked off the table, or the one it reads.
+                        rows.built()
+                            .copy
+                            .map(str::to_owned)
+                            .or_else(|| delegate.held_copies(true).into_iter().next()),
+                        // The copy a job waits on, or the one it reads.
                         delegate.building_copy().or_else(|| {
                             rows.copy_table()
                                 .filter(|_| rows.sorting())
@@ -370,31 +359,41 @@ impl Workbench {
                         }),
                     )
                 });
-                // Rows asked with a sort: their index and built copy, held
-                // until they land, or parked once the copy failed or stopped.
-                let mut waiting = self
+                // What it holds beside what its table reads: the index of
+                // rows asked with a sort, while a job is out for them (with
+                // none out, landed while it's parked or waiting to be shown
+                // for its copy, the index is `finished`), and every copy
+                // built and held that isn't the one said as its own (a
+                // parked view's table reads the copy before it until it's
+                // shown).
+                let out = self
+                    .machine(*id)
+                    .is_some_and(|machine| machine.job().is_some());
+                let own = rows.as_ref().and_then(|(_, _, copy, _)| copy.clone());
+                let waiting: Vec<String> = self
                     .view_parts(*id)
-                    .map(|(table, _)| table.read(cx).delegate().waiting_tables())
+                    .map(|(table, _)| {
+                        let delegate = table.read(cx).delegate();
+                        let mut held = if out {
+                            delegate.held_indexes()
+                        } else {
+                            Vec::new()
+                        };
+                        held.extend(
+                            delegate
+                                .held_copies(true)
+                                .into_iter()
+                                .filter(|copy| Some(copy) != own.as_ref()),
+                        );
+                        held
+                    })
                     .unwrap_or_default();
-                let landing = self
-                    .views()
-                    .and_then(|views| views.get(*id))
-                    .and_then(|slot| slot.payload.parked.as_ref())
-                    .and_then(|parked| parked.landing.as_ref());
-                if let Some(crate::table::Built {
-                    over: crate::table::Over::Rows(Some(filter)),
-                    ..
-                }) = landing
-                    && !waiting.iter().any(|table| table == filter.table())
-                {
-                    waiting.push(filter.table().to_owned());
-                }
                 serde_json::json!({
                     "id": id,
                     "index": stamp.index,
                     "waiting": waiting,
                     // Built while it was parked: held until it's shown.
-                    "finished": stamp.finished,
+                    "finished": stamp.finished.as_ref().filter(|_| !out),
                     "copy": rows.as_ref().and_then(|(_, _, copy, _)| copy.clone()),
                     "building": rows.as_ref().and_then(|(.., building)| building.clone()),
                     "groups": stamp.groups,
@@ -520,14 +519,10 @@ impl Workbench {
                         task.kind,
                         crate::task::Kind::AllRows | crate::task::Kind::Filter
                     )
-                }) || if views.current() == view.id {
-                    self.filtering.is_some()
-                } else {
-                    view.payload
-                        .parked
-                        .as_ref()
-                        .is_some_and(|parked| parked.filtering.is_some())
-                };
+                }) || matches!(
+                    view.payload.machine.stage(),
+                    crate::rows::Stage::Index | crate::rows::Stage::RowsCopy
+                ) && view.payload.machine.job().is_some();
                 // A copy another view holds is said there.
                 let reads_copy = shares(view.id).copy_of.is_some();
                 let (rows, sorting) = self

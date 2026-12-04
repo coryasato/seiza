@@ -24,12 +24,16 @@ use crate::views::ViewId;
 use crate::views::Views;
 
 /// What the workbench keeps for each of the file's views.
-#[derive(Default)]
 #[cfg_attr(
     not(target_family = "wasm"),
     expect(dead_code, reason = "only the web build opens files")
 )]
 pub(super) struct Slot {
+    /// Its rows, shown or parked alike (`crate::rows`): which filters and
+    /// sort they have, what's built for them, and the log's steps that
+    /// wait for it. The workbench sends it events and carries out what it
+    /// answers (`super::rowing`).
+    pub(super) machine: crate::rows::Machine,
     /// A view not shown: its table, its controller, and the state the
     /// workbench keeps for the shown table. None while it's shown.
     pub(super) parked: Option<Parked>,
@@ -48,7 +52,27 @@ pub(super) struct Slot {
     pub(super) answer: Option<crate::views::ViewAnswer>,
 }
 
-/// A view not shown.
+impl Slot {
+    /// A view whose rows are `machine`'s, shown until it's parked.
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        expect(dead_code, reason = "only the web build opens files")
+    )]
+    pub(super) fn new(machine: crate::rows::Machine) -> Self {
+        Self {
+            machine,
+            parked: None,
+            #[cfg(target_family = "wasm")]
+            stored: None,
+            failed: None,
+            making: false,
+            answer: None,
+        }
+    }
+}
+
+/// A view not shown: its table, its controller, and what the workbench
+/// keeps for the shown table. Its rows are its slot's machine's.
 #[cfg_attr(
     not(target_family = "wasm"),
     expect(dead_code, reason = "only the web build opens files")
@@ -56,57 +80,10 @@ pub(super) struct Slot {
 pub(super) struct Parked {
     pub(super) table: Entity<RowTable>,
     pub(super) view: Box<Controller>,
-    /// The filters its table's rows are chosen by (`Workbench::rows_applied`).
-    pub(super) rows_applied: Vec<crate::filter::Filter>,
     /// Each column's width as drawn (`Workbench::drawn`).
     pub(super) drawn: Vec<f32>,
     /// Its table has been laid out (`Workbench::laid_out`).
     pub(super) laid_out: bool,
-    /// A filter's index being built when it was parked: built on, and
-    /// given to its table when it's shown again.
-    #[cfg(target_family = "wasm")]
-    pub(super) filtering: Option<super::Filtering>,
-    #[cfg(target_family = "wasm")]
-    pub(super) finished: Option<Finished>,
-    /// Its sort's copy failed, or its task was stopped, while it was
-    /// parked: its table has the sort it can (none, or the one before the
-    /// one asked), and its controller and the log follow when it's shown
-    /// again, a refusal said then (`Workbench::order_done`,
-    /// `Workbench::stop_sort`, `Workbench::sort_built`).
-    #[cfg(target_family = "wasm")]
-    pub(super) sort_cleared: Option<SortCleared>,
-    /// Its filters' rows, asked with their sort, whose copy came out while
-    /// it was parked: given to its table when it's shown again
-    /// (`Workbench::land_shown`).
-    #[cfg(target_family = "wasm")]
-    pub(super) landing: Option<crate::table::Built>,
-}
-
-/// Why a parked view's sort was cleared.
-#[cfg(target_family = "wasm")]
-pub(super) enum SortCleared {
-    /// Its copy couldn't be built: said when it's shown.
-    Refused(String),
-    /// Its task's Stop.
-    Stopped,
-}
-
-/// A parked view's filter's index, built: given to its table when it's
-/// shown again (`Workbench::filtered`).
-#[cfg(target_family = "wasm")]
-pub(super) struct Finished {
-    pub(super) filters: Vec<crate::filter::Filter>,
-    pub(super) result: Result<Option<seiza_duckdb::view::Filtered>, String>,
-    pub(super) entries: super::Waiting,
-}
-
-#[cfg(target_family = "wasm")]
-impl Finished {
-    /// The index it built, for a view closed before it was shown again:
-    /// nothing else drops it in DuckDB.
-    pub(super) fn index(self) -> Option<seiza_duckdb::view::Filtered> {
-        self.result.ok().flatten()
-    }
 }
 
 /// A grouping's table in `tycho_view`: dropped in DuckDB when the last
@@ -144,6 +121,8 @@ pub(super) struct Making {
     pub(super) source: crate::table::Source,
     pub(super) rows: u64,
     pub(super) stored: Option<Rc<Stored>>,
+    /// A task makes its rows: its own start no build until they're in.
+    pub(super) made_by_task: bool,
 }
 
 impl Workbench {
@@ -212,8 +191,8 @@ impl Workbench {
     /// chosen by the filters it has (a parked view's are applied when it's
     /// shown, a shown view's once their index is built), and its filters.
     pub(super) fn view_lines(&self, facts: &mut [crate::views::ViewFacts], cx: &App) {
-        use crate::views::{LineOf, same_filters, view_line};
-        let Load::Open { summary, views, .. } = &self.load else {
+        use crate::views::{LineOf, view_line};
+        let Load::Open { summary, .. } = &self.load else {
             return;
         };
         for view in facts {
@@ -225,16 +204,10 @@ impl Workbench {
                 let Some((table, controller)) = self.view_parts(view.id) else {
                     continue;
                 };
-                let applied = if view.current {
-                    (self.filtering.is_none()).then_some(&self.rows_applied)
-                } else {
-                    views
-                        .get(view.id)
-                        .and_then(|slot| slot.payload.parked.as_ref())
-                        .map(|parked| &parked.rows_applied)
-                };
-                let counted = applied
-                    .is_some_and(|applied| same_filters(applied, controller.filters()))
+                // Counted once its table draws the rows it asks.
+                let counted = self
+                    .machine(view.id)
+                    .is_some_and(|machine| machine.stage() == crate::rows::Stage::AtRest)
                     .then(|| table.read(cx).rows());
                 let own = controller.filters().len();
                 match controller.of() {
@@ -263,17 +236,7 @@ impl Workbench {
 
     /// View `id`'s table and controller, shown or parked.
     pub(super) fn view_parts(&self, id: ViewId) -> Option<(&Entity<RowTable>, &Controller)> {
-        let Load::Open {
-            views, table, view, ..
-        } = &self.load
-        else {
-            return None;
-        };
-        if views.current() == id {
-            return Some((table, view));
-        }
-        let parked = views.get(id)?.payload.parked.as_ref()?;
-        Some((&parked.table, &parked.view))
+        super::rowing::parts(&self.load, id)
     }
 
     /// View `id`'s table and controller to change, shown or parked.
@@ -336,12 +299,7 @@ impl Workbench {
             laid_out: self.laid_out == Some(old_table.entity_id()),
             table: old_table,
             view: old_view,
-            rows_applied: std::mem::replace(&mut self.rows_applied, target.rows_applied),
             drawn: std::mem::replace(&mut self.drawn, target.drawn),
-            filtering: std::mem::replace(&mut self.filtering, target.filtering),
-            finished: None,
-            sort_cleared: None,
-            landing: None,
         };
         let current = views.current();
         if let Some(slot) = views.get_mut(current) {
@@ -352,7 +310,6 @@ impl Workbench {
         self.laid_out = laid_out;
         self.log.show(id);
         // What's the shown table's alone starts again with it.
-        self.uncounted = None;
         self.active = None;
         self.cancel_question();
         if self.find.term.is_some() {
@@ -366,55 +323,11 @@ impl Workbench {
             }
             self.find.set_term(None);
         }
-        // Its sort failed, was stopped, or landed while it was parked
-        // (an arrow's): the controller and the log follow its table, as
-        // they do for the shown view's.
-        let table = match &self.load {
-            Load::Open { table, .. } => table.clone(),
-            _ => return false,
-        };
-        let landed = table.read(cx).delegate().take_landed();
-        // Stopped, its step is said stopped, as on the shown view; failed
-        // or landed, the table's sort is a change of the table's own.
-        if matches!(target.sort_cleared, Some(SortCleared::Stopped)) {
-            self.sort_given_back(&table, cx);
-        } else if target.sort_cleared.is_some() || landed {
-            let sort = table.read(cx).sort().to_vec();
-            self.table_changed(&table, &seiza_tall_table::TallTableEvent::Sorted(sort), cx);
-        }
-        if let Some(SortCleared::Refused(message)) = target.sort_cleared {
-            self.rows_notice(format!(
-                "Couldn't sort: {}.",
-                super::refusal_words(&message)
-            ));
-        }
-        // Its filters' rows, their sort's copy in while it was parked.
-        if let Some(built) = target.landing {
-            self.land_shown(&table, built, cx);
-            // Its `Sorted` comes after this update, past `sync_rows` below,
-            // which would ask the controller's sort again (rows waiting
-            // with a sort whose task was stopped land with none): the
-            // controller takes the table's sort now, as it would from it.
-            let sort = table.read(cx).sort().to_vec();
-            self.table_changed(&table, &seiza_tall_table::TallTableEvent::Sorted(sort), cx);
-        }
-        // An index built while it was parked, or the filters asked of it
-        // (`duplicates`' count, a group's rows) still to build.
-        if let Some(finished) = target.finished {
-            let table = match &self.load {
-                Load::Open { table, .. } => table.clone(),
-                _ => return false,
-            };
-            self.apply_filtered(
-                &table,
-                finished.filters,
-                finished.result,
-                finished.entries,
-                cx,
-            );
-        } else if !self.shown_building() {
-            self.sync_rows(cx);
-        }
+        // The parked view's rows hold what touches its table from here;
+        // the shown one's are given what they held, and start what they
+        // waited to.
+        self.rows_event(current, crate::rows::Event::Parked, cx);
+        self.rows_event(id, crate::rows::Event::Shown, cx);
         if let Load::Open { table, .. } = &self.load {
             let focus = table.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
@@ -509,8 +422,11 @@ impl Workbench {
         };
         views.room().map_err(|why| why.to_string())?;
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        // Every group's rows keep a condition: an index, whatever is asked.
+        let conditioned = matches!(making.view.of(), Some(crate::view::Of::AllRows { .. }));
+        let machine = crate::rows::Machine::view(conditioned, making.made_by_task);
         let id = views
-            .add(making.base, making.kind, from, Slot::default())
+            .add(making.base, making.kind, from, Slot::new(machine))
             .map_err(|why| why.to_string())?;
         let view = making.view;
         let calls = view.calls();
@@ -524,13 +440,8 @@ impl Workbench {
             slot.payload.parked = Some(Parked {
                 table,
                 view: Box::new(view),
-                rows_applied: Vec::new(),
                 drawn: Vec::new(),
                 laid_out: false,
-                filtering: None,
-                finished: None,
-                sort_cleared: None,
-                landing: None,
             });
         }
         Ok(id)
@@ -574,25 +485,7 @@ impl Workbench {
             use seiza_duckdb::view::RowSource as _;
             source.rows()
         };
-        let mut copy = view.clone();
-        // Its sort failed, was stopped, or landed while it was parked (its
-        // own controller follows when it's shown): the copy starts with
-        // its table's.
-        let behind = self
-            .views()
-            .and_then(|views| views.get(id))
-            .and_then(|slot| slot.payload.parked.as_ref())
-            .is_some_and(|parked| parked.sort_cleared.is_some())
-            || table.read(cx).delegate().landed();
-        if behind {
-            copy.set_sort(
-                table
-                    .read(cx)
-                    .sort()
-                    .first()
-                    .map(|key| (key.column, crate::filter::Direction::of(key.direction))),
-            );
-        }
+        let copy = view.clone();
         if let Load::Open {
             csv: Some(load), ..
         } = &self.load
@@ -620,7 +513,11 @@ impl Workbench {
         let Load::Open { views, .. } = &mut self.load else {
             return;
         };
-        let Ok(new) = views.duplicate(id, Slot::default()) else {
+        // Its table starts on every row of its source, with no rows chosen
+        // for every group's rows: its opening asks its state's.
+        let conditioned = matches!(copy.of(), Some(crate::view::Of::AllRows { .. }));
+        let machine = crate::rows::Machine::view(conditioned, false);
+        let Ok(new) = views.duplicate(id, Slot::new(machine)) else {
             return;
         };
         let calls = copy.calls();
@@ -641,13 +538,8 @@ impl Workbench {
             slot.payload.parked = Some(Parked {
                 table,
                 view: Box::new(copy),
-                rows_applied: Vec::new(),
                 drawn: Vec::new(),
                 laid_out: false,
-                filtering: None,
-                finished: None,
-                sort_cleared: None,
-                landing: None,
             });
         }
         self.opened_view(
@@ -678,6 +570,7 @@ impl Workbench {
             source,
             rows,
             stored: None,
+            made_by_task: false,
         };
         match self.add_view(making, from, cx) {
             Ok(id) => {
@@ -713,19 +606,22 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u32 {
-        self.switch_view(id, window, cx);
-        let reply = self.rows_reply(cx);
+        // Its rows hear of its opening, then that it's shown: what they
+        // answer is its entry's reply (but where a task makes them, which
+        // writes its own).
+        let rows = crate::rows::Rows::of(&state);
         let entry = self.log.opened(
             id,
             from,
             command,
             words,
-            reply,
+            crate::log::Reply::Counting,
             origin,
             crate::log::now(),
             state,
         );
-        self.count_current(super::Asked::Restored);
+        self.rows_event(id, crate::rows::Event::Opened { entry, rows }, cx);
+        self.switch_view(id, window, cx);
         self.publish_views();
         cx.notify();
         entry
@@ -765,6 +661,9 @@ impl Workbench {
                 return;
             }
         }
+        // Its rows give up what they wait for and hold, while its table
+        // is still there; entries still counting them never will.
+        self.close_rows(id, cx);
         self.stop_view_tasks(id, cx);
         let Load::Open { views, .. } = &mut self.load else {
             return;
@@ -772,39 +671,9 @@ impl Workbench {
         if let Ok(slot) = views.close(id)
             && let Some(parked) = slot.parked
         {
-            // Entries still counting its rows never will.
-            use crate::log::VIEW_CLOSED as CLOSED;
-            let mut counting = Vec::new();
-            if let Some(filtering) = parked.filtering {
-                counting.extend(filtering.entries.iter().map(|&(id, _)| id));
-                filtering.stop();
-            }
-            let mut unshown = None;
-            if let Some(finished) = parked.finished {
-                counting.extend(finished.entries.iter().map(|&(id, _)| id));
-                unshown = finished.index();
-            }
-            for entry in counting {
-                if self
-                    .log
-                    .entries()
-                    .iter()
-                    .any(|logged| logged.id == entry && logged.reply == crate::log::Reply::Counting)
-                {
-                    self.log
-                        .settle(entry, crate::log::Reply::Answer(CLOSED.into()));
-                }
-            }
-            if unshown.is_none() {
-                unshown = parked.landing.and_then(crate::table::Built::unlanded);
-            }
             parked.table.update(cx, |table, cx| {
-                table.delegate().forget_asked();
-                let view = table.delegate_mut().view_mut();
-                if let Some(index) = unshown {
-                    view.discard(index);
-                }
-                view.close();
+                table.delegate().forget_all();
+                table.delegate_mut().view_mut().close();
                 table.close(cx);
             });
         }

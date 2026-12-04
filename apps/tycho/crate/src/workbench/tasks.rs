@@ -201,10 +201,10 @@ impl Workbench {
         // Unknown while an action's filter is still being built: counted
         // by the task then.
         let expected = match &self.load {
-            Load::Open { table, view, .. } => {
-                let applied = self.rows_applied == view.filters() && self.filtering.is_none();
-                applied.then(|| table.read(cx).rows())
-            }
+            Load::Open { table, .. } => self
+                .shown_machine()
+                .is_some_and(|machine| machine.stage() == crate::rows::Stage::AtRest)
+                .then(|| table.read(cx).rows()),
             _ => None,
         };
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
@@ -240,6 +240,7 @@ impl Workbench {
                     }),
                     rows: 0,
                     stored: None,
+                    made_by_task: true,
                 };
                 let id = match self.add_view(making, from, cx) {
                     Ok(id) => id,
@@ -312,12 +313,13 @@ impl Workbench {
                     source,
                     rows,
                     stored: None,
+                    made_by_task: false,
                 };
                 let id = match self.add_view(making, from, cx) {
                     Ok(id) => id,
                     Err(why) => return refuse(self, why, cx),
                 };
-                self.opened_view(
+                let entry = self.opened_view(
                     id,
                     from,
                     Some(step.line),
@@ -327,7 +329,7 @@ impl Workbench {
                     window,
                     cx,
                 );
-                let reply = self.rows_reply(cx);
+                let reply = self.reply_of(entry);
                 self.say("done", reply.text(), vec![step.words], false, cx);
             }
             Opening::AllRows => {
@@ -364,6 +366,7 @@ impl Workbench {
                     // None until every group's rows are counted.
                     rows: 0,
                     stored: None,
+                    made_by_task: true,
                 };
                 let id = match self.add_view(making, from, cx) {
                     Ok(id) => id,
@@ -456,6 +459,7 @@ impl Workbench {
                     }),
                     rows: 0,
                     stored: None,
+                    made_by_task: true,
                 };
                 let id = match self.add_view(making, from, cx) {
                     Ok(id) => id,
@@ -831,10 +835,9 @@ impl Workbench {
                 self.read_stored(view, table, &stored, cx);
                 self.log.settle(entry, reply.clone());
                 self.say_for(ask, "answer", reply.text(), false, cx);
-                // Its own filters, if it has some.
-                if self.views().is_some_and(|views| views.current() == view) {
-                    self.sync_rows(cx);
-                }
+                // Its rows are in: its own filters and sort, if it has
+                // some, are built from here.
+                self.rows_event(view, crate::rows::Event::Made, cx);
             }
             Ok(Outcome::Filtered(_)) => {}
             Err(why) => self.view_failed(view, entry, ask, "Couldn't group", why, cx),
@@ -908,6 +911,7 @@ impl Workbench {
                     });
                     self.log.settle(entry, reply.clone());
                     self.say_for(ask, "answer", reply.text(), false, cx);
+                    self.rows_event(view, crate::rows::Event::Made, cx);
                 }
             }
             Ok(Outcome::Stored { .. }) => {}
@@ -972,10 +976,8 @@ impl Workbench {
         }
         self.log.settle(entry, Reply::Answer(words.clone()));
         self.say_for(ask, "answer", words, false, cx);
-        // The count's filter it's read through.
-        if self.views().is_some_and(|views| views.current() == view) {
-            self.sync_rows(cx);
-        }
+        // The count's filter it's read through, built from here.
+        self.rows_event(view, crate::rows::Event::Made, cx);
         self.publish_view();
         self.publish_views();
     }
@@ -1024,7 +1026,7 @@ impl Workbench {
     /// Stops task `id` (its Stop): canceled in DuckDB, and the view it was
     /// making closes with it; a sort's or a filter's Stop gives its view
     /// back what its rows show, as its chip's × does
-    /// (`Workbench::stop_sort`, `stop_filter_task`).
+    /// (`Workbench::stop_sort`, `stop_build`), which its view's rows decide.
     pub(crate) fn stop_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.tasks.get(id).cloned() else {
             return;
@@ -1044,7 +1046,7 @@ impl Workbench {
                 }
                 self.publish_views();
             }
-            Kind::Filter => self.stop_filter_task(task.view, window, cx),
+            Kind::Filter => self.stop_build(task.view, cx),
             Kind::Group | Kind::AllRows | Kind::Duplicates => {
                 self.close_view(task.view, window, cx);
             }

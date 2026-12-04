@@ -1219,8 +1219,8 @@ mod web {
     /// again (`Workbench::stop_one_filter`).
     #[wasm_bindgen]
     pub fn stop_filter(line: String) {
-        send(on_workbench(move |workbench, window, cx| {
-            workbench.stop_one_filter(&line, window, cx)
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.stop_one_filter(&line, cx)
         }));
     }
 

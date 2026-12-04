@@ -496,11 +496,12 @@ fn case_2_a_parked_views_rows_copy_stopped() {
     // No waiting step set the sort: the Stop is the visitor's own step,
     // "Clear the sort".
     let clear = world.stop_sort().expect("the sort's Stop as a step");
-    // The log and the controller at once; the table when it's shown.
+    // The log, the controller, and its table at once: a table not drawn
+    // takes its rows as they come.
     assert_eq!(world.controller, rows(&["A"], None));
     assert!(world.counted(a, Some(5)));
     assert!(world.counted(clear, Some(5)));
-    assert_eq!(world.table, rows(&[], Some("s")));
+    assert_eq!(world.table, rows(&["A"], None));
 
     let shown = world.send(Event::Shown);
     // The filter, no sort, nothing built again.
@@ -1325,16 +1326,15 @@ fn a_view_closed_while_it_counts_says_so() {
     world.send(Event::Parked);
     let held = world.job();
     world.index_in(5);
-    // Landed while parked: its index is held for its table.
-    assert_eq!(world.machine.held().len(), 2);
-    assert!(world.tables.contains(&held));
+    // Landed while parked: its table takes its index at once, and only
+    // the notice's line waits for its showing.
+    assert_eq!(world.machine.held().len(), 1);
+    assert_eq!(world.table_index, Some(held));
 
     world.send(Event::Closed);
     assert!(world.counted(a, Some(10)));
     assert!(world.counted(b, Some(5)));
-    // The index its table never took goes with it; the one it reads is
-    // the table's to drop.
-    assert!(!world.tables.contains(&held));
+    // The index it reads is its table's to drop.
     assert_eq!(
         world.tables,
         world.table_index.into_iter().collect::<BTreeSet<_>>()
