@@ -545,6 +545,30 @@ impl Log {
         })
     }
 
+    /// The entries back from the current one, while each one's state has
+    /// exactly `filters`, whose reply is `reply`: steps that waited for
+    /// those filters' index and were said not counted when a later filter
+    /// replaced its build. Their index asked again (that later filter's
+    /// Stop), they wait for it again: the build's own entries no longer
+    /// hold them, so they're found here, as [`Log::filter_step`] finds its
+    /// step.
+    pub fn waited_for(&self, filters: &[crate::filter::Filter], reply: &Reply) -> Vec<u32> {
+        let mut found = Vec::new();
+        let mut at = self.current_index();
+        while let Some(index) = at
+            && self.entries[index]
+                .view
+                .as_ref()
+                .is_some_and(|view| view.filters == filters)
+        {
+            if self.entries[index].reply == *reply {
+                found.push(self.entries[index].id);
+            }
+            at = self.entries[index].from;
+        }
+        found
+    }
+
     /// `step` stopped, as [`Log::stopped`]'s are: the filters it added go
     /// with it, and the entries after it on the walk keep their steps,
     /// their states without them.
@@ -1102,6 +1126,11 @@ fn blocks(old: &[usize], new: &[usize]) -> Vec<(usize, usize)> {
         .unwrap_or_default()
 }
 
+/// A step whose filters' index was replaced by a later filter's before it
+/// was built, as its entry says it; [`Log::waited_for`] finds such steps by
+/// it.
+pub const NOT_COUNTED: &str = "Not counted: a later step changed the filters first.";
+
 /// A step whose build was stopped before it was in, as its entry says it.
 pub const STOPPED: &str = "Stopped before it was built: the rows stayed as they were";
 
@@ -1580,6 +1609,81 @@ mod tests {
         assert_eq!(log.current_id(), Some(place));
     }
 
+    /// A filter, a pin, then a second filter typed while the first's index
+    /// builds (its step and the pin's said not counted), and the second's
+    /// Stop: the pin is current again, and both wait for the first's index
+    /// again, found back from the current entry.
+    #[test]
+    fn steps_said_not_counted_wait_again_once_the_later_filter_is_stopped() {
+        use crate::filter::{Filter, Op, Values};
+
+        let filter = |column: &str| Filter {
+            period: None,
+            column: column.into(),
+            op: Op::IsNull,
+            value: Values::None,
+        };
+        let (mag, place) = (filter("mag"), filter("place"));
+        let mut log = Log::default();
+        let open = file();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        let mut by_mag = open.clone();
+        by_mag.add_filter(mag.clone()).unwrap();
+        let first = log.step(
+            Some("filter mag is null".into()),
+            "Keep rows where mag has no value".into(),
+            Reply::Counting,
+            Origin::Typed,
+            1.0,
+            by_mag.view(),
+        );
+        let mut pinned = by_mag.clone();
+        pinned.pin(2).unwrap();
+        let pin = log.step(
+            Some("pin place".into()),
+            "Pin place".into(),
+            Reply::Counting,
+            Origin::Typed,
+            2.0,
+            pinned.view(),
+        );
+        let mut both = pinned.clone();
+        both.add_filter(place.clone()).unwrap();
+        let second = log.step(
+            Some("filter place is null".into()),
+            "Keep rows where place has no value".into(),
+            Reply::Counting,
+            Origin::Typed,
+            3.0,
+            both.view(),
+        );
+        let not_counted = Reply::Answer(NOT_COUNTED.into());
+        log.settle(first, not_counted.clone());
+        log.settle(pin, not_counted.clone());
+        // While the second is current, nothing back from it has mag alone.
+        assert_eq!(
+            log.waited_for(std::slice::from_ref(&mag), &not_counted),
+            Vec::<u32>::new()
+        );
+        let step = log.filter_step(&both.view().filters, &place).unwrap();
+        assert_eq!((step.id, step.only_adds), (second, true));
+        log.stop_filter_step(&step);
+        assert_eq!(log.current_id(), Some(pin));
+        assert_eq!(
+            log.waited_for(std::slice::from_ref(&mag), &not_counted),
+            vec![pin, first]
+        );
+        assert!(log.changes_filters(first) && !log.changes_filters(pin));
+        // One counted since isn't waiting; the walk ends where the filters
+        // differ (the opening's none).
+        log.settle(pin, Reply::of(&pinned));
+        assert_eq!(
+            log.waited_for(std::slice::from_ref(&mag), &not_counted),
+            vec![first]
+        );
+        assert_eq!(log.waited_for(&[], &not_counted), Vec::<u32>::new());
+    }
+
     #[test]
     fn one_filter_stopped_of_a_shared_build_takes_its_step_alone() {
         use crate::filter::{Filter, Op, Values};
@@ -1879,6 +1983,51 @@ mod tests {
         // from it to the opening.
         assert_eq!(log.current_id(), Some(pin));
         assert_eq!(log.undo_target().unwrap().index, 0);
+    }
+
+    /// A parked view's Stop of a build `undo` asked says its step for that
+    /// view while another is shown (`Workbench::stop_filter`): the step is
+    /// that view's, current there and taken from its own current entry,
+    /// and the shown view's current entry stays.
+    #[test]
+    fn a_step_for_a_view_not_shown_is_that_views() {
+        let mut log = Log::default();
+        let open = file();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        let other = file();
+        let opened = log.opened(
+            1,
+            ALL_ROWS,
+            None,
+            "New view of all rows".into(),
+            Reply::of(&other),
+            Origin::Click,
+            1.0,
+            other.view(),
+        );
+        log.show(ALL_ROWS);
+        let first = log.current_id();
+        // The step, for view 1, with All rows shown.
+        let shown = log.shown();
+        log.show(1);
+        let stopped = log.step(
+            None,
+            "Stopped going back: the rows stayed as they were".into(),
+            Reply::of(&other),
+            Origin::Click,
+            2.0,
+            other.view(),
+        );
+        log.show(shown);
+        assert_eq!(log.shown(), ALL_ROWS);
+        assert_eq!(log.current_id(), first);
+        assert_eq!(log.current_of(1).map(|entry| entry.id), Some(stopped));
+        let entry = log.entries().last().unwrap();
+        assert_eq!(entry.view_id, 1);
+        // Taken from view 1's opening, so `undo` there goes back to it.
+        log.show(1);
+        assert_eq!(log.entries()[1].id, opened);
+        assert_eq!(log.undo_target().map(|target| target.index), Some(1));
     }
 
     #[test]

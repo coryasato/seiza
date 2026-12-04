@@ -737,13 +737,27 @@ const large = (file: string, setup: string[]) => async (page: Page, _browser: st
   const stoppedFilter = async (line: string, column: string, when: 'counting' | 'counted') => {
     const what = `${line}, stopped ${when === 'counting' ? 'while it counts' : 'after its count'}`;
     const from = await now();
+    const index0 = (await viewBuilt()).index;
     await command(page, line);
     if (when === 'counted') {
-      const waiting = await until(page, async (p) => ({ b: await viewBuilt(), count: await countText(p) }), (s) => s.b.sorting && !/Counting/.test(s.count), LONG);
+      // Until its rows wait with their count shown; or, the phase missed
+      // (its rows landed, a new index named with nothing waiting), at
+      // once, so the check below fails then and not at the wait's end.
+      const waiting = await until(
+        page,
+        async (p) => ({ b: await viewBuilt(), count: await countText(p) }),
+        (s) => !/Counting/.test(s.count) && (s.b.sorting || (s.b.waiting.length === 0 && s.b.index !== index0)),
+        LONG,
+      );
       check(`${what}: the count is the filter's before its copy is in`, / rows$/.test(waiting.count) && waiting.b.waiting.length > 0, `"${waiting.count}", waiting ${JSON.stringify(waiting.b.waiting)}`);
       const ring = await until(page, chips, (c) => c.filter.ring, 3000);
       check(`${what}: the Filter control rings`, ring.filter.ring && /filtering$/.test(ring.filter.aria), JSON.stringify(ring.filter));
     }
+    // While it counts, the press comes after its index's `CREATE` is sent
+    // (its turn and its admission come first): a Stop before it ends the
+    // turn with nothing sent, which is no phase of a build.
+    const isIndex = (call: Call) => call.what.startsWith('CREATE') && /\bAS SELECT __seiza_row FROM \(/.test(call.sql ?? '');
+    if (when === 'counting') await until(page, () => callsSince(from), (calls) => calls.some(isIndex), 5000);
     await page.click('#toolbar [data-tool=filter]');
     const stop = page.locator(`[data-menu] [aria-label^="Stop the filter: ${column} "]`);
     await stop.waitFor({ timeout: 2000 }).catch(() => {});
@@ -761,7 +775,10 @@ const large = (file: string, setup: string[]) => async (page: Page, _browser: st
       return creates.length > 0 && creates.every((create) => create.done !== undefined && calls.some((call) => call.what === create.what.replace('CREATE', 'DROP') && call.at >= create.at && call.done !== undefined));
     };
     const calls = await until(page, () => callsSince(from), dropped, TIMEOUT).catch(() => callsSince(from));
-    const index = calls.find((call) => call.what.startsWith('CREATE'));
+    // The filter's index, by its SQL (the row numbers its condition keeps:
+    // the engine's `FilterJob::create_sql`), never the first `CREATE` since
+    // the ask, which could be another step's sent late.
+    const index = calls.find(isIndex);
     const canceled = !!index && calls.some((call) => call.what === `cancel ${index.id}`) && index.outcome !== 'ok';
     check(`${what}: pressed in its phase`, when === 'counting' ? canceled : index?.outcome === 'ok', `${when === 'counting' ? "its index's CREATE canceled" : "its index's CREATE answered"}: ${showCalls(calls)}`);
     check(`${what}: what it built is dropped`, dropped(calls), showCalls(calls));

@@ -533,6 +533,16 @@ impl Filtering {
     }
 }
 
+/// Whether `undo` or the way back alone asked the build these entries
+/// wait for: one given back among them and none its own. Not a build with
+/// only steps taken after (a filter's Stop left them the rest's index):
+/// nothing went back there, so no step says it stopped going back.
+#[cfg(target_family = "wasm")]
+fn asked_back_alone(entries: &[(u32, Asked)]) -> bool {
+    entries.iter().any(|&(_, asked)| asked == Asked::Restored)
+        && !entries.iter().any(|&(_, asked)| asked == Asked::Own)
+}
+
 /// Log entries waiting for a filter's index, each with how it asked.
 #[cfg(target_family = "wasm")]
 type Waiting = Vec<(u32, Asked)>;
@@ -3986,18 +3996,11 @@ impl Workbench {
                 parked.table.read(cx).delegate().view().discard(index);
             }
             // Asked by `undo` or the way back alone: the log's current
-            // entry is what it asked, so it's built again when shown.
-            if !filtering
-                .entries
-                .iter()
-                .any(|&(_, asked)| asked == Asked::Own)
-            {
-                filtering.stop();
-                self.sync_sort_tasks(None, cx);
-                self.publish_views();
-                cx.notify();
-                return;
-            }
+            // entry is what it asked, so a step says the rows on screen
+            // stayed, as a shown view's Stop says it (below). Never left
+            // for the view's showing to build again: that would undo the
+            // Stop, and leave the steps after it counting for good.
+            let restored = asked_back_alone(&filtering.entries);
             parked.view.set_filters(parked.rows_applied.clone());
             let ids = |wanted: Asked| -> Vec<u32> {
                 filtering
@@ -4017,10 +4020,26 @@ impl Workbench {
                 filtered.then(|| parked.table.read(cx).rows()),
             );
             filtering.stop();
-            self.log.stopped(&own);
+            if !own.is_empty() {
+                self.log.stopped(&own);
+            }
             for id in later {
                 self.log
                     .rebase(id, &state.filters, state.sort.as_ref(), reply.clone());
+            }
+            if restored {
+                // The step is its view's, which isn't the one shown.
+                let shown = self.log.shown();
+                self.log.show(view);
+                self.log.step(
+                    None,
+                    STOPPED_BACK.into(),
+                    reply,
+                    Origin::Click,
+                    crate::log::now(),
+                    state,
+                );
+                self.log.show(shown);
             }
             self.sync_sort_tasks(None, cx);
             self.publish_views();
@@ -4040,8 +4059,7 @@ impl Workbench {
         if let Load::Open { view, .. } = &mut self.load {
             view.set_filters(self.rows_applied.clone());
         }
-        let restored =
-            !entries.is_empty() && !entries.iter().any(|&(_, asked)| asked == Asked::Own);
+        let restored = asked_back_alone(&entries);
         self.end_entries(&entries, None, cx);
         // Asked by `undo` or the way back alone: the log's current entry is
         // what it asked, so a step says the rows on screen stayed.
@@ -4177,7 +4195,16 @@ impl Workbench {
             && let Some(now) = self.log.current_id()
             && !entries.iter().any(|&(entry, _)| entry == now)
         {
-            let asked = if self.log.changes_filters(now) {
+            // One with its rows' count landed before and was given back
+            // (`undo`, the way back) to where the stopped filter was typed:
+            // the index asked again is still the going back's, so a Stop of
+            // it says so and keeps the rows, never the step stopped.
+            let landed = self.log.entries().iter().any(|entry| {
+                entry.id == now && matches!(entry.reply, crate::log::Reply::Rows { .. })
+            });
+            let asked = if landed {
+                Asked::Restored
+            } else if self.log.changes_filters(now) {
                 Asked::Own
             } else {
                 Asked::Later
@@ -4193,6 +4220,22 @@ impl Workbench {
             Some(state) => state.filters.clone(),
             None => step.wanted,
         };
+        // Steps back from the current one over these same filters, said
+        // not counted when the stopped filter replaced their build (a
+        // filter, a `hide`, then the filter stopped): they wait for the
+        // index again. Found in the log: that build's entries went with it
+        // (`sync_rows` drops what it leaves for other filters).
+        let not_counted = crate::log::Reply::Answer(NOT_COUNTED.into());
+        for id in self.log.waited_for(&asked, &not_counted) {
+            if !entries.iter().any(|&(entry, _)| entry == id) {
+                let how = if self.log.changes_filters(id) {
+                    Asked::Own
+                } else {
+                    Asked::Later
+                };
+                entries.push((id, how));
+            }
+        }
         // Their index, asked again: their entries go on counting
         // (`sync_rows` takes them back), its task replacing the one stopped.
         // No index is built for none, nor for the rows on screen: those
@@ -4204,6 +4247,8 @@ impl Workbench {
             self.uncounted = Some((asked.clone(), entries));
             Vec::new()
         };
+        // A refusal said before this Stop isn't its reason.
+        let said_before = self.notice.as_ref().map(|notice| notice.id);
         let applied = match current {
             // The step stopped was the current one: the view goes back to
             // the entry before it.
@@ -4244,11 +4289,15 @@ impl Workbench {
             let why = self
                 .notice
                 .as_ref()
-                .filter(|notice| notice.error && matches!(notice.about, About::Rows | About::Back))
+                .filter(|notice| {
+                    notice.error
+                        && matches!(notice.about, About::Rows | About::Back)
+                        && Some(notice.id) != said_before
+                })
                 .map_or_else(|| "Couldn't sort.".into(), |notice| notice.text.to_string());
             self.fail_entries(&kept, &why, cx);
         } else if every_row {
-            self.count_every_row(kept, cx);
+            self.count_every_row(kept, &asked, cx);
         }
         self.sync_sort_tasks(None, cx);
         cx.notify();
@@ -4260,11 +4309,19 @@ impl Workbench {
     /// for none (a sort's copy of every row, or every group's rows'
     /// condition), as it lands; with nothing built, at once. Never through
     /// `uncounted`, whose steps left for no filter (a clear undone before
-    /// its copy landed) aren't counted again.
+    /// its copy landed) aren't counted again. `asked` is what `sync_rows`
+    /// was given: a build out for it takes the steps, whatever it is (none
+    /// is out for filters that are the rows on screen, but if one were,
+    /// its steps would be said counting with nothing to count them).
     #[cfg(target_family = "wasm")]
-    fn count_every_row(&mut self, entries: Waiting, cx: &mut Context<Self>) {
+    fn count_every_row(
+        &mut self,
+        entries: Waiting,
+        asked: &[crate::filter::Filter],
+        cx: &mut Context<Self>,
+    ) {
         if let Some(filtering) = &mut self.filtering
-            && filtering.filters.is_empty()
+            && filtering.filters == asked
         {
             filtering.entries.extend(entries.iter().copied());
             // Counting again until it lands, as `sync_rows` says of the
@@ -4588,10 +4645,16 @@ impl Workbench {
         if self.log.current_id() != was
             && let Some(state) = self.log.current().and_then(|entry| entry.view.clone())
             && let Err(refused) = self.give_back(&state, cx)
-            && !self.notice.as_ref().is_some_and(|notice| notice.error)
+            && !(why.is_some()
+                && self
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.error && notice.about == About::Rows))
         {
             // A state the controller refuses (not expected): said, never
-            // dropped, unless the failure that ended the steps is up.
+            // dropped, unless the failure that ended the steps is up (the
+            // rows' own refusal; a stale notice about anything else, a
+            // copy's or a file's, never hides it).
             self.notice = Some(Notice::new(refused.into(), true, About::Back));
         }
     }
@@ -5126,10 +5189,8 @@ fn drawn_widths(table: &Entity<RowTable>, cx: &App) -> Vec<f32> {
         .collect()
 }
 
-/// The reply of a step whose filter a later step replaced before its
-/// index was built.
 #[cfg(target_family = "wasm")]
-const NOT_COUNTED: &str = "Not counted: a later step changed the filters first.";
+use crate::log::NOT_COUNTED;
 
 /// `text` with its first letter lowercased: a step's words inside a
 /// sentence.

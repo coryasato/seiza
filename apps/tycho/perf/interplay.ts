@@ -40,20 +40,32 @@
 //   and then the second's, on the shown view, then again while another
 //   view's copy builds (so both wait); the first's takes that filter and
 //   its step alone, the second's step kept (read in the log); then the
-//   second's Stop first, the first's step counted once its index is in;
+//   second's Stop first, the first's step counted once its index is in,
+//   and again with a `hide` typed between the two (the `hide` current
+//   again, the first's own step counted all the same, no step saying a
+//   going back stopped);
 //   then a filter added and the landed one cleared while its index waits,
 //   and its Stop: no filter left, the clear's step answered, on a view
 //   unsorted, sorted, and sorted with the clear first (the step stopped
-//   the current one); each copy the filters wait behind read building.
+//   the current one); then two filters landed, `undo`, a third typed and
+//   stopped from its row, and the index `undo` asked, asked again, stopped
+//   from the list: the rows on screen stay, a step says the going back
+//   stopped, the first's step keeps its count; each copy the filters wait
+//   behind read building.
 // - stops: Stop from the top bar's list on each kind waiting (a sort, a
 //   filter's index, a grouping, `duplicates`, "Show all rows") behind a
 //   running sort, then the running sort, then each kind but the sort
 //   running alone (said and skipped where it ends before its Stop shows);
 //   then a parked view's rows waiting for their sort's copy, stopped while
-//   another is shown: shown again, its filter and no sort, nothing built.
+//   another is shown: shown again, its filter and no sort, nothing built;
+//   then a parked view's index that `undo` alone asked, a step taken after
+//   it, stopped the same way: the rows on screen stay, a step says so, the
+//   later step counted over them, and shown again nothing is built.
 // - closes: a view closed while its sort builds, while it waits, and while
-//   its shared copy builds for a duplicate; Close all with builds running
-//   and waiting.
+//   its shared copy builds for a duplicate; a sorted view's duplicate
+//   parked while its own index builds, holding it with no copy, then shown:
+//   its rows land with their copy; Close all with builds running and
+//   waiting.
 // - replace: another file opened from the bar while a sort builds and two
 //   builds wait: nothing of the first file sent after, nothing left of it.
 // - csv: the CSV fixture replaced while it loads; then the ~1 GB CSV, a
@@ -96,6 +108,7 @@ import {
   buildLog,
   builtViews,
   checkHeld,
+  landHeld,
   checkListed,
   checkOneAtATime,
   checkSizes,
@@ -448,9 +461,10 @@ async function opened(run: Run): Promise<void> {
 async function verdict(run: Run, parked: boolean | 'if-seen' = false, least = 1): Promise<void> {
   const { page, check } = run;
   await settle(page);
+  const refusals = await landHeld(page);
   await checkOneAtATime(page, check, least);
   await checkListed(page, check, parked, run.skip);
-  await checkHeld(page, check);
+  await checkHeld(page, check, refusals);
   check('I4 every table a view named was compressed at each reading', run.loose.length === 0, run.loose.slice(0, 4).join('; '));
   await checkSizes(page, check);
   const now = await run.watched();
@@ -705,6 +719,30 @@ async function filtersScenario(run: Run): Promise<void> {
   } else run.skip("the later's Stop", `its index was in before it${later === 'removed' ? ', the click removing it' : ''}`, true);
   await command(page, 'clear all');
   await idle(page);
+  // The same with a step taken between the two (a `hide`): the later's
+  // Stop leaves that step current, and the earlier filter's own step, said
+  // not counted when the later replaced its build, is counted with the
+  // rest's index all the same, the `hide`'s with it; and no step says a
+  // going back stopped, none having been asked.
+  await show(page, other.id);
+  await command(page, 'sort neo');
+  await behind("the later's Stop past a step between", other.id);
+  await show(page, 0);
+  await command(page, 'filter H > 15');
+  await command(page, 'hide pdes');
+  await command(page, 'filter class = MBA');
+  await page.waitForTimeout(600);
+  const between = await stopFilterRow(page, 'class');
+  if (between === true) {
+    await idle(page);
+    const [columns, first, hidden] = [await filterColumns(page), await replyOf(page, 'filter H > 15'), await replyOf(page, 'hide pdes')];
+    const wentBack = await page.$$eval('#log li[data-entry]', (items) => items.some((item) => (item.textContent ?? '').includes('Stopped going back')));
+    const counted = (reply: string | null) => !!reply && / of [\d,]+ rows/.test(reply);
+    check("the later's Stop past a step between: the earlier's step counted, and the step between", columns === 'H' && counted(first) && counted(hidden) && !wentBack, `filters ${columns || 'none'}; H's step ${JSON.stringify(first)}, the hide's ${JSON.stringify(hidden)}${wentBack ? '; a step says a going back stopped' : ''}`);
+  } else run.skip("the later's Stop past a step between", `its index was in before it${between === 'removed' ? ', the click removing it' : ''}`, true);
+  await command(page, 'show pdes');
+  await command(page, 'clear all');
+  await idle(page);
   // A Stop that leaves no filter over rows that keep one: `class` landed,
   // then behind another view's copy `H` added and `class` cleared (one
   // build of H alone, the clear's step waiting on it), then H's Stop. No
@@ -744,6 +782,37 @@ async function filtersScenario(run: Run): Promise<void> {
   await noneLeft('a Stop leaving no filter over rows that keep one', 'class');
   await noneLeft('the same on a sorted view', 'pdes', 'spkid asc');
   await noneLeft('the same, the step stopped the current one', 'H', 'spkid asc', true);
+  // A filter's Stop that leaves the index `undo` asked: two filters landed,
+  // `undo` (the first's index asked again, waiting behind another view's
+  // copy), a third typed and stopped from its row, which asks the first's
+  // again for the entry `undo` gave back. That build is still `undo`'s:
+  // stopped from the list, the rows on screen stay (both filters), a step
+  // says the going back stopped, and the first's step, landed long ago,
+  // keeps its count, never said stopped.
+  const undone = "a filter's Stop over `undo`'s build, then that build's";
+  await command(page, 'clear all');
+  await idle(page);
+  await command(page, 'filter class = MBA');
+  await idle(page);
+  await command(page, 'filter H > 15');
+  await idle(page);
+  await show(page, other.id);
+  await command(page, 'sort diameter');
+  await behind(undone, other.id);
+  await show(page, 0);
+  const saidBack = () => page.$$eval('#log li[data-entry]', (items) => items.filter((item) => (item.textContent ?? '').includes('Stopped going back')).length);
+  const backBefore = await saidBack();
+  await command(page, 'undo');
+  await command(page, 'filter spkid > 15335');
+  const third = await stopFilterRow(page, 'spkid');
+  const again = third === true ? await taskOf(page, 'filter', 0, 5000) : null;
+  if (third !== true || !again || again.running || !(await stopTask(page, again.id))) {
+    run.skip(undone, third !== true ? `the third's index was in before its Stop${third === 'removed' ? ', the click removing it' : ''}` : "the first's index, asked again, didn't wait to be stopped", true);
+  } else {
+    await idle(page);
+    const [columns, first, back] = [await filterColumns(page), await replyOf(page, 'filter class = MBA'), (await saidBack()) - backBefore];
+    check(`${undone}: the rows on screen stay, a step says so, the first's step keeps its count`, columns === 'class, H' && !!first && / of [\d,]+ rows/.test(first) && back === 1, `filters ${columns || 'none'}; class's step ${JSON.stringify(first)}; ${back} step(s) saying the going back stopped`);
+  }
   await verdict(run);
 }
 
@@ -867,6 +936,52 @@ async function stopsScenario(run: Run): Promise<void> {
     return [filters === 'class' && sort === 'none' && sent.length === 0, `filters ${filters || 'none'}, sort ${sort}; since it was shown: ${sent.join(', ') || 'no CREATE'}`];
   }, true);
   await settle(page);
+  // A parked view's index that `undo` alone asked, a step taken after it
+  // (counting meanwhile), stopped from the list while another view is
+  // shown: as the same Stop gives a shown view, the rows on screen stay,
+  // a step says so, the later step keeps its own over them with their
+  // count, and shown again nothing is built ("A Stop of a build that
+  // `undo` or the way back alone asked…", docs/DECISIONS.md, "Scope",
+  // 2026-12-01). The log is read, so it's open from here.
+  if (!(await page.$('#log li[data-entry]'))) await page.click('header [data-action=log]');
+  await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
+  const back = await newView(page, 'all rows');
+  await command(page, 'filter class = MBA');
+  await settle(page);
+  await command(page, 'filter H > 15');
+  await settle(page);
+  await show(page, 0);
+  await command(page, 'sort full_name');
+  const ahead = await taskOf(page, 'sort', 0, 5000);
+  await show(page, back.id);
+  await command(page, 'undo');
+  await command(page, 'hide pdes');
+  const given = await taskOf(page, 'filter', back.id, 5000);
+  const counting = await replyOf(page, 'hide pdes');
+  await show(page, 0);
+  // Not through `stop`: its guard reads the view's last index sent before
+  // the press, here an earlier one that landed, and this one, waiting its
+  // turn behind the sort, was never sent.
+  const undoStop = "a parked view's index `undo` asked";
+  const goingBack = () => page.$$eval('#log li[data-entry]', (items) => items.filter((item) => (item.textContent ?? '').includes('Stopped going back')).length);
+  const wentBack = await goingBack();
+  const waits = !!given && !given.running && (await tasks(page)).some((task) => task.id === ahead?.id && task.running);
+  if (!ahead || !given) run.skip(undoStop, `${ahead ? 'its index' : 'the sort ahead of it'} wasn't listed in 5 s`, true);
+  else if (!waits || !(await stopTask(page, given.id))) run.skip(undoStop, 'the sort ahead of it ended before its Stop', true);
+  else {
+    await until(page, async () => !(await tasks(page)).some((task) => task.id === given.id), TIMEOUT);
+    // One more than before the Stop: never an earlier step's words.
+    const said = (await goingBack()) - wentBack === 1;
+    const from = await pageNow(page);
+    await show(page, back.id);
+    // Read once it settles: an index asked again is built by then.
+    await settle(page);
+    const [filters, reply] = [await filterColumns(page), await replyOf(page, 'hide pdes')];
+    const sent = (await buildLog(page)).filter((call) => call.at >= from && new RegExp(`^CREATE TABLE f\\d+_w${back.id}_`).test(call.what)).map((call) => call.what);
+    const ok = said && filters === 'class, H' && sent.length === 0 && !!reply && !/Counting/.test(reply) && /rows/.test(reply);
+    check(`${undoStop}: its Stop keeps the rows on screen, the step after it counted`, ok, `the step after it "${counting}", then "${reply}"; ${said ? 'a step says the rows stayed' : 'no step says the rows stayed'}; shown: filters ${filters || 'none'}, ${sent.join(', ') || 'no CREATE'}`);
+  }
+  await settle(page);
   await verdict(run, true, 2);
 }
 
@@ -907,6 +1022,31 @@ async function closesScenario(run: Run): Promise<void> {
   const once = await createsSince(page, shared);
   const copy = (await builtViews(page)).find((view) => view.id === d.id)?.copy ?? null;
   check('a shared copy building, its first view closed: built once, for the duplicate', once.length === 1 && !!copy, `${once.length} CREATE(s), ${d.name}'s copy ${copy ?? 'none'}`);
+  // A sorted view's duplicate parked while its own index builds: the index
+  // is held parked (`finished`), its rows and their copy given only once
+  // it's shown (seed 4's I3, met by chance). A text's index on ×3 takes
+  // about 1.4 s, long enough to switch away inside it.
+  await newView(page, 'all rows');
+  await command(page, 'filter full_name contains a');
+  await command(page, 'sort spkid');
+  await settle(page);
+  const e = await newView(page, 'duplicate');
+  await show(page, 0);
+  await settle(page);
+  const parked = (await builtViews(page)).find((view) => view.id === e.id);
+  if (!parked?.finished) {
+    // Not a fault's reproduction: a guard on reaching the state, which a
+    // switch slower than the index (each switch waits up to 2 s for GPUI's
+    // focus) misses.
+    const why = !parked ? 'the duplicate isn\'t in __tychoBuilt' : parked.index ? `its index was in before the switch (${parked.index})` : `it built no index of its own (copy ${parked.copy ?? 'none'})`;
+    run.skip('a sorted duplicate parked while its index builds', why);
+  } else {
+    check('a sorted duplicate parked while its index builds: holds it, no copy yet', !parked.copy, `held ${parked.finished}, copy ${parked.copy ?? 'none'}`);
+    await show(page, e.id);
+    await settle(page);
+    const landed = (await builtViews(page)).find((view) => view.id === e.id);
+    check('…shown, its rows land with their sort\'s copy', !!landed?.copy && !!landed.index && !landed.finished && landed.sort === 'spkid', `sort ${landed?.sort ?? 'none'}, index ${landed?.index ?? 'none'}, copy ${landed?.copy ?? 'none'}`);
+  }
   // Close all with builds running and waiting.
   for (const by of ['class', 'full_name', 'H desc']) {
     await newView(page, 'all rows');

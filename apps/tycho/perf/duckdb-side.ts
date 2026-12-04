@@ -575,12 +575,42 @@ export async function checkSizes(page: Page, check: Check, least = 0): Promise<v
 
 /** I3 and I4, once a run settles: every table in `tycho_view` is one a
  *  view names and every one named is there; each view of rows with a sort
- *  names its copy; each table stored compressed, read before the
- *  checkpoint, which then runs. */
+ *  names its copy (a parked view holding an index built while parked
+ *  shown first, `landHeld`, since its rows and copy land only then); each
+ *  table stored compressed, read before the checkpoint, which then runs. */
 /** A copy of ×3, compressed, is ~150 MiB; an index of it under 16. */
 const X3_COPY_MIB = 160;
 const X3_OTHER_MIB = 16;
-export async function checkHeld(page: Page, check: Check): Promise<void> {
+/** Before a run's invariants are read: a parked view whose index was built
+ *  while it was parked holds it (`finished`) and gets its rows, and its
+ *  sort's copy with them, only when it's shown again; shown here, so I3
+ *  reads its copy and never passes over it (seed 4, a duplicate parked as
+ *  its index built), then the view shown before, so what follows reads the
+ *  same page. Ahead of I1 and I2, which judge the builds this starts too.
+ *  A refusal said meanwhile is the check's own doing: each view's, for
+ *  I3's line (`checkHeld`), told by the notices said since (`__notices`),
+ *  never by its words, which may be those of one already up. */
+export async function landHeld(page: Page): Promise<Map<number, string>> {
+  const refusals = new Map<number, string>();
+  const before = await views(page);
+  const rowsOf = new Set(before.filter((view) => view.kind !== 'group').map((view) => view.id));
+  const held = (await builtViews(page)).filter((view) => rowsOf.has(view.id) && view.sort && !view.copy && view.finished);
+  for (const view of held) {
+    console.log(`  view ${view.id}: sort ${view.sort}, its index held parked (${view.finished}): shown, for its copy`);
+    const said = (await notices(page)).length;
+    await show(page, view.id);
+    await settle(page);
+    const since = (await notices(page)).slice(said);
+    if (since.length) refusals.set(view.id, since.join(' / '));
+  }
+  const wasShown = before.find((view) => view.current)?.id;
+  if (held.length && wasShown !== undefined) {
+    await show(page, wasShown);
+    await settle(page);
+  }
+  return refusals;
+}
+export async function checkHeld(page: Page, check: Check, refusals = new Map<number, string>()): Promise<void> {
   const open = await openTables(page);
   const built = await builtViews(page);
   const listed = await views(page);
@@ -602,7 +632,7 @@ export async function checkHeld(page: Page, check: Check): Promise<void> {
   check('I3 every table in tycho_view is one a view names, and every one named is there', strays.length === 0 && missing.length === 0, `${strays.length ? `strays ${strays.join(', ')}` : ''}${missing.length ? ` missing ${missing.join(', ')}` : ''}`.trim());
   const rows = new Set(listed.filter((view) => view.kind !== 'group').map((view) => view.id));
   const uncopied = built.filter((view) => rows.has(view.id) && view.sort && !view.copy);
-  check('I3 every view of rows with a sort names its copy', uncopied.length === 0, uncopied.map((view) => `view ${view.id} by ${view.sort}`).join(', '));
+  check('I3 every view of rows with a sort names its copy', uncopied.length === 0, uncopied.map((view) => `view ${view.id} by ${view.sort}${refusals.has(view.id) ? ` (shown by the check for its copy, which said: ${refusals.get(view.id)})` : ''}`).join(', '));
   const loose: string[] = [];
   for (const table of open) {
     const kept = await read(page, `SELECT count(*) FILTER (WHERE NOT persistent) || '/' || count(*) FROM pragma_storage_info('tycho_view.${table}')`);
