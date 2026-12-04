@@ -59,7 +59,7 @@ A new folder whose detail only its own work needs gets its own `CLAUDE.md` and a
 
 Rules whose cause is elsewhere, so no folder's file would be read in time:
 
-- **A change to a probe in `crate/`** (a `globalThis.__tycho*` value, a `tycho:*` mark, a `?bench`/`?perf`/`?cells`/`?selftest` behavior) or to an id or `data-action` the checks press in `web/src/frame/` changes the list in `perf/CLAUDE.md`, "The probes", which the checks start from.
+- **A change to a probe in `crate/`** (a `globalThis.__tycho*` value, a `tycho:*` mark, a `?bench`/`?perf`/`?cells`/`?selftest` behavior) or to an id or `data-action` the checks press in `web/src/frame/` changes the checks that read it: grep `perf/` for its name first (`perf/CLAUDE.md`, "The probes").
 - **A change to what the frame shows** goes on both sides: `crate/src/frame.rs`'s `FrameView` and `web/src/frame/state.ts`'s `FrameState` spell the same fields, and the page's calls are `frame.rs`'s `#[wasm_bindgen]` functions and `core.ts`'s `App`.
 
 ## Layout
@@ -86,7 +86,7 @@ One line each; each recipe's line is in its folder's `CLAUDE.md` (in brackets), 
 just tycho data | data-deps | drop-files | group-check   # the sample, data/'s native DuckDB, the test files, a grouping's counts on native DuckDB (data)
 just tycho extensions                                   # the DuckDB extensions the engine pins, into web/public/duckdb-ext/ (web)
 just tycho worker-check | deploy | pause | resume       # the Worker's checks, the deploy, production's pause switch (worker)
-just tycho smoke [url] | lockdown [url] | engine [url] | view [url] | command [url] | table [url] | filter [url] | profile [url] | views [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | sorts [url] | builds [url] | interplay [url] | home-paths   # checks (perf)
+just tycho smoke [url] | lockdown [url] | engine [url] | view [url] | command [url] | table [url] | filter [url] | profile [url] | views [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | sorts [url] | builds [url] | interplay [url] | home-paths   # checks (perf; each feature's check in its rule, .claude/rules/tycho/)
 ```
 
 ```
