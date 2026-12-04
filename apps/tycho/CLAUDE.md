@@ -29,13 +29,31 @@ Each folder's architecture, gotchas, and commands are in its own `CLAUDE.md`, wh
 
 | Folder | What it is | Its file |
 |---|---|---|
-| `crate/` | The app: the workbench, the controller and its view state (filters and sort), find, the column profile, the catalog's questions, the command bar's grammar and the log, the frame's state and the page's calls, the theme, the table's source, the engine's events, files, CSV, errors and limits | `crate/CLAUDE.md` |
-| `web/` | The Vite host and the page's frame (React, prerendered): the top bar, the first screen, the command bar, the toolbar and its editors, find's bar, the views list, the notice, the log's panel and its Engine tab, the status bar, the token file, the canvas's slot | `web/CLAUDE.md` |
+| `crate/` | The app: the workbench, the engine's events, the theme, files, CSV, keys, errors and limits, and what a change anywhere in the crate keeps | `crate/CLAUDE.md` |
+| `web/` | The Vite host and the page's frame (React, prerendered): the host, the store, the canvas's slot, keys and focus, the token file | `web/CLAUDE.md` |
 | `worker/` | Hosting: the Worker, R2 (DuckDB's two wasm bundles), the deploy, production's pause switch | `worker/CLAUDE.md` |
 | `data/` | The sample's build (GCAT), and the test files built from the observatory's asteroid sample | `data/CLAUDE.md` |
-| `perf/` | The checks (the wasm's size, smoke, the lockdown, the engine end to end, the view state, the command bar and the log, the table's menus and the row view, sort, filter, and find, the profile and the catalog's questions, the views list, the notice, and the Engine tab, views and grouping end to end), the checks by hand on the 1 GB file, the probes the crate publishes; `results/`, version 1's measurements, as history | `perf/CLAUDE.md` |
+| `perf/` | The checks every change meets (the wasm's size, smoke, the lockdown, the engine end to end), the check by hand on the 1 GB file, the probes the crate publishes, every check's command; `results/`, version 1's measurements, as history | `perf/CLAUDE.md` |
 
-A new folder whose detail only its own work needs gets its own `CLAUDE.md` and a row here.
+Each feature's crate, page, and checks are one rule in `.claude/rules/tycho/`, which loads when a file its `paths:` name is read (its module, its component in `web/src/frame/`, its check in `perf/`):
+
+| Rule | The feature |
+|---|---|
+| `frame.md` | The frame's seam: what the workbench publishes, the page's calls, a row's values |
+| `table.md` | The table's source: `Rows`, paging, a land; what a sort draws while its copy builds |
+| `controller.md` | The controller and the view state; its check |
+| `rows.md` | A view's rows: the state machine, its contract with the workbench, the model test |
+| `command.md` | The command bar, the log, jump; the bar and the log on the page; their check |
+| `find-filter.md` | Find; the toolbar and find's bar; the check of sort, filter, and find |
+| `menus.md` | The menus and the row view; the check of the menus, the column list, the popover, and the row view |
+| `profile.md` | The profile, the catalog's questions, the panel's words, the column list; their check |
+| `grouping.md` | Grouping and the group editor; the check of views and grouping end to end |
+| `views.md` | Views, the views list, the notice; their checks |
+| `holds.md` | What DuckDB holds, the Engine tab; the checks of sizes and memory |
+| `tasks.md` | The task queue, each build's admission, the task component |
+| `build-checks.md` | The checks by hand of builds: peaks, sorts in several views, interplay, what a build leaves behind |
+
+A new folder whose detail only its own work needs gets its own `CLAUDE.md` and a row here; a new feature, a rule here, its `paths:` naming its module, its component, and its check.
 
 ## When something outside a folder changes it
 

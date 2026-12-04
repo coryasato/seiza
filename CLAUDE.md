@@ -34,6 +34,7 @@ A folder's own `CLAUDE.md` loads when a file in that folder is read ("Repo layou
 | `.claude/rules/cloudflare.md` | The gotchas every Worker meets | a `worker/`, a `wrangler.toml` |
 | `.claude/rules/apex-site.md` | seiza.io's pages, its shell, its theme and fonts | `site/`, the observatory's `web/` and `worker/`, Tycho's `web/`, `shared-web/` |
 | `.claude/rules/comparison-protocol.md` | How the observatory compares a component with a DOM equivalent | `apps/observatory/`, a component's `fixtures/` |
+| `.claude/rules/tycho/` | Tycho's features, one rule each (its crate, page, and checks), listed in `apps/tycho/CLAUDE.md` | each feature's module, component, and check |
 
 ## When something outside a folder changes it
 
