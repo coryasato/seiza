@@ -258,6 +258,8 @@ impl Workbench {
             }
             Effect::Controller { rows, back_to } => self.controller_takes(view, &rows, back_to, cx),
             Effect::ViewClosed | Effect::Notice(_) => {}
+            // Only `Event::Lost` answers it, which nothing sends yet.
+            Effect::Forgotten => {}
             effect @ (Effect::Says { .. }
             | Effect::Ended { .. }
             | Effect::Rebased { .. }

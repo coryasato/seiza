@@ -7,6 +7,9 @@
 //! decided (`docs/DECISIONS.md`, "Scope", 2026-12-03), one each; then what
 //! the model test found, each shortened to its fewest events; last, what
 //! the browser runs found of a refusal's line and its fallback.
+//!
+//! The engine stopped and started again, with the file's recovery above
+//! the views: `tests/recovering.rs`.
 
 use std::collections::BTreeSet;
 
@@ -165,6 +168,11 @@ struct World {
     refuses: Option<Rows>,
     /// The holder's ids: the jobs' counter is one for every machine.
     ids: Ids,
+    /// The table draws rows: none since a `Forgotten`, until it takes
+    /// some.
+    drawn: bool,
+    /// Every job and table the old engine had.
+    forgotten: BTreeSet<JobId>,
 }
 
 impl World {
@@ -217,6 +225,8 @@ impl World {
             closed: false,
             refuses: None,
             ids: Ids::default(),
+            drawn: true,
+            forgotten: BTreeSet::new(),
         }
     }
 
@@ -242,6 +252,27 @@ impl World {
     }
 
     fn carry_out(&mut self, effect: &Effect) {
+        // No effect names a job of an engine that's gone.
+        let names = match effect {
+            Effect::StartIndex { job, .. } | Effect::GiveUp { job } | Effect::DropTable { job } => {
+                vec![*job]
+            }
+            Effect::StartCopy { job, index, .. } => std::iter::once(*job).chain(*index).collect(),
+            Effect::TableTakes { from, copy, .. } => {
+                let index = match from {
+                    RowsFrom::Index(job) => Some(*job),
+                    _ => None,
+                };
+                index.into_iter().chain(*copy).collect()
+            }
+            _ => Vec::new(),
+        };
+        for job in names {
+            assert!(
+                !self.forgotten.contains(&job),
+                "{job:?} was the old engine's"
+            );
+        }
         match effect {
             Effect::StartIndex { job, .. } | Effect::StartCopy { job, .. } => {
                 assert!(self.running.is_empty(), "a build started beside another");
@@ -256,6 +287,7 @@ impl World {
             }
             Effect::TableTakes { rows, from, .. } => {
                 self.table = rows.clone();
+                self.drawn = true;
                 match from {
                     RowsFrom::OnScreen => {}
                     RowsFrom::Index(job) => {
@@ -282,6 +314,15 @@ impl World {
                 self.controller = rows.clone();
             }
             Effect::ViewClosed => self.closed = true,
+            Effect::Forgotten => {
+                // As the table's source forgets: no `DROP`, no cancel.
+                self.forgotten.extend(self.running.iter().copied());
+                self.forgotten.extend(self.tables.iter().copied());
+                self.running.clear();
+                self.tables.clear();
+                self.table_index = None;
+                self.drawn = false;
+            }
             Effect::Notice(notice) => {
                 if !matches!(notice, Notice::Cleared | Notice::Landed) {
                     self.notices.push(notice.clone());
@@ -511,6 +552,8 @@ impl World {
         world
     }
 }
+
+mod recovering;
 
 // The fourteen cases.
 

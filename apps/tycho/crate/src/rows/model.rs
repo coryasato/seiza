@@ -1180,6 +1180,8 @@ impl Model {
             Event::Replaced => 15,
             Event::BackRefused { .. } => 16,
             Event::Unmade => 17,
+            // The model's engine never stops yet: none is sent.
+            Event::Lost { .. } | Event::Restored | Event::TryAgain => return,
         };
         self.tally.events += 1;
         if !machine.is_closed() {
@@ -1395,6 +1397,8 @@ impl Model {
                 self.tally.closed_itself += 1;
                 self.table_dropped(at);
             }
+            // The model's engine never stops yet.
+            Effect::Forgotten => {}
             Effect::Notice(notice) => {
                 let view = &mut self.views[at];
                 if !matches!(notice, Notice::Cleared | Notice::Landed) {
