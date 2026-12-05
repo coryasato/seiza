@@ -617,7 +617,28 @@ mod web {
         if seiza::url::has_param("bench") {
             install_pin_hook();
             install_pages_hook();
+            install_stop_hook();
         }
+    }
+
+    /// `?bench` only: `globalThis.__tychoStopEngine()` stops DuckDB's
+    /// worker through the engine's own call (`Engine::stop`, the one
+    /// Restart will make), on GPUI's next turn, so the stop is heard as
+    /// Rust hears any. A check never stops it through `__tychoBridge`: the
+    /// bridge forgets a stopped engine at the refusal its caller hears, and
+    /// Rust would hear nothing (`perf/engine.ts`).
+    fn install_stop_hook() {
+        let hook = Closure::<dyn Fn()>::new(|| {
+            send(Box::new(|_, _, cx| {
+                cx.global::<seiza_duckdb::Engine>().stop();
+            }));
+        });
+        let _ = Reflect::set(
+            &js_sys::global(),
+            &JsValue::from_str("__tychoStopEngine"),
+            hook.as_ref(),
+        );
+        hook.forget();
     }
 
     /// `?bench` only: `globalThis.__tychoPages()` asks for each view's

@@ -585,6 +585,7 @@ function scriptBridge(sent: string[], rows = 1_567_523): Bridge {
       return sql.startsWith('DESCRIBE') ? describe : metadata;
     },
     cancel: () => {},
+    stop: async () => {},
   };
 }
 
@@ -671,6 +672,7 @@ test('an open without a row count fails, naming it', async () => {
     registerFile: async (name) => ({ name, size: null, bytesRead: null }),
     query: async (sql) => (sql.startsWith('DESCRIBE') ? describe : metadata),
     cancel: () => {},
+    stop: async () => {},
   };
   await assert.rejects(openParquet(bridge, new Queries(bridge), Promise.resolve(), 'a.parquet', '/a.parquet'), /no count in num_rows/);
 });

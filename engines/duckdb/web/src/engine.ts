@@ -45,6 +45,11 @@ const RANGE_READS_ONLY = { reliableHeadRequests: true, allowFullHTTPReads: false
 export interface Engine {
   registerFile(name: string, source: File | string): Promise<FileInfo>;
   query(sql: string, signal: AbortSignal, options?: QueryOptions): Promise<Uint8Array>;
+  /** Stops the worker as its `error` event does (every call in flight
+   *  rejected with `ENGINE_STOPPED`, the worker terminated), and rejects
+   *  with that stop's error: the first stop's, whether this one or an
+   *  earlier one ended it. */
+  stop(): Promise<never>;
 }
 
 export interface QueryOptions {
@@ -90,15 +95,37 @@ export interface EngineOptions {
    * and bridge", 2026-11-27).
    */
   sliceMs?: number;
+  /**
+   * Called once when a worker that loaded stops (it failed, or `stop` ended
+   * it), with the stop's message: the moment it happens, where the calls
+   * in flight, if any, only say so as they're rejected. A host passes it to
+   * Rust's `Engine::stop_heard`, so a stop with nothing in flight is heard
+   * at once rather than at the next call. Not called for a load that
+   * fails or is stopped: its warm-up call is in flight and says so. Called
+   * in a microtask, never inside the call that stopped the worker.
+   */
+  stopped?: (message: string) => void;
 }
 
 /** The name of the error every call rejects with once DuckDB's worker has
  *  stopped after loading (Rust: `EngineError::Stopped`). */
 export const ENGINE_STOPPED = 'EngineStopped';
 
+/** The message of a stop asked for (`stop`, or `stopping` aborted). */
+const STOP_ASKED = "DuckDB's worker was stopped";
+
+function stopError(message: string): Error {
+  const error = new Error(message);
+  error.name = ENGINE_STOPPED;
+  return error;
+}
+
 /** Starts DuckDB. If its worker stops after loading, the engine is dead,
- *  and every call rejects with `ENGINE_STOPPED` (bridge.ts then forgets it). */
-export async function startEngine(options: EngineOptions = {}): Promise<Engine> {
+ *  and every call rejects with `ENGINE_STOPPED` (bridge.ts then forgets it).
+ *  `stopping`, aborted, stops it at any point, loading or loaded: the load
+ *  then rejects with `ENGINE_STOPPED` too, never as a failed load. */
+export async function startEngine(options: EngineOptions = {}, stopping?: AbortSignal): Promise<Engine> {
+  if (stopping?.aborted) throw stopError(STOP_ASKED);
   performance.mark(ENGINE_START_MARK);
   // Before anything loads, so a bad name fails here, not at the first LOAD.
   const extensions = `${extensionBase(options.extensionBase)}${extensionDir(options.extensionDir)}`;
@@ -106,27 +133,41 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     mvp: { mainModule: mvpModule, mainWorker: mvpWorker },
     eh: { mainModule: ehModule, mainWorker: ehWorker },
   });
+  if (stopping?.aborted) throw stopError(STOP_ASKED);
   const worker = startWorker(bundle.mainWorker!);
   const countReads = readCounter(worker);
-  // Rejects on the worker's first error, at load or any time after. Every
-  // call races it: DuckDB-Wasm never settles a pending call when its worker
-  // dies, so without this a crash mid-query (out of memory on a big file, a
-  // failed range read) would leave that query pending forever.
+  // Rejects on the worker's first error, at load or any time after, or at a
+  // stop asked for. Every call races it: DuckDB-Wasm never settles a pending
+  // call when its worker dies, so without this a crash mid-query (out of
+  // memory on a big file, a failed range read) would leave that query
+  // pending forever, and so would a wedged worker's.
   let ready = false;
+  let ended = false;
+  let stop: (message: string) => void = () => {};
   const workerFailed = new Promise<never>((_, reject) => {
+    // The `error` listener's body after loading, and a stop asked for at
+    // any time: one stop, however many ask.
+    stop = (message) => {
+      if (ended) return;
+      ended = true;
+      reject(stopError(message));
+      worker.terminate();
+      // After the call that stopped it returns: `stop` may be Rust's,
+      // inside an app update, and a host's `stopped` calls into Rust.
+      if (ready) queueMicrotask(() => options.stopped?.(message));
+    };
     worker.addEventListener('error', (event) => {
       event.preventDefault();
       if (!ready) {
+        ended = true;
         reject(new Error(event.message ? `DuckDB worker: ${event.message}` : "DuckDB's worker failed to load"));
         return;
       }
-      const error = new Error(event.message || "DuckDB's worker stopped");
-      error.name = ENGINE_STOPPED;
-      reject(error);
-      worker.terminate();
+      stop(event.message || "DuckDB's worker stopped");
     });
   });
   workerFailed.catch(() => {}); // Reported through the calls that race it.
+  stopping?.addEventListener('abort', () => stop(STOP_ASKED), { once: true });
   const guard = <T>(call: Promise<T>): Promise<T> => Promise.race([call, workerFailed]);
 
   const db = new AsyncDuckDB(new VoidLogger(), worker);
@@ -170,6 +211,10 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         })(),
       ),
     query: (sql, signal, options) => guard(lanes.run(options?.background ?? false, sql, signal, (between) => runQuery(db, sql, signal, between))),
+    stop: () => {
+      stop(STOP_ASKED);
+      return workerFailed;
+    },
   };
 }
 
@@ -242,7 +287,7 @@ const fileKey = (file: File) => `file:${file.name}\0${file.size}\0${file.lastMod
  * byte range) for a URL and `FileReaderSync` on slices for a dropped file, so
  * the page never sees them. The worker's wrapper (`startWorker`) counts both
  * into a shared counter per file, which Rust reads with `Atomics.load`: the
- * counter rides on `registerFile`'s answer, so the bridge stays at three calls
+ * counter rides on `registerFile`'s answer, so it needs no call of its own
  * (rule 2). Null without cross-origin isolation (no `SharedArrayBuffer`),
  * which every host has (it must send COOP/COEP; the engine's CLAUDE.md).
  */

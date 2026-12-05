@@ -17,6 +17,19 @@
 //    starts an engine until it's pressed. Retry starts a new worker: the
 //    lock is reported again, the self-test passes again, and the sample
 //    opens and reads to its end.
+// 4. Stop asked: with the sample open and nothing pressed, the engine's own
+//    stop (`?bench`'s `__tychoStopEngine`: `Engine::stop`, as Restart will
+//    call it), twice at once. The app hears it with no call of its own (the
+//    stop's answer is a call's), the file closes, and a third, once heard,
+//    starts nothing. Then as run 3, and the new engine stays up: a second
+//    report of the one stop would land on it.
+// 5. Stop while loading: the same, as the engine starts loading, before its
+//    lock. The status bar says it stopped (not that it didn't load), and
+//    Retry loads, locks, passes the self-test, and opens the sample.
+//
+// A check never stops the engine through `__tychoBridge.stop()`: the bridge
+// forgets a stopped engine at the refusal its caller hears, so Rust would
+// hear nothing and its next call would start an engine unseen.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
@@ -38,7 +51,7 @@ const ENGINE_START_MARK = 'duckdb:engine-start';
  *  under `?retry=<n>`, which matches too. */
 const ENGINE_CHUNK = /\/(assets\/engine-[\w-]+\.js|engines\/duckdb\/web\/src\/engine\.ts)(\?|$)/;
 /** What the page logs because the check broke something on purpose. */
-const EXPECTED_ERRORS = /engine-[\w-]+\.js|engine\.ts|dynamically imported module|Importing a module script failed|error loading dynamically imported|test: the worker stopped|^ErrorEvent$|Failed to load resource|net::ERR_FAILED|access control checks/;
+const EXPECTED_ERRORS = /engine-[\w-]+\.js|engine\.ts|dynamically imported module|Importing a module script failed|error loading dynamically imported|test: the worker stopped|DuckDB's worker was stopped|^ErrorEvent$|Failed to load resource|net::ERR_FAILED|access control checks/;
 
 interface Outcome {
   what: string;
@@ -242,6 +255,70 @@ if (stray.length) {
   console.error(`unknown flag ${stray.join(', ')}; takes [url] [--only chromium,firefox,webkit]`);
   process.exit(2);
 }
+type StopGlobal = { __tychoStopEngine?: () => void };
+
+/** The engine's own stop asked `times` at once, once `?bench`'s hook is in. */
+async function askStop(page: Page, times: number): Promise<void> {
+  await page.waitForFunction(() => typeof (globalThis as StopGlobal).__tychoStopEngine === 'function', null, { timeout: TIMEOUT });
+  await page.evaluate((times) => {
+    for (let n = 0; n < times; n++) (globalThis as StopGlobal).__tychoStopEngine!();
+  }, times);
+}
+
+/** After a stop the app heard: the file closed, Retry shown, no engine
+ *  started since `since` until Retry, then the new engine as run 3 has it. */
+async function afterStop(page: Page, since: number, withFile: boolean): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [await retryShown(page, 'stopped')];
+  if (withFile) {
+    const closed = await workbench(page);
+    outcomes.push({ what: 'the open file closes with it', ok: closed?.state === 'failed' && !!closed.message?.includes('stopped'), detail: `${closed?.state}: ${closed?.message}` });
+  }
+  await page.waitForTimeout(1_000);
+  const unasked = (await marks(page, ENGINE_START_MARK)).filter((at) => at >= since).length;
+  outcomes.push({ what: 'no engine starts before Retry', ok: unasked === 0, detail: `${unasked} started` });
+  const locks = (await marks(page, LOCKED_MARK)).length;
+  outcomes.push(await retry(page, locks));
+  outcomes.push(await selftest(page));
+  outcomes.push(await openSample(page));
+  return outcomes;
+}
+
+async function askedRun(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitMark(page, LOCKED_MARK);
+  outcomes.push(await selftest(page));
+  outcomes.push(await openSample(page));
+  const askedAt = await page.evaluate(() => performance.now());
+  await askStop(page, 2);
+  // Nothing pressed: the stop's own answer is how the app hears it.
+  const heard = await waitWorkbench(page, "w.engine === 'stopped'", 10_000)
+    .then(() => true)
+    .catch(() => false);
+  outcomes.push({ what: 'two stops at once are heard with no call of the app', ok: heard, detail: heard ? 'stopped' : `still ${(await workbench(page))?.engine}` });
+  await askStop(page, 1);
+  outcomes.push(...(await afterStop(page, askedAt, true)));
+  outcomes.push(await stillUp(page));
+  return outcomes;
+}
+
+/** The new engine stays up past a second: no late report of the old stop. */
+async function stillUp(page: Page): Promise<Outcome> {
+  await page.waitForTimeout(1_000);
+  const w = await workbench(page);
+  return { what: 'the new engine stays up', ok: w?.engine === 'ready' && w.state === 'open', detail: `${w?.engine}, ${w?.state}` };
+}
+
+async function loadingRun(page: Page): Promise<Outcome[]> {
+  await waitMark(page, ENGINE_START_MARK);
+  const askedAt = await page.evaluate(() => performance.now());
+  await askStop(page, 1);
+  const locks = (await marks(page, LOCKED_MARK)).filter((at) => at < askedAt).length;
+  const outcomes: Outcome[] = [{ what: 'stopped while it loads, before any lock', ok: locks === 0, detail: `${locks} lock marks before it` }];
+  outcomes.push(...(await afterStop(page, askedAt, false)));
+  outcomes.push(await stillUp(page));
+  return outcomes;
+}
+
 const ENGINES_ALL: { name: string; type: BrowserType }[] = [
   { name: 'chromium', type: chromium },
   { name: 'firefox', type: firefox },
@@ -252,6 +329,8 @@ const RUNS: { name: string; run: (page: Page) => Promise<Outcome[]>; before?: (c
   { name: 'selftest', run: selftestRun },
   { name: 'failed', run: failedLoadRun, before: refuseChunk },
   { name: 'stopped', run: stoppedRun },
+  { name: 'asked', run: askedRun },
+  { name: 'loading', run: loadingRun },
 ];
 
 let failures = 0;

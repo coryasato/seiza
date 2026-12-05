@@ -1,6 +1,6 @@
 /**
- * The Rust ↔ JS bridge. Only three calls cross it (the engine's CLAUDE.md,
- * rule 2): `registerFile`, `query`, and `cancel`. Rust's side is
+ * The Rust ↔ JS bridge. Only four calls cross it (the engine's CLAUDE.md,
+ * rule 2): `registerFile`, `query`, `cancel`, and `stop`. Rust's side is
  * `seiza-duckdb` (`engines/duckdb/crate/src/bridge.rs`).
  *
  * Creating the bridge loads nothing. DuckDB (its JS, worker, and wasm) loads
@@ -32,6 +32,15 @@ export interface Bridge {
   query(sql: string, requestId: number, options?: QueryOptions): Promise<Uint8Array>;
   /** Stops the query with this id. Unknown or finished ids are ignored. */
   cancel(requestId: number): void;
+  /** Stops DuckDB's worker, loaded or still loading (locking, or wedged:
+   *  it needn't answer), as its `error` event would: every call in flight
+   *  rejects with `EngineStopped`, and so does this, with the first stop's
+   *  message. Resolves, stopping nothing and starting nothing, when no
+   *  engine is held (none started yet, a failed load, even one failing as
+   *  it's asked, or a stop already told). The engine is then forgotten as
+   *  any stopped one is: at this refusal, so its caller must be the one
+   *  that tells Rust (Rust's `Engine::stop`), as any call's is. */
+  stop(): Promise<void>;
 }
 
 /** The name of the error every call rejects with once DuckDB's worker has
@@ -40,6 +49,8 @@ const ENGINE_STOPPED = 'EngineStopped';
 
 export function createBridge(options: EngineOptions = {}): Bridge {
   let engine: Promise<Engine> | null = null;
+  // Aborted by `stop`: stops `engine`, loading or loaded.
+  let stopping = new AbortController();
   // A load that fails is forgotten, so the next call starts a new one. So is
   // an engine whose worker stopped, but only once a call has been told
   // (rejected with `EngineStopped`): Rust then sends nothing until its
@@ -54,7 +65,9 @@ export function createBridge(options: EngineOptions = {}): Bridge {
     failedChunk ? import(/* @vite-ignore */ `${failedChunk}?retry=${++retries}`) : import('./engine.ts');
   const load = () => {
     if (!engine) {
-      const started: Promise<Engine> = importEngine().then(({ startEngine }) => startEngine(options));
+      const controller = new AbortController();
+      stopping = controller;
+      const started: Promise<Engine> = importEngine().then(({ startEngine }) => startEngine(options, controller.signal));
       started.catch((error: unknown) => {
         if (engine === started) engine = null;
         // Chromium and Firefox name the module in the message; Safari's
@@ -66,8 +79,7 @@ export function createBridge(options: EngineOptions = {}): Bridge {
     }
     return engine;
   };
-  const call = async <T>(run: (loaded: Engine) => Promise<T>): Promise<T> => {
-    const current = load();
+  const tell = async <T>(current: Promise<Engine>, run: (loaded: Engine) => Promise<T>): Promise<T> => {
     try {
       return await run(await current);
     } catch (error) {
@@ -75,6 +87,7 @@ export function createBridge(options: EngineOptions = {}): Bridge {
       throw error;
     }
   };
+  const call = <T>(run: (loaded: Engine) => Promise<T>): Promise<T> => tell(load(), run);
   // Per request, so a cancel that arrives while the engine is still loading
   // still takes effect.
   const inFlight = new Map<number, AbortController>();
@@ -97,6 +110,21 @@ export function createBridge(options: EngineOptions = {}): Bridge {
     },
     cancel(requestId) {
       inFlight.get(requestId)?.abort(new DOMException('Query cancelled', 'AbortError'));
+    },
+    async stop() {
+      // Never `load`: a stop with no engine held starts none.
+      const current = engine;
+      if (!current) return;
+      // A load stops where it is, rejecting as stopped; a loaded engine
+      // stops at once, and `stop` gives its error.
+      stopping.abort();
+      try {
+        await tell(current, (loaded) => loaded.stop());
+      } catch (error) {
+        // A load that failed as it was asked: there was no worker to stop,
+        // and its own call says it failed.
+        if (error instanceof Error && error.name === ENGINE_STOPPED) throw error;
+      }
     },
   };
 }

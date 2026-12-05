@@ -1,7 +1,7 @@
 //! The Rust half of the bridge to DuckDB (`web/src/bridge.ts`).
 //!
-//! Only three calls cross it: `registerFile`, `query`, and `cancel` (the
-//! engine's CLAUDE.md, rule 2). The JS side loads DuckDB on the first call,
+//! Only four calls cross it: `registerFile`, `query`, `cancel`, and `stop`
+//! (the engine's CLAUDE.md, rule 2). The JS side loads DuckDB on the first call,
 //! so the engine starts when [`start`] runs its warm-up query (the host calls
 //! it after first paint), and never earlier.
 
@@ -30,6 +30,9 @@ extern "C" {
 
     #[wasm_bindgen(method)]
     fn cancel(this: &Bridge, request_id: u32);
+
+    #[wasm_bindgen(method, js_name = stop)]
+    fn stop_worker(this: &Bridge) -> Promise;
 
     type JsFileInfo;
 
@@ -409,6 +412,41 @@ impl Engine {
         self.bridge.cancel(id.0);
     }
 
+    /// Stops DuckDB's worker, healthy, wedged, still loading, or locking
+    /// (a host's restart): reported as any stop is, through the one path
+    /// ([`EngineStatus::Stopped`], every call in flight failed with
+    /// [`EngineError::Stopped`]), later, never in this call. Asked again
+    /// before that report, it reports one stop. It reaches a worker this
+    /// engine refuses calls to (a lockdown that failed leaves one up) and
+    /// stops it too. With no worker to stop (a load that failed, a stop
+    /// already reported) it does nothing: [`retry`] starts the next.
+    pub fn stop(&self) {
+        let stopped = self.bridge.stop_worker();
+        self.watch(&stopped);
+    }
+
+    /// Whether the engine is down (failed to load, stopped, or locked out
+    /// of its lockdown) and refusing calls until [`retry`]: what tells a
+    /// caller holding a failure's text that it failed with the engine,
+    /// not as a query. It turns as the first call hears the stop, before
+    /// [`EngineStatus`] does (that's set in an update of its own).
+    pub fn is_down(&self) -> bool {
+        self.down.get()
+    }
+
+    /// The host heard the worker stop (`createBridge`'s `stopped` option),
+    /// maybe with no call in flight to say so: one call is sent, which the
+    /// stopped worker refuses, and that refusal reports the stop as any
+    /// does. The bridge forgets a stopped engine only at such a refusal,
+    /// so nothing can start a new one unseen before the stop is reported.
+    /// Down already (the stop reported first), it sends nothing; heard
+    /// late, after a retry, the call goes to the new engine and answers.
+    pub fn stop_heard(&self) {
+        if !self.down.get() {
+            let _ = self.send(WARM_UP_SQL, false);
+        }
+    }
+
     /// Makes `source` readable from SQL as `name`. Files are read lazily,
     /// never copied whole.
     pub fn register_file(
@@ -538,7 +576,12 @@ fn run(cx: &mut App) {
                 engine.down.set(true);
                 // The bridge forgot this worker: the next one starts unlocked.
                 engine.locked_steps.set(0);
-                EngineStatus::Failed(error.to_string().into())
+                match error {
+                    // Stopped while it loaded (`Engine::stop`): a stop, which the
+                    // warm-up's own call has reported.
+                    EngineError::Stopped(message) => EngineStatus::Stopped(message.into()),
+                    error => EngineStatus::Failed(error.to_string().into()),
+                }
             }
         };
         let lockdown = engine.lockdown.borrow().clone();
@@ -559,8 +602,12 @@ fn run(cx: &mut App) {
                 },
             };
             engine.emit(event, cx);
-            // Locked, it's ready only once the lockdown is on (below).
-            if lockdown.is_none() || status.is_down() {
+            // Locked, it's ready only once the lockdown is on (below). A
+            // stop is the warm-up's to report (`check_stopped`), once: set
+            // here too, its late update could land on a quick Retry's load.
+            if !matches!(status, EngineStatus::Stopped(_))
+                && (lockdown.is_none() || status.is_down())
+            {
                 cx.set_global(status.clone());
             }
         });

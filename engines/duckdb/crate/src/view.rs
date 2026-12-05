@@ -20,6 +20,11 @@
 //! ([`ViewRows::on_turn`]), a filter's index when its job is given one
 //! ([`FilterJob::after`]).
 //!
+//! When the engine stops, the tables go with it: a host tells each view
+//! and its [`Copies`] to forget theirs ([`ViewRows::forget`],
+//! [`Copies::forget`]), and nothing of them is sent again, no `DROP` that
+//! could land on a table of the same name in the next engine.
+//!
 //! Every index or copy is checked against the count it was built from, so
 //! a short one fails, never "no rows": DuckDB-Wasm 1.32.0 alone opens a file
 //! past 2 GiB of heap as empty, and a `CREATE TABLE … AS` over it stores
@@ -385,6 +390,30 @@ struct SortCopy<R: Runner> {
     /// Cleared once no view reads it: its build sends nothing more, and
     /// its table is dropped as soon as it's built.
     wanted: Rc<Cell<bool>>,
+    /// Set once the engine that held it is gone ([`SortCopy::forget`]):
+    /// nothing of it is ever sent again.
+    forgotten: Rc<Cell<bool>>,
+}
+
+/// What a copy forgotten before it was built fails with.
+#[cfg_attr(
+    not(feature = "sort"),
+    expect(dead_code, reason = "only a sort builds a copy")
+)]
+const FORGOTTEN: &str = "Its table went with the engine";
+
+impl<R: Runner> SortCopy<R> {
+    /// The engine that held it is gone: it sends nothing more (no `DROP`,
+    /// no cancel, no `CHECKPOINT`), whoever still holds it; a build that
+    /// hasn't answered fails ([`FORGOTTEN`]), and a turn still waiting ends.
+    fn forget(&self) {
+        self.forgotten.set(true);
+        self.wanted.set(false);
+        self.building.set(None);
+        if self.turn.is_waiting() {
+            self.turn.end();
+        }
+    }
 }
 
 impl<R: Runner> Drop for SortCopy<R> {
@@ -393,6 +422,9 @@ impl<R: Runner> Drop for SortCopy<R> {
         // Given up before its turn: it leaves the host's queue.
         if self.turn.is_waiting() {
             self.turn.end();
+        }
+        if self.forgotten.get() {
+            return;
         }
         match self.building.take() {
             // Its build drops the copy once it answers.
@@ -447,6 +479,20 @@ impl<R: Runner> Copies<R> {
         let mut copies = self.0.borrow_mut();
         copies.retain(|(_, held)| held.strong_count() > 0);
         copies.push((key, Rc::downgrade(copy)));
+    }
+}
+
+impl<R: Runner> Copies<R> {
+    /// The engine that held every copy is gone: each copy still read sends
+    /// nothing more (no `DROP`, cancel, or `CHECKPOINT`), whoever holds it,
+    /// and none is found again; a sort asked from now on builds its own.
+    /// Each view forgets its own too ([`ViewRows::forget`]).
+    pub fn forget(&self) {
+        for (_, copy) in self.0.borrow_mut().drain(..) {
+            if let Some(copy) = copy.upgrade() {
+                copy.forget();
+            }
+        }
     }
 }
 
@@ -667,6 +713,25 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     pub fn close(&mut self) {
         self.set_order(None);
         self.set_filter(None);
+    }
+
+    /// Forgets the view's filter's index and its sort's copy without a
+    /// word to DuckDB: the engine that held them is gone. Its copy sends
+    /// nothing more for any view reading it, and neither does any copy its
+    /// [`Copies`] holds (shared, its own, or prepared off the table:
+    /// [`Copies::forget`]); its
+    /// reads from now on are the source's own rows, as after
+    /// [`ViewRows::close`]. Its tables' names are never used again, so a
+    /// view built again on the next engine names new ones.
+    pub fn forget(&mut self) {
+        if let Some(order) = &self.order {
+            order.copy.forget();
+        }
+        // A copy it prepared off the table is held by its `PreparedSort`,
+        // not its order: found through its `Copies`, its own if unshared.
+        self.copies.forget();
+        self.set_order(None);
+        self.filter = None;
     }
 
     /// Reads the view's rows `rows` as a page does, outside the table (a
@@ -1460,13 +1525,15 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             turn: turn.clone(),
             building: Rc::new(Cell::new(None)),
             wanted: Rc::new(Cell::new(true)),
+            forgotten: Rc::new(Cell::new(false)),
         });
         self.copies.insert(rows_sql, &copy);
         let held = copy.clone();
-        let (gate, building, wanted) = (
+        let (gate, building, wanted, forgotten) = (
             copy.gate.clone(),
             copy.building.clone(),
             copy.wanted.clone(),
+            copy.forgotten.clone(),
         );
         let (runner, database, budget, turns) = (
             self.runner.clone(),
@@ -1520,6 +1587,9 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
                 building.set(Some(id));
                 let created = created.await;
                 building.set(None);
+                if forgotten.get() {
+                    return Ok(());
+                }
                 if !wanted.get() {
                     drop_and_wait(&runner, &table).await;
                     return Ok(());
@@ -1533,14 +1603,16 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             }
             .await;
             // Each view reading it is told (`tell_order`).
-            if wanted.get() {
+            if forgotten.get() {
+                gate.open(Err(FORGOTTEN.into()));
+            } else if wanted.get() {
                 gate.open(built);
             } else {
                 gate.open(Err("Sorted again".into()));
             }
             // Its rows are read meanwhile; its turn ends after, so the
             // next build meets it stored compressed, whatever it answered.
-            if sent.get() {
+            if sent.get() && !forgotten.get() {
                 checkpoint(&runner, &database, false).await;
             }
             drop(ending);
@@ -2926,5 +2998,98 @@ mod tests {
             )) && place.contains("(SELECT __seiza_row FROM view.v0 WHERE rowid = 7)"),
             "{place}"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_forgotten_view_and_its_copies_send_nothing_again(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        let copies = super::Copies::default();
+        let (mut first, mut second) = (view(&fake), view(&fake));
+        second.settings.prefix = "w1_".into();
+        for view in [&mut first, &mut second] {
+            view.share_copies(copies.clone());
+        }
+        let by_mass = Sort::new(1, SortDirection::Descending);
+        // The first view filtered and sorted, its copy built; the second
+        // sorted the same over every row and its copy still building, and a
+        // copy prepared off its table building too.
+        let filtered = filtered(&fake, &first, 40);
+        first.set_filter(Some(filtered));
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        fake.answer("CREATE TABLE", count(40));
+        cx.update(|cx| first.sort(&[by_mass], cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(first.built().copy, Some("view.v1"));
+        fake.hold.borrow_mut().push("CREATE TABLE");
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        cx.update(|cx| second.sort(&[by_mass], cx)).unwrap();
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        let prepared = cx
+            .update(|cx| second.prepare_sort(Sort::new(0, SortDirection::Ascending), cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fake.held.borrow().len(), 2);
+        // The engine is gone: the host forgets the copies and each view.
+        let before = fake.sent().len();
+        copies.forget();
+        first.forget();
+        second.forget();
+        // The builds' calls fail as the engine stopped; the copy prepared
+        // is dropped after.
+        let stopped = || Err(EngineError::Stopped("gone".into()));
+        fake.release("CREATE TABLE", stopped());
+        fake.release("CREATE TABLE", stopped());
+        cx.run_until_parked();
+        assert_eq!(block_on(prepared.ready()), Err(super::FORGOTTEN.to_owned()));
+        drop(prepared);
+        cx.run_until_parked();
+        assert_eq!(fake.sent()[before..], [] as [String; 0]);
+        assert!(fake.cancelled.borrow().is_empty());
+        // Nothing of the old engine is read or named again: the views read
+        // the source's rows, and a sort asked again builds a copy of its
+        // own under a name never used.
+        assert!(!first.filtered() && first.copy_table().is_none());
+        assert_eq!(
+            first.built(),
+            super::Built {
+                index: None,
+                copy: None
+            }
+        );
+        fake.hold.borrow_mut().clear();
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        fake.answer("CREATE TABLE", count(100));
+        cx.update(|cx| second.sort(&[by_mass], cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(second.built().copy, Some("view.w1_v2"));
+        assert!(
+            fake.sent()[before..]
+                .iter()
+                .all(|sql| !sql.starts_with("DROP") && !sql.contains("view.v1"))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_copy_prepared_off_an_unshared_views_table_is_forgotten_with_it(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        // No `share_copies`: the prepared copy is held by its `PreparedSort`
+        // alone, and found only through the view's own `Copies`.
+        let fake = Fake::default();
+        let mut view = view(&fake);
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        fake.answer("CREATE TABLE", count(100));
+        let prepared = cx
+            .update(|cx| view.prepare_sort(Sort::new(1, SortDirection::Descending), cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(prepared.is_built());
+        let before = fake.sent().len();
+        view.forget();
+        drop(prepared);
+        cx.run_until_parked();
+        assert_eq!(fake.sent()[before..], [] as [String; 0]);
     }
 }
