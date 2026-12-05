@@ -816,3 +816,9 @@ No results note: Tycho records no measurements. The table and the verdict are in
 - **The runs were quicker than planned:** 10 to 30 s each, and 110 runs took about 50 minutes, not two hours. A fresh page and registering the file from disk cost about 5 s.
 - **"Three times near a boundary" needs the list of boundaries written out.** The repeats were chosen by eye from two tables, and six cases on a boundary's side had run once: the code review found five, and listing every row's boundary found the sixth. All six agreed when run again.
 - **zsh again:** a command kept in a variable (`$G args`) is one word, and `g` is an alias here, so a function named `g` won't parse. Both failed at once, before any run.
+
+## M21 part E: the warning struck (2026-12-05)
+
+No results note: no code, and nothing measured. D4's verdict was no warning, so the part is the board's removal (the Grouping page's `Warning-editor` and its title, gone from the design canvas and its generator) and the PLAN's paragraph saying so.
+
+- **Speccing both outcomes before the measurement made the losing one cheap.** Part E was written as "built or struck" with the strike's whole content in one sentence, so the verdict needed no new planning: one board out, one paragraph changed, and E1 to E3 left struck through, not rewritten.
