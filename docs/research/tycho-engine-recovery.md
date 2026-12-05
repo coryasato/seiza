@@ -22,6 +22,18 @@ Paths are relative to the repo root. "The machine" is a view's rows' state machi
 - **The shown view is rebuilt at once, each other view when it is shown** (question 4).
 - **"Restart DuckDB" is a fourth bridge call** (question 11), and after it stops the worker it is the same "the engine stopped" event as any other stop: one recovery path, under one model test. Section 3's machine already has it so; it is now a rule.
 
+**Decided at the design session, 2026-12-04** (`apps/tycho/docs/DECISIONS.md`, "Scope", "…decided at its design session"; the boards are the Frame page's "When DuckDB runs out" 1 to 15 and the Grouping page's warning board). Where this file's sections 3 and 4 say otherwise, these hold:
+
+- **Question 2, the owner's own rule, not the recommendation:** recovery begins by itself where the file's first open was quick and is asked, with the estimate, where it was slow, whatever the file's type. Section 3's Stopped state takes that fact with the stop; the offer has two presses (Read it again, Close the file). The page always says what happened. The line between quick and slow is set from timed reloads in the build.
+- **Question 5:** a stop is heard when it happens (the rule above needs it).
+- **Questions 6, 9, 14:** as recommended: what the queue ran is "what was running", its step fails once and is not run again, the rest wait; the log gains an entry of its own.
+- **Question 7:** as recommended, and the toolbar's controls are disabled on a waiting view; the notice's line goes when the rows are back. Section 3's "the owner's cell" for a step while `down` is: refused whole by the workbench.
+- **Question 8:** as recommended, and a Stop of a view being built again lands in the same state. Section 3's empty cell is decided.
+- **Question 10:** closed, with Retry. **The second stop's Retry** starts DuckDB and opens nothing, as today.
+- **Questions 11, 12:** Restart asks once in place (with the estimate for a slow file; recovery then asks nothing); a long silence is said in the Engine tab alone.
+- **Question 13:** a rebuilt view lands at its top.
+- **The warning:** said before the press (section 6's check, if it separates).
+
 **Folded in from a second read of the findings,** each checked first:
 
 - **A guard beside the patch:** after every open, the size DuckDB will read is read back and compared with the size the runtime wrote; where they differ the open fails. The patch fixes this fault; the guard turns the next one, or the patch no longer working, from a wrong answer into a refusal.
