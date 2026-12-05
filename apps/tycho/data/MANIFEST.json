@@ -220,5 +220,13 @@
     ],
     "rowGroups": 3,
     "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720, sorted by launch_date then jcat"
+  },
+  "drop/groupings.parquet": {
+    "rows": 30000000,
+    "bytes": 9036056290,
+    "sha256": "04c1665f7b77f99cd88bf1d9a50607b0be9a6ba6d68f65eb9bc0520c34352860",
+    "source": "drop_files.ts: a key column for each level of groups (1 to 30 million) in three widths, and x and n to summarize",
+    "rowGroups": 245,
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 122880"
   }
 }

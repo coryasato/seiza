@@ -427,6 +427,50 @@ About 106 cases plus repeats, about 150 runs. Each is a fresh page (about 5 s), 
 - **The 0-byte open would foul the outcomes:** a grouping over a Parquet file that peaks past 2 GiB of heap can fail reading the file instead of running out of memory, one run in several. If question 1 is taken, the measurement runs after the fix. If not, "another error" is its own outcome, and the three-run rule will likely show no clean separation near the limit.
 - **The warning may turn out to be the admission's estimate, made better.** If held memory simply adds, the same *P* is what `peak::Build::Group` would use where the groups are known. Admission refuses and the warning must not, so they stay two things; whether they share the figure is decided from the numbers.
 
+### The run, 2026-12-04
+
+The warning's measurement (`apps/tycho/perf/groupings.ts`, over `data/drop/groupings.parquet`, 30 million rows, 8,617.5 MiB), against the dev server in Chromium, on the owner's laptop (`local`), the load average 2 to 7 (not quiet: its noise is in the runs' agreement below). 110 runs: pass 1 (30 cases), pass 2 (36), each case on either side of a boundary run twice more (16 cases, and the two 30M cases stored at the limit with no boundary in reach), and pass 3 (8 cases). Each cell is the peak of DuckDB's counted memory in MiB, of every run where more than one (×n), or **OOM**, DuckDB's "Out of Memory Error", the engine answering after every one. Keys: `int` a BIGINT, `t16` and `t64` text of 16 and 64 characters, `int+t16` both. Summaries: `count` alone; `sum-avg`, sum and avg of a DOUBLE; `median` of it; `distinct`, a count of a BIGINT's distinct values; `each`, all four. Held: MiB stored in `tycho_view` first (790 and 1,410 counted).
+
+| keys | summaries | held | 1M | 2M | 5M | 10M | 20M | 30M |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| int | count | 0 | 40 | 100 | 243 | 654 | 1479 | 2278 |
+| int | sum-avg | 0 | 80 | 262 | 575 | 1150 | 2459 (×3) | **OOM** (×3) |
+| int | median | 0 | 64 | 188 | 502 | 985 | 2063 | 3101 (×3) |
+| int | distinct | 0 | 1109 | 1149 | 1271 | 1505 | 2045 | 3093 (×3) |
+| int | each | 0 | 1169 | 1281 | 1561 | 2047 (×3) | **OOM** (×3) | **OOM** |
+| t16 | count | 0 | 111 | 217 | 699 | 1441 | 2888 (×3) | **OOM** (×3) |
+| t16 | median | 0 | 128 | 338 | 813 | 1656 (×3) | **OOM** (×3) | **OOM** |
+| t64 | count | 0 | 243 | 613 | 1567 | 3179 (×3) | **OOM** (×3) | **OOM** |
+| t64 | median | 0 | 252 | 605 | 1682 (×3) | **OOM** (×3) | **OOM** | **OOM** |
+| int+t16 | count | 0 | 126 | 244 | 837 | 1666 (×3) | **OOM** (×3) | **OOM** |
+| int+t16 | median | 0 | 193 | 285 | 956 | 1998 (×3) | **OOM** (×3) | **OOM** |
+| int | each | 768 |  |  |  | 2841 |  |  |
+| int | each | 1400 |  |  |  | **OOM** |  |  |
+| int | sum-avg | 768 |  |  |  |  | **OOM** |  |
+| int | sum-avg | 1400 |  |  |  |  | **OOM** |  |
+| t16 | median | 768 |  |  |  | 2519 |  |  |
+| t16 | median | 1400 |  |  |  | 3093 |  |  |
+| t64 | count | 768 |  |  | 2384 |  |  |  |
+| t64 | count | 1400 |  |  | 2984 |  |  |  |
+
+DuckDB's limit is 3.1 GiB (3,174 MiB). Raw runs: `apps/tycho/perf/results/raw/groupings-d3-*.jsonl` (gitignored).
+
+**What it shows:**
+- **The limit decides, and passing cases reach it:** the stored cases' peaks go to 3,179 MiB (10M groups, `t64`, `count`), 3,101 (30M, `median`), and 3,093 (30M, `distinct`). DuckDB runs to its limit and stores if what it needs fits under it; no case failed below about 2,750 MiB.
+- **A group's cost isn't the sum of its summaries:** `sum-avg`, expected to be the cheap control, costs more a group than `median` (131 MiB a million groups from 10M to 20M, against 108), and fails at 30M where `median` stores. `distinct` costs a fixed 1.1 GiB (the distinct values, which scale with rows, not groups) and then little a group. `each` is less than the sum of its parts (2,047 at 10M, where adding them gives 2,332).
+- **A group's cost grows with the groups:** `count` alone is 40 MiB a million at 1M and 76 at 30M (the hash table doubling).
+- **Held memory adds:** each of pass 3's cases stored or ran out as its peak with nothing held plus what was held said it would, within 3% (10M `each`: 2,047 + 790 = 2,837, measured 2,841, stored; + 1,410 = 3,457, out of memory).
+
+**By the four conditions,** *P* fitted per case from its last two stored levels (the most generous fit to a gap) and then fixed:
+1. **The same outcome in three runs:** holds. Each of the 16 cases on either side of a boundary gave the same outcome three times, and so did the two stored at the limit.
+2. **A gap of 1.25×:** fails. The smallest failing *P* is 20M `each` (about 3,017 MiB: 2,047 at 10M, 97 MiB a million groups more), under the largest passing one (10M `t64` `count`, 3,179). Without `each`, the nearest is pass 3's 20M `int` `sum-avg` with 790 MiB held (2,459 + 790 = 3,249, out of memory), 1.02 times the largest pass; of passes 1 and 2 alone, 20M `int+t16` `count` (about 3,324), 1.05 times. The levels are twice apart and the cases land on both sides of a hard limit, so the gap is as narrow as the fit's error.
+3. **Held memory adding:** holds (above).
+4. **Nothing stopped the worker or stored short:** holds, in all 110 runs.
+
+**Verdict, by the rule fixed before the numbers: no warning.** Condition 2 fails: a line under every failure would sit under passing cases' peaks. The owner decided no warning (`apps/tycho/docs/DECISIONS.md`, "Scope", 2026-12-04, "No memory warning before a grouping").
+
+**For admission, asked, not assumed:** today's reserve for a grouping (`peak::Build::Group`: at most 256 MiB for two columns, whatever the groups) is under every peak here past 5M groups; the largest are twelve times it. Admission doesn't refuse these groupings, and they end in DuckDB's own "Out of Memory Error" with the engine up, as on 2026-11-28. Since held memory adds, the peaks measured here would make a better estimate where the groups are known; admission refuses, so its line wants the measured peak, not a gap.
+
 ---
 
 ## The experiments

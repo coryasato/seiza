@@ -17,7 +17,7 @@ What each builds, and its flags, are in its script's header (`data/gcat.ts`, `da
 
 ```
 just tycho data [--refresh]   # the sample, data/gcat.parquet, and its MANIFEST.json entry; GCAT's files are reused from data/raw/gcat/ unless --refresh
-just tycho drop-files [names] # the CSV fixture (fixtures/asteroids.csv) and the test files in data/drop/: ~55 GB in all, so pass names; needs `just observatory data --only asteroids` first
+just tycho drop-files [names] # the CSV fixture (fixtures/asteroids.csv) and the test files in data/drop/: ~64 GB in all, so pass names; needs `just observatory data --only asteroids` first, but for groupings.parquet (~9 GB, generated, 12.5 min)
 just tycho group-check        # a grouping's counts on native DuckDB over the sample: each key's group against its rows, "Show all rows", `duplicates` (needs data/gcat.parquet)
 just tycho data-deps          # data/'s native DuckDB (its own lockfile; not an npm workspace, so `just setup` skips it)
 ```

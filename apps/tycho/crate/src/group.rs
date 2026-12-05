@@ -1717,4 +1717,75 @@ mod tests {
         // lost to a panic partway.
         println!("{}", serde_json::json!({ "cases": printed.get() }));
     }
+
+    /// A grouping's memory, the SQL to measure it with: over
+    /// `data/drop/groupings.parquet` (`data/drop_files.ts`), registered as
+    /// `TYCHO_GROUPINGS_NAME` with `TYCHO_GROUPINGS_ROWS` rows, every
+    /// level of groups × keys × summaries, as the workbench stores a
+    /// grouping of every row (`workbench/tasks.rs`, `store`). One JSON line
+    /// each, `{"groups", "keys", "summaries", "create", "stored"}` (groups
+    /// in millions), then `{"cases": n}`, which
+    /// `perf/groupings.ts` runs (`just tycho groupings`).
+    #[test]
+    #[ignore]
+    fn print_grouping_cases() {
+        let name = std::env::var("TYCHO_GROUPINGS_NAME").unwrap();
+        let rows: u64 = std::env::var("TYCHO_GROUPINGS_ROWS")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let levels = [1, 2, 5, 10, 20, 30];
+        let mut source: Vec<ColumnInfo> = levels
+            .iter()
+            .flat_map(|millions| {
+                [
+                    column(&format!("g{millions}m_int"), "BIGINT"),
+                    column(&format!("g{millions}m_t16"), "VARCHAR"),
+                    column(&format!("g{millions}m_t64"), "VARCHAR"),
+                ]
+            })
+            .collect();
+        source.push(column("x", "DOUBLE"));
+        source.push(column("n", "BIGINT"));
+        let table = format!("{}.grouping", crate::table::VIEW_DATABASE);
+        let summaries = |which: &str| -> Vec<Summary> {
+            let sum = Summary::Sum("x".into());
+            let avg = Summary::Avg("x".into());
+            let median = Summary::Median("x".into());
+            let distinct = Summary::Distinct("n".into());
+            match which {
+                "count" => Vec::new(),
+                "sum-avg" => vec![sum, avg],
+                "median" => vec![median],
+                "distinct" => vec![distinct],
+                "each" => vec![sum, avg, median, distinct],
+                _ => unreachable!(),
+            }
+        };
+        let mut printed = 0;
+        for millions in levels {
+            for keys in ["int", "t16", "t64", "int+t16"] {
+                for which in ["count", "sum-avg", "median", "distinct", "each"] {
+                    let columns = keys
+                        .split('+')
+                        .map(|width| Key::column(format!("g{millions}m_{width}")))
+                        .collect();
+                    let grouping = Grouping::new(columns, summaries(which), Vec::new());
+                    let select = grouping.sql(Scan::parquet(&name, rows), &source).unwrap();
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "groups": millions,
+                            "keys": keys,
+                            "summaries": which,
+                            "create": format!("CREATE TABLE {table} AS {select}"),
+                            "stored": grouping.stored_rows_sql(&table, &source).unwrap(),
+                        })
+                    );
+                    printed += 1;
+                }
+            }
+        }
+        println!("{}", serde_json::json!({ "cases": printed }));
+    }
 }

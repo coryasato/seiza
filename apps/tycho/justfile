@@ -68,7 +68,9 @@ data *args: data-deps
 # drop-test files (data/drop/), all gitignored, from the observatory's full
 # asteroid sample (`just observatory data --only asteroids` first): the
 # sample repeated to ~100 MB and ~1 GB, the 1 GB one in three row-group
-# layouts, and the CSV fixture repeated to ~1 GB. Local only: dropped from disk, like a
+# layouts, and the CSV fixture repeated to ~1 GB; and groupings.parquet
+# (~9 GB, 12.5 min), generated, for a grouping's memory (perf/groupings.ts).
+# ~64 GB in all. Local only: dropped from disk, like a
 # visitor's file, by hand (the 1 GB memory check, perf/CLAUDE.md) and by the
 # checks the rebuild writes again. Pass name parts to build only some, e.g.
 # `just tycho drop-files csv`.
@@ -270,6 +272,16 @@ sizes url="http://localhost:5173/" *args:
 # fails a peak over it. Against the dev server by default.
 peaks url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/peaks.ts {{url}} {{args}}
+
+# By hand, in Chromium, on data/drop/groupings.parquet (`just tycho
+# drop-files groupings`): where a grouping runs out of DuckDB's memory, by
+# its groups, summaries, keys, and the memory held, each run in a fresh
+# page through ?bench's bridge, over the crate's own SQL (group.rs's ignored
+# test print_grouping_cases, piped in). Prints each run's outcome and peak;
+# judges nothing. --pass 1|2, or --groups, --keys, --summaries, --held
+# (MiB), --runs n; header of perf/groupings.ts. Against the dev server by default.
+groupings url="http://localhost:5173/" *args:
+    set -o pipefail; cd {{root}} && TYCHO_GROUPINGS_NAME=tycho/groupings.parquet TYCHO_GROUPINGS_ROWS=30000000 cargo test -q -p tycho print_grouping_cases -- --ignored --nocapture | node {{app_dir}}/perf/groupings.ts {{url}} {{args}}
 
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: what a build in
 # tycho_view leaves behind, each case in a fresh page through the bridge: a

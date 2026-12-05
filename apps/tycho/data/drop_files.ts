@@ -36,6 +36,18 @@
 // has no 128-bit integer: DuckDB writes a HUGEINT as DOUBLE), doubles that
 // round (long, huge, tiny, negative), FLOAT, and DECIMAL(38,0) and (38,10).
 //
+// Groupings: groupings.parquet, 30,000,000 generated rows for a grouping's
+// memory (`perf/groupings.ts`; the plan in the root
+// docs/research/tycho-engine-recovery.md, section 6). A column for each
+// level of groups (1, 2, 5, 10, 20, and 30 million) in each key's width:
+// `g<n>m_int` a BIGINT, `g<n>m_t16` 16 hex characters, `g<n>m_t64` 64. A
+// row's level-n key is p mod n million, where p is the row's place in a
+// shuffle of 0 to 30 million (its rank by `hash`), so each level has exactly
+// its groups and none is a sorted run; its text keys spell that number
+// through md5, and are checked to have as many groups as the BIGINT. Two
+// columns to summarize: `x`, a DOUBLE, and `n`, a BIGINT, both from `hash`.
+// Built from nothing: the same bytes from the same DuckDB.
+//
 // Each file's rows, bytes, row groups, and SHA-256 go into MANIFEST.json,
 // the fixture's under `fixtures/`, the rest under `drop/`.
 //
@@ -265,6 +277,46 @@ if (wanted(OVERFLOW)) {
     writer: `${writer}, ZSTD`,
   };
   console.log(`${OVERFLOW}: ${statSync(path).size} bytes, 2000 rows`);
+}
+const GROUPINGS = 'drop/groupings.parquet';
+if (wanted(GROUPINGS)) {
+  const path = join(dataDir, GROUPINGS);
+  const started = performance.now();
+  const rows = 30_000_000;
+  const levels = [1, 2, 5, 10, 20, 30];
+  const keys = levels.flatMap((millions) => {
+    const value = `p % ${millions * 1_000_000}`;
+    const word = (salt: string) => `md5((${value})::VARCHAR || '${salt}')`;
+    return [
+      `${value} AS g${millions}m_int`,
+      `left(${word('')}, 16) AS g${millions}m_t16`,
+      `${word('')} || ${word('+')} AS g${millions}m_t64`,
+    ];
+  });
+  await conn.run(
+    `COPY (SELECT ${keys.join(', ')}, (hash(i, 'x') % 1000000000)::DOUBLE / 1000 AS x, (hash(i, 'n') % 1000000000)::BIGINT AS n ` +
+      `FROM (SELECT i, (row_number() OVER (ORDER BY hash(i), i) - 1)::BIGINT AS p FROM range(${rows}) r(i)) ORDER BY i) ` +
+      `TO '${sql(path)}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 122880)`,
+  );
+  // Each column's groups, one at a time (30 million wide text keys at once
+  // would hold gigabytes): a text key that collided would be fewer.
+  for (const millions of levels) {
+    for (const width of ['int', 't16', 't64']) {
+      const column = `g${millions}m_${width}`;
+      const found = Number((await conn.runAndReadAll(`SELECT count(DISTINCT ${column}) FROM read_parquet('${sql(path)}')`)).getRows()[0]![0]);
+      if (found !== millions * 1_000_000) throw new Error(`${GROUPINGS}: ${column} has ${found} groups, not ${millions * 1_000_000}`);
+    }
+  }
+  const meta = (await conn.runAndReadAll(`SELECT num_rows, num_row_groups FROM parquet_file_metadata('${sql(path)}')`)).getRows()[0]!;
+  manifest[GROUPINGS] = {
+    rows: Number(meta[0]),
+    bytes: statSync(path).size,
+    sha256: await sha256(path),
+    source: "drop_files.ts: a key column for each level of groups (1 to 30 million) in three widths, and x and n to summarize",
+    rowGroups: Number(meta[1]),
+    writer: `${writer}, ZSTD, ROW_GROUP_SIZE 122880`,
+  };
+  console.log(`${GROUPINGS}: ${(statSync(path).size / 2 ** 20).toFixed(1)} MiB, ${meta[0]} rows, ${meta[1]} row groups (${((performance.now() - started) / 1000).toFixed(1)} s)`);
 }
 conn.closeSync();
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
