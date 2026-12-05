@@ -11,7 +11,7 @@
 // budgets.json, and the reference docs in any docs/ directory, its
 // subdirectories included (data.md, research/<goal>.md, …). Skips
 // docs/templates/ (their M<n> placeholders are on purpose) and docs/private/. PLAN.md, milestones.md, LESSONS.md,
-// DECISIONS.md, and perf/results/ are never checked: they are history.
+// DECISIONS.md, decisions-archive.md, and perf/results/ are never checked: they are history.
 // A part's ID alone (a letter A-G and a number, or a check's, with "-n")
 // counts too. Exceptions: CPU names ("Apple M1")
 // and SVG path data (d="M12 2v2").
@@ -28,7 +28,7 @@ const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--
 
 const CODE_EXTENSIONS = new Set(['.rs', '.ts', '.sql', '.toml', '.py', '.html', '.css']);
 /** The docs/ files that are history or planning; the rest are reference docs. */
-const HISTORY_DOCS = new Set(['milestones.md', 'LESSONS.md', 'DECISIONS.md']);
+const HISTORY_DOCS = new Set(['milestones.md', 'LESSONS.md', 'DECISIONS.md', 'decisions-archive.md']);
 const SKIPPED = [/(^|\/)docs\/templates\//, /(^|\/)docs\/private\//, /(^|\/)node_modules\//];
 
 function isChecked(file: string): boolean {

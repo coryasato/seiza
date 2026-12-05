@@ -731,7 +731,7 @@ No results note: Tycho records no measurements. The runs are in `PLAN.md`, M19's
 
 ## M20 part A: the research and the table of transitions (2026-12-03)
 
-No results note: no code, and Tycho records no measurements. The table is [`docs/research/tycho-rows-transitions.md`](../../../docs/research/tycho-rows-transitions.md) until the close; its decisions, `docs/DECISIONS.md`, "Scope", 2026-12-03.
+No results note: no code, and Tycho records no measurements. The table was `docs/research/tycho-rows-transitions.md`, removed at the close (its content is `crate/src/rows.rs` and `.claude/rules/tycho/rows.md`); its decisions, `docs/DECISIONS.md`, "Scope", 2026-12-03.
 
 - **The side nobody had reviewed had the same fault, and one read found it.** The filter side kept a tag on each waiting step and went wrong rebuilding it; the sort side kept none, and finds its step at each Stop by walking the log (`Log::sort_ended`). Read with the filter's cases in mind, the walk gave the twin of the worst of them at once: a sort's Stop after an `undo` says a step that landed long before was stopped. No scenario stops a sort after an `undo`, so it is read, not run, until the swap's first step runs it. Four reviews had found the filter's by reading one function; none had been pointed at the other.
 - **Once the plan is a rule run from the facts, most of the tags aren't needed.** "Counting", "Not counted", and which steps wait for which filters are read from the pending entries and what's asked, so the slot that kept a replaced build's steps and the three walks that found them have nothing left to do. What can't be read is how an entry came to be current, and that one fact, kept, settles both faults left open.

@@ -71,7 +71,7 @@ apps/tycho/
   worker/           # the Cloudflare Worker (worker/CLAUDE.md)
   data/             # the sample's build (gcat.ts), the test files, and their MANIFEST.json (data/CLAUDE.md)
   perf/             # the wasm's size gate, the browser checks, budgets.json, baseline.json, results/ (history) (perf/CLAUDE.md)
-  docs/             # DECISIONS.md (by area), LESSONS.md (surprises, per milestone), milestones.md (finished specs), data.md, hosting.md, personas.md (who Tycho is for and what each needs); private/ is gitignored
+  docs/             # DECISIONS.md (by area), decisions-archive.md (the superseded ones), LESSONS.md (surprises, per milestone), milestones.md (finished specs), data.md, hosting.md, personas.md (who Tycho is for and what each needs); private/ is gitignored
   README.md         # for visitors: the rebuild's note, canvas tradeoffs, file size limits, how to run it
   CLAUDE.md         # this file: context and rules
   PLAN.md           # what's next: status, the active milestone, the roadmap, open questions

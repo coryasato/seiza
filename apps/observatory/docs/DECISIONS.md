@@ -2,7 +2,7 @@
 
 Why the Observatory is built the way it is. Decisions that bind every app, the comparison protocol among them, are in the root [`docs/DECISIONS.md`](../../../docs/DECISIONS.md).
 
-One bullet per decision, under its area, oldest first: what was chosen, the numbers that chose it, and *[where they came from]* (a milestone, a code review, a results file in `perf/results/`). A decision that replaces another marks the old one *Superseded* rather than deleting it.
+One bullet per decision, under its area, oldest first: what was chosen, the numbers that chose it, and *[where they came from]* (a milestone, a code review, a results file in `perf/results/`). A decision that replaces another marks the old one *Superseded*, and the old one moves whole to `decisions-archive.md` beside this file, leaving a one-line pointer (root `docs/DECISIONS.md`, "Repo structure", 2026-12-04; those superseded before then move when this file is next trimmed).
 
 ## Data
 

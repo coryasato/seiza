@@ -2,7 +2,7 @@
 
 Why Kirkwood is built the way it is. Decisions that bind every app, and the ones that made Kirkwood a showcase and gave it its home, are in the root [`docs/DECISIONS.md`](../../../docs/DECISIONS.md) ("Repo structure", "Hosting").
 
-One bullet per decision, under its area, oldest first: what was chosen, what chose it, and *[where it came from]* (the research, the storyboard's review, a milestone). A decision that replaces another marks the old one *Superseded* rather than deleting it. The research's reasoning is in [`docs/research/asteroid-belt.md`](../../../docs/research/asteroid-belt.md); the storyboard is [the canvas](https://claude.ai/artifact/Vpx3w9Jb6EAW5RFJbLKKoi).
+One bullet per decision, under its area, oldest first: what was chosen, what chose it, and *[where it came from]* (the research, the storyboard's review, a milestone). A decision that replaces another marks the old one *Superseded*, and the old one moves whole to `decisions-archive.md` beside this file, leaving a one-line pointer (root `docs/DECISIONS.md`, "Repo structure", 2026-12-04; those superseded before then move when this file is next trimmed). The research's reasoning is in [`docs/research/asteroid-belt.md`](../../../docs/research/asteroid-belt.md); the storyboard is [the canvas](https://claude.ai/artifact/Vpx3w9Jb6EAW5RFJbLKKoi).
 
 ## Scene
 
