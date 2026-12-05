@@ -150,6 +150,17 @@ lockdown url="http://localhost:5173/":
 engine url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/engine.ts {{url}} {{args}}
 
+# A file opened past 2 GiB of DuckDB's heap: with a 2.3 GiB table held and
+# after it's dropped, a CSV and a Parquet file each read whole five times
+# (the engine's wrapper around DuckDB-Wasm's openFile). Chromium by default;
+# --only names browsers; --without wrapper|patch is the control (wrapper:
+# a read past 2 GiB short, the fault shown; patch: the guard alone, every
+# read past 2 GiB a failed open).
+# Run after a DuckDB-Wasm bump. Against the dev server by default; pass the
+# preview's URL for the release build.
+heap url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/heap.ts {{url}} {{args}}
+
 # The command bar and the log in Chromium, Firefox, and WebKit: Cmd/Ctrl+K
 # from the first screen and the table, `pin` read back from the view and the
 # log, a pasted action of two steps refused whole, a sentence answered,

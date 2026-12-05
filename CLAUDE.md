@@ -28,7 +28,7 @@ A folder's own `CLAUDE.md` loads when a file in that folder is read ("Repo layou
 
 | Rule | What it is | Loads on |
 |---|---|---|
-| `.claude/rules/toolchain.md` | Bumping the pins, the nightly, the release profile, `wasm-opt` | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, a justfile |
+| `.claude/rules/toolchain.md` | Bumping the pins (DuckDB-Wasm's too), the nightly, the release profile, `wasm-opt` | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, a justfile, the engine's `package.json` |
 | `.claude/rules/gpui-web.md` | GPUI Kit's web gotchas, to check before debugging, and where a workaround goes | any `.rs`, a `Cargo.toml`, `shared-web/src/`, an app's `web/`, a host, the observatory's contenders |
 | `.claude/rules/perf-harness.md` | `shared-web/perf/`'s helpers, headless Chromium's DPR traps, and the traps every app's scripts meet (WebKit's clicks, the placeholder's fade, the panel, an A/B's worktree) | any `perf/`, Kirkwood's `checks/` |
 | `.claude/rules/cloudflare.md` | The gotchas every Worker meets | a `worker/`, a `wrangler.toml` |

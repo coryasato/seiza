@@ -593,9 +593,10 @@ impl Grouping {
     }
 
     /// What its stored table holds, in one row: its groups (`groups`),
-    /// the rows it grouped (`n`, to check against the rows in view: past
-    /// about 2.1 GiB of in-memory tables DuckDB-Wasm can store fewer rows
-    /// than it was given and say nothing), and the groups of more than one
+    /// the rows it grouped (`n`, to check against the rows in view: a
+    /// second guard against a build that stores fewer rows than it was given
+    /// and says nothing, as DuckDB-Wasm did over a file opened past 2 GiB of
+    /// heap before the engine's patch), and the groups of more than one
     /// row and their rows (`keys`, `repeated`: `duplicates`' answer, read
     /// by [`Stored::read`]), and the largest count (`most`, the count's
     /// bars' whole range).

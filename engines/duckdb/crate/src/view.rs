@@ -20,9 +20,11 @@
 //! ([`ViewRows::on_turn`]), a filter's index when its job is given one
 //! ([`FilterJob::after`]).
 //!
-//! Every index or copy is checked against the count it was built from: past
-//! about 2.1 GiB of in-memory tables, DuckDB-Wasm's `CREATE TABLE … AS`
-//! stores nothing and says nothing, so a short one fails, never "no rows".
+//! Every index or copy is checked against the count it was built from, so
+//! a short one fails, never "no rows": DuckDB-Wasm 1.32.0 alone opens a file
+//! past 2 GiB of heap as empty, and a `CREATE TABLE … AS` over it stores
+//! nothing and says nothing. The engine's worker now keeps such an open whole
+//! or fails it (`CLAUDE.md`, the gotchas); the count stays as a second guard.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
