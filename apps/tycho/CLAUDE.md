@@ -96,7 +96,7 @@ just tycho build        # release wasm (+ wasm-opt), Vite build, report asset si
 just tycho preview      # serve the release build (web/dist) with the same headers
 just tycho wasm [debug|release]   # cargo build + wasm-bindgen into web/pkg/ (+ wasm-opt for release)
 just tycho check        # lint + release build + no home-directory path in the shipped wasm + the wasm's size (brotli ≤ baseline +15% unless noted in perf/budget-notes.md)
-just tycho lint         # cargo fmt --check, clippy on wasm32 and native with -D warnings, tsc, and `check-terms` (fails on a milestone ID outside the history files)
+just tycho lint         # cargo fmt --check, clippy on wasm32 and native with -D warnings, tsc, and `check-terms` (fails on a milestone ID outside the history files), the page's rules (`web/scripts/page-rules.ts`), and each `CLAUDE.md`'s and rule's word count (a report, never a failure)
 ```
 
 The perf panel ("Observation panel": load waterfall, frame interval and work per frame, memory, bytes read, rows/s, cache hits, pages) is on with `?perf` in the URL; toggle it with Cmd/Ctrl+Shift+P, anywhere on the page. (Firefox on macOS keeps Cmd+Shift+P for a private window; use Ctrl+Shift+P or `?perf` there.)

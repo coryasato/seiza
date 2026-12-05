@@ -81,7 +81,7 @@ seiza/
   .claude/rules/        # the rules that span folders ("Where the detail is")
   .claude/skills/       # milestone (open, plan in parts, close), split-claude-md
   shared/               # crate `seiza`: bootstrap, window root, perf panel, marks (shared/CLAUDE.md)
-  shared-web/           # the JS hosts' shared half: bootstrap, Vite config (COOP/COEP, the fonts at `/fonts/`), the placeholder shell, prerender, fonts/, scripts/ (asset sizes, the report, check-terms), perf/ (the harness)
+  shared-web/           # the JS hosts' shared half: bootstrap, Vite config (COOP/COEP, the fonts at `/fonts/`), the placeholder shell, prerender, fonts/, scripts/ (asset sizes, the report, check-terms, word counts), perf/ (the harness)
   site/ui/              # `@seiza/site-ui`, the apex site's shell (site/ui/CLAUDE.md)
   components/tall-table/ # `seiza-tall-table` (components/tall-table/CLAUDE.md)
   engines/duckdb/       # DuckDB-Wasm, crate/ and web/ (engines/duckdb/CLAUDE.md)

@@ -540,9 +540,11 @@ report *args:
 # -D warnings), the site's surface grays against the contenders' theme.css
 # (web/scripts/grays.ts), and TypeScript (site/ui, the page, the
 # contenders' hosts and the TanStack contender's tests, the Worker and its
-# scripts, perf/, and data/ once its recipe installed its deps).
+# scripts, perf/, and data/ once its recipe installed its deps), and each
+# CLAUDE.md's and its rule's word count, a report that never fails.
 lint:
     cd {{root}} && node shared-web/scripts/check-terms.ts
+    cd {{root}} && node shared-web/scripts/word-counts.ts CLAUDE.md apps/observatory .claude/rules/comparison-protocol.md
     cd {{root}} && node shared-web/scripts/report.ts apps/observatory --check
     cargo fmt --all --check
     cargo run -q -p tall-table-gpui --example theme_css -- --check

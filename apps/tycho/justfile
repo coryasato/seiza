@@ -108,9 +108,11 @@ check: lint build
 home-paths: build
     node {{root}}/shared-web/perf/home-paths.ts {{web}}/dist/assets/tycho_bg-*.wasm --control tycho
 
-# fmt, clippy (wasm target and native host; Tycho, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the DuckDB engine's lanes' tests, plus no milestone references outside the history files (check-terms).
+# fmt, clippy (wasm target and native host; Tycho, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the DuckDB engine's lanes' tests, plus no milestone references outside the history files (check-terms), the page's rules (web/scripts/page-rules.ts), and each CLAUDE.md's and rule's word count, a report that never fails.
 lint:
     cd {{root}} && node shared-web/scripts/check-terms.ts
+    node {{web}}/scripts/page-rules.ts
+    cd {{root}} && node shared-web/scripts/word-counts.ts CLAUDE.md apps/tycho .claude/rules/tycho
     cargo fmt --all --check
     cargo clippy -p tycho -p seiza -p seiza-duckdb -p seiza-tall-table --target wasm32-unknown-unknown -- -D warnings
     cargo clippy -p tycho -p seiza -p seiza-duckdb -p seiza-tall-table --all-features --all-targets -- -D warnings

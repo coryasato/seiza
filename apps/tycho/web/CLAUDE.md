@@ -20,6 +20,7 @@ web/              # Vite host: index.html, vite.config.ts; public/duckdb-ext/ is
   src/tokens.css  # the token file (the page's and, through crate/build.rs, the table's)
   src/fonts/      # Plex Sans Medium and SemiBold (woff2, @ibm/plex-sans 1.1.0), Plex Mono Regular (@ibm/plex-mono 1.1.0), and their OFL
   src/frame.css   # Tailwind, the tokens' mapping, the page's grid
+  scripts/page-rules.ts  # lint's page rules: no scrollIntoView in src/frame/, the Row tab's steps aria-disabled (.claude/rules/tycho/menus.md)
   src/frame/      # state.ts (the app's state), core.ts (the page before React, the page's keys, the bar's, the log's, and the left panel's open state, the menus' calls), view.tsx (the frame), bar.tsx (the command bar), toolbar.tsx (the toolbar, the filters' list, and the filter and sort editors), find.tsx (find's bar and the toolbar's Find), log.tsx (the right panel, its Log tab, and the phone's sheet), rowview.tsx (the Row tab), columns.tsx (the column list and the profile), views.tsx (the views list, in the panel and the top bar, its menus, its foot, and New view's menu), notice.tsx (the notice over the table's foot), engine.tsx (the Engine tab), group.tsx (the group editor), tasks.tsx (the task component: a view's haze, the top bar's list), menus.tsx (the column's, the cell's, and a field's menus; the presses that open the Row tab), icons.tsx (with the type badge), prerender.tsx, hydrate.tsx
 ```
 

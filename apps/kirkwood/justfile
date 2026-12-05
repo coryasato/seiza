@@ -114,9 +114,11 @@ see *args:
     node {{app_dir}}/checks/see.ts {{args}}
 
 # check-terms, fmt, clippy (wasm target and native), TypeScript (the host,
-# the checks, the data's scripts, the Worker, its scripts and tests).
+# the checks, the data's scripts, the Worker, its scripts and tests), and
+# each CLAUDE.md's word count, a report that never fails.
 lint:
     cd {{root}} && node shared-web/scripts/check-terms.ts
+    cd {{root}} && node shared-web/scripts/word-counts.ts CLAUDE.md apps/kirkwood
     cargo fmt --all --check
     cargo clippy -p kirkwood --target wasm32-unknown-unknown -- -D warnings
     cargo clippy -p kirkwood --all-targets -- -D warnings
