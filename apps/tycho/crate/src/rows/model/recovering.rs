@@ -1,0 +1,989 @@
+//! The model's engine can stop: the file's recovery (`crate::recovery`)
+//! above the views' machines, over a fake engine with generations, and the
+//! model standing where the workbench will (`workbench/recovering.rs`): it
+//! carries out the recovery's effects and decides nothing.
+//!
+//! # What the fake engine does
+//!
+//! - **Stops at any event** ([`Do::Stop`]): before a call, with jobs out,
+//!   between an answer and the next call, and during each step of
+//!   recovery (while it loads, while the file opens, while the shown view
+//!   is built again). Everything it had goes with it: jobs, indexes,
+//!   copies, tasks, the file's registration.
+//! - **Blames:** a stop names the view whose build the queue ran, or none.
+//! - **Fails to start or to lock** ([`Do::Unstarted`]), and is retried
+//!   ([`Do::Retry`]).
+//! - **Opens the file again** as it was ([`Do::Reopened`]), with other
+//!   bytes ([`Do::Changed`]), with other rows ([`Do::Reshaped`]), or not
+//!   at all ([`Do::Unopened`]).
+//! - **Refuses a rebuild at its admission,** by kind: an index or a copy
+//!   ([`Do::Fail`]), a task ([`Do::Unmade`]).
+//! - **Answers late** ([`Do::Late`]): an old generation's answer, in or
+//!   failed, after the stop and after the restart.
+//! - **Doesn't answer** ([`Do::Wedge`]), until it is stopped.
+//! - **Names its tables by its jobs' ids,** never given twice, each job
+//!   its generation's: one named in another generation is seen.
+//!
+//! Restart's stop is asked ([`recovery::Effect::StopEngine`]) and reported
+//! later ([`Do::Heard`]), so anything can come between. A CSV's read is
+//! one step here (a stop while the file opens), not one a chunk.
+//!
+//! # What must hold
+//!
+//! Checked after every event ([`Model::agrees`], and beside what each
+//! event does), and at the drain ([`Model::mended`]):
+//!
+//! 1. **After recovery, each view is what it was, less the blamed step**
+//!    ([`Model::recovered`]): a stop put anywhere, recovered and drained,
+//!    ends where the same events end with no stop, the blamed build
+//!    failed in its place.
+//! 2. **No table of an engine that's gone is named:** no effect names a
+//!    job of another generation, or of an engine that is down.
+//! 3. **A second stop during recovery always ends closed,** and from
+//!    Closed nothing opens the file again but the visitor. The visitor's
+//!    own restart is never a second stop.
+//! 4. **Every job's outcome reaches its view:** the job out is the one
+//!    the engine runs, and none runs on after the drain.
+//! 5. **The log marks a stop once,** and no other event marks it. The
+//!    stop's words end only the blamed view's steps, and its build is not
+//!    run again unasked.
+//! 6. **The page says what is so:** every view is down while the recovery
+//!    is, and none after; a view with no table draws no rows and one with
+//!    a table does; an unblamed view's replies don't change at the stop;
+//!    while the engine is down the state is never Running.
+//! 7. **A press gets an answer:** "Restart DuckDB", Retry, "Read it
+//!    again", and "Try again" each change the state or start something;
+//!    a step refused while DuckDB is down leaves its line.
+//! 8. **Nothing starts while the engine is down:** no build, no task, and
+//!    no rows land, before the file is open again in the engine's
+//!    generation.
+//! 9. **Recovery ends:** with no further stop a drain reaches Running or
+//!    Closed, and a rebuild refused is not asked again with no press.
+//! 10. **The rows' own invariants hold throughout** ([`Model::check`]).
+//! 11. **A changed file is never rebuilt over:** it closes, and no view
+//!     is restored.
+//! 12. **No step reaches a view's machine while it is down.**
+//! 13. **Every stop is said:** by the state while it mends, by the notice
+//!     after or the first screen's line, and by the log's mark.
+
+use super::*;
+use crate::recovery::{self, File, Opened, SLOW_OPEN_MS, Shape, State, Why};
+
+/// What a blamed build fails with.
+pub(super) const STOPPED: &str = "DuckDB stopped while it was built";
+/// The owner of a log entry no view owns: a stop's mark.
+pub(super) const NO_VIEW: usize = usize::MAX;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Up {
+    /// Loaded and locked.
+    Ready,
+    Loading,
+    /// Stopped, or failed to load.
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum FileIs {
+    Open,
+    /// Another file, still in its first read (it never ends here).
+    Reading,
+    None,
+}
+
+/// The fake engine, above its jobs.
+pub(super) struct Engine {
+    pub(super) up: Up,
+    /// Counted up at every start: a job, a table, and the file's
+    /// registration are one generation's.
+    pub(super) generation: u64,
+    /// Restart asked it to stop, and its stop isn't reported yet.
+    pub(super) stopping: bool,
+    /// It answers nothing until it is stopped.
+    pub(super) wedged: bool,
+    /// The generation the file is registered in.
+    pub(super) file_in: Option<u64>,
+    /// The file is being opened again.
+    pub(super) opening: bool,
+    /// Jobs with an id under this were an engine's that's gone.
+    pub(super) old: u64,
+}
+
+impl Engine {
+    pub(super) fn new() -> Self {
+        Self {
+            up: Up::Ready,
+            generation: 0,
+            stopping: false,
+            wedged: false,
+            file_in: Some(0),
+            opening: false,
+            old: 0,
+        }
+    }
+
+    /// It can be given a build: ready, the file open in it.
+    pub(super) fn takes(&self) -> bool {
+        self.up == Up::Ready && self.file_in == Some(self.generation)
+    }
+
+    /// It answers what it was given.
+    pub(super) fn answers(&self) -> bool {
+        self.up == Up::Ready && !self.wedged
+    }
+}
+
+/// The build the queue ran when the engine stopped.
+pub(super) struct Blamed {
+    view: usize,
+    makes: Makes,
+    /// The visitor asked the view for rows since.
+    asked_again: bool,
+}
+
+const EVENTS: [&str; 11] = [
+    "stopped",
+    "restart",
+    "read again",
+    "ready",
+    "unstarted",
+    "opened",
+    "changed",
+    "unopened",
+    "settled",
+    "replaced",
+    "retry",
+];
+
+const STATES: [&str; 7] = [
+    "running",
+    "stopped",
+    "starting",
+    "opening",
+    "restoring",
+    "restarting",
+    "closed",
+];
+
+const WHYS: [&str; 6] = [
+    "twice",
+    "first read",
+    "changed",
+    "unopened",
+    "unstarted",
+    "stopped",
+];
+
+fn state_index(state: &State) -> usize {
+    match state {
+        State::Running => 0,
+        State::Stopped(_) => 1,
+        State::Starting(_) => 2,
+        State::Opening(_) => 3,
+        State::Restoring(_) => 4,
+        State::Restarting { .. } => 5,
+        State::Closed(_) => 6,
+    }
+}
+
+/// What a run reached of the engine's stops.
+#[derive(Debug, Default, Clone)]
+pub(super) struct Reached {
+    /// The recovery's events ([`EVENTS`]) by the state they met.
+    cells: [[u64; 7]; 11],
+    stops: u64,
+    blamed: u64,
+    /// A stop while it mended, not the visitor's own.
+    second: u64,
+    /// A Restart's stop, reported.
+    restarts: u64,
+    offered: u64,
+    marks: u64,
+    /// The notice after: "DuckDB … was started again".
+    said_after: u64,
+    /// The file closed, by why ([`WHYS`]).
+    closed: [u64; 6],
+    afresh: u64,
+    /// A task queued again for a view shown.
+    pub(super) requeued: u64,
+    /// A step, an arrow, `undo`, or "Try again" refused on a view down.
+    pub(super) refused: u64,
+    /// Rows that couldn't be built again came to rest.
+    pub(super) rested: u64,
+    pub(super) tried_again: u64,
+    /// An old engine's answer brought to a machine.
+    pub(super) late: u64,
+    pub(super) wedges: u64,
+    /// [`Model::recovered`] compared, and with a build blamed.
+    pub(super) compared: u64,
+    pub(super) compared_blamed: u64,
+}
+
+impl Reached {
+    pub(super) fn add(&mut self, other: &Reached) {
+        for (mine, theirs) in self.cells.iter_mut().zip(&other.cells) {
+            for (mine, theirs) in mine.iter_mut().zip(theirs) {
+                *mine += theirs;
+            }
+        }
+        for (mine, theirs) in self.closed.iter_mut().zip(&other.closed) {
+            *mine += theirs;
+        }
+        self.stops += other.stops;
+        self.blamed += other.blamed;
+        self.second += other.second;
+        self.restarts += other.restarts;
+        self.offered += other.offered;
+        self.marks += other.marks;
+        self.said_after += other.said_after;
+        self.afresh += other.afresh;
+        self.requeued += other.requeued;
+        self.refused += other.refused;
+        self.rested += other.rested;
+        self.tried_again += other.tried_again;
+        self.late += other.late;
+        self.wedges += other.wedges;
+        self.compared += other.compared;
+        self.compared_blamed += other.compared_blamed;
+    }
+
+    pub(super) fn said(&self) -> String {
+        let mut said = format!(
+            "the engine stopped {} times ({} with a build blamed, {} a second stop, {} the \
+             visitor's restart), {} wedged; recovery offered {} times, the log marked {}, \"started \
+             again\" said {}; a file in its first read opened afresh {} times; tasks queued again \
+             {}, steps refused while down {}, rows at rest {} times and tried again {}, an old \
+             engine's answers {}; a stop compared with none {} times ({} blamed)\n",
+            self.stops,
+            self.blamed,
+            self.second,
+            self.restarts,
+            self.wedges,
+            self.offered,
+            self.marks,
+            self.said_after,
+            self.afresh,
+            self.requeued,
+            self.refused,
+            self.rested,
+            self.tried_again,
+            self.late,
+            self.compared,
+            self.compared_blamed,
+        );
+        let _ = write!(said, "the file closed:");
+        for (why, count) in WHYS.iter().zip(&self.closed) {
+            let _ = write!(said, " {why} {count},");
+        }
+        let _ = write!(said, "\n{:<12}", "");
+        for state in STATES {
+            let _ = write!(said, "{state:>11}");
+        }
+        said.push('\n');
+        for (event, cells) in EVENTS.iter().zip(&self.cells) {
+            let _ = write!(said, "{event:<12}");
+            for cell in cells {
+                let _ = write!(said, "{cell:>11}");
+            }
+            said.push('\n');
+        }
+        said
+    }
+
+    /// The run reached what it's for: every event of the recovery's, every
+    /// state, every way the file closes, and each thing the fake engine
+    /// does.
+    pub(super) fn all(&self) {
+        for (event, cells) in EVENTS.iter().zip(&self.cells) {
+            assert!(cells.iter().sum::<u64>() > 0, "never sent: {event}");
+        }
+        for (at, state) in STATES.iter().enumerate() {
+            let met: u64 = self.cells.iter().map(|cells| cells[at]).sum();
+            assert!(met > 0, "never reached: {state}");
+        }
+        // A stop in every state an engine is up or loading in, and
+        // Restart in every state.
+        for (at, state) in STATES.iter().enumerate() {
+            assert!(
+                at == 1 || self.cells[0][at] > 0,
+                "the engine never stopped in: {state}"
+            );
+            assert!(self.cells[1][at] > 0, "Restart never pressed in: {state}");
+        }
+        for (why, count) in WHYS.iter().zip(&self.closed) {
+            assert!(*count > 0, "the file never closed: {why}");
+        }
+        assert!(
+            self.blamed > 0 && self.second > 0 && self.restarts > 0 && self.wedges > 0,
+            "a kind of stop never came"
+        );
+        assert!(
+            self.offered > 0 && self.marks > 0 && self.said_after > 0 && self.afresh > 0,
+            "something recovery says or does never came"
+        );
+        assert!(
+            self.requeued > 0
+                && self.refused > 0
+                && self.rested > 0
+                && self.tried_again > 0
+                && self.late > 0,
+            "something a view meets after a stop never came"
+        );
+    }
+}
+
+fn shape(rows: u64) -> Shape {
+    Shape {
+        rows,
+        columns: vec![("A".into(), "BIGINT".into())],
+    }
+}
+
+impl Model {
+    // The engine.
+
+    /// What is open, as the holder says it with a stop.
+    fn file_now(&self) -> File {
+        match self.file {
+            FileIs::None => File::None,
+            FileIs::Reading => File::Reading,
+            FileIs::Open => File::Open(Opened {
+                took_ms: if self.slow { 5 * SLOW_OPEN_MS } else { 400 },
+                shape: shape(1000),
+            }),
+        }
+    }
+
+    /// The engine stops, `blame`'s build the one the queue ran (a view
+    /// with none out blames nothing). An engine that is down has nothing
+    /// to stop.
+    pub(super) fn stops(&mut self, blame: Option<usize>) {
+        if self.engine.up == Up::Down {
+            return;
+        }
+        let blamed = blame.filter(|&view| {
+            self.open(view) && (self.views[view].machine.job().is_some() || self.views[view].task)
+        });
+        // Restart's own stop blames nothing.
+        let restarts = self.engine.stopping;
+        self.blamed = blamed.filter(|_| !restarts).and_then(|view| {
+            let job = self.views[view].machine.job()?;
+            Some(Blamed {
+                view,
+                makes: self.jobs[&job].makes.clone(),
+                asked_again: false,
+            })
+        });
+        // Everything it had goes with it.
+        self.engine.up = Up::Down;
+        self.engine.stopping = false;
+        self.engine.wedged = false;
+        self.engine.opening = false;
+        self.engine.file_in = None;
+        self.engine.old = self.ids.job;
+        for (id, job) in &mut self.jobs {
+            if job.ran == Ran::Running {
+                job.ran = Ran::Lost;
+                self.views[job.view].late.push(*id);
+            }
+        }
+        self.indexes.clear();
+        self.copies.clear();
+        for view in &mut self.views {
+            view.task = false;
+        }
+        self.tally.reached.stops += 1;
+        self.tally.reached.restarts += u64::from(restarts);
+        self.tally.reached.blamed += u64::from(blamed.is_some() && !restarts);
+        let file = self.file_now();
+        self.recover(
+            recovery::Event::Stopped {
+                blamed: blamed.map(|view| view as u32),
+                file,
+            },
+            restarts,
+        );
+    }
+
+    /// The recovery hears `event`, and its effects are carried out.
+    /// `restarts`: a stop that is Restart's own.
+    pub(super) fn recover(&mut self, event: recovery::Event, restarts: bool) {
+        let before = self.recovery.state().clone();
+        let open = self.file == FileIs::Open;
+        let kind = match &event {
+            recovery::Event::Stopped { .. } => 0,
+            recovery::Event::Restart => 1,
+            recovery::Event::ReadAgain => 2,
+            recovery::Event::Ready => 3,
+            recovery::Event::Unstarted => 4,
+            recovery::Event::Opened(_) => 5,
+            recovery::Event::Changed => 6,
+            recovery::Event::Unopened(_) => 7,
+            recovery::Event::Settled => 8,
+            recovery::Event::Replaced => 9,
+            recovery::Event::Retry => 10,
+        };
+        self.tally.reached.cells[kind][state_index(&before)] += 1;
+        let effects = self.recovery.handle(event.clone());
+        for effect in &effects {
+            self.carry_recovery(effect);
+        }
+        let offered = matches!(self.recovery.state(), State::Stopped(_))
+            && !matches!(before, State::Stopped(_));
+        self.tally.reached.offered += u64::from(offered);
+        if let State::Closed(why) = self.recovery.state()
+            && before != *self.recovery.state()
+        {
+            let at = match why {
+                Why::Twice => 0,
+                Why::FirstRead => 1,
+                Why::Changed => 2,
+                Why::Unopened(_) => 3,
+                Why::Unstarted => 4,
+                Why::Stopped => 5,
+            };
+            self.tally.reached.closed[at] += 1;
+        }
+        let mending = matches!(
+            before,
+            State::Starting(_) | State::Opening(_) | State::Restoring(_) | State::Restarting { .. }
+        );
+        let second = mending && !restarts && matches!(event, recovery::Event::Stopped { .. });
+        self.tally.reached.second += u64::from(second);
+        self.recovery_held(&before, &event, &effects, restarts, open);
+    }
+
+    fn carry_recovery(&mut self, effect: &recovery::Effect) {
+        match effect {
+            // The engine's own retry runs only on one that is down.
+            recovery::Effect::Retry => {
+                if self.engine.up == Up::Down {
+                    self.engine.up = Up::Loading;
+                    self.engine.generation += 1;
+                }
+            }
+            recovery::Effect::StopEngine => {
+                assert!(
+                    self.engine.up != Up::Down,
+                    "the engine is asked to stop with none up"
+                );
+                self.engine.stopping = true;
+            }
+            recovery::Effect::OpenFile => {
+                assert!(
+                    self.engine.up == Up::Ready && self.file == FileIs::Open,
+                    "the file is opened again with no engine ready, or no file kept"
+                );
+                self.engine.opening = true;
+            }
+            recovery::Effect::Lose { blamed } => {
+                assert!(
+                    self.file == FileIs::Open,
+                    "views lose their rows with no file open"
+                );
+                for view in 0..self.views.len() {
+                    if !self.open(view) {
+                        continue;
+                    }
+                    let blamed = (*blamed == Some(view as u32)).then(|| STOPPED.to_owned());
+                    let blames = blamed.is_some();
+                    let effects = self.send(view, Event::Lost { blamed });
+                    // The steps waiting wait on, their replies unchanged.
+                    assert!(
+                        blames || effects.iter().all(|effect| *effect == Effect::Forgotten),
+                        "a stop that blames nothing of view {view} did more than forget its \
+                         tables: {effects:?}"
+                    );
+                }
+            }
+            recovery::Effect::Restore => {
+                assert!(
+                    self.engine.takes() && self.file == FileIs::Open,
+                    "the views are restored before the file is open again"
+                );
+                for view in 0..self.views.len() {
+                    if self.open(view) {
+                        self.send(view, Event::Restored);
+                    }
+                }
+            }
+            recovery::Effect::Mark { .. } => {
+                assert!(
+                    self.file == FileIs::Open,
+                    "the log is marked with no file open"
+                );
+                self.mark();
+                self.tally.reached.marks += 1;
+            }
+            recovery::Effect::OpenAfresh => {
+                assert!(
+                    self.engine.up == Up::Ready && self.file == FileIs::Reading,
+                    "a file is opened afresh with no engine ready, or none in its first read"
+                );
+                self.tally.reached.afresh += 1;
+            }
+            recovery::Effect::Close { .. } => self.file_closes(FileIs::None),
+            recovery::Effect::Recovered { .. } => self.tally.reached.said_after += 1,
+        }
+    }
+
+    /// A stop's mark in the log: an entry of no view, with no way back.
+    pub(super) fn mark(&mut self) {
+        if self.gone {
+            return;
+        }
+        self.log.push(Logged {
+            reply: Reply::Mark,
+            state: None,
+            from: None,
+            rewritten: 0,
+        });
+        self.owner.push(NO_VIEW);
+        self.landed.push(true);
+    }
+
+    /// Every view closes with the file, and the log goes.
+    fn file_closes(&mut self, after: FileIs) {
+        for view in 0..self.views.len() {
+            if self.open(view) {
+                self.send(view, Event::Replaced);
+                self.table_dropped(view);
+            }
+        }
+        self.gone = true;
+        self.file = after;
+        self.engine.opening = false;
+        self.engine.file_in = None;
+    }
+
+    /// The visitor opens another file (`Reading`), or closes this one.
+    pub(super) fn replace(&mut self, after: FileIs) {
+        if after == FileIs::None && self.file == FileIs::None {
+            return;
+        }
+        self.file_closes(after);
+        self.recover(recovery::Event::Replaced, false);
+    }
+
+    /// The file's reopening ends: as it was, or not.
+    pub(super) fn reopened(&mut self, how: Do) {
+        if !std::mem::take(&mut self.engine.opening) || self.engine.up != Up::Ready {
+            return;
+        }
+        let event = match how {
+            Do::Reopened => {
+                self.engine.file_in = Some(self.engine.generation);
+                recovery::Event::Opened(shape(1000))
+            }
+            Do::Reshaped => recovery::Event::Opened(shape(999)),
+            Do::Changed => recovery::Event::Changed,
+            _ => recovery::Event::Unopened("it can't be read".into()),
+        };
+        self.recover(event, false);
+    }
+
+    /// The new engine is loaded and locked, or failed to.
+    pub(super) fn started(&mut self, ready: bool) {
+        if self.engine.up != Up::Loading {
+            return;
+        }
+        if ready {
+            self.engine.up = Up::Ready;
+            self.recover(recovery::Event::Ready, false);
+        } else {
+            self.engine.up = Up::Down;
+            self.recover(recovery::Event::Unstarted, false);
+        }
+    }
+
+    /// The first screen's Retry. Its button is there while the engine is
+    /// down and no recovery is offered or under way.
+    pub(super) fn retry(&mut self) {
+        let there = self.engine.up == Up::Down
+            && matches!(self.recovery.state(), State::Running | State::Closed(_));
+        self.recover(recovery::Event::Retry, false);
+        assert!(
+            !there || self.engine.up == Up::Loading,
+            "Retry did nothing: the engine is down, in {:?}",
+            self.recovery.state()
+        );
+    }
+
+    // The holder's part, as the workbench will have it.
+
+    /// A step, an arrow, `undo`, the way back, or "Try again" on a view
+    /// that is down is refused whole before its machine, with a line.
+    pub(super) fn refused_down(&mut self, view: usize) -> bool {
+        let down = self.views[view].machine.down();
+        if down {
+            self.views[view].waiting_said += 1;
+            self.tally.reached.refused += 1;
+        }
+        down
+    }
+
+    /// After every event: a view shown whose rows a task makes again has
+    /// its task queued, and once no view shown waits for rows the
+    /// recovery hears they're settled.
+    pub(super) fn holds(&mut self) {
+        let takes = self.engine.takes();
+        for view in &mut self.views {
+            let machine = &view.machine;
+            let again = !machine.is_closed()
+                && machine.making
+                && !machine.down()
+                && !machine.parked
+                && !view.task;
+            if again && takes {
+                view.task = true;
+                self.tally.reached.requeued += 1;
+            }
+        }
+        let settled = self
+            .views
+            .iter()
+            .all(|view| view.machine.parked || !view.machine.waits());
+        if matches!(self.recovery.state(), State::Restoring(_)) && settled {
+            self.recover(recovery::Event::Settled, false);
+        }
+    }
+
+    // What holds.
+
+    /// Beside each event of the recovery's: 3, 5, 7, 11, and 13.
+    fn recovery_held(
+        &self,
+        before: &State,
+        event: &recovery::Event,
+        effects: &[recovery::Effect],
+        restarts: bool,
+        open: bool,
+    ) {
+        let after = self.recovery.state();
+        let closed = matches!(after, State::Closed(_));
+        let marks = effects
+            .iter()
+            .filter(|effect| matches!(effect, recovery::Effect::Mark { .. }))
+            .count();
+        let mending = matches!(
+            before,
+            State::Starting(_) | State::Opening(_) | State::Restoring(_) | State::Restarting { .. }
+        );
+        let views_open = (0..self.views.len()).any(|view| self.open(view));
+        match event {
+            recovery::Event::Stopped { .. } => {
+                assert!(
+                    *after != State::Running,
+                    "a stop is said nowhere: from {before:?} the state is Running"
+                );
+                if mending && !restarts {
+                    assert!(
+                        closed && !views_open && self.file == FileIs::None,
+                        "a second stop during recovery doesn't end closed: from {before:?} to \
+                         {after:?}"
+                    );
+                }
+                if mending && restarts {
+                    assert!(
+                        !closed,
+                        "the visitor's own restart closed the file: from {before:?}"
+                    );
+                }
+                if open {
+                    assert!(
+                        marks == 1 || (closed && marks == 0),
+                        "a stop with a file open marks the log {marks} times"
+                    );
+                } else {
+                    assert!(marks == 0, "a stop with no file open marks the log");
+                }
+            }
+            _ => assert!(marks == 0, "the log is marked by no stop: {event:?}"),
+        }
+        match event {
+            recovery::Event::Restart => assert!(
+                !effects.is_empty() || before != after,
+                "Restart DuckDB did nothing in {before:?}"
+            ),
+            recovery::Event::ReadAgain if matches!(before, State::Stopped(_)) => assert!(
+                matches!(after, State::Starting(_)),
+                "Read it again did nothing"
+            ),
+            recovery::Event::Changed | recovery::Event::Opened(_)
+                if matches!(before, State::Opening(_)) =>
+            {
+                let same =
+                    matches!(event, recovery::Event::Opened(opened) if *opened == shape(1000));
+                assert!(
+                    same || (*after == State::Closed(Why::Changed) && !views_open),
+                    "a changed file is rebuilt over: {after:?}"
+                );
+            }
+            _ => {}
+        }
+        // From Closed, nothing opens the file again but the visitor.
+        if matches!(before, State::Closed(_)) {
+            let reopens = effects.iter().any(|effect| {
+                matches!(
+                    effect,
+                    recovery::Effect::OpenFile
+                        | recovery::Effect::OpenAfresh
+                        | recovery::Effect::Restore
+                        | recovery::Effect::Lose { .. }
+                )
+            });
+            assert!(
+                !reopens,
+                "from Closed, {event:?} reopens the file: {effects:?}"
+            );
+        }
+        // Back to Running by itself: the notice says what happened.
+        let back = matches!(before, State::Restoring(_) | State::Restarting { .. })
+            && *after == State::Running
+            && *event != recovery::Event::Replaced;
+        if back {
+            let said = effects
+                .iter()
+                .any(|effect| matches!(effect, recovery::Effect::Recovered { .. }));
+            assert!(said, "DuckDB is back and nothing says so: from {before:?}");
+        }
+        if matches!(after, State::Stopped(_)) && !matches!(before, State::Stopped(_)) {
+            assert!(self.slow, "a quick file's recovery is offered, not begun");
+        }
+    }
+
+    /// After every event: 2, 6, 8, and 12, as far as they're read from
+    /// where things are.
+    pub(super) fn agrees(&self) {
+        let state = self.recovery.state();
+        let down = self.recovery.down();
+        assert!(
+            (self.file == FileIs::Open) != self.gone,
+            "the log is gone with the file open, or kept with none"
+        );
+        assert!(
+            self.engine.up != Up::Down || *state != State::Running,
+            "the engine is down and the state is Running: nothing says so"
+        );
+        for (at, view) in self.views.iter().enumerate() {
+            let machine = &view.machine;
+            if machine.is_closed() {
+                continue;
+            }
+            assert!(
+                !matches!(state, State::Closed(_) | State::Restarting { .. }),
+                "view {at} is open in {state:?}"
+            );
+            assert!(
+                !machine.down() || down,
+                "view {at} says DuckDB is down, and the recovery doesn't: {state:?}"
+            );
+            if machine.unmade {
+                continue;
+            }
+            assert!(
+                machine.down() || !down,
+                "the recovery says DuckDB is down, and view {at} doesn't: {state:?}"
+            );
+            // A view with no table draws no rows, and says it waits or
+            // why it has none; one that draws rows has their table.
+            if view.drawn {
+                assert!(
+                    !machine.down() && !machine.forgot() && !machine.making,
+                    "view {at} draws rows with no table: down {}, forgot {}, making {}",
+                    machine.down(),
+                    machine.forgot(),
+                    machine.making
+                );
+            } else {
+                assert!(
+                    machine.down() || machine.waits() || machine.rest().is_some(),
+                    "view {at} draws no rows, and nothing says it waits for them"
+                );
+            }
+            assert!(
+                !view.task || machine.making,
+                "a task makes view {at}'s rows, and its machine doesn't wait for it"
+            );
+        }
+        for (id, job) in &self.jobs {
+            assert!(
+                job.ran != Ran::Running
+                    || (job.generation == self.engine.generation && self.engine.up == Up::Ready),
+                "job {} runs on an engine that's gone",
+                id.0
+            );
+        }
+    }
+
+    /// An effect names `job`: it is this engine's, and the engine is up.
+    pub(super) fn named(&self, view: usize, job: JobId, effect: &Effect) {
+        let Some(asked) = self.jobs.get(&job) else {
+            return;
+        };
+        assert!(
+            asked.generation == self.engine.generation && self.engine.up != Up::Down,
+            "view {view} names a table of an engine that's gone: job {} in {effect:?}",
+            job.0
+        );
+    }
+
+    /// A build starts: on an engine that takes it, and never the one that
+    /// was running when the engine stopped, unless the visitor asked.
+    pub(super) fn starts(&self, view: usize, makes: &Makes) {
+        assert!(
+            self.engine.takes(),
+            "view {view} starts a build while the engine is down, or before the file is open again"
+        );
+        if let Some(blamed) = &self.blamed {
+            assert!(
+                blamed.view != view || blamed.asked_again || blamed.makes != *makes,
+                "the build that was running when DuckDB stopped is run again unasked: view \
+                 {view}'s {makes:?}"
+            );
+        }
+    }
+
+    /// The visitor asked `view` for rows: a build it was blamed for may
+    /// be asked again.
+    pub(super) fn asked_again(&mut self, view: usize) {
+        if let Some(blamed) = self.blamed.as_mut().filter(|blamed| blamed.view == view) {
+            blamed.asked_again = true;
+        }
+    }
+
+    /// One step toward the engine up and the file back, with no further
+    /// stop: whether anything was left to do.
+    pub(super) fn mends(&mut self) -> bool {
+        let step = if self.engine.stopping {
+            Do::Heard
+        } else if self.engine.wedged {
+            Do::Restart
+        } else if matches!(self.recovery.state(), State::Stopped(_)) {
+            Do::ReadAgain
+        } else if self.engine.up == Up::Loading {
+            Do::Ready
+        } else if self.engine.opening {
+            Do::Reopened
+        } else {
+            return false;
+        };
+        self.apply(step);
+        true
+    }
+
+    /// At the drain: recovery ended, and the engine is where the state
+    /// says.
+    pub(super) fn mended(&self) {
+        let state = self.recovery.state();
+        assert!(
+            matches!(state, State::Running | State::Closed(_)),
+            "drained: recovery never ended: {state:?}"
+        );
+        assert!(
+            *state != State::Running || self.engine.up == Up::Ready,
+            "drained: Running, and the engine isn't ready"
+        );
+        assert!(
+            self.file != FileIs::Open || self.engine.takes(),
+            "drained: the file is open, and not in this engine"
+        );
+    }
+
+    // 1: a stop anywhere, against none.
+
+    /// Where everything ended, to compare a stop with none: what each
+    /// view's machine holds, its controller, its table, and a refusal's
+    /// line, and every entry of the log.
+    fn outcome(&self) -> String {
+        let mut outcome = String::new();
+        for (at, view) in self.views.iter().enumerate() {
+            if view.machine.is_closed() {
+                let _ = writeln!(outcome, "view {at}: closed");
+            } else {
+                let _ = writeln!(
+                    outcome,
+                    "view {at}: {:?}\n  controller {:?}\n  table {:?}, drawn {}\n  line {:?}",
+                    facts(&view.machine),
+                    view.controller,
+                    view.table,
+                    view.drawn,
+                    // "No row matches" is said again as rows built again
+                    // land, where a refusal since cleared had taken its
+                    // place: true of them either way.
+                    view.line.as_ref().filter(|line| refusal(line))
+                );
+            }
+        }
+        for (id, entry) in self.log.iter().enumerate() {
+            let _ = writeln!(outcome, "entry {id}: {entry:?}");
+        }
+        outcome
+    }
+
+    /// `events` up to their [`Do::Compared`], then the engine stopped
+    /// there (its view's build the one running), recovered, and drained,
+    /// ends where they end drained with no stop: the blamed build failed
+    /// in the stop's words in its place, and a mark in the log. Held where
+    /// the file is open and DuckDB running at the stop, and no view's
+    /// rows rest (a stop asks those again); and not of a blamed sort no
+    /// step asked, which a failure lands without and a stop can't.
+    /// Whether it was compared, and with a build blamed.
+    pub(super) fn recovered(events: &[Do]) -> (bool, bool) {
+        let Some(at) = events
+            .iter()
+            .position(|event| matches!(event, Do::Compared(_)))
+        else {
+            return (false, false);
+        };
+        let Do::Compared(blame) = events[at] else {
+            return (false, false);
+        };
+        let mut with = Self::new();
+        with.play(&events[..at]);
+        let steady = with.file == FileIs::Open
+            && *with.recovery.state() == State::Running
+            && with.engine.takes()
+            && with.engine.answers()
+            && !with.engine.stopping;
+        let rests = with
+            .views
+            .iter()
+            .any(|view| !view.machine.is_closed() && view.machine.rest().is_some());
+        if !steady || rests {
+            return (false, false);
+        }
+        let blame = blame.filter(|&view| {
+            with.open(view) && (with.views[view].machine.job().is_some() || with.views[view].task)
+        });
+        let mut without = Self::new();
+        without.play(&events[..at]);
+        if let Some(view) = blame {
+            let kept = without.tally.couldnt_keep_sort;
+            without.apply(Do::Blamed(view));
+            if without.tally.couldnt_keep_sort != kept {
+                return (false, false);
+            }
+        }
+        without.apply(Do::Note);
+        without.drain();
+        with.apply(Do::Stop(blame));
+        with.drain();
+        let (with, without) = (with.outcome(), without.outcome());
+        if with != without {
+            // Only the lines that differ: a machine's is long.
+            let mut differ = String::new();
+            for (with, without) in with.lines().zip(without.lines()) {
+                if with != without {
+                    let _ = writeln!(differ, "with the stop\n{with}\nwithout\n{without}");
+                }
+            }
+            let (with, without) = (with.lines().count(), without.lines().count());
+            panic!(
+                "stopped and recovered, a view ends elsewhere: {with} lines with the stop, \
+                 {without} without\n{differ}"
+            );
+        }
+        (true, blame.is_some())
+    }
+}

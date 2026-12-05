@@ -4,7 +4,9 @@
 //!
 //! First the ten cases the research traced, in its order; then each cell
 //! decided at the design session (`docs/DECISIONS.md`, "Scope",
-//! 2026-12-04); last, the recovery's cells that do nothing.
+//! 2026-12-04); the recovery's cells that do nothing; last, what the
+//! model test found once its engine could stop
+//! (`rows/model/recovering.rs`), each shortened to its fewest events.
 
 use super::*;
 use crate::recovery::{self, File, Opened, Recovery, SLOW_OPEN_MS, Shape, State, Why};
@@ -375,12 +377,20 @@ fn case_7_a_second_stop_during_any_step_of_recovery_closes_the_file() {
             (steps, &before),
             (0, State::Starting(_)) | (1, State::Opening(_)) | (2, State::Restoring(_))
         ));
-        assert_eq!(
-            bench.stop(Some(0)),
-            [recovery::Effect::Close { why: Why::Twice }],
-            "from {before:?}"
-        );
+        // From Restoring the views are back on the engine that stopped:
+        // they forget its tables first, so the close names none of them.
+        let close = recovery::Effect::Close { why: Why::Twice };
+        let lose = recovery::Effect::Lose { blamed: None };
+        let closes = if steps == 2 {
+            vec![lose, close]
+        } else {
+            vec![close]
+        };
+        assert_eq!(bench.stop(Some(0)), closes, "from {before:?}");
         assert_eq!(bench.closed(), Some(&Why::Twice));
+        let view = &mut bench.views[0];
+        assert!(view.running.is_empty() && view.tables.is_empty());
+        assert!(view.send(Event::Replaced).is_empty());
         // Nothing opens the file again but the visitor: Retry starts
         // DuckDB alone.
         assert_eq!(
@@ -419,7 +429,9 @@ fn case_8_a_restart_by_hand_blames_nothing() {
             recovery::Effect::Retry,
         ]
     );
-    assert!(bench.views[0].says(sort, Said::Counting));
+    // Both wait on, their replies unchanged: the sort's rows keep their
+    // count.
+    assert!(bench.views[0].counted(sort, None));
     assert!(bench.views[1].says(filter_step, Said::Counting));
 
     bench.back();
@@ -1012,7 +1024,6 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
             vec![
                 E::ReadAgain,
                 E::Ready,
-                E::Unstarted,
                 E::Opened(shape(100)),
                 E::Changed,
                 E::Unopened(FULL.into()),
@@ -1099,4 +1110,300 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
             assert_eq!(*recovery.state(), state, "{event:?} in {state:?}");
         }
     }
+}
+
+// What the model test found (`rows/model/recovering.rs`), each shortened
+// to its fewest events.
+
+#[test]
+fn a_step_waiting_on_its_sorts_copy_keeps_its_count_through_a_stop() {
+    let mut view = World::file();
+    let sort = view.step(rows(&[], Some("s")));
+    assert!(view.counted(sort, None));
+    let mut bench = Bench::new(vec![view]);
+    // Blamed for nothing, its reply doesn't change: down, back, landed.
+    bench.stop(None);
+    assert!(bench.views[0].counted(sort, None));
+    bench.back();
+    assert!(bench.views[0].counted(sort, None));
+    bench.views[0].copy_in();
+    assert!(bench.views[0].counted(sort, None));
+    assert_eq!(bench.views[0].table, rows(&[], Some("s")));
+}
+
+#[test]
+fn a_going_back_refused_is_still_the_one_rewritten_after_its_rows_are_built_again() {
+    let mut view = World::two_filters_landed();
+    let a = view.undo().expect("an entry to go back to");
+    view.fail(FULL);
+    let step = view.current.expect("the refusal's step");
+    let mut bench = Bench::new(vec![view]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    view.index_in(5);
+    assert_eq!(view.table, rows(&["A", "B"], None));
+
+    // The same going back, refused again from that step: rewritten.
+    let entries = view.log.len();
+    view.back(a);
+    view.fail(FULL);
+    assert_eq!(view.log.len(), entries);
+    assert_eq!(view.current, Some(step));
+    assert_eq!(view.log[step as usize].rewritten, 1);
+}
+
+#[test]
+fn a_stop_pressed_while_duckdb_is_down_with_nothing_waiting_does_nothing() {
+    let mut bench = Bench::new(vec![World::sorted()]);
+    bench.stop(None);
+    let view = &mut bench.views[0];
+    let before = (view.log.clone(), view.controller.clone());
+    assert_eq!(view.machine.sort_step(), None);
+    assert!(view.send(Event::StopSort { refused: None }).is_empty());
+    assert!(view.send(Event::StopBuild { refused: None }).is_empty());
+    assert_eq!((view.log.clone(), view.controller.clone()), before);
+    assert_eq!(view.machine.rest(), None);
+    // Back, its sort is built again as it was.
+    bench.back();
+    bench.views[0].copy_in();
+    assert_eq!(bench.views[0].table, rows(&[], Some("s")));
+}
+
+#[test]
+fn a_second_stop_of_the_build_while_down_meets_only_a_step_that_changed_no_rows() {
+    let mut view = World::file();
+    let filter_step = view.step(rows(&["A"], None));
+    let hide = view.step(rows(&["A"], None));
+    let mut bench = Bench::new(vec![view]);
+    bench.stop(None);
+    let view = &mut bench.views[0];
+    view.send(Event::StopBuild { refused: None });
+    assert!(view.stopped(filter_step));
+    let log = view.log.clone();
+    assert!(view.send(Event::StopBuild { refused: None }).is_empty());
+    assert_eq!(view.log, log);
+    // Back, every row lands at once, and the hide is counted over it.
+    bench.back();
+    assert!(bench.views[0].drawn);
+    assert!(bench.views[0].counted(hide, None));
+}
+
+/// The file's view shown, and a second view parked, the engine stopped
+/// and back: Running again, the second view not yet built again.
+fn back_with_a_view_parked(mut parked: World) -> Bench {
+    parked.send(Event::Parked);
+    let mut bench = Bench::new(vec![World::file(), parked]);
+    bench.restarted();
+    bench.send(recovery::Event::Settled);
+    assert_eq!(*bench.recovery.state(), State::Running);
+    assert!(bench.views[1].machine.forgot() && bench.views[1].running.is_empty());
+    bench
+}
+
+#[test]
+fn a_rebuild_that_was_running_when_duckdb_stopped_again_rests() {
+    // Its index.
+    let mut bench = back_with_a_view_parked(filtered());
+    bench.views[1].send(Event::Shown);
+    assert_eq!(bench.views[1].building(), Some(vec![filter("A")]));
+    bench.stop(Some(1));
+    let started = bench.views[1].started.len();
+    bench.back();
+    let view = &mut bench.views[1];
+    // What was running is not run again: where the task was says why.
+    assert_eq!(view.machine.rest(), Some(&Rest::Failed(STOPPED.into())));
+    assert_eq!(view.started.len(), started);
+    assert!(view.line.is_none() && !view.drawn);
+    view.send(Event::TryAgain);
+    view.index_in(10);
+    assert_eq!(view.table, rows(&["A"], None));
+
+    // Their sort's copy, with nothing else asked.
+    let mut bench = back_with_a_view_parked(filtered_and_sorted());
+    bench.views[1].send(Event::Shown);
+    bench.views[1].index_in(10);
+    bench.stop(Some(1));
+    let started = bench.views[1].started.len();
+    bench.back();
+    let view = &mut bench.views[1];
+    assert_eq!(view.machine.rest(), Some(&Rest::Failed(STOPPED.into())));
+    assert_eq!(view.started.len(), started);
+    assert!(view.line.is_none());
+    assert_eq!(view.controller, rows(&["A"], Some("s")));
+}
+
+#[test]
+fn an_engine_that_wont_start_with_no_recovery_under_way_closes_nothing_and_leaves_retry() {
+    // The page's first start.
+    let mut page = Recovery::new();
+    assert!(page.handle(recovery::Event::Unstarted).is_empty());
+    assert_eq!(*page.state(), State::Closed(Why::Unstarted));
+    assert_eq!(
+        page.handle(recovery::Event::Retry),
+        [recovery::Effect::Retry]
+    );
+    assert!(page.handle(recovery::Event::Ready).is_empty());
+    assert_eq!(*page.state(), State::Running);
+
+    // Started for another file as a recovery was given up: Restart has
+    // an engine that is down to start, and stops none.
+    let mut bench = Bench::slow(vec![filtered()]);
+    bench.stop(None);
+    assert_eq!(
+        bench.send(recovery::Event::Replaced),
+        [recovery::Effect::Retry]
+    );
+    assert!(bench.send(recovery::Event::Unstarted).is_empty());
+    assert_eq!(bench.closed(), Some(&Why::Unstarted));
+    assert_eq!(
+        bench.send(recovery::Event::Restart),
+        [recovery::Effect::Retry]
+    );
+    assert_eq!(*bench.recovery.state(), State::Restarting { reopen: false });
+}
+
+#[test]
+fn a_stop_over_every_row_of_the_file_stops_the_steps_and_never_rests_them() {
+    let mut view = World::file();
+    let both = view.step(rows(&["A"], Some("s")));
+    let mut bench = Bench::new(vec![view]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    let clear = view.step(rows(&[], Some("s")));
+    view.send(Event::StopBuild { refused: None });
+    assert!(view.stopped(both) && view.stopped(clear));
+    // Every row needs no build: it lands, and nothing waits for a press.
+    assert_eq!(view.machine.rest(), None);
+    assert!(view.drawn && view.running.is_empty());
+    assert_eq!(view.table, Rows::default());
+    assert_eq!(view.machine.stage(), Stage::AtRest);
+}
+
+#[test]
+fn a_rebuilds_sort_refused_under_a_step_that_changed_no_rows_lands_them_unsorted_once() {
+    let mut view = World::file();
+    view.step(rows(&[], Some("t")));
+    view.copy_in();
+    let more = view.step(rows(&["A"], Some("t")));
+    let hide = view.step(rows(&["A"], Some("t")));
+    let mut bench = Bench::new(vec![view]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    view.fail(FULL);
+    assert_eq!(*view.reply(more), Reply::Ended(End::Failed(FULL.into())));
+    // The rows that were on screen are built again: their sort's copy,
+    // refused. No going back asked it, and it is not asked again.
+    let started = view.started.len();
+    view.fail(FULL);
+    assert_eq!(view.started.len(), started);
+    assert!(view.running.is_empty() && view.drawn);
+    assert_eq!(view.table, Rows::default());
+    assert!(matches!(
+        view.log.last().map(|entry| &entry.reply),
+        Some(Reply::Added(Added::CouldntKeepSort { .. }))
+    ));
+    assert!(view.counted(hide, None));
+    assert_eq!(view.machine.stage(), Stage::AtRest);
+}
+
+#[test]
+fn a_sorts_stop_over_rows_to_be_built_again_ends_what_waits_while_down() {
+    let mut bench = Bench::new(vec![World::sorted()]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    let more = view.step(rows(&["B"], Some("s")));
+    let clear = view.step(rows(&[], Some("s")));
+    // Stopped again, by the visitor's own restart.
+    bench.send(recovery::Event::Restart);
+    bench.stop(None);
+    let view = &mut bench.views[0];
+    assert!(view.machine.down());
+    // The build's: the steps end, and the rows' own sort stays theirs.
+    assert_eq!(view.stop_sort(), None);
+    assert!(view.stopped(more) && view.stopped(clear));
+    assert_eq!(view.controller, rows(&[], Some("s")));
+    assert_eq!(view.current, Some(1));
+    assert_eq!(view.machine.rest(), None);
+    bench.back();
+    bench.views[0].copy_in();
+    assert_eq!(bench.views[0].table, rows(&[], Some("s")));
+}
+
+#[test]
+fn rows_that_cant_be_built_again_rest_only_while_nothing_else_is_asked() {
+    let mut view = World::two_filters_landed();
+    view.undo().expect("an entry to go back to");
+    let mut bench = Bench::new(vec![view]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    assert_eq!(view.building(), Some(vec![filter("A")]));
+    // A step asks the rows that were on screen, and their index is
+    // refused: the going back under it asks other rows, which are built.
+    let again = view.step(rows(&["A", "B"], None));
+    view.fail(FULL);
+    assert_eq!(*view.reply(again), Reply::Ended(End::Failed(FULL.into())));
+    assert_eq!(view.machine.rest(), None);
+    assert_eq!(view.building(), Some(vec![filter("A")]));
+    view.index_in(10);
+    assert!(view.drawn && !view.machine.forgot());
+    assert_eq!(view.table, rows(&["A"], None));
+}
+
+#[test]
+fn an_arrows_sort_goes_with_rows_that_cant_be_built_again() {
+    // Pressed while they're built again.
+    let mut bench = Bench::new(vec![filtered_and_sorted()]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    view.send(Event::Arrow {
+        sort: None,
+        pressed: true,
+    });
+    view.fail(FULL);
+    assert_eq!(view.machine.rest(), Some(&Rest::Failed(FULL.into())));
+    assert_eq!(view.controller, rows(&["A"], Some("s")));
+    assert!(view.running.is_empty() && !view.machine.arrow());
+
+    // Carried by a step that changed no rows: kept over them as they
+    // were.
+    let mut bench = Bench::new(vec![filtered_and_sorted()]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    view.send(Event::Arrow {
+        sort: None,
+        pressed: true,
+    });
+    let hide = view.step(rows(&["A"], None));
+    view.fail(FULL);
+    assert_eq!(view.machine.rest(), Some(&Rest::Failed(FULL.into())));
+    assert_eq!(view.log[hide as usize].state, Some(rows(&["A"], Some("s"))));
+    assert_eq!(view.controller, rows(&["A"], Some("s")));
+    assert!(view.counted(hide, Some(10)) && view.running.is_empty());
+}
+
+#[test]
+fn a_blamed_copy_fails_as_it_would_have_over_rows_that_had_their_table() {
+    // A sort step taken after an arrow's press of the same sort: its
+    // copy's failure is read as it is with no stop, the rows not yet
+    // marked without a table.
+    let stopped = |blamed: bool| {
+        let mut view = World::file();
+        view.send(Event::Arrow {
+            sort: Some(by("t")),
+            pressed: true,
+        });
+        view.step(rows(&[], Some("t")));
+        if blamed {
+            let mut bench = Bench::new(vec![view]);
+            bench.stop(Some(0));
+            bench.views.remove(0)
+        } else {
+            view.fail(STOPPED);
+            view
+        }
+    };
+    let (with, without) = (stopped(true), stopped(false));
+    assert_eq!(with.log, without.log);
+    assert_eq!(with.controller, without.controller);
+    assert_eq!(with.line, without.line);
 }

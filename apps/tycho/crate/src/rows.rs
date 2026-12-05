@@ -46,7 +46,9 @@
 //!   pending as a land does: each entry whose filters are those shown is
 //!   counted, every other "Not counted" for good, and none waits on.
 //! - **A filter's build failed or was refused:** the waiting steps that asked
-//!   its filters end, failed with the reason; a view it opened closes.
+//!   its filters end, failed with the reason; a view it opened closes. A
+//!   going back under them that asked the same filters is refused with
+//!   them (its step below), never asked once more.
 //! - **Rows whose sort can't be had come without it,** whenever the refusal
 //!   comes: the rows land unsorted, their steps counted, and losing a sort
 //!   an earlier step or the view's opening set adds "Couldn't keep the
@@ -56,7 +58,10 @@
 //!   changed of the filters too (what it added goes, what it cleared comes
 //!   back), keeping their own, and what the entry left current asks is
 //!   asked again: a duplicate whose own sort is refused goes back to its
-//!   opening's.
+//!   opening's. Where an earlier waiting step asked the same sort over
+//!   the same rows, the copy refused is its own too, and it is answered
+//!   the same way at once: a build refused is never asked once more by
+//!   the step under the one it ended.
 //! - **Stop of the build** ends every waiting step, stopped; nothing is built
 //!   again. A view still counting its first rows closes.
 //! - **Stop of the sort:** the step that set it is said stopped, those after
@@ -114,7 +119,10 @@
 //!   arrow's sort goes, a task's view is `Unmade`), but nothing lands
 //!   until `Restored`, and where a refused sort would bring the rows
 //!   without it, the steps that asked the rows end in its place: the view
-//!   is what it was, less the step that was running.
+//!   is what it was, less the step that was running. Where the build
+//!   running was of rows being built again after an earlier stop (their
+//!   index, or their sort's copy with nothing else asked), they rest, as
+//!   where it fails (below): what was running is not run again.
 //! - **While `down`** nothing is built and nothing lands. A step, an
 //!   arrow, `undo`, the way back, and "Try again" are refused whole by the
 //!   holder first; here each is defined as nothing. So are `Made` and
@@ -122,8 +130,11 @@
 //!   `Restored` with no `Lost` before it. A task's answer names no job,
 //!   so only the holder can tell an old engine's from the new one's: it
 //!   forgets every task at the stop, and sends none of their answers,
-//!   then or after `Restored`. A Stop ends what waits, as ever;
-//!   parked, shown, and closed are as ever, and a close drops nothing.
+//!   then or after `Restored`. A Stop ends what waits, as ever, and
+//!   where nothing is asked beyond the rows that were on screen (no step
+//!   waits but ones that changed none) it does nothing: they aren't being
+//!   built yet. Parked, shown, and closed are
+//!   as ever, and a close drops nothing.
 //! - **The engine and the file are back** (`Restored`): the plan runs, by
 //!   the rules it has. Every row of the file lands at once, parked or not
 //!   (nothing is built for it); rows that need a table have their index,
@@ -710,9 +721,24 @@ impl Machine {
         self.forgot
     }
 
-    /// Why the rows couldn't be built again, while nothing is asked.
+    /// Why the rows couldn't be built again, while nothing is asked
+    /// beyond them. Kept while a failure's fallback asks other rows (a
+    /// going back under the step that failed with them): if those can't
+    /// be had either, these aren't asked again.
     pub fn rest(&self) -> Option<&Rest> {
-        self.rest.as_ref()
+        self.rest.as_ref().filter(|_| self.over_again())
+    }
+
+    /// The view's rows are still to come: a build is out for them, or
+    /// will be once it's shown, or a task makes them. Never while they
+    /// rest ([`Machine::rest`]) or its task made none. The file's recovery
+    /// is over once the shown view's don't
+    /// (`crate::recovery::Event::Settled`).
+    pub fn waits(&self) -> bool {
+        !self.closed
+            && !self.unmade
+            && self.rest().is_none()
+            && (self.making || self.stage() != Stage::AtRest)
     }
 
     /// The rows on screen are ones the view chose, with a table or not.
@@ -720,9 +746,27 @@ impl Machine {
         !self.unbuilt || self.forgot
     }
 
-    /// The rows that were on screen are what's being built.
+    /// Nothing is asked beyond the rows that were on screen, which have
+    /// no table since the engine stopped: a step waiting is a later one
+    /// over them.
+    fn over_again(&self) -> bool {
+        self.forgot && self.asked == self.shown
+    }
+
+    /// No step waits but later ones, which changed no rows.
+    fn only_later_wait(&self) -> bool {
+        self.waiting()
+            .into_iter()
+            .all(|index| self.pending[index].came == Came::Later)
+    }
+
+    /// The rows that were on screen are what's being built. Every row of
+    /// the file needs no build: a Stop over those stops only what a step
+    /// asked, and they land.
     fn rebuilding(&self) -> bool {
-        self.forgot && !self.down && self.asked.filters == self.shown.filters
+        let every_row =
+            self.shown.filters.is_empty() && self.shown.sort.is_none() && !self.conditioned;
+        self.forgot && !self.down && self.asked.filters == self.shown.filters && !every_row
     }
 
     /// The rows the table draws.
@@ -945,6 +989,20 @@ impl Machine {
         {
             return out;
         }
+        // A Stop while the engine is down ends what waits. Where nothing
+        // is asked beyond the rows that were on screen, nothing waits:
+        // they aren't being built yet.
+        if self.down
+            && self.forgot
+            && self.asked == self.shown
+            && self.only_later_wait()
+            && matches!(
+                event,
+                Event::StopBuild { .. } | Event::StopSort { .. } | Event::StopFilter { .. }
+            )
+        {
+            return out;
+        }
         if self.closed {
             // Only a late answer is left to hear: what it made goes.
             if let Event::IndexIn { job, .. } | Event::CopyIn { job } = event {
@@ -960,7 +1018,7 @@ impl Machine {
             Event::StopBuild { .. } => matches!(self.stage(), Stage::Index | Stage::RowsCopy),
             Event::StopSort { .. } => matches!(self.stage(), Stage::RowsCopy | Stage::SortCopy),
             Event::StopFilter { filter, .. } => self.filter_waits(filter),
-            Event::TryAgain => self.rest.is_some(),
+            Event::TryAgain => self.rest().is_some(),
             _ => false,
         };
         if acted && !self.parked {
@@ -984,9 +1042,11 @@ impl Machine {
             }
             Event::StopSort { refused } => {
                 if matches!(self.stage(), Stage::RowsCopy | Stage::SortCopy) {
-                    // Over rows being built again, it is the build's.
-                    let rebuilt = self.rebuilding() && self.asked == self.shown;
-                    if rebuilt {
+                    // Over rows to be built again, it is the build's: they
+                    // rest once DuckDB is back, and while it is down the
+                    // steps waiting end.
+                    let rebuilt = self.over_again() && self.asked.sort.is_some();
+                    if rebuilt && self.rebuilding() {
                         self.rest = Some(Rest::Stopped);
                     }
                     match refused {
@@ -1034,7 +1094,8 @@ impl Machine {
                 }
             }
             Event::TryAgain => {
-                if self.rest.take().is_some() {
+                if self.rest().is_some() {
+                    self.rest = None;
                     self.plan(&mut out);
                 }
             }
@@ -1263,6 +1324,8 @@ impl Machine {
         }
         out.push(Effect::Forgotten);
         let job = self.job.take();
+        // The rows that were on screen were already to be built again.
+        let again = self.forgot;
         self.in_hand = None;
         self.rest = None;
         self.down = true;
@@ -1278,15 +1341,47 @@ impl Machine {
         }
         // Rows chosen have no table now. A task's own rows it makes again,
         // and lands itself; any others are built over them.
-        if !self.unbuilt {
+        // (Marked after the build that was running is answered: it fails
+        // as it would have over rows that had their table.)
+        let forgets = (!self.unbuilt).then(|| {
             let plain = self.shown.filters.is_empty() && self.shown.sort.is_none();
-            self.forgot = !(self.task_made && plain);
-            self.unbuilt = self.forgot;
-        }
+            !(self.task_made && plain)
+        });
         self.making = self.task_made;
+        self.blame(blamed, job, again, out);
+        if let Some(forgot) = forgets {
+            self.forgot = forgot;
+            self.unbuilt = forgot;
+        }
+    }
+
+    /// The build that was running when the engine stopped fails, in the
+    /// stop's words. `again`: the rows on screen were already to be built
+    /// again.
+    fn blame(
+        &mut self,
+        blamed: Option<String>,
+        job: Option<Job>,
+        again: bool,
+        out: &mut Vec<Effect>,
+    ) {
         if let (Some(why), Some(job)) = (blamed, job) {
+            // Their own build was the one running: it isn't run again, so
+            // they rest, as where it fails.
+            let theirs = again
+                && job.filters == self.shown.filters
+                && match &job.build {
+                    Build::Index => true,
+                    Build::Copy { sort, .. } => Some(sort) == self.shown.sort.as_ref(),
+                };
+            if theirs {
+                self.rest = Some(Rest::Failed(why.clone()));
+            }
             match job.build {
                 Build::Index => self.index_failed(job.filters, why, out),
+                // Nothing asked beyond them: where they rest says why.
+                Build::Copy { .. }
+                    if theirs && self.asked == self.shown && self.only_later_wait() => {}
                 Build::Copy { over, .. } => self.sort_failed(over, why, out),
             }
         }
@@ -1309,7 +1404,7 @@ impl Machine {
         }
         // The engine is down, or the rows couldn't be built again and the
         // visitor hasn't asked since: nothing is built, nothing lands.
-        if self.down || self.rest.is_some() {
+        if self.down || self.rest().is_some() {
             return;
         }
         // 1. What's asked is what's shown: nothing is built.
@@ -1390,7 +1485,11 @@ impl Machine {
     /// good.
     fn land(&mut self, copy: Option<JobId>, out: &mut Vec<Effect>) {
         self.job = None;
-        self.refusal = None;
+        // Rows built again are the rows that were on screen: a going back
+        // refused from them is still the one to rewrite.
+        if !(self.forgot && self.asked == self.shown) {
+            self.refusal = None;
+        }
         let (from, count) = if self.settled() {
             self.drop_in_hand(out);
             (RowsFrom::OnScreen, self.count)
@@ -1404,6 +1503,7 @@ impl Machine {
         self.count = count;
         self.unbuilt = false;
         self.forgot = false;
+        self.rest = None;
         // At once, parked or not: a table not drawn changes nothing a
         // visitor sees, and the tables these rows replace go now.
         out.push(Effect::TableTakes {
@@ -1493,10 +1593,23 @@ impl Machine {
             self.close(out);
             return;
         }
-        // Rows being built again, nothing waiting on them: where the task
-        // was says why ([`Machine::rest`]).
-        if waiting.is_empty() && self.rest.is_some() {
-            return;
+        // Rows being built again, nothing asked beyond them: where the
+        // task was says why ([`Machine::rest`]), and a later step over
+        // them keeps their count.
+        if self.rest.is_some() && waiting.iter().all(|(_, came)| *came == Came::Later) {
+            // An arrow's sort pressed over them goes with them, never had.
+            if std::mem::take(&mut self.arrow) {
+                self.asked = self.logged.clone();
+                out.push(Effect::Controller {
+                    rows: self.asked.clone(),
+                    back_to: None,
+                });
+            }
+            // A later step that carried an arrow's sort asks them under
+            // it: answered below, kept over the rows as they were.
+            if self.asked == self.shown {
+                return;
+            }
         }
         if !sort {
             self.notice(Notice::CouldntFilter(why.clone()), out);
@@ -1506,10 +1619,23 @@ impl Machine {
         if (back || self.lone_later().is_some()) && !own {
             self.back_refused(why, out);
         } else {
+            // A later step is kept over the rows on screen; where none
+            // are chosen yet (every group's rows before their index),
+            // over the rows the first step that failed was taken from:
+            // kept over rows nobody chose, it would ask the same index
+            // again for as long as it's refused.
+            let over = if self.chosen() {
+                self.shown.clone()
+            } else {
+                let first = waiting.iter().rev().find(|(_, came)| *came == Came::Own);
+                first
+                    .and_then(|(id, _)| self.pending.iter().find(|entry| entry.id == *id))
+                    .map_or_else(|| self.shown.clone(), |entry| entry.before.clone())
+            };
             for &(id, came) in &waiting {
                 match came {
                     Came::Own => self.end(id, End::Failed(why.clone()), out),
-                    Came::Later => self.rebase(id, self.shown.clone(), out),
+                    Came::Later => self.rebase(id, over.clone(), out),
                     Came::Back | Came::Opened => {}
                 }
             }
@@ -1520,6 +1646,11 @@ impl Machine {
                 return;
             }
             self.follow(out);
+            // A going back under them asked these filters too: it is
+            // refused with them, never asked once more.
+            if back {
+                self.back_refused(why, out);
+            }
         }
         self.plan(out);
     }
@@ -1530,9 +1661,15 @@ impl Machine {
     /// land without it and a step says the sort couldn't be kept.
     fn sort_failed(&mut self, over: Over, why: String, out: &mut Vec<Effect>) {
         self.notice(Notice::CouldntSort(why.clone()), out);
+        self.sort_gone(over, why, out);
+    }
+
+    /// [`Machine::sort_failed`], its line said.
+    fn sort_gone(&mut self, over: Over, why: String, out: &mut Vec<Effect>) {
         let Some(sort) = self.asked.sort.clone() else {
             return self.plan(out);
         };
+        let filters = self.asked.filters.clone();
         // An arrow's: no step asked it, so the sort the steps asked is
         // asked in its place.
         if std::mem::take(&mut self.arrow) {
@@ -1577,8 +1714,22 @@ impl Machine {
                 for (entry, rows) in after {
                     self.rebase(entry, rows, out);
                 }
-                self.end(id, End::Failed(why), out);
+                self.end(id, End::Failed(why.clone()), out);
                 self.follow(out);
+                // An earlier step asked the same copy (this one set the
+                // sort again over an arrow's): it is refused with it,
+                // never asked once more.
+                let same = self.asked.sort.as_ref() == Some(&sort)
+                    && self.asked.filters == filters
+                    && self.stage() != Stage::AtRest;
+                if same {
+                    let over = if self.settled() {
+                        Over::OnScreen
+                    } else {
+                        Over::ToCome
+                    };
+                    return self.sort_gone(over, why, out);
+                }
                 self.plan(out);
             }
             // The rows on screen keep a sort of their own, which stays;
@@ -1763,7 +1914,10 @@ impl Machine {
         // going back's build, or later steps' whose going back was left
         // behind), or the entry left current isn't the rows on screen: a
         // step says the going back stopped.
-        let stayed = (!own && !waiting.is_empty()) || self.logged != self.shown;
+        // Never of rows being built again: a later step over them went
+        // nowhere, and they rest saying they were stopped.
+        let stayed =
+            (!own && !waiting.is_empty() && !self.over_again()) || self.logged != self.shown;
         self.arrow = false;
         self.logged = self.shown.clone();
         self.follow(out);
@@ -1807,6 +1961,13 @@ impl Machine {
             .map(|&index| &self.pending[index])
             .map(|entry| (entry.id, entry.came, entry.sorts, entry.rows.sort.clone()))
             .collect();
+        // Each step's rows are the ones on screen, and the sort stopped is
+        // the one they have: they keep it, nothing being built for it.
+        let has_it = self.chosen() && self.shown.sort.as_ref() == Some(&sort);
+        let on_screen_rows: Vec<bool> = waiting
+            .iter()
+            .map(|&index| has_it && self.pending[index].rows.filters == self.shown.filters)
+            .collect();
         // The sort stopped is the one gone back to, and every step since
         // set a sort: ending those would leave the entry gone back to
         // current, its sort asked again. The going back stops whole.
@@ -1835,28 +1996,32 @@ impl Machine {
         if kept_over {
             return self.stop_build(out);
         }
-        // The sort the first of them started from. The one stopped is
-        // never it: the sort the rows on screen have comes in its place,
-        // or none where that's the one stopped.
+        // The sort the first of them started from. Over rows to come the
+        // one stopped is never it: the sort the rows on screen have comes
+        // in its place, or none where that's the one stopped.
         let on_screen = self.shown.sort.clone().filter(|shown| *shown != sort);
-        let unless_stopped = |before: Option<SortView>| match before {
-            Some(before) if before == sort => on_screen.clone(),
-            before => before,
+        let unless_stopped = |before: &Option<SortView>, on_screen_rows: bool| match before {
+            Some(before) if *before == sort && !on_screen_rows => on_screen.clone(),
+            before => before.clone(),
         };
         let mut now = match waiting.first().map(|&index| &self.pending[index]) {
-            Some(first) if first.came == Came::Back => unless_stopped(first.rows.sort.clone()),
+            Some(first) if first.came == Came::Back => first.rows.sort.clone(),
             Some(first) if first.came == Came::Opened => on_screen.clone(),
-            Some(first) => unless_stopped(first.before.sort.clone()),
+            Some(first) => first.before.sort.clone(),
             None => on_screen.clone(),
         };
-        for (id, came, sorts, asked) in steps {
+        for ((id, came, sorts, asked), on_screen_rows) in steps.into_iter().zip(on_screen_rows) {
             match came {
-                Came::Back => now = unless_stopped(asked),
+                Came::Back => now = asked,
                 Came::Own if sorts && asked.is_some() => self.end(id, End::Stopped, out),
                 // A sort cleared stays cleared.
                 Came::Own if sorts => now = None,
-                _ if asked != now => self.resort(id, now.clone(), out),
-                _ => {}
+                _ => {
+                    let keeps = unless_stopped(&now, on_screen_rows);
+                    if asked != keeps {
+                        self.resort(id, keeps, out);
+                    }
+                }
             }
         }
         if waiting.is_empty() {
@@ -1956,6 +2121,12 @@ impl Machine {
     /// the going back they waited behind was left behind by the way back
     /// elsewhere, so their build is this going back's. Its id.
     fn lone_later(&self) -> Option<EntryId> {
+        // Over rows being built again a later step waits for those rows
+        // (under another sort, where it carries an arrow's): no going
+        // back asked them.
+        if self.forgot && self.asked.filters == self.shown.filters {
+            return None;
+        }
         let chain = self.waiting();
         let lone = chain
             .iter()
@@ -2107,7 +2278,8 @@ impl Machine {
     /// not counted where they aren't the ones asked. One that came back
     /// keeps the reply it has.
     fn say(&mut self, out: &mut Vec<Effect>) {
-        let settled = self.settled();
+        // Rows that lost their table with the engine keep their count.
+        let settled = self.asked.filters == self.shown.filters && self.chosen();
         let on_screen = self.on_screen();
         for entry in &mut self.pending {
             if entry.came == Came::Back || entry.quiet {

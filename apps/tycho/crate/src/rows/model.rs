@@ -8,14 +8,22 @@
 //! shortened by deleting its events one at a time while it still fails
 //! ([`shorten`]), and printed as a test to paste below ([`pasted`]).
 //!
-//! Three things are held of every sequence:
+//! The engine can stop at any event, and the file's recovery
+//! (`crate::recovery`) sits above the views' machines: what the fake
+//! engine does then, and what must hold of it, is `model/recovering.rs`.
+//!
+//! Four things are held of every sequence:
 //!
 //! - [`Model::always`]: the invariants after every event, and after a
-//!   drain (every view shown, every job out landed) everything at rest;
+//!   drain (the engine up and the file back, every view shown, every job
+//!   out landed) everything at rest;
 //! - [`Model::parked`]: a view parked and shown again around any stretch
 //!   of it ends where it would have without;
 //! - [`Model::undone`]: `undo` pressed again and again goes to an earlier
-//!   entry each time and says no going back refused twice.
+//!   entry each time and says no going back refused twice;
+//! - [`Model::recovered`]: the engine stopped anywhere in it and
+//!   recovered ends where the same events end with no stop, less the
+//!   build that was running.
 //!
 //! `cargo test -p tycho rows::model` runs [`COUNT`] seeds from 1;
 //! `ROWS_MODEL_SEED` and `ROWS_MODEL_COUNT` set the first and how many.
@@ -28,6 +36,10 @@ use std::sync::Once;
 
 use super::tests::{Logged, Reply, by, filter, keep_line, refusal, write};
 use super::*;
+use crate::recovery::Recovery;
+use recovering::{Blamed, Engine, FileIs, NO_VIEW, Reached, STOPPED, Up};
+
+mod recovering;
 
 /// The seeds an ordinary run tries.
 const COUNT: u64 = 3_000;
@@ -92,8 +104,46 @@ enum Do {
     Park(usize),
     Show(usize),
     Close(usize),
-    /// The file is replaced.
+    /// The file is replaced: another is opened, and stays in its first
+    /// read.
     Replace,
+    /// The visitor closes the file (the offer's "Close the file" too).
+    CloseFile,
+    /// The file's first open was slow, said of it from here on: its
+    /// recovery is offered, not begun.
+    Slow,
+    /// The engine stops, the view's build the one the queue ran.
+    Stop(Option<usize>),
+    /// It stops answering, until it is stopped.
+    Wedge,
+    /// "Restart DuckDB".
+    Restart,
+    /// The stop Restart asked for is reported.
+    Heard,
+    /// The offer's "Read it again".
+    ReadAgain,
+    /// The new engine is loaded and locked.
+    Ready,
+    /// It failed to load or lock.
+    Unstarted,
+    /// The file is open again as it was.
+    Reopened,
+    /// Its bytes aren't those opened.
+    Changed,
+    /// It opens with other rows.
+    Reshaped,
+    /// It can't be opened again.
+    Unopened,
+    /// The first screen's Retry.
+    Retry,
+    /// "Try again" on a view whose rows couldn't be built again.
+    TryAgain(usize),
+    /// [`Model::recovered`]'s stop, which it leaves out to compare; and
+    /// what stands for it there: the view's build failed in the stop's
+    /// words, and an entry in the log where the stop's mark would be.
+    Compared(Option<usize>),
+    Blamed(usize),
+    Note,
     /// [`Model::parked`]'s park and show, the pair it leaves out to
     /// compare.
     Away(usize),
@@ -128,7 +178,45 @@ impl Do {
             Do::Show(..) | Do::Return(..) => "show",
             Do::Close(..) => "close",
             Do::Replace => "replace",
+            Do::CloseFile => "close_file",
+            Do::Slow => "slow",
+            Do::Stop(..) | Do::Compared(..) => "stop",
+            Do::Wedge => "wedge",
+            Do::Restart => "restart",
+            Do::Heard => "heard",
+            Do::ReadAgain => "read_again",
+            Do::Ready => "ready",
+            Do::Unstarted => "unstarted",
+            Do::Reopened => "reopened",
+            Do::Changed => "changed",
+            Do::Reshaped => "reshaped",
+            Do::Unopened => "unopened",
+            Do::Retry => "retry",
+            Do::TryAgain(..) => "try_again",
+            Do::Blamed(..) => "blamed",
+            Do::Note => "note",
         }
+    }
+
+    /// Something of the engine's stopping, or of its recovery.
+    fn engines(&self) -> bool {
+        matches!(
+            self,
+            Do::Stop(_)
+                | Do::Compared(_)
+                | Do::Wedge
+                | Do::Restart
+                | Do::Heard
+                | Do::ReadAgain
+                | Do::Ready
+                | Do::Unstarted
+                | Do::Reopened
+                | Do::Changed
+                | Do::Reshaped
+                | Do::Unopened
+                | Do::Retry
+                | Do::TryAgain(_)
+        )
     }
 }
 
@@ -166,6 +254,8 @@ enum Ran {
     GivenUp,
     In,
     Failed,
+    /// The engine stopped under it.
+    Lost,
 }
 
 /// A job the fake engine was asked for.
@@ -176,6 +266,8 @@ struct Asked {
     ran: Ran,
     /// The event that started it.
     started: usize,
+    /// The engine's generation it was asked of.
+    generation: u64,
 }
 
 /// A sorted copy in the engine's pool, kept while anything holds it: a
@@ -206,6 +298,14 @@ struct View {
     /// apart from the machine's `making`, so a task's answer the machine
     /// never takes in is seen.
     task: bool,
+    /// Its table draws rows: none since the engine stopped under it, or
+    /// before a task has made them.
+    drawn: bool,
+    /// Times a step was refused on it while DuckDB was down, the line
+    /// left in its place.
+    waiting_said: u64,
+    /// The engine stopped under it at least once.
+    lost: bool,
 }
 
 /// What a run reached.
@@ -229,9 +329,11 @@ struct Tally {
     closed_itself: u64,
     parked_compared: u64,
     undone: u64,
+    /// What it reached of the engine's stops.
+    reached: Reached,
 }
 
-const KINDS: [&str; 18] = [
+const KINDS: [&str; 22] = [
     "opened",
     "a step",
     "an arrow",
@@ -250,6 +352,10 @@ const KINDS: [&str; 18] = [
     "replaced",
     "back refused",
     "unmade",
+    "lost",
+    "lost, blamed",
+    "restored",
+    "try again",
 ];
 
 impl Tally {
@@ -272,6 +378,7 @@ impl Tally {
         self.closed_itself += other.closed_itself;
         self.parked_compared += other.parked_compared;
         self.undone += other.undone;
+        self.reached.add(&other.reached);
     }
 
     fn said(&self) -> String {
@@ -306,6 +413,7 @@ impl Tally {
                 cells[0], cells[1], cells[2], cells[3]
             );
         }
+        said.push_str(&self.reached.said());
         said
     }
 }
@@ -335,6 +443,21 @@ struct Model {
     /// Before each event, whether each view was parked.
     hidden: Vec<Vec<bool>>,
     tally: Tally,
+    /// The file's recovery, above the views.
+    recovery: Recovery,
+    engine: Engine,
+    file: FileIs,
+    /// The file's first open was slow.
+    slow: bool,
+    /// The build that was running at the last stop.
+    blamed: Option<Blamed>,
+    /// Before each event, whether DuckDB ran with the file open and
+    /// nothing of a stop under way.
+    steady: Vec<bool>,
+    /// The event being carried out met rows being built again.
+    again: bool,
+    /// It met rows at rest, and isn't the visitor asking for rows.
+    unasked: bool,
 }
 
 fn rows_of(filters: &[&str], sort: Option<&str>) -> Rows {
@@ -359,6 +482,7 @@ fn facts(machine: &Machine) -> Machine {
         jobs: 0,
         next_entry: 0,
         fell: false,
+        old: 0,
         ..machine.clone()
     }
 }
@@ -388,6 +512,9 @@ impl Model {
                 line: None,
                 late: Vec::new(),
                 task: false,
+                drawn: true,
+                waiting_said: 0,
+                lost: false,
             }],
             log: vec![Logged {
                 reply: Reply::Said(Said::Rows(None)),
@@ -406,7 +533,24 @@ impl Model {
             answers: Vec::new(),
             hidden: Vec::new(),
             tally: Tally::default(),
+            recovery: Recovery::new(),
+            engine: Engine::new(),
+            file: FileIs::Open,
+            slow: false,
+            blamed: None,
+            steady: Vec::new(),
+            again: false,
+            unasked: false,
         }
+    }
+
+    /// DuckDB runs with the file open, and nothing of a stop is under
+    /// way.
+    fn steady(&self) -> bool {
+        *self.recovery.state() == crate::recovery::State::Running
+            && self.engine.takes()
+            && self.engine.answers()
+            && !self.engine.stopping
     }
 
     // What's held of a sequence.
@@ -423,8 +567,10 @@ impl Model {
     /// `events` with one [`Do::Away`] and a [`Do::Return`] after it ends,
     /// drained, where it ends without them. Held only of a stretch the
     /// view is shown through, with no answer in it for a job started in
-    /// it (a parked view starts none until it's shown): any other passes.
-    /// Whether it was compared.
+    /// it (a parked view starts none until it's shown), and with nothing
+    /// of a stop in it or after it (the recovery is over when the shown
+    /// view's rows are in, so which view is shown changes what a later
+    /// stop meets): any other passes. Whether it was compared.
     fn parked(events: &[Do]) -> bool {
         let pair: Vec<(usize, Do)> = events
             .iter()
@@ -460,7 +606,13 @@ impl Model {
         let answered_inside = without.answers.iter().any(|&(at, of, started)| {
             of == view && stretch.contains(&at) && started >= stretch.start
         });
-        if !shown_at_its_start || !shown_through || answered_inside {
+        let steady = without
+            .steady
+            .get(stretch.start)
+            .copied()
+            .unwrap_or(without.steady())
+            && plain[stretch.start..].iter().all(|event| !event.engines());
+        if !shown_at_its_start || !shown_through || answered_inside || !steady {
             return false;
         }
         without.drain();
@@ -482,7 +634,8 @@ impl Model {
     fn undone(events: &[Do], view: usize, seed: u64) -> bool {
         let mut model = Self::new();
         model.play(events);
-        if !model.open(view) {
+        // On a view that is down `undo` is refused, and goes nowhere.
+        if !model.open(view) || !model.steady() {
             return false;
         }
         let mut rng = Rng::new(seed);
@@ -539,17 +692,30 @@ impl Model {
             self.apply(Do::Made(view));
             self.apply(Do::Show(view));
         }
-        for _ in 0..100 {
-            let out: Vec<usize> = (0..self.views.len())
-                .filter(|&view| self.views[view].machine.job().is_some())
+        for _ in 0..200 {
+            // The engine up and the file back first, with no further
+            // stop.
+            if self.mends() {
+                continue;
+            }
+            let waiting: Vec<Do> = (0..self.views.len())
+                .filter(|&view| self.open(view))
+                .flat_map(|view| {
+                    let at = &self.views[view];
+                    let parked = at.machine.parked.then_some(Do::Show(view));
+                    let made = at.task.then_some(Do::Made(view));
+                    let job = at.machine.job().map(|_| Do::Land(view));
+                    parked.into_iter().chain(made).chain(job)
+                })
                 .collect();
-            if out.is_empty() {
+            if waiting.is_empty() {
                 break;
             }
-            for view in out {
-                self.apply(Do::Land(view));
+            for event in waiting {
+                self.apply(event);
             }
         }
+        self.mended();
         for (at, view) in self.views.iter().enumerate() {
             assert!(
                 view.machine.is_closed() || !view.machine.making,
@@ -568,8 +734,10 @@ impl Model {
             if view.machine.is_closed() {
                 continue;
             }
+            // Rows that couldn't be built again rest until the visitor
+            // asks.
             assert!(
-                view.machine.stage() == Stage::AtRest,
+                view.machine.stage() == Stage::AtRest || view.machine.rest().is_some(),
                 "drained: view {at} isn't at rest"
             );
             // A view whose task made no rows draws none, whatever it asks.
@@ -625,6 +793,7 @@ impl Model {
     fn apply(&mut self, action: Do) {
         self.hidden
             .push(self.views.iter().map(|view| view.machine.parked).collect());
+        self.steady.push(self.steady());
         match action {
             Do::Filter(view, column) => self.step(view, |rows| {
                 let filter = filter(column);
@@ -658,7 +827,7 @@ impl Model {
                 rows.sort = Some(by(sort));
             }),
             Do::Arrow(view, sort) => {
-                if self.open(view) {
+                if self.open(view) && !self.refused_down(view) {
                     self.send(
                         view,
                         Event::Arrow {
@@ -669,7 +838,7 @@ impl Model {
                 }
             }
             Do::Undo(view) => {
-                if self.open(view) {
+                if self.open(view) && !self.refused_down(view) {
                     let target = self.views[view]
                         .current
                         .and_then(|current| self.log[current as usize].from);
@@ -679,7 +848,7 @@ impl Model {
                 }
             }
             Do::Back(view, nth) => {
-                if self.open(view) && !self.gone {
+                if self.open(view) && !self.gone && !self.refused_down(view) {
                     let ways: Vec<EntryId> = (0..self.log.len())
                         .filter(|&id| self.owner[id] == view && self.log[id].state.is_some())
                         .map(|id| id as EntryId)
@@ -727,13 +896,22 @@ impl Model {
             }
             // A task answers once, made or not.
             Do::Made(view) => {
-                if self.open(view) && std::mem::take(&mut self.views[view].task) {
+                if self.open(view)
+                    && self.engine.answers()
+                    && std::mem::take(&mut self.views[view].task)
+                {
                     let count = self.views[view].conditioned.then_some(MADE);
+                    // The task's rows are the table's, unless the view
+                    // had rows of its own to build over them again.
+                    self.views[view].drawn = !self.views[view].machine.forgot();
                     self.send(view, Event::Made { count });
                 }
             }
             Do::Unmade(view) => {
-                if self.open(view) && std::mem::take(&mut self.views[view].task) {
+                if self.open(view)
+                    && self.engine.answers()
+                    && std::mem::take(&mut self.views[view].task)
+                {
                     self.send(view, Event::Unmade);
                 }
             }
@@ -760,16 +938,54 @@ impl Model {
                     self.table_dropped(view);
                 }
             }
-            Do::Replace => {
-                for view in 0..self.views.len() {
-                    if self.open(view) {
-                        self.send(view, Event::Replaced);
-                        self.table_dropped(view);
-                    }
+            Do::Replace => self.replace(FileIs::Reading),
+            Do::CloseFile => self.replace(FileIs::None),
+            Do::Slow => self.slow = true,
+            Do::Stop(blame) | Do::Compared(blame) => self.stops(blame),
+            Do::Wedge => {
+                if self.engine.answers() {
+                    self.engine.wedged = true;
+                    self.tally.reached.wedges += 1;
                 }
-                self.gone = true;
             }
+            Do::Restart => self.recover(crate::recovery::Event::Restart, false),
+            Do::Heard => {
+                if self.engine.stopping {
+                    self.stops(None);
+                }
+            }
+            Do::ReadAgain => self.recover(crate::recovery::Event::ReadAgain, false),
+            Do::Ready => self.started(true),
+            Do::Unstarted => self.started(false),
+            Do::Reopened | Do::Changed | Do::Reshaped | Do::Unopened => self.reopened(action),
+            Do::Retry => self.retry(),
+            Do::TryAgain(view) => {
+                // The shown view's own button.
+                if self.open(view) && !self.views[view].machine.parked && !self.refused_down(view) {
+                    let rested = self.views[view].machine.rest().is_some();
+                    let effects = self.send(view, Event::TryAgain);
+                    let asked = effects.iter().any(|effect| {
+                        matches!(
+                            effect,
+                            Effect::StartIndex { .. }
+                                | Effect::StartCopy { .. }
+                                | Effect::TableTakes { .. }
+                        )
+                    });
+                    assert!(!rested || asked, "Try again did nothing: view {view}");
+                    self.tally.reached.tried_again += u64::from(rested);
+                }
+            }
+            Do::Blamed(view) => {
+                if self.open(view) && self.views[view].machine.job().is_some() {
+                    self.fail_with(view, STOPPED);
+                } else if self.open(view) && std::mem::take(&mut self.views[view].task) {
+                    self.send(view, Event::Unmade);
+                }
+            }
+            Do::Note => self.mark(),
         }
+        self.holds();
         self.note_landed();
         self.check();
         self.at += 1;
@@ -777,7 +993,7 @@ impl Model {
 
     /// A step of the visitor's: its entry, the controller, then the event.
     fn step(&mut self, view: usize, change: impl FnOnce(&mut Rows)) {
-        if !self.open(view) {
+        if !self.open(view) || self.refused_down(view) {
             return;
         }
         let mut rows = self.views[view].controller.clone();
@@ -813,7 +1029,9 @@ impl Model {
         column: Option<&'static str>,
         sort: Option<&'static str>,
     ) {
-        if self.gone || self.views.len() == MOST_VIEWS {
+        // A command that opens a view is refused whole while DuckDB is
+        // down, as a step is.
+        if self.gone || self.views.len() == MOST_VIEWS || self.recovery.down() {
             return;
         }
         let rows = Rows {
@@ -842,12 +1060,18 @@ impl Model {
             line: None,
             late: Vec::new(),
             task: making,
+            drawn: !making,
+            waiting_said: 0,
+            lost: false,
         });
         self.send(view, Event::Opened { entry, rows });
     }
 
     /// The view's job out is in.
     fn land(&mut self, view: usize) {
+        if !self.engine.answers() {
+            return;
+        }
         let Some(id) = self.views.get(view).and_then(|view| view.machine.job()) else {
             return;
         };
@@ -856,7 +1080,12 @@ impl Model {
         self.answers.push((self.at, view, job.started));
         match &job.makes {
             Makes::Index(filters) => {
-                let count = count_of(filters);
+                // Every group's rows with no filter are the task's own.
+                let count = if self.views[view].conditioned && filters.is_empty() {
+                    MADE
+                } else {
+                    count_of(filters)
+                };
                 self.indexes.insert(id);
                 self.send(view, Event::IndexIn { job: id, count });
             }
@@ -868,18 +1097,27 @@ impl Model {
 
     /// The view's job out failed or was refused.
     fn fail(&mut self, view: usize) {
+        self.fail_with(view, WHY);
+    }
+
+    fn fail_with(&mut self, view: usize, why: &str) {
+        if !self.engine.answers() {
+            return;
+        }
         let Some(id) = self.views.get(view).and_then(|view| view.machine.job()) else {
             return;
         };
-        // The branch held to be unreachable: an index failed, and no
-        // waiting step asked its filters (`Machine::index_failed`).
+        // The branch held to be unreachable, but for rows built again: an
+        // index failed, and no waiting step asked its filters
+        // (`Machine::index_failed`).
         let machine = &self.views[view].machine;
+        let again = machine.forgot();
         if let Some(job) = machine.job.as_ref().filter(|job| job.build == Build::Index) {
             let waited = machine
                 .waiting()
                 .into_iter()
                 .any(|index| machine.pending[index].rows.filters == job.filters);
-            if !waited {
+            if !waited && !again {
                 panic!(
                     "an index failed with no step waiting: view {view}'s job {}",
                     id.0
@@ -888,26 +1126,55 @@ impl Model {
         }
         let job = self.jobs.get_mut(&id).expect("a job the engine was asked");
         job.ran = Ran::Failed;
+        let makes = job.makes.clone();
+        // It built the rows that were on screen again.
+        let shown = self.views[view].machine.shown();
+        let rebuilt = again
+            && match &makes {
+                Makes::Index(filters) => *filters == shown.filters,
+                Makes::Copy(key) => {
+                    key.filters == shown.filters && Some(&key.sort) == shown.sort.as_ref()
+                }
+            };
         self.answers.push((self.at, view, job.started));
         self.release(id);
         self.send(
             view,
             Event::Failed {
                 job: id,
-                why: WHY.into(),
+                why: why.into(),
             },
         );
+        // A rebuild refused is not asked again with no press. (Held of
+        // rows built again alone: a going back's index refused under a
+        // step that keeps its filters is asked once more as that step
+        // ends, an older cell.)
+        if let Some(next) = self.views[view].machine.job().filter(|_| rebuilt) {
+            assert!(
+                self.jobs[&next].makes != makes,
+                "a rebuild refused is asked again with no press: view {view}'s {makes:?}"
+            );
+        }
     }
 
     /// The answer of a job the view gave up, arriving after.
     fn late(&mut self, view: usize, nth: usize, lands: bool) {
-        let Some(late) = self.views.get_mut(view).map(|view| &mut view.late) else {
+        let Some(late) = self.views.get(view).map(|view| &view.late) else {
             return;
         };
         if late.is_empty() {
             return;
         }
-        let id = late.remove(nth % late.len());
+        let at = nth % late.len();
+        let id = late[at];
+        // An engine that's gone made nothing that is still there; the one
+        // that is up answers only while it answers anything. A closed
+        // view's machine is gone with it: the holder has none to tell.
+        let old = id.0 < self.engine.old;
+        if (!old && !self.engine.answers()) || (old && !self.open(view)) {
+            return;
+        }
+        self.views[view].late.remove(at);
         let event = match (&self.jobs[&id].makes, lands) {
             (_, false) => Event::Failed {
                 job: id,
@@ -915,7 +1182,9 @@ impl Model {
             },
             (Makes::Index(filters), true) => {
                 // The engine made it all the same.
-                self.indexes.insert(id);
+                if !old {
+                    self.indexes.insert(id);
+                }
                 Event::IndexIn {
                     job: id,
                     count: count_of(filters),
@@ -923,7 +1192,8 @@ impl Model {
             }
             (Makes::Copy(_), true) => Event::CopyIn { job: id },
         };
-        self.stale(view, event, id, lands, true);
+        self.tally.reached.late += u64::from(old);
+        self.stale(view, event, id, lands && !old, true);
     }
 
     /// An answer for a job this view's machine never started: another
@@ -1036,10 +1306,44 @@ impl Model {
     fn stop(&mut self, view: usize, event: Event, stopped: Stopped) -> Vec<Effect> {
         let before = self.before_stop(view);
         let arrow = self.views[view].machine.arrow();
+        // Rows with no table since the engine stopped, and nothing asked
+        // beyond them: the log holds nothing a Stop could answer in.
+        let bare = Self::bare(&self.views[view].machine);
         let effects = self.send(view, event);
+        if bare {
+            self.stopped_bare(view, &before, &stopped);
+            return effects;
+        }
         self.answered(view, &before, arrow, &stopped, &effects);
         self.after_stop(view, before, stopped);
         effects
+    }
+
+    /// The rows that were on screen have no table, and nothing is asked
+    /// beyond them: no step waits but ones that changed none.
+    fn bare(machine: &Machine) -> bool {
+        machine.forgot() && machine.asked() == machine.shown() && machine.only_later_wait()
+    }
+
+    /// A Stop over rows being built again with nothing else asked: the
+    /// build's (or the sort's, which is the build's there) leaves them at
+    /// rest saying so, once DuckDB is back; nothing else changes.
+    fn stopped_bare(&self, view: usize, before: &(Rows, Rows, Stage), stopped: &Stopped) {
+        let machine = &self.views[view].machine;
+        let (shown, asked, stage) = before;
+        assert!(
+            machine.shown() == shown && machine.asked() == asked && machine.job().is_none()
+                || !matches!(stopped, Stopped::Build | Stopped::Whole),
+            "a Stop over rows built again changed them: view {view}"
+        );
+        let met = match stopped {
+            Stopped::Build | Stopped::Whole => matches!(stage, Stage::Index | Stage::RowsCopy),
+            _ => false,
+        };
+        assert!(
+            !met || machine.down() || machine.making || machine.rest().is_some(),
+            "a Stop of rows built again left nothing said: view {view}"
+        );
     }
 
     /// A Stop that met something to stop leaves an answer in the log: a
@@ -1063,8 +1367,10 @@ impl Model {
                 matches!(stage, Stage::RowsCopy | Stage::SortCopy) && asked.sort.is_some()
             }
         };
-        // An arrow's sort stopped says nothing: no step asked it.
-        let exempt = arrow && matches!(stopped, Stopped::Sort);
+        // An arrow's sort stopped says nothing: no step asked it. Over
+        // rows with no table since the engine stopped, the build's Stop
+        // meets it too (they wait as rows to come).
+        let exempt = arrow && (matches!(stopped, Stopped::Sort) || self.again);
         if !met || exempt || self.views[view].machine.is_closed() {
             return;
         }
@@ -1074,10 +1380,20 @@ impl Model {
                 Effect::Ended { .. } | Effect::StepAdded { again: false, .. }
             )
         });
+        // Rows being built again, stopped, say so where they rest.
         assert!(
-            said,
+            said || self.views[view].machine.rest().is_some(),
             "a Stop left no answer in the log: view {view} asked {asked:?} at {stage:?}"
         );
+    }
+
+    /// Nothing is asked beyond the rows on screen: at rest, or, where
+    /// they have no table since the engine stopped, only they are built.
+    fn back_on_screen(machine: &Machine) -> bool {
+        // A step left behind, or one that changed no rows, is answered
+        // when they land.
+        let over = machine.forgot() && machine.asked() == machine.shown();
+        machine.stage() == Stage::AtRest || over
     }
 
     fn before_stop(&self, view: usize) -> (Rows, Rows, Stage) {
@@ -1111,12 +1427,12 @@ impl Model {
         match &stopped {
             Stopped::Build => assert!(
                 !matches!(stage, Stage::Index | Stage::RowsCopy)
-                    || (machine.stage() == Stage::AtRest && *now == shown),
+                    || (Self::back_on_screen(machine) && *now == shown),
                 "the build's Stop left view {view} building: asked {:?}, shown {now:?}",
                 machine.asked()
             ),
             Stopped::Whole => assert!(
-                stage == Stage::AtRest || (machine.stage() == Stage::AtRest && *now == shown),
+                stage == Stage::AtRest || (Self::back_on_screen(machine) && *now == shown),
                 "a refused Stop left view {view} building: asked {:?}, shown {now:?}",
                 machine.asked()
             ),
@@ -1125,10 +1441,13 @@ impl Model {
                 "a filter's Stop left view {view} asking it: {:?}",
                 machine.asked()
             ),
+            // Over rows to be built again it is the build's: their own
+            // sort stays theirs, and they rest once DuckDB is back.
             Stopped::Sort => assert!(
                 !matches!(stage, Stage::RowsCopy | Stage::SortCopy)
                     || asked.sort.is_none()
-                    || *machine.asked() != asked,
+                    || *machine.asked() != asked
+                    || (machine.forgot() && machine.asked() == machine.shown()),
                 "the sort's Stop left view {view} asking what it asked: {asked:?}"
             ),
         }
@@ -1180,8 +1499,10 @@ impl Model {
             Event::Replaced => 15,
             Event::BackRefused { .. } => 16,
             Event::Unmade => 17,
-            // The model's engine never stops yet: none is sent.
-            Event::Lost { .. } | Event::Restored | Event::TryAgain => return,
+            Event::Lost { blamed: None } => 18,
+            Event::Lost { blamed: Some(_) } => 19,
+            Event::Restored => 20,
+            Event::TryAgain => 21,
         };
         self.tally.events += 1;
         if !machine.is_closed() {
@@ -1200,12 +1521,36 @@ impl Model {
                 | Event::StopBuild { .. }
                 | Event::StopSort { .. }
                 | Event::StopFilter { .. }
+                | Event::TryAgain
         );
         let refused = self.views[view].line.as_ref().is_some_and(refusal);
+        // While it is down, a view's machine is sent no step: the holder
+        // refuses first.
+        let asks = matches!(
+            event,
+            Event::Step { .. } | Event::Back { .. } | Event::Arrow { .. } | Event::TryAgain
+        );
+        assert!(
+            !self.views[view].machine.down()
+                || !(asks || matches!(event, Event::Made { .. } | Event::Unmade)),
+            "view {view}'s machine is sent a step while it is down: {event:?}"
+        );
+        if asks {
+            self.asked_again(view);
+        }
+        let rested = self.views[view].machine.rest().is_some();
+        if matches!(event, Event::Lost { .. }) {
+            self.views[view].lost = true;
+        }
+        // Rows at rest are asked again only by the visitor.
+        self.unasked = rested && !asks;
+        self.again = self.views[view].machine.forgot();
         let effects = self.views[view].machine.handle(event, &mut self.ids);
         for effect in &effects {
             self.carry_out(view, effect);
         }
+        let rests = self.views[view].machine.rest().is_some();
+        self.tally.reached.rested += u64::from(rests && !rested);
         // A refusal's line stays until the visitor acts on the view: what
         // the machine hears of its jobs, rows landing among it, never
         // clears it.
@@ -1224,6 +1569,22 @@ impl Model {
     }
 
     fn carry_out(&mut self, at: usize, effect: &Effect) {
+        // No effect names a table of an engine that's gone.
+        let names: Vec<JobId> = match effect {
+            Effect::GiveUp { job } | Effect::DropTable { job } => vec![*job],
+            Effect::StartCopy { index, .. } => index.iter().copied().collect(),
+            Effect::TableTakes { from, copy, .. } => {
+                let index = match from {
+                    RowsFrom::Index(job) => Some(*job),
+                    _ => None,
+                };
+                index.into_iter().chain(*copy).collect()
+            }
+            _ => Vec::new(),
+        };
+        for job in names {
+            self.named(at, job, effect);
+        }
         match effect {
             Effect::StartIndex { job, filters } => {
                 self.start(at, *job, Makes::Index(filters.clone()));
@@ -1376,8 +1737,13 @@ impl Model {
                         let taken_from = self.log[*id as usize]
                             .from
                             .and_then(|from| self.log[from as usize].state.as_ref());
+                        // But of rows built again after a stop: no step
+                        // waits there, so the machine can't know how far
+                        // back their sort was set, and `undo` may ask it
+                        // again (refused again, it says so as a going
+                        // back refused).
                         assert!(
-                            taken_from != Some(&refused),
+                            taken_from != Some(&refused) || self.again,
                             "a sort that couldn't be kept is asked again by undo: entry {id}"
                         );
                     }
@@ -1397,8 +1763,14 @@ impl Model {
                 self.tally.closed_itself += 1;
                 self.table_dropped(at);
             }
-            // The model's engine never stops yet.
-            Effect::Forgotten => {}
+            // As the table's source forgets: no `DROP`, no cancel. The
+            // engine's own tables went with it.
+            Effect::Forgotten => {
+                let view = &mut self.views[at];
+                view.table_index = None;
+                view.table_copy = None;
+                view.drawn = false;
+            }
             Effect::Notice(notice) => {
                 let view = &mut self.views[at];
                 if !matches!(notice, Notice::Cleared | Notice::Landed) {
@@ -1422,6 +1794,11 @@ impl Model {
                 .any(|job| job.view == view && job.ran == Ran::Running),
             "view {view} starts a build beside another of its own"
         );
+        self.starts(view, &makes);
+        assert!(
+            !self.unasked,
+            "rows at rest are asked again with no press: view {view}'s {makes:?}"
+        );
         self.tally.jobs += 1;
         let again = self.jobs.insert(
             job,
@@ -1430,6 +1807,7 @@ impl Model {
                 makes,
                 ran: Ran::Running,
                 started: self.at,
+                generation: self.engine.generation,
             },
         );
         assert!(again.is_none(), "job {} is named twice", job.0);
@@ -1481,6 +1859,11 @@ impl Model {
     /// The table takes rows: read from tables that are built, for exactly
     /// those rows. It drops what it read before.
     fn table_takes(&mut self, at: usize, rows: &Rows, from: RowsFrom, copy: Option<JobId>) {
+        assert!(
+            self.engine.takes(),
+            "view {at}'s rows land while the engine is down, or before the file is open again"
+        );
+        self.views[at].drawn = true;
         match from {
             RowsFrom::OnScreen => assert!(
                 rows.filters == self.views[at].table.filters,
@@ -1541,6 +1924,9 @@ impl Model {
             return;
         }
         for (id, entry) in self.log.iter().enumerate() {
+            if self.owner[id] == NO_VIEW {
+                continue;
+            }
             let machine = &self.views[self.owner[id]].machine;
             if matches!(entry.reply, Reply::Said(Said::Rows(_)))
                 && !machine
@@ -1574,6 +1960,7 @@ impl Model {
     }
 
     fn check(&mut self) {
+        self.agrees();
         let mut owned = BTreeSet::new();
         let mut holding = BTreeSet::new();
         for (at, view) in self.views.iter().enumerate() {
@@ -1647,7 +2034,11 @@ impl Model {
             }
             // At rest nothing waits; anywhere else a build is out, unless
             // the view starts none yet.
-            if machine.stage() == Stage::AtRest {
+            // A view whose task makes its rows again asks nothing beyond
+            // them, and isn't at rest: a later step over them is answered
+            // when they're made.
+            let made_again = machine.making && view.lost;
+            if machine.stage() == Stage::AtRest && !machine.down() && !made_again {
                 assert!(
                     machine.pending().next().is_none(),
                     "at rest, view {at} has steps pending"
@@ -1660,7 +2051,12 @@ impl Model {
                     !machine.arrow(),
                     "at rest, view {at} has an arrow's sort asked"
                 );
-            } else if !machine.parked && !machine.making {
+            } else if machine.stage() != Stage::AtRest
+                && !machine.parked
+                && !machine.making
+                && !machine.down()
+                && machine.rest().is_none()
+            {
                 assert!(
                     machine.job().is_some(),
                     "view {at} waits for rows with no build out"
@@ -1691,7 +2087,8 @@ impl Model {
                 "view {at}'s table doesn't draw what's shown: {rows:?}, {:?}",
                 machine.shown()
             );
-            if !view.conditioned {
+            // Rows with no table since the engine stopped read none.
+            if !view.conditioned && view.drawn {
                 assert!(
                     index.is_some() != rows.filters.is_empty(),
                     "view {at}'s table reads index {index:?} for {:?}",
@@ -1699,7 +2096,7 @@ impl Model {
                 );
             }
             assert!(
-                copy.is_some() == rows.sort.is_some(),
+                copy.is_some() == (rows.sort.is_some() && view.drawn),
                 "view {at}'s table reads copy {copy:?} for {:?}",
                 rows.sort
             );
@@ -1807,7 +2204,33 @@ impl Rng {
         Do::Open(self.one_in(4), self.one_in(4), column, sort)
     }
 
+    /// Something of the engine's stopping or its recovery, any at all.
+    fn engine(&mut self) -> Do {
+        let view = self.view();
+        match self.below(32) {
+            0..=4 => Do::Stop(Some(view)),
+            5..=7 => Do::Stop(None),
+            8..=10 => Do::Restart,
+            11..=12 => Do::Heard,
+            13..=14 => Do::ReadAgain,
+            15..=17 => Do::Ready,
+            18 => Do::Unstarted,
+            19..=21 => Do::Reopened,
+            22 => Do::Changed,
+            23 => Do::Reshaped,
+            24 => Do::Unopened,
+            25..=26 => Do::Retry,
+            27..=28 => Do::TryAgain(view),
+            29 => Do::Wedge,
+            30 => Do::CloseFile,
+            _ => Do::Slow,
+        }
+    }
+
     fn event(&mut self) -> Do {
+        if self.one_in(12) {
+            return self.engine();
+        }
         let view = self.view();
         match self.below(100) {
             0..=9 => Do::Filter(view, self.pick(&FILTERS)),
@@ -1846,11 +2269,80 @@ impl Rng {
     /// stopped is one that's asked, a parked view is shown, and a going
     /// back refused is asked again.
     fn likely(&mut self, model: &Model) -> Do {
+        use crate::recovery::State;
         let open: Vec<usize> = (0..model.views.len())
             .filter(|&view| model.open(view))
             .collect();
+        // A stop under way goes on more often than not: reported, the
+        // engine started, the file opened; else something lands on it (a
+        // second stop, Restart, a file that changed), or the views are
+        // pressed while they wait.
+        let engine = &model.engine;
+        let state = model.recovery.state();
+        let next = if engine.stopping {
+            Some(Do::Heard)
+        } else if matches!(state, State::Stopped(_)) {
+            Some(if self.one_in(5) {
+                Do::CloseFile
+            } else {
+                Do::ReadAgain
+            })
+        } else if engine.up == Up::Loading {
+            Some(if self.one_in(8) {
+                Do::Unstarted
+            } else {
+                Do::Ready
+            })
+        } else if engine.opening {
+            Some(match self.below(12) {
+                0 => Do::Changed,
+                1 => Do::Reshaped,
+                2 => Do::Unopened,
+                _ => Do::Reopened,
+            })
+        } else if engine.up == Up::Down {
+            Some(Do::Retry)
+        } else {
+            None
+        };
+        if let Some(next) = next {
+            match self.below(20) {
+                0..=14 => return next,
+                15 => return Do::Stop(self.one_in(2).then(|| self.view())),
+                16 => return Do::Restart,
+                _ => {}
+            }
+        }
         if open.is_empty() {
-            return self.event();
+            return if self.one_in(2) {
+                self.engine()
+            } else {
+                self.event()
+            };
+        }
+        // The engine stops under whatever is there: a build blamed more
+        // often than not, where one is out.
+        let mending = matches!(state, State::Restoring(_));
+        if self.one_in(if mending { 8 } else { 40 }) {
+            let out: Vec<usize> = open
+                .iter()
+                .copied()
+                .filter(|&view| model.views[view].machine.job().is_some() || model.views[view].task)
+                .collect();
+            return match self.below(8) {
+                0..=3 if !out.is_empty() => Do::Stop(Some(self.pick(&out))),
+                0..=4 => Do::Stop(None),
+                5..=6 => Do::Restart,
+                _ => Do::Wedge,
+            };
+        }
+        let resting: Vec<usize> = open
+            .iter()
+            .copied()
+            .filter(|&view| model.views[view].machine.rest().is_some())
+            .collect();
+        if !resting.is_empty() && self.one_in(3) {
+            return Do::TryAgain(self.pick(&resting));
         }
         let building: Vec<usize> = open
             .iter()
@@ -1897,6 +2389,15 @@ impl Rng {
             if let Some(nth) = nth {
                 return Do::Back(view, nth);
             }
+        }
+        // The same going back, asked again from its refusal's step, is
+        // refused again more often than chance has it.
+        let retrying = machine
+            .refusal
+            .as_ref()
+            .is_some_and(|refusal| refusal.retrying);
+        if retrying && machine.job().is_some() && self.one_in(2) {
+            return Do::Fail(view);
         }
         if machine.job().is_some() {
             match self.below(100) {
@@ -1952,6 +2453,10 @@ fn sequence(seed: u64) -> Vec<Do> {
     let mut rng = Rng::new(seed);
     let mut model = Model::new();
     let mut events = Vec::new();
+    if rng.one_in(3) {
+        events.push(Do::Slow);
+        model.apply(Do::Slow);
+    }
     for _ in 0..6 + rng.below(50) {
         let event = if rng.one_in(5) {
             rng.event()
@@ -1965,6 +2470,17 @@ fn sequence(seed: u64) -> Vec<Do> {
         }
     }
     events
+}
+
+/// `events` up to a place `rng` chooses, and the engine stopped there, a
+/// view's build the one running or none: [`Model::recovered`] says whether
+/// it holds anything of it.
+fn with_a_stop(events: &[Do], rng: &mut Rng) -> Vec<Do> {
+    let at = rng.below(events.len() as u64 + 1) as usize;
+    let blame = (!rng.one_in(3)).then(|| rng.view());
+    let mut with = events[..at].to_vec();
+    with.push(Do::Compared(blame));
+    with
 }
 
 /// `events` with a view parked and shown again around a stretch of them,
@@ -2102,6 +2618,12 @@ fn random_sequences_hold_what_must_always_hold() {
             Model::undone(events, view, chain)
         });
         tally.undone += u64::from(pressed);
+
+        let stopped = with_a_stop(&events, &mut rng);
+        let call = ("Model::recovered(&[", "]);");
+        let (compared, blamed) = hold(seed, &stopped, call, Model::recovered);
+        tally.reached.compared += u64::from(compared);
+        tally.reached.compared_blamed += u64::from(blamed);
     }
     println!(
         "seeds from {first}, {} of them: {}",
@@ -2127,6 +2649,11 @@ fn random_sequences_hold_what_must_always_hold() {
             "a step the machine adds was never added"
         );
         assert!(tally.parked_compared > count / 10 && tally.undone > count / 10);
+        assert!(
+            tally.reached.compared > count / 10 && tally.reached.compared_blamed > count / 50,
+            "a stop was compared with none too seldom"
+        );
+        tally.reached.all();
         for (kind, cells) in KINDS.iter().zip(&tally.cells) {
             assert!(cells.iter().sum::<u64>() > 0, "never sent: {kind}");
         }

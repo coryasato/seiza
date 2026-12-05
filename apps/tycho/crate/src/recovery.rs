@@ -45,7 +45,9 @@
 //!   ([`Effect::Mark`]), and recovery begins by itself, or where the first
 //!   open was slow and the visitor wasn't asked already, waits in Stopped.
 //!   *Starting, Opening, Restoring, Restarting:* a second stop, one rule:
-//!   the file closes ([`Why::Twice`]). *Stopped:* nothing. *Closed:* the
+//!   the file closes ([`Why::Twice`]); from Restoring the views, back on
+//!   the engine that stopped, lose its tables first ([`Effect::Lose`]),
+//!   so their closing names none of them. *Stopped:* nothing. *Closed:* the
 //!   reason becomes the stop's ([`Why::Stopped`]), nothing else. In every
 //!   state, the stop the visitor's own Restart made is none of these
 //!   (below).
@@ -77,7 +79,10 @@
 //!   left to say.
 //! - **The engine failed to load or lock** ([`Event::Unstarted`]).
 //!   *Starting, Restarting:* Closed ([`Why::Unstarted`]); Retry is the
-//!   engine's own.
+//!   engine's own. *Running* (the page's first start, or the engine
+//!   started for another file as a recovery was given up): Closed the
+//!   same with nothing to close, a file held for the engine still held,
+//!   so Retry and Restart have an engine that is down to start.
 //! - **The file is open again** ([`Event::Opened`], its rows and columns).
 //!   *Opening:* as they were, Restoring, [`Effect::Restore`] to every view;
 //!   other rows or columns, Closed ([`Why::Changed`]).
@@ -329,11 +334,14 @@ impl Recovery {
                 File::Reading => close(Why::FirstRead, &mut out),
                 File::None => State::Closed(Why::Stopped),
             },
+            // The views were back on the engine that stopped: its tables
+            // are forgotten first, so the close drops none of them.
+            (State::Restoring(_), Event::Stopped { .. }) => {
+                out.push(Effect::Lose { blamed: None });
+                close(Why::Twice, &mut out)
+            }
             (
-                State::Starting(_)
-                | State::Opening(_)
-                | State::Restoring(_)
-                | State::Restarting { .. },
+                State::Starting(_) | State::Opening(_) | State::Restarting { .. },
                 Event::Stopped { .. },
             ) => close(Why::Twice, &mut out),
             (State::Closed(_), Event::Stopped { .. }) => State::Closed(Why::Stopped),
@@ -365,6 +373,10 @@ impl Recovery {
             }
             (State::Closed(why), Event::Ready) if why.engine_down() => State::Running,
             (State::Starting(_), Event::Unstarted) => close(Why::Unstarted, &mut out),
+            // No recovery under way (the page's first start, or one given
+            // up for another file): nothing to close, and a file held for
+            // the engine stays held.
+            (State::Running, Event::Unstarted) => State::Closed(Why::Unstarted),
 
             (State::Opening(stop), Event::Opened(shape)) => {
                 if shape == stop.file.shape {
