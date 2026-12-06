@@ -335,6 +335,7 @@ impl Workbench {
                     crate::peak::Build::Group {
                         rows: expected.unwrap_or(file_rows),
                         columns: grouping.columns_read(),
+                        cells: grouping.cells(),
                     },
                     Work::Group {
                         view: id,
@@ -582,6 +583,7 @@ impl Workbench {
                     crate::peak::Build::Group {
                         rows: expected.unwrap_or(file_rows),
                         columns: grouping.columns_read(),
+                        cells: grouping.cells(),
                     },
                     Work::Duplicates {
                         view: id,
@@ -1373,6 +1375,7 @@ impl Workbench {
                 crate::peak::Build::Group {
                     rows: file_rows,
                     columns: grouping.columns_read(),
+                    cells: grouping.cells(),
                 },
             ),
             (Kind::Duplicates, Some(Of::Grouping(grouping))) => (
@@ -1390,6 +1393,7 @@ impl Workbench {
                 crate::peak::Build::Group {
                     rows: file_rows,
                     columns: grouping.columns_read(),
+                    cells: grouping.cells(),
                 },
             ),
             (Kind::AllRows, Some(Of::AllRows { grouping, filters })) => {

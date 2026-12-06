@@ -51,6 +51,9 @@ pub enum Op {
     Starts,
     #[serde(rename = "in")]
     In,
+    /// None of a list. It keeps the column's NULLs, as `!=` does.
+    #[serde(rename = "not in")]
+    NotIn,
     #[serde(rename = "between")]
     Between,
     #[serde(rename = "is null")]
@@ -60,7 +63,7 @@ pub enum Op {
 }
 
 impl Op {
-    pub const ALL: [Op; 12] = [
+    pub const ALL: [Op; 13] = [
         Op::Eq,
         Op::Ne,
         Op::Gt,
@@ -70,6 +73,7 @@ impl Op {
         Op::Contains,
         Op::Starts,
         Op::In,
+        Op::NotIn,
         Op::Between,
         Op::IsNull,
         Op::NotNull,
@@ -87,6 +91,7 @@ impl Op {
             Op::Contains => "contains",
             Op::Starts => "starts",
             Op::In => "in",
+            Op::NotIn => "not in",
             Op::Between => "between",
             Op::IsNull => "is null",
             Op::NotNull => "not null",
@@ -94,13 +99,15 @@ impl Op {
     }
 
     /// The operator as the grammar reads it, case ignored: its spelling,
-    /// `==` for `=`, `<>` for `!=`, and `is not null` for `not null`.
+    /// `==` for `=`, `<>` for `!=`, `is not null` for `not null`, and `is
+    /// not in` for `not in`.
     pub fn read(text: &str) -> Option<Op> {
         let lower = text.to_lowercase();
         match lower.as_str() {
             "==" => return Some(Op::Eq),
             "<>" => return Some(Op::Ne),
             "is not null" => return Some(Op::NotNull),
+            "is not in" => return Some(Op::NotIn),
             _ => {}
         }
         Op::ALL.into_iter().find(|op| op.as_str() == lower)
@@ -124,6 +131,7 @@ impl Op {
             Op::Contains => "contains",
             Op::Starts => "starts with",
             Op::In => "is any of",
+            Op::NotIn => "is none of",
             Op::Between => "is between",
             Op::IsNull => "has no value",
             Op::NotNull => "has a value",
@@ -134,7 +142,7 @@ impl Op {
     pub fn arity(self) -> Arity {
         match self {
             Op::IsNull | Op::NotNull => Arity::None,
-            Op::In => Arity::List,
+            Op::In | Op::NotIn => Arity::List,
             Op::Between => Arity::Two,
             _ => Arity::One,
         }
@@ -142,12 +150,12 @@ impl Op {
 
     /// Whether a column of `kind` takes it: the comparisons and `between`
     /// for numbers and times, `contains` and `starts` for text, `=`, `!=`,
-    /// `in`, and the nulls for every type but a boolean's, which takes
-    /// `=`, `!=`, and the nulls.
+    /// `in`, `not in`, and the nulls for every type but a boolean's, which
+    /// takes `=`, `!=`, and the nulls.
     pub fn takes(self, kind: Kind) -> bool {
         match self {
             Op::Eq | Op::Ne | Op::IsNull | Op::NotNull => true,
-            Op::In => kind != Kind::Boolean,
+            Op::In | Op::NotIn => kind != Kind::Boolean,
             Op::Gt | Op::Ge | Op::Lt | Op::Le | Op::Between => {
                 matches!(kind, Kind::Number | Kind::Time)
             }
@@ -238,10 +246,13 @@ impl Values {
 }
 
 /// One value, as JSON writes it: a number, text (a date or a timestamp in
-/// ISO form too), or a boolean.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// ISO form too), or a boolean; and `null`, which only a list takes (`in`'s
+/// and `not in`'s, and a pivot's values, `crate::group::Across`): no
+/// [`literal`] is written of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
+    Null,
     Bool(bool),
     Number(serde_json::Number),
     Text(String),
@@ -250,6 +261,7 @@ pub enum Value {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Value::Null => f.write_str("null"),
             Value::Bool(value) => write!(f, "{value}"),
             Value::Number(value) => write!(f, "{value}"),
             Value::Text(value) => f.write_str(value),
@@ -290,11 +302,24 @@ impl fmt::Display for FilterRefused {
 }
 
 impl Filter {
+    /// Its values, one by one: none, one, or a list's.
+    pub fn values(&self) -> Vec<&Value> {
+        match &self.value {
+            Values::None => Vec::new(),
+            Values::One(value) => vec![value],
+            Values::Many(values) => values.iter().collect(),
+        }
+    }
+
     /// The filter as SQL over `column`, or why it can't apply: its column
     /// is named by [`quote_identifier`], each value written by [`literal`].
     /// `contains` and `starts` ignore case (both sides through DuckDB's
     /// `lower`); `=` and `in` don't. `!=` keeps the column's NULLs, as
-    /// leaving a value out of the rows would (`IS DISTINCT FROM`).
+    /// leaving a value out of the rows would (`IS DISTINCT FROM`), and so
+    /// does `not in` (`IS NULL OR … NOT IN`: SQL's own drops them). A
+    /// `null` in a list is written out around it, never inside: `IN` never
+    /// matches a NULL, and one in a `NOT IN` leaves no row
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-06).
     /// With a period, it compares the period of the column's value, as the
     /// grouping writes it (`Period::sql`), each value read as the period's
     /// type: a year's start a date or a timestamp, a weekday or an hour a
@@ -325,8 +350,12 @@ impl Filter {
             (Arity::List, Values::One(value)) => vec![value],
             _ => return Err(FilterRefused::Values { op: self.op }),
         };
+        // A list's `null` is said around the list.
+        let listed = self.op.arity() == Arity::List;
+        let null = listed && values.iter().any(|value| **value == Value::Null);
         let literals = values
             .into_iter()
+            .filter(|value| !(listed && **value == Value::Null))
             .map(|value| literal(column, value))
             .collect::<Result<Vec<_>, _>>()?;
         // A text kind DuckDB doesn't store as VARCHAR (a UUID, a list) is
@@ -346,11 +375,57 @@ impl Filter {
             Op::Le => format!("{operand} <= {}", one()),
             Op::Contains => format!("contains(lower({operand}), lower({}))", one()),
             Op::Starts => format!("starts_with(lower({operand}), lower({}))", one()),
-            Op::In => format!("{operand} IN ({})", literals.join(", ")),
+            Op::In => match (null, literals.is_empty()) {
+                (false, _) => format!("{operand} IN ({})", literals.join(", ")),
+                (true, true) => format!("{name} IS NULL"),
+                (true, false) => {
+                    format!("{name} IS NULL OR {operand} IN ({})", literals.join(", "))
+                }
+            },
+            Op::NotIn => match (null, literals.is_empty()) {
+                (false, _) => format!(
+                    "{name} IS NULL OR {operand} NOT IN ({})",
+                    literals.join(", ")
+                ),
+                (true, true) => format!("{name} IS NOT NULL"),
+                (true, false) => format!(
+                    "{name} IS NOT NULL AND {operand} NOT IN ({})",
+                    literals.join(", ")
+                ),
+            },
             Op::Between => format!("{operand} BETWEEN {} AND {}", literals[0], literals[1]),
             Op::IsNull => format!("{name} IS NULL"),
             Op::NotNull => format!("{name} IS NOT NULL"),
         })
+    }
+}
+
+/// The most values a list names one by one in a filter's words; past it
+/// they're said by their count ([`list_words`]).
+pub const LIST_NAMED: usize = 3;
+
+/// A list's values in a filter's words, after its operator's (`is any
+/// of`, `is none of`), with the space before them: each as `write` writes
+/// it, or their count past [`LIST_NAMED`] (` 24 values`), and its `null`
+/// said last (`, or null` for `in`; `, and not null` for `not in`, which
+/// keeps the NULLs without it).
+pub fn list_words(op: Op, values: &[&Value], write: impl Fn(&Value) -> String) -> String {
+    let named: Vec<String> = values
+        .iter()
+        .filter(|value| ***value != Value::Null)
+        .map(|value| write(value))
+        .collect();
+    let null = named.len() < values.len();
+    let said = if named.len() > LIST_NAMED {
+        format!("{} values", named.len())
+    } else {
+        named.join(", ")
+    };
+    match (null, named.is_empty(), op) {
+        (false, _, _) => format!(" {said}"),
+        (true, true, _) => " null".to_owned(),
+        (true, false, Op::NotIn) => format!(" {said}, and not null"),
+        (true, false, _) => format!(" {said}, or null"),
     }
 }
 
@@ -578,6 +653,13 @@ mod tests {
         Values::One(value)
     }
 
+    impl Filter {
+        fn on(mut self, column: &str) -> Self {
+            self.column = column.into();
+            self
+        }
+    }
+
     fn text(value: &str) -> Value {
         Value::Text(value.into())
     }
@@ -789,6 +871,108 @@ mod tests {
         for (filter, expected) in cases {
             assert_eq!(sql(&filter).as_deref(), Ok(expected), "{filter:?}");
         }
+    }
+
+    #[test]
+    fn a_list_keeps_or_leaves_nulls_as_its_words_say() {
+        let list = |op, json: &str| {
+            let filter: Filter = serde_json::from_str(&format!(
+                r#"{{"column":"name","op":"{op}","value":{json}}}"#
+            ))
+            .unwrap();
+            assert_eq!(filter.op, op);
+            // As it's written, it's read.
+            let written = serde_json::to_string(&filter).unwrap();
+            assert_eq!(serde_json::from_str::<Filter>(&written).unwrap(), filter);
+            filter
+        };
+        let cases = [
+            (Op::In, r#"["a","b"]"#, r#""name" IN ('a', 'b')"#, " a, b"),
+            // `IN` never matches a NULL: said beside it.
+            (
+                Op::In,
+                r#"[null,"a"]"#,
+                r#""name" IS NULL OR "name" IN ('a')"#,
+                " a, or null",
+            ),
+            (Op::In, "[null]", r#""name" IS NULL"#, " null"),
+            // `not in` keeps the NULLs, as `!=` does.
+            (
+                Op::NotIn,
+                r#"["a","b"]"#,
+                r#""name" IS NULL OR "name" NOT IN ('a', 'b')"#,
+                " a, b",
+            ),
+            (
+                Op::NotIn,
+                r#""a""#,
+                r#""name" IS NULL OR "name" NOT IN ('a')"#,
+                " a",
+            ),
+            // A NULL in a `NOT IN` list would leave no row: written out.
+            (
+                Op::NotIn,
+                r#"["a",null]"#,
+                r#""name" IS NOT NULL AND "name" NOT IN ('a')"#,
+                " a, and not null",
+            ),
+            (Op::NotIn, "[null]", r#""name" IS NOT NULL"#, " null"),
+            // The quoted "null" is text.
+            (
+                Op::NotIn,
+                r#"["null"]"#,
+                r#""name" IS NULL OR "name" NOT IN ('null')"#,
+                " \"null\"",
+            ),
+            // Past three values, their count.
+            (
+                Op::NotIn,
+                r#"["a","b","c","d",null]"#,
+                r#""name" IS NOT NULL AND "name" NOT IN ('a', 'b', 'c', 'd')"#,
+                " 4 values, and not null",
+            ),
+            (
+                Op::In,
+                r#"["a","b","c","d"]"#,
+                r#""name" IN ('a', 'b', 'c', 'd')"#,
+                " 4 values",
+            ),
+        ];
+        for (op, json, expected, words) in cases {
+            let filter = list(op, json);
+            assert_eq!(sql(&filter).as_deref(), Ok(expected), "{op} {json}");
+            assert_eq!(
+                super::list_words(op, &filter.values(), crate::command::value_written),
+                words,
+                "{op} {json}"
+            );
+        }
+        // A text kind DuckDB stores otherwise: its NULL is the column's.
+        assert_eq!(
+            sql(&list(Op::NotIn, r#"["ab"]"#).on("id")).as_deref(),
+            Ok(r#""id" IS NULL OR CAST("id" AS VARCHAR) NOT IN ('ab')"#)
+        );
+        // No boolean takes either; an empty list, and a null outside one.
+        assert!(!Op::NotIn.takes(Kind::Boolean) && !Op::In.takes(Kind::Boolean));
+        assert!(Op::NotIn.takes(Kind::Number) && Op::NotIn.takes(Kind::Time));
+        assert_eq!(
+            sql(&filter("name", Op::NotIn, Values::Many(Vec::new()))),
+            Err(FilterRefused::Values { op: Op::NotIn })
+        );
+        assert_eq!(
+            sql(&filter("name", Op::Eq, one(Value::Null))),
+            Err(FilterRefused::Value {
+                value: "null".into(),
+                kind: Kind::Text
+            })
+        );
+        assert_eq!(Op::read("NOT IN"), Some(Op::NotIn));
+        assert_eq!(Op::read("is not in"), Some(Op::NotIn));
+        assert_eq!(Op::NotIn.words(Kind::Text), "is none of");
+        // A value's JSON `null` alone is no value, as it was.
+        let none: Filter =
+            serde_json::from_str(r#"{"column":"name","op":"is null","value":null}"#).unwrap();
+        assert_eq!(none.value, Values::None);
     }
 
     #[test]

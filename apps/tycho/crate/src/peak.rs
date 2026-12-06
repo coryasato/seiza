@@ -89,6 +89,14 @@ const GROUP_COLUMN: u64 = 32 * MIB;
 const GROUP_ROW: u64 = 64;
 const GROUP_ROW_COLUMN: u64 = 56;
 
+/// A pivot's peak a cell, over its grouping's: the peak follows the row
+/// keys by the columns, measured at 19 to 21 bytes a cell over 1.57 M row
+/// keys on ×3, ×27, and the 1 GB CSV (683 MiB at 20 columns, 1,499 at 50,
+/// 2,962 at 100, against 93 for the grouping with no spread). The row
+/// keys are counted exactly, so its margin over 21 covers the cell's own
+/// measured spread alone (`docs/DECISIONS.md`, "Scope", 2026-12-06).
+const PIVOT_CELL: u64 = 24;
+
 /// The words a refusal for memory ends with, which the notice's "What it
 /// holds" goes with.
 pub const FREE_SOME: &str = "Close a view to free some memory.";
@@ -111,8 +119,9 @@ pub enum Build {
         condition: Option<Condition>,
     },
     /// A grouping or `duplicates`, reading `columns` columns of `rows`
-    /// rows.
-    Group { rows: u64, columns: u64 },
+    /// rows; a pivot with them, of `cells` cells (its row keys by its
+    /// spread columns, `crate::group::Grouping::cells`; 0 for any other).
+    Group { rows: u64, columns: u64, cells: u64 },
 }
 
 /// A grouping's condition a build reads its rows through ("Show all
@@ -151,13 +160,19 @@ impl Build {
             Build::Index { rows, condition } => rows
                 .saturating_mul(INDEX_ROW)
                 .saturating_add(condition.map_or(0, Condition::index)),
-            Build::Group { rows, columns } => {
+            Build::Group {
+                rows,
+                columns,
+                cells,
+            } => {
                 let columns = columns.max(1);
                 let reserve = GROUP_FIXED.saturating_add(columns.saturating_mul(GROUP_COLUMN));
                 let groups = rows.saturating_mul(
                     GROUP_ROW.saturating_add(columns.saturating_mul(GROUP_ROW_COLUMN)),
                 );
-                reserve.min(groups)
+                reserve
+                    .min(groups)
+                    .saturating_add(cells.saturating_mul(PIVOT_CELL))
             }
         }
     }
@@ -399,7 +414,15 @@ mod tests {
 
     #[test]
     fn a_groupings_estimate_follows_its_groups_not_its_rows() {
-        let peak = |rows: u64, columns: u64| Build::Group { rows, columns }.estimate() / MIB;
+        let peak = |rows: u64, columns: u64| {
+            Build::Group {
+                rows,
+                columns,
+                cells: 0,
+            }
+            .estimate()
+                / MIB
+        };
         // Over 1.57 M groups, ×3 (4.7 M rows) and ×27 (42 M) alike:
         // `duplicates pdes` (one column) 93 on both; `group pdes count
         // avg(H)` (two) 224 and 178, with a median the same; six columns
@@ -415,6 +438,30 @@ mod tests {
         // A small file can't have more groups than rows: GCAT's 71,431
         // grouped by two columns.
         assert!(peak(71_431, 2) < 16);
+    }
+
+    #[test]
+    fn a_pivots_estimate_counts_its_cells() {
+        let peak = |cells: u64| {
+            Build::Group {
+                rows: 4_702_569,
+                columns: 2,
+                cells,
+            }
+            .estimate()
+                / MIB
+        };
+        // 1.57 M row keys, a count spread: measured 683 MiB at 20 columns,
+        // 1,499 at 50, and 2,962 at 100, which no line admits.
+        let keys = 1_570_000;
+        assert!(peak(keys * 20) > 683, "{}", peak(keys * 20));
+        assert!(peak(keys * 50) > 1499, "{}", peak(keys * 50));
+        assert!(peak(keys * 100) > 2962, "{}", peak(keys * 100));
+        assert!(refusal(0, peak(keys * 100) * MIB).is_some());
+        // The cap's 24 columns, NULL's, and "Other" over them fit.
+        assert!(refusal(0, peak(keys * 26) * MIB).is_none());
+        // A few row keys cost a grouping's reserve; no cells, a grouping's.
+        assert_eq!(peak(13 * 26), peak(0));
     }
 
     #[test]

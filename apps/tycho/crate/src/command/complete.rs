@@ -1501,16 +1501,18 @@ mod tests {
         assert_eq!(
             labels(&ops),
             [
-                "=", "!=", ">", ">=", "<", "<=", "in", "between", "is null", "not null"
+                "=", "!=", ">", ">=", "<", "<=", "in", "not in", "between", "is null", "not null"
             ]
         );
         assert_eq!(ops.items[3].detail, "is at least");
-        assert!(ops.items[3].space && !ops.items[8].space);
+        assert!(ops.items[3].space && !ops.items[9].space);
         assert_eq!(ops.preview.kind, "typing");
         let text = at_end("filter magType ");
         assert_eq!(
             labels(&text),
-            ["=", "!=", "contains", "starts", "in", "is null", "not null"]
+            [
+                "=", "!=", "contains", "starts", "in", "not in", "is null", "not null"
+            ]
         );
         let time = at_end(r#"filter "launch date" "#);
         assert_eq!(time.items[2].detail, "is after");

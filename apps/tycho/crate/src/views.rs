@@ -411,6 +411,11 @@ pub fn rows_name(keys: &[Filter]) -> String {
             match (&filter.op, &filter.value) {
                 (Op::IsNull, _) => format!("{column} is null"),
                 (op, Values::One(value)) => format!("{column} {op} {}", value_written(value)),
+                // A list past three values by its count; its `null` last.
+                (op, Values::Many(_)) if op.arity() == crate::filter::Arity::List => format!(
+                    "{column} {op}{}",
+                    crate::filter::list_words(*op, &filter.values(), value_written)
+                ),
                 (op, Values::Many(values)) => format!(
                     "{column} {op}{}",
                     crate::command::values_written(

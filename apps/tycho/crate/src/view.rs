@@ -239,9 +239,13 @@ impl Look {
                 bar: false,
                 muted: Muted::Always,
             },
-            Shown::Summary(summary) if holds_numbers(info) => Self {
+            // A pivot's cell draws as its value does.
+            Shown::Summary(summary) | Shown::Cell(_, summary) if holds_numbers(info) => Self {
                 format: match summary {
-                    Summary::CountOf(_) | Summary::Distinct(_) | Summary::Sum(_) => grouped,
+                    Summary::Count
+                    | Summary::CountOf(_)
+                    | Summary::Distinct(_)
+                    | Summary::Sum(_) => grouped,
                     Summary::Avg(_) => Some(Format {
                         decimals: Some(1),
                         ..Format::default()
@@ -251,7 +255,7 @@ impl Look {
                 bar: false,
                 muted: Muted::AtZero,
             },
-            Shown::Summary(_) => Self::default(),
+            Shown::Summary(_) | Shown::Cell(..) => Self::default(),
         }
     }
 }

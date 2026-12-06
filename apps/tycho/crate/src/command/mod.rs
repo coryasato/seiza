@@ -858,12 +858,12 @@ pub(crate) fn split_filter(rest: &[Token]) -> FilterLine {
             let mut op = token.clone();
             let mut words = vec![lower];
             let mut end = index + 1;
-            // `is null`, `is not null`, `not null`: one operator.
+            // `is null`, `is not null`, `not null`, `not in`: one operator.
             while let Some(next) = rest.get(end).filter(|next| !next.quoted) {
                 let next_word = next.text.to_lowercase();
                 let follows = matches!(
                     (words.last().map(String::as_str), next_word.as_str()),
-                    (Some("is"), "not" | "null") | (Some("not"), "null")
+                    (Some("is"), "not" | "null") | (Some("not"), "null" | "in")
                 );
                 if !follows {
                     break;
@@ -964,7 +964,10 @@ fn filter_step(rest: &[Token]) -> Result<Step, String> {
     };
     let column = column_step(column_words, "filter")?;
     let op = Op::read(&op.text).ok_or_else(|| match op.text.as_str() {
-        "is" | "not" | "is not" => "is takes null: filter mag is null, or not null.".to_owned(),
+        "is" => "is takes null: filter mag is null, or not null.".to_owned(),
+        "not" | "is not" => {
+            "not takes null or in: filter mag not null, or filter magType not in mb, ml.".to_owned()
+        }
         other => format!(
             "Tycho has no operator {other}. A filter takes {}.",
             operators()
@@ -2414,6 +2417,10 @@ mod tests {
             filter("owner", Op::In, &["United States", "CN"])
         );
         assert_eq!(
+            typed(r#"filter vehicle NOT IN "Falcon 9", Soyuz-U"#),
+            filter("vehicle", Op::NotIn, &["Falcon 9", "Soyuz-U"])
+        );
+        assert_eq!(
             typed("filter mass between 1 AND 10"),
             filter("mass", Op::Between, &["1", "10"])
         );
@@ -2482,6 +2489,14 @@ mod tests {
         assert_eq!(
             error("filter name is"),
             "is takes null: filter mag is null, or not null."
+        );
+        assert_eq!(
+            error("filter name not"),
+            "not takes null or in: filter mag not null, or filter magType not in mb, ml."
+        );
+        assert_eq!(
+            typed("filter vehicle is not in Soyuz-U"),
+            filter("vehicle", Op::NotIn, &["Soyuz-U"])
         );
         assert!(
             error("filter mag => 4").starts_with("Tycho has no operator =>. A filter takes =, !=,")

@@ -49,6 +49,12 @@ pub fn keeps(
         Op::In if !at.is_empty() => {
             Some(all().map(|bin| at.iter().any(|v| bin.holds(*v))).collect())
         }
+        // Every bar but those that can hold nothing but a value left out.
+        Op::NotIn if !at.is_empty() => Some(
+            all()
+                .map(|bin| bin.holds_any() && !at.iter().any(|v| bin.only(*v)))
+                .collect(),
+        ),
         Op::Between => {
             let (from, to) = (*at.first()?, *at.get(1)?);
             // `BETWEEN` with its ends the wrong way round keeps nothing.

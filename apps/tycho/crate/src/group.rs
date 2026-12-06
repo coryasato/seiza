@@ -23,6 +23,20 @@
 //! - **Every group's rows** ("Show all rows", [`Grouping::all_rows_sql`]):
 //!   a condition on the source's rows, the grouping read again in an
 //!   `EXISTS`, which the engine's filter index builds as any filter.
+//! - **A pivot** is a grouping with one more column spread across the top
+//!   ([`Across`]; `docs/DECISIONS.md`, "Scope", 2026-12-06): its values are
+//!   read first ([`Grouping::across_values_sql`], [`ValuesRead`]), at most
+//!   [`ACROSS_CAP`] of them become columns ([`Across::take`]: the most
+//!   rows first, a period's in time order, NULL a column of its own, the
+//!   rest "Other"), and its SQL is "group, then spread" in one statement:
+//!   a `GROUP BY` of the row keys and each row's column number, then one
+//!   `any_value(…) FILTER` a column. **A value reaches the SQL only as
+//!   `filter::literal`'s literal, never in a name:** the columns are `c0`,
+//!   `c1`, …, and their labels ([`Grouping::labels`]) are data. A value no
+//!   literal can be written of (text holding a NUL, a date outside ISO's
+//!   four-digit years, a NaN) is never a column: its rows are "Other"'s,
+//!   whose `not in` never names it. A cell's rows
+//!   ([`Grouping::cell_rows`]) are its row's and its column's filter.
 //! - **`duplicates`** ([`duplicates`]) is a grouping of its columns kept
 //!   where the count is over 1, made with the view's filters, and its
 //!   answer how many keys repeat over the rows in view ([`duplicates_sql`]).
@@ -35,7 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{Answers, Entry, Part, PartKind, Which};
 use crate::dataset::format_count;
-use crate::filter::{Filter, Kind, Op, Value, Values, where_sql};
+use crate::filter::{Filter, FilterRefused, Kind, Op, Value, Values, literal, where_sql};
 use crate::profile::{Scan, Unreadable, count};
 
 /// A key's period: a date or a timestamp grouped by its year, …, or day,
@@ -320,6 +334,18 @@ pub enum GroupRefused {
     Filter(String),
     /// A source column named as one of the grouping's own SQL names.
     Reserved(String),
+    /// A pivot's spread column that is one of its keys.
+    AcrossKey(String),
+    /// A pivot with more than one value.
+    OneValue,
+    /// A pivot's list of more values than [`ACROSS_CAP`].
+    TooManyValues(usize),
+    /// A pivot's list naming a value twice.
+    ValueTwice(String),
+    /// A pivot asked for its SQL before its values are read.
+    Unread,
+    /// "Show all rows" of a pivot.
+    AllRows,
 }
 
 impl fmt::Display for GroupRefused {
@@ -340,6 +366,18 @@ impl fmt::Display for GroupRefused {
                     "Its column {name} has a name the grouping keeps for itself."
                 )
             }
+            Self::AcrossKey(name) => write!(
+                f,
+                "{name} groups the rows already: a pivot spreads another column."
+            ),
+            Self::OneValue => f.write_str("A pivot takes one value."),
+            Self::TooManyValues(named) => write!(
+                f,
+                "A pivot takes at most {ACROSS_CAP} values, and this names {named}."
+            ),
+            Self::ValueTwice(value) => write!(f, "A pivot's values name {value} twice."),
+            Self::Unread => f.write_str("The pivot's values aren't read yet."),
+            Self::AllRows => f.write_str("A pivot shows a cell's rows, not every group's."),
         }
     }
 }
@@ -366,8 +404,276 @@ const ALL_ROWS_KEEP: &str = "__tycho_gk";
 const STORED_ROW: &str = "rowid";
 const ALL_ROWS_GROUPS: &str = "__tycho_gs";
 
+/// The most of a spread column's values that become a pivot's columns,
+/// NULL's and "Other" beside them (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-06: memory and the table's width set it, not time).
+pub const ACROSS_CAP: usize = 24;
+
+/// How many values the values' read answers with: the cap, and as many
+/// again to stand in for any no literal can be written of.
+const ACROSS_READ: usize = 2 * ACROSS_CAP;
+
+/// NULL's column's header, and "Other"'s.
+pub const NULL_LABEL: &str = "NULL";
+pub const OTHER_LABEL: &str = "Other";
+
+/// A pivot's value where its grouping names none.
+static COUNT: Summary = Summary::Count;
+
+/// A pivot's spread: the column whose values become columns
+/// (`group country across orbit`), and once they're read, which.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Across {
+    pub column: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period: Option<Period>,
+    /// The values that are columns, in the order they're drawn, a `null`
+    /// NULL's column; none until they're read ([`Across::take`]) or
+    /// carried ([`Across::carried`]). A period's value is its start (or
+    /// its weekday or hour), as a key's is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<Value>>,
+    /// Whether an "Other" column follows them, for every value not shown.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub other: bool,
+    /// How many values the column held when they were read, NULL not
+    /// among them ("24 of 402"); unknown for a carried list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<u64>,
+    /// How many row keys there were, counted exactly: what its admission
+    /// counts cells by ([`Grouping::cells`]), kept so a
+    /// pivot built again reads nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<u64>,
+}
+
+fn is_no(on: &bool) -> bool {
+    !*on
+}
+
+impl Across {
+    /// A spread whose values aren't read yet.
+    pub fn new(column: impl Into<String>, period: Option<Period>) -> Self {
+        Self {
+            column: column.into(),
+            period,
+            values: None,
+            other: false,
+            of: None,
+            groups: None,
+        }
+    }
+
+    /// A spread whose values a command carried: untrusted text, which need
+    /// not match the data. A list of more than [`ACROSS_CAP`] values or
+    /// one holding a NUL is refused; a value named twice is taken once;
+    /// **NULL's column and "Other" are always built after them** (empty
+    /// where the rows have neither), so each row's cells sum to its count
+    /// with nothing read. Nothing else a command carries is kept: how many
+    /// values there are stays unknown, and the row keys' count is read
+    /// ([`Grouping::row_keys_sql`]).
+    pub fn carried(
+        column: impl Into<String>,
+        period: Option<Period>,
+        values: Vec<Value>,
+    ) -> Result<Self, GroupRefused> {
+        let mut shown: Vec<Value> = Vec::with_capacity(values.len() + 1);
+        for value in values {
+            if matches!(&value, Value::Text(text) if text.contains('\0')) {
+                return Err(GroupRefused::Filter(FilterRefused::Nul.to_string()));
+            }
+            if !shown.contains(&value) {
+                shown.push(value);
+            }
+        }
+        let named = shown.iter().filter(|value| **value != Value::Null).count();
+        if named > ACROSS_CAP {
+            return Err(GroupRefused::TooManyValues(named));
+        }
+        if !shown.contains(&Value::Null) {
+            shown.push(Value::Null);
+        }
+        Ok(Self {
+            values: Some(shown),
+            other: true,
+            ..Self::new(column, period)
+        })
+    }
+
+    /// The column its values are read as: its period's type, or `column`'s
+    /// own.
+    fn typed(&self, column: &ColumnInfo) -> ColumnInfo {
+        match self.period {
+            Some(period) => ColumnInfo::new(column.name.clone(), period.result_type()),
+            None => column.clone(),
+        }
+    }
+
+    /// Chooses its columns from the values' read, `column` its own in the
+    /// source (`docs/DECISIONS.md`, "Scope", 2026-12-06, (1)): the values
+    /// with the most rows, at most [`ACROSS_CAP`], most first and ties by
+    /// value (the read's own order); a period's the same ones, drawn in
+    /// time order. NULL's column where the rows hold one: in its place by
+    /// its rows, last where it ranks under every value shown, and last
+    /// for a period, whose order has no place for it. "Other" where a
+    /// value isn't shown. A value no literal can be written of exactly
+    /// ([`exact`]) is passed over: its rows are "Other"'s.
+    pub fn take(&mut self, read: &ValuesRead, column: &ColumnInfo) {
+        let typed = self.typed(column);
+        let mut picked: Vec<(Value, u64)> = Vec::new();
+        for (text, rows) in &read.values {
+            if picked.len() == ACROSS_CAP {
+                break;
+            }
+            let value = value_of(&typed, text);
+            // A value its literal wouldn't equal, or one read as a value
+            // already taken (two decimals a double can't tell apart), is
+            // passed over as one with no literal is.
+            if exact(&typed, text)
+                && literal(&typed, &value).is_ok()
+                && !picked.iter().any(|(taken, _)| *taken == value)
+            {
+                picked.push((value, *rows));
+            }
+        }
+        self.other = (picked.len() as u64) < read.of;
+        let mut null_at = picked.len();
+        if self.period.is_some() {
+            picked.sort_by(|(a, _), (b, _)| in_order(a, b));
+        } else if let Some(at) = picked.iter().position(|(_, rows)| *rows < read.nulls) {
+            null_at = at;
+        }
+        let mut values: Vec<Value> = picked.into_iter().map(|(value, _)| value).collect();
+        if read.nulls > 0 {
+            values.insert(null_at, Value::Null);
+        }
+        self.values = Some(values);
+        self.of = Some(read.of);
+        self.groups = Some(read.groups);
+    }
+
+    /// How many columns it makes: its values, NULL's among them, and
+    /// "Other"; none until they're read.
+    pub fn columns(&self) -> usize {
+        self.values
+            .as_ref()
+            .map_or(0, |values| values.len() + usize::from(self.other))
+    }
+}
+
+/// `text`, a value DuckDB wrote as text, as a value of `column`'s type: a
+/// `FLOAT`'s as its exact double, which a literal compares (its shortest
+/// text is another number as a double).
+fn value_of(column: &ColumnInfo, text: &str) -> Value {
+    if matches!(column.data_type.as_str(), "FLOAT" | "REAL")
+        && let Some(number) = text
+            .parse::<f32>()
+            .ok()
+            .and_then(|float| serde_json::Number::from_f64(f64::from(float)))
+    {
+        return Value::Number(number);
+    }
+    crate::filter::typed_value(column, text)
+}
+
+/// Whether `text`, a value of `column` as DuckDB wrote it, comes back as
+/// itself from the literal [`value_of`]'s value is written as. Not a
+/// decimal or a huge integer of more than 15 digits, which is written as
+/// a double and may equal a neighbor or nothing; not a time finer than a
+/// microsecond, which a `TIMESTAMP` literal cuts. Any other value does.
+fn exact(column: &ColumnInfo, text: &str) -> bool {
+    match Kind::of(column) {
+        Kind::Number if !matches!(column.data_type.as_str(), "FLOAT" | "REAL" | "DOUBLE") => {
+            text.parse::<i64>().is_ok()
+                || text.parse::<u64>().is_ok()
+                || text.bytes().filter(u8::is_ascii_digit).count() <= 15
+        }
+        Kind::Time => text
+            .split_once('.')
+            .is_none_or(|(_, fraction)| fraction.len() <= 6),
+        _ => true,
+    }
+}
+
+/// Two of a period's values in time order: dates as ISO text, a weekday
+/// or an hour as its number.
+fn in_order(a: &Value, b: &Value) -> std::cmp::Ordering {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a
+            .as_f64()
+            .partial_cmp(&b.as_f64())
+            .unwrap_or(std::cmp::Ordering::Equal),
+        (a, b) => a.to_string().cmp(&b.to_string()),
+    }
+}
+
+/// A spread value's header: its text; a text that reads as one of Tycho's
+/// own headers (`taken`: the keys' and the count's; NULL's and "Other"'s;
+/// case ignored), holds a quote, or is empty is drawn in double quotes, a
+/// quote inside it doubled as the grammar's string does, so no two headers
+/// draw alike. A `FLOAT`'s (`float`) is the number its column's cells
+/// show, not the double its literal compares.
+fn label(value: &Value, taken: &[String], float: bool) -> String {
+    match value {
+        Value::Null => NULL_LABEL.to_owned(),
+        Value::Number(number) if float => number
+            .as_f64()
+            .map_or_else(|| number.to_string(), |double| (double as f32).to_string()),
+        Value::Text(text)
+            if text.is_empty()
+                || text.contains('"')
+                || [NULL_LABEL, OTHER_LABEL]
+                    .into_iter()
+                    .chain(taken.iter().map(String::as_str))
+                    .any(|header| header.eq_ignore_ascii_case(text)) =>
+        {
+            format!("\"{}\"", text.replace('"', "\"\""))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// What the values' read answered ([`Grouping::across_values_sql`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Deserialize))]
+pub struct ValuesRead {
+    /// The values that aren't NULL, as DuckDB writes each as text, with
+    /// its rows: the most rows first, ties by value, at most
+    /// [`ACROSS_READ`].
+    pub values: Vec<(String, u64)>,
+    /// The rows whose value is NULL.
+    pub nulls: u64,
+    /// How many values there are, NULL not among them.
+    pub of: u64,
+    /// The row keys, a NULL key among them.
+    pub groups: u64,
+}
+
+impl ValuesRead {
+    /// From the read's answer: its first row the counts, each after a
+    /// value.
+    pub fn read(result: &QueryResult) -> Result<Self, Unreadable> {
+        if result.num_rows() == 0 {
+            return Err(Unreadable("a values' read with no rows".into()));
+        }
+        let mut values = Vec::with_capacity(result.num_rows() - 1);
+        for row in 1..result.num_rows() {
+            let text = crate::profile::text(result, row, 0)
+                .ok_or_else(|| Unreadable("a value that isn't text".into()))?;
+            values.push((text, count(result, row, 1)?));
+        }
+        Ok(Self {
+            values,
+            nulls: count(result, 0, 1)?,
+            of: count(result, 0, 2)?,
+            groups: count(result, 0, 3)?,
+        })
+    }
+}
+
 /// A grouping: `group launch_date by year, orbit sum(mass_kg)` over the
-/// filters it was made with.
+/// filters it was made with; with [`Grouping::across`], a pivot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Grouping {
@@ -383,6 +689,11 @@ pub struct Grouping {
     /// grouping's, not `duplicates`' (Duplicates 1 draws none).
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub share: bool,
+    /// A pivot's spread: one more column, its values across the top. Its
+    /// table has the keys, each row's count, and a column a value, of the
+    /// grouping's one value (the count where none is named); no `share`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across: Option<Across>,
 }
 
 fn yes() -> bool {
@@ -402,6 +713,57 @@ pub enum Shown<'a> {
     /// The count as a percent of the rows grouped.
     Share,
     Summary(&'a Summary),
+    /// A pivot's spread column, and the value its cells hold.
+    Cell(Cell<'a>, &'a Summary),
+}
+
+/// Which of a pivot's spread columns: a value's, NULL's, or "Other"'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cell<'a> {
+    Value(&'a Value),
+    Null,
+    Other,
+}
+
+/// A pivot's spread, checked against a source's columns.
+struct Spread<'a> {
+    across: &'a Across,
+    column: &'a ColumnInfo,
+    /// Each value's literal in its order, none for NULL's column; empty
+    /// until the values are read.
+    literals: Vec<Option<String>>,
+    /// The pivot's one value, and the column it reads.
+    value: &'a Summary,
+    value_column: Option<&'a ColumnInfo>,
+    /// Whether its cells hold numbers.
+    numbers: bool,
+}
+
+impl Spread<'_> {
+    /// The value its columns are told by, over `operand`, the column's
+    /// value: its period's; a text kind DuckDB doesn't store as VARCHAR as
+    /// the text the table shows, as a filter compares it.
+    fn value(&self, operand: &str) -> String {
+        match self.across.period {
+            Some(period) => period.sql(operand, self.column),
+            None if Kind::of(self.column) == Kind::Text && self.column.data_type != "VARCHAR" => {
+                format!("CAST({operand} AS VARCHAR)")
+            }
+            None => operand.to_owned(),
+        }
+    }
+
+    /// `value` as the text [`value_of`] reads back: a period's date as a
+    /// date, a zoned timestamp as its UTC time.
+    fn text(&self, value: &str) -> String {
+        match self.across.period {
+            Some(period) if period.result_type() == "DATE" => {
+                format!("CAST(CAST({value} AS DATE) AS VARCHAR)")
+            }
+            None if zoned(self.column) => format!("CAST(CAST({value} AS TIMESTAMP) AS VARCHAR)"),
+            _ => format!("CAST({value} AS VARCHAR)"),
+        }
+    }
 }
 
 /// A grouping checked against a source's columns.
@@ -415,6 +777,8 @@ struct Checked<'a> {
     condition: Option<String>,
     /// Whether `share` follows the count.
     share: bool,
+    /// A pivot's spread.
+    spread: Option<Spread<'a>>,
 }
 
 impl Checked<'_> {
@@ -431,14 +795,29 @@ impl Grouping {
             summaries,
             filters,
             share: true,
+            across: None,
         }
     }
 
-    /// How many of the source's columns it reads, its keys' and its
-    /// summaries', each once: what its peak is estimated from
-    /// (`crate::peak::Build::Group`).
+    /// How many cells a pivot's table has: its row keys by its
+    /// spread columns, which its peak follows
+    /// (`crate::peak::Build::Group`); none for a grouping, or before the
+    /// values and the row keys are read.
+    pub fn cells(&self) -> u64 {
+        self.across.as_ref().map_or(0, |across| {
+            across
+                .groups
+                .unwrap_or(0)
+                .saturating_mul(across.columns() as u64)
+        })
+    }
+
+    /// How many of the source's columns it reads, its keys', its
+    /// summaries', and its spread's, each once: what its peak is estimated
+    /// from (`crate::peak::Build::Group`).
     pub fn columns_read(&self) -> u64 {
         let mut read: Vec<&str> = self.keys.iter().map(|key| key.column.as_str()).collect();
+        read.extend(self.across.iter().map(|across| across.column.as_str()));
         read.extend(self.summaries.iter().filter_map(Summary::column));
         read.sort_unstable();
         read.dedup();
@@ -462,6 +841,17 @@ impl Grouping {
     pub fn shown(&self) -> Vec<Shown<'_>> {
         let mut shown = vec![Shown::Key; self.keys.len()];
         shown.push(Shown::Count);
+        if let Some(across) = &self.across {
+            let value = self.summaries_shown().first().copied().unwrap_or(&COUNT);
+            shown.extend(across.values.iter().flatten().map(|at| match at {
+                Value::Null => Shown::Cell(Cell::Null, value),
+                at => Shown::Cell(Cell::Value(at), value),
+            }));
+            if across.values.is_some() && across.other {
+                shown.push(Shown::Cell(Cell::Other, value));
+            }
+            return shown;
+        }
         if self.share {
             shown.push(Shown::Share);
         }
@@ -510,12 +900,13 @@ impl Grouping {
         }
         names.push("count".to_owned());
         types.push("BIGINT".to_owned());
-        if self.share {
+        let share = self.share && self.across.is_none();
+        if share {
             names.push("share".to_owned());
             types.push("DOUBLE".to_owned());
         }
-        let mut summaries: Vec<(&Summary, Option<&ColumnInfo>)> = Vec::new();
-        for summary in self.summaries_shown() {
+        // A summary with the column it reads, of a kind it takes.
+        let read = |summary: &'a Summary| {
             let column = summary.column().map(find).transpose()?;
             if let Some(column) = column {
                 let kind = Kind::of(column);
@@ -526,9 +917,78 @@ impl Grouping {
                     });
                 }
             }
-            names.push(summary.to_string());
-            types.push(summary.result_type(column));
-            summaries.push((summary, column));
+            Ok((summary, column))
+        };
+        let mut summaries: Vec<(&Summary, Option<&ColumnInfo>)> = Vec::new();
+        let mut spread = None;
+        let mut names = unique(names);
+        match &self.across {
+            None => {
+                for summary in self.summaries_shown() {
+                    let (summary, column) = read(summary)?;
+                    names.push(summary.to_string());
+                    types.push(summary.result_type(column));
+                    summaries.push((summary, column));
+                }
+                names = unique(names);
+            }
+            Some(across) => {
+                let column = find(&across.column)?;
+                if self.keys.iter().any(|key| key.column == across.column) {
+                    return Err(GroupRefused::AcrossKey(across.column.clone()));
+                }
+                if let Some(period) = across.period
+                    && !period.takes(column)
+                {
+                    return Err(GroupRefused::Period(period.refusal(column)));
+                }
+                let shown = self.summaries_shown();
+                if shown.len() > 1 {
+                    return Err(GroupRefused::OneValue);
+                }
+                let (value, value_column) = read(shown.first().copied().unwrap_or(&COUNT))?;
+                let cell_type = value.result_type(value_column);
+                let typed = across.typed(column);
+                let mut literals = Vec::new();
+                if let Some(values) = &across.values {
+                    let named = values.iter().filter(|at| **at != Value::Null).count();
+                    if named > ACROSS_CAP {
+                        return Err(GroupRefused::TooManyValues(named));
+                    }
+                    for (at, value) in values.iter().enumerate() {
+                        if values[..at].contains(value) {
+                            return Err(GroupRefused::ValueTwice(value.to_string()));
+                        }
+                        // The one way a value is written into the SQL.
+                        literals.push(match value {
+                            Value::Null => None,
+                            value => Some(
+                                literal(&typed, value)
+                                    .map_err(|why| GroupRefused::Filter(why.to_string()))?,
+                            ),
+                        });
+                    }
+                    // `c0`, `c1`, …: never a value's text. One a key or
+                    // the count is named as takes an underscore.
+                    let own = names.clone();
+                    for at in 0..across.columns() {
+                        let mut name = format!("c{at}");
+                        while own.iter().any(|own| own.eq_ignore_ascii_case(&name)) {
+                            name.push('_');
+                        }
+                        names.push(name);
+                        types.push(cell_type.clone());
+                    }
+                }
+                spread = Some(Spread {
+                    across,
+                    column,
+                    literals,
+                    value,
+                    value_column,
+                    numbers: Kind::of(&ColumnInfo::new("", cell_type)) == Kind::Number,
+                });
+            }
         }
         let condition =
             where_sql(&self.filters, source).map_err(|(_, why)| GroupRefused::Filter(why))?;
@@ -543,14 +1003,135 @@ impl Grouping {
         Ok(Checked {
             keys,
             summaries,
-            columns: unique(names)
+            columns: names
                 .into_iter()
                 .zip(types)
                 .map(|(name, data_type)| ColumnInfo::new(name, data_type))
                 .collect(),
             condition,
-            share: self.share,
+            share,
+            spread,
         })
+    }
+
+    /// Its table's headers, in [`Grouping::columns`]' order: a key's and
+    /// the count's their names; a pivot's spread column's its value's text
+    /// ([`label`]), `NULL`, or `Other`. The SQL's names for those are
+    /// `c0`, `c1`, …: a label is data, never an identifier.
+    pub fn labels(&self, source: &[ColumnInfo]) -> Result<Vec<String>, GroupRefused> {
+        let checked = self.check(source)?;
+        let mut labels: Vec<String> = checked
+            .columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect();
+        if let Some(values) = self
+            .across
+            .as_ref()
+            .and_then(|across| across.values.as_ref())
+        {
+            let first = self.keys.len() + 1;
+            let own = labels[..first].to_vec();
+            let float = checked.spread.as_ref().is_some_and(|spread| {
+                spread.across.period.is_none()
+                    && matches!(spread.column.data_type.as_str(), "FLOAT" | "REAL")
+            });
+            for (at, value) in values.iter().enumerate() {
+                labels[first + at] = label(value, &own, float);
+            }
+            if let Some(other) = labels.get_mut(first + values.len()) {
+                *other = OTHER_LABEL.to_owned();
+            }
+        }
+        Ok(labels)
+    }
+
+    /// The values' read, over `scan` as [`Grouping::sql`] reads it
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-06): its first row the rows
+    /// whose spread value is NULL (`n`), how many values there are
+    /// (`values`), and the row keys (`groups`: counted exactly, a NULL key
+    /// among them, [`row_keys`]); then a row a value,
+    /// as text (`v`) with its rows (`n`), the most rows first and ties by
+    /// value, at most [`ACROSS_READ`]. Read by [`ValuesRead::read`].
+    pub fn across_values_sql(
+        &self,
+        scan: Scan,
+        source: &[ColumnInfo],
+    ) -> Result<String, GroupRefused> {
+        let checked = self.check(source)?;
+        let spread = checked.spread.as_ref().ok_or(GroupRefused::Unread)?;
+        Ok(format!(
+            "WITH r AS ({rows}), d AS (SELECT s, count(*) AS n FROM r GROUP BY ALL) \
+             SELECT CAST(NULL AS VARCHAR) AS v, \
+             CAST(coalesce((SELECT max(n) FROM d WHERE s IS NULL), 0) AS BIGINT) AS n, \
+             (SELECT count(*) FROM d WHERE s IS NOT NULL) AS \"values\", \
+             (SELECT {keys} FROM r) AS groups, 0 AS place \
+             UNION ALL \
+             SELECT * FROM (SELECT {text}, n, CAST(NULL AS BIGINT), CAST(NULL AS BIGINT), \
+             row_number() OVER (ORDER BY n DESC, s) AS place FROM d WHERE s IS NOT NULL) \
+             WHERE place <= {ACROSS_READ} ORDER BY place",
+            rows = spread_rows(&checked, spread, scan, false),
+            keys = row_keys(checked.keys.len()),
+            text = spread.text("s"),
+        ))
+    }
+
+    /// The row keys (`n`), read alone where a command carried the
+    /// values: what [`Across::groups`] holds.
+    pub fn row_keys_sql(&self, scan: Scan, source: &[ColumnInfo]) -> Result<String, GroupRefused> {
+        let checked = self.check(source)?;
+        let spread = checked.spread.as_ref().ok_or(GroupRefused::Unread)?;
+        Ok(format!(
+            "SELECT {} AS n FROM ({})",
+            row_keys(checked.keys.len()),
+            spread_rows(&checked, spread, scan, false)
+        ))
+    }
+
+    /// The filters of one of a pivot's cells' rows, `values` its row's
+    /// keys' values as [`Grouping::group_rows`] takes them: the row's, and
+    /// its column's: its value (a period's on the filter, as a key's is),
+    /// `is null`, or for "Other" `not in` the values shown (a boolean's
+    /// each by `!=`) and `not null` beside it, since both keep the NULLs. None for a grouping, or a
+    /// count of values that isn't its keys'.
+    pub fn cell_rows(&self, values: &[Option<Value>], cell: Cell<'_>) -> Option<Vec<Filter>> {
+        let across = self.across.as_ref()?;
+        let mut filters = self.group_rows(values)?;
+        let on = |period: Option<Period>, op: Op, value: Values| Filter {
+            column: across.column.clone(),
+            period,
+            op,
+            value,
+        };
+        match cell {
+            Cell::Value(value) => {
+                filters.push(on(across.period, Op::Eq, Values::One(value.clone())));
+            }
+            // A period of a NULL is NULL: its column's.
+            Cell::Null => filters.push(on(None, Op::IsNull, Values::None)),
+            Cell::Other => {
+                let shown: Vec<Value> = across
+                    .values
+                    .iter()
+                    .flatten()
+                    .filter(|value| **value != Value::Null)
+                    .cloned()
+                    .collect();
+                // No boolean takes `not in`: each value left out by `!=`,
+                // which keeps the NULLs as `not in` does.
+                if shown.iter().all(|value| matches!(value, Value::Bool(_))) {
+                    filters.extend(
+                        shown
+                            .into_iter()
+                            .map(|value| on(None, Op::Ne, Values::One(value))),
+                    );
+                } else {
+                    filters.push(on(across.period, Op::NotIn, Values::Many(shown)));
+                }
+                filters.push(on(None, Op::NotNull, Values::None));
+            }
+        }
+        Some(filters)
     }
 
     /// The grouped table's columns, in order: each key (named for its
@@ -569,9 +1150,14 @@ impl Grouping {
 
     /// The grouping over `scan`, the source unfiltered (its own filters
     /// are applied here; with none, `scan`'s own are kept): one row a group,
-    /// the count most first, then the keys in their order, NULL last.
+    /// the count most first, then the keys in their order, NULL last. A
+    /// pivot's the same rows, each with a cell a spread column
+    /// ([`pivot_sql`]), once its values are read.
     pub fn sql(&self, scan: Scan, source: &[ColumnInfo]) -> Result<String, GroupRefused> {
         let checked = self.check(source)?;
+        if let Some(spread) = &checked.spread {
+            return pivot_sql(&checked, spread, scan);
+        }
         Ok(format!(
             "{} ORDER BY {}",
             grouped_sql(&checked, scan),
@@ -599,18 +1185,34 @@ impl Grouping {
     /// heap before the engine's patch), and the groups of more than one
     /// row and their rows (`keys`, `repeated`: `duplicates`' answer, read
     /// by [`Stored::read`]), and the largest count (`most`, the count's
-    /// bars' whole range).
+    /// bars' whole range); for a pivot whose cells hold numbers, the
+    /// largest of them from zero (`cell`, the shade's whole range), 0 for
+    /// any other.
     pub fn stored_rows_sql(
         &self,
         table: &str,
         source: &[ColumnInfo],
     ) -> Result<String, GroupRefused> {
-        let count = quote_identifier(&self.count_column(source)?);
+        let checked = self.check(source)?;
+        let first = self.keys.len() + 1;
+        let count = quote_identifier(&checked.columns[first - 1].name);
+        let cells: Vec<String> = match &checked.spread {
+            Some(spread) if spread.numbers => checked.columns[first..]
+                .iter()
+                .map(|column| format!("coalesce(max(abs({})), 0)", quote_identifier(&column.name)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let cell = match cells.as_slice() {
+            [] => "0".to_owned(),
+            [one] => one.clone(),
+            many => format!("greatest({})", many.join(", ")),
+        };
         Ok(format!(
             "SELECT count(*) AS groups, CAST(coalesce(sum({count}), 0) AS BIGINT) AS n, \
              count(*) FILTER ({count} > 1) AS keys, \
              CAST(coalesce(sum({count}) FILTER ({count} > 1), 0) AS BIGINT) AS repeated, \
-             coalesce(max({count}), 0) AS most FROM {table}"
+             coalesce(max({count}), 0) AS most, CAST({cell} AS DOUBLE) AS cell FROM {table}"
         ))
     }
 
@@ -656,6 +1258,10 @@ impl Grouping {
         grouped: &[Filter],
     ) -> Result<String, GroupRefused> {
         let checked = self.check(source)?;
+        // Its condition would be the pivot's SQL again in an `EXISTS`.
+        if checked.spread.is_some() {
+            return Err(GroupRefused::AllRows);
+        }
         let kept =
             where_sql(grouped, &checked.columns).map_err(|(_, why)| GroupRefused::Filter(why))?;
         let picks = checked
@@ -743,6 +1349,12 @@ fn grouped_sql(checked: &Checked, scan: Scan) -> String {
             quote_identifier(&checked.columns[first + at].name)
         ));
     }
+    let rows = rows_in_view(checked, scan, &read);
+    format!("SELECT {} FROM ({rows}) GROUP BY ALL", select.join(", "))
+}
+
+/// The rows in view, each source column of `read` as `c<n>`.
+fn rows_in_view(checked: &Checked, scan: Scan, read: &[&ColumnInfo]) -> String {
     let columns: Vec<(String, String)> = read
         .iter()
         .enumerate()
@@ -754,8 +1366,115 @@ fn grouped_sql(checked: &Checked, scan: Scan) -> String {
         Some(condition) => scan.filtered(Some(condition.clone())),
         None => scan,
     };
-    let rows = scan.kept_columns(&columns);
-    format!("SELECT {} FROM ({rows}) GROUP BY ALL", select.join(", "))
+    scan.kept_columns(&columns)
+}
+
+/// A pivot's rows in view: each key as `k<n>` (its period's value), the
+/// spread's value as `s`, and with `value` the column its one value reads
+/// as `x`. Names of its own, so no column of the source's is met.
+fn spread_rows(checked: &Checked, spread: &Spread, scan: Scan, value: bool) -> String {
+    let mut read: Vec<&ColumnInfo> = Vec::new();
+    let mut select = Vec::new();
+    for (at, (key, column)) in checked.keys.iter().enumerate() {
+        let operand = alias(&mut read, column);
+        let key = match key.period {
+            Some(period) => period.sql(&operand, column),
+            None => operand,
+        };
+        select.push(format!("{key} AS k{at}"));
+    }
+    let operand = alias(&mut read, spread.column);
+    select.push(format!("{} AS s", spread.value(&operand)));
+    if value && let Some(column) = spread.value_column {
+        select.push(format!("{} AS x", alias(&mut read, column)));
+    }
+    let rows = rows_in_view(checked, scan, &read);
+    format!("SELECT {} FROM ({rows})", select.join(", "))
+}
+
+/// How many row keys there are, over [`spread_rows`], counted exactly:
+/// `approx_count_distinct` strays up to a fifth either way (measured on
+/// DuckDB 1.4.5: 123 keys read as 147, 20,000 as 15,676, 5 M as 4.29 M),
+/// more than a cell's margin covers, and the exact count costs about the
+/// same (`docs/DECISIONS.md`, "Scope", 2026-12-06). Through `hash`, so
+/// several keys are one value and **a NULL key is counted** (`hash(NULL)`
+/// is a value), as the pivot's row of it is. Two keys that hash alike
+/// would count once: at 64 bits, about one in a million at 5 M keys, and
+/// only ever under.
+fn row_keys(keys: usize) -> String {
+    let keys: Vec<String> = (0..keys).map(|at| format!("k{at}")).collect();
+    format!("count(DISTINCT hash({}))", keys.join(", "))
+}
+
+/// A pivot's SQL, "group, then spread", one statement
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-06): a `GROUP BY` of the row
+/// keys and each row's column number `j` (a `CASE` over the values'
+/// literals, **NULL a branch of its own:** a NULL fails every `=`, and
+/// would fall to the `ELSE`, which is "Other"), then a column a number.
+/// A `count`'s and a `distinct`'s cell with no rows is 0; any other
+/// summary's stays NULL. Ordered as a grouping is: the row's count most
+/// first, then the keys, NULL last.
+fn pivot_sql(checked: &Checked, spread: &Spread, scan: Scan) -> Result<String, GroupRefused> {
+    if spread.across.values.is_none() {
+        return Err(GroupRefused::Unread);
+    }
+    let named = checked.keys.len();
+    let keys = (0..named)
+        .map(|at| format!("k{at}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Past the values: "Other"'s column where there is one, else none's.
+    let other = spread.literals.len();
+    let branches: String = spread
+        .literals
+        .iter()
+        .enumerate()
+        .map(|(at, literal)| match literal {
+            None => format!(" WHEN s IS NULL THEN {at}"),
+            Some(literal) => format!(" WHEN s = {literal} THEN {at}"),
+        })
+        .collect();
+    let column = if branches.is_empty() {
+        other.to_string()
+    } else {
+        format!("CASE{branches} ELSE {other} END")
+    };
+    let value = match spread.value {
+        Summary::Count => String::new(),
+        summary => format!(", {} AS v", summary.sql("x")),
+    };
+    let grouped = format!(
+        "SELECT {keys}, {column} AS j, count(*) AS n{value} FROM ({}) GROUP BY ALL",
+        spread_rows(checked, spread, scan, true)
+    );
+    let mut select: Vec<String> = (0..named)
+        .map(|at| format!("k{at} AS {}", quote_identifier(&checked.columns[at].name)))
+        .collect();
+    select.push(format!(
+        "CAST(sum(n) AS BIGINT) AS {}",
+        quote_identifier(&checked.columns[named].name)
+    ));
+    for (at, cell) in checked.columns[named + 1..].iter().enumerate() {
+        let cell = quote_identifier(&cell.name);
+        select.push(match spread.value {
+            Summary::Count => {
+                format!("coalesce(any_value(n) FILTER (WHERE j = {at}), 0) AS {cell}")
+            }
+            Summary::CountOf(_) | Summary::Distinct(_) => {
+                format!("coalesce(any_value(v) FILTER (WHERE j = {at}), 0) AS {cell}")
+            }
+            _ => format!("any_value(v) FILTER (WHERE j = {at}) AS {cell}"),
+        });
+    }
+    // By place: an output's name could be one of `g`'s own.
+    let order = std::iter::once(format!("{} DESC", named + 1))
+        .chain((1..=named).map(|at| format!("{at} NULLS LAST")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!(
+        "WITH g AS ({grouped}) SELECT {} FROM g GROUP BY {keys} ORDER BY {order}",
+        select.join(", ")
+    ))
 }
 
 /// `column`'s alias among those `read` reads, added if it's new.
@@ -921,7 +1640,7 @@ impl GroupRows {
 }
 
 /// What a stored grouping holds ([`Grouping::stored_rows_sql`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stored {
     pub groups: u64,
     /// The rows it grouped.
@@ -930,6 +1649,9 @@ pub struct Stored {
     pub repeated: Repeated,
     /// Its largest group's count.
     pub most: u64,
+    /// A pivot's largest cell from zero, where its cells hold numbers:
+    /// the shade's whole range. 0 for any other.
+    pub cell: f64,
 }
 
 impl Stored {
@@ -942,6 +1664,12 @@ impl Stored {
                 rows: count(result, 0, 3)?,
             },
             most: count(result, 0, 4)?,
+            cell: match result.value(0, 5) {
+                Some(seiza_duckdb::arrow::Value::Float(cell)) if cell.is_finite() => cell,
+                // An infinite sum shades nothing.
+                Some(seiza_duckdb::arrow::Value::Float(_)) => 0.0,
+                other => return Err(Unreadable(format!("a largest cell read as {other:?}"))),
+            },
         })
     }
 }
@@ -1009,7 +1737,847 @@ mod tests {
             column("orbit", "VARCHAR"),
             column("inclination_deg", "DOUBLE"),
             column("mass_kg", "DOUBLE"),
+            column("country", "VARCHAR"),
+            column("vehicle", "VARCHAR"),
+            column("status", "VARCHAR"),
+            column("orbit_class", "VARCHAR"),
         ]
+    }
+
+    /// `group <keys> across <column>`, its values not read.
+    fn pivot(keys: Vec<Key>, across: Across) -> Grouping {
+        Grouping {
+            across: Some(across),
+            ..Grouping::new(keys, Vec::new(), Vec::new())
+        }
+    }
+
+    fn read(values: &[(&str, u64)], nulls: u64, of: u64) -> ValuesRead {
+        ValuesRead {
+            values: values
+                .iter()
+                .map(|(text, rows)| ((*text).to_owned(), *rows))
+                .collect(),
+            nulls,
+            of,
+            groups: 122,
+        }
+    }
+
+    /// `sql` with every string literal's text taken out (`'…'`, a quote
+    /// inside doubled), and what was inside each.
+    fn without_literals(sql: &str) -> (String, Vec<String>) {
+        let (mut rest, mut literals) = (String::new(), Vec::new());
+        let mut chars = sql.chars().peekable();
+        while let Some(c) = chars.next() {
+            rest.push(c);
+            if c != '\'' {
+                continue;
+            }
+            let mut literal = String::new();
+            loop {
+                match chars.next() {
+                    Some('\'') if chars.peek() == Some(&'\'') => {
+                        chars.next();
+                        literal.push('\'');
+                    }
+                    Some('\'') | None => break,
+                    Some(c) => literal.push(c),
+                }
+            }
+            rest.push('\'');
+            literals.push(literal);
+        }
+        (rest, literals)
+    }
+
+    #[test]
+    fn a_pivot_round_trips_as_json_and_reads_back_without_it() {
+        let json = r#"{"keys":[{"column":"country"}],"across":{"column":"orbit","values":["Low Earth",null,"Geosynchronous"],"other":true,"of":9,"groups":122}}"#;
+        let grouping: Grouping = serde_json::from_str(json).unwrap();
+        let across = grouping.across.as_ref().unwrap();
+        assert_eq!(
+            across.values.as_deref().unwrap(),
+            [
+                Value::Text("Low Earth".into()),
+                Value::Null,
+                Value::Text("Geosynchronous".into())
+            ]
+        );
+        assert_eq!((across.of, across.groups), (Some(9), Some(122)));
+        assert_eq!(serde_json::to_string(&grouping).unwrap(), json);
+        // Not read yet: its column, and its period.
+        let unread = pivot(
+            vec![Key::column("owner")],
+            Across::new("launch_date", Some(Period::Year)),
+        );
+        assert_eq!(
+            serde_json::to_string(&unread).unwrap(),
+            r#"{"keys":[{"column":"owner"}],"across":{"column":"launch_date","period":"year"}}"#
+        );
+        // Without it, a plain grouping.
+        let plain: Grouping = serde_json::from_str(r#"{"keys":[{"column":"country"}]}"#).unwrap();
+        assert_eq!(plain.across, None);
+        assert!(
+            serde_json::from_str::<Grouping>(
+                r#"{"keys":[{"column":"a"}],"across":{"column":"b","cap":99}}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_values_read_chooses_the_columns_and_their_order() {
+        let orbit = column("orbit", "VARCHAR");
+        // The most rows first, ties as the read gave them (by value);
+        // NULL in its place by its rows.
+        let mut across = Across::new("orbit", None);
+        across.take(
+            &read(&[("LEO", 900), ("GEO", 40), ("MEO", 40)], 41, 3),
+            &orbit,
+        );
+        let texts = |across: &Across| -> Vec<String> {
+            across
+                .values
+                .iter()
+                .flatten()
+                .map(Value::to_string)
+                .collect()
+        };
+        assert_eq!(texts(&across), ["LEO", "null", "GEO", "MEO"]);
+        assert!(!across.other);
+        assert_eq!((across.of, across.groups), (Some(3), Some(122)));
+        assert_eq!(across.columns(), 4);
+        // NULL ranked under every value shown is last, and tied with one
+        // comes after it; no NULL rows, no column.
+        across.take(&read(&[("LEO", 900), ("GEO", 40)], 40, 2), &orbit);
+        assert_eq!(texts(&across), ["LEO", "GEO", "null"]);
+        across.take(&read(&[("LEO", 900)], 0, 1), &orbit);
+        assert_eq!(texts(&across), ["LEO"]);
+        // Past the cap: the first 24, NULL last before "Other" where it
+        // ranks under them.
+        let many: Vec<(String, u64)> = (0..ACROSS_READ)
+            .map(|at| (format!("v{at:02}"), 1000 - at as u64))
+            .collect();
+        let many: Vec<(&str, u64)> = many
+            .iter()
+            .map(|(text, rows)| (text.as_str(), *rows))
+            .collect();
+        across.take(&read(&many, 5, 402), &orbit);
+        assert_eq!(across.values.as_ref().unwrap().len(), ACROSS_CAP + 1);
+        assert_eq!(texts(&across)[ACROSS_CAP - 1], "v23");
+        assert_eq!(texts(&across)[ACROSS_CAP], "null");
+        assert!(across.other);
+        assert_eq!(across.columns(), ACROSS_CAP + 2);
+        // A value holding a NUL is never a column: the next takes its
+        // place, and its rows are "Other"'s.
+        across.take(&read(&[("a\0b", 900), ("LEO", 40)], 0, 2), &orbit);
+        assert_eq!(texts(&across), ["LEO"]);
+        assert!(across.other);
+        // A period's: chosen by rows, drawn in time order, NULL last.
+        let date = column("launch_date", "DATE");
+        let mut years = Across::new("launch_date", Some(Period::Year));
+        years.take(
+            &read(
+                &[
+                    ("2024-01-01", 900),
+                    ("1999-01-01", 300),
+                    ("2010-01-01", 200),
+                ],
+                500,
+                3,
+            ),
+            &date,
+        );
+        assert_eq!(
+            texts(&years),
+            ["1999-01-01", "2010-01-01", "2024-01-01", "null"]
+        );
+        // Hours as numbers, in their order; a date DuckDB writes outside
+        // ISO's four digits passed over.
+        let time = column("launch_time", "TIMESTAMP");
+        let mut hours = Across::new("launch_time", Some(Period::Hour));
+        hours.take(&read(&[("12", 9), ("3", 8), ("23", 7)], 0, 3), &time);
+        assert_eq!(texts(&hours), ["3", "12", "23"]);
+        assert_eq!(hours.values.as_ref().unwrap()[0], Value::Number(3.into()));
+        years.take(
+            &read(&[("0044-03-15 (BC)", 9), ("1999-01-01", 3)], 0, 2),
+            &date,
+        );
+        assert_eq!(texts(&years), ["1999-01-01"]);
+        assert!(years.other);
+        // A `FLOAT`'s value as its exact double, which its literal compares.
+        let float = column("f", "FLOAT");
+        let mut floats = Across::new("f", None);
+        floats.take(&read(&[("1.1", 9), ("nan", 3)], 0, 2), &float);
+        assert_eq!(texts(&floats), ["1.100000023841858"]);
+        assert!(floats.other);
+        // Two decimals a double can't tell apart, and a time finer than a
+        // literal holds, are passed over: "Other"'s, never a refusal or a
+        // column no row falls in.
+        let decimal = column("d", "DECIMAL(18,6)");
+        let mut decimals = Across::new("d", None);
+        decimals.take(
+            &read(
+                &[
+                    ("123456789012.123456", 9),
+                    ("123456789012.123457", 8),
+                    ("1.500000", 7),
+                ],
+                0,
+                3,
+            ),
+            &decimal,
+        );
+        assert_eq!(texts(&decimals), ["1.5"]);
+        assert!(decimals.other);
+        let huge = column("h", "HUGEINT");
+        let mut huges = Across::new("h", None);
+        huges.take(
+            &read(
+                &[("170141183460469231731687303715884105727", 9), ("7", 8)],
+                0,
+                2,
+            ),
+            &huge,
+        );
+        assert_eq!(texts(&huges), ["7"]);
+        assert!(huges.other);
+        let nanos = column("t", "TIMESTAMP_NS");
+        let mut times = Across::new("t", None);
+        times.take(
+            &read(
+                &[
+                    ("2024-01-01 00:00:00.123456789", 9),
+                    ("2024-01-01 00:00:00.5", 8),
+                ],
+                0,
+                2,
+            ),
+            &nanos,
+        );
+        assert_eq!(texts(&times), ["2024-01-01 00:00:00.5"]);
+        assert!(times.other);
+    }
+
+    #[test]
+    fn carried_values_are_untrusted() {
+        let text = |value: &str| Value::Text(value.into());
+        // NULL's column and "Other" always follow; a value twice, once.
+        let across =
+            Across::carried("orbit", None, vec![text("LEO"), text("GEO"), text("LEO")]).unwrap();
+        assert_eq!(
+            across.values.as_deref().unwrap(),
+            [text("LEO"), text("GEO"), Value::Null]
+        );
+        assert!(across.other);
+        assert_eq!((across.of, across.groups), (None, None));
+        // NULL named keeps its place.
+        let across = Across::carried("orbit", None, vec![Value::Null, text("LEO")]).unwrap();
+        assert_eq!(
+            across.values.as_deref().unwrap(),
+            [Value::Null, text("LEO")]
+        );
+        // Over the cap, in words naming it; NULL isn't counted.
+        let mut many: Vec<Value> = (0..ACROSS_CAP).map(|at| text(&format!("v{at}"))).collect();
+        many.push(Value::Null);
+        assert!(Across::carried("orbit", None, many.clone()).is_ok());
+        many.push(text("one more"));
+        assert_eq!(
+            Across::carried("orbit", None, many.clone())
+                .unwrap_err()
+                .to_string(),
+            "A pivot takes at most 24 values, and this names 25."
+        );
+        // A state that holds as many is refused where its SQL is written.
+        let mut state = pivot(vec![Key::column("country")], Across::new("orbit", None));
+        state.across.as_mut().unwrap().values = Some(many);
+        assert_eq!(
+            state.columns(&gcat()).unwrap_err(),
+            GroupRefused::TooManyValues(25)
+        );
+        // A NUL, as a filter's value is refused.
+        assert_eq!(
+            Across::carried("orbit", None, vec![text("a\0b")])
+                .unwrap_err()
+                .to_string(),
+            "A value can't hold a NUL character."
+        );
+        // A value that isn't the column's type, where its SQL is written.
+        let wrong = pivot(
+            vec![Key::column("country")],
+            Across::carried("mass_kg", None, vec![text("heavy")]).unwrap(),
+        );
+        assert_eq!(
+            wrong.columns(&gcat()).unwrap_err().to_string(),
+            "Heavy isn't a number."
+        );
+    }
+
+    #[test]
+    fn a_pivot_says_why_it_cant_be_made() {
+        let source = gcat();
+        let refused = |grouping: Grouping| grouping.columns(&source).unwrap_err().to_string();
+        assert_eq!(
+            refused(pivot(
+                vec![Key::column("orbit")],
+                Across::new("orbit", None)
+            )),
+            "orbit groups the rows already: a pivot spreads another column."
+        );
+        assert_eq!(
+            refused(pivot(vec![Key::column("orbit")], Across::new("nope", None))),
+            "There's no column nope."
+        );
+        assert_eq!(
+            refused(pivot(
+                vec![Key::column("orbit")],
+                Across::new("owner", Some(Period::Year))
+            )),
+            "Year applies to a date or a time, and owner holds text."
+        );
+        assert_eq!(
+            refused(pivot(Vec::new(), Across::new("orbit", None))),
+            "A grouping needs a column to group by."
+        );
+        let mut two = pivot(vec![Key::column("country")], Across::new("orbit", None));
+        two.summaries = vec![
+            Summary::Sum("mass_kg".into()),
+            Summary::Median("mass_kg".into()),
+        ];
+        assert_eq!(refused(two.clone()), "A pivot takes one value.");
+        // `count` beside one value is the row's own.
+        two.summaries = vec![Summary::Count, Summary::Sum("mass_kg".into())];
+        assert!(two.columns(&source).is_ok());
+        let mut twice = pivot(vec![Key::column("country")], Across::new("orbit", None));
+        twice.across.as_mut().unwrap().values =
+            Some(vec![Value::Text("LEO".into()), Value::Text("LEO".into())]);
+        assert_eq!(refused(twice), "A pivot's values name LEO twice.");
+        // Before its values are read: its keys and its count, and no SQL.
+        let unread = pivot(vec![Key::column("country")], Across::new("orbit", None));
+        let names: Vec<String> = unread
+            .columns(&source)
+            .unwrap()
+            .into_iter()
+            .map(|column| column.name)
+            .collect();
+        assert_eq!(names, ["country", "count"]);
+        assert_eq!(unread.shown(), [Shown::Key, Shown::Count]);
+        assert_eq!(unread.cells(), 0);
+        assert_eq!(
+            unread.sql(Scan::parquet("f.parquet", 10), &source),
+            Err(GroupRefused::Unread)
+        );
+        let mut read_in = unread.clone();
+        read_in
+            .across
+            .as_mut()
+            .unwrap()
+            .take(&read(&[("LEO", 9)], 0, 1), &column("orbit", "VARCHAR"));
+        assert_eq!(
+            read_in.all_rows_sql(Scan::parquet("f.parquet", 10), &source, &[]),
+            Err(GroupRefused::AllRows)
+        );
+    }
+
+    #[test]
+    fn a_pivots_sql_groups_then_spreads() {
+        let mut grouping = pivot(vec![Key::column("country")], Across::new("orbit", None));
+        grouping.filters = vec![filter(
+            "object_type",
+            Op::Eq,
+            Values::One(Value::Text("Payload".into())),
+        )];
+        grouping.across.as_mut().unwrap().take(
+            &read(&[("Low Earth", 900), ("It's high", 40)], 41, 9),
+            &column("orbit", "VARCHAR"),
+        );
+        let source = gcat();
+        let scan = || Scan::parquet("tycho/file-1.parquet", 10);
+        assert_eq!(
+            grouping.sql(scan(), &source).unwrap(),
+            "WITH g AS (SELECT k0, CASE WHEN s = 'Low Earth' THEN 0 WHEN s IS NULL THEN 1 \
+             WHEN s = 'It''s high' THEN 2 ELSE 3 END AS j, count(*) AS n \
+             FROM (SELECT c0 AS k0, c1 AS s FROM (SELECT c0, c1 FROM (SELECT \"country\" AS c0, \"orbit\" AS c1, \
+             CASE WHEN (\"object_type\" = 'Payload') THEN true ELSE false END AS k \
+             FROM read_parquet('tycho/file-1.parquet')) WHERE k)) GROUP BY ALL) \
+             SELECT k0 AS \"country\", CAST(sum(n) AS BIGINT) AS \"count\", \
+             coalesce(any_value(n) FILTER (WHERE j = 0), 0) AS \"c0\", \
+             coalesce(any_value(n) FILTER (WHERE j = 1), 0) AS \"c1\", \
+             coalesce(any_value(n) FILTER (WHERE j = 2), 0) AS \"c2\", \
+             coalesce(any_value(n) FILTER (WHERE j = 3), 0) AS \"c3\" \
+             FROM g GROUP BY k0 ORDER BY 2 DESC, 1 NULLS LAST"
+        );
+        let named: Vec<(String, String)> = grouping
+            .columns(&source)
+            .unwrap()
+            .into_iter()
+            .map(|column| (column.name, column.data_type))
+            .collect();
+        assert_eq!(named[2], ("c0".to_owned(), "BIGINT".to_owned()));
+        assert_eq!(
+            grouping.labels(&source).unwrap(),
+            [
+                "country",
+                "count",
+                "Low Earth",
+                "NULL",
+                "It's high",
+                "Other"
+            ]
+        );
+        let count = Summary::Count;
+        let (low, high) = (
+            Value::Text("Low Earth".into()),
+            Value::Text("It's high".into()),
+        );
+        assert_eq!(
+            grouping.shown(),
+            [
+                Shown::Key,
+                Shown::Count,
+                Shown::Cell(Cell::Value(&low), &count),
+                Shown::Cell(Cell::Null, &count),
+                Shown::Cell(Cell::Value(&high), &count),
+                Shown::Cell(Cell::Other, &count),
+            ]
+        );
+        // 122 row keys by four columns; it reads its keys' column and its
+        // spread's.
+        assert_eq!(grouping.cells(), 488);
+        assert_eq!(grouping.columns_read(), 2);
+        // A sum's cell with no rows stays NULL; a distinct's is 0. Two
+        // keys, a period's spread on a timestamp.
+        let mut summed = pivot(
+            vec![Key::by("launch_date", Period::Year), Key::column("owner")],
+            Across::new("launch_time", Some(Period::Hour)),
+        );
+        summed.summaries = vec![Summary::Sum("mass_kg".into())];
+        summed.across.as_mut().unwrap().take(
+            &read(&[("12", 9)], 0, 1),
+            &column("launch_time", "TIMESTAMP"),
+        );
+        let sql = summed.sql(scan(), &source).unwrap();
+        assert!(sql.contains(
+            "SELECT k0, k1, CASE WHEN s = 12 THEN 0 ELSE 1 END AS j, count(*) AS n, sum(x) AS v FROM \
+             (SELECT CASE WHEN c0 IS NULL THEN NULL ELSE date_trunc('year', c0) END AS k0, c1 AS k1, \
+             CASE WHEN c2 IS NULL THEN NULL ELSE hour(c2) END AS s, c3 AS x FROM"
+        ), "{sql}");
+        assert!(
+            sql.ends_with(
+                "any_value(v) FILTER (WHERE j = 0) AS \"c0\" FROM g GROUP BY k0, k1 \
+             ORDER BY 3 DESC, 1 NULLS LAST, 2 NULLS LAST"
+            ),
+            "{sql}"
+        );
+        assert_eq!(summed.columns(&source).unwrap()[3].data_type, "DOUBLE");
+        summed.summaries = vec![Summary::Distinct("owner".into())];
+        let sql = summed.sql(scan(), &source).unwrap();
+        assert!(sql.contains("count(DISTINCT x) AS v"), "{sql}");
+        assert!(
+            sql.contains("coalesce(any_value(v) FILTER (WHERE j = 0), 0) AS \"c0\""),
+            "{sql}"
+        );
+        // No value shown and no NULL: every row's column is the one past
+        // them.
+        let mut none = pivot(vec![Key::column("country")], Across::new("orbit", None));
+        none.across
+            .as_mut()
+            .unwrap()
+            .take(&read(&[("a\0b", 9)], 0, 1), &column("orbit", "VARCHAR"));
+        let sql = none.sql(scan(), &source).unwrap();
+        assert!(
+            sql.contains("SELECT k0, 0 AS j, count(*) AS n FROM"),
+            "{sql}"
+        );
+        assert_eq!(none.labels(&source).unwrap(), ["country", "count", "Other"]);
+    }
+
+    #[test]
+    fn the_values_read_and_the_stored_check() {
+        let grouping = pivot(
+            vec![Key::column("country"), Key::by("launch_date", Period::Year)],
+            Across::new("end_date", Some(Period::Month)),
+        );
+        let source = gcat();
+        let sql = grouping
+            .across_values_sql(Scan::parquet("f.parquet", 10), &source)
+            .unwrap();
+        assert_eq!(
+            sql,
+            "WITH r AS (SELECT c0 AS k0, CASE WHEN c1 IS NULL THEN NULL ELSE date_trunc('year', c1) END AS k1, \
+             CASE WHEN c2 IS NULL THEN NULL ELSE date_trunc('month', c2) END AS s \
+             FROM (SELECT c0, c1, c2 FROM (SELECT \"country\" AS c0, \"launch_date\" AS c1, \"end_date\" AS c2, true AS k FROM read_parquet('f.parquet')))), \
+             d AS (SELECT s, count(*) AS n FROM r GROUP BY ALL) \
+             SELECT CAST(NULL AS VARCHAR) AS v, \
+             CAST(coalesce((SELECT max(n) FROM d WHERE s IS NULL), 0) AS BIGINT) AS n, \
+             (SELECT count(*) FROM d WHERE s IS NOT NULL) AS \"values\", \
+             (SELECT count(DISTINCT hash(k0, k1)) FROM r) AS groups, 0 AS place \
+             UNION ALL \
+             SELECT * FROM (SELECT CAST(CAST(s AS DATE) AS VARCHAR), n, CAST(NULL AS BIGINT), CAST(NULL AS BIGINT), \
+             row_number() OVER (ORDER BY n DESC, s) AS place FROM d WHERE s IS NOT NULL) \
+             WHERE place <= 48 ORDER BY place"
+        );
+        assert!(
+            grouping
+                .row_keys_sql(Scan::parquet("f.parquet", 10), &source)
+                .unwrap()
+                .starts_with("SELECT count(DISTINCT hash(k0, k1)) AS n FROM (SELECT c0 AS k0,")
+        );
+        // A grouping has neither.
+        let plain = Grouping::new(vec![Key::column("country")], Vec::new(), Vec::new());
+        assert_eq!(
+            plain.across_values_sql(Scan::parquet("f.parquet", 10), &source),
+            Err(GroupRefused::Unread)
+        );
+        // The stored table's check reads the largest cell from zero; a
+        // grouping's, and a pivot's of dates, 0.
+        let mut counted = pivot(vec![Key::column("country")], Across::new("orbit", None));
+        counted
+            .across
+            .as_mut()
+            .unwrap()
+            .take(&read(&[("LEO", 9)], 2, 3), &column("orbit", "VARCHAR"));
+        let stored = counted.stored_rows_sql("tycho_view.g1", &source).unwrap();
+        assert!(stored.ends_with(
+            "coalesce(max(\"count\"), 0) AS most, CAST(greatest(coalesce(max(abs(\"c0\")), 0), \
+             coalesce(max(abs(\"c1\")), 0), coalesce(max(abs(\"c2\")), 0)) AS DOUBLE) AS cell FROM tycho_view.g1"
+        ), "{stored}");
+        counted.summaries = vec![Summary::Min("launch_date".into())];
+        let stored = counted.stored_rows_sql("tycho_view.g1", &source).unwrap();
+        assert!(
+            stored.ends_with("CAST(0 AS DOUBLE) AS cell FROM tycho_view.g1"),
+            "{stored}"
+        );
+        let stored = plain.stored_rows_sql("tycho_view.g1", &source).unwrap();
+        assert!(
+            stored.ends_with("CAST(0 AS DOUBLE) AS cell FROM tycho_view.g1"),
+            "{stored}"
+        );
+    }
+
+    #[test]
+    fn the_reads_answers_are_read_from_arrow() {
+        use std::sync::Arc;
+
+        use arrow::array::{ArrayRef, Float64Array, Int64Array, StringArray};
+        use arrow::ipc::writer::StreamWriter;
+        use arrow::record_batch::RecordBatch;
+
+        fn result(columns: Vec<(&str, ArrayRef)>) -> QueryResult {
+            let batch = RecordBatch::try_from_iter(columns).unwrap();
+            let mut out = Vec::new();
+            let mut writer = StreamWriter::try_new(&mut out, &batch.schema()).unwrap();
+            writer.write(&batch).unwrap();
+            writer.finish().unwrap();
+            drop(writer);
+            seiza_duckdb::arrow::decode(out).unwrap()
+        }
+        let ints =
+            |values: &[Option<i64>]| -> ArrayRef { Arc::new(Int64Array::from(values.to_vec())) };
+        // The values' read: the counts' row, then a row a value.
+        let answer = result(vec![
+            (
+                "v",
+                Arc::new(StringArray::from(vec![None, Some("Low Earth"), Some("")])) as ArrayRef,
+            ),
+            ("n", ints(&[Some(86), Some(62_823), Some(2)])),
+            ("values", ints(&[Some(9), None, None])),
+            ("groups", ints(&[Some(123), None, None])),
+            ("place", ints(&[Some(0), Some(1), Some(2)])),
+        ]);
+        assert_eq!(
+            ValuesRead::read(&answer).unwrap(),
+            ValuesRead {
+                values: vec![("Low Earth".into(), 62_823), (String::new(), 2)],
+                nulls: 86,
+                of: 9,
+                groups: 123,
+            }
+        );
+        // No value but NULL: the counts' row alone.
+        let answer = result(vec![
+            (
+                "v",
+                Arc::new(StringArray::from(vec![None::<&str>])) as ArrayRef,
+            ),
+            ("n", ints(&[Some(7)])),
+            ("values", ints(&[Some(0)])),
+            ("groups", ints(&[Some(1)])),
+            ("place", ints(&[Some(0)])),
+        ]);
+        assert_eq!(
+            ValuesRead::read(&answer).unwrap(),
+            ValuesRead {
+                values: Vec::new(),
+                nulls: 7,
+                of: 0,
+                groups: 1,
+            }
+        );
+        // The stored table's check, its largest cell with it.
+        let one = |value: i64| ints(&[Some(value)]);
+        let answer = result(vec![
+            ("groups", one(122)),
+            ("n", one(21_000)),
+            ("keys", one(100)),
+            ("repeated", one(20_978)),
+            ("most", one(9_000)),
+            (
+                "cell",
+                Arc::new(Float64Array::from(vec![8_700.5])) as ArrayRef,
+            ),
+        ]);
+        let stored = Stored::read(&answer).unwrap();
+        assert_eq!(
+            (stored.groups, stored.rows, stored.most),
+            (122, 21_000, 9_000)
+        );
+        assert_eq!(stored.cell, 8_700.5);
+    }
+
+    #[test]
+    fn a_header_that_reads_as_tychos_own_is_quoted() {
+        let own = vec!["country".to_owned(), "count".to_owned()];
+        let text = |value: &str| label(&Value::Text(value.into()), &own, false);
+        assert_eq!(text("Low Earth"), "Low Earth");
+        assert_eq!(text("NULL"), "\"NULL\"");
+        assert_eq!(text("null"), "\"null\"");
+        assert_eq!(text("other"), "\"other\"");
+        assert_eq!(text("Count"), "\"Count\"");
+        assert_eq!(text("country"), "\"country\"");
+        assert_eq!(text(""), "\"\"");
+        assert_eq!(text("12\" pizza"), "\"12\"\" pizza\"");
+        assert_eq!(text("\"NULL\""), "\"\"\"NULL\"\"\"");
+        assert_eq!(label(&Value::Null, &own, false), "NULL");
+        assert_eq!(label(&Value::Number(12.into()), &own, false), "12");
+        assert_eq!(label(&Value::Bool(true), &own, false), "true");
+        // A `FLOAT`'s header is its cells' number, not its literal's double.
+        let floats = vec![column("k", "VARCHAR"), column("f", "FLOAT")];
+        let mut by_float = pivot(vec![Key::column("k")], Across::new("f", None));
+        by_float
+            .across
+            .as_mut()
+            .unwrap()
+            .take(&read(&[("1.1", 9)], 0, 1), &floats[1]);
+        assert_eq!(by_float.labels(&floats).unwrap()[2], "1.1");
+        assert!(
+            by_float
+                .sql(Scan::parquet("f.parquet", 10), &floats)
+                .unwrap()
+                .contains("WHEN s = 1.100000023841858::DOUBLE THEN 0")
+        );
+        // A spread column's SQL name gives way to a key named as one.
+        // (In capitals: DuckDB's names ignore case.)
+        let key = "c0".to_uppercase();
+        let source = vec![column(&key, "VARCHAR"), column("s", "VARCHAR")];
+        let mut grouping = pivot(vec![Key::column(&key)], Across::new("s", None));
+        grouping
+            .across
+            .as_mut()
+            .unwrap()
+            .take(&read(&[("a", 2), ("b", 1)], 0, 2), &source[1]);
+        let names: Vec<String> = grouping
+            .columns(&source)
+            .unwrap()
+            .into_iter()
+            .map(|column| column.name)
+            .collect();
+        assert_eq!(names, [key.as_str(), "count", "c0_", "c1"]);
+    }
+
+    /// The pivot's one security rule: a spread value is in the SQL only as
+    /// `filter::literal`'s literal, never in an identifier, whether it was
+    /// read or carried, and comes back as exactly its label.
+    #[test]
+    fn a_spread_value_is_only_ever_a_literal() {
+        let hostile = [
+            "it's",
+            "a''b",
+            "x'; DROP TABLE t; --",
+            r"back\slash",
+            "a -- comment",
+            "two\nlines",
+            "naïve ☄ 星",
+            "",
+            "select",
+            "NULL",
+            "say \"hi\"",
+            "c0\" AS \"count",
+        ];
+        let plain: Vec<String> = (0..hostile.len()).map(|at| format!("plain{at}")).collect();
+        let source = vec![column("k", "VARCHAR"), column("s", "VARCHAR")];
+        let scan = || Scan::relation("SELECT * FROM t", 10);
+        let read_of = |values: &[&str]| {
+            let values: Vec<(&str, u64)> = values.iter().map(|value| (*value, 1)).collect();
+            read(&values, 1, values.len() as u64)
+        };
+        let taken = |values: &[&str]| {
+            let mut grouping = pivot(vec![Key::column("k")], Across::new("s", None));
+            grouping
+                .across
+                .as_mut()
+                .unwrap()
+                .take(&read_of(values), &source[1]);
+            grouping
+        };
+        let carried = |values: &[&str]| {
+            let json = serde_json::to_string(values).unwrap();
+            let values: Vec<Value> = serde_json::from_str(&json).unwrap();
+            pivot(
+                vec![Key::column("k")],
+                Across::carried("s", None, values).unwrap(),
+            )
+        };
+        let plain: Vec<&str> = plain.iter().map(String::as_str).collect();
+        for (case, with, without) in [
+            ("read", taken(&hostile), taken(&plain)),
+            ("carried", carried(&hostile), carried(&plain)),
+        ] {
+            // The SQL but for its literals is the SQL of plain values: a
+            // value changed nothing outside a literal.
+            for sql in [
+                |grouping: &Grouping, source: &[ColumnInfo], scan: Scan| grouping.sql(scan, source),
+                |grouping: &Grouping, source: &[ColumnInfo], _: Scan| {
+                    grouping.stored_rows_sql("tycho_view.g1", source)
+                },
+            ] {
+                let (rest, literals) = without_literals(&sql(&with, &source, scan()).unwrap());
+                let (plain_rest, plain_literals) =
+                    without_literals(&sql(&without, &source, scan()).unwrap());
+                assert_eq!(rest, plain_rest, "{case}");
+                assert_eq!(literals.len(), plain_literals.len(), "{case}");
+                // And each literal is exactly its value.
+                if !literals.is_empty() {
+                    assert_eq!(literals, hostile, "{case}");
+                }
+            }
+            // Its columns' names are `c<n>`, whatever the values.
+            let names: Vec<String> = with
+                .columns(&source)
+                .unwrap()
+                .into_iter()
+                .skip(2)
+                .map(|column| column.name)
+                .collect();
+            let expected: Vec<String> = (0..names.len()).map(|at| format!("c{at}")).collect();
+            assert_eq!(names, expected, "{case}");
+            // The labels are the values, quoted where the rule says.
+            let labels = with.labels(&source).unwrap();
+            assert_eq!(
+                labels[2..],
+                [
+                    "it's",
+                    "a''b",
+                    "x'; DROP TABLE t; --",
+                    r"back\slash",
+                    "a -- comment",
+                    "two\nlines",
+                    "naïve ☄ 星",
+                    "\"\"",
+                    "select",
+                    "\"NULL\"",
+                    "\"say \"\"hi\"\"\"",
+                    "\"c0\"\" AS \"\"count\"",
+                    "NULL",
+                    "Other",
+                ][..labels.len() - 2],
+                "{case}"
+            );
+            // "Other"'s rows name them the same way.
+            let rows = with.cell_rows(&[None], Cell::Other).unwrap();
+            let condition = where_sql(&rows, &source).unwrap().unwrap();
+            let (_, literals) = without_literals(&condition);
+            assert_eq!(literals, hostile, "{case}");
+        }
+        // A NUL is never a column, read (its rows "Other"'s) or carried
+        // (refused).
+        let nul = taken(&["a\0b", "fine"]);
+        assert_eq!(nul.labels(&source).unwrap()[2..], ["fine", "NULL", "Other"]);
+        assert!(!nul.sql(scan(), &source).unwrap().contains('\0'));
+        assert!(Across::carried("s", None, vec![Value::Text("a\0b".into())]).is_err());
+    }
+
+    #[test]
+    fn a_cells_rows_are_its_rows_and_its_columns() {
+        let made_with = filter(
+            "object_type",
+            Op::Eq,
+            Values::One(Value::Text("Payload".into())),
+        );
+        let mut grouping = pivot(vec![Key::column("country")], Across::new("orbit", None));
+        grouping.filters = vec![made_with.clone()];
+        grouping.across.as_mut().unwrap().take(
+            &read(&[("Low Earth", 900), ("Geosynchronous", 40)], 41, 9),
+            &column("orbit", "VARCHAR"),
+        );
+        let source = gcat();
+        let china = [text("China")];
+        let low = Value::Text("Low Earth".into());
+        let key = filter("country", Op::Eq, Values::One(Value::Text("China".into())));
+        assert_eq!(
+            grouping.cell_rows(&china, Cell::Value(&low)).unwrap(),
+            [
+                made_with.clone(),
+                key.clone(),
+                filter("orbit", Op::Eq, Values::One(low.clone())),
+            ]
+        );
+        assert_eq!(
+            grouping.cell_rows(&china, Cell::Null).unwrap()[2],
+            filter("orbit", Op::IsNull, Values::None)
+        );
+        // "Other": none of the values shown, and not null beside it.
+        let other = grouping.cell_rows(&china, Cell::Other).unwrap();
+        assert_eq!(
+            where_sql(&other[2..], &source).unwrap().unwrap(),
+            "(\"orbit\" IS NULL OR \"orbit\" NOT IN ('Low Earth', 'Geosynchronous')) AND (\"orbit\" IS NOT NULL)"
+        );
+        // A NULL row key's cell, and a count of values that isn't its keys'.
+        assert_eq!(
+            grouping.cell_rows(&[None], Cell::Null).unwrap()[1],
+            filter("country", Op::IsNull, Values::None)
+        );
+        assert_eq!(grouping.cell_rows(&[], Cell::Null), None);
+        // A grouping has no cells.
+        let plain = Grouping::new(vec![Key::column("country")], Vec::new(), Vec::new());
+        assert_eq!(plain.cell_rows(&china, Cell::Null), None);
+        // A boolean takes no `not in`: its "Other" (a carried list's, of
+        // the value it left out) is each value by `!=`, and applies.
+        let flags = vec![column("k", "VARCHAR"), column("flag", "BOOLEAN")];
+        let by_flag = pivot(
+            vec![Key::column("k")],
+            Across::carried("flag", None, vec![Value::Bool(true)]).unwrap(),
+        );
+        let other = by_flag.cell_rows(&[text("a")], Cell::Other).unwrap();
+        assert_eq!(
+            where_sql(&other[1..], &flags).unwrap().unwrap(),
+            "(\"flag\" IS DISTINCT FROM true) AND (\"flag\" IS NOT NULL)"
+        );
+        // A period's column compares the period, as a key's filter does,
+        // "Other"'s too.
+        let mut years = pivot(
+            vec![Key::column("country")],
+            Across::new("launch_date", Some(Period::Year)),
+        );
+        years.across.as_mut().unwrap().take(
+            &read(&[("1999-01-01", 9), ("2024-01-01", 8)], 0, 70),
+            &column("launch_date", "DATE"),
+        );
+        let year = Value::Text("1999-01-01".into());
+        let rows = years.cell_rows(&china, Cell::Value(&year)).unwrap();
+        assert_eq!(rows[1].period, Some(Period::Year));
+        assert_eq!(
+            rows[1].sql(&source[2]).unwrap(),
+            "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE date_trunc('year', \"launch_date\") END = DATE '1999-01-01'"
+        );
+        let rows = years.cell_rows(&china, Cell::Other).unwrap();
+        let period = "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE date_trunc('year', \"launch_date\") END";
+        assert_eq!(
+            rows[1].sql(&source[2]).unwrap(),
+            format!("{period} IS NULL OR {period} NOT IN (DATE '1999-01-01', DATE '2024-01-01')")
+        );
+        assert_eq!(rows[2], filter("launch_date", Op::NotNull, Values::None));
     }
 
     fn filter(column: &str, op: Op, value: Values) -> Filter {
@@ -1713,9 +3281,369 @@ mod tests {
                 duplicates_sql(&["name".into()], scan(), &source).unwrap()
             ),
         );
+        // `in` and `not in`, with and without `null` in the list, over a
+        // column with NULLs (orbit) and one without (object_type): each
+        // against plain counts added up by hand, never the filter's form.
+        let file_sql = seiza_duckdb::sql::string_literal(&file);
+        for (name, a, b) in [
+            ("orbit", "Low Earth", "Geotransfer"),
+            ("object_type", "Payload", "Debris"),
+        ] {
+            let hand = |sum: &str| {
+                format!(
+                    "SELECT CAST({sum} AS BIGINT) AS n FROM (SELECT count(*) AS every, \
+                     count(*) FILTER ({name} = '{a}' OR {name} = '{b}') AS named, \
+                     count(*) FILTER ({name} IS NULL) AS nulls FROM read_parquet({file_sql}))"
+                )
+            };
+            let named = || vec![Value::Text(a.into()), Value::Text(b.into())];
+            let with_null = || vec![Value::Text(a.into()), Value::Null, Value::Text(b.into())];
+            for (op, values, sum) in [
+                (Op::In, named(), "named"),
+                (Op::In, with_null(), "named + nulls"),
+                (Op::NotIn, named(), "every - named"),
+                (Op::NotIn, with_null(), "every - named - nulls"),
+            ] {
+                let null = if values.contains(&Value::Null) {
+                    ", with null"
+                } else {
+                    ""
+                };
+                let condition =
+                    where_sql(&[filter(name, op, Values::Many(values))], &source).unwrap();
+                line(
+                    &format!("{name} {op} a list{null}"),
+                    hand(sum),
+                    format!(
+                        "SELECT count(*) AS n FROM ({})",
+                        scan().filtered(condition).kept("1")
+                    ),
+                );
+            }
+        }
         // The last line: how many there are, so the runner knows none was
         // lost to a panic partway.
         println!("{}", serde_json::json!({ "cases": printed.get() }));
+    }
+
+    /// A pivot's check's cases, by name: over GCAT, or over the table of
+    /// hostile values `data/group-check.ts` makes (`tycho_hostile`: a key
+    /// `k` and a spread `s`). A carried case's values are the command's.
+    struct PivotCase {
+        name: &'static str,
+        grouping: Grouping,
+        hostile: bool,
+    }
+
+    /// The hostile table's values a command carries: each as the table
+    /// holds it but `kept out`, which the list misses (its rows are
+    /// "Other"'s), and `no rows`, which the table hasn't (a column of
+    /// empty cells).
+    const CARRIED: &str = r#"["it's", "a''b", "x'; DROP TABLE t; --", "back\\slash", "a -- comment", "two\nlines", "naïve ☄ 星", "", "select", "NULL", "say \"hi\"", "no rows"]"#;
+
+    fn pivot_cases() -> Vec<PivotCase> {
+        let case = |name, keys: Vec<Key>, across: Across| PivotCase {
+            name,
+            grouping: pivot(keys, across),
+            hostile: false,
+        };
+        let payloads = || {
+            vec![filter(
+                "object_type",
+                Op::Eq,
+                Values::One(Value::Text("Payload".into())),
+            )]
+        };
+        let mut cases = vec![
+            // A text spread, and NULL's column (orbit's 86 NULLs).
+            case(
+                "country across orbit",
+                vec![Key::column("country")],
+                Across::new("orbit", None),
+            ),
+            // Under a filter: Pivot 1's 122 groups and 10 columns.
+            PivotCase {
+                grouping: Grouping {
+                    filters: payloads(),
+                    ..pivot(vec![Key::column("country")], Across::new("orbit", None))
+                },
+                ..case(
+                    "country across orbit, payloads",
+                    Vec::new(),
+                    Across::new("", None),
+                )
+            },
+            // A period's spread over the cap (70 years), and a NULL row key.
+            case(
+                "orbit across launch_date by year",
+                vec![Key::column("orbit")],
+                Across::new("launch_date", Some(Period::Year)),
+            ),
+            // A period with NULLs, by a period's key with NULLs.
+            case(
+                "launch_date by year across end_date by quarter",
+                vec![Key::by("launch_date", Period::Year)],
+                Across::new("end_date", Some(Period::Quarter)),
+            ),
+            // A capped spread with "Other" (404 vehicles).
+            case(
+                "country across vehicle",
+                vec![Key::column("country")],
+                Across::new("vehicle", None),
+            ),
+            // A cyclic period: 24 hours, the cap itself.
+            case(
+                "object_type across launch_time by hour",
+                vec![Key::column("object_type")],
+                Across::new("launch_time", Some(Period::Hour)),
+            ),
+            // A zoned timestamp's period, in UTC.
+            case(
+                "object_type across zoned by weekday",
+                vec![Key::column("object_type")],
+                Across::new("zoned", Some(Period::Weekday)),
+            ),
+            // Two row keys.
+            case(
+                "object_type, status across orbit_class",
+                vec![Key::column("object_type"), Key::column("status")],
+                Across::new("orbit_class", None),
+            ),
+            // The hostile values, read.
+            PivotCase {
+                hostile: true,
+                ..case(
+                    "hostile values, read",
+                    vec![Key::column("k")],
+                    Across::new("s", None),
+                )
+            },
+            // And carried: untrusted, and not the data's.
+            PivotCase {
+                hostile: true,
+                ..case(
+                    "hostile values, carried",
+                    vec![Key::column("k")],
+                    Across::carried("s", None, serde_json::from_str(CARRIED).unwrap()).unwrap(),
+                )
+            },
+        ];
+        // A value that isn't the count, under a filter.
+        let mut summed = pivot(vec![Key::column("orbit")], Across::new("object_type", None));
+        summed.summaries = vec![Summary::Sum("mass_kg".into())];
+        summed.filters = vec![filter(
+            "inclination_deg",
+            Op::Ge,
+            Values::One(Value::Number(90.into())),
+        )];
+        cases.push(PivotCase {
+            name: "orbit across object_type sum(mass_kg), under a filter",
+            grouping: summed,
+            hostile: false,
+        });
+        cases
+    }
+
+    /// A pivot's check's source: GCAT with a zoned column, or the hostile
+    /// table.
+    fn pivot_source(case: &PivotCase) -> (Vec<ColumnInfo>, Scan) {
+        if case.hostile {
+            return (
+                vec![column("k", "VARCHAR"), column("s", "VARCHAR")],
+                Scan::relation("SELECT * FROM tycho_hostile", 64),
+            );
+        }
+        let file = std::env::var("TYCHO_GROUP_FILE").unwrap();
+        let mut source = gcat();
+        source.push(column("zoned", "TIMESTAMP WITH TIME ZONE"));
+        let from = format!(
+            "SELECT *, CAST(launch_time AS TIMESTAMPTZ) AS zoned FROM read_parquet({})",
+            seiza_duckdb::sql::string_literal(&file)
+        );
+        (source, Scan::relation(&from, 71_431))
+    }
+
+    /// Each of `columns` as the text `value_of` reads back, from `from`.
+    fn texts(columns: &[ColumnInfo]) -> String {
+        columns
+            .iter()
+            .map(|column| {
+                format!(
+                    "CAST(CAST({} AS {}) AS VARCHAR)",
+                    quote_identifier(&column.name),
+                    column.data_type
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The pivot's check, first pass (`data/group-check.ts`): for each
+    /// case, what is read before its SQL can be written. One JSON line
+    /// each: `{"pivot", "values"}` (the values' read; `"groups"`, the row
+    /// keys' read alone, where the values are carried) and `"keys"`, every
+    /// row's keys as text, from the grouping with no spread; then
+    /// `{"cases": n}`.
+    #[test]
+    #[ignore]
+    fn print_pivot_reads() {
+        let cases = pivot_cases();
+        for case in &cases {
+            let (source, scan) = pivot_source(case);
+            let plain = Grouping {
+                across: None,
+                share: false,
+                ..case.grouping.clone()
+            };
+            let keys = &plain.columns(&source).unwrap()[..plain.keys.len()];
+            let keys = format!(
+                "SELECT {} FROM ({})",
+                texts(keys),
+                plain.sql(scan.clone(), &source).unwrap()
+            );
+            let carried = case.grouping.across.as_ref().unwrap().values.is_some();
+            let mut line = serde_json::json!({ "pivot": case.name, "keys": keys });
+            if carried {
+                line["groups"] = case.grouping.row_keys_sql(scan, &source).unwrap().into();
+            } else {
+                line["values"] = case
+                    .grouping
+                    .across_values_sql(scan, &source)
+                    .unwrap()
+                    .into();
+            }
+            println!("{line}");
+        }
+        println!("{}", serde_json::json!({ "cases": cases.len() }));
+    }
+
+    /// What the first pass read, as `data/group-check.ts` writes it back.
+    #[derive(Deserialize)]
+    struct PivotRead {
+        values: Option<ValuesRead>,
+        groups: Option<u64>,
+        keys: Vec<Vec<Option<String>>>,
+    }
+
+    /// The pivot's check, second pass: with what the first read
+    /// (`TYCHO_PIVOT_READS`, a JSON file of `PivotRead` by case), each
+    /// case's pivot as the workbench will store it, and what is checked
+    /// of it on native DuckDB. One JSON line each, then `{"cases": n}`:
+    /// `create` (the pivot, stored as `table`), `read` (its rows as text:
+    /// the keys, the count, each cell), `stored` (its check's read), `view`
+    /// (the rows in view), `columns` (each spread column's SQL name, label,
+    /// part, and value as text), `groups` and `of` (what the state kept),
+    /// `counted` (whether a cell is its rows' count), and for every row,
+    /// in the first pass's order, `totals` (its "Show rows" count's SQL)
+    /// and `cells` (each cell's, a list a row, in the columns' order).
+    #[test]
+    #[ignore]
+    fn print_pivot_checks() {
+        let reads: std::collections::HashMap<String, PivotRead> = serde_json::from_str(
+            &std::fs::read_to_string(std::env::var("TYCHO_PIVOT_READS").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let cases = pivot_cases();
+        for (at, case) in cases.iter().enumerate() {
+            let (source, scan) = pivot_source(case);
+            let read = &reads[case.name];
+            let mut grouping = case.grouping.clone();
+            let across = grouping.across.as_mut().unwrap();
+            match (&read.values, read.groups) {
+                (Some(values), _) => {
+                    let column = source
+                        .iter()
+                        .find(|column| column.name == across.column)
+                        .unwrap();
+                    across.take(values, column);
+                }
+                (None, groups) => across.groups = groups,
+            }
+            let columns = grouping.columns(&source).unwrap();
+            let labels = grouping.labels(&source).unwrap();
+            let named = grouping.keys.len();
+            let table = format!("pivot_{at}");
+            let counted = grouping.summaries.is_empty();
+            let shown = grouping.shown();
+            let spread: Vec<serde_json::Value> = shown[named + 1..]
+                .iter()
+                .enumerate()
+                .map(|(at, shown)| {
+                    let Shown::Cell(cell, _) = shown else {
+                        unreachable!("a pivot's columns past its count are cells");
+                    };
+                    let (part, value) = match cell {
+                        Cell::Value(value) => ("value", Some(value.to_string())),
+                        Cell::Null => ("null", None),
+                        Cell::Other => ("other", None),
+                    };
+                    serde_json::json!({
+                        "name": columns[named + 1 + at].name,
+                        "label": labels[named + 1 + at],
+                        "part": part,
+                        "value": value,
+                    })
+                })
+                .collect();
+            let rows_of = |filters: Vec<Filter>| {
+                let condition = where_sql(&filters, &source).unwrap();
+                format!(
+                    "SELECT count(*) AS n FROM ({})",
+                    scan.clone().filtered(condition).kept("1")
+                )
+            };
+            let (mut totals, mut cells) = (Vec::new(), Vec::new());
+            for keys in &read.keys {
+                let values: Vec<Option<Value>> = keys
+                    .iter()
+                    .zip(&columns)
+                    .map(|(key, column)| key.as_deref().map(|text| value_of(column, text)))
+                    .collect();
+                totals.push(rows_of(grouping.group_rows(&values).unwrap()));
+                cells.push(
+                    shown[named + 1..]
+                        .iter()
+                        .map(|shown| {
+                            let Shown::Cell(cell, _) = shown else {
+                                unreachable!();
+                            };
+                            rows_of(grouping.cell_rows(&values, *cell).unwrap())
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+            let across = grouping.across.as_ref().unwrap();
+            println!(
+                "{}",
+                serde_json::json!({
+                    "pivot": case.name,
+                    "table": table,
+                    "create": format!(
+                        "CREATE TEMP TABLE {table} AS {}",
+                        grouping.sql(scan.clone(), &source).unwrap()
+                    ),
+                    "read": format!(
+                        "SELECT {}, {} FROM {table}",
+                        texts(&columns[..named]),
+                        columns[named..]
+                            .iter()
+                            .map(|column| quote_identifier(&column.name))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    "stored": grouping.stored_rows_sql(&table, &source).unwrap(),
+                    "view": grouping.rows_sql(scan.clone(), &source).unwrap(),
+                    "keys": named,
+                    "columns": spread,
+                    "groups": across.groups,
+                    "of": across.of,
+                    "counted": counted,
+                    "totals": totals,
+                    "cells": cells,
+                })
+            );
+        }
+        println!("{}", serde_json::json!({ "cases": cases.len() }));
     }
 
     /// A grouping's memory, the SQL to measure it with: over

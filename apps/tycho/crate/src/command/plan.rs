@@ -555,6 +555,9 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 let spoken = match (op.arity(), values.as_slice()) {
                     (_, []) => String::new(),
                     (Arity::Two, [low, high]) => format!(" {low} and {high}"),
+                    (Arity::List, _) => {
+                        crate::filter::list_words(*op, &filter.values(), value_written)
+                    }
                     (_, values) => format!(" {}", values.join(", ")),
                 };
                 checked.push(Checked {
@@ -1517,11 +1520,11 @@ mod tests {
         };
         assert_eq!(
             refused("filter mag contains 4"),
-            "contains doesn't apply to mag, which holds a number: it takes =, !=, >, >=, <, <=, in, between, is null, or not null."
+            "contains doesn't apply to mag, which holds a number: it takes =, !=, >, >=, <, <=, in, not in, between, is null, or not null."
         );
         assert_eq!(
             refused("filter place > a"),
-            "> doesn't apply to place, which holds text: it takes =, !=, contains, starts, in, is null, or not null."
+            "> doesn't apply to place, which holds text: it takes =, !=, contains, starts, in, not in, is null, or not null."
         );
         assert_eq!(
             refused("filter mag > big"),
