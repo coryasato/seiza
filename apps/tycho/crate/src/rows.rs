@@ -861,6 +861,25 @@ impl Machine {
         }
     }
 
+    /// What the page is told the rows are building: [`Machine::stage`],
+    /// but nothing while they rest ([`Machine::rest`]), though the rows
+    /// asked (those that were on screen) have no table.
+    pub fn building_stage(&self) -> Stage {
+        if self.rest().is_some() {
+            Stage::AtRest
+        } else {
+            self.stage()
+        }
+    }
+
+    /// Whether the page says the rows are being counted: an index is
+    /// building, or rows forgotten when the engine stopped have no table
+    /// to count until they're built again. Never while they rest.
+    pub fn counting(&self) -> bool {
+        self.building_stage() == Stage::Index
+            || (self.forgot && self.rest().is_none() && self.counted().is_none())
+    }
+
     /// What a step answered with the rows on screen says: their count, or
     /// on a view whose task made none, that nothing was counted.
     fn on_screen(&self) -> Said {

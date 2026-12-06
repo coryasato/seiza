@@ -100,6 +100,14 @@ function RowCount({ state, phone, note }: { state: FrameState; phone: boolean; n
   const total = state.file?.rows ?? 0;
   const shown = state.tools.shown;
   if (state.tools.failed) return <Failed what="Rows" />;
+  // Its rows couldn't be built again since DuckDB stopped: no count
+  // ("When DuckDB runs out" 7).
+  if (state.tools.rest)
+    return (
+      <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle">
+        Not rebuilt
+      </span>
+    );
   // The filters asked for aren't counted yet: no count beside them that
   // would read as theirs.
   if (state.tools.counting)
@@ -1080,11 +1088,12 @@ export function Toolbar({ state }: { state: FrameState }) {
   useEffect(() => subscribeFind(closeForFind), []);
   // Each chip's wait, drawn as a task is: past 0.4 s (Task 2).
   const rings = {
-    filter: useShownAfter('filter', shownView(state), state.tools.rebuilding || state.tools.filters.some((filter) => filter.waiting)),
-    sort: useShownAfter('sort', shownView(state), !!state.tools.sort?.waiting),
+    // None while the view waits for DuckDB: nothing builds for it yet.
+    filter: useShownAfter('filter', shownView(state), !state.tools.waiting && (state.tools.rebuilding || state.tools.filters.some((filter) => filter.waiting))),
+    sort: useShownAfter('sort', shownView(state), !state.tools.waiting && !!state.tools.sort?.waiting),
   };
   const row = useRef<HTMLDivElement>(null);
-  const clip = useRef<HTMLDivElement>(null);
+  const clip = useRef<HTMLFieldSetElement>(null);
   const grouped = state.tools.grouped;
   // A grouped view's columns are its own few: no Columns control.
   const all = controls(state, rings).filter((control) => !grouped || control.kind !== 'columns' || control.on);
@@ -1098,14 +1107,16 @@ export function Toolbar({ state }: { state: FrameState }) {
     <div className="flex flex-col border-b border-border bg-background [grid-area:tools]">
       <div ref={row} id="toolbar" role="toolbar" aria-label="The view" className="flex h-10 items-center justify-between gap-2 pr-2 pl-2.5">
         <div className="flex min-w-0 items-center gap-1.5">
-          {/* What gives way (`useFit`); the count after it never clips. */}
-          <div ref={clip} data-clip className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+          {/* What gives way (`useFit`); the count after it never clips.
+              Disabled while DuckDB is down and the view's rows aren't back:
+              it takes no step ("When DuckDB runs out" 4). */}
+          <fieldset ref={clip} data-clip disabled={state.tools.waiting} aria-label={state.tools.waiting ? "The view's controls, until its rows are back" : undefined} className={`m-0 flex min-w-0 items-center gap-1.5 overflow-hidden border-0 p-0 ${state.tools.waiting ? 'opacity-50 [&_*]:cursor-default' : ''}`}>
             {grouped && !finding && <GroupChips grouped={grouped} phone={phone} cut={step >= 3} />}
             {phone
               ? all.map((control) => <IconControl key={control.kind} control={control} />)
               : all.map((control) => <Chip key={control.kind} control={control} state={state} compact={compact} />)}
             {grouped && !phone && !finding && step < 4 && <GroupFrom grouped={grouped} />}
-          </div>
+          </fieldset>
           {grouped ? <GroupCount state={state} grouped={grouped} note={note} /> : <RowCount state={state} phone={phone} note={note} />}
         </div>
         <div className="flex shrink-0 items-center">

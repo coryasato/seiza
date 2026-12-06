@@ -15,17 +15,22 @@
  *   no Close: its line says what to clear.
  * - **The rest,** a row each: queries under way, the shown table's loaded
  *   rows, and the file's bytes DuckDB keeps, marked "not counted".
- * - **Freeing memory:** what frees it. Starting DuckDB again comes with
- *   "When DuckDB runs out".
+ * - **Freeing memory:** what frees it, and "Restart DuckDB" (the Frame
+ *   page's "When DuckDB runs out" 11 to 13): it asks once in place, saying
+ *   what starts over and, for a file slow to open, what reading it again
+ *   costs; while DuckDB starts again it says so beside the button, which
+ *   still restarts (a load can hang too); and a running task long
+ *   unanswered is said over it, since a wedge sends no error.
  *
  * Nothing reads DuckDB on a timer: the app reads it when what's built
  * changes, and the tab asks once as it's shown (`readHolds`).
  */
 
-import { useEffect, useState } from 'react';
-import { readHolds, viewCalls } from './core.ts';
+import { useEffect, useRef, useState } from 'react';
+import { canvasKeys, readHolds, viewCalls } from './core.ts';
 import { Icon } from './icons.tsx';
-import type { FrameState } from './state.ts';
+import type { FrameState, Restart } from './state.ts';
+import { Ring } from './tasks.tsx';
 
 const BUTTON = 'flex h-[26px] shrink-0 cursor-pointer items-center rounded-md border border-border-strong px-2.5 text-xs text-foreground outline-none hover:bg-surface-active focus-visible:border-accent';
 const HEAD = 'text-[12.5px] font-medium text-foreground';
@@ -35,11 +40,20 @@ const NOTE = 'm-0 text-[11.5px] leading-4 text-foreground-subtle';
  *  place, since a closed view has no undo. */
 function CloseAll({ count }: { count: number }) {
   const [asking, setAsking] = useState(false);
+  // Keep puts focus back on the button it answered.
+  const [kept, setKept] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
   // What it asked about is gone or grown: asked again.
   useEffect(() => setAsking(false), [count]);
+  useEffect(() => {
+    if (kept && !asking) {
+      button.current?.focus({ preventScroll: true });
+      setKept(false);
+    }
+  }, [kept, asking]);
   if (!asking)
     return (
-      <button type="button" data-close-all className={BUTTON} onClick={() => setAsking(true)}>
+      <button ref={button} type="button" data-close-all className={BUTTON} onClick={() => setAsking(true)}>
         Close all
       </button>
     );
@@ -48,10 +62,83 @@ function CloseAll({ count }: { count: number }) {
       <button type="button" autoFocus className={`${BUTTON} border-error text-error`} onClick={() => viewCalls.closeAll()}>
         Close {count === 1 ? 'it' : `all ${count}`}
       </button>
-      <button type="button" className={BUTTON} onClick={() => setAsking(false)}>
+      <button
+        type="button"
+        className={BUTTON}
+        onClick={() => {
+          setKept(true);
+          setAsking(false);
+        }}
+      >
         Keep
       </button>
     </span>
+  );
+}
+
+/** "Restart DuckDB", asked once in its own place. */
+function RestartDuckDB({ restart }: { restart: Restart }) {
+  const [asking, setAsking] = useState(false);
+  // Where focus goes as the ask is answered: the button again after
+  // Cancel, the table after Restart.
+  const [answered, setAnswered] = useState<'cancel' | 'restart' | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (asking || answered === null) return;
+    if (answered === 'cancel') button.current?.focus({ preventScroll: true });
+    else canvasKeys()?.focus({ preventScroll: true });
+    setAnswered(null);
+  }, [asking, answered]);
+  return (
+    <div data-restart className="flex flex-col gap-2.5 pt-1.5">
+      {restart.unanswered && (
+        <p data-unanswered role="status" className="m-0 flex items-start gap-2 rounded-md bg-surface-raised px-2.5 py-2 text-xs leading-[17px] text-foreground-muted">
+          <Icon name="clock" className="mt-px shrink-0 text-accent" />
+          <span>{restart.unanswered}</span>
+        </p>
+      )}
+      {asking ? (
+        <div data-restart-ask role="group" aria-label={restart.asks} className="flex flex-col gap-2.5 rounded-md border border-border-strong px-2.5 py-2.5">
+          <p className="m-0 text-xs leading-[17px] text-foreground">{restart.asks}</p>
+          <span className="flex items-center gap-1.5">
+            <button
+              type="button"
+              autoFocus
+              data-action="restart-engine"
+              className={BUTTON.replace('border-border-strong', 'border-accent')}
+              onClick={() => {
+                setAnswered('restart');
+                setAsking(false);
+              }}
+            >
+              Restart
+            </button>
+            <button
+              type="button"
+              className={BUTTON}
+              onClick={() => {
+                setAnswered('cancel');
+                setAsking(false);
+              }}
+            >
+              Cancel
+            </button>
+          </span>
+        </div>
+      ) : (
+        <span className="flex items-center gap-2.5">
+          <button ref={button} type="button" data-restart-button className={BUTTON} onClick={() => setAsking(true)}>
+            Restart DuckDB
+          </button>
+          {restart.starting && (
+            <span role="status" className="flex min-w-0 items-center gap-1.5 text-xs text-foreground-muted">
+              <Ring size={13} />
+              <span className="truncate">{restart.starting}</span>
+            </span>
+          )}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -135,7 +222,11 @@ export function EngineTab({ state, shown }: { state: FrameState; shown: boolean 
 
       <section aria-label="Freeing memory" className="flex flex-col gap-1.5 px-3 py-3">
         <h3 className={`m-0 ${HEAD}`}>Freeing memory</h3>
-        <p className={NOTE}>{holds.freeing}</p>
+        <p className={NOTE}>
+          {holds.freeing}
+          {holds.freeingRestart && ` ${holds.freeingRestart}`}
+        </p>
+        {state.restart && <RestartDuckDB restart={state.restart} />}
       </section>
     </div>
   );

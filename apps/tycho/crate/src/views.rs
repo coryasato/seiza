@@ -590,8 +590,12 @@ pub struct ViewFacts {
     /// repeating, Review 9): its answer, in the task's place.
     pub answer: Option<ViewAnswer>,
     /// DuckDB stopped and its rows aren't built again yet (it hasn't been
-    /// shown since, or DuckDB isn't back): "not rebuilt".
+    /// shown since, or DuckDB isn't back).
     pub waiting: bool,
+    /// It waits and nothing is building it yet: a clock for its icon, and
+    /// "not rebuilt" where its size was (the shown view's rows being built
+    /// again carry the haze instead).
+    pub clock: bool,
 }
 
 /// What a view with nothing to show says under its haze: "No duplicates",
@@ -626,6 +630,7 @@ impl<P> Views<P> {
                 size: None,
                 answer: None,
                 waiting: false,
+                clock: false,
             })
             .collect()
     }

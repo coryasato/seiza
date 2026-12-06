@@ -699,8 +699,13 @@ fn a_refused_rebuild_rests_with_its_filters_until_try_again() {
 fn a_rebuild_stopped_rests_the_same() {
     let mut bench = rebuilding();
     let view = &mut bench.views[0];
+    // Being built again, its rows are counted; at rest, nothing is.
+    assert!(view.machine.counting());
+    assert_eq!(view.machine.building_stage(), Stage::Index);
     view.send(Event::StopBuild { refused: None });
     assert_eq!(view.machine.rest(), Some(&Rest::Stopped));
+    assert_eq!(view.machine.building_stage(), Stage::AtRest);
+    assert!(!view.machine.counting());
     assert!(!view.drawn && view.running.is_empty());
     assert_eq!(view.controller, rows(&["A"], None));
     assert_eq!(view.log.len(), 2);

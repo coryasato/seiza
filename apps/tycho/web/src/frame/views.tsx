@@ -230,7 +230,9 @@ function ViewRow({ view, views, wide, lands, reading, building = false, chosen }
     if (view.id === focusAsk.to) nameRef.current?.focus({ preventScroll: true });
     focusAsk = null;
   });
-  const icon = reading !== null || building ? <Ring /> : <Icon name={kindIcon(view)} className={view.current ? 'text-accent' : wide ? 'text-foreground-muted' : 'text-foreground-subtle'} />;
+  // A clock for a view not rebuilt since DuckDB stopped ("When DuckDB
+  // runs out" 5), its size's place saying so.
+  const icon = reading !== null || building ? <Ring /> : <Icon name={view.clock ? 'clock' : kindIcon(view)} className={view.current ? 'text-accent' : wide ? 'text-foreground-muted' : 'text-foreground-subtle'} />;
   const press = () => {
     viewCalls.show(view.id);
     chosen?.();
@@ -525,7 +527,7 @@ export function TopBarViews({ state, menu, head, className }: { state: FrameStat
   if (!current) return null;
   const label = (
     <>
-      {reading.has(current.id) || building.has(current.id) ? <Ring /> : <Icon name={kindIcon(current)} className="text-accent" />}
+      {reading.has(current.id) || building.has(current.id) ? <Ring /> : <Icon name={current.clock ? 'clock' : kindIcon(current)} className="text-accent" />}
       <ViewName view={current} className="font-medium text-foreground" />
     </>
   );

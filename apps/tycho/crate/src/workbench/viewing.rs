@@ -169,6 +169,24 @@ impl Workbench {
                     let machine = &view.payload.machine;
                     facts.waiting = !machine.is_unmade()
                         && (machine.down() || machine.forgot() || view.payload.remaking);
+                    // The shown view's rows on their way back carry the
+                    // haze, never the clock.
+                    #[cfg(target_family = "wasm")]
+                    let under_way = facts.current
+                        && (self.shown_rebuilding()
+                            || matches!(
+                                self.recovering.state(),
+                                crate::recovery::State::Starting(_)
+                                    | crate::recovery::State::Opening(_)
+                                    | crate::recovery::State::Restoring(_)
+                            ));
+                    #[cfg(not(target_family = "wasm"))]
+                    let under_way = false;
+                    #[cfg(target_family = "wasm")]
+                    let not_rebuilt = self.not_rebuilt(facts.id);
+                    #[cfg(not(target_family = "wasm"))]
+                    let not_rebuilt = facts.waiting;
+                    facts.clock = not_rebuilt && !under_way;
                 }
                 #[cfg(target_family = "wasm")]
                 {
@@ -180,6 +198,9 @@ impl Workbench {
                         .of(facts.id)
                         .filter(|&bytes| bytes >= 1 << 20)
                         .map(crate::holds::size_text);
+                    if facts.clock {
+                        facts.size = Some(crate::recovery::words::NOT_REBUILT.into());
+                    }
                 }
                 facts
             })

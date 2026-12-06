@@ -28,10 +28,10 @@
  */
 
 import { Popover } from '@base-ui/react/popover';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { canvasKeys, stopTask, viewCalls } from './core.ts';
 import { Icon } from './icons.tsx';
-import type { FrameState, TaskFacts } from './state.ts';
+import type { FrameState, TaskFacts, ViewFacts } from './state.ts';
 
 /** ms a task waits, from when the page first saw it, before it's drawn. */
 const SHOWN_AFTER = 400;
@@ -160,72 +160,186 @@ export function TaskLine({ task, big = false, progress, stoppable = task.stoppab
   );
 }
 
-/** The shown view's task on a haze over its placeholder rows, under its
- *  headers (Task 1): over the table's slot, the canvas showing through. */
-export function TaskHaze({ state }: { state: FrameState }) {
-  const reading = useReadingViews(state);
-  const current = state.views.find((view) => view.current);
+const HAZE_BUTTON = 'h-[30px] shrink-0 cursor-pointer rounded-md border bg-surface px-3 text-[13px] text-foreground outline-none hover:bg-surface-active focus-visible:shadow-[0_0_0_1px_var(--accent)]';
+const HAZE_NOTE = 'text-xs leading-[17px] text-pretty text-foreground-muted tabular-nums';
+
+/** A line on the haze: an icon (a ring for work under way, an info sign
+ *  for what stopped), its label, a button on its row, a bar where how far
+ *  it is is known, its note, and buttons under it. */
+function HazeLine({ icon, label, button, progress, note, below, live = 'status' }: { icon: 'ring' | 'stopped'; label: string; button?: ReactNode; progress?: { share: number; read: string } | null; note: string; below?: ReactNode; live?: 'status' | 'alert' }) {
+  return (
+    <div role={live} data-haze-line className="flex min-w-0 flex-col gap-3">
+      <div className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-foreground">
+        {icon === 'ring' ? <Ring size={15} /> : <Icon name="info" className="shrink-0 text-error" />}
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        {button}
+      </div>
+      {progress && (
+        <>
+          <span className="flex h-1 w-full rounded-sm bg-border-strong">
+            <span className="h-1 rounded-sm bg-accent" style={{ width: `${Math.round(progress.share * 100)}%` }} />
+          </span>
+          <span className={HAZE_NOTE}>{progress.read}</span>
+        </>
+      )}
+      <span className={HAZE_NOTE}>{note}</span>
+      {below && <div className="flex items-center gap-2">{below}</div>}
+    </div>
+  );
+}
+
+/** What the shown view's haze holds, if anything, first that applies:
+ *  DuckDB stopped under the file and isn't back (the Frame page's "When
+ *  DuckDB runs out" 1, 3, and 4); its rows couldn't be built again (7);
+ *  they're being built again (6); a task making its rows (Task 1); or a
+ *  view's answer (Review 9). Each with the key its focus follows. */
+function useHazeContent(state: FrameState, current: ViewFacts | undefined, reading: Set<number>, refs: { lead: RefObject<HTMLButtonElement | null> }): { key: string; body: ReactNode } | null {
+  const { recovery, tools } = state;
+  const focusTable = () => canvasKeys()?.focus({ preventScroll: true });
+  if (!current) return null;
+  if (recovery) {
+    const close = (
+      <button type="button" data-action="close-file" className={`${HAZE_BUTTON} border-border-strong`}>
+        Close the file
+      </button>
+    );
+    if (recovery.state === 'asked')
+      return {
+        key: 'asked',
+        body: (
+          <HazeLine
+            icon="stopped"
+            live="alert"
+            label={recovery.label}
+            note={recovery.note}
+            below={
+              <>
+                <button ref={refs.lead} type="button" data-action="read-again" className={`${HAZE_BUTTON} border-accent`}>
+                  Read it again
+                </button>
+                {close}
+              </>
+            }
+          />
+        ),
+      };
+    return {
+      key: recovery.state,
+      body: <HazeLine icon="ring" label={recovery.label} note={recovery.note} progress={recovery.progress} button={recovery.state === 'reading' ? close : undefined} />,
+    };
+  }
+  if (tools.rest)
+    return {
+      key: 'rest',
+      body: (
+        <HazeLine
+          icon="stopped"
+          live="alert"
+          label={tools.rest.label}
+          note={tools.rest.note}
+          button={
+            <button ref={refs.lead} type="button" data-action="try-again" className={`${HAZE_BUTTON} border-accent`}>
+              Try again
+            </button>
+          }
+        />
+      ),
+    };
+  if (tools.rebuild) {
+    // Its task, running or waiting its turn: Stop gives up the rebuild.
+    const task = state.tasks.find((task) => task.view === current.id && !task.stopping);
+    return {
+      key: 'rebuild',
+      body: (
+        <HazeLine
+          icon="ring"
+          label={tools.rebuild.label}
+          note={tools.rebuild.note}
+          button={
+            task?.stoppable && (
+              <button
+                type="button"
+                data-task-stop={task.id}
+                aria-label={`Stop ${task.label}`}
+                onClick={() => {
+                  focusTable();
+                  stopTask(task.id);
+                }}
+                className={`${HAZE_BUTTON} border-border-strong`}
+              >
+                Stop
+              </button>
+            )
+          }
+        />
+      ),
+    };
+  }
   // The view's own task: the one making its rows.
-  const task = current && reading.has(current.id) ? state.tasks.find((task) => task.view === current.id && task.making) : undefined;
+  const task = reading.has(current.id) ? state.tasks.find((task) => task.view === current.id && task.making) : undefined;
+  if (task) return { key: `task-${task.id}`, body: <TaskLine task={task} big stopped={focusTable} /> };
   // Nothing to show for it (`duplicates` with nothing repeating, Review
   // 9): the haze and the placeholder rows stay, and the answer takes the
   // task's place, "Close this view" exactly where Stop was, with the
   // focus, so Enter closes it.
-  const answer = !task && current ? current.answer : null;
-  const close = useRef<HTMLButtonElement>(null);
-  const answered = answer ? current?.id : undefined;
-  useEffect(() => {
-    if (answered !== undefined) close.current?.focus({ preventScroll: true });
-  }, [answered]);
-  // Focus inside the haze when it goes (the answer came, or the view was
-  // switched) would be left on the page: the table takes it.
+  const answer = current.answer;
+  if (!answer) return null;
+  return {
+    key: `answer-${current.id}`,
+    body: (
+      <div data-view-answer role="status" className="flex min-w-0 flex-col gap-3">
+        <div className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-foreground">
+          <span className="min-w-0 flex-1 truncate">{answer.head}</span>
+          <button ref={refs.lead} type="button" onClick={() => viewCalls.close(current.id)} className={`${HAZE_BUTTON} border-accent`}>
+            Close this view
+          </button>
+        </div>
+        <span className={HAZE_NOTE}>
+          {answer.code && <code className="font-mono text-[11.5px]">{answer.code}</code>}
+          {answer.text}
+        </span>
+      </div>
+    ),
+  };
+}
+
+/** The shown view's haze over its placeholder rows, under its headers
+ *  (Task 1, and "When DuckDB runs out"): over the table's slot, the canvas
+ *  showing through. A press it asks for (Read it again, Try again, Close
+ *  this view) takes the focus as it comes; focus inside it when its
+ *  content changes or it goes is given to the table. */
+export function TaskHaze({ state }: { state: FrameState }) {
+  const reading = useReadingViews(state);
+  const current = state.views.find((view) => view.current);
+  const lead = useRef<HTMLButtonElement>(null);
+  const content = useHazeContent(state, current, reading, { lead });
+  const key = content ? `${current?.id}:${content.key}` : null;
   const focused = useRef(false);
-  const id = task?.id;
   useEffect(() => {
-    if (id !== undefined || !focused.current) return;
-    focused.current = false;
-    if (document.activeElement === document.body) canvasKeys()?.focus({ preventScroll: true });
-  }, [id]);
-  if (!task && !answer) return null;
+    // What it held went, with the focus: the table takes it.
+    if (focused.current && (document.activeElement === document.body || document.activeElement === null)) {
+      focused.current = false;
+      canvasKeys()?.focus({ preventScroll: true });
+    }
+    if (key !== null) lead.current?.focus({ preventScroll: true });
+  }, [key]);
+  if (!content) return null;
   return (
     // Under the header row (the table's header is a row high: the ghost's
     // 30 px and its rule), which stays drawn and in use.
     <div
-      data-task-haze
+      data-task-haze={content.key}
       onFocus={() => (focused.current = true)}
-      onBlur={() => (focused.current = false)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused.current = false;
+      }}
       className="pointer-events-none relative z-[1] [grid-area:main]"
     >
       {/* The rows to come, as placeholders: the table has none to draw
-          until the task's answer is in. */}
+          until they're in. */}
       <div aria-hidden="true" className="placeholder-rows absolute inset-x-0 top-[31px] bottom-0" />
       <div className="pointer-events-auto absolute inset-x-0 top-[31px] bottom-0 flex justify-center bg-[var(--veil)] px-4 pt-[84px] backdrop-blur-[2px] max-sm:pt-16">
-        <div className="w-[340px] max-w-full">
-          {task ? (
-            <TaskLine task={task} big stopped={() => canvasKeys()?.focus({ preventScroll: true })} />
-          ) : (
-            answer &&
-            current && (
-              <div data-view-answer role="status" className="flex min-w-0 flex-col gap-3">
-                <div className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-foreground">
-                  <span className="min-w-0 flex-1 truncate">{answer.head}</span>
-                  <button
-                    ref={close}
-                    type="button"
-                    onClick={() => viewCalls.close(current.id)}
-                    className="h-[30px] shrink-0 cursor-pointer rounded-md border border-accent bg-surface px-3 text-[13px] text-foreground outline-none hover:bg-surface-active focus-visible:shadow-[0_0_0_1px_var(--accent)]"
-                  >
-                    Close this view
-                  </button>
-                </div>
-                <span className="text-xs leading-[17px] text-pretty text-foreground-muted tabular-nums">
-                  {answer.code && <code className="font-mono text-[11.5px]">{answer.code}</code>}
-                  {answer.text}
-                </span>
-              </div>
-            )
-          )}
-        </div>
+        <div className="w-[380px] max-w-full">{content.body}</div>
       </div>
     </div>
   );

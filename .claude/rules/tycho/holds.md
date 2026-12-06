@@ -19,7 +19,7 @@ The views list's foot and the Engine tab's figures, the tab, and the checks of s
 
 ## On the page (`web/src/frame/engine.tsx`)
 
-- **The Engine tab:** the right panel's third tab, the phone's sheet's fourth, drawn from the frame's `holds`, every word and figure the app's; Close per view and Close all, as the list's. It asks for a reading as it's shown (`App.holds_read`): **nothing reads DuckDB on a timer.** The panel has no collapse button of its own: the top bar's `data-action=log` is the one.
+- **The Engine tab:** the right panel's third tab, the phone's sheet's fourth, drawn from the frame's `holds`, every word and figure the app's; Close per view and Close all, as the list's; under "Freeing memory", "Restart DuckDB", asked once in place in the frame's `restart` words, pressable in every state (`docs/DECISIONS.md`, "Scope", 2026-12-05), and over it a running task's long silence, which the workbench wakes the page for each second past `recovery::UNANSWERED_MS` (a render, never a reading of DuckDB). A view not rebuilt since DuckDB stopped says what it keeps in place of what it built (`recovery::words::not_rebuilt`). It asks for a reading as it's shown (`App.holds_read`): **nothing reads DuckDB on a timer.** The panel has no collapse button of its own: the top bar's `data-action=log` is the one.
 
 ## Its checks
 

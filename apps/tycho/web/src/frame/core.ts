@@ -21,6 +21,8 @@ export interface App {
   read_again(): void;
   close_file(): void;
   try_again(): void;
+  /** "Open it as it is now" for a file from a URL that changed. */
+  open_now(): void;
   set_theme(dark: boolean): void;
   toggle_perf(): void;
   /** The command bar's Enter; its answer comes in the frame's state,
@@ -239,6 +241,7 @@ const ACTIONS: Record<string, () => void> = {
   'close-file': () => call((app) => app.close_file()),
   'restart-engine': () => call((app) => app.restart_engine()),
   'try-again': () => call((app) => app.try_again()),
+  'open-now': () => call((app) => app.open_now()),
   log: () => setLogOpen(!logOpen),
   columns: () => setColumnsOpen(!columnsOpen),
   theme: () => {

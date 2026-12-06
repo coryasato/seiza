@@ -77,6 +77,28 @@ pub struct FrameView {
     /// DuckDB stopped under the open file and isn't back: what the shown
     /// view's haze says (`crate::recovery::words`). None while it runs.
     pub recovery: Option<RecoveryView>,
+    /// The file closed as changed on disk, and the first screen offers it
+    /// as it is now: `pick` (the file dialog: a held file whose bytes
+    /// changed can't be read again in Chromium or WebKit) or `fetch` (a
+    /// URL, fetched again).
+    pub reopen: Option<&'static str>,
+    /// The Engine tab's "Restart DuckDB" (`web/src/frame/state.ts`,
+    /// `Restart`); none with no file open.
+    pub restart: Option<RestartView>,
+}
+
+/// The Engine tab's "Restart DuckDB": what it asks, once in place, and
+/// what it says while DuckDB starts again or a task goes unanswered.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RestartView {
+    /// "Restart DuckDB? The sort by rating in All rows 3 starts over…".
+    pub asks: String,
+    /// DuckDB is starting again (or the file is read again): the button
+    /// waits, saying so.
+    pub starting: Option<&'static str>,
+    /// The running task has had no answer for long: "The sort by rating
+    /// has had no answer for 45 s…", over the button.
+    pub unanswered: Option<String>,
 }
 
 /// What the shown view's haze says while DuckDB is down under the open
@@ -89,8 +111,16 @@ pub struct RecoveryView {
     pub state: &'static str,
     pub label: String,
     pub note: String,
-    /// How far a file read again is, in percent, where it's known.
-    pub read: Option<u8>,
+    /// How far a file read again is, where it's known: the haze's bar.
+    pub progress: Option<ProgressView>,
+}
+
+/// A bar and what's read: "457,000 of 1,204,566 rows".
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProgressView {
+    /// 0 to 1.
+    pub share: f32,
+    pub read: String,
 }
 
 /// A view whose rows couldn't be built again, or whose build was stopped:
@@ -133,6 +163,9 @@ pub struct Tools {
     pub waiting: bool,
     /// Its rows couldn't be built again: what it says, with "Try again".
     pub rest: Option<RestView>,
+    /// Shown for the first time since DuckDB stopped, its rows being built
+    /// again: what the haze says, over its task's Stop.
+    pub rebuild: Option<RestView>,
 }
 
 /// A grouped view's part of the toolbar.
@@ -376,6 +409,7 @@ impl Tools {
             failed: false,
             waiting: false,
             rest: None,
+            rebuild: None,
         }
     }
 }
@@ -872,6 +906,8 @@ mod web {
                 "recovery",
                 view.recovery.as_ref().map_or(JsValue::NULL, json),
             ),
+            ("reopen", text(view.reopen)),
+            ("restart", view.restart.as_ref().map_or(JsValue::NULL, json)),
         ])
     }
 
@@ -1355,6 +1391,14 @@ mod web {
     #[wasm_bindgen]
     pub fn close_file() {
         send(on_workbench(|workbench, _, cx| workbench.close_file(cx)));
+    }
+
+    /// "Open it as it is now", for a file from a URL that closed as
+    /// changed: fetched again (a file from the device is chosen again in
+    /// the dialog, the page's own press).
+    #[wasm_bindgen]
+    pub fn open_now() {
+        send(on_workbench(|workbench, _, cx| workbench.open_now(cx)));
     }
 
     /// "Try again", on the shown view's rows that couldn't be built again.

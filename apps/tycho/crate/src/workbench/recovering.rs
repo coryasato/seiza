@@ -37,6 +37,21 @@ use crate::views::ViewId;
 /// (`docs/DECISIONS.md`, "Scope", 2026-12-04).
 const FINGERPRINT_BYTES: f64 = 65_536.0;
 
+/// How long a running task goes unanswered before the Engine tab says so:
+/// [`recovery::UNANSWERED_MS`], or lower under a check's `?bench` and
+/// `?unanswered_ms=` (never higher).
+fn unanswered_ms() -> u32 {
+    // Read once: the Engine tab asks every render while a task runs.
+    thread_local! {
+        static MS: u32 = seiza::url::has_param("bench")
+            .then(|| seiza::url::param("unanswered_ms"))
+            .flatten()
+            .and_then(|ms| ms.parse::<u32>().ok())
+            .map_or(recovery::UNANSWERED_MS, |ms| ms.min(recovery::UNANSWERED_MS));
+    }
+    MS.with(|ms| *ms)
+}
+
 /// What the page holds to open the file again.
 #[derive(Clone)]
 pub(super) struct Kept {
@@ -85,6 +100,8 @@ struct Reading {
     open: u64,
     read: f64,
     bytes: f64,
+    /// Its rows so far.
+    rows: u64,
 }
 
 /// The file that closed with the engine, for the first screen's line.
@@ -112,6 +129,9 @@ pub(super) struct Recovering {
     /// Counts the file's reopenings: each registers under a new name.
     reopens: u64,
     closed: Option<Closed>,
+    /// Wakes the page while the running task goes unanswered, so the
+    /// Engine tab's line counts on.
+    unanswered: Option<Task<()>>,
     /// The events waiting for the one being carried out.
     queue: VecDeque<recovery::Event>,
     draining: bool,
@@ -141,10 +161,41 @@ impl Recovering {
         }
     }
 
-    /// How far a CSV read again is, in percent.
-    fn read_percent(&self) -> Option<u8> {
+    /// The rows the file had at its first open, while it is opened again.
+    fn rows_then(&self) -> Option<u64> {
+        match self.state() {
+            State::Opening(stop) => Some(stop.file.shape.rows).filter(|&rows| rows > 0),
+            _ => None,
+        }
+    }
+
+    /// How far a CSV read again is, 0 to 1: by its rows against its rows
+    /// at the first read, else by its bytes.
+    fn read_share(&self) -> Option<f64> {
         let reading = self.reading.as_ref()?;
-        (reading.bytes > 0.0).then(|| (reading.read / reading.bytes * 100.0).min(100.0) as u8)
+        match self.rows_then() {
+            Some(rows) => Some(reading.rows as f64 / rows as f64),
+            None => (reading.bytes > 0.0).then(|| reading.read / reading.bytes),
+        }
+        .map(|share| share.clamp(0.0, 1.0))
+    }
+
+    /// The same in percent, for the status bar.
+    fn read_percent(&self) -> Option<u8> {
+        self.read_share().map(|share| (share * 100.0) as u8)
+    }
+
+    /// The bar on the haze, and what's read in words.
+    fn progress(&self) -> Option<crate::frame::ProgressView> {
+        let share = self.read_share()?;
+        let read = match (self.reading.as_ref(), self.rows_then()) {
+            (Some(reading), Some(rows)) => words::rows_read(reading.rows.min(rows), rows),
+            _ => format!("{}%", (share * 100.0) as u8),
+        };
+        Some(crate::frame::ProgressView {
+            share: share as f32,
+            read,
+        })
     }
 
     /// A number no open has, for the tables of a CSV read again: an old
@@ -257,6 +308,7 @@ impl Workbench {
         self.close_current(cx);
         self.recovering.kept = None;
         self.recovering.closed = None;
+        self.recovering.stopped = None;
         self.recover(recovery::Event::Replaced, cx);
     }
 
@@ -308,6 +360,19 @@ impl Workbench {
         true
     }
 
+    /// Whether a failure of the engine's own, in hand, is a stop's: the
+    /// engine is down ([`Workbench::engine_went_down`]), or the failure is
+    /// a call the old engine refused as it stopped, answering after the
+    /// retry has brought another up. For the file's own reads, which no
+    /// job or task guards.
+    pub(super) fn failed_by_stop(
+        &mut self,
+        error: &seiza_duckdb::EngineError,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.engine_went_down(cx) || matches!(error, seiza_duckdb::EngineError::Stopped(_))
+    }
+
     /// The engine stopped: told to the recovery once, with what was open
     /// and what the queue ran, read before every task is forgotten.
     fn hear_stop(&mut self, cx: &mut Context<Self>) {
@@ -318,6 +383,11 @@ impl Workbench {
         let blamed = self.blamed_now(cx);
         let task = blamed.as_ref().map(|(task, ..)| *task);
         self.forget_tasks();
+        // The file being opened again was on the engine that stopped: its
+        // task goes with it, never to read into the next engine (its
+        // tables went with the old one).
+        self.recovering.reopening = None;
+        self.recovering.reading = None;
         self.question = None;
         // A stop still being recovered from (the visitor's restart while
         // it was): its entry never says the file is back, so it says why.
@@ -343,7 +413,7 @@ impl Workbench {
     }
 
     /// What is open, as a stop is told with.
-    fn file_now(&self) -> recovery::File {
+    pub(super) fn file_now(&self) -> recovery::File {
         match &self.load {
             // A CSV still being read, or one whose read stopped partway
             // (the budget): never read whole, so there is nothing to read
@@ -421,14 +491,12 @@ impl Workbench {
         }
         self.recovering.draining = true;
         while let Some(event) = self.recovering.queue.pop_front() {
-            let restart = event == recovery::Event::Restart;
+            let offered = matches!(self.recovering.state(), State::Stopped(_));
             let effects = self.recovering.machine.handle(event);
-            // The stop a Restart makes is the visitor's own.
-            if restart
-                && effects.contains(&recovery::Effect::StopEngine)
-                && let Some(stopped) = &mut self.recovering.stopped
-            {
-                stopped.by_visitor = true;
+            // A refusal said while the visitor was asked is untrue once
+            // they've answered.
+            if offered && !matches!(self.recovering.state(), State::Stopped(_)) {
+                self.clear_notice_about(&[About::Down]);
             }
             for effect in effects {
                 self.carry_recovery(effect, cx);
@@ -502,6 +570,7 @@ impl Workbench {
     /// Every view's rows hear the engine is gone, `blamed`'s build the
     /// one that was running.
     fn lose(&mut self, blamed: Option<TaskId>, cx: &mut Context<Self>) {
+        let before = self.notice.clone();
         let blamed_views: Vec<ViewId> = self
             .recovering
             .stopped
@@ -530,6 +599,11 @@ impl Workbench {
         }
         // Each table forgot its own; none is found again by a later sort.
         self.copies.forget();
+        // The haze says what was running, and the log has the step's
+        // reply: the blamed step's failure isn't said over it (the Frame
+        // page's "When DuckDB runs out" 1 and 3). What was said before the
+        // stop stays.
+        self.notice = before;
     }
 
     /// The engine and the file are back: every view's rows hear it, the
@@ -584,13 +658,25 @@ impl Workbench {
             Load::Idle => "the file",
         };
         let stopped = self.recovering.stopped.as_ref();
+        // Whose stop it was is the machine's, read from its state while it
+        // has one; the holder keeps only what it can't know (the running
+        // task's name), and what the notice after says.
+        let by_visitor = match self.recovering.state() {
+            State::Stopped(stop)
+            | State::Starting(stop)
+            | State::Opening(stop)
+            | State::Restoring(stop) => stop.by_visitor,
+            State::Running | State::Restarting { .. } | State::Closed(_) => {
+                stopped.is_some_and(|stopped| stopped.by_visitor)
+            }
+        };
         say(&words::Stop {
             file: name,
             views: self.views().map_or(0, |views| views.list().len()),
             running: stopped
                 .and_then(|stopped| stopped.blamed.as_ref())
                 .map(|(_, _, noun)| noun.as_str()),
-            by_visitor: stopped.is_some_and(|stopped| stopped.by_visitor),
+            by_visitor,
         })
     }
 
@@ -808,6 +894,171 @@ impl Workbench {
 
     // The holder's part, as the model test's has it.
 
+    /// Task `id` started running: from [`recovery::UNANSWERED_MS`] on, the
+    /// page is woken every second while it still runs, for the Engine
+    /// tab's line.
+    pub(super) fn watch_unanswered(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        self.recovering.unanswered = Some(cx.spawn(async move |this, cx| {
+            let after = std::time::Duration::from_millis(unanswered_ms().into());
+            cx.background_executor().timer(after).await;
+            loop {
+                let running = this
+                    .update(cx, |this, cx| {
+                        let running = this.tasks.running().is_some_and(|task| task.id == id);
+                        if running {
+                            cx.notify();
+                        }
+                        running
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+            }
+        }));
+    }
+
+    /// The Engine tab's "Restart DuckDB", with a file open.
+    pub(super) fn restart_view(&self, cx: &App) -> Option<crate::frame::RestartView> {
+        let views = self.views()?;
+        let building = self.blamed_now(cx).map(|(_, on, noun)| {
+            let view = on
+                .first()
+                .and_then(|id| views.get(*id))
+                .map(|view| view.name.text())
+                .unwrap_or_default();
+            (noun, view)
+        });
+        let slow = self
+            .recovering
+            .kept
+            .as_ref()
+            .and_then(|kept| Some((kept.name.to_string(), kept.took_ms?)))
+            .filter(|(_, took)| *took >= recovery::SLOW_OPEN_MS);
+        // A file not yet read whole is opened afresh, as a new open: its
+        // views and the log go with it.
+        let afresh = matches!(self.file_now(), recovery::File::Reading);
+        let asks = if afresh {
+            let name = self.stop_words(|stop| stop.file.to_owned());
+            words::restart_ask_afresh(&name)
+        } else {
+            words::restart_ask(
+                building
+                    .as_ref()
+                    .filter(|(_, view)| !view.is_empty())
+                    .map(|(noun, view)| (noun.as_str(), view.as_str())),
+                slow.as_ref().map(|(name, took)| (name.as_str(), *took)),
+            )
+        };
+        let starting = matches!(
+            self.recovering.state(),
+            State::Starting(_) | State::Opening(_) | State::Restarting { .. }
+        )
+        .then_some(words::RESTARTING);
+        // A task stopped and still unanswered keeps its place in the
+        // queue: a stuck DuckDB never answers the Stop either.
+        let unanswered = self.tasks.running().and_then(|task| {
+            let since = seiza::marks::now() - task.started?;
+            (since >= f64::from(unanswered_ms()))
+                .then(|| words::unanswered(&task.noun, (since / 1000.0) as u32, task.stopping))
+        });
+        Some(crate::frame::RestartView {
+            asks,
+            starting,
+            unanswered,
+        })
+    }
+
+    /// The first screen's offer of a file closed as changed on disk.
+    pub(super) fn reopen_offer(&self) -> Option<&'static str> {
+        if !matches!(self.recovering.state(), State::Closed(Why::Changed)) {
+            return None;
+        }
+        let kept = self.recovering.kept.as_ref()?;
+        Some(if kept.file().is_some() {
+            "pick"
+        } else {
+            "fetch"
+        })
+    }
+
+    /// "Open it as it is now", for a file from a URL: fetched again, as a
+    /// new open. A file from the device is chosen again in the dialog.
+    pub(crate) fn open_now(&mut self, cx: &mut Context<Self>) {
+        if self.reopen_offer() == Some("fetch") {
+            self.open_afresh(cx);
+            // The offer goes with its press: a second press finds none.
+            self.recover(recovery::Event::Replaced, cx);
+        }
+    }
+
+    /// What view `id` keeps to be built again: "its filter and its sort
+    /// are kept" (`words::kept`).
+    pub(super) fn views_kept(&self, id: ViewId) -> Option<String> {
+        let (_, controller) = self.view_parts(id)?;
+        let grouped = matches!(controller.of(), Some(crate::view::Of::Grouping(_)));
+        words::kept(
+            controller.filters().len(),
+            controller.sort().is_some(),
+            grouped,
+        )
+    }
+
+    /// Whether view `id` waits since DuckDB stopped with nothing building
+    /// it: no build out for its rows and no task of its own in the queue.
+    /// The list's clock and "not rebuilt", and the Engine tab's line.
+    pub(super) fn not_rebuilt(&self, id: ViewId) -> bool {
+        let Some(view) = self.views().and_then(|views| views.get(id)) else {
+            return false;
+        };
+        let machine = &view.payload.machine;
+        let waiting =
+            !machine.is_unmade() && (machine.down() || machine.forgot() || view.payload.remaking);
+        let building = !machine.down()
+            && (machine.job().is_some()
+                || self
+                    .tasks
+                    .list()
+                    .iter()
+                    .any(|task| task.view == id && !task.stopping));
+        waiting && !building
+    }
+
+    /// Whether the shown view's rows are being built again since DuckDB
+    /// stopped: no table holds the rows it had, and a build is out.
+    pub(super) fn shown_rebuilding(&self) -> bool {
+        self.views().is_some_and(|views| {
+            let machine = &views.shown().payload.machine;
+            !machine.down() && machine.forgot() && machine.waits()
+        })
+    }
+
+    /// What the haze says over the shown view while its rows are built
+    /// again.
+    pub(super) fn rebuild_view(
+        &self,
+        tools: &crate::frame::Tools,
+    ) -> Option<crate::frame::RestView> {
+        // Until the file is back, the recovery's own haze says it.
+        if !self.shown_rebuilding() || self.recovery_view().is_some() {
+            return None;
+        }
+        let name = self.views()?.shown().name.text();
+        let said = words::rebuilding(
+            &name,
+            tools.filters.len(),
+            tools.sort.is_some(),
+            tools.grouped.is_some(),
+        );
+        Some(crate::frame::RestView {
+            label: said.label,
+            note: said.note,
+        })
+    }
+
     /// A step, an arrow, `undo`, the way back, a new view, or "Try again"
     /// on a shown view that is down is refused whole, before its rows
     /// hear of it, with the notice's line: whether it was.
@@ -819,7 +1070,9 @@ impl Workbench {
         if !views.shown().payload.machine.down() {
             return false;
         }
-        self.notice = Some(Notice::new(words::REFUSED.into(), false, About::Down).of(Some(shown)));
+        let offered = matches!(self.recovering.state(), State::Stopped(_));
+        self.notice =
+            Some(Notice::new(words::refused(offered).into(), false, About::Down).of(Some(shown)));
         cx.notify();
         true
     }
@@ -905,7 +1158,7 @@ impl Workbench {
             state,
             label: said.label,
             note: said.note,
-            read: self.recovering.read_percent(),
+            progress: self.recovering.progress(),
         })
     }
 
@@ -931,9 +1184,10 @@ impl Workbench {
         let views = self.views()?;
         let rest = views.shown().payload.machine.rest()?;
         let name = views.shown().name.text();
+        let kept = self.views_kept(views.current());
         let said = match rest {
-            crate::rows::Rest::Failed(why) => words::rest(&name, Some(why)),
-            crate::rows::Rest::Stopped => words::rest(&name, None),
+            crate::rows::Rest::Failed(why) => words::rest(&name, Some(why), kept.as_deref()),
+            crate::rows::Rest::Stopped => words::rest(&name, None, kept.as_deref()),
         };
         Some(crate::frame::RestView {
             label: said.label,
@@ -942,9 +1196,10 @@ impl Workbench {
     }
 
     /// A CSV read again got this far.
-    fn reading_at(&mut self, read: f64, cx: &mut Context<Self>) {
+    fn reading_at(&mut self, read: f64, rows: u64, cx: &mut Context<Self>) {
         if let Some(reading) = &mut self.recovering.reading {
             reading.read = read;
+            reading.rows += rows;
             cx.notify();
         }
     }
@@ -988,6 +1243,7 @@ async fn read_again(
             open,
             read: 0.0,
             bytes,
+            rows: 0,
         });
         cx.notify();
     });
@@ -1007,10 +1263,11 @@ async fn read_again(
                         column.data_type = "VARCHAR".into();
                     }
                 }
+                let rows = chunk.rows;
                 chunks.push(chunk.table, chunk.rows);
                 chunks.set_memory(chunk.memory);
                 let read = chunk.bytes_read;
-                let _ = this.update(cx, |this, cx| this.reading_at(read, cx));
+                let _ = this.update(cx, |this, cx| this.reading_at(read, rows, cx));
             }
             Some(Err(error)) => {
                 failed = Some(error.to_string());

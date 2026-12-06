@@ -48,7 +48,7 @@ const ORIGIN_ICONS: Record<Origin, IconName> = {
   typed: 'keyboard',
   pasted: 'clipboard',
   // Tycho's own entry: DuckDB stopped and was started again.
-  tycho: 'info',
+  tycho: 'database',
 };
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -110,7 +110,8 @@ function Entry({ entry, current }: { entry: LogEntry; current: boolean }) {
       <div className="flex items-center gap-[5px] text-[10.5px] text-foreground-subtle">
         <Icon name={ORIGIN_ICONS[entry.origin]} size={11} />
         <span>
-          {entry.origin} · <time dateTime={new Date(entry.at).toISOString()}>{clock.format(entry.at)}</time>
+          {/* Tycho's own entry is named as the app is. */}
+          {entry.origin === 'tycho' ? 'Tycho' : entry.origin} · <time dateTime={new Date(entry.at).toISOString()}>{clock.format(entry.at)}</time>
         </span>
       </div>
     </li>

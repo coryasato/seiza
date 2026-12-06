@@ -13,8 +13,160 @@ use super::Why;
 /// step's reply reads "Couldn't sort: DuckDB stopped while it was built."
 pub const BLAMED: &str = "DuckDB stopped while it was built";
 
-/// A step, an arrow, or `undo` on a view whose rows aren't back.
+/// A step, an arrow, or `undo` on a view whose rows aren't back, while
+/// DuckDB starts again or the file is opened again.
 pub const REFUSED: &str = "DuckDB is starting again. Try that when this view's rows are back.";
+
+/// The same while the visitor is asked whether a slow file is read again:
+/// nothing is starting until they say.
+pub const REFUSED_OFFERED: &str =
+    "DuckDB stopped. Read the file again first; this view takes no step until its rows are back.";
+
+/// What a step refused on a view that is down says: `offered`, the
+/// visitor is asked and nothing starts yet.
+pub fn refused(offered: bool) -> &'static str {
+    if offered { REFUSED_OFFERED } else { REFUSED }
+}
+
+/// The views list's word, where a view's size is, for a view whose rows
+/// aren't built again since DuckDB stopped.
+pub const NOT_REBUILT: &str = "not rebuilt";
+
+/// The Engine tab's Restart while DuckDB starts again.
+pub const RESTARTING: &str = "Starting DuckDB again…";
+
+/// "Freeing memory"'s second half: what starting DuckDB again does.
+pub const FREEING_RESTART: &str = "If that isn't enough, start DuckDB again: the file is read \
+     again, and each view's filters, sort, and groups are built again as it's shown. The views \
+     and the log are kept.";
+
+/// What a view not yet rebuilt keeps, in the Engine tab: "its filter and
+/// its sort are kept"; a grouping's "its groups are read again when
+/// shown". None where it keeps nothing to build (All rows as the file is).
+pub fn kept(filters: usize, sorted: bool, grouped: bool) -> Option<String> {
+    if grouped {
+        return Some("its groups are read again when shown".into());
+    }
+    let filters = match filters {
+        0 => None,
+        1 => Some("its filter".to_owned()),
+        _ => Some("its filters".to_owned()),
+    };
+    let sort = sorted.then(|| "its sort".to_owned());
+    let (one, verb) = match (filters, sort) {
+        (Some(filters), Some(sort)) => (format!("{filters} and {sort}"), "are"),
+        (Some(filters), None) if filters == "its filters" => (filters, "are"),
+        (Some(one), None) | (None, Some(one)) => (one, "is"),
+        (None, None) => return None,
+    };
+    Some(format!("{one} {verb} kept"))
+}
+
+/// The Engine tab's line for a view not yet rebuilt: "Not rebuilt · its
+/// sort is kept".
+pub fn not_rebuilt(kept: Option<&str>) -> String {
+    match kept {
+        Some(kept) => format!("Not rebuilt · {kept}"),
+        None => "Not rebuilt".into(),
+    }
+}
+
+/// The haze over a view shown for the first time since DuckDB stopped,
+/// while its rows are built again, with its Stop.
+pub fn rebuilding(view: &str, filters: usize, sorted: bool, grouped: bool) -> Said {
+    let what = if grouped {
+        "Its groups, as they were before DuckDB stopped.".to_owned()
+    } else {
+        let filters = match filters {
+            0 => None,
+            1 => Some("Its filter"),
+            _ => Some("Its filters"),
+        };
+        match (filters, sorted) {
+            (Some(filters), true) => {
+                format!("{filters} and its sort, as they were before DuckDB stopped.")
+            }
+            (Some(filters), false) => format!("{filters}, as they were before DuckDB stopped."),
+            (None, true) => "Its sort, as it was before DuckDB stopped.".into(),
+            (None, false) => "Its rows, as they were before DuckDB stopped.".into(),
+        }
+    };
+    Said {
+        label: format!("Building {view} again"),
+        note: what,
+    }
+}
+
+/// "457,000 of 1,204,566 rows": a CSV read again, against its rows at its
+/// first read.
+pub fn rows_read(read: u64, of: u64) -> String {
+    use crate::dataset::format_count;
+    format!("{} of {} rows", format_count(read), format_count(of))
+}
+
+/// What "Restart DuckDB" asks, once, in place. `building`: what is being
+/// built and in which view ("the sort by rating", "All rows 3"); `slow`:
+/// the file and how long its first open took, where it was slow.
+pub fn restart_ask(building: Option<(&str, &str)>, slow: Option<(&str, u32)>) -> String {
+    let mut said = String::from("Restart DuckDB? ");
+    match building {
+        Some((what, view)) => said.push_str(&format!(
+            "{} in {view} starts over, and each view is built again as it's shown.",
+            capitalized(what)
+        )),
+        None => said.push_str("Each view is built again as it's shown."),
+    }
+    if let Some((file, took_ms)) = slow {
+        said.push_str(&format!(
+            " Reading {file} again takes {}, as it did the first time.",
+            about(took_ms)
+        ));
+    }
+    said
+}
+
+/// What "Restart DuckDB" asks where the file isn't read whole yet (still in
+/// its first read, or stopped at the memory budget): it is opened afresh,
+/// as a new open, and what was made of it goes.
+pub fn restart_ask_afresh(file: &str) -> String {
+    format!(
+        "Restart DuckDB? {file} isn't read whole yet, so it is opened again from the start, as a \
+         new open: its views and the log start over."
+    )
+}
+
+/// A task that has had no answer for `seconds`, over Restart DuckDB: "The
+/// sort by rating has had no answer for 45 s. A long build can take that
+/// long; if it never answers, restart DuckDB." `stopped`: its Stop was
+/// pressed and DuckDB hasn't answered that either.
+pub fn unanswered(task: &str, seconds: u32, stopped: bool) -> String {
+    let long = if seconds < 120 {
+        format!("{seconds} s")
+    } else {
+        format!("{} min", seconds / 60)
+    };
+    if stopped {
+        format!(
+            "{} was stopped, and DuckDB has had no answer for {long}. If it never answers, \
+             restart DuckDB.",
+            capitalized(task)
+        )
+    } else {
+        format!(
+            "{} has had no answer for {long}. A long build can take that long; if it never \
+             answers, restart DuckDB.",
+            capitalized(task)
+        )
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
 
 /// The status bar while DuckDB starts again.
 pub const STARTING: &str = "Starting DuckDB again…";
@@ -204,18 +356,19 @@ pub fn closed_partial(file: &str, read: Option<u8>) -> String {
 
 /// A view whose rows couldn't be built again, or whose build was stopped:
 /// what it says where the task was, over "Try again".
-pub fn rest(view: &str, why: Option<&str>) -> Said {
+/// `kept`: what it keeps to build again ([`kept`]), said as it is.
+pub fn rest(view: &str, why: Option<&str>, kept: Option<&str>) -> Said {
+    let kept = kept
+        .map(|kept| format!(" {}.", capitalized(kept)))
+        .unwrap_or_default();
     match why {
         Some(why) => Said {
             label: format!("{view} couldn't be built again"),
-            note: format!(
-                "{}. Its filter and its sort are kept.",
-                why.trim_end_matches('.')
-            ),
+            note: format!("{}.{kept}", why.trim_end_matches('.')),
         },
         None => Said {
             label: format!("{view} wasn't built again"),
-            note: "Its build was stopped. Its filter and its sort are kept.".into(),
+            note: format!("Its build was stopped.{kept}"),
         },
     }
 }
@@ -335,16 +488,91 @@ mod tests {
     }
 
     #[test]
+    fn a_step_refused_while_the_offer_waits_says_nothing_is_starting() {
+        assert_eq!(refused(false), REFUSED);
+        assert!(refused(true).starts_with("DuckDB stopped. Read the file again first"));
+        assert!(!refused(true).contains("starting"));
+    }
+
+    #[test]
+    fn a_view_not_rebuilt_says_what_it_keeps() {
+        assert_eq!(kept(0, true, false).as_deref(), Some("its sort is kept"));
+        assert_eq!(
+            kept(1, true, false).as_deref(),
+            Some("its filter and its sort are kept")
+        );
+        assert_eq!(
+            kept(2, false, false).as_deref(),
+            Some("its filters are kept")
+        );
+        assert_eq!(
+            kept(0, false, true).as_deref(),
+            Some("its groups are read again when shown")
+        );
+        assert_eq!(kept(0, false, false), None);
+        assert_eq!(
+            not_rebuilt(kept(1, true, false).as_deref()),
+            "Not rebuilt · its filter and its sort are kept"
+        );
+        let said = rebuilding("long replies", 1, true, false);
+        assert_eq!(said.label, "Building long replies again");
+        assert_eq!(
+            said.note,
+            "Its filter and its sort, as they were before DuckDB stopped."
+        );
+        assert_eq!(rows_read(457_000, 1_204_566), "457,000 of 1,204,566 rows");
+    }
+
+    #[test]
+    fn restart_asks_what_starts_over_and_what_it_costs() {
+        assert_eq!(
+            restart_ask_afresh("big.csv"),
+            "Restart DuckDB? big.csv isn't read whole yet, so it is opened again from the start, \
+             as a new open: its views and the log start over."
+        );
+        assert_eq!(
+            restart_ask(Some(("the sort by rating", "All rows 3")), None),
+            "Restart DuckDB? The sort by rating in All rows 3 starts over, and each view is \
+             built again as it's shown."
+        );
+        assert_eq!(
+            restart_ask(None, Some(("big.csv", 15_400))),
+            "Restart DuckDB? Each view is built again as it's shown. Reading big.csv again takes \
+             about 15 s, as it did the first time."
+        );
+        assert_eq!(
+            unanswered("the sort by rating", 45, false),
+            "The sort by rating has had no answer for 45 s. A long build can take that long; if \
+             it never answers, restart DuckDB."
+        );
+        assert!(unanswered("x", 150, false).contains("for 2 min."));
+        assert_eq!(
+            unanswered("the sort by rating", 80, true),
+            "The sort by rating was stopped, and DuckDB has had no answer for 80 s. If it never \
+             answers, restart DuckDB."
+        );
+    }
+
+    #[test]
     fn rows_at_rest_say_why() {
-        let said = rest("long replies", Some("DuckDB's memory is full."));
+        let said = rest(
+            "long replies",
+            Some("DuckDB's memory is full."),
+            kept(1, true, false).as_deref(),
+        );
         assert_eq!(said.label, "long replies couldn't be built again");
         assert_eq!(
             said.note,
             "DuckDB's memory is full. Its filter and its sort are kept."
         );
         assert_eq!(
-            rest("long replies", None).label,
+            rest("long replies", None, None).label,
             "long replies wasn't built again"
+        );
+        // Only what it keeps: a sort alone is a sort alone.
+        assert_eq!(
+            rest("by name", None, kept(0, true, false).as_deref()).note,
+            "Its build was stopped. Its sort is kept."
         );
     }
 }

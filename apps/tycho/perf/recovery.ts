@@ -32,10 +32,34 @@
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
-// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,starting,opening,restoring] [--browsers chromium,firefox,webkit]
+// 4. What the page draws (the Frame page's "When DuckDB runs out" 1 to 15):
+//    `drawn` (the quick path's haze, the disabled toolbar, the list's "not
+//    rebuilt", the Engine tab's lines, the notice, a view built again when
+//    shown), `slow` (the offer on the CSV fixture, slow to open: its
+//    focus, a step refused before and after the press, the read's bar),
+//    `close` (the offer's Close the file), `rests` (a rebuild stopped, Try
+//    again), `restart` (asked once in place, Cancel, the visitor's entry),
+//    `silence` (a task long unanswered, the line lowered by
+//    `?unanswered_ms`), `firstread` (a CSV stopped in its first read), and
+//    `changed` (a file rewritten on disk, chosen again in the dialog).
+//
+// `--time file,…` times instead, in Chromium: each file's first open and
+// how long it is back after a stop (from the offer's press where it asks),
+// for the line between quick and slow. Printed, never judged.
+//
+// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,starting,opening,restoring,drawn,slow,close,rests,restart,silence,firstread,changed] [--browsers chromium,firefox,webkit] [--time file,…]
 
+import { copyFileSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+
+const DATA = join(import.meta.dirname, '../data');
+/** Slow to open (5 to 11 s): recovery asks before reading it again.
+ *  Gitignored: `just tycho drop-files fixtures/asteroids.csv` builds it. */
+const SLOW_CSV = join(DATA, 'fixtures/asteroids.csv');
+const NEEDS_SLOW_CSV = ['slow', 'close', 'rests', 'silence', 'firstread'];
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -47,9 +71,10 @@ const flag = (name: string) => {
 };
 const only = flag('only');
 const browsers = flag('browsers') ?? ['chromium'];
-const stray = process.argv.slice(2).filter((arg) => arg.startsWith('--') && !/^--(only|browsers)(=|$)/.test(arg));
+const time = flag('time');
+const stray = process.argv.slice(2).filter((arg) => arg.startsWith('--') && !/^--(only|browsers|time)(=|$)/.test(arg));
 if (stray.length) {
-  console.error(`unknown flag ${stray.join(', ')}; takes [url] [--only …] [--browsers …]`);
+  console.error(`unknown flag ${stray.join(', ')}; takes [url] [--only …] [--browsers …] [--time file,…]`);
   process.exit(2);
 }
 
@@ -275,12 +300,299 @@ const second = (step: string, state: string, never: string) => async (page: Page
   check('Retry starts DuckDB and opens nothing', up?.state === 'idle' && up.engine === 'ready', `${up?.state}, ${up?.engine}`);
 };
 
+
+// What the page draws (the Frame page's "When DuckDB runs out" 1 to 15):
+// the haze's role and words, the presses it offers, and where focus goes
+// after each.
+
+/** The shown view's haze: which content it holds, its role, and its text. */
+const haze = (page: Page) =>
+  page.evaluate(() => {
+    const at = document.querySelector<HTMLElement>('[data-task-haze]');
+    const line = at?.querySelector<HTMLElement>('[data-haze-line]');
+    return at ? { kind: at.dataset.taskHaze ?? '', role: line?.getAttribute('role') ?? '', text: at.innerText.replace(/\s+/g, ' ').trim() } : null;
+  });
+
+/** Where focus is: a `data-action`, the table's keys, or the body. */
+const focus = (page: Page) =>
+  page.evaluate(() => {
+    const at = document.activeElement as HTMLElement | null;
+    if (!at || at === document.body) return 'body';
+    if (at.matches('body > textarea')) return 'table';
+    return at.dataset.action ?? at.dataset.taskStop ?? at.textContent?.trim() ?? at.tagName;
+  });
+
+const statusText = (page: Page) => page.locator('footer [role=status]').first().innerText();
+
+async function openFile(page: Page, file: string): Promise<number> {
+  await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+  const at = Date.now();
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
+  await chooser.setFiles(file);
+  await waitProbe(page, "w.state === 'open' && w.ingest !== 'loading'", 4 * TIMEOUT);
+  const took = Date.now() - at;
+  await idle(page);
+  return took;
+}
+
+/** The left panel open, a second view made as a duplicate of the shown
+ *  one (`sort` given it, so its rows are its own), then the first shown
+ *  again. */
+async function twoViews(page: Page, sort?: string): Promise<void> {
+  const LIST = 'section[aria-label=Views]';
+  if (!(await page.$(`${LIST} [data-new-view]`))) await page.click('[data-action=columns]');
+  await page.click(`${LIST} [data-new-view]`);
+  await page.locator('[data-plus-menu] [role=menuitem]').nth(2).click();
+  await idle(page);
+  if (sort) {
+    await command(page, sort);
+    await idle(page);
+  }
+  await showView(page, 0);
+  await idle(page);
+}
+
+const showView = async (page: Page, at: number) => {
+  await page.locator('section[aria-label=Views] li').nth(at).locator('button').first().click();
+  await page.waitForTimeout(150);
+};
+
+/** The list's rows: each name, its icon, and its size's words. */
+const listRows = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('section[aria-label=Views] li')].filter((row) => !row.closest('#engine')).map((row) => ({
+      text: (row as HTMLElement).innerText.replace(/\s+/g, ' ').trim(),
+      size: row.querySelector('[data-view-size]')?.textContent ?? '',
+    })),
+  );
+
+/** A stop at rest, the quick path: the haze while it mends, the toolbar
+ *  disabled, the list's clock, the Engine tab's lines, and the notice
+ *  after (1, 2, 4, 5, 12). */
+async function drawn(page: Page, check: Check): Promise<void> {
+  await openFiltered(page);
+  await twoViews(page);
+  await page.getByRole('tab', { name: 'Engine' }).click();
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery === 'starting'", STEP);
+  const mending = await haze(page);
+  check('the haze says DuckDB starts again, as a status', mending?.kind === 'starting' && mending.role === 'status' && /^Starting DuckDB again It stopped(?: while .+ was running)?\. gcat\.parquet is opened again and this view's rows are built again\. Your 2 views and the log are kept\.$/.test(mending.text), JSON.stringify(mending));
+  check('the status bar says it', /Starting DuckDB again…/.test(await statusText(page)), await statusText(page));
+  const disabled = await page.evaluate(() => (document.querySelector('[data-clip]') as HTMLFieldSetElement | null)?.disabled ?? null);
+  check("the toolbar's controls are disabled", disabled === true, String(disabled));
+  const rows = await listRows(page);
+  check('the view not shown carries "not rebuilt"', rows[1]?.size === 'not rebuilt' && rows[0]?.size !== 'not rebuilt', JSON.stringify(rows));
+  const tab = await page.locator('#engine [data-engine-view]').allInnerTexts();
+  check('the Engine tab says what each view keeps', tab.length === 2 && tab.every((line) => /Not rebuilt · its filter is kept/.test(line)), tab.join(' | ').replace(/\s+/g, ' '));
+  check('the tab says DuckDB starts again', await page.locator('#engine [data-restart] [role=status]').isVisible(), 'beside Restart DuckDB');
+  await recovered(page);
+  const w = await probe(page);
+  check('the notice says what happened', /^DuckDB stopped(?: while .+ was running)?, and was started again\.$/.test(w?.notice ?? ''), String(w?.notice));
+  check('no haze once the rows are back', (await haze(page)) === null, JSON.stringify(await haze(page)));
+  const after = await listRows(page);
+  check('the other view still says "not rebuilt"', after[1]?.size === 'not rebuilt', JSON.stringify(after));
+  // Shown: built again (under its haze, which `rests` reads on a file
+  // slow enough to see it).
+  await showView(page, 1);
+  await idle(page);
+  const rebuilt = await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.views.filter((view) => view.waiting).map((view) => view.name));
+  check('and its rows are back', rebuilt.length === 0 && (await haze(page)) === null, rebuilt.join(', ') || 'none waits');
+}
+
+/** A file slow to open: the offer, a step refused while it waits, the
+ *  press, the read with its bar, a step refused while it reads, and the
+ *  notice after (3, 4, 2). */
+async function slow(page: Page, check: Check): Promise<void> {
+  await openFile(page, SLOW_CSV);
+  await command(page, 'filter diameter > 10');
+  await idle(page);
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery === 'stopped'", STEP);
+  await page.waitForTimeout(300);
+  const offer = await haze(page);
+  check('the page asks, as an alert, with the estimate', offer?.kind === 'asked' && offer.role === 'alert' && /^DuckDB stopped It stopped\. Reading asteroids\.csv again takes about \d+ s, as it did the first time\. Your view and the log are kept\. Read it again Close the file$/.test(offer.text), JSON.stringify(offer));
+  check('"Read it again" takes the focus', (await focus(page)) === 'read-again', await focus(page));
+  check('the status bar says DuckDB stopped, with no Retry', /DuckDB stopped/.test(await statusText(page)) && !(await page.locator('footer [data-action=retry]').count()), await statusText(page));
+  await command(page, 'sort name');
+  const offered = (await probe(page))?.notice ?? '';
+  check('a step meanwhile is refused, pointing at the press', offered === "DuckDB stopped. Read the file again first; this view takes no step until its rows are back.", offered);
+  await page.click('[data-action=read-again]');
+  await waitProbe(page, "w.recovery !== 'stopped'", STEP);
+  const after = await probe(page);
+  check("the refusal goes with the offer's answer", after?.notice === null, String(after?.notice));
+  await page.waitForFunction(() => /of [\d,]+ rows/.test(document.querySelector('[data-task-haze]')?.textContent ?? ''), null, { timeout: STEP });
+  const reading = await haze(page);
+  check('the read says how far, with Close the file', reading?.kind === 'reading' && /^Reading asteroids\.csv again Close the file [\d,]+ of 1,567,531 rows DuckDB stopped, and was started again\. This view's rows come back when the file is read\.$/.test(reading.text), JSON.stringify(reading));
+  check('focus goes to the table as the press goes', (await focus(page)) === 'table', await focus(page));
+  await command(page, 'sort name');
+  const refused = (await probe(page))?.notice ?? '';
+  check('a step while it reads is refused', refused === "DuckDB is starting again. Try that when this view's rows are back.", refused);
+  await waitProbe(page, "w.recovery === 'running'", 2 * TIMEOUT);
+  await idle(page);
+  const w = await probe(page);
+  check('the notice after says what happened', w?.notice === 'DuckDB stopped, and was started again.', String(w?.notice));
+  check('the rows are back as they were', w?.state === 'open' && (await page.evaluate(() => (globalThis as CheckGlobal).__tychoView?.filters?.length)) === 1, `${w?.state}`);
+}
+
+/** The offer's "Close the file": the first screen, DuckDB started. */
+async function closeOffered(page: Page, check: Check): Promise<void> {
+  await openFile(page, SLOW_CSV);
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery === 'stopped'", STEP);
+  await page.click('[data-task-haze] [data-action=close-file]');
+  await waitProbe(page, "w.state === 'idle' && w.engine === 'ready'", TIMEOUT);
+  const w = await probe(page);
+  check('"Close the file" closes it and DuckDB starts', w?.state === 'idle' && w.engine === 'ready' && w.recovery === 'running', `${w?.state}, ${w?.engine}, ${w?.recovery}`);
+}
+
+/** A view whose rebuild is stopped: it rests, says so, and Try again
+ *  builds it (6, 7). */
+async function rests(page: Page, check: Check): Promise<void> {
+  await openFile(page, SLOW_CSV);
+  // Most of its 1.5 million rows, sorted by text in the second view: a
+  // rebuild long enough to stop.
+  await command(page, 'filter H > 0');
+  await idle(page);
+  await twoViews(page, 'sort full_name');
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery !== 'running'", STEP);
+  await waitProbe(page, "w.recovery === 'stopped'", STEP);
+  await page.click('[data-action=read-again]');
+  await recovered(page);
+  await showView(page, 1);
+  const stop = page.locator('[data-task-haze=rebuild] [data-task-stop]');
+  await stop.waitFor({ timeout: STEP });
+  const rebuilding = await haze(page);
+  check('a view shown since is built again under the haze, with Stop', rebuilding?.kind === 'rebuild' && /^Building All rows 2 again Stop Its filter and its sort, as they were before DuckDB stopped\.$/.test(rebuilding.text), JSON.stringify(rebuilding));
+  await page.evaluate(() => document.querySelector<HTMLElement>('[data-task-haze=rebuild] [data-task-stop]')?.click());
+  await page.waitForSelector('[data-task-haze=rest]', { timeout: STEP }).catch(async () => console.log('rests:', JSON.stringify(await haze(page)), JSON.stringify(await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews))));
+  const rest = await haze(page);
+  check('a stopped rebuild rests, as an alert, with Try again', rest?.role === 'alert' && /^All rows 2 wasn't built again Try again Its build was stopped\. Its filter and its sort are kept\.$/.test(rest.text), JSON.stringify(rest));
+  check('Try again takes the focus', (await focus(page)) === 'try-again', await focus(page));
+  const count = await page.locator('#toolbar [data-count]').innerText();
+  check('the count says "Not rebuilt"', count === 'Not rebuilt', count);
+  check('nothing says it is still filtering', !/Filtering/.test((await probe(page))?.status ?? ''), String((await probe(page))?.status));
+  await page.click('[data-action=try-again]');
+  // A sort is held half a second before it's queued: wait for the rows.
+  await page
+    .waitForFunction(() => !(globalThis as CheckGlobal).__tychoViews!.views.some((view) => view.waiting), null, { timeout: TIMEOUT })
+    .catch(() => null);
+  await idle(page);
+  const waiting = await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.views.filter((view) => view.waiting).map((view) => view.name));
+  check('Try again builds it', !waiting.includes('All rows 2') && (await haze(page)) === null, waiting.join(', ') || 'none waits');
+}
+
+/** "Restart DuckDB": asked once in place, Cancel leaves it, Restart
+ *  says the visitor did it (11, 15). */
+async function restart(page: Page, check: Check): Promise<void> {
+  await openFiltered(page);
+  await page.getByRole('tab', { name: 'Engine' }).click();
+  await page.click('[data-restart-button]');
+  const ask = page.locator('[data-restart-ask]');
+  check('Restart asks once, in place', (await ask.getAttribute('aria-label')) === "Restart DuckDB? Each view is built again as it's shown.", String(await ask.getAttribute('aria-label')));
+  check('the ask takes the focus on Restart', (await focus(page)) === 'restart-engine', await focus(page));
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  check('Cancel leaves it', (await ask.count()) === 0 && (await probe(page))?.recovery === 'running', 'asked no more');
+  await page.click('[data-restart-button]');
+  await ask.locator('[data-action=restart-engine]').click();
+  await waitProbe(page, "w.recovery !== 'running'", STEP);
+  await recovered(page);
+  const w = await probe(page);
+  check('the notice says it started again', w?.notice === 'DuckDB started again.', String(w?.notice));
+  await page.getByRole('tab', { name: 'Log' }).click();
+  const mark = (await entries(page)).at(-1) ?? '';
+  check("the log's entry is the visitor's", /^Restarted DuckDB\s*gcat\.parquet opened again\s*click/.test(mark), mark);
+}
+
+/** A task long unanswered is said over Restart DuckDB (13): the line
+ *  lowered to a second by `?unanswered_ms`. */
+async function silence(page: Page, check: Check): Promise<void> {
+  const lowered = new URL(url.href);
+  lowered.searchParams.set('unanswered_ms', '1000');
+  await page.goto(lowered.href);
+  await openFile(page, SLOW_CSV);
+  await page.click('[data-action=log]').catch(() => {});
+  await page.getByRole('tab', { name: 'Engine' }).click();
+  await command(page, 'sort full_name');
+  const line = await page.waitForSelector('[data-unanswered]', { timeout: STEP }).then((at) => at.innerText()).catch(() => '');
+  check('the tab says how long the task has gone unanswered', /^The sort by full_name has had no answer for \d+ s\. A long build can take that long; if it never answers, restart DuckDB\.$/.test(line.trim()), line.trim() || 'no line');
+  await idle(page);
+  check('and goes when it answers', (await page.locator('[data-unanswered]').count()) === 0, 'gone');
+}
+
+/** A CSV stopped in its first read closes, with the line and Retry (9). */
+async function firstRead(page: Page, check: Check): Promise<void> {
+  await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
+  await chooser.setFiles(SLOW_CSV);
+  await waitProbe(page, "w.ingest === 'loading'", STEP);
+  // Restart offered meanwhile says the file is opened afresh: its views
+  // and the log don't survive a new open.
+  if (!(await page.$('#log, #engine'))) await page.click('[data-action=log]');
+  await page.getByRole('tab', { name: 'Engine' }).click();
+  await page.click('[data-restart-button]');
+  const asks = (await page.locator('[data-restart-ask]').getAttribute('aria-label')) ?? '';
+  check('Restart during the first read says it opens the file afresh', asks === "Restart DuckDB? asteroids.csv isn't read whole yet, so it is opened again from the start, as a new open: its views and the log start over.", asks);
+  await page.locator('[data-restart-ask]').getByRole('button', { name: 'Cancel' }).click();
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery === 'closed'", STEP);
+  const line = (await probe(page))?.status ?? '';
+  check('the first screen says it stopped in the first read', /^DuckDB stopped while asteroids\.csv was being read, at \d+%, and the file closed\. It may be too large for this browser's memory\. Retry starts DuckDB again\.$/.test(line), line);
+  check('with Retry', await page.locator('#first [data-action=retry]').isVisible(), 'on the line');
+}
+
+/** A file changed on disk closes, offered again in the dialog (10). */
+async function changed(page: Page, check: Check): Promise<void> {
+  const file = join(mkdtempSync(join(tmpdir(), 'tycho-recovery-')), 'changing.parquet');
+  copyFileSync(join(DATA, 'gcat.parquet'), file);
+  await openFile(page, file);
+  // Other bytes in its place: its two ends no longer hash as at its open.
+  writeFileSync(file, 'PAR1 not the file it was PAR1');
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery === 'closed'", TIMEOUT);
+  const line = (await probe(page))?.status ?? '';
+  check('the first screen says it changed', line === "DuckDB stopped, and changing.parquet has changed since it was opened, so its views weren't built again over it.", line);
+  const offer = page.locator('#first [data-reopen]');
+  check('and offers it as it is now, in the dialog', (await offer.getAttribute('data-action')) === 'pick' && (await offer.innerText()) === 'Choose it again…', `${await offer.getAttribute('data-action')}: ${await offer.innerText()}`);
+  // As it is now: a Parquet file again.
+  copyFileSync(join(DATA, 'gcat.parquet'), file);
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), offer.click()]);
+  await chooser.setFiles(file);
+  await waitProbe(page, "w.state === 'open'", TIMEOUT);
+  check('choosing it opens it as it is now', (await probe(page))?.name === 'changing.parquet', String((await probe(page))?.name));
+}
+
+/** The line between quick and slow, measured: each file's first open and
+ *  its reload after a stop, the offer pressed where it asks. Printed,
+ *  never judged (`--time file,…`). */
+async function timeReloads(page: Page, file: string): Promise<string> {
+  const first = await openFile(page, file);
+  await stopWorker(page);
+  const at = Date.now();
+  await waitProbe(page, "w.recovery !== 'running'", STEP);
+  const asked = await waitProbe(page, "w.recovery === 'stopped'", 1500).then(() => true).catch(() => false);
+  if (asked) await page.click('[data-action=read-again]');
+  const pressed = Date.now();
+  await waitProbe(page, "w.recovery === 'running' && w.engine === 'ready'", 10 * TIMEOUT);
+  await idle(page);
+  const back = Date.now() - (asked ? pressed : at);
+  return `${file.split('/').at(-1)}: first open ${(first / 1000).toFixed(1)} s, back after the stop${asked ? ' (asked, from the press)' : ''} ${(back / 1000).toFixed(1)} s`;
+}
+
 const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void> }[] = [
   { name: 'rest', run: rest },
   { name: 'build', run: build },
   { name: 'starting', run: second('retry:sent', 'Starting', 'open-file') },
   { name: 'opening', run: second('open-file:sent', 'Opening', 'restore') },
   { name: 'restoring', run: second('restore:sent', 'Restoring', 'recovered') },
+  { name: 'drawn', run: drawn },
+  { name: 'slow', run: slow },
+  { name: 'close', run: closeOffered },
+  { name: 'rests', run: rests },
+  { name: 'restart', run: restart },
+  { name: 'silence', run: silence },
+  { name: 'firstread', run: firstRead },
+  { name: 'changed', run: changed },
 ];
 const unknown = (only ?? []).filter((name) => !SCENARIOS.some((scenario) => scenario.name === name));
 if (unknown.length) {
@@ -289,6 +601,20 @@ if (unknown.length) {
 }
 
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
+if (time) {
+  // Each file opened, stopped, and recovered, in Chromium: timings alone.
+  const browser = await chromium.launch();
+  for (const file of time) {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await context.addInitScript(instrument);
+    const page = await context.newPage();
+    await page.goto(url.href);
+    console.log(await timeReloads(page, file).catch((error: Error) => `${file}: ${error.message.split('\n')[0]}`));
+    await context.close();
+  }
+  await browser.close();
+  process.exit(0);
+}
 let failures = 0;
 for (const name of browsers) {
   const type = TYPES[name];
@@ -301,6 +627,11 @@ for (const name of browsers) {
     for (const scenario of SCENARIOS.filter((scenario) => !only || only.includes(scenario.name))) {
       const outcomes: Outcome[] = [];
       const errors: string[] = [];
+      if (NEEDS_SLOW_CSV.includes(scenario.name) && !existsSync(SLOW_CSV)) {
+        failures += 1;
+        console.log(`${name.padEnd(9)}${scenario.name.padEnd(10)}FAIL  its file: data/fixtures/asteroids.csv is missing; build it with \`just tycho drop-files fixtures/asteroids.csv\``);
+        continue;
+      }
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       try {
         const page = await context.newPage();

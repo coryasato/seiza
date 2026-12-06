@@ -28,6 +28,12 @@ const PATHS = {
       <path d="M8 7.3v3.4M8 5.2h.01" />
     </>
   ),
+  database: (
+    <>
+      <ellipse cx="8" cy="4.2" rx="5" ry="2" />
+      <path d="M3 4.2v7.6c0 1.1 2.2 2 5 2s5-.9 5-2V4.2M3 8c0 1.1 2.2 2 5 2s5-.9 5-2" />
+    </>
+  ),
   lock: (
     <>
       <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />

@@ -113,9 +113,18 @@ use crate::task::TaskId;
 pub mod words;
 
 /// A first open at least this long, in ms, is slow: the visitor is asked
-/// before the file is read again. A stand-in until real reloads are timed
-/// (the design boards' 3 s).
+/// before the file is read again. Every Parquet file timed (to 1 GB) opens
+/// in under 1 s and a 17 MB CSV in 2.2 s, all back by themselves; a 170 MB
+/// CSV opens in 11 s and is asked (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-05, "The line between quick and slow").
 pub const SLOW_OPEN_MS: u32 = 3_000;
+
+/// A running task with no answer for at least this long, in ms, is said in
+/// the Engine tab, over "Restart DuckDB": a wedge sends no error, and only
+/// a restart cures it. Twice the longest honest build on record (about
+/// 30 s: a grouping of the 1 GB file, the groupings matrix's largest)
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-05).
+pub const UNANSWERED_MS: u32 = 60_000;
 
 /// What a file's rows and columns were at its open: the same again, or the
 /// file changed.

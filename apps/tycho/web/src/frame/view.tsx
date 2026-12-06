@@ -222,8 +222,18 @@ function FirstScreen({ state }: { state: FrameState }) {
         {state.message && (
           <div role={state.message.error ? 'alert' : 'status'} className={`flex w-full max-w-[560px] items-start gap-2.5 rounded-[10px] border bg-surface px-3.5 py-3 text-[13px] ${state.message.error ? 'border-error text-foreground' : 'border-border text-foreground-muted'}`}>
             {state.message.error && <Icon name="x" size={16} className="mt-px text-error" />}
+            {state.reopen && <Icon name="info" size={16} className="mt-px text-foreground-muted" />}
             <span className="min-w-0 flex-1">{state.message.text}</span>
             {state.engine.retry && <RetryButton />}
+            {/* A file closed as changed on disk ("When DuckDB runs out"
+                10): chosen again in the dialog, since a held file whose
+                bytes changed can't be read again in Chromium or WebKit;
+                one from a URL is fetched again. */}
+            {state.reopen && (
+              <button type="button" data-action={state.reopen === 'pick' ? 'pick' : 'open-now'} data-reopen className="h-[26px] shrink-0 cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] text-foreground hover:bg-surface-raised">
+                {state.reopen === 'pick' ? 'Choose it again…' : 'Open it as it is now'}
+              </button>
+            )}
           </div>
         )}
         <div className="w-full max-w-[560px] overflow-hidden rounded-xl border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)]">

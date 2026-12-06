@@ -736,6 +736,8 @@ impl Workbench {
         let Some(id) = self.tasks.start_next(seiza::marks::now()) else {
             return;
         };
+        #[cfg(target_family = "wasm")]
+        self.watch_unanswered(id, cx);
         let Some(at) = self.works.pending.iter().position(|(task, _)| *task == id) else {
             self.tasks.remove(id);
             return self.start_tasks(cx);

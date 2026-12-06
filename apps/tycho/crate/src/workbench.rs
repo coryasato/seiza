@@ -1117,7 +1117,9 @@ impl Workbench {
                 .await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     // The engine stopped under it: the recovery's to say.
-                    if result.is_err() && this.engine_went_down(cx) {
+                    if let Err(error) = &result
+                        && this.failed_by_stop(error, cx)
+                    {
                         cx.notify();
                         return;
                     }
@@ -1271,7 +1273,7 @@ impl Workbench {
                         let _ = this.update(cx, |this, cx| {
                             // The engine stopped under it: the recovery's
                             // to say.
-                            if this.engine_went_down(cx) {
+                            if this.failed_by_stop(&error, cx) {
                                 cx.notify();
                                 return;
                             }
@@ -1433,7 +1435,9 @@ impl Workbench {
     ) {
         // The engine stopped under its read: the recovery's to say, never
         // a read that stopped by itself.
-        if matches!(next, Some(Err(_))) && self.engine_went_down(cx) {
+        if let Some(Err(error)) = &next
+            && self.failed_by_stop(error, cx)
+        {
             return;
         }
         if !matches!(next, Some(Ok(_))) {
@@ -2451,8 +2455,9 @@ impl Workbench {
     /// known yet (one built, waiting for its sort's copy of its rows, is
     /// counted).
     fn counting_now(&self) -> bool {
-        self.views()
-            .is_some_and(|views| views.shown().payload.machine.stage() == crate::rows::Stage::Index)
+        self.views().is_some_and(|views| {
+            views.shown().payload.machine.building_stage() == crate::rows::Stage::Index
+        })
     }
 
     /// What the page's frame shows ([`crate::frame`]).
@@ -2526,6 +2531,14 @@ impl Workbench {
             recovery: self.recovery_view(),
             #[cfg(not(target_family = "wasm"))]
             recovery: None,
+            #[cfg(target_family = "wasm")]
+            reopen: self.reopen_offer(),
+            #[cfg(not(target_family = "wasm"))]
+            reopen: None,
+            #[cfg(target_family = "wasm")]
+            restart: self.restart_view(cx),
+            #[cfg(not(target_family = "wasm"))]
+            restart: None,
             file,
             busy,
             message: self.message(cx),
@@ -2550,7 +2563,7 @@ impl Workbench {
                     // rows on screen, or, their index built and only their
                     // sort's copy to come, the count known before they are.
                     let machine = self.views().map(|views| &views.shown().payload.machine);
-                    let stage = machine.map(crate::rows::Machine::stage);
+                    let stage = machine.map(crate::rows::Machine::building_stage);
                     let building = matches!(
                         stage,
                         Some(crate::rows::Stage::Index | crate::rows::Stage::RowsCopy)
@@ -2568,7 +2581,7 @@ impl Workbench {
                     let on_screen = machine.map(|machine| machine.shown().filters.as_slice());
                     let mut tools =
                         crate::frame::Tools::of(view, shown, on_screen.filter(|_| building));
-                    tools.counting = stage == Some(crate::rows::Stage::Index);
+                    tools.counting = machine.is_some_and(crate::rows::Machine::counting);
                     // An arrow's sort is the controller's from its press.
                     let waiting = machine.is_some_and(crate::rows::Machine::sort_waits);
                     tools.sort = crate::frame::SortFacts::of(view, view.sort(), waiting);
@@ -2582,6 +2595,7 @@ impl Workbench {
                     #[cfg(target_family = "wasm")]
                     {
                         tools.rest = self.rest_view();
+                        tools.rebuild = self.rebuild_view(&tools);
                     }
                     tools
                 }
@@ -2871,7 +2885,8 @@ impl Workbench {
         // A view whose rows aren't back takes no step: refused whole, in
         // the notice's line, and the bar told.
         if self.refused_down(cx) {
-            let refused = crate::recovery::words::REFUSED.to_owned();
+            let offered = matches!(self.recovering.state(), crate::recovery::State::Stopped(_));
+            let refused = crate::recovery::words::refused(offered).to_owned();
             self.say("refused", refused, Vec::new(), false, cx);
             self.asking = 0;
             return;

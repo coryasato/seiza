@@ -522,7 +522,7 @@ impl Workbench {
                         crate::task::Kind::AllRows | crate::task::Kind::Filter
                     )
                 }) || matches!(
-                    view.payload.machine.stage(),
+                    view.payload.machine.building_stage(),
                     crate::rows::Stage::Index | crate::rows::Stage::RowsCopy
                 ) && view.payload.machine.job().is_some();
                 // A copy another view holds is said there.
@@ -552,13 +552,29 @@ impl Workbench {
                 })
             })
             .collect();
-        let facts = crate::holds::facts(
+        let mut facts = crate::holds::facts(
             self.holding.reading,
             crate::csv::MEMORY_BUDGET,
             &built,
             csv.is_some(),
             self.holding.loaded,
         );
+        // A view not rebuilt since DuckDB stopped holds nothing yet: what it
+        // keeps to build again (the Frame page's "When DuckDB runs out"
+        // 12).
+        for view in &mut facts.built {
+            if !self.not_rebuilt(view.id) {
+                continue;
+            }
+            let kept = self.views_kept(view.id);
+            view.what = crate::recovery::words::not_rebuilt(kept.as_deref());
+            view.size = None;
+        }
+        // What a restart keeps is said only of a file it reads again as it
+        // was; one not yet read whole is opened afresh.
+        if self.views().is_some() && !matches!(self.file_now(), crate::recovery::File::Reading) {
+            facts.freeing_restart = Some(crate::recovery::words::FREEING_RESTART);
+        }
         if *self.holding.written != facts {
             self.holding.written = Rc::new(facts);
         }

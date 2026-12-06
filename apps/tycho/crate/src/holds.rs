@@ -224,6 +224,8 @@ pub struct HoldsFacts {
     pub built_total: Option<String>,
     pub rows: Vec<RowFacts>,
     pub freeing: &'static str,
+    /// What starting DuckDB again does, after `freeing`, with a file open.
+    pub freeing_restart: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -446,6 +448,7 @@ pub fn facts(
             .collect(),
         rows,
         freeing: FREEING,
+        freeing_restart: None,
     }
 }
 

@@ -717,6 +717,14 @@ impl Workbench {
         let Some(step) = self.machine(view).map(Machine::sort_step) else {
             return;
         };
+        // The visitor's own step, refused whole while the view is down, as
+        // every step is (the model's `step`, `Model::refused_down`).
+        if step.is_some() && self.machine(view).is_some_and(Machine::down) {
+            if self.views().is_some_and(|views| views.current() == view) {
+                self.refused_down(cx);
+            }
+            return;
+        }
         let Some(sort) = step else {
             // Checked first, as every Stop is: where it would make an
             // earlier entry current again and the controller refuses its
