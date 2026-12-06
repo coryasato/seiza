@@ -291,6 +291,17 @@ peaks url="http://localhost:5173/" *args:
 groupings url="http://localhost:5173/" *args:
     set -o pipefail; cd {{root}} && TYCHO_GROUPINGS_NAME=tycho/groupings.parquet TYCHO_GROUPINGS_ROWS=30000000 cargo test -q -p tycho print_grouping_cases -- --ignored --nocapture | node {{app_dir}}/perf/groupings.ts {{url}} {{args}}
 
+# By hand, in Chromium, on the release build: a pivot's SQL timed in each
+# way to write it (one aggregate a column, or a GROUP BY spread after), each
+# a background CREATE in tycho_view, with its peak beside the same grouping's
+# with no spread, a page read while it builds, and the spread's values read
+# first. Judges only that the forms store the same table. --files
+# gcat,gcat-csv,x3,x27,x6csv (gcat and x3 by default; gcat-csv takes
+# --gcat-csv <path>), --set full|short, --forms, --only <regex>, --passes;
+# header of perf/pivots.ts. Against the dev server by default.
+pivots url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/pivots.ts {{url}} {{args}}
+
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: what a build in
 # tycho_view leaves behind, each case in a fresh page through the bridge: a
 # copy's CREATE canceled at set points (with and without another connection
