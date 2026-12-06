@@ -50,6 +50,13 @@ pub(super) struct Slot {
     /// What it says in its rows' place when it has none to show
     /// (`duplicates` with nothing repeating): it stays, under its haze.
     pub(super) answer: Option<crate::views::ViewAnswer>,
+    /// The task that makes its rows, to queue again after the engine
+    /// stops (`super::tasks::Remake`); none for a view of the file's rows.
+    #[cfg(target_family = "wasm")]
+    pub(super) remake: Option<super::tasks::Remake>,
+    /// The engine stopped and its task isn't queued again yet: it is once
+    /// the view is shown (`Workbench::holds`).
+    pub(super) remaking: bool,
 }
 
 impl Slot {
@@ -67,6 +74,9 @@ impl Slot {
             failed: None,
             making: false,
             answer: None,
+            #[cfg(target_family = "wasm")]
+            remake: None,
+            remaking: false,
         }
     }
 }
@@ -92,11 +102,18 @@ pub(super) struct Parked {
 pub(super) struct Stored {
     pub(super) name: String,
     pub(super) engine: seiza_duckdb::Engine,
+    /// The engine that held it is gone: nothing is sent for it again. The
+    /// views that read it still share it, so the one made again in its
+    /// place is given to each (`Workbench::read_stored`).
+    pub(super) gone: std::cell::Cell<bool>,
 }
 
 #[cfg(target_family = "wasm")]
 impl Drop for Stored {
     fn drop(&mut self) {
+        if self.gone.get() {
+            return;
+        }
         // Sent now, behind any read DuckDB already started on it.
         drop(
             self.engine
@@ -148,6 +165,11 @@ impl Workbench {
                     facts.answer.clone_from(&view.payload.answer);
                 }
                 facts.reading = self.tasks.making(facts.id).is_some();
+                if let Some(view) = views.get(facts.id) {
+                    let machine = &view.payload.machine;
+                    facts.waiting = !machine.is_unmade()
+                        && (machine.down() || machine.forgot() || view.payload.remaking);
+                }
                 #[cfg(target_family = "wasm")]
                 {
                     // In the list, only where it holds something worth a
@@ -472,8 +494,14 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.clear_click_notice();
+        // No view is made while DuckDB is down: refused whole.
+        if self.refused_down(cx) {
+            return;
+        }
         // Its rows still being made: the copy would never get them.
-        if self.tasks.making(id).is_some() {
+        if self.tasks.making(id).is_some()
+            || self.machine(id).is_some_and(crate::rows::Machine::making)
+        {
             self.click_notice(
                 "Its rows are still being read: duplicate it once they're in.".into(),
             );
@@ -509,6 +537,13 @@ impl Workbench {
         let stored = views.get(id).and_then(|slot| slot.payload.stored.clone());
         let failed = views.get(id).and_then(|slot| slot.payload.failed.clone());
         let answer = views.get(id).and_then(|slot| slot.payload.answer.clone());
+        // A grouping's table a task stored is the copy's too: if the
+        // engine stops, the task that made it makes it again for both.
+        let remake = stored
+            .as_ref()
+            .and(views.get(id))
+            .and_then(|slot| slot.payload.remake.clone())
+            .map(super::tasks::Remake::of_a_copy);
         // Added through the list's own duplicate, so it's numbered and
         // placed after its view; its table is made here.
         let open = self.opens_of_file();
@@ -519,7 +554,7 @@ impl Workbench {
         // Its table starts on every row of its source, with no rows chosen
         // for every group's rows: its opening asks its state's.
         let conditioned = matches!(copy.of(), Some(crate::view::Of::AllRows { .. }));
-        let machine = crate::rows::Machine::view(conditioned, false);
+        let machine = crate::rows::Machine::view(conditioned, remake.is_some());
         let Ok(new) = views.duplicate(id, Slot::new(machine)) else {
             return;
         };
@@ -538,12 +573,19 @@ impl Workbench {
             slot.payload.stored = stored;
             slot.payload.failed = failed;
             slot.payload.answer = answer;
+            // Its rows are a task's, made already: told before its
+            // opening, so its own filters and sort are built from there.
+            let made = remake.is_some();
+            slot.payload.remake = remake;
             slot.payload.parked = Some(Parked {
                 table,
                 view: Box::new(copy),
                 drawn: Vec::new(),
                 laid_out: false,
             });
+            if made {
+                self.rows_event(new, crate::rows::Event::Made { count: None }, cx);
+            }
         }
         self.opened_view(
             new,
@@ -560,6 +602,10 @@ impl Workbench {
     /// A new view of every row of the file, shown.
     pub(crate) fn new_rows_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_click_notice();
+        // No view is made while DuckDB is down: refused whole.
+        if self.refused_down(cx) {
+            return;
+        }
         let Some((source, view)) = self.file_parts(cx) else {
             return;
         };

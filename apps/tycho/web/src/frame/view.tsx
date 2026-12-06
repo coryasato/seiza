@@ -199,7 +199,7 @@ function PhoneLine({ state }: { state: FrameState }) {
     <div role="status" className="flex min-h-[26px] items-center gap-1.5 border-b border-border bg-surface px-3 py-1 text-[11.5px] text-foreground-muted [grid-area:line] sm:hidden">
       {state.engine.state !== 'ready' && <Dot state={state.engine.state} />}
       <span className={line.error ? 'text-error' : ''}>{line.text}</span>
-      {engineDown(state) && <RetryButton />}
+      {state.engine.retry && <RetryButton />}
     </div>
   );
 }
@@ -223,7 +223,7 @@ function FirstScreen({ state }: { state: FrameState }) {
           <div role={state.message.error ? 'alert' : 'status'} className={`flex w-full max-w-[560px] items-start gap-2.5 rounded-[10px] border bg-surface px-3.5 py-3 text-[13px] ${state.message.error ? 'border-error text-foreground' : 'border-border text-foreground-muted'}`}>
             {state.message.error && <Icon name="x" size={16} className="mt-px text-error" />}
             <span className="min-w-0 flex-1">{state.message.text}</span>
-            {engineDown(state) && <RetryButton />}
+            {state.engine.retry && <RetryButton />}
           </div>
         )}
         <div className="w-full max-w-[560px] overflow-hidden rounded-xl border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)]">
@@ -256,7 +256,7 @@ function StatusBar({ state }: { state: FrameState }) {
       <span role="status" className="flex items-center gap-1.5">
         <Dot state={state.engine.state} />
         <span>{state.engine.text}</span>
-        {engineDown(state) && <RetryButton />}
+        {state.engine.retry && <RetryButton />}
       </span>
       {state.file && (
         <span className="tabular-nums">

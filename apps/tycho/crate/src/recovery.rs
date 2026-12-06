@@ -110,6 +110,8 @@
 
 use crate::task::TaskId;
 
+pub mod words;
+
 /// A first open at least this long, in ms, is slow: the visitor is asked
 /// before the file is read again. A stand-in until real reloads are timed
 /// (the design boards' 3 s).

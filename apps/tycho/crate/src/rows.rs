@@ -729,6 +729,17 @@ impl Machine {
         self.rest.as_ref().filter(|_| self.over_again())
     }
 
+    /// A task makes the view's rows, or makes them again since the engine
+    /// stopped: the holder queues it once the view is shown.
+    pub fn making(&self) -> bool {
+        self.making
+    }
+
+    /// The task that made its rows failed: it has none.
+    pub fn is_unmade(&self) -> bool {
+        self.unmade
+    }
+
     /// The view's rows are still to come: a build is out for them, or
     /// will be once it's shown, or a task makes them. Never while they
     /// rest ([`Machine::rest`]) or its task made none. The file's recovery

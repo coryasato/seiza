@@ -152,6 +152,14 @@ lockdown url="http://localhost:5173/":
 engine url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/engine.ts {{url}} {{args}}
 
+# When DuckDB stops under an open file, end to end, in Chromium: the
+# worker stopped on demand at rest, in a build, and in each step of the
+# recovery (--only rest,build,starting,opening,restoring; --browsers names
+# others). Against the dev server by default; pass the preview's URL for
+# the release build.
+recovery url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/recovery.ts {{url}} {{args}}
+
 # A file opened past 2 GiB of DuckDB's heap: with a 2.3 GiB table held and
 # after it's dropped, a CSV and a Parquet file each read whole five times
 # (the engine's wrapper around DuckDB-Wasm's openFile). Chromium by default;

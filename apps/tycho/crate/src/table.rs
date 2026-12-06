@@ -690,6 +690,22 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
     }
 }
 
+/// The engine is gone (`crate::rows::Effect::Forgotten`): everything the
+/// table held of it is forgotten with no word to DuckDB (the view's index
+/// and copy, each job's, built or building), and it draws no rows, in no
+/// order, until the next [`land`]. Its columns stay as they were.
+pub fn lose<R: Runner>(
+    table: &mut TallTableState<Rows<R>>,
+    cx: &mut gpui_kit::Context<TallTableState<Rows<R>>>,
+) {
+    table.delegate_mut().view_mut().forget();
+    table.delegate().held.borrow_mut().clear();
+    // No sort, told as the one it was given: never an arrow's press.
+    table.delegate_mut().reads.clear();
+    let _ = table.set_sort(Vec::new(), cx);
+    table.replace_rows(0, seiza_tall_table::ViewAt::Top, cx);
+}
+
 /// The table takes its rows from `from`, in the order `keys`, in one
 /// update (`crate::rows::Effect::TableTakes`): rows that replace its own
 /// first (`replace_rows`, which tells the source the sort again, its copy

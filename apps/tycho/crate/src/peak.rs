@@ -91,7 +91,7 @@ const GROUP_ROW_COLUMN: u64 = 56;
 
 /// The words a refusal for memory ends with, which the notice's "What it
 /// holds" goes with.
-pub const FREE_SOME: &str = "Close a view to free some.";
+pub const FREE_SOME: &str = "Close a view to free some memory.";
 
 /// What a build is, for its estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,13 +433,13 @@ mod tests {
         assert_eq!(
             refusal(906 * MIB, sort).as_deref(),
             Some(
-                "it needs about 2,041 MiB of DuckDB's memory while it builds, and 2,012 MiB is free. Close a view to free some."
+                "it needs about 2,041 MiB of DuckDB's memory while it builds, and 2,012 MiB is free. Close a view to free some memory."
             )
         );
         assert_eq!(
             refusal(PEAK_LINE, sort).as_deref(),
             Some(
-                "it needs about 2,041 MiB of DuckDB's memory while it builds, and none is free. Close a view to free some."
+                "it needs about 2,041 MiB of DuckDB's memory while it builds, and none is free. Close a view to free some memory."
             )
         );
         // The 1 GB CSV filtered to 8.3 M rows, which ran DuckDB out:

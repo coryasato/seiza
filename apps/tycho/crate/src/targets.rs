@@ -38,6 +38,38 @@ extern "C" {
     fn console_error(text: &str);
 }
 
+/// A named step of the recovery, or of a build, is reached: while
+/// [`measuring`], `globalThis.__tychoGate(step)` is called if the check
+/// set one, so it can stop the engine there (`perf/recovery.ts`; a stop it
+/// asks through `__tychoStopEngine` lands on GPUI's next turn, the step
+/// still under way). Called, never awaited: what the workbench carries
+/// out for the recovery is carried out in one turn, measured or not
+/// (`docs/DECISIONS.md`, "Perf tooling and budgets", 2026-12-05).
+#[cfg_attr(
+    not(target_family = "wasm"),
+    expect(dead_code, reason = "only the web build has an engine to stop")
+)]
+pub fn gate(step: &str) {
+    #[cfg(target_family = "wasm")]
+    if measuring() {
+        use wasm_bindgen::JsCast as _;
+        let gate = js_sys::Reflect::get(
+            &js_sys::global(),
+            &wasm_bindgen::JsValue::from_str("__tychoGate"),
+        );
+        if let Ok(gate) = gate
+            && let Some(gate) = gate.dyn_ref::<js_sys::Function>()
+        {
+            let _ = gate.call1(
+                &wasm_bindgen::JsValue::NULL,
+                &wasm_bindgen::JsValue::from_str(step),
+            );
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    let _ = step;
+}
+
 /// Whether the page asked for every visible cell's text (`?cells`, with
 /// `?perf` or `?bench`): the table's drawn cells, published to
 /// `globalThis.__tychoCells` every frame. Off in the perf runs, which it
@@ -77,11 +109,15 @@ pub struct WorkbenchProbe<'a> {
     /// The workbench's line in the frame (`crate::frame::FrameView`'s
     /// `message`), if any.
     pub status: Option<&'a str>,
+    /// The open file's recovery (`crate::recovery::State`): `running`,
+    /// `stopped` (offered), `starting`, `opening`, `restoring`,
+    /// `restarting`, or `closed`.
+    pub recovery: &'static str,
 }
 
 /// Publishes what the workbench shows to `globalThis.__tychoWorkbench`:
 /// `{state, name, rows, message, notice, ingest, readBytes, chunks,
-/// focused, engine, status}`.
+/// focused, engine, status, recovery}`.
 /// Called every render; the
 /// caller checks [`measuring`].
 pub fn publish_workbench(probe: &WorkbenchProbe<'_>) {
@@ -114,6 +150,7 @@ pub fn publish_workbench(probe: &WorkbenchProbe<'_>) {
         set("focused", text(probe.focused));
         set("engine", JsValue::from_str(probe.engine));
         set("status", text(probe.status));
+        set("recovery", JsValue::from_str(probe.recovery));
         let _ = Reflect::set(
             &js_sys::global(),
             &JsValue::from_str("__tychoWorkbench"),

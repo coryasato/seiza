@@ -53,6 +53,9 @@ pub enum Origin {
     Pasted,
     /// A press in the table or the page.
     Click,
+    /// Tycho's own: DuckDB stopped and was started again. No step, and
+    /// nothing a visitor did.
+    Tycho,
 }
 
 impl Origin {

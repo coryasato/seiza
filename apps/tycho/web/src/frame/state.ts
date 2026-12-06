@@ -27,7 +27,7 @@ export interface FileState {
 }
 
 /** Where a log entry came from (`crate/src/log.rs`, `Origin`). */
-export type Origin = 'drop' | 'pick' | 'sample' | 'typed' | 'pasted' | 'click';
+export type Origin = 'drop' | 'pick' | 'sample' | 'typed' | 'pasted' | 'click' | 'tycho';
 
 /** A log entry (`crate/src/log.rs`, `EntryView`). */
 export interface LogEntry {
@@ -80,6 +80,8 @@ export interface ViewFacts {
   /** A view that stays with nothing to show (`duplicates` with nothing
    *  repeating): its answer, in the task's place under the haze. */
   answer: { head: string; code: string; text: string } | null;
+  /** DuckDB stopped and its rows aren't built again yet: "not rebuilt". */
+  waiting: boolean;
 }
 
 /** What DuckDB holds (`crate/src/holds.rs`, the Engine tab and the views
@@ -263,6 +265,10 @@ export interface Tools {
   /** The view's own rows or groups couldn't be made (refused, or failed in
    *  DuckDB): nothing to count, its error said in the views list. */
   failed: boolean;
+  /** DuckDB is down and the view's rows aren't back: it takes no step. */
+  waiting: boolean;
+  /** Its rows couldn't be built again: what it says, over "Try again". */
+  rest: { label: string; note: string } | null;
 }
 
 /** A grouped view's part of the toolbar (`crate/src/frame.rs`,
@@ -346,7 +352,9 @@ export interface PanelProfile {
 }
 
 export interface FrameState {
-  engine: { state: 'loading' | 'ready' | 'failed' | 'stopped'; text: string };
+  /** `retry`: Retry is offered (never while the open file's recovery is
+   *  offered or under way). */
+  engine: { state: 'loading' | 'ready' | 'failed' | 'stopped'; text: string; retry: boolean };
   /** The file whose rows are shown; null on the first screen. */
   file: FileState | null;
   /** What's opening: a file from the device, or the sample. */
@@ -387,6 +395,19 @@ export interface FrameState {
   tasks: TaskFacts[];
   /** The top bar's list's head: "1 running · 1 waiting, one at a time". */
   tasksHead: string;
+  /** DuckDB stopped under the open file and isn't back: what the shown
+   *  view's haze says (`crate/src/frame.rs`, `RecoveryView`). */
+  recovery: Recovery | null;
+}
+
+/** `starting`: it starts again by itself. `asked`: "Read it again" or
+ *  "Close the file". `reading`: a file slow to open is read again, `read`
+ *  its percent where known, with "Close the file". */
+export interface Recovery {
+  state: 'starting' | 'asked' | 'reading';
+  label: string;
+  note: string;
+  read: number | null;
 }
 
 /** A period in a group editor key's list (`crate/src/group_editor.rs`,
@@ -470,7 +491,7 @@ export interface CompletionItem {
 
 /** What the page is before the app's first word: the prerendered page. */
 export const INITIAL: FrameState = {
-  engine: { state: 'loading', text: 'Loading DuckDB' },
+  engine: { state: 'loading', text: 'Loading DuckDB', retry: false },
   file: null,
   busy: null,
   message: null,
@@ -480,7 +501,7 @@ export const INITIAL: FrameState = {
   answer: null,
   active: null,
   columns: [],
-  tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null, failed: false },
+  tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null, failed: false, waiting: false, rest: null },
   find: { term: null, text: null, error: false, stepping: false, landed: false, opens: 0 },
   profiles: [],
   nullShares: {},
@@ -488,6 +509,7 @@ export const INITIAL: FrameState = {
   holds: { memory: null, built: [], builtTotal: null, rows: [], freeing: '' },
   tasks: [],
   tasksHead: '',
+  recovery: null,
 };
 
 let state = INITIAL;

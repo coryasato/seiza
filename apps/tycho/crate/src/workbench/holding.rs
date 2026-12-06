@@ -107,6 +107,7 @@ impl Workbench {
                     stamp.finished = rows.held_indexes().into_iter().next();
                 }
                 if let Some(stored) = &view.payload.stored
+                    && !stored.gone.get()
                     && !groups.contains(&stored.name)
                 {
                     groups.push(stored.name.clone());
@@ -157,7 +158,8 @@ impl Workbench {
             }
             return;
         }
-        if self.holding.out.is_some() || self.building(cx) {
+        // Nothing reads an engine that is down, or a file that isn't back.
+        if self.holding.out.is_some() || self.building(cx) || self.recovering.mending() {
             return;
         }
         let stamps = self.built_stamps(cx);

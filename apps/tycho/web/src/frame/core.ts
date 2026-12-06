@@ -14,6 +14,13 @@ export interface App {
   open_file(file: File, at: number, more: number, from: 'drop' | 'pick'): void;
   open_sample(at: number): void;
   retry_engine(): void;
+  /** When DuckDB stops (`crate/src/recovery.rs`): the Engine tab's
+   *  "Restart DuckDB", the offer's "Read it again" and "Close the file",
+   *  and "Try again" on rows that couldn't be built again. */
+  restart_engine(): void;
+  read_again(): void;
+  close_file(): void;
+  try_again(): void;
   set_theme(dark: boolean): void;
   toggle_perf(): void;
   /** The command bar's Enter; its answer comes in the frame's state,
@@ -225,6 +232,13 @@ const ACTIONS: Record<string, () => void> = {
     call((app) => app.open_sample(at));
   },
   retry: () => call((app) => app.retry_engine()),
+  // When DuckDB stops (`crate/src/recovery.rs`): the offer's two presses,
+  // the Engine tab's restart once confirmed, and rows that couldn't be
+  // built again.
+  'read-again': () => call((app) => app.read_again()),
+  'close-file': () => call((app) => app.close_file()),
+  'restart-engine': () => call((app) => app.restart_engine()),
+  'try-again': () => call((app) => app.try_again()),
   log: () => setLogOpen(!logOpen),
   columns: () => setColumnsOpen(!columnsOpen),
   theme: () => {

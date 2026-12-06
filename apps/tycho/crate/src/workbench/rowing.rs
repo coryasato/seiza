@@ -52,6 +52,20 @@ impl Rowing {
         let at = self.out.iter().position(|(out, _)| *out == job)?;
         Some(self.out.remove(at).1)
     }
+
+    /// The engine stopped: no job out is its successor's, and an answer
+    /// still to come names one its view's rows no longer wait for.
+    pub(super) fn forget_jobs(&mut self) {
+        self.out.clear();
+    }
+
+    /// The job whose index task `task` builds.
+    pub(super) fn job_of(&self, task: TaskId) -> Option<JobId> {
+        self.out
+            .iter()
+            .find(|(_, out)| out.task == Some(task))
+            .map(|(job, _)| *job)
+    }
 }
 
 /// View `id`'s table and controller in `load`, shown or parked.
@@ -140,6 +154,10 @@ impl Workbench {
         }
         self.rowing.draining = false;
         self.sync_sort_tasks(None, cx);
+        // What the holder does of a stop, once the rows have answered: a
+        // task queued again, the recovery told the shown view's rows are
+        // settled (`recovering`).
+        self.holds(cx);
         self.publish_view();
         self.publish_views();
         cx.notify();
@@ -154,6 +172,12 @@ impl Workbench {
             Event::IndexIn { job, .. } | Event::CopyIn { job } | Event::Failed { job, .. } => {
                 self.rowing.take(*job)
             }
+            // The build that was running when the engine stopped fails as
+            // what it was: the job its view has out.
+            Event::Lost { blamed: Some(_) } => self
+                .machine(view)
+                .and_then(Machine::job)
+                .and_then(|job| self.rowing.take(job)),
             _ => None,
         };
         let failed = answered.map_or(Building::Index, |out| out.building);
@@ -258,8 +282,7 @@ impl Workbench {
             }
             Effect::Controller { rows, back_to } => self.controller_takes(view, &rows, back_to, cx),
             Effect::ViewClosed | Effect::Notice(_) => {}
-            // Only `Event::Lost` answers it, which nothing sends yet.
-            Effect::Forgotten => {}
+            Effect::Forgotten => self.forget_tables(view, cx),
             effect @ (Effect::Says { .. }
             | Effect::Ended { .. }
             | Effect::Rebased { .. }
@@ -286,8 +309,11 @@ impl Workbench {
             Said::Back(why) => {
                 self.notice = Some(Notice::new(why.into(), true, About::Back).of(about));
             }
-            // The visitor acted: a refusal's line goes.
-            Said::Cleared => self.clear_notice_about(&[About::Refused, About::Back]),
+            // The visitor acted: a refusal's line goes, and the line that
+            // said DuckDB was started again.
+            Said::Cleared => {
+                self.clear_notice_about(&[About::Refused, About::Back, About::Recovered]);
+            }
             Said::Landed => self.clear_notice_about(&[About::NoRows]),
             // A filter that leaves no row is applied, and said. A view
             // that says why it has none (`duplicates` with nothing
@@ -488,6 +514,11 @@ impl Workbench {
         result: Result<Option<seiza_duckdb::view::Filtered>, String>,
         cx: &mut Context<Self>,
     ) {
+        // The engine stopped under it: its view's rows hear of the stop,
+        // never of a build that failed.
+        if !matches!(result, Ok(Some(_))) && self.engine_went_down(cx) {
+            return;
+        }
         let rows = table.read(cx).delegate();
         let event = match result {
             Ok(Some(index)) => {
@@ -557,6 +588,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         seiza::marks::mark("tycho:sort-built");
+        // The engine stopped under it: its view's rows hear of the stop,
+        // never of a copy that failed.
+        if result.is_err() && self.engine_went_down(cx) {
+            return;
+        }
         let Some(view) = self.view_of(table) else {
             return table.read(cx).delegate().forget(job);
         };
@@ -582,6 +618,11 @@ impl Workbench {
         let Some(view) = self.view_of(table) else {
             return;
         };
+        // An arrow pressed while DuckDB is down is refused whole.
+        let shown = self.views().is_some_and(|views| views.current() == view);
+        if pressed && shown && self.refused_down(cx) {
+            return;
+        }
         let Some((_, controller)) = parts(&self.load, view) else {
             return;
         };
@@ -806,6 +847,10 @@ impl Workbench {
         let Some(target) = self.log.back_target(id) else {
             return;
         };
+        // No way back is taken while DuckDB is down: refused whole.
+        if self.refused_down(cx) {
+            return;
+        }
         // Another view's entry: that view first.
         if !self.switch_view(target.view_id, window, cx) {
             return;
@@ -892,6 +937,20 @@ impl Workbench {
             let table = table.read(cx);
             (table.order().to_vec(), table.pinned())
         };
+        // A drag while DuckDB is down is no step: the table is given its
+        // view back, and the notice says why.
+        if self.shown_machine().is_some_and(Machine::down) {
+            let Load::Open { view, .. } = &self.load else {
+                return;
+            };
+            let mut tried = (**view).clone();
+            if tried.take(event, &order, pinned) {
+                let calls = view.calls();
+                table.update(cx, |table, cx| calls.arrange(true, table, cx));
+                self.refused_down(cx);
+            }
+            return;
+        }
         let Load::Open { view, views, .. } = &mut self.load else {
             return;
         };

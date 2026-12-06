@@ -34,6 +34,11 @@ import init, {
   open_row,
   open_sample,
   retry_engine,
+  restart_engine,
+  read_again,
+  close_file,
+  try_again,
+  engine_stopped,
   row,
   row_text,
   group_rows,
@@ -67,7 +72,10 @@ slotCanvas(document.getElementById('table-slot')!);
 
 // Short slices, so a page read waits little behind the profile's queries,
 // which run in the engine's background (the engine's `sliceMs`).
-const bridge = createBridge({ sliceMs: 10 });
+// A stop is told to the app when it happens, never at its next call
+// (`crate/src/workbench/recovering.rs`): the wasm is in by then, since
+// nothing starts the engine before `start`.
+const bridge = createBridge({ sliceMs: 10, stopped: () => engine_stopped() });
 // `?bench`: the perf scripts query the same engine the app uses (row counts,
 // paging experiments), and read the app's wasm memory to check the perf
 // panel's. The bridge loads nothing until its first call.
@@ -122,6 +130,10 @@ const hydrate = () => {
     open_file,
     open_sample,
     retry_engine,
+    restart_engine,
+    read_again,
+    close_file,
+    try_again,
     set_theme,
     toggle_perf,
     command,

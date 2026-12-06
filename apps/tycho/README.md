@@ -61,7 +61,7 @@ Everything runs in one browser tab, and the engine (DuckDB-Wasm, a 32-bit wasm b
 - **Parquet: up to 10 GB.** A Parquet file is read where it lies, so its size barely touches memory: a 9.6 GB file (423 M rows) held 5.6 MiB in DuckDB and 147 MiB across the tab. What grows is time, with the number of row groups: every page read sets up every row group. At DuckDB's default 122,880-row groups, first rows took 0.44 s at 2 GB, 1.0 s at 4.6 GB, and 3.5 s at 9.6 GB (3,445 row groups). Files over 10 GB, untested, are refused with a message.
 - **CSV: up to 6 GB, and up to 1.5 GiB in memory.** A CSV has no index, so Tycho copies it into DuckDB's memory as it loads: about 0.28 bytes per byte for the asteroid CSV (a 5.4 GB file took 1.5 GiB), more for data that compresses badly (random text took 0.47). Tycho stops a load at 1.5 GiB of DuckDB memory, keeps the rows before it, and says why. Past 2 GiB of DuckDB's memory, a read the engine can't keep whole fails in DuckDB's words, naming the file: no row is dropped without a word. It also refuses files over 6 GB before reading them. To open a bigger CSV, convert it to Parquet first.
 - **Many files in one session:** each opened Parquet file's parsed footer stays in DuckDB for the session (2.2 MiB for a 1 GB file with 1,378 row groups; across the tab, ~16 MiB per open). Neither unregistering the file nor resetting DuckDB's metadata cache frees it. That's ~250 opens of such a file before the tab runs out; reload the page to start fresh.
-- **When the engine stops anyway:** if DuckDB's worker dies (out of memory, say), the open file closes, the page says so, and Retry starts a new engine without a reload. Tycho notices at its next query, such as the next scroll.
+- **When the engine stops anyway:** if DuckDB's worker dies (out of memory, say), Tycho hears it when it happens, starts a new one, and opens the file again from the handle it kept: the views, their filters and sorts, and the log are as they were, and each view's rows are built again when it is shown. A file that was quick to open comes back by itself; one that was slow is asked about first. A second stop while it recovers, a file changed on disk since, or a CSV still in its first read closes the file, and Retry starts a new engine without a reload. The page doesn't draw all of this yet: the offer's buttons and the waiting views' haze come with the next part of the rebuild.
 
 ## Run it locally
 
@@ -76,7 +76,8 @@ just tycho preview      # serve the release build → http://localhost:4173
 just tycho check        # fmt, clippy, tsc, release build, no home paths in the wasm, then the wasm-size budget
 just tycho smoke        # Chromium/Firefox/WebKit: paints, cross-origin isolated, no console errors, resizes; on the preview's URL, nothing loads before first paint but the page
 just tycho lockdown     # Chromium/Firefox/WebKit: what the locked engine refuses and still reads
-just tycho engine       # Chromium/Firefox/WebKit: the engine's self-test, a failed load, a stopped worker, and Retry after each
+just tycho engine       # Chromium/Firefox/WebKit: the engine's self-test, a failed load and Retry, a stopped worker recovered
+just tycho recovery     # Chromium: DuckDB stopped at rest, in a build, and in each step of its recovery
 just tycho view         # Chromium/Firefox/WebKit: a column moved, resized, and pinned, read back from the view
 just tycho command      # Chromium/Firefox/WebKit: the command bar and the log, driven by keys, a paste, a drag, and the log's buttons
 just tycho table        # Chromium/Firefox/WebKit: the column and cell menus, the column list, the popover, and the row view, wide and at a phone

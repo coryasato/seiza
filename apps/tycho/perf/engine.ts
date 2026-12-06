@@ -11,21 +11,23 @@
 //    shows Retry; nothing is locked. Let through, the status bar's Retry
 //    loads it: the lock is reported, the self-test passes, and the sample
 //    opens.
-// 3. Stopped worker: with the sample open, DuckDB's worker throws. The app
-//    hears at its next call (End, pressed in the table): the file closes,
-//    the status bar says the engine stopped and shows Retry, and nothing
-//    starts an engine until it's pressed. Retry starts a new worker: the
-//    lock is reported again, the self-test passes again, and the sample
-//    opens and reads to its end.
+// 3. Stopped worker: with the sample open, DuckDB's worker throws, and
+//    nothing is pressed. The bridge tells the app when it happens, and the
+//    sample, quick to open, is recovered by itself (`crate/src/recovery.rs`;
+//    each step of it is `perf/recovery.ts`'): one new engine starts, the
+//    lock is reported again, the self-test passes again, the file is open,
+//    and End reads to its last row.
 // 4. Stop asked: with the sample open and nothing pressed, the engine's own
-//    stop (`?bench`'s `__tychoStopEngine`: `Engine::stop`, as Restart will
-//    call it), twice at once. The app hears it with no call of its own (the
-//    stop's answer is a call's), the file closes, and a third, once heard,
-//    starts nothing. Then as run 3, and the new engine stays up: a second
-//    report of the one stop would land on it.
-// 5. Stop while loading: the same, as the engine starts loading, before its
-//    lock. The status bar says it stopped (not that it didn't load), and
-//    Retry loads, locks, passes the self-test, and opens the sample.
+//    stop (`?bench`'s `__tychoStopEngine`: `Engine::stop`, as Restart calls
+//    it), twice at once. They report one stop: the file is recovered as in
+//    run 3, where a second stop while it recovers would close it. Asked
+//    once more when it is back, it is recovered again, and the new engine
+//    stays up: a second report of a stop would land on it.
+// 5. Stop while loading: the engine's own stop as it starts loading, before
+//    its lock, with no file to recover. The status bar says it stopped (not
+//    that it didn't load) and shows Retry, nothing starts an engine until
+//    it's pressed, and Retry loads, locks, passes the self-test, and opens
+//    the sample.
 //
 // A check never stops the engine through `__tychoBridge.stop()`: the bridge
 // forgets a stopped engine at the refusal its caller hears, so Rust would
@@ -65,7 +67,7 @@ interface Selftest {
 }
 
 type CheckGlobal = {
-  __tychoWorkbench?: { state: string; name: string | null; rows: number | null; engine: string; message: string | null; status: string | null };
+  __tychoWorkbench?: { state: string; name: string | null; rows: number | null; engine: string; message: string | null; status: string | null; recovery: string };
   __tychoSelftest?: Selftest;
   __tychoTable?: { rows: number; first: number; end: number; loaded: number; pending: number; failed: number };
   /** Error events the page's workers have dispatched, counted by `countWorkerErrors`. */
@@ -202,35 +204,34 @@ function duckdbWorker(page: Page): Worker | undefined {
   return page.workers().find((worker) => worker.url().startsWith('blob:'));
 }
 
-async function stoppedRun(page: Page): Promise<Outcome[]> {
-  const outcomes: Outcome[] = [];
-  await waitMark(page, LOCKED_MARK);
-  outcomes.push(await selftest(page));
-  outcomes.push(await openSample(page));
-  const worker = duckdbWorker(page);
-  if (!worker) throw new Error(`no DuckDB worker found among ${page.workers().length}: ${page.workers().map((w) => w.url()).join(', ')}`);
-  const thrownAt = await page.evaluate(() => performance.now());
-  await worker.evaluate(() => {
-    setTimeout(() => {
-      throw new Error('test: the worker stopped');
-    });
+/** After a stop under the open sample: DuckDB starts again and the file is
+ *  opened again with no press (`crate/src/recovery.rs`: a file quick to
+ *  open is recovered by itself), the lock reported again and the self-test
+ *  passing on the new engine. Console errors are expected only until it is
+ *  back. Call `forgetSelftest` before the stop. */
+async function recoveredAlone(page: Page, locksBefore: number, since: number): Promise<Outcome[]> {
+  const back = await page
+    .waitForFunction(({ name, before }) => performance.getEntriesByName(name, 'mark').length > before, { name: LOCKED_MARK, before: locksBefore }, { timeout: TIMEOUT })
+    .then(() => waitWorkbench(page, "w.engine === 'ready' && w.state === 'open' && w.recovery === 'running'"))
+    .then(() => true)
+    .catch(() => false);
+  expectedErrorsEnd = pageErrors.length;
+  const shown = await workbench(page);
+  const started = (await marks(page, ENGINE_START_MARK)).filter((at) => at >= since).length;
+  return [
+    { what: 'the stop is recovered with no press: DuckDB ready, the file open', ok: back, detail: `${shown?.engine}, ${shown?.state}, recovery ${shown?.recovery}${shown?.status ? `: ${shown.status}` : ''}` },
+    { what: 'one engine started for it', ok: started === 1, detail: `${started} started` },
+    await selftest(page),
+  ];
+}
+
+const forgetSelftest = (page: Page) =>
+  page.evaluate(() => {
+    delete (globalThis as CheckGlobal).__tychoSelftest;
+    return performance.now();
   });
-  // The app hears of it at its next call: End's page reads, in the table,
-  // which has focus once the sample opens. End waits until the page has the
-  // worker's error, so its read can't still be answered by the old worker.
-  await page.waitForFunction(() => ((globalThis as CheckGlobal).__checkWorkerErrors ?? 0) > 0, null, { timeout: TIMEOUT });
-  await page.keyboard.press('End');
-  outcomes.push(await retryShown(page, 'stopped'));
-  const closed = await workbench(page);
-  outcomes.push({ what: 'the open file closes with it', ok: closed?.state === 'failed' && !!closed.message?.includes('stopped'), detail: `${closed?.state}: ${closed?.message}` });
-  // Nothing starts an engine until Retry: no stray call may.
-  await page.waitForTimeout(1_000);
-  const unasked = (await marks(page, ENGINE_START_MARK)).filter((at) => at >= thrownAt).length;
-  outcomes.push({ what: 'no engine starts before Retry', ok: unasked === 0, detail: `${unasked} started` });
-  const locks = (await marks(page, LOCKED_MARK)).length;
-  outcomes.push(await retry(page, locks));
-  outcomes.push(await selftest(page));
-  outcomes.push(await openSample(page));
+
+async function endReads(page: Page): Promise<Outcome> {
   await page.keyboard.press('End');
   const atEnd = await page
     .waitForFunction(() => {
@@ -240,7 +241,27 @@ async function stoppedRun(page: Page): Promise<Outcome[]> {
     .then(() => true)
     .catch(() => false);
   const table = await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable ?? null);
-  outcomes.push({ what: 'End reads the new engine to the last row', ok: atEnd, detail: table ? `rows ${table.first}–${table.end} of ${table.rows}, ${table.pending} pending, ${table.failed} failed` : 'no table' });
+  return { what: 'End reads the new engine to the last row', ok: atEnd, detail: table ? `rows ${table.first}–${table.end} of ${table.rows}, ${table.pending} pending, ${table.failed} failed` : 'no table' };
+}
+
+async function stoppedRun(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitMark(page, LOCKED_MARK);
+  outcomes.push(await selftest(page));
+  outcomes.push(await openSample(page));
+  const worker = duckdbWorker(page);
+  if (!worker) throw new Error(`no DuckDB worker found among ${page.workers().length}: ${page.workers().map((w) => w.url()).join(', ')}`);
+  const locks = (await marks(page, LOCKED_MARK)).length;
+  const thrownAt = await forgetSelftest(page);
+  await worker.evaluate(() => {
+    setTimeout(() => {
+      throw new Error('test: the worker stopped');
+    });
+  });
+  // Nothing is pressed: the bridge tells the app when it happens, and the
+  // sample, quick to open, is opened again by itself.
+  outcomes.push(...(await recoveredAlone(page, locks, thrownAt)));
+  outcomes.push(await endReads(page));
   return outcomes;
 }
 
@@ -265,14 +286,10 @@ async function askStop(page: Page, times: number): Promise<void> {
   }, times);
 }
 
-/** After a stop the app heard: the file closed, Retry shown, no engine
- *  started since `since` until Retry, then the new engine as run 3 has it. */
-async function afterStop(page: Page, since: number, withFile: boolean): Promise<Outcome[]> {
+/** After a stop with no file open, which the app heard: Retry shown, no
+ *  engine started since `since` until Retry, then the new engine. */
+async function afterStop(page: Page, since: number): Promise<Outcome[]> {
   const outcomes: Outcome[] = [await retryShown(page, 'stopped')];
-  if (withFile) {
-    const closed = await workbench(page);
-    outcomes.push({ what: 'the open file closes with it', ok: closed?.state === 'failed' && !!closed.message?.includes('stopped'), detail: `${closed?.state}: ${closed?.message}` });
-  }
   await page.waitForTimeout(1_000);
   const unasked = (await marks(page, ENGINE_START_MARK)).filter((at) => at >= since).length;
   outcomes.push({ what: 'no engine starts before Retry', ok: unasked === 0, detail: `${unasked} started` });
@@ -288,15 +305,18 @@ async function askedRun(page: Page): Promise<Outcome[]> {
   await waitMark(page, LOCKED_MARK);
   outcomes.push(await selftest(page));
   outcomes.push(await openSample(page));
-  const askedAt = await page.evaluate(() => performance.now());
+  // Two stops asked at once report one stop: the file is recovered, where
+  // a second stop while it recovers would close it.
+  let locks = (await marks(page, LOCKED_MARK)).length;
+  let askedAt = await forgetSelftest(page);
   await askStop(page, 2);
-  // Nothing pressed: the stop's own answer is how the app hears it.
-  const heard = await waitWorkbench(page, "w.engine === 'stopped'", 10_000)
-    .then(() => true)
-    .catch(() => false);
-  outcomes.push({ what: 'two stops at once are heard with no call of the app', ok: heard, detail: heard ? 'stopped' : `still ${(await workbench(page))?.engine}` });
+  outcomes.push(...(await recoveredAlone(page, locks, askedAt)));
+  // And again, once it is back: each stop its own recovery.
+  locks = (await marks(page, LOCKED_MARK)).length;
+  askedAt = await forgetSelftest(page);
   await askStop(page, 1);
-  outcomes.push(...(await afterStop(page, askedAt, true)));
+  outcomes.push(...(await recoveredAlone(page, locks, askedAt)));
+  outcomes.push(await endReads(page));
   outcomes.push(await stillUp(page));
   return outcomes;
 }
@@ -314,7 +334,7 @@ async function loadingRun(page: Page): Promise<Outcome[]> {
   await askStop(page, 1);
   const locks = (await marks(page, LOCKED_MARK)).filter((at) => at < askedAt).length;
   const outcomes: Outcome[] = [{ what: 'stopped while it loads, before any lock', ok: locks === 0, detail: `${locks} lock marks before it` }];
-  outcomes.push(...(await afterStop(page, askedAt, false)));
+  outcomes.push(...(await afterStop(page, askedAt)));
   outcomes.push(await stillUp(page));
   return outcomes;
 }

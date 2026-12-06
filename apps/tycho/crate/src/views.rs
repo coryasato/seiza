@@ -589,6 +589,9 @@ pub struct ViewFacts {
     /// A view that stays with nothing to show (`duplicates` with nothing
     /// repeating, Review 9): its answer, in the task's place.
     pub answer: Option<ViewAnswer>,
+    /// DuckDB stopped and its rows aren't built again yet (it hasn't been
+    /// shown since, or DuckDB isn't back): "not rebuilt".
+    pub waiting: bool,
 }
 
 /// What a view with nothing to show says under its haze: "No duplicates",
@@ -622,6 +625,7 @@ impl<P> Views<P> {
                 rows: String::new(),
                 size: None,
                 answer: None,
+                waiting: false,
             })
             .collect()
     }

@@ -74,6 +74,31 @@ pub struct FrameView {
     /// And the top bar's list's head: "1 running · 1 waiting, one at a
     /// time". Shared, compared by pointer while the queue is unchanged.
     pub tasks: crate::task::Written,
+    /// DuckDB stopped under the open file and isn't back: what the shown
+    /// view's haze says (`crate::recovery::words`). None while it runs.
+    pub recovery: Option<RecoveryView>,
+}
+
+/// What the shown view's haze says while DuckDB is down under the open
+/// file (`web/src/frame/state.ts`, `Recovery`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RecoveryView {
+    /// `starting` (it starts again by itself), `asked` (the visitor is
+    /// asked: "Read it again", "Close the file"), or `reading` (a file
+    /// slow to open is read again: "Close the file").
+    pub state: &'static str,
+    pub label: String,
+    pub note: String,
+    /// How far a file read again is, in percent, where it's known.
+    pub read: Option<u8>,
+}
+
+/// A view whose rows couldn't be built again, or whose build was stopped:
+/// what it says where the task was, over "Try again".
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RestView {
+    pub label: String,
+    pub note: String,
 }
 
 /// What the toolbar shows of the view (`web/src/frame/state.ts`,
@@ -103,6 +128,11 @@ pub struct Tools {
     /// `duplicates`, or "Show all rows" refused at its admission, or failed
     /// in DuckDB): nothing to count, its error said in the views list.
     pub failed: bool,
+    /// DuckDB is down and the view's rows aren't back: it takes no step,
+    /// and its controls are disabled.
+    pub waiting: bool,
+    /// Its rows couldn't be built again: what it says, with "Try again".
+    pub rest: Option<RestView>,
 }
 
 /// A grouped view's part of the toolbar.
@@ -344,6 +374,8 @@ impl Tools {
             unsortable: view.sort_refusal().map(str::to_owned),
             grouped: Grouped::of(view),
             failed: false,
+            waiting: false,
+            rest: None,
         }
     }
 }
@@ -452,7 +484,10 @@ pub struct EngineView {
     /// `loading`, `ready`, `failed`, or `stopped`.
     pub state: &'static str,
     /// Its words in the status bar.
-    pub text: &'static str,
+    pub text: String,
+    /// Retry is offered: it is down, and nothing starts it by itself
+    /// (never while the open file's recovery is offered or under way).
+    pub retry: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -501,7 +536,30 @@ impl EngineView {
             EngineStatus::Failed(_) => ("failed", "DuckDB didn't load"),
             EngineStatus::Stopped(_) => ("stopped", "DuckDB stopped"),
         };
-        Self { state, text }
+        Self {
+            state,
+            text: text.into(),
+            retry: status.is_down(),
+        }
+    }
+
+    /// While DuckDB starts again by itself, or reads a file again: the
+    /// status bar says so, with no Retry.
+    pub fn starting(text: String) -> Self {
+        Self {
+            state: "loading",
+            text,
+            retry: false,
+        }
+    }
+
+    /// The visitor is asked whether a file slow to open is read again.
+    pub fn asked() -> Self {
+        Self {
+            state: "stopped",
+            text: crate::recovery::words::STOPPED.into(),
+            retry: false,
+        }
     }
 }
 
@@ -780,7 +838,8 @@ mod web {
                 "engine",
                 object(&[
                     ("state", JsValue::from_str(view.engine.state)),
-                    ("text", JsValue::from_str(view.engine.text)),
+                    ("text", JsValue::from_str(&view.engine.text)),
+                    ("retry", JsValue::from_bool(view.engine.retry)),
                 ]),
             ),
             ("file", file),
@@ -809,6 +868,10 @@ mod web {
             ("holds", json(&*view.holds)),
             ("tasks", json(&view.tasks.facts.as_ref())),
             ("tasksHead", JsValue::from_str(&view.tasks.head)),
+            (
+                "recovery",
+                view.recovery.as_ref().map_or(JsValue::NULL, json),
+            ),
         ])
     }
 
@@ -1261,10 +1324,54 @@ mod web {
         }));
     }
 
-    /// The status bar's Retry, after the engine failed to load or stopped.
+    /// The status bar's Retry, after the engine failed to load or stopped
+    /// with no file to recover: an event of the file's recovery, which
+    /// starts the engine (`crate::recovery`).
     #[wasm_bindgen]
     pub fn retry_engine() {
-        send(Box::new(|_, _, cx| seiza_duckdb::retry(cx)));
+        send(on_workbench(|workbench, _, cx| {
+            workbench.recover(crate::recovery::Event::Retry, cx)
+        }));
+    }
+
+    /// The Engine tab's "Restart DuckDB", confirmed in place.
+    #[wasm_bindgen]
+    pub fn restart_engine() {
+        send(on_workbench(|workbench, _, cx| {
+            workbench.recover(crate::recovery::Event::Restart, cx)
+        }));
+    }
+
+    /// The offer's "Read it again": a file slow to open, read again.
+    #[wasm_bindgen]
+    pub fn read_again() {
+        send(on_workbench(|workbench, _, cx| {
+            workbench.recover(crate::recovery::Event::ReadAgain, cx)
+        }));
+    }
+
+    /// "Close the file": the offer's, and a slow file's while it's read
+    /// again.
+    #[wasm_bindgen]
+    pub fn close_file() {
+        send(on_workbench(|workbench, _, cx| workbench.close_file(cx)));
+    }
+
+    /// "Try again", on the shown view's rows that couldn't be built again.
+    #[wasm_bindgen]
+    pub fn try_again() {
+        send(on_workbench(|workbench, _, cx| workbench.try_again(cx)));
+    }
+
+    /// DuckDB's worker stopped (the bridge's `stopped`, told when it
+    /// happens): the engine sends the one call that reports it
+    /// (`seiza_duckdb::Engine::stop_heard`), so a stop at rest is heard at
+    /// rest.
+    #[wasm_bindgen]
+    pub fn engine_stopped() {
+        send(Box::new(|_, _, cx| {
+            cx.global::<seiza_duckdb::Engine>().stop_heard();
+        }));
     }
 
     /// The page's theme changed (its toggle, or the system while it

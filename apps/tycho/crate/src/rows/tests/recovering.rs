@@ -786,6 +786,42 @@ fn a_task_made_view_with_rows_of_its_own_builds_them_over_the_task_again() {
 }
 
 #[test]
+fn a_copy_of_a_task_made_view_is_made_again_as_its_original_is() {
+    // The workbench's duplicate of a grouping's view reads the table a
+    // task stored: its rows are told made before its opening, so a stop
+    // has them made again, never read off a table that went with it.
+    let mut machine = Machine::view(false, true);
+    let made = machine.handle(Event::Made { count: None }, &mut Ids::default());
+    assert_eq!(made, [], "made before its opening: nothing to carry out");
+    let mut world = World::around(machine, Vec::new(), None);
+    world.log.push(Logged {
+        reply: Reply::None,
+        state: Some(rows(&[], None)),
+        from: None,
+        rewritten: 0,
+    });
+    world.current = Some(0);
+    world.send(Event::Opened {
+        entry: 0,
+        rows: rows(&[], None),
+    });
+    world.send(Event::Shown);
+    // Its opening is its own, answered at once: every row of the table.
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+    assert_eq!(*world.reply(0), Reply::Said(Said::Rows(None)));
+    assert!(!world.machine.making && world.started.is_empty());
+    let mut bench = Bench::new(vec![world]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    // Being made again: it waits for its task, and builds nothing.
+    assert!(view.machine.making && view.machine.waits());
+    assert!(view.started.is_empty());
+    view.send(Event::Made { count: None });
+    assert!(!view.machine.waits());
+    assert_eq!(view.machine.stage(), Stage::AtRest);
+}
+
+#[test]
 fn a_task_made_view_whose_task_fails_again_is_unmade_with_nothing_to_rebuild() {
     // From the code review: `forgot` outlived the failure, so the view was
     // said to wait for a rebuild for good.

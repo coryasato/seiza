@@ -20,7 +20,36 @@ use crate::task::{Kind, TaskId};
 use crate::view::{Controller, Of};
 use crate::views::ViewId;
 
-/// What a task waiting its turn will send.
+/// The task that makes a view's rows, as the view keeps it to have them
+/// made again after the engine stops (`recovering`): its kind, its words,
+/// and its opening's entry.
+#[derive(Clone)]
+pub(super) struct Remake {
+    kind: Kind,
+    /// Its opening's entry, whose reply is the task's, and the command
+    /// it answers; none for a copy of the view, whose opening has its own.
+    entry: Option<(u32, u32)>,
+    label: String,
+    noun: String,
+    /// "Couldn't group", as its failure starts.
+    what: &'static str,
+    /// `duplicates`' columns as typed.
+    shown: Vec<String>,
+}
+
+impl Remake {
+    /// For a duplicate of its view, which reads the same table.
+    pub(super) fn of_a_copy(self) -> Self {
+        Self {
+            entry: None,
+            ..self
+        }
+    }
+}
+
+/// What a task waiting its turn will send. `again`: its view's rows are
+/// made again after the engine stopped, so its opening's entry and the
+/// bar, answered the first time, are told nothing.
 pub(super) enum Work {
     /// A grouping's table, for view `view`, whose opening is log entry
     /// `entry`.
@@ -28,6 +57,7 @@ pub(super) enum Work {
         view: ViewId,
         entry: u32,
         ask: u32,
+        again: bool,
         grouping: Grouping,
         /// The file's columns, and its rows as a relation.
         columns: Vec<seiza_duckdb::sql::ColumnInfo>,
@@ -41,6 +71,7 @@ pub(super) enum Work {
         view: ViewId,
         entry: u32,
         ask: u32,
+        again: bool,
         job: seiza_duckdb::view::FilterJob<seiza_duckdb::view::EngineRunner>,
     },
     /// `duplicates`, for view `view`, opened at once as a grouping's is:
@@ -50,6 +81,7 @@ pub(super) enum Work {
         view: ViewId,
         entry: u32,
         ask: u32,
+        again: bool,
         grouping: Grouping,
         shown: Vec<String>,
         columns: Vec<seiza_duckdb::sql::ColumnInfo>,
@@ -108,6 +140,15 @@ impl Work {
 }
 
 impl Running {
+    /// The engine it ran on is gone: nothing is sent for it, and its
+    /// answer is never heard. A build the engine ran is left to end its
+    /// own turn, as the stop fails it.
+    fn forget(self) {
+        if let (Cancel::Turn, Some(task)) = (&self.cancel, self.task) {
+            task.detach();
+        }
+    }
+
     /// Cancels it in DuckDB: what it stored is dropped once DuckDB is done
     /// with it.
     fn stop(self) {
@@ -274,6 +315,17 @@ impl Workbench {
                 let label = format!("Grouping {base}");
                 self.log.settle(entry, Reply::Asking(format!("{label}…")));
                 self.say("asking", format!("{label}…"), vec![step.words], false, cx);
+                self.set_remake(
+                    id,
+                    Remake {
+                        kind: Kind::Group,
+                        entry: Some((entry, self.asking)),
+                        label: label.clone(),
+                        noun: format!("the grouping {base}"),
+                        what: "Couldn't group",
+                        shown: Vec::new(),
+                    },
+                );
                 self.queue_task(
                     Kind::Group,
                     id,
@@ -288,6 +340,7 @@ impl Workbench {
                         view: id,
                         entry,
                         ask: self.asking,
+                        again: false,
                         grouping,
                         columns: file_columns,
                         scan,
@@ -414,6 +467,17 @@ impl Workbench {
                 let label = format!("Reading the {base}");
                 self.log.settle(entry, Reply::Asking(format!("{label}…")));
                 self.say("asking", format!("{label}…"), vec![step.words], false, cx);
+                self.set_remake(
+                    id,
+                    Remake {
+                        kind: Kind::AllRows,
+                        entry: Some((entry, self.asking)),
+                        label: label.clone(),
+                        noun: format!("the {base}"),
+                        what: "Couldn't read the rows",
+                        shown: Vec::new(),
+                    },
+                );
                 let rows = Some(file_rows);
                 self.queue_task(
                     Kind::AllRows,
@@ -429,6 +493,7 @@ impl Workbench {
                         view: id,
                         entry,
                         ask: self.asking,
+                        again: false,
                         job,
                     },
                     cx,
@@ -497,6 +562,17 @@ impl Workbench {
                 self.log.settle(entry, Reply::Asking(asking.clone()));
                 self.say("asking", asking, vec![step.words], false, cx);
                 let _ = engine;
+                self.set_remake(
+                    id,
+                    Remake {
+                        kind: Kind::Duplicates,
+                        entry: Some((entry, self.asking)),
+                        label: format!("Finding {base}"),
+                        noun: format!("the {base}"),
+                        what: "Couldn't find them",
+                        shown: shown.clone(),
+                    },
+                );
                 self.queue_task(
                     Kind::Duplicates,
                     id,
@@ -511,6 +587,7 @@ impl Workbench {
                         view: id,
                         entry,
                         ask: self.asking,
+                        again: false,
                         grouping,
                         shown,
                         columns: file_columns,
@@ -677,6 +754,7 @@ impl Workbench {
                 view,
                 entry,
                 ask,
+                again,
                 grouping,
                 columns,
                 scan,
@@ -689,11 +767,14 @@ impl Workbench {
                 let task = cx.spawn(async move |this, cx| {
                     let outcome =
                         match Workbench::admit(this.clone(), admitting, id, estimate, cx).await {
-                            Ok(()) => sent.await,
+                            Ok(()) => {
+                                crate::targets::gate("build");
+                                sent.await
+                            }
                             Err(why) => Err(Some(why)),
                         };
                     let _ = this.update(cx, |this, cx| {
-                        this.grouped(id, view, entry, ask, outcome, cx);
+                        this.grouped(id, view, entry, ask, again, outcome, cx);
                     });
                 });
                 (
@@ -709,6 +790,7 @@ impl Workbench {
                 view,
                 entry,
                 ask,
+                again,
                 job,
             } => {
                 let handle = job.handle();
@@ -717,7 +799,10 @@ impl Workbench {
                     // the next build as this one answers.
                     let outcome =
                         match Workbench::admit(this.clone(), admitting, id, estimate, cx).await {
-                            Ok(()) => job.run().await,
+                            Ok(()) => {
+                                crate::targets::gate("build");
+                                job.run().await
+                            }
                             Err(why) => Err(why),
                         };
                     let _ = this.update(cx, |this, cx| {
@@ -726,7 +811,7 @@ impl Workbench {
                             Ok(None) => Err(None),
                             Err(why) => Err(Some(why)),
                         };
-                        this.all_rows_read(id, view, entry, ask, outcome, cx);
+                        this.all_rows_read(id, view, entry, ask, again, outcome, cx);
                     });
                 });
                 (Cancel::Filter(handle), Some(task))
@@ -735,6 +820,7 @@ impl Workbench {
                 view,
                 entry,
                 ask,
+                again,
                 grouping,
                 shown,
                 columns,
@@ -748,11 +834,14 @@ impl Workbench {
                 let task = cx.spawn(async move |this, cx| {
                     let outcome =
                         match Workbench::admit(this.clone(), admitting, id, estimate, cx).await {
-                            Ok(()) => sent.await,
+                            Ok(()) => {
+                                crate::targets::gate("build");
+                                sent.await
+                            }
                             Err(why) => Err(Some(why)),
                         };
                     let _ = this.update(cx, |this, cx| {
-                        this.duplicates_found(id, view, entry, ask, shown, outcome, cx);
+                        this.duplicates_found(id, view, entry, ask, again, shown, outcome, cx);
                     });
                 });
                 (
@@ -775,7 +864,10 @@ impl Workbench {
                 // turn, which removes it (`queue_turn`'s watcher).
                 let task = cx.spawn(async move |this, cx| {
                     match Workbench::admit(this, admitting, id, estimate, cx).await {
-                        Ok(()) => turn.give(),
+                        Ok(()) => {
+                            turn.give();
+                            crate::targets::gate("build");
+                        }
                         Err(why) => turn.refuse(why),
                     }
                 });
@@ -832,52 +924,112 @@ impl Workbench {
 
     /// A grouping's table, stored or not: its view reads it, or says why
     /// it has no rows.
+    #[expect(clippy::too_many_arguments, reason = "a task's answer and who asked")]
     fn grouped(
         &mut self,
         id: TaskId,
         view: ViewId,
         entry: u32,
         ask: u32,
+        again: bool,
         outcome: Result<Outcome, Option<String>>,
         cx: &mut Context<Self>,
     ) {
+        // The engine stopped under it: its view's rows hear of the stop.
+        if outcome.is_err() && self.engine_went_down(cx) {
+            return;
+        }
         if !self.task_ended(id, cx) {
             return;
         }
         match outcome {
             Ok(Outcome::Stored { table, stored }) => {
                 let reply = Reply::Answer(groups_words(stored.groups, stored.rows));
-                self.read_stored(view, table, &stored, cx);
-                self.log.settle(entry, reply.clone());
-                self.say_for(ask, "answer", reply.text(), false, cx);
+                let readers = self.read_stored(view, table, &stored, cx);
+                self.task_answered(view, entry, ask, again, reply, cx);
                 // Its rows are in, every group of its table: its own
                 // filters and sort, if it has some, are built from here.
-                let made = crate::rows::Event::Made { count: None };
-                self.rows_event(view, made, cx);
+                for view in readers {
+                    let made = crate::rows::Event::Made { count: None };
+                    self.rows_event(view, made, cx);
+                }
             }
             // A grouping's task answers with what it stored, never an
             // index: said all the same, so its view's rows never wait on.
             Ok(wrong @ Outcome::Filtered(_)) => {
                 wrong.unexpected(cx);
                 let why = Some("its answer wasn't a grouping".to_owned());
-                self.view_failed(view, entry, ask, "Couldn't group", why, cx);
+                self.view_failed(view, entry, ask, again, "Couldn't group", why, cx);
             }
-            Err(why) => self.view_failed(view, entry, ask, "Couldn't group", why, cx),
+            Err(why) => self.view_failed(view, entry, ask, again, "Couldn't group", why, cx),
         }
         self.publish_view();
     }
 
     /// View `view` reads the grouping stored as `table` from now on: its
     /// rows, its bars' range, and the table kept until the last view
-    /// reading it goes.
+    /// reading it goes. So does every view that read the table this one
+    /// is made again in place of (a duplicate, the engine stopped since):
+    /// the views that read it now, `view` first.
     fn read_stored(
         &mut self,
         view: ViewId,
         table: String,
         stored: &crate::group::Stored,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Vec<ViewId> {
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        let mut readers = vec![view];
+        readers.extend(self.sharers(view));
+        let kept = Rc::new(Stored {
+            name: table.clone(),
+            engine,
+            gone: Default::default(),
+        });
+        for view in &readers {
+            self.read_stored_in(*view, &table, stored, kept.clone(), cx);
+        }
+        readers
+    }
+
+    /// The views whose rows were read from the same grouping's table as
+    /// view `view`'s before the engine stopped, and aren't made again
+    /// yet.
+    pub(super) fn sharers(&self, view: ViewId) -> Vec<ViewId> {
+        let Some(views) = self.views() else {
+            return Vec::new();
+        };
+        let Some(gone) = views
+            .get(view)
+            .and_then(|slot| slot.payload.stored.as_ref())
+            .filter(|stored| stored.gone.get())
+        else {
+            return Vec::new();
+        };
+        views
+            .list()
+            .iter()
+            .filter(|other| other.id != view)
+            .filter(|other| {
+                other
+                    .payload
+                    .stored
+                    .as_ref()
+                    .is_some_and(|stored| Rc::ptr_eq(stored, gone))
+            })
+            .map(|other| other.id)
+            .collect()
+    }
+
+    fn read_stored_in(
+        &mut self,
+        view: ViewId,
+        table: &str,
+        stored: &crate::group::Stored,
+        kept: Rc<Stored>,
+        cx: &mut Context<Self>,
+    ) {
+        let table = table.to_owned();
         if let Some((shown, controller)) = self.view_parts_mut(view) {
             controller.set_rows(stored.groups);
             let paint = controller.paint(stored.most);
@@ -900,24 +1052,28 @@ impl Workbench {
         if let Load::Open { views, .. } = &mut self.load
             && let Some(slot) = views.get_mut(view)
         {
-            slot.payload.stored = Some(Rc::new(Stored {
-                name: table,
-                engine,
-            }));
+            slot.payload.stored = Some(kept);
+            slot.payload.remaking = false;
         }
     }
 
     /// "Show all rows"' index, built or not: its view's rows, or why it has
     /// none.
+    #[expect(clippy::too_many_arguments, reason = "a task's answer and who asked")]
     fn all_rows_read(
         &mut self,
         id: TaskId,
         view: ViewId,
         entry: u32,
         ask: u32,
+        again: bool,
         outcome: Result<Outcome, Option<String>>,
         cx: &mut Context<Self>,
     ) {
+        // The engine stopped under it: its view's rows hear of the stop.
+        if outcome.is_err() && self.engine_went_down(cx) {
+            return;
+        }
         if !self.task_ended(id, cx) {
             return;
         }
@@ -931,8 +1087,7 @@ impl Workbench {
                         table.delegate_mut().view_mut().set_filter(Some(filtered));
                         table.replace_rows(rows, seiza_tall_table::ViewAt::Top, cx);
                     });
-                    self.log.settle(entry, reply.clone());
-                    self.say_for(ask, "answer", reply.text(), false, cx);
+                    self.task_answered(view, entry, ask, again, reply, cx);
                     let made = crate::rows::Event::Made { count: Some(rows) };
                     self.rows_event(view, made, cx);
                 }
@@ -942,9 +1097,11 @@ impl Workbench {
             Ok(wrong @ Outcome::Stored { .. }) => {
                 wrong.unexpected(cx);
                 let why = Some("its answer wasn't an index".to_owned());
-                self.view_failed(view, entry, ask, "Couldn't read the rows", why, cx);
+                self.view_failed(view, entry, ask, again, "Couldn't read the rows", why, cx);
             }
-            Err(why) => self.view_failed(view, entry, ask, "Couldn't read the rows", why, cx),
+            Err(why) => {
+                self.view_failed(view, entry, ask, again, "Couldn't read the rows", why, cx);
+            }
         }
         self.publish_view();
     }
@@ -960,10 +1117,15 @@ impl Workbench {
         view: ViewId,
         entry: u32,
         ask: u32,
+        again: bool,
         shown: Vec<String>,
         outcome: Result<Outcome, Option<String>>,
         cx: &mut Context<Self>,
     ) {
+        // The engine stopped under it: its view's rows hear of the stop.
+        if outcome.is_err() && self.engine_went_down(cx) {
+            return;
+        }
         if !self.task_ended(id, cx) {
             return;
         }
@@ -974,11 +1136,13 @@ impl Workbench {
             Ok(wrong @ Outcome::Filtered(_)) => {
                 wrong.unexpected(cx);
                 let why = Some("its answer wasn't a grouping".to_owned());
-                return self.view_failed(view, entry, ask, "Couldn't find them", why, cx);
+                return self.view_failed(view, entry, ask, again, "Couldn't find them", why, cx);
             }
-            Err(why) => return self.view_failed(view, entry, ask, "Couldn't find them", why, cx),
+            Err(why) => {
+                return self.view_failed(view, entry, ask, again, "Couldn't find them", why, cx);
+            }
         };
-        self.read_stored(view, table, &stored, cx);
+        let readers = self.read_stored(view, table, &stored, cx);
         let shown_refs: Vec<&str> = shown.iter().map(String::as_str).collect();
         let mut words = stored.repeated.words(&shown_refs);
         if stored.repeated.keys == 0 {
@@ -994,21 +1158,25 @@ impl Workbench {
                 _ => String::new(),
             };
             let text = format!("{}.", &words[code.len()..]);
-            if let Load::Open { views, .. } = &mut self.load
-                && let Some(slot) = views.get_mut(view)
-            {
-                slot.payload.answer = Some(crate::views::ViewAnswer {
-                    head: "No duplicates".into(),
-                    code,
-                    text,
-                });
+            let answer = crate::views::ViewAnswer {
+                head: "No duplicates".into(),
+                code,
+                text,
+            };
+            for view in &readers {
+                if let Load::Open { views, .. } = &mut self.load
+                    && let Some(slot) = views.get_mut(*view)
+                {
+                    slot.payload.answer = Some(answer.clone());
+                }
             }
         }
-        self.log.settle(entry, Reply::Answer(words.clone()));
-        self.say_for(ask, "answer", words, false, cx);
+        self.task_answered(view, entry, ask, again, Reply::Answer(words), cx);
         // The count's filter it's read through, built from here.
-        let made = crate::rows::Event::Made { count: None };
-        self.rows_event(view, made, cx);
+        for view in readers {
+            let made = crate::rows::Event::Made { count: None };
+            self.rows_event(view, made, cx);
+        }
         self.publish_view();
         self.publish_views();
     }
@@ -1017,11 +1185,13 @@ impl Workbench {
     /// why, as its entry and the bar do; its rows hear it, so nothing of
     /// theirs waits for the task. Every way a task's answer fails ends
     /// here.
+    #[expect(clippy::too_many_arguments, reason = "a task's answer and who asked")]
     fn view_failed(
         &mut self,
         view: ViewId,
         entry: u32,
         ask: u32,
+        again: bool,
         what: &str,
         why: Option<String>,
         cx: &mut Context<Self>,
@@ -1031,10 +1201,38 @@ impl Workbench {
             why.unwrap_or_else(|| "it stopped".into())
                 .trim_end_matches('.')
         );
+        // Made again and failed: its opening's entry, if it is the
+        // task's, says so, and the bar if it still waits on it.
+        let asked = if again {
+            self.remake_of(view).and_then(|remake| remake.entry)
+        } else {
+            Some((entry, ask))
+        };
+        let waited = asked.is_some_and(|(entry, _)| self.entry_asks(entry));
+        self.say_view_failed(view, asked.map(|(entry, _)| entry), why.clone(), cx);
+        if let Some((_, ask)) = asked
+            && (!again || waited)
+        {
+            self.say_for(ask, "refused", why, true, cx);
+        }
+        self.rows_event(view, crate::rows::Event::Unmade, cx);
+        self.publish_views();
+    }
+
+    /// View `view`'s rows weren't made, `why`: said on the view and, if
+    /// it is the task's, in its opening's entry; no header draws an arrow.
+    fn say_view_failed(
+        &mut self,
+        view: ViewId,
+        entry: Option<u32>,
+        why: String,
+        cx: &mut Context<Self>,
+    ) {
         if let Load::Open { views, .. } = &mut self.load
             && let Some(slot) = views.get_mut(view)
         {
             slot.payload.failed = Some(why.clone());
+            slot.payload.remaking = false;
         }
         // No header draws an arrow: there are no rows to sort, and a press
         // that did nothing would look broken.
@@ -1047,10 +1245,209 @@ impl Workbench {
             });
             controller.set_pinned(pinned);
         }
-        self.log.settle(entry, Reply::Error(why.clone()));
-        self.say_for(ask, "refused", why, true, cx);
-        self.rows_event(view, crate::rows::Event::Unmade, cx);
+        if let Some(entry) = entry {
+            self.log.settle(entry, Reply::Error(why));
+        }
+    }
+
+    /// View `view`'s task was the one running when the engine stopped
+    /// (`why`): its rows heard it with the stop, and it says so as where
+    /// its task fails.
+    pub(super) fn task_view_failed(&mut self, view: ViewId, why: &str, cx: &mut Context<Self>) {
+        let Some(remake) = self.remake_of(view) else {
+            return;
+        };
+        let why = format!("{}: {why}.", remake.what);
+        // Its first run, never answered: the bar waits on it still.
+        let waited = remake.entry.filter(|(entry, _)| self.entry_asks(*entry));
+        self.say_view_failed(view, remake.entry.map(|(entry, _)| entry), why.clone(), cx);
+        if let Some((_, ask)) = waited {
+            self.say_for(ask, "refused", why, true, cx);
+        }
         self.publish_views();
+    }
+
+    /// Log entry `entry` still says its task is asking: no answer of the
+    /// task's reached it (it waited in the queue, or ran, when the engine
+    /// stopped).
+    fn entry_asks(&self, entry: u32) -> bool {
+        matches!(self.reply_of(entry), Reply::Asking(_))
+    }
+
+    /// A task made view `view`'s rows, its answer `reply`: said in its
+    /// opening's entry and the bar. Made `again` after the engine stopped,
+    /// only where its first run never answered (it was waiting, or
+    /// running, at the stop): an entry answered once is told nothing more.
+    fn task_answered(
+        &mut self,
+        view: ViewId,
+        entry: u32,
+        ask: u32,
+        again: bool,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = if again {
+            self.remake_of(view)
+                .and_then(|remake| remake.entry)
+                .filter(|(entry, _)| self.entry_asks(*entry))
+        } else {
+            Some((entry, ask))
+        };
+        if let Some((entry, ask)) = asked {
+            self.log.settle(entry, reply.clone());
+            self.say_for(ask, "answer", reply.text(), false, cx);
+        }
+    }
+
+    fn remake_of(&self, view: ViewId) -> Option<Remake> {
+        self.views()?.get(view)?.payload.remake.clone()
+    }
+
+    fn set_remake(&mut self, view: ViewId, remake: Remake) {
+        if let Load::Open { views, .. } = &mut self.load
+            && let Some(slot) = views.get_mut(view)
+        {
+            slot.payload.remake = Some(remake);
+        }
+    }
+
+    /// The engine is gone, and with it everything view `view`'s table
+    /// held (`rows::Effect::Forgotten`): forgotten with no word to DuckDB,
+    /// the table drawing no rows until its next land. A view whose rows a
+    /// task made has them made again once it is shown.
+    pub(super) fn forget_tables(&mut self, view: ViewId, cx: &mut Context<Self>) {
+        if let Some((table, _)) = self.view_parts(view) {
+            let table = table.clone();
+            table.update(cx, crate::table::lose);
+        }
+        if let Load::Open { views, .. } = &mut self.load
+            && let Some(slot) = views.get_mut(view)
+        {
+            if let Some(stored) = &slot.payload.stored {
+                stored.gone.set(true);
+            }
+            slot.payload.remaking = slot.payload.remake.is_some() && slot.payload.failed.is_none();
+        }
+    }
+
+    /// Queues the task that makes view `view`'s rows again, the engine
+    /// and the file back and the view shown (`Workbench::holds`): from
+    /// its state, as its first was, but answering no entry and no bar.
+    /// Nothing while a view that read the same table has its task out:
+    /// that one's answer is this view's too.
+    pub(super) fn remake(&mut self, view: ViewId, cx: &mut Context<Self>) {
+        if self
+            .sharers(view)
+            .iter()
+            .any(|other| self.tasks.making(*other).is_some())
+        {
+            return;
+        }
+        let Some(remake) = self.remake_of(view) else {
+            return;
+        };
+        let Some((source, file)) = self.file_parts(cx) else {
+            return;
+        };
+        let file_columns = file.columns().to_vec();
+        let file_rows = file.view().source.rows;
+        let scan = scan_of(&source);
+        let Some((table, controller)) = self.view_parts(view) else {
+            return;
+        };
+        let (work, build) = match (remake.kind, controller.of()) {
+            (Kind::Group, Some(Of::Grouping(grouping))) => (
+                Work::Group {
+                    view,
+                    entry: 0,
+                    ask: 0,
+                    again: true,
+                    grouping: grouping.clone(),
+                    columns: file_columns,
+                    scan,
+                    expected: None,
+                },
+                crate::peak::Build::Group {
+                    rows: file_rows,
+                    columns: grouping.columns_read(),
+                },
+            ),
+            (Kind::Duplicates, Some(Of::Grouping(grouping))) => (
+                Work::Duplicates {
+                    view,
+                    entry: 0,
+                    ask: 0,
+                    again: true,
+                    grouping: grouping.clone(),
+                    shown: remake.shown.clone(),
+                    columns: file_columns,
+                    scan,
+                    expected: None,
+                },
+                crate::peak::Build::Group {
+                    rows: file_rows,
+                    columns: grouping.columns_read(),
+                },
+            ),
+            (Kind::AllRows, Some(Of::AllRows { grouping, filters })) => {
+                let job = grouping
+                    .all_rows_sql(scan, &file_columns, filters)
+                    .map_err(|why| why.to_string())
+                    .and_then(|condition| table.read(cx).delegate().view().filter_job(condition));
+                match job {
+                    Ok(job) => (
+                        Work::AllRows {
+                            view,
+                            entry: 0,
+                            ask: 0,
+                            again: true,
+                            job: job.in_background(),
+                        },
+                        crate::peak::Build::Index {
+                            rows: file_rows,
+                            condition: Some(crate::peak::Condition { rows: file_rows }),
+                        },
+                    ),
+                    Err(why) => {
+                        return self.view_failed(view, 0, 0, true, remake.what, Some(why), cx);
+                    }
+                }
+            }
+            _ => return,
+        };
+        if let Load::Open { views, .. } = &mut self.load
+            && let Some(slot) = views.get_mut(view)
+        {
+            slot.payload.remaking = false;
+        }
+        self.queue_task(
+            remake.kind,
+            view,
+            remake.label,
+            remake.noun,
+            None,
+            build,
+            work,
+            cx,
+        );
+    }
+
+    /// The engine stopped: every task goes, waiting or running, with no
+    /// word to DuckDB, and none of their answers is heard
+    /// (`Workbench::task_ended` finds none). Read what the queue ran
+    /// first (`recovering`).
+    pub(super) fn forget_tasks(&mut self) {
+        let tasks: Vec<TaskId> = self.tasks.list().iter().map(|task| task.id).collect();
+        for task in tasks {
+            self.tasks.remove(task);
+        }
+        for (_, work) in self.works.pending.drain(..) {
+            work.drop_waiting();
+        }
+        if let Some(running) = self.works.running.take() {
+            running.forget();
+        }
     }
 
     /// The bar's answer under command `ask`'s number, as a question's

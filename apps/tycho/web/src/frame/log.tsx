@@ -47,6 +47,8 @@ const ORIGIN_ICONS: Record<Origin, IconName> = {
   click: 'pointer',
   typed: 'keyboard',
   pasted: 'clipboard',
+  // Tycho's own entry: DuckDB stopped and was started again.
+  tycho: 'info',
 };
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });

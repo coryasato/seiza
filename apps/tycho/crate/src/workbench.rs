@@ -26,6 +26,8 @@
 #[cfg(target_family = "wasm")]
 mod holding;
 #[cfg(target_family = "wasm")]
+mod recovering;
+#[cfg(target_family = "wasm")]
 mod rowing;
 #[cfg(target_family = "wasm")]
 mod tasks;
@@ -220,8 +222,6 @@ enum Load {
     Failed {
         name: SharedString,
         message: SharedString,
-        /// The engine stopped under it, rather than the file failing.
-        engine_stopped: bool,
     },
 }
 
@@ -280,6 +280,10 @@ impl Held {
         }
         if let Load::Opening { sample: shown, .. } = &mut workbench.load {
             *shown = sample;
+        }
+        // The open kept its handle anew: the sample's is the sample still.
+        if sample {
+            workbench.kept_is_sample();
         }
     }
 }
@@ -396,10 +400,6 @@ struct Notice {
     text: SharedString,
     error: bool,
     /// What it's about, so the next of its kind that works clears it.
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        expect(dead_code, reason = "only the web build sets one")
-    )]
     about: About,
     /// The view a refusal's line is about: it goes when another view is
     /// shown. None: about whichever is shown (one said on the view shown
@@ -450,7 +450,9 @@ impl Notice {
         crate::frame::NoticeView {
             id: self.id,
             text: self.text.to_string(),
-            tone: if self.text.as_ref() == crate::views::FULL {
+            tone: if self.text.as_ref() == crate::views::FULL
+                || matches!(self.about, About::Down | About::Recovered)
+            {
                 "accent"
             } else if self.error {
                 "error"
@@ -465,7 +467,7 @@ impl Notice {
 /// What a step refused for DuckDB's memory says after its "Couldn't …:",
 /// in place of the engine's own words (Review 12).
 #[cfg(target_family = "wasm")]
-const FULL_MEMORY: &str = "DuckDB's memory is full. Close a view to free some.";
+const FULL_MEMORY: &str = "DuckDB's memory is full. Close a view to free some memory.";
 
 /// `why`, a refusal from the engine's view, as Tycho says it: its budget's
 /// refusal ("DuckDB holds 1689 MiB already, too full to build on") in
@@ -500,6 +502,12 @@ enum About {
     Refused,
     /// No row matches the filters: cleared by the next rows to land.
     NoRows,
+    /// A step refused while DuckDB is down: cleared when the shown view's
+    /// rows are back.
+    Down,
+    /// DuckDB stopped and was started again: cleared by the visitor's next
+    /// action on the rows.
+    Recovered,
 }
 
 #[cfg_attr(
@@ -552,6 +560,10 @@ pub struct Workbench {
     /// events waiting, the jobs out.
     #[cfg(target_family = "wasm")]
     rowing: rowing::Rowing,
+    /// The open file's recovery after the engine stops (`recovering`):
+    /// its machine, what is kept to open the file again, the stop heard.
+    #[cfg(target_family = "wasm")]
+    recovering: recovering::Recovering,
     /// The window, for what closes a view from outside a press (a view's
     /// first rows that couldn't be had).
     #[cfg(target_family = "wasm")]
@@ -745,6 +757,8 @@ impl Workbench {
             #[cfg(target_family = "wasm")]
             rowing: rowing::Rowing::default(),
             #[cfg(target_family = "wasm")]
+            recovering: Default::default(),
+            #[cfg(target_family = "wasm")]
             window: window.window_handle(),
 
             focus_handle: cx.focus_handle(),
@@ -809,34 +823,18 @@ impl Workbench {
         }
     }
 
-    /// The engine's status changed. If its worker stopped, what's open or
-    /// opening went with it (its registration and tables are gone): the
-    /// frame says so, with Retry. A held file never reached the
-    /// engine, so it stays held, and opens once Retry's engine is ready.
+    /// The engine's status changed: the open file's recovery hears it
+    /// (`recovering`), which decides what a stop means for what's open. A
+    /// held file never reached the engine, so it stays held, and opens
+    /// once the engine is ready.
     fn engine_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        self.engine_status(cx);
         #[cfg(target_family = "wasm")]
         if engine_ready(cx)
             && let Some(held) = self.held.take()
         {
             held.open(self, window, cx);
-        }
-        #[cfg(target_family = "wasm")]
-        if let Some(EngineStatus::Stopped(message)) = cx.try_global::<EngineStatus>().cloned()
-            && self.held.is_none()
-        {
-            let name = match &self.load {
-                Load::Open { summary, .. } => Some(SharedString::from(summary.name.clone())),
-                Load::Opening { name, .. } => Some(name.clone()),
-                Load::Idle | Load::Failed { .. } => None,
-            };
-            if let Some(name) = name {
-                self.close_current(window, cx);
-                self.load = Load::Failed {
-                    name,
-                    message: format!("the engine stopped ({message})").into(),
-                    engine_stopped: true,
-                };
-            }
         }
         #[cfg(not(target_family = "wasm"))]
         let _ = window;
@@ -852,7 +850,7 @@ impl Workbench {
         if self.load.opening(true) {
             return;
         }
-        self.close_current(window, cx);
+        self.replace_current(cx);
         self.sniffing = None;
         self.notice = None;
         self.origin = Origin::Sample;
@@ -877,12 +875,12 @@ impl Workbench {
                         if let Load::Opening { sample, .. } = &mut this.load {
                             *sample = true;
                         }
+                        this.kept_is_sample();
                     }
                     Err(message) => {
                         this.load = Load::Failed {
                             name: "the sample".into(),
                             message: message.into(),
-                            engine_stopped: false,
                         };
                     }
                 }
@@ -978,9 +976,9 @@ impl Workbench {
     /// A drop or a pick is never the sample, whatever it replaced: the
     /// sample's download marks its own hold as the sample once `open` returns
     /// (`open_sample`), as it marks a real open.
-    fn hold(&mut self, held: Held, window: &mut Window, cx: &mut Context<Self>) {
+    fn hold(&mut self, held: Held, cx: &mut Context<Self>) {
         let name = held.name();
-        self.close_current(window, cx);
+        self.replace_current(cx);
         self.held = Some(held);
         self.load = Load::Opening {
             name,
@@ -995,9 +993,10 @@ impl Workbench {
 
     /// Stops whatever is loading or showing, so a new file can take over.
     #[cfg(target_family = "wasm")]
-    fn close_current(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn close_current(&mut self, cx: &mut Context<Self>) {
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         self.held = None;
+        self.stop_reopening(&engine);
         match std::mem::replace(&mut self.load, Load::Idle) {
             Load::Opening { sent, csv, .. } => {
                 // The task is dropped with the state; its sent queries go on
@@ -1085,15 +1084,18 @@ impl Workbench {
 
         if !engine_ready(cx) {
             let held = Held::Parquet {
-                name,
+                name: name.clone(),
                 sql_name,
-                source,
+                source: source.clone(),
                 started_at,
             };
-            self.hold(held, window, cx);
+            self.hold(held, cx);
+            self.keep_parquet(name, source, cx);
             return;
         }
-        self.close_current(window, cx);
+        self.replace_current(cx);
+        // Kept from here, to be opened again if the engine stops.
+        self.keep_parquet(name.clone(), source.clone(), cx);
         // Names its view's tables: a later open has another.
         let open = self.opens;
         self.file_open = open;
@@ -1114,6 +1116,11 @@ impl Workbench {
                 })
                 .await;
                 let _ = this.update_in(cx, |this, window, cx| {
+                    // The engine stopped under it: the recovery's to say.
+                    if result.is_err() && this.engine_went_down(cx) {
+                        cx.notify();
+                        return;
+                    }
                     let sample = this.load.opening(true);
                     // The log's next entry is the file's opening.
                     let opening = this.log.next_id();
@@ -1138,6 +1145,7 @@ impl Workbench {
                                 view = view.unsortable(why);
                             }
                             this.mark_shown = Some(marks);
+                            this.first_open_ended();
                             this.read_counter = read_counter;
                             this.parquet_source = Some((sql_name.clone(), kept));
                             let table = cx.new(|cx| {
@@ -1182,10 +1190,6 @@ impl Workbench {
                             marks.fail(started_at, cx);
                             Load::Failed {
                                 name,
-                                engine_stopped: matches!(
-                                    error,
-                                    seiza_duckdb::EngineError::Stopped(_)
-                                ),
                                 message: error.to_string().into(),
                             }
                         }
@@ -1225,15 +1229,18 @@ impl Workbench {
 
         if !engine_ready(cx) {
             let held = Held::Csv {
-                name,
-                file,
+                name: name.clone(),
+                file: file.clone(),
                 open,
                 started_at,
             };
-            self.hold(held, window, cx);
+            self.hold(held, cx);
+            self.keep_csv(name, file, cx);
             return;
         }
-        self.close_current(window, cx);
+        self.replace_current(cx);
+        // Kept from here, to be read again if the engine stops.
+        self.keep_csv(name.clone(), file.clone(), cx);
         let marks = FILE_MARKS;
         self.opened_at = started_at;
         seiza::marks::mark_at(marks.start, started_at);
@@ -1262,12 +1269,17 @@ impl Workbench {
                     _ if stop.stopped() => false,
                     Err(error) => {
                         let _ = this.update(cx, |this, cx| {
+                            // The engine stopped under it: the recovery's
+                            // to say.
+                            if this.engine_went_down(cx) {
+                                cx.notify();
+                                return;
+                            }
                             this.notice = None;
                             marks.fail(started_at, cx);
                             seiza::perf::set_metric(cx, CSV_LOAD_METRIC, "failed");
                             this.load = Load::Failed {
                                 name,
-                                engine_stopped: matches!(error, EngineError::Stopped(_)),
                                 message: error.to_string().into(),
                             };
                             cx.notify();
@@ -1394,6 +1406,7 @@ impl Workbench {
             load.state = IngestState::Done;
             load.finished_at = Some(seiza::marks::now());
             table.update(cx, |table, _| crate::table::finish(table));
+            self.first_open_ended();
         }
         self.mark_shown = Some(marks);
         self.load = Load::Open {
@@ -1418,6 +1431,14 @@ impl Workbench {
         next: Option<Result<crate::csv::Chunk, seiza_duckdb::EngineError>>,
         cx: &mut Context<Self>,
     ) {
+        // The engine stopped under its read: the recovery's to say, never
+        // a read that stopped by itself.
+        if matches!(next, Some(Err(_))) && self.engine_went_down(cx) {
+            return;
+        }
+        if !matches!(next, Some(Ok(_))) {
+            self.first_open_ended();
+        }
         let Load::Open {
             summary,
             table,
@@ -2125,7 +2146,9 @@ impl Workbench {
         let shown = matches!(&self.load, Load::Open { table: shown, .. } if *shown == table);
         let engine_up = !cx
             .try_global::<EngineStatus>()
-            .is_some_and(EngineStatus::is_down);
+            .is_some_and(EngineStatus::is_down)
+            && !cx.global::<seiza_duckdb::Engine>().is_down()
+            && !self.recovering.mending();
         if !shown || !engine_up || !table.read(cx).has_failed_reads() {
             return;
         }
@@ -2333,6 +2356,10 @@ impl Workbench {
             engine: EngineView::of(&cx.try_global::<EngineStatus>().cloned().unwrap_or_default())
                 .state,
             status: status.as_ref().map(|line| line.text.as_str()),
+            #[cfg(target_family = "wasm")]
+            recovery: self.recovering.state_name(),
+            #[cfg(not(target_family = "wasm"))]
+            recovery: "running",
         });
     }
 
@@ -2342,27 +2369,27 @@ impl Workbench {
     fn message(&self, cx: &App) -> Option<Line> {
         let engine = cx.try_global::<EngineStatus>().cloned().unwrap_or_default();
         let line = |text: String, error: bool| Some(Line { text, error });
+        // The file that closed with the engine, until another is chosen;
+        // and while its recovery is offered or under way, nothing here:
+        // the shown view's haze says it (`recovery_view`).
+        #[cfg(target_family = "wasm")]
+        {
+            if !matches!(engine, EngineStatus::Failed(_))
+                && matches!(self.load, Load::Idle)
+                && let Some(closed) = self.closed_line()
+            {
+                return Some(closed);
+            }
+            if self.recovering.mending() && matches!(self.load, Load::Open { .. }) {
+                return None;
+            }
+        }
         match (&engine, &self.load, &self.notice) {
             (EngineStatus::Failed(message), _, _) => line(
                 // WebKit's import error ends in a period of its own.
                 format!(
                     "The engine didn't load: {}. Retry loads it again.",
                     message.trim_end_matches('.')
-                ),
-                true,
-            ),
-            (
-                EngineStatus::Stopped(_),
-                Load::Failed {
-                    name,
-                    engine_stopped: true,
-                    ..
-                },
-                _,
-            ) => line(
-                format!(
-                    "The engine stopped while {name} was open, and the file closed with it. \
-                     Retry starts a new engine; then open the file again."
                 ),
                 true,
             ),
@@ -2491,7 +2518,14 @@ impl Workbench {
         };
         let panel = self.panel();
         FrameView {
+            #[cfg(target_family = "wasm")]
+            engine: self.engine_view(&engine),
+            #[cfg(not(target_family = "wasm"))]
             engine: EngineView::of(&engine),
+            #[cfg(target_family = "wasm")]
+            recovery: self.recovery_view(),
+            #[cfg(not(target_family = "wasm"))]
+            recovery: None,
             file,
             busy,
             message: self.message(cx),
@@ -2544,6 +2578,11 @@ impl Workbench {
                     tools.failed = self
                         .views()
                         .is_some_and(|views| views.shown().payload.failed.is_some());
+                    tools.waiting = machine.is_some_and(crate::rows::Machine::down);
+                    #[cfg(target_family = "wasm")]
+                    {
+                        tools.rest = self.rest_view();
+                    }
                     tools
                 }
                 _ => crate::frame::Tools::default(),
@@ -2829,6 +2868,14 @@ impl Workbench {
         }
         // Every answer the command gives is given before it returns.
         self.asking = ask;
+        // A view whose rows aren't back takes no step: refused whole, in
+        // the notice's line, and the bar told.
+        if self.refused_down(cx) {
+            let refused = crate::recovery::words::REFUSED.to_owned();
+            self.say("refused", refused, Vec::new(), false, cx);
+            self.asking = 0;
+            return;
+        }
         if origin == Origin::Click
             && self
                 .notice
@@ -3513,6 +3560,11 @@ impl Workbench {
         use crate::profile::Waiting;
         use crate::table::Source;
 
+        // Nothing reads an engine that is down, or a file that isn't back.
+        #[cfg(target_family = "wasm")]
+        if self.recovering.mending() {
+            return;
+        }
         // What a query out waits behind, if it's the workbench's own: read
         // every render, by `facts`.
         self.profiling.set_foreground(match &self.load {
@@ -3745,8 +3797,10 @@ fn outlives_switch(
     view: Option<crate::views::ViewId>,
     shown: crate::views::ViewId,
 ) -> bool {
-    !(matches!(about, About::Refused | About::Back | About::NoRows)
-        && view.is_some_and(|view| view != shown))
+    !(matches!(
+        about,
+        About::Refused | About::Back | About::NoRows | About::Down
+    ) && view.is_some_and(|view| view != shown))
 }
 
 #[cfg(test)]
