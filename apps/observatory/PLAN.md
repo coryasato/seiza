@@ -119,7 +119,9 @@ Not milestones. Each starts with research.
 
 Found and not yet fixed; each gets a session of its own (a fix in the part that owns the code, or a part of its own).
 
-None open.
+- **Two of `tail.ts`'s checks fail under load, by their own timing, not the contenders'** (found 2026-12-05, `just observatory check` at a load average of 5–6; each passed when `tail.ts` ran alone again). A code change, so it goes through `/code-review`; `just observatory fixtures` (the clock's fixture) and `tail` run after it.
+  - **The clock's drift** ("a clock message 75.55 rows off the rate between stamps", GPUI's side; the limit is 2 rows, passing runs read 0.9–1.3): `contenders/tail/worker.ts`'s `tick` counts the rows at one `performance.now()` and `post` stamps the message with a second, so a stall between the two reads (7.6 ms at the 10k stop) reads as drift. Stamp the message with the `now` the clock counted to.
+  - **A pause at the fill** ("1 rows held, 9885 after", want 0, GPUI's side): the script pauses after `contender:filled`, and GPUI starts the clock's worker only once the file is fetched and registered, so a late `evaluate` reaches the worker just after it started (1 row is 0.1 ms at 10k rows/s; an unpaused clock would hold ~15,000). Pause before the clock can start (an init script, or a `?measure` parameter the host reads at the start), or hold the count from the pause's own report rather than from 0.
 
 ## Open questions
 
