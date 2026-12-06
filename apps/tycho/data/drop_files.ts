@@ -37,8 +37,8 @@
 // round (long, huge, tiny, negative), FLOAT, and DECIMAL(38,0) and (38,10).
 //
 // Groupings: groupings.parquet, 30,000,000 generated rows for a grouping's
-// memory (`perf/groupings.ts`; the plan in the root
-// docs/research/tycho-engine-recovery.md, section 6). A column for each
+// memory (`perf/groupings.ts`; the plan in docs/milestones.md, "When
+// DuckDB runs out", the warning's measurement). A column for each
 // level of groups (1, 2, 5, 10, 20, and 30 million) in each key's width:
 // `g<n>m_int` a BIGINT, `g<n>m_t16` 16 hex characters, `g<n>m_t64` 64. A
 // row's level-n key is p mod n million, where p is the row's place in a

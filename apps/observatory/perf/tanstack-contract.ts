@@ -977,10 +977,12 @@ async function wideContract(): Promise<void> {
       await page.mouse.click(...cellAt(measuredLayout!, 4, jan1 + 2));
       await page.keyboard.up('Shift');
       await page.keyboard.press('ControlOrMeta+KeyC');
-      const pasted = await page
-        .waitForFunction(() => navigator.clipboard.readText().then((text) => text || false), null, { timeout: 10_000, polling: 100 })
-        .then((handle) => handle.jsonValue() as Promise<string>)
-        .catch(() => '');
+      // Polled from here: `waitForFunction` takes a Promise as truthy and
+      // never waits for the text.
+      let pasted = '';
+      for (const until = Date.now() + 10_000; !pasted && Date.now() < until; await page.waitForTimeout(100)) {
+        pasted = await page.evaluate(() => navigator.clipboard.readText());
+      }
       check(pasted.split('\n').length === 4 && pasted.split('\n').every((line) => line.split('\t').length === 3), `wide without ?measure: a block's Cmd+C wrote ${JSON.stringify(pasted.slice(0, 80))}, not its 4 × 3 cells`);
       await page.keyboard.press('ControlOrMeta+KeyA');
       await page.keyboard.press('ControlOrMeta+KeyC');

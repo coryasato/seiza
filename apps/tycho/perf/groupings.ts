@@ -1,7 +1,7 @@
 // A grouping's memory: where a grouping runs out of DuckDB's memory, by its
 // groups, its summaries, its keys' width, and the memory already held. The
-// measurement a grouping's warning is decided from (the plan, the root
-// docs/research/tycho-engine-recovery.md, section 6). By hand, in Chromium,
+// measurement a grouping's warning was decided from (the plan and its runs:
+// docs/milestones.md, "When DuckDB runs out", the warning's measurement). By hand, in Chromium,
 // on `data/drop/groupings.parquet` (`just tycho drop-files groupings`). It
 // judges nothing: it prints each run's outcome and peak, and the verdict is
 // read from them.

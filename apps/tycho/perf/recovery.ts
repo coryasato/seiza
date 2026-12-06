@@ -39,6 +39,11 @@
 //    focus, a step refused before and after the press, the read's bar),
 //    `close` (the offer's Close the file), `rests` (a rebuild stopped, Try
 //    again), `restart` (asked once in place, Cancel, the visitor's entry),
+//    `restarted` (Restart pressed by the gate as a build is sent: nothing
+//    failed, the build asked again), `wedge` (DuckDB's worker spun
+//    forever: the silence line, and Restart cures it), `refused` (a
+//    rebuild refused at its admission, `?peak_line_mib` lowered mid-run:
+//    it rests saying why, and Try again builds it once there's room),
 //    `silence` (a task long unanswered, the line lowered by
 //    `?unanswered_ms`), `firstread` (a CSV stopped in its first read), and
 //    `changed` (a file rewritten on disk, chosen again in the dialog).
@@ -47,17 +52,19 @@
 // how long it is back after a stop (from the offer's press where it asks),
 // for the line between quick and slow. Printed, never judged.
 //
-// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,starting,opening,restoring,drawn,slow,close,rests,restart,silence,firstread,changed] [--browsers chromium,firefox,webkit] [--time file,…]
+// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,starting,opening,restoring,drawn,slow,close,rests,restart,restarted,wedge,refused,silence,firstread,changed] [--browsers chromium,firefox,webkit] [--time file,…]
 
 import { copyFileSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium, firefox, webkit, type BrowserType, type Page } from '@playwright/test';
+import { chromium, firefox, webkit, type BrowserType, type ConsoleMessage, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 
 const DATA = join(import.meta.dirname, '../data');
-/** Slow to open (5 to 11 s): recovery asks before reading it again.
- *  Gitignored: `just tycho drop-files fixtures/asteroids.csv` builds it. */
+/** Slow to open, so recovery asks before reading it again: 5 to 30 s in
+ *  Chromium, but about 3 s in Firefox and WebKit, at the line, so a check
+ *  that needs it slow opens it with `openSlow`. Gitignored: `just tycho
+ *  drop-files fixtures/asteroids.csv` builds it. */
 const SLOW_CSV = join(DATA, 'fixtures/asteroids.csv');
 const NEEDS_SLOW_CSV = ['slow', 'close', 'rests', 'silence', 'firstread'];
 
@@ -81,8 +88,22 @@ if (stray.length) {
 const TIMEOUT = 60_000;
 const STEP = 15_000;
 const MOD = 'ControlOrMeta';
-/** What the page logs because the check stopped the engine on purpose. */
-const EXPECTED_ERRORS = /test: the worker stopped|DuckDB's worker was stopped|^ErrorEvent$|EngineStopped|the engine stopped/;
+/** What the page logs because the check stopped the engine on purpose.
+ *  DuckDB-Wasm logs the worker's `ErrorEvent` itself: Chromium's text for
+ *  it is "ErrorEvent", Firefox's "JSHandle@object", which `said` names by
+ *  its constructor. WebKit logs its refusal of a file changed on disk
+ *  (`changed`) as a resource that failed to load. */
+const EXPECTED_ERRORS = /test: the worker stopped|DuckDB's worker was stopped|^ErrorEvent$|EngineStopped|the engine stopped|WebKitBlobResource error 1/;
+
+/** A console error's text; an object Firefox prints as "JSHandle@…" is
+ *  named by its constructor, read while the page is still there. */
+function said(message: ConsoleMessage): string | Promise<string> {
+  const text = message.text();
+  if (!text.startsWith('JSHandle@')) return text;
+  return Promise.all(message.args().map((arg) => arg.evaluate((value) => (value as object | null)?.constructor?.name ?? String(value))))
+    .then((names) => names.join(' '))
+    .catch(() => text);
+}
 
 interface Outcome {
   what: string;
@@ -114,6 +135,11 @@ type CheckGlobal = {
   __checkWorkers?: Worker[];
   __checkSteps?: string[];
   __checkStopAt?: string | null;
+  /** The step at which the gate presses the Restart ask's Restart, once. */
+  __checkPressAt?: string | null;
+  /** Set by `openSlow`: the next file registration is held back. */
+  __checkHoldRegister?: boolean;
+  __tychoBridge?: { registerFile: (name: string, source: File | string) => Promise<unknown> };
 };
 
 /** Before the page's scripts: keeps each `Worker`, and sets the gate. */
@@ -129,8 +155,33 @@ function instrument() {
       g.__checkWorkers!.push(this);
     }
   };
+  // `?bench`'s bridge, wrapped as it's set: `openSlow` holds one
+  // registration back, so a first open is past the line between quick and
+  // slow in every browser.
+  let bridge: CheckGlobal['__tychoBridge'];
+  Object.defineProperty(globalThis, '__tychoBridge', {
+    configurable: true,
+    get: () => bridge,
+    set(given: NonNullable<CheckGlobal['__tychoBridge']>) {
+      const { registerFile } = given;
+      given.registerFile = async (name, source) => {
+        if (g.__checkHoldRegister) {
+          g.__checkHoldRegister = false;
+          // Past `recovery::SLOW_OPEN_MS` (3 s) by itself.
+          await new Promise((resolve) => setTimeout(resolve, 3_500));
+        }
+        return registerFile.call(given, name, source);
+      };
+      bridge = given;
+    },
+  });
   g.__tychoGate = (step) => {
     g.__checkSteps!.push(step);
+    if (step === g.__checkPressAt) {
+      g.__checkPressAt = null;
+      g.__checkSteps!.push('press');
+      document.querySelector<HTMLElement>('[data-restart-ask] [data-action=restart-engine]')?.click();
+    }
     if (step === g.__checkStopAt) {
       g.__checkStopAt = null;
       g.__tychoStopEngine!();
@@ -324,6 +375,13 @@ const focus = (page: Page) =>
 
 const statusText = (page: Page) => page.locator('footer [role=status]').first().innerText();
 
+/** The slow CSV, opened past the line between quick and slow whatever the
+ *  browser: its first registration held back (`instrument`). */
+async function openSlow(page: Page): Promise<number> {
+  await page.evaluate(() => ((globalThis as CheckGlobal).__checkHoldRegister = true));
+  return openFile(page, SLOW_CSV);
+}
+
 async function openFile(page: Page, file: string): Promise<number> {
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
   const at = Date.now();
@@ -403,7 +461,7 @@ async function drawn(page: Page, check: Check): Promise<void> {
  *  press, the read with its bar, a step refused while it reads, and the
  *  notice after (3, 4, 2). */
 async function slow(page: Page, check: Check): Promise<void> {
-  await openFile(page, SLOW_CSV);
+  await openSlow(page);
   await command(page, 'filter diameter > 10');
   await idle(page);
   await stopWorker(page);
@@ -436,7 +494,7 @@ async function slow(page: Page, check: Check): Promise<void> {
 
 /** The offer's "Close the file": the first screen, DuckDB started. */
 async function closeOffered(page: Page, check: Check): Promise<void> {
-  await openFile(page, SLOW_CSV);
+  await openSlow(page);
   await stopWorker(page);
   await waitProbe(page, "w.recovery === 'stopped'", STEP);
   await page.click('[data-task-haze] [data-action=close-file]');
@@ -448,7 +506,7 @@ async function closeOffered(page: Page, check: Check): Promise<void> {
 /** A view whose rebuild is stopped: it rests, says so, and Try again
  *  builds it (6, 7). */
 async function rests(page: Page, check: Check): Promise<void> {
-  await openFile(page, SLOW_CSV);
+  await openSlow(page);
   // Most of its 1.5 million rows, sorted by text in the second view: a
   // rebuild long enough to stop.
   await command(page, 'filter H > 0');
@@ -504,12 +562,98 @@ async function restart(page: Page, check: Check): Promise<void> {
   check("the log's entry is the visitor's", /^Restarted DuckDB\s*gcat\.parquet opened again\s*click/.test(mark), mark);
 }
 
+/** "Restart DuckDB" pressed with a build out (15): the gate presses the
+ *  ask's Restart as the sort's build is sent. Nothing is blamed: the sort
+ *  is asked again as its view is built, and the log says the visitor
+ *  restarted. */
+async function restarted(page: Page, check: Check): Promise<void> {
+  const before = await openFiltered(page);
+  await page.getByRole('tab', { name: 'Engine' }).click();
+  await page.click('[data-restart-button]');
+  await page.evaluate(() => ((globalThis as CheckGlobal).__checkPressAt = 'build'));
+  await command(page, 'sort launch_date desc');
+  await waitProbe(page, "w.recovery !== 'running'", STEP);
+  await recovered(page);
+  const carried = await steps(page);
+  check('Restart was pressed with the build out', carried.includes('press') && carried.indexOf('press') < carried.indexOf('recovered'), carried.join(' → '));
+  await asItWas(page, check, before);
+  const view = await page.evaluate(() => (globalThis as CheckGlobal).__tychoView ?? null);
+  check('the sort is asked again, not failed: the view is sorted', !!view?.sort, JSON.stringify(view?.sort ?? null));
+  await page.getByRole('tab', { name: 'Log' }).click();
+  const after = await entries(page);
+  const failed = after.filter((entry) => /Couldn't/.test(entry));
+  check('no step failed for it', failed.length === 0, failed.join(' | ') || 'none');
+  check("the log's entry is the visitor's", /^Restarted DuckDB/.test(after.at(-1) ?? ''), after.at(-1) ?? '');
+  const w = await probe(page);
+  check('the notice says it started again', w?.notice === 'DuckDB started again.', String(w?.notice));
+}
+
+/** A wedge (13): DuckDB's worker spins and never answers. Nothing restarts
+ *  by itself; the Engine tab says the task has gone unanswered (the line
+ *  lowered to a second by `?unanswered_ms`), and Restart cures it. */
+async function wedge(page: Page, check: Check): Promise<void> {
+  const before = await openFiltered(page);
+  await page.getByRole('tab', { name: 'Engine' }).click();
+  const worker = page.workers().find((worker) => worker.url().startsWith('blob:'));
+  if (!worker) throw new Error(`no DuckDB worker among ${page.workers().length}`);
+  // Never answers: the evaluation is left pending, and ends with the worker.
+  void worker.evaluate(() => {
+    for (;;) {
+      /* spin */
+    }
+  }).catch(() => null);
+  await command(page, 'sort launch_date desc');
+  const line = await page.waitForSelector('[data-unanswered]', { timeout: STEP }).then((at) => at.innerText()).catch(() => '');
+  check('the tab says the task has gone unanswered', /^The sort by launch_date has had no answer for \d+ s\./.test(line.trim()), line.trim() || 'no line');
+  check('nothing restarts by itself', (await probe(page))?.recovery === 'running', String((await probe(page))?.recovery));
+  await page.click('[data-restart-button]');
+  await page.locator('[data-restart-ask] [data-action=restart-engine]').click();
+  await waitProbe(page, "w.recovery !== 'running'", STEP);
+  await recovered(page);
+  await asItWas(page, check, before);
+  const view = await page.evaluate(() => (globalThis as CheckGlobal).__tychoView ?? null);
+  check('the sort that never answered is asked again: the view is sorted', !!view?.sort, JSON.stringify(view?.sort ?? null));
+  check('the silence line goes', (await page.locator('[data-unanswered]').count()) === 0, 'gone');
+}
+
+/** A rebuild refused at its admission (7): after the restart the peak's
+ *  line is lowered under any build (`?peak_line_mib`, read at each
+ *  admission), so a view shown since can't be built again. It rests,
+ *  saying why, with Try again, which builds it once the line is back. */
+async function refused(page: Page, check: Check): Promise<void> {
+  await openFiltered(page);
+  await twoViews(page, 'sort launch_date');
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
+  await recovered(page);
+  const line = (mib: string | null) =>
+    page.evaluate((mib) => {
+      const at = new URL(location.href);
+      if (mib) at.searchParams.set('peak_line_mib', mib);
+      else at.searchParams.delete('peak_line_mib');
+      history.replaceState(null, '', at);
+    }, mib);
+  await line('1');
+  await showView(page, 1);
+  await page.waitForSelector('[data-task-haze=rest]', { timeout: STEP }).catch(() => null);
+  const rest = await haze(page);
+  check("a refused rebuild rests, as an alert, saying why, with Try again", rest?.role === 'alert' && /^All rows 2 couldn't be built again Try again [A-Z].+\. Its filter and its sort are kept\.$/.test(rest.text), JSON.stringify(rest));
+  check('Try again takes the focus', (await focus(page)) === 'try-again', await focus(page));
+  const count = await page.locator('#toolbar [data-count]').innerText();
+  check('the count says "Not rebuilt"', count === 'Not rebuilt', count);
+  await line(null);
+  await page.click('[data-action=try-again]');
+  await page
+    .waitForFunction(() => !(globalThis as CheckGlobal).__tychoViews!.views.some((view) => view.waiting), null, { timeout: TIMEOUT })
+    .catch(() => null);
+  await idle(page);
+  const waiting = await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.views.filter((view) => view.waiting).map((view) => view.name));
+  check('Try again builds it once there is room', !waiting.includes('All rows 2') && (await haze(page)) === null, waiting.join(', ') || 'none waits');
+}
+
 /** A task long unanswered is said over Restart DuckDB (13): the line
  *  lowered to a second by `?unanswered_ms`. */
 async function silence(page: Page, check: Check): Promise<void> {
-  const lowered = new URL(url.href);
-  lowered.searchParams.set('unanswered_ms', '1000');
-  await page.goto(lowered.href);
   await openFile(page, SLOW_CSV);
   await page.click('[data-action=log]').catch(() => {});
   await page.getByRole('tab', { name: 'Engine' }).click();
@@ -579,7 +723,9 @@ async function timeReloads(page: Page, file: string): Promise<string> {
   return `${file.split('/').at(-1)}: first open ${(first / 1000).toFixed(1)} s, back after the stop${asked ? ' (asked, from the press)' : ''} ${(back / 1000).toFixed(1)} s`;
 }
 
-const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void> }[] = [
+/** Each scenario, and what its page's URL adds (one load: a second, while
+ *  the first page's engine loads, logs its aborted fetches in WebKit). */
+const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void>; params?: Record<string, string> }[] = [
   { name: 'rest', run: rest },
   { name: 'build', run: build },
   { name: 'starting', run: second('retry:sent', 'Starting', 'open-file') },
@@ -590,7 +736,10 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'close', run: closeOffered },
   { name: 'rests', run: rests },
   { name: 'restart', run: restart },
-  { name: 'silence', run: silence },
+  { name: 'restarted', run: restarted },
+  { name: 'wedge', run: wedge, params: { unanswered_ms: '1000' } },
+  { name: 'refused', run: refused },
+  { name: 'silence', run: silence, params: { unanswered_ms: '1000' } },
   { name: 'firstread', run: firstRead },
   { name: 'changed', run: changed },
 ];
@@ -626,7 +775,7 @@ for (const name of browsers) {
   try {
     for (const scenario of SCENARIOS.filter((scenario) => !only || only.includes(scenario.name))) {
       const outcomes: Outcome[] = [];
-      const errors: string[] = [];
+      const errors: Array<string | Promise<string>> = [];
       if (NEEDS_SLOW_CSV.includes(scenario.name) && !existsSync(SLOW_CSV)) {
         failures += 1;
         console.log(`${name.padEnd(9)}${scenario.name.padEnd(10)}FAIL  its file: data/fixtures/asteroids.csv is missing; build it with \`just tycho drop-files fixtures/asteroids.csv\``);
@@ -637,17 +786,19 @@ for (const name of browsers) {
         const page = await context.newPage();
         page.on('pageerror', (error) => errors.push(error.message));
         page.on('console', (message) => {
-          if (message.type() === 'error') errors.push(message.text());
+          if (message.type() === 'error') errors.push(said(message));
         });
         await context.addInitScript(instrument);
-        await page.goto(url.href);
+        const at = new URL(url.href);
+        for (const [key, value] of Object.entries(scenario.params ?? {})) at.searchParams.set(key, value);
+        await page.goto(at.href);
         await scenario.run(page, (what, ok, detail) => outcomes.push({ what, ok, detail }));
       } catch (error) {
         outcomes.push({ what: 'the run finished', ok: false, detail: error instanceof Error ? error.message.split('\n').slice(0, 3).join(' / ') : String(error) });
       } finally {
         await context.close();
       }
-      for (const error of errors.filter((error) => !EXPECTED_ERRORS.test(error))) outcomes.push({ what: 'no console error', ok: false, detail: error.split('\n')[0]! });
+      for (const error of (await Promise.all(errors)).filter((error) => !EXPECTED_ERRORS.test(error))) outcomes.push({ what: 'no console error', ok: false, detail: error.split('\n')[0]! });
       for (const outcome of outcomes) {
         if (!outcome.ok) failures += 1;
         console.log(`${name.padEnd(9)}${scenario.name.padEnd(10)}${outcome.ok ? 'ok  ' : 'FAIL'}  ${outcome.what}: ${outcome.detail}`);

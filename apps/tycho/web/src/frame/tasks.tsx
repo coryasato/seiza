@@ -330,8 +330,11 @@ export function TaskHaze({ state }: { state: FrameState }) {
     <div
       data-task-haze={content.key}
       onFocus={() => (focused.current = true)}
+      // Focus that leaves it for nothing is still its own: Safari blurs a
+      // button as it presses it, and the table would never take the keys.
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused.current = false;
+        const to = event.relatedTarget as Node | null;
+        if (to && !event.currentTarget.contains(to)) focused.current = false;
       }}
       className="pointer-events-none relative z-[1] [grid-area:main]"
     >

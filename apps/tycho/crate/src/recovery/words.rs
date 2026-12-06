@@ -364,7 +364,9 @@ pub fn rest(view: &str, why: Option<&str>, kept: Option<&str>) -> Said {
     match why {
         Some(why) => Said {
             label: format!("{view} couldn't be built again"),
-            note: format!("{}.{kept}", why.trim_end_matches('.')),
+            // A refusal's words follow a colon elsewhere ("Couldn't sort:
+            // it needs…"); here they're a sentence of their own.
+            note: format!("{}.{kept}", capitalized(why.trim_end_matches('.'))),
         },
         None => Said {
             label: format!("{view} wasn't built again"),
@@ -564,6 +566,16 @@ mod tests {
         assert_eq!(
             said.note,
             "DuckDB's memory is full. Its filter and its sort are kept."
+        );
+        // The admission's refusal, worded to follow a colon.
+        assert_eq!(
+            rest(
+                "long replies",
+                Some("it needs about 1 MiB of DuckDB's memory while it builds, and none is free."),
+                None,
+            )
+            .note,
+            "It needs about 1 MiB of DuckDB's memory while it builds, and none is free."
         );
         assert_eq!(
             rest("long replies", None, None).label,
