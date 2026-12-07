@@ -619,7 +619,7 @@ impl Log {
         }
         match moved(before, after) {
             Some(Moved::Pin(index)) => {
-                let name = quote(&after.columns()[index].name);
+                let name = after.typed(index);
                 self.step(
                     Some(format!("pin {name}")),
                     format!("Pin {name}"),
@@ -630,7 +630,7 @@ impl Log {
                 );
             }
             Some(Moved::Unpin(index)) => {
-                let name = quote(&after.columns()[index].name);
+                let name = after.typed(index);
                 self.step(
                     Some(format!("unpin {name}")),
                     format!("Unpin {name}"),
@@ -645,6 +645,23 @@ impl Log {
             }
             None => {}
         }
+    }
+
+    /// A pivot's shade switched, its view now `after`: an entry in words,
+    /// as a drag's is.
+    pub fn shaded(&mut self, after: &Controller, at: f64) {
+        let words = match after.shade() {
+            crate::view::Shade::Size => "Shade the cells by their size",
+            crate::view::Shade::None => "Stop shading the cells",
+        };
+        self.step(
+            None,
+            words.into(),
+            Reply::of(after),
+            Origin::Click,
+            at,
+            after.view(),
+        );
     }
 
     /// Where `undo` goes in the shown view: the entry its current one was
@@ -943,7 +960,7 @@ fn hid(before: &Controller, after: &Controller) -> Option<(Option<String>, Strin
                 before.is_hidden(index) != after.is_hidden(index)
                     && after.is_hidden(index) == hidden
             })
-            .map(|&index| quote(&after.columns()[index].name))
+            .map(|&index| after.typed(index))
             .collect()
     };
     let (hidden, shown) = (names(true), names(false));
@@ -980,7 +997,7 @@ fn resized(before: &Controller, after: &Controller) -> Option<usize> {
 
 /// "Widened place to 240 px", from the width drawn before the run.
 fn width_words(view: &Controller, index: usize, from: Option<f32>) -> String {
-    let name = quote(&view.columns()[index].name);
+    let name = view.typed(index);
     match view.width(index) {
         None => format!("Reset {name}'s width"),
         Some(to) => {
@@ -1040,7 +1057,7 @@ fn moved(before: &Controller, after: &Controller) -> Option<Moved> {
             now => format!("Pinned the first {now} columns"),
         }));
     }
-    let name = |index: usize| quote(&after.columns()[index].name);
+    let name = |index: usize| after.typed(index);
     // Of two blocks that tell the move alike (two columns swapped), the
     // one whose column crossed the run's edge was dragged.
     let crossed = |&(place, length): &(usize, usize)| {
@@ -1134,7 +1151,7 @@ fn sort_words(
     match sort {
         Some((index, direction)) => {
             let column = &view.columns()[index];
-            let name = quote(&column.name);
+            let name = view.typed(index);
             (
                 format!("sort {name} {}", direction.as_str()),
                 format!(

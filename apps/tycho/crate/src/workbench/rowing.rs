@@ -350,8 +350,7 @@ impl Workbench {
         let Some((_, controller)) = parts(&self.load, view) else {
             return Ok(None);
         };
-        let own =
-            crate::filter::where_sql(filters, controller.columns()).map_err(|(_, why)| why)?;
+        let own = controller.condition(filters).map_err(|(_, why)| why)?;
         let Some(Of::AllRows {
             grouping,
             filters: grouped,
@@ -972,5 +971,45 @@ impl Workbench {
             cx.notify();
         }
         self.drawn = super::drawn_widths(table, cx);
+    }
+}
+
+impl Workbench {
+    /// The shown pivot's cells shaded by their size, or not (the view's
+    /// switch, `view::Shade`): its pages answer no fill from the next
+    /// frame, its columns as they were, and the log has an entry in
+    /// words, which `undo` takes back. Nothing in a view that isn't a
+    /// pivot's, or while DuckDB is down (said, as a drag then is).
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn set_shade(&mut self, on: bool, cx: &mut Context<Self>) {
+        use crate::view::Shade;
+
+        let down = self.shown_machine().is_some_and(Machine::down);
+        let Load::Open {
+            table, view, views, ..
+        } = &mut self.load
+        else {
+            return;
+        };
+        let shade = if on { Shade::Size } else { Shade::None };
+        if view.spread_from().is_none() || view.shade() == shade {
+            return;
+        }
+        if down {
+            self.refused_down(cx);
+            return;
+        }
+        let id = views.current();
+        view.set_shade(shade);
+        let calls = view.calls();
+        let table = table.clone();
+        table.update(cx, |table, cx| calls.arrange(false, table, cx));
+        self.log.shaded(view, crate::log::now());
+        let rows = Rows::of(&view.view());
+        if let Some(entry) = self.log.current_id() {
+            self.rows_event(id, Event::Step { entry, rows }, cx);
+        }
+        self.publish_view();
+        cx.notify();
     }
 }

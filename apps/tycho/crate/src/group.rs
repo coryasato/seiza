@@ -151,6 +151,160 @@ impl fmt::Display for Period {
     }
 }
 
+impl Period {
+    /// A value of this period (its start date as DuckDB writes a `DATE`,
+    /// `2025-03-01`, or a weekday's or an hour's number) as it's drawn:
+    /// `2025`, `2025 Q1`, `2025-03`, `2025-W09` (ISO 8601's week and
+    /// week-year); a day, a weekday, or an hour as written. **The table's
+    /// own text for the same date** (`seiza_tall_table::DateFormat`, which
+    /// a period key's column draws through; tested against it,
+    /// `view::tests`), so a pivot's period headers read as a grouped
+    /// view's period keys do. A text that doesn't read as a date is drawn
+    /// as written, never as a wrong period.
+    pub fn label(self, text: &str) -> String {
+        let written = || text.to_owned();
+        if matches!(self, Period::Day | Period::Weekday | Period::Hour) {
+            return written();
+        }
+        let Some(date) = Date::read(text) else {
+            return written();
+        };
+        let bc = |on: bool| if on { " (BC)" } else { "" };
+        let year = date.year_text;
+        match self {
+            Period::Year => format!("{year}{}", bc(date.bc)),
+            Period::Quarter => format!("{year} Q{}{}", (date.month - 1) / 3 + 1, bc(date.bc)),
+            Period::Month => format!("{year}-{:02}{}", date.month, bc(date.bc)),
+            Period::Week => {
+                let (week_year, week) = date.iso_week();
+                // The week-year as the date's own year is written, where
+                // it is it; else four digits after any sign, counted BC
+                // from a BC date while it's before AD 1.
+                let (week_year, in_bc) = if week_year == date.year {
+                    (year.to_owned(), date.bc)
+                } else if date.bc && week_year < 1 {
+                    (format!("{:04}", 1 - week_year), true)
+                } else {
+                    let sign = if week_year < 0 { "-" } else { "" };
+                    (format!("{sign}{:04}", week_year.unsigned_abs()), false)
+                };
+                format!("{week_year}-W{week:02}{}", bc(in_bc))
+            }
+            Period::Day | Period::Weekday | Period::Hour => written(),
+        }
+    }
+}
+
+/// A `DATE` as DuckDB writes it, read strictly: a year (an optional `-`
+/// and four digits or more), `-MM-DD` within the proleptic Gregorian
+/// calendar, and DuckDB's ` (BC)` after it (its year counted from 1 BC).
+struct Date<'a> {
+    year_text: &'a str,
+    /// Astronomical: 1 BC is 0.
+    year: i64,
+    month: u32,
+    day: u32,
+    bc: bool,
+}
+
+impl<'a> Date<'a> {
+    fn read(text: &'a str) -> Option<Self> {
+        let (date, bc) = match text.strip_suffix(" (BC)") {
+            Some(date) => (date, true),
+            None => (text, false),
+        };
+        let sign = usize::from(date.starts_with('-'));
+        let digits = date[sign..].bytes().take_while(u8::is_ascii_digit).count();
+        let year_end = sign + digits;
+        if digits < 4 || year_end > 10 {
+            return None;
+        }
+        let year_text = &date[..year_end];
+        let written: i64 = year_text.parse().ok()?;
+        let rest = &date.as_bytes()[year_end..];
+        let two = |bytes: &[u8]| match bytes {
+            [a, b] if a.is_ascii_digit() && b.is_ascii_digit() => {
+                Some(u32::from(a - b'0') * 10 + u32::from(b - b'0'))
+            }
+            _ => None,
+        };
+        if rest.len() != 6 || rest[0] != b'-' || rest[3] != b'-' {
+            return None;
+        }
+        let (month, day) = (two(&rest[1..3])?, two(&rest[4..6])?);
+        let year = if bc {
+            if sign == 1 || written < 1 {
+                return None;
+            }
+            1 - written
+        } else {
+            written
+        };
+        if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+            return None;
+        }
+        Some(Self {
+            year_text,
+            year,
+            month,
+            day,
+            bc,
+        })
+    }
+
+    /// Its ISO week-year (astronomical) and week: its Thursday's year,
+    /// and that Thursday's week of it.
+    fn iso_week(&self) -> (i64, u32) {
+        let days = days_from_civil(self.year, self.month, self.day);
+        // 1970-01-01 was a Thursday: Monday is 1.
+        let weekday = (days + 3).rem_euclid(7) + 1;
+        let ordinal = days - days_from_civil(self.year, 1, 1) + 1;
+        let week = (ordinal - weekday + 10) / 7;
+        let weeks_in = |year: i64| {
+            // 53 where January 1 is a Thursday, or a leap year's a Wednesday.
+            let first = (days_from_civil(year, 1, 1) + 3).rem_euclid(7) + 1;
+            if first == 4 || (first == 3 && leap(year)) {
+                53
+            } else {
+                52
+            }
+        };
+        if week < 1 {
+            (self.year - 1, weeks_in(self.year - 1))
+        } else if week > i64::from(weeks_in(self.year)) {
+            (self.year + 1, 1)
+        } else {
+            (self.year, week as u32)
+        }
+    }
+}
+
+fn leap(year: i64) -> bool {
+    year.rem_euclid(4) == 0 && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0)
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if leap(year) => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
+/// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
+/// `days_from_civil`).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year.rem_euclid(400);
+    let month = i64::from(month);
+    let of_year =
+        (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + i64::from(day) - 1;
+    let of_era_days = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
+    era * 146_097 + of_era_days - 719_468
+}
+
 /// Whether `column` is a timestamp with a time zone.
 fn zoned(column: &ColumnInfo) -> bool {
     column.data_type == "TIMESTAMP WITH TIME ZONE"
@@ -334,6 +488,9 @@ pub enum GroupRefused {
     Filter(String),
     /// A source column named as one of the grouping's own SQL names.
     Reserved(String),
+    /// A pivot's key whose column is named as one of the pivot's fixed
+    /// columns (`NULL`, `Other`): two headers would draw alike.
+    PivotReserved(String),
     /// A pivot's spread column that is one of its keys.
     AcrossKey(String),
     /// A pivot with more than one value.
@@ -366,6 +523,10 @@ impl fmt::Display for GroupRefused {
                     "Its column {name} has a name the grouping keeps for itself."
                 )
             }
+            Self::PivotReserved(name) => write!(
+                f,
+                "Its column {name} has a name the pivot keeps for itself."
+            ),
             Self::AcrossKey(name) => write!(
                 f,
                 "{name} groups the rows already: a pivot spreads another column."
@@ -937,6 +1098,15 @@ impl Grouping {
                 if self.keys.iter().any(|key| key.column == across.column) {
                     return Err(GroupRefused::AcrossKey(across.column.clone()));
                 }
+                // A key headed as NULL's column or "Other"'s is: no two
+                // headers draw alike, and each types back as itself.
+                if let Some(name) = names[..self.keys.len()].iter().find(|name| {
+                    [NULL_LABEL, OTHER_LABEL]
+                        .iter()
+                        .any(|fixed| fixed.eq_ignore_ascii_case(name))
+                }) {
+                    return Err(GroupRefused::PivotReserved(name.clone()));
+                }
                 if let Some(period) = across.period
                     && !period.takes(column)
                 {
@@ -1036,8 +1206,26 @@ impl Grouping {
                 spread.across.period.is_none()
                     && matches!(spread.column.data_type.as_str(), "FLOAT" | "REAL")
             });
+            let period = self.across.as_ref().and_then(|across| across.period);
             for (at, value) in values.iter().enumerate() {
-                labels[first + at] = label(value, &own, float);
+                labels[first + at] = match (period, value) {
+                    // A period's header its period, as a period key's
+                    // cells are drawn; one that reads as a key's or the
+                    // count's header in quotes, as any value's is.
+                    (Some(period), Value::Text(start)) => {
+                        let drawn = period.label(start);
+                        let taken = [NULL_LABEL, OTHER_LABEL]
+                            .into_iter()
+                            .chain(own.iter().map(String::as_str))
+                            .any(|header| header.eq_ignore_ascii_case(&drawn));
+                        if taken {
+                            format!("\"{}\"", drawn.replace('"', "\"\""))
+                        } else {
+                            drawn
+                        }
+                    }
+                    _ => label(value, &own, float),
+                };
             }
             if let Some(other) = labels.get_mut(first + values.len()) {
                 *other = OTHER_LABEL.to_owned();
@@ -1144,6 +1332,22 @@ impl Grouping {
     /// far as a column's kind goes.
     pub fn columns(&self, source: &[ColumnInfo]) -> Result<Vec<ColumnInfo>, GroupRefused> {
         Ok(self.check(source)?.columns)
+    }
+
+    /// A pivot's spread as its view's name and its chip say it: its
+    /// column, its period in brackets, and UTC for a zoned timestamp's
+    /// (`orbit`, `launch_date (year)`, `launch_time (hour, UTC)`), as a
+    /// key's column is named. None for a grouping.
+    pub fn across_name(&self, source: &[ColumnInfo]) -> Option<String> {
+        let across = self.across.as_ref()?;
+        let column = source.iter().find(|column| column.name == across.column);
+        Some(match across.period {
+            Some(period) if column.is_some_and(zoned) => {
+                format!("{} ({period}, UTC)", across.column)
+            }
+            Some(period) => format!("{} ({period})", across.column),
+            None => across.column.clone(),
+        })
     }
 
     /// The grouped table's column of each group's count.
@@ -2732,6 +2936,7 @@ mod tests {
             hidden: false,
             value: value.map(str::to_owned),
             length: 0,
+            shown: None,
         };
         // In the view's order, not the table's: a moved key is still found.
         let row = RowValues {
@@ -3796,5 +4001,93 @@ mod tests {
             }
         }
         println!("{}", serde_json::json!({ "cases": printed }));
+    }
+
+    #[test]
+    fn a_periods_value_is_drawn_as_its_period() {
+        let drawn = |period: Period, text: &str| period.label(text);
+        assert_eq!(drawn(Period::Year, "2025-01-01"), "2025");
+        assert_eq!(drawn(Period::Quarter, "2025-04-01"), "2025 Q2");
+        assert_eq!(drawn(Period::Month, "2025-03-01"), "2025-03");
+        // A week by ISO 8601: Monday 2024-12-30 is in 2025's first week,
+        // and Monday 2020-12-28 in 2020's 53rd.
+        assert_eq!(drawn(Period::Week, "2025-03-10"), "2025-W11");
+        assert_eq!(drawn(Period::Week, "2024-12-30"), "2025-W01");
+        assert_eq!(drawn(Period::Week, "2020-12-28"), "2020-W53");
+        assert_eq!(drawn(Period::Week, "2021-01-04"), "2021-W01");
+        // A year before 1000 keeps its zeros; a BC date its ` (BC)`.
+        assert_eq!(drawn(Period::Year, "0999-01-01"), "0999");
+        assert_eq!(drawn(Period::Month, "0044-03-01 (BC)"), "0044-03 (BC)");
+        assert_eq!(drawn(Period::Quarter, "0044-01-01 (BC)"), "0044 Q1 (BC)");
+        // A day, a weekday, and an hour are drawn as written, and so is
+        // anything that doesn't read as a date.
+        assert_eq!(drawn(Period::Day, "2025-03-14"), "2025-03-14");
+        assert_eq!(drawn(Period::Weekday, "3"), "3");
+        assert_eq!(drawn(Period::Hour, "23"), "23");
+        assert_eq!(drawn(Period::Year, "soon"), "soon");
+        assert_eq!(drawn(Period::Year, "2025-02-30"), "2025-02-30");
+        // A pivot spread by a period labels its columns so, in time
+        // order, the stored value still each period's start.
+        let mut across = Across::new("launch_date", Some(Period::Quarter));
+        across.take(
+            &read(&[("2025-04-01", 9), ("2024-10-01", 4)], 2, 2),
+            &column("launch_date", "DATE"),
+        );
+        let grouping = pivot(vec![Key::column("owner")], across);
+        assert_eq!(
+            grouping.labels(&gcat()).unwrap(),
+            ["owner", "count", "2024 Q4", "2025 Q2", "NULL"]
+        );
+        assert_eq!(
+            serde_json::json!(grouping.across.as_ref().unwrap().values),
+            serde_json::json!(["2024-10-01", "2025-04-01", null])
+        );
+    }
+
+    #[test]
+    fn a_pivots_key_named_as_its_fixed_columns_is_refused() {
+        let source = [
+            column("other", "VARCHAR"),
+            column("Null", "VARCHAR"),
+            column("orbit", "VARCHAR"),
+        ];
+        for key in ["other", "Null"] {
+            let pivot = pivot(vec![Key::column(key)], Across::new("orbit", None));
+            assert_eq!(
+                pivot.columns(&source).unwrap_err().to_string(),
+                format!("Its column {key} has a name the pivot keeps for itself.")
+            );
+        }
+        // Grouped without a spread, or as the spread itself, it's taken.
+        assert!(
+            Grouping::new(vec![Key::column("other")], Vec::new(), Vec::new())
+                .columns(&source)
+                .is_ok()
+        );
+        assert!(
+            pivot(vec![Key::column("orbit")], Across::new("other", None))
+                .columns(&source)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_periods_header_that_reads_as_a_keys_is_quoted_and_a_short_year_is_as_written() {
+        // A key column named `2025`, spread by year: the year's header
+        // is drawn in quotes, as any value that reads as a key's is.
+        let source = [column("2025", "VARCHAR"), column("launch_date", "DATE")];
+        let mut across = Across::new("launch_date", Some(Period::Year));
+        across.take(
+            &read(&[("2025-01-01", 9), ("2024-01-01", 4)], 0, 2),
+            &source[1],
+        );
+        let grouping = pivot(vec![Key::column("2025")], across);
+        assert_eq!(
+            grouping.labels(&source).unwrap(),
+            ["2025", "count", "2024", "\"2025\""]
+        );
+        // A year is four digits or more, whatever its sign.
+        assert_eq!(Period::Year.label("-999-01-01"), "-999-01-01");
+        assert_eq!(Period::Year.label("-0999-01-01"), "-0999");
     }
 }

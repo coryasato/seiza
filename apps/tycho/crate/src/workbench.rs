@@ -2582,6 +2582,7 @@ impl Workbench {
                     let mut tools =
                         crate::frame::Tools::of(view, shown, on_screen.filter(|_| building));
                     tools.counting = machine.is_some_and(crate::rows::Machine::counting);
+                    tools.unbuilt = machine.is_some_and(crate::rows::Machine::unbuilt_down);
                     // An arrow's sort is the controller's from its press.
                     let waiting = machine.is_some_and(crate::rows::Machine::sort_waits);
                     tools.sort = crate::frame::SortFacts::of(view, view.sort(), waiting);
@@ -3370,7 +3371,8 @@ impl Workbench {
         let Load::Open { view, .. } = &self.load else {
             return;
         };
-        let columns = view.columns().to_vec();
+        // Its SQL names the table's own columns.
+        let columns = view.sql_columns().to_vec();
         let filters = view.filters().clone();
         let scan = match self.rows_condition(&filters, cx) {
             Ok(condition) => scan.filtered(condition),
@@ -3623,6 +3625,7 @@ impl Workbench {
             return;
         };
         let columns = view.columns().to_vec();
+        self.profiling.set_sql_names(&columns, &view.sql_columns());
         let source = table.read(cx).delegate().view().query();
         let loading = source.busy().is_some();
         let parquet = match source {

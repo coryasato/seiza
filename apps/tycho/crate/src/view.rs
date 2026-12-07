@@ -63,6 +63,27 @@ pub struct ViewState {
     /// every row of a grouping's groups (`crate::views`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of: Option<Of>,
+    /// How a pivot's cells are shaded: left out while by size, `"none"`
+    /// once switched off. The view's, never its grouping's: it changes no
+    /// SQL (`docs/DECISIONS.md`, "Scope", 2026-12-06).
+    #[serde(default, skip_serializing_if = "Shade::is_size")]
+    pub shade: Shade,
+}
+
+/// How a pivot's cells are shaded. A word, so a later setting is one more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shade {
+    /// One hue, by each cell's size against the largest.
+    #[default]
+    Size,
+    None,
+}
+
+impl Shade {
+    fn is_size(&self) -> bool {
+        *self == Self::Size
+    }
 }
 
 impl ViewState {
@@ -213,6 +234,26 @@ struct Look {
     /// The count's bars, drawn from the cell's right end.
     bar: bool,
     muted: crate::table::Muted,
+    /// A pivot's cell of numbers: filled by its size (`table::Paint`).
+    shade: bool,
+    /// A period key's column: its dates drawn as their period (`2025`,
+    /// `2025 Q1`), the stored value still the period's start.
+    date: Option<seiza_tall_table::DateFormat>,
+}
+
+/// The table's form for a key's period: none for a day (a date's own
+/// text), a weekday, or an hour (numbers).
+fn date_form(period: crate::group::Period) -> Option<seiza_tall_table::DateFormat> {
+    use crate::group::Period;
+    use seiza_tall_table::DateFormat;
+
+    match period {
+        Period::Year => Some(DateFormat::Year),
+        Period::Quarter => Some(DateFormat::Quarter),
+        Period::Month => Some(DateFormat::Month),
+        Period::Week => Some(DateFormat::Week),
+        Period::Day | Period::Weekday | Period::Hour => None,
+    }
 }
 
 impl Look {
@@ -226,6 +267,17 @@ impl Look {
         }
         if self.bar {
             column = column.bar(Bar::new(|theme| tokens(theme).data_bar.into()).zero(1.0));
+        }
+        if let Some(form) = self.date {
+            column = column.date(form);
+        }
+        // Kept while the shade is switched off: the pages then answer no
+        // fill, and the switch gives the table no columns again.
+        if self.shade {
+            column = column.fill(Ramp::new(&[
+                |theme| tokens(theme).shade_low.into(),
+                |theme| tokens(theme).shade_high.into(),
+            ]));
         }
         // One color: a ramp of two of it, and `text` 0 where it applies.
         match self.muted {
@@ -259,6 +311,8 @@ impl Look {
                 format: grouped,
                 bar: true,
                 muted: Muted::Never,
+                shade: false,
+                date: None,
             },
             Shown::Share => Self {
                 format: Some(Format {
@@ -268,6 +322,8 @@ impl Look {
                 }),
                 bar: false,
                 muted: Muted::Always,
+                shade: false,
+                date: None,
             },
             // A pivot's cell draws as its value does.
             Shown::Summary(summary) | Shown::Cell(_, summary) if holds_numbers(info) => Self {
@@ -284,6 +340,9 @@ impl Look {
                 },
                 bar: false,
                 muted: Muted::AtZero,
+                // A value that isn't a number is never shaded.
+                shade: matches!(shown, Shown::Cell(..)),
+                date: None,
             },
             Shown::Summary(_) | Shown::Cell(..) => Self::default(),
         }
@@ -354,17 +413,25 @@ pub struct TableCalls {
     /// By the file's column: the flags `columns` carry, for a table whose
     /// columns aren't set again ([`TableCalls::arrange`]).
     pub hidden: Vec<bool>,
+    /// Whether a pivot's cells are shaded: its pages' to answer
+    /// (`crate::table::Shaded`).
+    pub shade: bool,
+    /// Its table's SQL names, by the file's column
+    /// ([`Controller::sql_columns`]): what a table made from these calls
+    /// asks DuckDB for a column by, never a column's label.
+    pub sql: Vec<String>,
 }
 
 impl TableCalls {
     /// Gives `table` the view: after `set_columns`, which resets the order
     /// and keeps the count as places, the order and the count again. The
     /// columns carry their hidden flags.
-    pub fn apply<D: TallTableDelegate>(
+    pub fn apply<D: TallTableDelegate + crate::table::Shaded>(
         self,
         table: &mut TallTableState<D>,
         cx: &mut Context<TallTableState<D>>,
     ) {
+        table.delegate_mut().set_shade(self.shade);
         table.set_columns(self.columns, cx);
         table.set_order(self.order, cx);
         table.set_pinned(self.pinned, cx);
@@ -375,12 +442,15 @@ impl TableCalls {
     /// ([`Controller::same_columns`]; `set_columns` resets the order and
     /// the table's other per-column state), then the hidden flags, the
     /// order, and the count. A flag the table has already changes nothing.
-    pub fn arrange<D: TallTableDelegate>(
+    pub fn arrange<D: TallTableDelegate + crate::table::Shaded>(
         self,
         columns: bool,
         table: &mut TallTableState<D>,
         cx: &mut Context<TallTableState<D>>,
     ) {
+        if table.delegate_mut().set_shade(self.shade) {
+            cx.notify();
+        }
         if columns {
             table.set_columns(self.columns, cx);
         }
@@ -432,6 +502,11 @@ pub struct Controller {
     unsortable: Option<String>,
     /// What its rows are made of, if not the file's own.
     of: Option<Of>,
+    /// Its table's SQL names, by the file's column, where they aren't the
+    /// names `file` holds: a pivot's spread columns are `c0`, `c1`, … in
+    /// SQL and their labels everywhere else ([`Controller::labeled`]).
+    sql: Option<Vec<String>>,
+    shade: Shade,
 }
 
 impl Controller {
@@ -450,6 +525,112 @@ impl Controller {
             sort: None,
             unsortable: None,
             of: None,
+            sql: None,
+            shade: Shade::Size,
+        }
+    }
+
+    /// The view with its columns named `labels`, in their order: what
+    /// every reader of a name reads from here on (the header, a typed
+    /// line, a chip, the view state), the names it had kept as its
+    /// table's SQL names ([`Controller::sql_columns`],
+    /// [`Controller::condition`]). A pivot's, whose spread columns are
+    /// `c0`, `c1`, … in SQL (`crate::group::Grouping::labels`); nothing
+    /// for labels that are the names already, or not one a column.
+    pub fn labeled(mut self, labels: Vec<String>) -> Self {
+        if labels.len() != self.file.len()
+            || self
+                .file
+                .iter()
+                .zip(&labels)
+                .all(|(info, label)| info.name == *label)
+        {
+            return self;
+        }
+        let mut names = Vec::with_capacity(labels.len());
+        for (info, label) in self.file.iter_mut().zip(labels) {
+            names.push(std::mem::replace(&mut info.name, label));
+        }
+        self.sql = Some(names);
+        self
+    }
+
+    /// Its table's columns under their SQL names: what DuckDB is asked
+    /// for a column by (a sort's copy, find, the profile). The file's own
+    /// for every view but a pivot's.
+    pub fn sql_columns(&self) -> std::borrow::Cow<'_, [ColumnInfo]> {
+        match &self.sql {
+            None => std::borrow::Cow::Borrowed(&self.file),
+            Some(names) => std::borrow::Cow::Owned(
+                self.file
+                    .iter()
+                    .zip(names)
+                    .map(|(info, name)| ColumnInfo::new(name.clone(), info.data_type.clone()))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// `filters` as its table's `WHERE` (`crate::filter::where_sql`), each
+    /// written over its column's SQL name; or the first that can't apply,
+    /// as its column and why.
+    pub fn condition(&self, filters: &Filters) -> Result<Option<String>, (String, String)> {
+        crate::filter::where_sql_as(filters, &self.file, self.sql.as_deref())
+    }
+
+    /// The column named `name`, as a command types it
+    /// ([`Controller::typed`]); a name it hasn't, as the grammar quotes
+    /// any.
+    pub fn typed_named(&self, name: &str) -> String {
+        match self.file.iter().position(|info| info.name == name) {
+            Some(index) => self.typed(index),
+            None => crate::command::quote(name),
+        }
+    }
+
+    /// The place of a pivot's first spread column, by the file's column:
+    /// none for any other view, or a pivot whose values aren't read yet.
+    pub fn spread_from(&self) -> Option<usize> {
+        let Some(Of::Grouping(grouping)) = &self.of else {
+            return None;
+        };
+        let first = grouping.keys.len() + 1;
+        (grouping.across.is_some() && self.file.len() > first).then_some(first)
+    }
+
+    /// Column `index`'s name as a command types it: quoted where the
+    /// grammar needs it. A pivot's spread column by its label: NULL's the
+    /// bare `null`, "Other"'s the bare `other`, and a label drawn in
+    /// quotes (a text that reads as one of Tycho's headers, `"null"`
+    /// among them) as it's drawn; but one whose text is a key's or the
+    /// count's own name, which typed in quotes is that column
+    /// (`crate::command::plan::column_of`), with its quotes quoted
+    /// (`"""count"""`), so every column types back as itself.
+    pub fn typed(&self, index: usize) -> String {
+        use crate::group::{Cell, NULL_LABEL, OTHER_LABEL, Shown};
+
+        let name = &self.file[index].name;
+        let cell = match (&self.of, self.spread_from()) {
+            (Some(Of::Grouping(grouping)), Some(first)) if index >= first => {
+                grouping.shown().get(index).copied()
+            }
+            _ => None,
+        };
+        match cell {
+            Some(Shown::Cell(Cell::Null, _)) => NULL_LABEL.to_lowercase(),
+            Some(Shown::Cell(Cell::Other, _)) => OTHER_LABEL.to_lowercase(),
+            Some(Shown::Cell(Cell::Value(_), _)) if name.starts_with('"') => {
+                let first = self.spread_from().unwrap_or(self.file.len());
+                let own = self.file[..first]
+                    .iter()
+                    .any(|info| crate::command::quoted(&info.name) == *name);
+                if own {
+                    crate::command::quoted(name)
+                } else {
+                    name.clone()
+                }
+            }
+            _ => crate::command::quote(name),
         }
     }
 
@@ -468,8 +649,72 @@ impl Controller {
             && grouping.keys.len() < view.file.len()
         {
             view.sort = Some((grouping.keys.len(), Direction::Desc));
+            // A pivot's keys are pinned, every one, its columns scrolling
+            // past them (Pivot 1); the table pins fewer where they'd take
+            // more than half its width.
+            if grouping.across.is_some() {
+                view.pinned = grouping.keys.len();
+            }
         }
         view
+    }
+
+    /// A pivot's values are read: the view takes its spread columns after
+    /// the keys and the count it opened with, `columns` its table's whole
+    /// (`Grouping::columns`), `labels` their headers (`Grouping::labels`),
+    /// and `grouping` the pivot with its values chosen. What the visitor
+    /// arranged of the keys and the count meanwhile is kept. Nothing for
+    /// columns that aren't the view's own and more.
+    pub fn spread(&mut self, columns: &[ColumnInfo], labels: Vec<String>, grouping: Grouping) {
+        let had = self.file.len();
+        if columns.len() < had || labels.len() != columns.len() {
+            return;
+        }
+        self.of = Some(Of::Grouping(grouping));
+        for (at, info) in columns.iter().enumerate().skip(had) {
+            self.file
+                .push(ColumnInfo::new(labels[at].clone(), info.data_type.clone()));
+            self.order.push(at);
+            self.widths.push(None);
+            self.formats.push(None);
+            self.hidden.push(false);
+        }
+        let named = self
+            .file
+            .iter()
+            .zip(columns)
+            .all(|(shown, info)| shown.name == info.name);
+        self.sql = (!named).then(|| columns.iter().map(|info| info.name.clone()).collect());
+        if let Some(looks) = self.looks() {
+            for (at, look) in looks.into_iter().enumerate().skip(had) {
+                self.formats[at] = look.format;
+            }
+        }
+    }
+
+    /// Column `index`'s value `text` as its cells draw it, where that
+    /// isn't the text itself: a period key's start date as its period
+    /// (`2025-01-01` drawn `2025`). What the row view says beside the
+    /// exact value.
+    pub fn drawn_as(&self, index: usize, text: &str) -> Option<String> {
+        let Some(Of::Grouping(grouping)) = &self.of else {
+            return None;
+        };
+        let period = grouping.keys.get(index)?.period?;
+        date_form(period)?;
+        Some(period.label(text)).filter(|drawn| drawn != text)
+    }
+
+    /// How a pivot's cells are shaded.
+    pub fn shade(&self) -> Shade {
+        self.shade
+    }
+
+    /// Sets it: whether it changed.
+    pub fn set_shade(&mut self, shade: Shade) -> bool {
+        let changed = shade != self.shade;
+        self.shade = shade;
+        changed
     }
 
     /// How each column of a grouped view's table looks (Grouping 1 and
@@ -478,24 +723,29 @@ impl Controller {
         let Some(Of::Grouping(grouping)) = &self.of else {
             return None;
         };
-        Some(
-            grouping
-                .shown()
-                .into_iter()
-                .zip(&self.file)
-                .map(|(shown, info)| Look::of(shown, info))
-                .collect(),
-        )
+        let mut looks: Vec<Look> = grouping
+            .shown()
+            .into_iter()
+            .zip(&self.file)
+            .map(|(shown, info)| Look::of(shown, info))
+            .collect();
+        for (look, key) in looks.iter_mut().zip(&grouping.keys) {
+            look.date = key.period.and_then(date_form);
+        }
+        Some(looks)
     }
 
-    /// What a grouped view's pages paint, its largest count `most`: none
-    /// for a view of rows.
-    pub fn paint(&self, most: u64) -> Option<std::rc::Rc<crate::table::Paint>> {
+    /// What a grouped view's pages paint, its largest count `most` and,
+    /// a pivot's, its largest cell from zero `cell`: none for a view of
+    /// rows.
+    pub fn paint(&self, most: u64, cell: f64) -> Option<std::rc::Rc<crate::table::Paint>> {
         let looks = self.looks()?;
         Some(std::rc::Rc::new(crate::table::Paint {
             bar: looks.iter().position(|look| look.bar),
             most,
             muted: looks.iter().map(|look| look.muted).collect(),
+            shade: looks.iter().map(|look| look.shade).collect(),
+            cell,
         }))
     }
 
@@ -604,6 +854,8 @@ impl Controller {
             sort,
             unsortable: None,
             of: view.of.clone(),
+            sql: None,
+            shade: view.shade,
         })
     }
 
@@ -713,6 +965,7 @@ impl Controller {
         restored.unsortable.clone_from(&self.unsortable);
         // What a view is made of is its own: a state of it is the same.
         restored.of.clone_from(&self.of);
+        restored.sql.clone_from(&self.sql);
         *self = restored;
         Ok(())
     }
@@ -739,6 +992,7 @@ impl Controller {
                 direction,
             }),
             of: self.of.clone(),
+            shade: self.shade,
         }
     }
 
@@ -770,6 +1024,12 @@ impl Controller {
             order: self.order.clone(),
             pinned: self.pinned,
             hidden: self.hidden.clone(),
+            shade: self.shade == Shade::Size,
+            sql: self
+                .sql_columns()
+                .iter()
+                .map(|info| info.name.clone())
+                .collect(),
         }
     }
 
@@ -858,7 +1118,7 @@ impl Controller {
     /// in, so this fails only on a filter a change of type left behind:
     /// it's said, never built over every row.
     pub fn where_sql(&self) -> Result<Option<String>, Refused> {
-        crate::filter::where_sql(&self.filters, &self.file)
+        self.condition(&self.filters)
             .map_err(|(column, why)| Refused::Filter { column, why })
     }
 
@@ -1072,6 +1332,7 @@ mod tests {
             filters: Filters::new(),
             sort: None,
             of: None,
+            shade: super::Shade::Size,
         }
     }
 
@@ -1434,6 +1695,8 @@ mod tests {
     // --- The table's events, from a table in a window ---
 
     struct Memory;
+
+    impl crate::table::Shaded for Memory {}
 
     struct Rows;
 
@@ -1854,5 +2117,203 @@ mod tests {
         });
         // Nothing of it was read as a drag.
         assert_eq!(changes.get(), 1);
+    }
+
+    /// A page of dates, one a row, as a source writes them.
+    struct Dates(&'static [&'static str]);
+
+    struct DatePage(&'static [&'static str]);
+
+    impl crate::table::Shaded for Dates {}
+
+    impl TallTablePage for DatePage {
+        fn value(&self, row: usize, _: usize) -> Option<CellValue<'_>> {
+            self.0.get(row).map(|text| CellValue::Text((*text).into()))
+        }
+
+        fn heap_bytes(&self) -> usize {
+            0
+        }
+    }
+
+    impl TallTableDelegate for Dates {
+        type Page = DatePage;
+        type Request = u64;
+
+        fn load_page(&mut self, rows: Range<u64>, _: &mut App) -> (u64, PageLoad<DatePage>) {
+            (
+                rows.start,
+                Box::pin(std::future::ready(Ok(DatePage(self.0)))),
+            )
+        }
+
+        fn cancel(&mut self, _: u64, _: &mut App) {}
+
+        fn sort(
+            &mut self,
+            _: &[seiza_tall_table::Sort],
+            _: &mut App,
+        ) -> Result<(), seiza_tall_table::SortRefused> {
+            Ok(())
+        }
+    }
+
+    struct DateShell(Entity<TallTableState<Dates>>);
+
+    impl gpui_kit::Render for DateShell {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{ParentElement as _, Styled as _};
+            gpui_kit::div()
+                .size_full()
+                .child(seiza_tall_table::TallTable::new(&self.0))
+        }
+    }
+
+    /// A period's label is the table's own text for the same date: a
+    /// grouped view's period key, drawn through the table's date form,
+    /// and a pivot's period header, written by `Period::label`, read
+    /// alike. Each period that has a form, over dates that test it: a
+    /// year before 1000, a week whose ISO year differs from its date's,
+    /// a 53rd week, and BC dates.
+    #[gpui_kit::test]
+    fn a_periods_label_is_the_tables_text_for_its_date(cx: &mut TestAppContext) {
+        use crate::group::{Grouping, Key, Period};
+
+        const DATES: &[&str] = &[
+            "2025-01-01",
+            "2025-04-01",
+            "2025-03-10",
+            "2024-12-30",
+            "2020-12-28",
+            "2021-01-04",
+            "0999-01-01",
+            "0999-12-30",
+            "0044-01-01 (BC)",
+            "0044-03-01 (BC)",
+            "0044-03-14 (BC)",
+            "0001-01-01",
+            "0001-01-01 (BC)",
+            "12025-01-01",
+        ];
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            seiza_tall_table::init(cx);
+        });
+        for period in [Period::Year, Period::Quarter, Period::Month, Period::Week] {
+            // The grouped view's own column, as its controller makes it.
+            let grouping = Grouping::new(vec![Key::by("launched", period)], Vec::new(), Vec::new());
+            let columns = grouping.columns(&file()).unwrap();
+            let controller = Controller::made_of(source(), &columns, Of::Grouping(grouping));
+            let key = controller.calls().columns.remove(0);
+            assert!(key.date_format().is_some(), "{period}: its key has a form");
+            let drawn: Rc<RefCell<Vec<(u64, String)>>> = Rc::default();
+            let seen = drawn.clone();
+            let (_shell, cx) = cx.add_window_view(|_, cx| {
+                let table = cx.new(|cx| {
+                    TallTableState::new(
+                        Dates(DATES),
+                        vec![key],
+                        DATES.len() as u64,
+                        Paging::default(),
+                        cx,
+                    )
+                    .probe_cells(true)
+                });
+                cx.subscribe(&table, move |_, _, event: &TallTableEvent, _| {
+                    if let TallTableEvent::Cells(cells) = event {
+                        *seen.borrow_mut() = cells
+                            .iter()
+                            .map(|cell| (cell.row, cell.shown.clone()))
+                            .collect();
+                    }
+                })
+                .detach();
+                DateShell(table)
+            });
+            cx.simulate_resize(size(px(600.0), px(800.0)));
+            draw(cx);
+            let drawn = drawn.borrow();
+            assert_eq!(drawn.len(), DATES.len(), "{period}: every date is drawn");
+            for (row, shown) in drawn.iter() {
+                let date = DATES[*row as usize];
+                assert_eq!(*shown, period.label(date), "{period} of {date}");
+                assert_eq!(
+                    controller.drawn_as(0, date),
+                    Some(shown.clone()).filter(|shown| shown != date),
+                    "{period} of {date}: what the row view says it's drawn as"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pivot_takes_its_columns_and_keeps_what_was_arranged() {
+        use crate::group::{Across, Grouping, Key, ValuesRead};
+
+        let mut grouping = Grouping::new(vec![Key::column("name")], Vec::new(), Vec::new());
+        grouping.across = Some(Across::new("launched", Some(crate::group::Period::Year)));
+        // It opens with its key and its count, the key pinned.
+        let columns = grouping.columns(&file()).unwrap();
+        let mut view = Controller::made_of(source(), &columns, Of::Grouping(grouping.clone()));
+        assert_eq!((view.columns().len(), view.pinned()), (2, 1));
+        assert_eq!(view.spread_from(), None);
+        view.hide(1).unwrap();
+        // Its values read: a column each after them, labeled, formatted
+        // as its value is, the table's own names kept beside the labels.
+        grouping.across.as_mut().unwrap().take(
+            &ValuesRead {
+                values: vec![("2001-01-01".into(), 9), ("1999-01-01".into(), 4)],
+                nulls: 1,
+                of: 2,
+                groups: 7,
+            },
+            &file()[3],
+        );
+        let columns = grouping.columns(&file()).unwrap();
+        let labels = grouping.labels(&file()).unwrap();
+        view.spread(&columns, labels, grouping.clone());
+        let names: Vec<&str> = view
+            .columns()
+            .iter()
+            .map(|info| info.name.as_str())
+            .collect();
+        assert_eq!(names, ["name", "count", "1999", "2001", "NULL"]);
+        let sql: Vec<String> = view
+            .sql_columns()
+            .iter()
+            .map(|info| info.name.clone())
+            .collect();
+        assert_eq!(sql, ["name", "count", "c0", "c1", "c2"]);
+        assert_eq!(view.spread_from(), Some(2));
+        assert!(view.is_hidden(1), "what was arranged meanwhile is kept");
+        assert_eq!(view.order(), [0, 1, 2, 3, 4]);
+        let state = view.view();
+        assert!(
+            state.columns[2]
+                .format
+                .as_ref()
+                .is_some_and(|format| format.grouping)
+        );
+        assert_eq!(view.of().unwrap().grouping().cells(), 7 * 3);
+        // The shade is the view's, written only once it's off, and a
+        // state of the view gives it back.
+        assert!(view.calls().shade);
+        assert!(serde_json::to_value(&state).unwrap().get("shade").is_none());
+        assert!(view.set_shade(super::Shade::None));
+        let off = view.view();
+        assert_eq!(serde_json::to_value(&off).unwrap()["shade"], "none");
+        assert!(!view.calls().shade);
+        let mut back = view.clone();
+        back.restore(&state).unwrap();
+        assert_eq!(back.shade(), super::Shade::Size);
+        assert_eq!(back.sql_columns()[2].name, "c0");
+        // Its cells are filled by their size against the largest, a
+        // zero left to its muted text, and nothing while the shade is off.
+        let paint = view.paint(9, 99.0).unwrap();
+        assert_eq!(paint.shade, [false, false, true, true, true]);
     }
 }

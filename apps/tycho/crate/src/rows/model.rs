@@ -111,6 +111,11 @@ enum Do {
     /// view of the file's rows is open on the same filters in any order,
     /// that one is shown and none opens.
     Rows([&'static str; 3], Option<&'static str>),
+    /// A duplicate of a view whose rows a task stored as a table (a
+    /// grouping's, a pivot's), made already: it opens, parked, on the same
+    /// table with the same filters and sort, and after a stop one task
+    /// makes the table again for every view that read it.
+    Share(usize),
     /// The rows a task makes for the view are in.
     Made(usize),
     /// The task making the view's rows failed.
@@ -188,6 +193,7 @@ impl Do {
             Do::Refused(..) => "refused",
             Do::Open(..) => "open",
             Do::Rows(..) => "rows",
+            Do::Share(..) => "share",
             Do::Made(..) => "made",
             Do::Unmade(..) => "unmade",
             Do::Park(..) | Do::Away(..) => "park",
@@ -325,6 +331,9 @@ struct View {
     /// A view of the file's rows, its filters its own ("Show rows"): one
     /// a later "Show rows" of the same filters switches to.
     plain: bool,
+    /// The table a task stored that it reads, by the view it was first
+    /// made for: its duplicates' too.
+    family: Option<usize>,
 }
 
 /// What a run reached.
@@ -361,6 +370,14 @@ struct Tally {
     /// Those whose filters were asked in another order than the view
     /// draws them.
     switched_turned: u64,
+    /// Views opened on a table a task stored that another view reads.
+    shared: u64,
+    /// One of them made again by another reader's task, after a stop.
+    shared_made: u64,
+    /// A Stop of a build for a view a task makes: never sent.
+    task_stops_skipped: u64,
+    /// A view closed while its task ran: the task's Stop.
+    task_closed: u64,
     /// What it reached of the engine's stops.
     reached: Reached,
 }
@@ -415,6 +432,10 @@ impl Tally {
         self.named_twice += other.named_twice;
         self.switched += other.switched;
         self.switched_turned += other.switched_turned;
+        self.shared += other.shared;
+        self.shared_made += other.shared_made;
+        self.task_stops_skipped += other.task_stops_skipped;
+        self.task_closed += other.task_closed;
         self.reached.add(&other.reached);
     }
 
@@ -425,7 +446,9 @@ impl Tally {
              keep the sort, {} an arrow's; rows landed under a refusal's line {} times; {} views \
              closed themselves; parked compared {} times, undo chains {}; filters as sets: {} \
              asked in another order at rest, {} views opened on several, {} with one named \
-             twice, {} switched to ({} in another order)\n",
+             twice, {} switched to ({} in another order); a task's table: {} views opened on \
+             one another view reads, {} made again by another's task, {} closed while its \
+             task ran, {} Stops of a build never sent to a view a task makes\n",
             self.events,
             self.jobs,
             self.joined,
@@ -444,6 +467,10 @@ impl Tally {
             self.named_twice,
             self.switched,
             self.switched_turned,
+            self.shared,
+            self.shared_made,
+            self.task_closed,
+            self.task_stops_skipped,
         );
         let _ = writeln!(
             said,
@@ -571,6 +598,7 @@ impl Model {
                 waiting_said: 0,
                 lost: false,
                 plain: false,
+                family: None,
             }],
             log: vec![Logged {
                 reply: Reply::Said(Said::Rows(None)),
@@ -926,7 +954,11 @@ impl Model {
             Do::Late(view, nth, lands) => self.late(view, nth, lands),
             Do::Stray(view, lands) => self.stray(view, lands),
             Do::StopBuild(view) => {
-                if self.open(view) {
+                // Never sent to a view a task makes: its Stop is its
+                // task's, which closes it (`Workbench::stop_task`).
+                if self.open(view) && (self.views[view].task || self.views[view].machine.making) {
+                    self.tally.task_stops_skipped += 1;
+                } else if self.open(view) {
                     self.stop(view, Event::StopBuild { refused: None }, Stopped::Build);
                 }
             }
@@ -962,6 +994,7 @@ impl Model {
                 self.open_view(conditioned, making, rows);
             }
             Do::Rows(columns, sort) => self.show_rows(columns, sort),
+            Do::Share(view) => self.share(view),
             // A task answers once, made or not.
             Do::Made(view) => {
                 if self.open(view)
@@ -973,6 +1006,23 @@ impl Model {
                     // had rows of its own to build over them again.
                     self.views[view].drawn = !self.views[view].machine.forgot();
                     self.send(view, Event::Made { count });
+                    // Its table is every view's that read the one it's
+                    // made again in place of (`Workbench::read_stored`).
+                    let family = self.views[view].family;
+                    let others: Vec<usize> = (0..self.views.len())
+                        .filter(|&other| {
+                            other != view
+                                && family.is_some()
+                                && self.views[other].family == family
+                                && self.open(other)
+                                && self.views[other].machine.making
+                        })
+                        .collect();
+                    for other in others {
+                        self.views[other].drawn = !self.views[other].machine.forgot();
+                        self.send(other, Event::Made { count: None });
+                        self.tally.shared_made += 1;
+                    }
                 }
             }
             Do::Unmade(view) => {
@@ -1002,6 +1052,7 @@ impl Model {
             Do::Close(view) => {
                 // The file's own view closes only with the file.
                 if view != 0 && self.open(view) {
+                    self.tally.task_closed += u64::from(self.views[view].task);
                     self.send(view, Event::Closed);
                     self.table_dropped(view);
                 }
@@ -1206,7 +1257,59 @@ impl Model {
             waiting_said: 0,
             lost: false,
             plain: false,
+            // A grouping's table; every group's rows are an index over
+            // the file's, which no view shares.
+            family: (making && !conditioned).then_some(view),
         });
+        self.send(view, Event::Opened { entry, rows });
+    }
+
+    /// A duplicate of `of`, a view on a table a task stored and has made
+    /// (`Workbench::duplicate_view`): refused while its rows are still
+    /// being made or DuckDB is down. Told its rows are made before its
+    /// opening, so its own filters and sort are built from there.
+    fn share(&mut self, of: usize) {
+        if self.gone
+            || self.views.len() == MOST_VIEWS
+            || self.recovery.down()
+            || !self.open(of)
+            || self.views[of].family.is_none()
+            || self.views[of].task
+            || self.views[of].machine.making
+        {
+            return;
+        }
+        let rows = self.views[of].controller.clone();
+        let entry = self.log.len() as EntryId;
+        self.log.push(Logged {
+            reply: Reply::None,
+            state: Some(rows.clone()),
+            from: None,
+            rewritten: 0,
+        });
+        let view = self.views.len();
+        self.owner.push(view);
+        self.landed.push(false);
+        self.views.push(View {
+            machine: Machine::view(false, true),
+            conditioned: false,
+            current: Some(entry),
+            controller: rows.clone(),
+            table: Rows::default(),
+            table_index: None,
+            table_copy: None,
+            notices: Vec::new(),
+            line: None,
+            late: Vec::new(),
+            task: false,
+            drawn: true,
+            waiting_said: 0,
+            lost: false,
+            plain: false,
+            family: self.views[of].family,
+        });
+        self.tally.shared += 1;
+        self.send(view, Event::Made { count: None });
         self.send(view, Event::Opened { entry, rows });
     }
 
@@ -2436,7 +2539,9 @@ impl Rng {
         }
         let column = self.one_in(2).then(|| self.pick(&FILTERS));
         let sort = self.one_in(2).then(|| self.pick(&SORTS));
-        Do::Open(self.one_in(4), self.one_in(4), column, sort)
+        // A task's view half the time: a grouping's table more often
+        // than every group's rows.
+        Do::Open(self.one_in(4), self.one_in(2), column, sort)
     }
 
     /// Something of the engine's stopping or its recovery, any at all.
@@ -2489,7 +2594,9 @@ impl Rng {
             86..=89 => Do::Park(view),
             90..=92 => Do::Show(view),
             93 => Do::Refused(view),
-            94..=95 => self.open(),
+            94 => self.open(),
+            95 if self.one_in(2) => Do::Share(view),
+            95 => self.open(),
             96 => Do::Made(view),
             97 => Do::Unmade(view),
             98 => Do::Close(view),
@@ -2619,12 +2726,21 @@ impl Rng {
         if model.views[view].plain && self.one_in(12) {
             return self.rows_again(model);
         }
+        // A task's view: answered, or stopped mid-build, which is its
+        // close (the task's Stop); once made, duplicated onto its table.
         if model.views[view].task && self.one_in(3) {
-            return if self.one_in(3) {
-                Do::Unmade(view)
-            } else {
-                Do::Made(view)
+            return match self.below(9) {
+                0 => Do::Close(view),
+                1..=3 => Do::Unmade(view),
+                _ => Do::Made(view),
             };
+        }
+        if model.views[view].family.is_some()
+            && !model.views[view].task
+            && !machine.making
+            && self.one_in(6)
+        {
+            return Do::Share(view);
         }
         if let Some(refusal) = &machine.refusal
             && self.one_in(2)
@@ -2905,6 +3021,14 @@ fn random_sequences_hold_what_must_always_hold() {
                 && tally.switched > count / 50
                 && tally.switched_turned > count / 100,
             "filters as sets were reached too seldom"
+        );
+        assert!(
+            tally.shared > count / 100 && tally.shared_made > 0 && tally.task_closed > count / 300,
+            "a task's table was reached too seldom: {} shared, {} made again by another's \
+             task, {} closed while its task ran",
+            tally.shared,
+            tally.shared_made,
+            tally.task_closed
         );
         assert!(
             tally.reached.compared > count / 10 && tally.reached.compared_blamed > count / 50,

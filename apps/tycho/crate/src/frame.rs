@@ -161,6 +161,10 @@ pub struct Tools {
     /// DuckDB is down and the view's rows aren't back: it takes no step,
     /// and its controls are disabled.
     pub waiting: bool,
+    /// DuckDB is down and the rows on screen have no table: the count's
+    /// place says they aren't rebuilt, never a count or "Counting rows…"
+    /// (nothing counts while DuckDB is down).
+    pub unbuilt: bool,
     /// Its rows couldn't be built again: what it says, with "Try again".
     pub rest: Option<RestView>,
     /// Shown for the first time since DuckDB stopped, its rows being built
@@ -349,7 +353,6 @@ impl Tools {
         shown: Option<u64>,
         building: Option<&crate::filter::Filters>,
     ) -> Self {
-        use crate::command::quote;
         use crate::filter::Kind;
 
         let columns = view.columns();
@@ -368,7 +371,7 @@ impl Tools {
                     None => Kind::of(&columns[column]),
                 };
                 let values = written(filter);
-                let shown = quote(&filter.column);
+                let shown = view.typed_named(&filter.column);
                 let others: Vec<_> = view
                     .filters()
                     .iter()
@@ -408,6 +411,7 @@ impl Tools {
             grouped: Grouped::of(view),
             failed: false,
             waiting: false,
+            unbuilt: false,
             rest: None,
             rebuild: None,
         }
@@ -479,7 +483,7 @@ impl ColumnFacts {
         Self {
             index,
             name: info.name.clone(),
-            typed: crate::command::quote(&info.name),
+            typed: view.typed(index),
             kind: crate::table::type_name(info),
             data_type: info.data_type.clone(),
             pinned: view.is_pinned(index),
@@ -978,14 +982,18 @@ mod web {
     /// The group editor's command (`crate::command::group_editor_line`):
     /// its keys, each column `keys[i]` (its index) by `periods[i]` (empty
     /// for none), and its values beside the count, each `functions[i]` of
-    /// column `of[i]`; null with no file open, no key, or what the grammar
-    /// hasn't. At once, as `filter_line` is.
+    /// column `of[i]`, and its Pivot field where one is set (`across`, a
+    /// column's index, by `across_period`, empty or left out for none);
+    /// null with no file open, no key, or what the grammar hasn't. At
+    /// once, as `filter_line` is.
     #[wasm_bindgen]
     pub fn group_line(
         keys: Vec<u32>,
         periods: Vec<String>,
         functions: Vec<String>,
         of: Vec<u32>,
+        across: Option<u32>,
+        across_period: Option<String>,
     ) -> Option<String> {
         CATALOG.with_borrow(|catalog| {
             let view = &catalog.as_ref()?.view;
@@ -1005,7 +1013,13 @@ mod web {
                 .zip(&of)
                 .map(|(function, &column)| (function.as_str(), column as usize))
                 .collect();
-            crate::command::group_editor_line(view.columns(), &keys, &values)
+            let across = across.map(|column| {
+                (
+                    column as usize,
+                    across_period.as_deref().filter(|period| !period.is_empty()),
+                )
+            });
+            crate::command::group_editor_line(view.columns(), &keys, across, &values)
         })
     }
 
@@ -1211,6 +1225,15 @@ mod web {
     pub fn fit(column: u32) {
         send(on_workbench(move |workbench, window, cx| {
             workbench.fit_column(column as usize, window, cx)
+        }));
+    }
+
+    /// The shown pivot's shade: its cells filled by their size, or not
+    /// (`Workbench::set_shade`). An entry in the log, as a drag is.
+    #[wasm_bindgen]
+    pub fn set_shade(on: bool) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.set_shade(on, cx)
         }));
     }
 

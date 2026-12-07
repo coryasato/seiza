@@ -630,15 +630,25 @@ impl Model {
     /// recovery hears they're settled.
     pub(super) fn holds(&mut self) {
         let takes = self.engine.takes();
-        for view in &mut self.views {
+        for at in 0..self.views.len() {
+            let view = &self.views[at];
             let machine = &view.machine;
+            // One task makes a table again for every view that read it:
+            // none is queued while another reader's is out
+            // (`Workbench::remake`).
+            // (A reader closed since has no task: its close stopped it.)
+            let shared = view.family.is_some()
+                && self.views.iter().any(|other| {
+                    other.family == view.family && other.task && !other.machine.is_closed()
+                });
             let again = !machine.is_closed()
                 && machine.making
                 && !machine.down()
                 && !machine.parked
-                && !view.task;
+                && !view.task
+                && !shared;
             if again && takes {
-                view.task = true;
+                self.views[at].task = true;
                 self.tally.reached.requeued += 1;
             }
         }

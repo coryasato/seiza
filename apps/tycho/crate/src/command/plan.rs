@@ -9,12 +9,12 @@ use std::fmt;
 use seiza_duckdb::sql::ColumnInfo;
 
 use super::{
-    Clear, Given, Name, RowValue, Step, group_line, group_words, list, quote, rows_words,
-    value_written, values_written,
+    Clear, Given, Name, RowValue, Step, cell_words, group_line, group_words, list, quote,
+    rows_words, value_written, values_written,
 };
 use crate::dataset::format_count;
 use crate::filter::{Arity, Filter, FilterRefused, Filters, Kind, Op, Values};
-use crate::group::{Grouping, Key, Summary};
+use crate::group::{Across, Cell, Grouping, Key, Shown, Summary};
 use crate::view::{Controller, HideRefused, Of, PinRefused};
 
 /// What an action is checked against: the open file's view, and whether
@@ -166,7 +166,11 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     true,
                 ));
             }
-            Step::Group { keys, summaries } => {
+            Step::Group {
+                keys,
+                across,
+                summaries,
+            } => {
                 if let Some(why) = catalog.waiting() {
                     return Err(refuse(why, false));
                 }
@@ -215,7 +219,37 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                         read.push(read_one);
                     }
                 }
-                let grouping = Grouping::new(resolved, read, view.filters().clone());
+                let mut grouping = Grouping::new(resolved, read, view.filters().clone());
+                // A pivot's spread: its values read by its task, or the
+                // ones a command carried, untrusted.
+                let mut spread = None;
+                if let Some(across) = across {
+                    let index =
+                        resolve(&across.column, view.columns()).map_err(|why| refuse(why, true))?;
+                    let info = &view.columns()[index];
+                    if let Some(period) = across.period
+                        && !period.takes(info)
+                    {
+                        return Err(refuse(sentence(&period.refusal(info)), true));
+                    }
+                    grouping.across = Some(match &across.values {
+                        None => Across::new(info.name.clone(), across.period),
+                        Some(values) => {
+                            Across::carried(info.name.clone(), across.period, values.clone())
+                                .map_err(|why| refuse(why.to_string(), true))?
+                        }
+                    });
+                    spread = Some((
+                        match across.period {
+                            Some(period) => format!("{} by {period}", quote(&info.name)),
+                            None => quote(&info.name),
+                        },
+                        match across.period {
+                            Some(period) => format!("{} ({period})", quote(&info.name)),
+                            None => quote(&info.name),
+                        },
+                    ));
+                }
                 grouping
                     .columns(view.columns())
                     .map_err(|why| refuse(why.to_string(), true))?;
@@ -237,12 +271,26 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     })
                     .collect();
                 let mut json = serde_json::json!({ "keys": grouping.keys });
+                // The spread as a command carries it: its column, its
+                // period, and the values where they were carried, never
+                // the app's own counts.
+                if let (Some(across), Some(written)) = (&grouping.across, across) {
+                    let mut spread = serde_json::json!({ "column": across.column });
+                    if let Some(period) = across.period {
+                        spread["period"] = serde_json::json!(period);
+                    }
+                    if let Some(values) = &written.values {
+                        spread["values"] = serde_json::json!(values);
+                    }
+                    json["across"] = spread;
+                }
                 if !grouping.summaries.is_empty() {
                     json["summaries"] = serde_json::json!(grouping.summaries);
                 }
+                let (line_spread, words_spread) = spread.unzip();
                 checked.push(Checked {
-                    line: group_line(&shown, &written),
-                    words: group_words(&spoken, &written),
+                    line: group_line(&shown, line_spread.as_deref(), &written),
+                    words: group_words(&spoken, words_spread.as_deref(), &written),
                     json: serde_json::json!({ "group": json }),
                     pins: None,
                 });
@@ -253,11 +301,19 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     return Err(refuse(not_grouped("rows"), false));
                 };
                 let keys = grouping.keys.len();
-                if values.len() != keys {
+                // A pivot's cell: one more value, its column's.
+                let spread = view.spread_from();
+                let cell = spread.is_some() && values.len() == keys + 1;
+                if values.len() != keys && !cell {
                     let s = if keys == 1 { "" } else { "s" };
+                    let then = if spread.is_some() {
+                        ", then a column's for one cell"
+                    } else {
+                        ""
+                    };
                     return Err(refuse(
                         format!(
-                            "rows takes a value for each of the grouping's {keys} key{s}, between commas, in its order: {}.",
+                            "rows takes a value for each of the grouping's {keys} key{s}, between commas, in its order: {}{then}.",
                             list(
                                 view.columns()[..keys]
                                     .iter()
@@ -269,11 +325,19 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     ));
                 }
                 let mut read = Vec::with_capacity(keys);
-                for (value, column) in values.iter().zip(view.columns()) {
+                for (value, column) in values[..keys].iter().zip(view.columns()) {
                     let value = match value {
                         RowValue::Null => None,
                         RowValue::Json(value) => Some(value.clone()),
-                        RowValue::Typed(word) => Some(crate::filter::typed_value(column, word)),
+                        RowValue::Typed(word) | RowValue::Quoted(word) => {
+                            Some(crate::filter::typed_value(column, word))
+                        }
+                        RowValue::Other => {
+                            return Err(refuse(
+                                "Other is a pivot's column, named after its row's keys.".into(),
+                                true,
+                            ));
+                        }
                     };
                     // Checked against the grouped table's key column.
                     if let Some(value) = &value {
@@ -292,25 +356,78 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     }
                     read.push(value);
                 }
-                let filters = grouping
-                    .group_rows(&read)
-                    .ok_or_else(|| refuse("Its values aren't the grouping's keys.".into(), true))?;
                 let written: Vec<String> = read
                     .iter()
                     .map(|value| value.as_ref().map_or_else(|| "null".into(), value_written))
                     .collect();
+                let mut key_filters = grouping.key_filters(&read).unwrap_or_default();
+                if let (true, Some(first)) = (cell, spread) {
+                    let index = cell_column(&values[keys], &view, grouping, first)
+                        .map_err(|why| refuse(why, true))?;
+                    let Some(Shown::Cell(of, _)) = grouping.shown().get(index).copied() else {
+                        return Err(refuse(
+                            "That isn't one of the pivot's columns.".into(),
+                            true,
+                        ));
+                    };
+                    let filters = grouping.cell_rows(&read, of).ok_or_else(|| {
+                        refuse("Its values aren't the grouping's keys.".into(), true)
+                    })?;
+                    // The view's name: its row's keys, then its column's
+                    // filter (an "Other" cell's `not null` left unsaid).
+                    let row = grouping.group_rows(&read).unwrap_or_default();
+                    key_filters.extend(
+                        filters
+                            .drawn()
+                            .iter()
+                            .filter(|filter| !row.contains(filter) && filter.op != Op::NotNull)
+                            .cloned(),
+                    );
+                    let column = view.typed(index);
+                    let json_cell = match of {
+                        Cell::Value(value) => serde_json::json!(value),
+                        Cell::Null => serde_json::Value::Null,
+                        Cell::Other => serde_json::json!({ "other": true }),
+                    };
+                    let mut json: Vec<serde_json::Value> =
+                        read.iter().map(|value| serde_json::json!(value)).collect();
+                    json.push(json_cell);
+                    checked.push(Checked {
+                        line: format!("rows {}, {column}", written.join(", ")),
+                        words: cell_words(&written, &column),
+                        json: serde_json::json!({ "rows": json }),
+                        pins: None,
+                    });
+                    opens = Some(Opening::Rows {
+                        filters,
+                        keys: key_filters,
+                    });
+                    continue;
+                }
+                let filters = grouping
+                    .group_rows(&read)
+                    .ok_or_else(|| refuse("Its values aren't the grouping's keys.".into(), true))?;
                 checked.push(Checked {
                     line: format!("rows {}", written.join(", ")),
                     words: rows_words(&written),
                     json: serde_json::json!({ "rows": read }),
                     pins: None,
                 });
-                let keys = grouping.key_filters(&read).unwrap_or_default();
-                opens = Some(Opening::Rows { filters, keys });
+                opens = Some(Opening::Rows {
+                    filters,
+                    keys: key_filters,
+                });
             }
             Step::RowsAll => {
-                if !matches!(view.of(), Some(Of::Grouping(_))) {
+                let Some(Of::Grouping(grouping)) = view.of() else {
                     return Err(refuse(not_grouped("rows all"), false));
+                };
+                // Its condition would be the pivot's SQL again.
+                if grouping.across.is_some() {
+                    return Err(refuse(
+                        "A pivot opens one cell's rows, not every group's: rows, its row's keys, then its column, as in rows China, \"Low Earth\".".into(),
+                        false,
+                    ));
                 }
                 checked.push(Checked {
                     line: "rows all".into(),
@@ -357,8 +474,8 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
             }
             Step::Pin(name) | Step::Unpin(name) => {
                 let pin = matches!(step, Step::Pin(_));
-                let column = resolve(name, view.columns()).map_err(|why| refuse(why, true))?;
-                let shown = quote(&view.columns()[column].name);
+                let column = column_of(name, &view).map_err(|why| refuse(why, true))?;
+                let shown = view.typed(column);
                 let verb = if pin { "pin" } else { "unpin" };
                 // A hidden column pinned would change nothing on screen.
                 if pin && view.is_hidden(column) {
@@ -391,16 +508,13 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 let hide = matches!(step, Step::Hide(_));
                 let mut columns: Vec<usize> = Vec::with_capacity(names.len());
                 for name in names {
-                    let column = resolve(name, view.columns()).map_err(|why| refuse(why, true))?;
+                    let column = column_of(name, &view).map_err(|why| refuse(why, true))?;
                     // A column named twice is hidden once.
                     if !columns.contains(&column) {
                         columns.push(column);
                     }
                 }
-                let shown: Vec<String> = columns
-                    .iter()
-                    .map(|&column| quote(&view.columns()[column].name))
-                    .collect();
+                let shown: Vec<String> = columns.iter().map(|&column| view.typed(column)).collect();
                 // Checked before any name is answered, so the reply is the
                 // same whatever the order, naming the columns still shown.
                 let still: Vec<&str> = columns
@@ -462,10 +576,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 checked.push(Checked {
                     line: "show all".into(),
                     words: match hidden.len() {
-                        1 => format!(
-                            "Show {}, the one hidden column",
-                            quote(&view.columns()[hidden[0]].name)
-                        ),
+                        1 => format!("Show {}, the one hidden column", view.typed(hidden[0])),
                         count => format!("Show all {count} hidden columns"),
                     },
                     json: serde_json::json!({ "show": "all" }),
@@ -502,7 +613,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 if let Some(why) = catalog.waiting() {
                     return Err(refuse(why, false));
                 }
-                let index = resolve(column, view.columns()).map_err(|why| refuse(why, true))?;
+                let index = column_of(column, &view).map_err(|why| refuse(why, true))?;
                 let info = view.columns()[index].clone();
                 // With a period, its values are the period's: a year's
                 // start a date, a weekday a number.
@@ -516,11 +627,20 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     None => info.clone(),
                 };
                 let kind = Kind::of(&typed_as);
-                let shown = quote(&info.name);
+                let shown = view.typed(index);
                 let by = period.map_or(String::new(), |period| format!(" by {period}"));
                 let of = period.map_or(String::new(), |period| format!(" ({period})"));
                 let value = match value {
                     Given::Json(values) => values.clone(),
+                    Given::Listed(words) => Values::Many(
+                        words
+                            .iter()
+                            .map(|word| match word {
+                                Some(word) => crate::filter::typed_value(&typed_as, word),
+                                None => crate::filter::Value::Null,
+                            })
+                            .collect(),
+                    ),
                     Given::Typed(words) => {
                         let mut values = words
                             .iter()
@@ -574,9 +694,9 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 if let Some(why) = view.sort_refusal() {
                     return Err(refuse(sentence(why), false));
                 }
-                let index = resolve(column, view.columns()).map_err(|why| refuse(why, true))?;
+                let index = column_of(column, &view).map_err(|why| refuse(why, true))?;
                 let info = &view.columns()[index];
-                let shown = quote(&info.name);
+                let shown = view.typed(index);
                 let direction = direction.unwrap_or_else(|| crate::filter::first_direction(info));
                 let words = Kind::of(info).order_words(direction);
                 if view.sort() == Some((index, direction)) {
@@ -603,10 +723,9 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 };
                 let (line, words, json) = match clear {
                     Clear::Filter(name) => {
-                        let index =
-                            resolve(name, view.columns()).map_err(|why| refuse(why, true))?;
+                        let index = column_of(name, &view).map_err(|why| refuse(why, true))?;
                         let name = view.columns()[index].name.clone();
-                        let shown = quote(&name);
+                        let shown = view.typed(index);
                         let removed = view.remove_filters(|filter| filter.column != name);
                         if removed == 0 {
                             return Err(refuse(format!("No filter is on {shown}."), false));
@@ -700,7 +819,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 if let Some(why) = catalog.waiting() {
                     return Err(refuse(why, false));
                 }
-                let index = resolve(column, view.columns()).map_err(|why| {
+                let index = column_of(column, &view).map_err(|why| {
                     // `top launch 2` of a column named `launch 2`: the
                     // name's last word read as the count. Said, with the
                     // quotes that ask for the column.
@@ -708,6 +827,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                         let name = Name {
                             text: format!("{} {count}", column.text),
                             spaced: true,
+                            quoted: false,
                         };
                         resolve(&name, view.columns()).ok()
                     });
@@ -725,7 +845,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     }
                 })?;
                 let info = &view.columns()[index];
-                let shown = quote(&info.name);
+                let shown = view.typed(index);
                 let kind = Kind::of(info);
                 if !entry.takes(kind) {
                     return Err(refuse(entry.refusal(&shown, kind), true));
@@ -844,6 +964,119 @@ fn filter_refused(why: &FilterRefused, shown: &str, kind: Kind) -> String {
         },
         FilterRefused::Nul => "A value can't hold a NUL character.".into(),
         FilterRefused::Period(why) => sentence(why),
+    }
+}
+
+/// The column of `view` that `name` names ([`resolve`]). In a pivot's
+/// view a name in quotes is first a key or the count written exactly so
+/// (`"count"`, `"launch site"`: each needs its quotes), then the spread
+/// column drawn in those quotes (the text `"null"`, `"Other"`: a value
+/// that reads as one of Tycho's headers), so the bare `null` and `other`
+/// stay NULL's column and "Other"'s. A value whose text is a key's or the
+/// count's own name types with its quotes quoted (`Controller::typed`).
+pub fn column_of(name: &Name, view: &Controller) -> Result<usize, String> {
+    if name.quoted
+        && let Some(first) = view.spread_from()
+    {
+        if let Some(own) = view.columns()[..first]
+            .iter()
+            .position(|info| info.name == name.text)
+        {
+            return Ok(own);
+        }
+        let drawn = super::quoted(&name.text);
+        let labels = &view.columns()[first..];
+        let exact = labels.iter().position(|info| info.name == drawn);
+        let folded = || {
+            let mut alike = labels
+                .iter()
+                .enumerate()
+                .filter(|(_, info)| info.name.to_lowercase() == drawn.to_lowercase());
+            match (alike.next(), alike.next()) {
+                (Some((at, _)), None) => Some(at),
+                _ => None,
+            }
+        };
+        if let Some(at) = exact.or_else(folded) {
+            return Ok(first + at);
+        }
+    }
+    resolve(name, view.columns())
+}
+
+/// The spread column a `rows`' last value names in a pivot's view, its
+/// first at `first`: `null` NULL's, the bare `other` (JSON's `{"other":
+/// true}`) "Other"'s, else the column of that value, read as the spread's
+/// type (a period's its start date), or the one whose header reads so.
+fn cell_column(
+    value: &RowValue,
+    view: &Controller,
+    grouping: &Grouping,
+    first: usize,
+) -> Result<usize, String> {
+    let shown = grouping.shown();
+    let find = |cell: Cell<'_>| {
+        shown
+            .iter()
+            .position(|shown| matches!(shown, Shown::Cell(of, _) if *of == cell))
+    };
+    let (word, quoted) = match value {
+        RowValue::Null => {
+            return find(Cell::Null)
+                .ok_or_else(|| "This pivot has no NULL column: no row's value was null.".into());
+        }
+        RowValue::Other => {
+            return find(Cell::Other)
+                .ok_or_else(|| "This pivot has no Other column: every value has a column.".into());
+        }
+        RowValue::Json(value) => {
+            return find(Cell::Value(value))
+                .ok_or_else(|| format!("No column of the pivot is {}.", value_written(value)));
+        }
+        RowValue::Typed(word) => (word, false),
+        RowValue::Quoted(word) => (word, true),
+    };
+    if !quoted
+        && word.eq_ignore_ascii_case(crate::group::OTHER_LABEL)
+        && let Some(at) = find(Cell::Other)
+    {
+        return Ok(at);
+    }
+    // By its value: a period's start date, a number as its column's type.
+    let across = grouping.across.as_ref();
+    let by_value = across.and_then(|across| {
+        across
+            .values
+            .iter()
+            .flatten()
+            .position(|value| match value {
+                crate::filter::Value::Text(text) => text == word,
+                crate::filter::Value::Null => false,
+                other => other.to_string() == *word,
+            })
+    });
+    if let Some(at) = by_value {
+        return Ok(first + at);
+    }
+    let name = Name {
+        text: word.clone(),
+        spaced: false,
+        quoted,
+    };
+    match column_of(&name, view) {
+        Ok(index) if index >= first => Ok(index),
+        _ => {
+            let near = nearest(word, &view.columns()[first..]);
+            Err(if near.is_empty() {
+                format!("No column of the pivot is {}.", quote(word))
+            } else {
+                format!(
+                    "No column of the pivot is {}. Did you mean {}?",
+                    quote(word),
+                    list(near.iter().map(String::as_str), "or")
+                )
+            })
+        }
     }
 }
 
@@ -1303,6 +1536,7 @@ mod tests {
         let name = |text: &str| Name {
             text: text.into(),
             spaced: false,
+            quoted: false,
         };
         assert_eq!(resolve(&name("MAG"), &file), Ok(1));
         assert_eq!(
@@ -1816,6 +2050,7 @@ mod tests {
             column: Name {
                 text: "place".into(),
                 spaced: false,
+                quoted: false,
             },
             count: None,
         };
@@ -1824,6 +2059,453 @@ mod tests {
         assert_eq!(
             refusal.why,
             "spread doesn't apply to place, which holds text: it takes a number or a time."
+        );
+    }
+
+    /// A pivot's view of `catalog`'s file by `group`, its values read as
+    /// `values` (each with its rows), `nulls` rows NULL, of `of` values.
+    fn pivoted(
+        catalog: &Catalog,
+        group: &str,
+        values: &[(&str, u64)],
+        nulls: u64,
+        of: u64,
+    ) -> Catalog {
+        let Some(Opening::Group(mut grouping)) = run(group, catalog).unwrap().opens else {
+            panic!("{group} opens no grouping");
+        };
+        let file = catalog.view.columns();
+        let across = grouping.across.as_mut().expect("a pivot");
+        let column = file.iter().find(|info| info.name == across.column).unwrap();
+        across.take(
+            &crate::group::ValuesRead {
+                values: values
+                    .iter()
+                    .map(|(value, rows)| ((*value).to_owned(), *rows))
+                    .collect(),
+                nulls,
+                of,
+                groups: 3,
+            },
+            column,
+        );
+        let columns = grouping.columns(file).unwrap();
+        let labels = grouping.labels(file).unwrap();
+        Catalog {
+            view: Controller::made_of(catalog.view.view().source, &columns, Of::Grouping(grouping))
+                .labeled(labels),
+            ..catalog.clone()
+        }
+    }
+
+    #[test]
+    fn group_across_is_checked_and_opens_a_pivot() {
+        let catalog = catalog(false);
+        let refused = |text: &str| run(text, &catalog).unwrap_err().to_string();
+        let plan = run(
+            r#"group magtype across "LAUNCH DATE" by year sum(mag)"#,
+            &catalog,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.steps[0].line,
+            r#"group magType across "launch date" by year sum(mag)"#
+        );
+        assert_eq!(
+            plan.steps[0].words,
+            r#"Group by magType across "launch date" (year), with sum(mag)"#
+        );
+        assert_eq!(
+            plan.steps[0].json,
+            serde_json::json!({ "group": {
+                "keys": [{ "column": "magType" }],
+                "across": { "column": "launch date", "period": "year" },
+                "summaries": ["sum(mag)"],
+            }})
+        );
+        let Some(Opening::Group(grouping)) = &plan.opens else {
+            panic!("{:?}", plan.opens);
+        };
+        let across = grouping.across.as_ref().unwrap();
+        assert_eq!(
+            (across.column.as_str(), &across.values),
+            ("launch date", &None)
+        );
+        // What it writes reads back as the same plan, typed and as JSON.
+        assert_eq!(
+            run(&plan.steps[0].line, &catalog).unwrap().opens,
+            plan.opens
+        );
+        assert_eq!(run(&plan.json(), &catalog).unwrap().opens, plan.opens);
+        // The count beside one value is still one value.
+        assert!(run("group magType across place count sum(mag)", &catalog).is_ok());
+        assert_eq!(
+            refused("group magType across place sum(mag) avg(mag)"),
+            "A pivot takes one value."
+        );
+        assert_eq!(
+            refused("group magType across magType"),
+            "magType groups the rows already: a pivot spreads another column."
+        );
+        assert_eq!(
+            refused("group magType across mag by year"),
+            "Year applies to a date or a time, and mag holds a number."
+        );
+        assert!(
+            refused("group magType across plce").starts_with("No column plce. Did you mean place?")
+        );
+        // Values a command carries are untrusted: taken through
+        // `Across::carried`, NULL's column and "Other" always after them,
+        // nothing of the app's own counts.
+        let carried = run(
+            r#"{"group": {"keys": ["magType"], "across": {"column": "place", "values": ["Alaska", "Alaska", "Nevada"]}}}"#,
+            &catalog,
+        )
+        .unwrap();
+        let Some(Opening::Group(grouping)) = &carried.opens else {
+            panic!();
+        };
+        let across = grouping.across.as_ref().unwrap();
+        assert_eq!(
+            serde_json::json!(across.values),
+            serde_json::json!(["Alaska", "Nevada", null])
+        );
+        assert!(across.other && across.of.is_none() && across.groups.is_none());
+        assert_eq!(
+            carried.steps[0].json["group"]["across"]["values"],
+            serde_json::json!(["Alaska", "Alaska", "Nevada"])
+        );
+        let many: Vec<String> = (0..25).map(|n| format!("\"v{n}\"")).collect();
+        assert_eq!(
+            refused(&format!(
+                r#"{{"group": {{"keys": ["magType"], "across": {{"column": "place", "values": [{}]}}}}}}"#,
+                many.join(", ")
+            )),
+            "A pivot takes at most 24 values, and this names 25."
+        );
+        assert_eq!(
+            refused(
+                r#"{"group": {"keys": ["magType"], "across": {"column": "mag", "values": ["big"]}}}"#
+            ),
+            "Big isn't a number."
+        );
+        // In a grouped view, or a pivot's, in `group`'s own words.
+        let pivot = pivoted(
+            &catalog,
+            "group magType across place",
+            &[("Alaska", 5)],
+            0,
+            1,
+        );
+        for view in [&grouped(&catalog, "group magType"), &pivot] {
+            assert!(
+                run("group id across place", view)
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with("group reads a view of the file's own rows")
+            );
+        }
+    }
+
+    #[test]
+    fn a_pivots_columns_are_named_by_their_labels() {
+        let catalog = catalog(false);
+        // Most rows first: a text that reads as NULL's header, NULL's own
+        // column in its place by its rows, a value with a quote inside, a
+        // text that reads as "Other"'s and one as the count's, and more
+        // values than are shown.
+        let pivot = pivoted(
+            &catalog,
+            "group magType across place",
+            &[
+                ("Low Earth", 9),
+                ("null", 7),
+                ("12\" pizza", 4),
+                ("Other", 3),
+                ("count", 2),
+            ],
+            5,
+            9,
+        );
+        let view = &pivot.view;
+        let headers: Vec<&str> = view
+            .columns()
+            .iter()
+            .map(|info| info.name.as_str())
+            .collect();
+        assert_eq!(
+            headers,
+            [
+                "magType",
+                "count",
+                "Low Earth",
+                "\"null\"",
+                "NULL",
+                "\"12\"\" pizza\"",
+                "\"Other\"",
+                "\"count\"",
+                "Other"
+            ]
+        );
+        // Under them, the table's own names: never a value's text.
+        let sql: Vec<String> = view
+            .sql_columns()
+            .iter()
+            .map(|info| info.name.clone())
+            .collect();
+        assert_eq!(
+            sql,
+            ["magType", "count", "c0", "c1", "c2", "c3", "c4", "c5", "c6"]
+        );
+        // Each types back as the column it is.
+        let typed: Vec<String> = (0..headers.len()).map(|index| view.typed(index)).collect();
+        assert_eq!(
+            typed,
+            [
+                "magType",
+                "\"count\"",
+                "\"Low Earth\"",
+                "\"null\"",
+                "null",
+                "\"12\"\" pizza\"",
+                "\"Other\"",
+                "\"\"\"count\"\"\"",
+                "other"
+            ]
+        );
+        let sorted = |text: &str| {
+            let plan = run(text, &pivot).unwrap();
+            (plan.view.sort().unwrap().0, plan.steps[0].line.clone())
+        };
+        assert_eq!(
+            sorted(r#"sort "Low Earth" desc"#),
+            (2, r#"sort "Low Earth" desc"#.into())
+        );
+        assert_eq!(sorted("sort null asc"), (4, "sort null asc".into()));
+        assert_eq!(
+            sorted(r#"sort "null" asc"#),
+            (3, r#"sort "null" asc"#.into())
+        );
+        assert_eq!(sorted("sort other asc"), (8, "sort other asc".into()));
+        assert_eq!(
+            sorted(r#"sort "other" asc"#),
+            (6, r#"sort "Other" asc"#.into())
+        );
+        assert_eq!(
+            sorted(r#"sort "12"" pizza" asc"#),
+            (5, r#"sort "12"" pizza" asc"#.into())
+        );
+        // Every line it writes reads back as the same column: the count
+        // and the value that reads as it among them.
+        assert_eq!(sorted(r#"sort "count" asc"#).0, 1);
+        assert_eq!(view.typed(7), r#""""count""""#);
+        for index in 1..headers.len() {
+            let line = format!("sort {} asc", view.typed(index));
+            assert_eq!(sorted(&line), (index, line.clone()), "{line}");
+        }
+        // A filter is the label in its words and its JSON, and the table's
+        // name in its SQL.
+        let plan = run(r#"filter "Low Earth" > 10"#, &pivot).unwrap();
+        assert_eq!(plan.steps[0].line, r#"filter "Low Earth" > 10"#);
+        assert_eq!(
+            plan.steps[0].json,
+            serde_json::json!({ "filter": { "column": "Low Earth", "op": ">", "value": 10 } })
+        );
+        assert_eq!(plan.view.where_sql(), Ok(Some(r#"("c0" > 10)"#.into())));
+        let plan = run("filter other = 0", &pivot).unwrap();
+        assert_eq!(plan.view.where_sql(), Ok(Some(r#"("c6" = 0)"#.into())));
+        // JSON names a column by its header, exactly.
+        let plan = run(
+            r#"{"sort": {"column": "\"null\"", "direction": "asc"}}"#,
+            &pivot,
+        )
+        .unwrap();
+        assert_eq!(plan.view.sort().unwrap().0, 3);
+        // `hide` and `pin` take them too; a state of the view restores by
+        // its labels and keeps the table's names.
+        let plan = run(r#"hide null, "Low Earth""#, &pivot).unwrap();
+        assert!(plan.view.is_hidden(4) && plan.view.is_hidden(2));
+        assert_eq!(plan.steps[0].line, r#"hide null, "Low Earth""#);
+        let mut back = pivot.view.clone();
+        back.restore(&plan.view.view()).unwrap();
+        assert_eq!(back, plan.view);
+        assert_eq!(back.sql_columns()[2].name, "c0");
+    }
+
+    #[test]
+    fn rows_names_a_pivots_cell() {
+        let catalog = catalog(false);
+        let filtered = run("filter mag >= 4", &catalog).unwrap();
+        let catalog = Catalog {
+            view: filtered.view,
+            ..catalog
+        };
+        let pivot = pivoted(
+            &catalog,
+            "group magType across place",
+            &[
+                ("Low Earth", 9),
+                ("null", 7),
+                ("12\" pizza", 4),
+                ("Other", 3),
+            ],
+            5,
+            9,
+        );
+        let opened = |text: &str| {
+            let plan = run(text, &pivot).unwrap();
+            let Some(Opening::Rows { filters, keys }) = plan.opens.clone() else {
+                panic!("{:?}", plan.opens);
+            };
+            let said = |filters: &[Filter]| -> Vec<String> {
+                filters
+                    .iter()
+                    .map(|filter| serde_json::to_string(filter).unwrap())
+                    .collect()
+            };
+            (said(filters.drawn()), said(&keys), plan.steps[0].clone())
+        };
+        let made = r#"{"column":"mag","op":">=","value":4}"#;
+        let key = r#"{"column":"magType","op":"=","value":"mww"}"#;
+        // The keys alone: the whole row's, the count's cell.
+        let (filters, keys, step) = opened("rows mww");
+        assert_eq!(filters, [made, key]);
+        assert_eq!(keys, [key]);
+        assert_eq!(step.line, "rows mww");
+        // A cell: its row's keys, then its column's value.
+        let cell = r#"{"column":"place","op":"=","value":"Low Earth"}"#;
+        let (filters, keys, step) = opened(r#"rows mww, "Low Earth""#);
+        assert_eq!(filters, [made, key, cell]);
+        assert_eq!(keys, [key, cell]);
+        assert_eq!(step.line, r#"rows mww, "Low Earth""#);
+        assert_eq!(step.words, r#"Show the rows of mww in "Low Earth""#);
+        assert_eq!(
+            step.json,
+            serde_json::json!({ "rows": ["mww", "Low Earth"] })
+        );
+        // NULL's column the bare `null`; the text in quotes.
+        let (filters, _, step) = opened("rows mww, null");
+        assert_eq!(filters[2], r#"{"column":"place","op":"is null"}"#);
+        assert_eq!(step.json, serde_json::json!({ "rows": ["mww", null] }));
+        let (filters, _, step) = opened(r#"rows mww, "null""#);
+        assert_eq!(filters[2], r#"{"column":"place","op":"=","value":"null"}"#);
+        assert_eq!(step.line, r#"rows mww, "null""#);
+        // "Other" the bare `other`: every value but the shown, and not
+        // null; the text in quotes.
+        let (filters, keys, step) = opened("rows mww, other");
+        assert_eq!(
+            filters[2],
+            r#"{"column":"place","op":"not in","value":["Low Earth","null","12\" pizza","Other"]}"#
+        );
+        assert_eq!(filters[3], r#"{"column":"place","op":"not null"}"#);
+        assert_eq!(
+            keys.len(),
+            2,
+            "the row's key and the list: not null goes unsaid"
+        );
+        assert_eq!(step.line, "rows mww, other");
+        assert_eq!(
+            step.json,
+            serde_json::json!({ "rows": ["mww", { "other": true }] })
+        );
+        let (filters, _, step) = opened(r#"rows mww, "Other""#);
+        assert_eq!(filters[2], r#"{"column":"place","op":"=","value":"Other"}"#);
+        assert_eq!(step.line, r#"rows mww, "Other""#);
+        // A value with a quote inside, typed back as its header shows it.
+        let header = pivot.view.columns()[5].name.clone();
+        assert_eq!(header, r#""12"" pizza""#);
+        let (filters, _, step) = opened(&format!("rows mww, {header}"));
+        assert_eq!(
+            filters[2],
+            r#"{"column":"place","op":"=","value":"12\" pizza"}"#
+        );
+        assert_eq!(step.line, format!("rows mww, {header}"));
+        // Every cell's line and JSON read back as the same rows.
+        for text in [
+            "rows mww, other",
+            "rows mww, null",
+            r#"rows mww, "Low Earth""#,
+        ] {
+            let plan = run(text, &pivot).unwrap();
+            assert_eq!(run(&plan.steps[0].line, &pivot).unwrap().opens, plan.opens);
+            assert_eq!(
+                run(&plan.json(), &pivot).unwrap().opens,
+                plan.opens,
+                "{text}"
+            );
+        }
+        // A null row key, and a cell of it.
+        let (filters, ..) = opened(r#"rows null, "Low Earth""#);
+        assert_eq!(filters[1], r#"{"column":"magType","op":"is null"}"#);
+        let refused = |text: &str| run(text, &pivot).unwrap_err().to_string();
+        assert_eq!(
+            refused("rows mww, Nevada"),
+            "No column of the pivot is Nevada."
+        );
+        assert_eq!(
+            refused(r#"rows mww, "Low Earth", x"#),
+            "rows takes a value for each of the grouping's 1 key, between commas, in its order: magType, then a column's for one cell."
+        );
+        assert_eq!(
+            refused("rows all"),
+            "A pivot opens one cell's rows, not every group's: rows, its row's keys, then its column, as in rows China, \"Low Earth\"."
+        );
+        // A period's column by its start date.
+        let by_year = pivoted(
+            &catalog,
+            r#"group magType across "launch date" by year"#,
+            &[("1999-01-01", 4), ("2001-01-01", 9)],
+            0,
+            2,
+        );
+        let plan = run("rows mww, 2001-01-01", &by_year).unwrap();
+        let Some(Opening::Rows { filters, .. }) = &plan.opens else {
+            panic!();
+        };
+        assert_eq!(
+            serde_json::to_value(&filters.drawn()[2]).unwrap(),
+            serde_json::json!({ "column": "launch date", "period": "year", "op": "=", "value": "2001-01-01" })
+        );
+        // No NULL column, no "Other": said.
+        assert_eq!(
+            run("rows mww, null", &by_year).unwrap_err().to_string(),
+            "This pivot has no NULL column: no row's value was null."
+        );
+        assert_eq!(
+            run("rows mww, other", &by_year).unwrap_err().to_string(),
+            "No column of the pivot is other."
+        );
+    }
+
+    #[test]
+    fn a_lists_bare_null_is_null() {
+        let catalog = catalog(false);
+        let plan = run(r#"filter magType not in null, "null", mb"#, &catalog).unwrap();
+        assert_eq!(
+            plan.steps[0].line,
+            r#"filter magType not in null, "null", mb"#
+        );
+        assert_eq!(
+            plan.steps[0].json,
+            serde_json::json!({ "filter": { "column": "magType", "op": "not in", "value": [null, "null", "mb"] } })
+        );
+        assert_eq!(
+            plan.steps[0].words,
+            r#"Keep rows where magType is none of "null", mb, and not null"#
+        );
+        assert_eq!(
+            plan.view.where_sql(),
+            Ok(Some(
+                r#"("magType" IS NOT NULL AND "magType" NOT IN ('mb', 'null'))"#.into()
+            ))
+        );
+        // What it writes reads back as the same filter, typed and as JSON.
+        assert_eq!(run(&plan.steps[0].line, &catalog).unwrap().view, plan.view);
+        assert_eq!(run(&plan.json(), &catalog).unwrap().view, plan.view);
+        let plan = run("filter magType in null, mb", &catalog).unwrap();
+        assert_eq!(
+            plan.view.where_sql(),
+            Ok(Some(r#"("magType" IS NULL OR "magType" IN ('mb'))"#.into()))
         );
     }
 }

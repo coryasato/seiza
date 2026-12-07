@@ -311,7 +311,8 @@ fn part_at(
 }
 
 /// A grouping's parts: its keys between commas (each a column, then `by`
-/// and a period for a date or a time), then its summaries.
+/// and a period for a date or a time), a pivot's spread after `across` (a
+/// column and its period, as a key's), then its summaries.
 fn group_part(
     text: &str,
     rest: &[Token],
@@ -327,11 +328,22 @@ fn group_part(
         return summary_part(text, &rest[at..], caret, catalog);
     }
     let keys = &rest[..start.unwrap_or(rest.len())];
-    // The key the caret is in: the words after the last comma before it.
-    let from = keys
+    // `across`, once the caret is past it: the spread is being typed.
+    let across = keys
         .iter()
-        .rposition(|token| !token.quoted && token.text.contains(',') && token.end <= caret)
-        .map_or(0, |at| at + 1);
+        .position(|token| !token.quoted && token.text.eq_ignore_ascii_case("across"))
+        .filter(|&at| at > 0 && keys[at].end < caret);
+    // The key the caret is in: the words after the last comma before it,
+    // or after `across`.
+    let from = across.map_or_else(
+        || {
+            keys.iter()
+                .rposition(|token| !token.quoted && token.text.contains(',') && token.end <= caret)
+                .map_or(0, |at| at + 1)
+        },
+        |at| at + 1,
+    );
+    let pivot = || Item::word("across", "Spread a column's values across the top", true);
     let current: Vec<Token> = keys[from..]
         .iter()
         .filter(|token| token.start <= caret)
@@ -363,6 +375,9 @@ fn group_part(
             if Kind::of(&catalog.view.columns()[column]) == Kind::Time {
                 items.push(Item::word("by", "Group it by a period", true));
             }
+            if across.is_none() {
+                items.push(pivot());
+            }
             items.extend(summary_starts(""));
             return (Part::Summary, caret..caret, items);
         }
@@ -378,13 +393,37 @@ fn group_part(
             if Kind::of(&catalog.view.columns()[column]) == Kind::Time && "by".starts_with(&typed) {
                 items.push(Item::word("by", "Group it by a period", true));
             }
+            if across.is_none() && !typed.is_empty() && "across".starts_with(&typed) {
+                items.push(pivot());
+            }
             items.extend(summary_starts(&typed));
             if !items.is_empty() {
                 return (Part::Summary, last.start..last.end, items);
             }
         }
     }
-    let (span, others) = name_at(text, keys, caret);
+    // The spread's column: any but a key.
+    let (span, others) = match across {
+        Some(at) => {
+            let (span, _) = name_at(text, &keys[at + 1..], caret);
+            let (_, mut named) = name_at(text, &keys[..at], keys[at].start);
+            named.extend(
+                super::groups(&keys[..at])
+                    .last()
+                    .map(|group| {
+                        group
+                            .words
+                            .iter()
+                            .map(|(word, _)| word.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .filter(|name| !name.is_empty()),
+            );
+            (span, named)
+        }
+        None => name_at(text, keys, caret),
+    };
     let typed = typed_part(text, span.start, caret);
     let items = catalog.map_or_else(Vec::new, |catalog| {
         let view = &catalog.view;
@@ -597,6 +636,7 @@ fn column_of(names: &[Token], catalog: &Catalog) -> Option<usize> {
     let name = super::Name {
         text,
         spaced: names.len() > 1,
+        quoted: false,
     };
     plan::resolve(&name, catalog.view.columns()).ok()
 }
@@ -1252,8 +1292,22 @@ mod tests {
         // summaries alone.
         let after = at_end(r#"group "launch date" "#);
         assert_eq!(after.part, Part::Summary);
-        assert_eq!(labels(&after)[..3], ["by", "count", "sum("]);
-        assert_eq!(labels(&at_end("group mag "))[0], "count");
+        assert_eq!(labels(&after)[..3], ["by", "across", "count"]);
+        assert_eq!(labels(&at_end("group mag "))[..2], ["across", "count"]);
+        // `across` as it's typed, then the spread's column: any but a key,
+        // its period as a key's, and no second `across`.
+        assert_eq!(labels(&at_end("group mag ac")), ["across"]);
+        let spread = at_end("group magType, mag across ");
+        assert_eq!(spread.part, Part::Column);
+        assert!(!labels(&spread).contains(&"mag") && !labels(&spread).contains(&"magType"));
+        assert_eq!(labels(&spread), ["id", "launch date", "日付"]);
+        assert_eq!(labels(&at_end("group mag across la")), ["launch date"]);
+        let after = at_end(r#"group mag across "launch date" "#);
+        assert_eq!(labels(&after)[..2], ["by", "count"]);
+        let periods = at_end(r#"group mag across "launch date" by "#);
+        assert_eq!(periods.part, Part::Period);
+        assert!(labels(&periods).contains(&"year") && !labels(&periods).contains(&"hour"));
+        assert_eq!(labels(&at_end("group mag across id "))[0], "count");
         // `by`'s periods: a date has no hour.
         let periods = at_end(r#"group "launch date" by "#);
         assert_eq!(periods.part, Part::Period);
@@ -1897,5 +1951,22 @@ mod tests {
         let items = complete("pin ma", 6, Some(&catalog)).items;
         let details: Vec<&str> = items.iter().map(|item| item.detail.as_str()).collect();
         assert_eq!(details, ["-1.2 to 9.1", "VARCHAR"]);
+    }
+
+    #[test]
+    fn not_in_completes_as_in_does() {
+        // Offered as one operator, typed whole or in part.
+        let ops = at_end("filter magType not");
+        assert!(labels(&ops).contains(&"not in"), "{:?}", labels(&ops));
+        assert!(labels(&at_end("filter magType ")).contains(&"not in"));
+        // After it, the list's values, as `in`'s.
+        let after_in = at_end("filter magType in ");
+        let after_not = at_end("filter magType not in ");
+        assert_eq!(after_not.part, after_in.part);
+        assert_eq!(labels(&after_not), labels(&after_in));
+        assert_eq!(
+            at_end("filter magType not in mb, ").part,
+            at_end("filter magType in mb, ").part
+        );
     }
 }

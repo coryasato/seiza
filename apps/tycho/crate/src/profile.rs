@@ -869,11 +869,26 @@ pub struct Profiling {
     /// Counts what `due` and `answer` may have changed, so the bar's
     /// column lines are written again only then (`lines`).
     revision: u64,
+    /// The shown table's SQL name for each column whose name here isn't
+    /// it (a pivot's `c0` under its label, `crate::view::Controller`):
+    /// what its queries name the column by. A label is never an identifier.
+    sql_names: HashMap<String, String>,
     #[cfg(target_family = "wasm")]
     outs: web::Outs,
 }
 
 impl Profiling {
+    /// The shown view's columns as it names them and as its table does
+    /// (`Controller::columns`, `Controller::sql_columns`), before a sync.
+    pub fn set_sql_names(&mut self, named: &[ColumnInfo], sql: &[ColumnInfo]) {
+        self.sql_names = named
+            .iter()
+            .zip(sql)
+            .filter(|(named, sql)| named.name != sql.name)
+            .map(|(named, sql)| (named.name.clone(), sql.name.clone()))
+            .collect();
+    }
+
     /// The columns to profile, by name. Another's query out is no longer
     /// out (the workbench cancels it, `Profiling::dropped`); what it read
     /// is kept.
@@ -1296,6 +1311,14 @@ impl Profiling {
                 wake = Some(wake.map_or(entry.after, |at: f64| at.min(entry.after)));
                 continue;
             }
+            let table_named;
+            let column = match self.sql_names.get(&column.name) {
+                Some(name) => {
+                    table_named = ColumnInfo::new(name.clone(), column.data_type.clone());
+                    &table_named
+                }
+                None => column,
+            };
             if let Some(sql) = next_sql(entry, column) {
                 entry.out = true;
                 due.push(Due {

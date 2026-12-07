@@ -598,6 +598,14 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         &self.query
     }
 
+    /// The table's columns are `columns` now, by index: a source whose
+    /// columns are known only after the view is made (a table still being
+    /// stored). For a view with no sort and no find out: both name a
+    /// column by its index here.
+    pub fn set_columns(&mut self, columns: Vec<String>) {
+        self.columns = columns;
+    }
+
     /// For a source that changes (a CSV growing, a file registered again).
     pub fn query_mut(&mut self) -> &mut Q {
         &mut self.query

@@ -877,13 +877,34 @@ pub fn where_sql(
     filters: &Filters,
     columns: &[ColumnInfo],
 ) -> Result<Option<String>, (String, String)> {
+    where_sql_as(filters, columns, None)
+}
+
+/// [`where_sql`] over a table whose columns' SQL names aren't the names
+/// its filters go by (`names`, by `columns`' index: a pivot's `c0`, `c1`,
+/// … under its labels, `crate::view::Controller::condition`): each filter
+/// is found by its column's name in `columns` and written over the SQL
+/// name, so a label is never an identifier.
+pub fn where_sql_as(
+    filters: &Filters,
+    columns: &[ColumnInfo],
+    names: Option<&[String]>,
+) -> Result<Option<String>, (String, String)> {
     let mut parts = Vec::with_capacity(filters.len());
     for filter in filters.fixed() {
         let refused = |why: String| (filter.column.clone(), why);
-        let column = columns
+        let at = columns
             .iter()
-            .find(|column| column.name == filter.column)
+            .position(|column| column.name == filter.column)
             .ok_or_else(|| refused(format!("there's no column {}", filter.column)))?;
+        let named;
+        let column = match names.and_then(|names| names.get(at)) {
+            Some(name) => {
+                named = ColumnInfo::new(name.clone(), columns[at].data_type.clone());
+                &named
+            }
+            None => &columns[at],
+        };
         let sql = filter.sql(column).map_err(|why| refused(why.to_string()))?;
         parts.push(format!("({sql})"));
     }

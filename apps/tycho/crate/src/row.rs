@@ -49,6 +49,11 @@ pub struct Field {
     pub value: Option<String>,
     /// The whole value's length in characters (0 for NULL).
     pub length: usize,
+    /// What its cell draws, where that isn't the value: a period key's
+    /// period (`2025` for `2025-01-01`). The copy, the popover, and find
+    /// keep the value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
 }
 
 /// A value's exact text, cut at `most` characters, and its whole length:
@@ -92,6 +97,9 @@ pub fn read(
                     kind: crate::table::type_name(info),
                     data_type: info.data_type.clone(),
                     hidden: view.is_hidden(index),
+                    shown: value
+                        .as_deref()
+                        .and_then(|value| view.drawn_as(index, value)),
                     value,
                     length,
                 }

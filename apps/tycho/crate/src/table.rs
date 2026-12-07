@@ -5,7 +5,7 @@
 //! icons it draws (each header's type badge, the popover's cue); and the
 //! popover's foot.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
@@ -78,18 +78,51 @@ pub struct Paint {
     /// The largest count: a full bar.
     pub most: u64,
     pub muted: Vec<Muted>,
+    /// A pivot's cells of numbers, by column: each filled by its size,
+    /// `ln(1 + |v|) / ln(1 + the largest |cell|)`, one hue, a negative
+    /// value by how far it is from zero (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-06). A zero has no fill: it's muted.
+    pub shade: Vec<bool>,
+    /// The largest cell from zero, read when the table was stored: a
+    /// filter on the view since leaves the scale as it was.
+    pub cell: f64,
+}
+
+/// A table's delegate that can be told whether a pivot's cells are shaded
+/// (the view's switch): its pages answer no fill while they aren't.
+pub trait Shaded {
+    /// Whether it changed.
+    fn set_shade(&mut self, _on: bool) -> bool {
+        false
+    }
+}
+
+impl<R: Runner> Shaded for Rows<R> {
+    fn set_shade(&mut self, on: bool) -> bool {
+        self.shade.replace(on) != on
+    }
 }
 
 impl Paint {
-    /// Cell `row`, `column` of `page`'s paint.
+    /// Cell `row`, `column` of `page`'s paint, a pivot's cells shaded if
+    /// `shade`.
     pub fn cell(
         &self,
         page: &QueryResult,
         row: usize,
         column: usize,
+        shade: bool,
     ) -> seiza_tall_table::CellPaint {
         let mut paint = seiza_tall_table::CellPaint::default();
         let value = page.value(row, column).and_then(number);
+        if shade
+            && self.shade.get(column) == Some(&true)
+            && let Some(value) = value
+            && value != 0.0
+            && self.cell > 0.0
+        {
+            paint.fill = Some((value.abs().ln_1p() / self.cell.ln_1p()).clamp(0.0, 1.0) as f32);
+        }
         if self.bar == Some(column)
             && let Some(value) = value
             && self.most > 0
@@ -320,6 +353,8 @@ pub struct Rows<R: Runner = EngineRunner> {
     /// table's `replace_rows`), the source takes it; any other is an
     /// arrow's press.
     reads: Vec<seiza_tall_table::Sort>,
+    /// Whether a pivot's cells are shaded, shared with every page read.
+    shade: Rc<Cell<bool>>,
 }
 
 /// What a job holds.
@@ -368,7 +403,7 @@ pub const SORT_ASKED: &str = "asked: its copy builds off the table";
 
 /// A page of rows the table holds, shared with [`Rows`]' weak references,
 /// and what it paints, if its source is a grouping's.
-pub struct Page(Rc<QueryResult>, Option<Rc<Paint>>);
+pub struct Page(Rc<QueryResult>, Option<Rc<Paint>>, Rc<Cell<bool>>);
 
 impl TallTablePage for Page {
     fn value(&self, row: usize, column: usize) -> Option<CellValue<'_>> {
@@ -377,7 +412,7 @@ impl TallTablePage for Page {
 
     fn paint(&self, row: usize, column: usize) -> seiza_tall_table::CellPaint {
         match &self.1 {
-            Some(paint) => paint.cell(&self.0, row, column),
+            Some(paint) => paint.cell(&self.0, row, column, self.2.get()),
             None => seiza_tall_table::CellPaint::default(),
         }
     }
@@ -396,6 +431,7 @@ impl<R: Runner> Rows<R> {
             on_built: None,
             on_arrow: None,
             reads: Vec::new(),
+            shade: Rc::new(Cell::new(true)),
         }
     }
 
@@ -629,6 +665,7 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
         };
         let (request, page) = self.query.load_page(rows, cx);
         let loaded = self.loaded.clone();
+        let shade = self.shade.clone();
         (
             request,
             Box::pin(async move {
@@ -640,7 +677,7 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
                     !pages.is_empty()
                 });
                 loaded.entry(start).or_default().push(Rc::downgrade(&page));
-                Ok(Page(page, paint))
+                Ok(Page(page, paint, shade))
             }),
         )
     }
@@ -833,31 +870,28 @@ pub fn new(
         columns,
         order,
         pinned,
+        shade,
+        sql,
         ..
     } = view;
-    let names = columns
-        .iter()
-        .map(|column| column.name().to_string())
-        .collect();
-    let mut table = RowTable::new(
-        Rows::new(ViewRows::new(
-            engine,
-            source,
-            names,
-            view_settings(open, view_id),
-        )),
-        columns,
-        rows,
-        paging(),
-        cx,
-    )
-    .with_activity(seiza_tall_table::ActivityOptions::new(
-        seiza::perf::WINDOW_MS,
-        seiza::marks::now,
-        seiza::perf::is_visible,
-    ))
-    .probe_frames(crate::targets::measuring())
-    .probe_cells(crate::targets::probing_cells());
+    // The engine's view names a column by its table's own name (a
+    // pivot's `c0`, never its label), and the pages take the view's shade
+    // from the start: a duplicate of a pivot is made here too.
+    let mut delegate = Rows::new(ViewRows::new(
+        engine,
+        source,
+        sql,
+        view_settings(open, view_id),
+    ));
+    Shaded::set_shade(&mut delegate, shade);
+    let mut table = RowTable::new(delegate, columns, rows, paging(), cx)
+        .with_activity(seiza_tall_table::ActivityOptions::new(
+            seiza::perf::WINDOW_MS,
+            seiza::marks::now,
+            seiza::perf::is_visible,
+        ))
+        .probe_frames(crate::targets::measuring())
+        .probe_cells(crate::targets::probing_cells());
     // A file's own view moves and pins nothing; a view given with the file
     // would (a link, once one opens a view).
     if order

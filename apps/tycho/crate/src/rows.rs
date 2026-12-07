@@ -128,7 +128,11 @@
 //!   running was of rows being built again after an earlier stop (their
 //!   index, or their sort's copy with nothing else asked), they rest, as
 //!   where it fails (below): what was running is not run again.
-//! - **While `down`** nothing is built and nothing lands. A step, an
+//! - **While `down`** nothing is built and nothing lands, so nothing
+//!   counts: the page is never told the rows are being counted
+//!   ([`Machine::counting`]) until the engine is back and their build is
+//!   asked; rows forgotten say they aren't rebuilt
+//!   ([`Machine::unbuilt_down`]). A step, an
 //!   arrow, `undo`, the way back, and "Try again" are refused whole by the
 //!   holder first; here each is defined as nothing. So are `Made` and
 //!   `Unmade` (the old engine's task was forgotten), `Lost` again, and
@@ -910,10 +914,19 @@ impl Machine {
 
     /// Whether the page says the rows are being counted: an index is
     /// building, or rows forgotten when the engine stopped have no table
-    /// to count until they're built again. Never while they rest.
+    /// to count until they're built again. Never while they rest, and
+    /// never while the engine is down: nothing is sent to DuckDB then.
     pub fn counting(&self) -> bool {
-        self.building_stage() == Stage::Index
-            || (self.forgot && self.rest().is_none() && self.counted().is_none())
+        !self.down
+            && (self.building_stage() == Stage::Index
+                || (self.forgot && self.rest().is_none() && self.counted().is_none()))
+    }
+
+    /// Whether the rows on screen have no table and none is being built:
+    /// forgotten when the engine stopped, which isn't back for this view.
+    /// The page says they aren't rebuilt, never a count or a counting.
+    pub fn unbuilt_down(&self) -> bool {
+        self.down && self.forgot
     }
 
     /// What a step answered with the rows on screen says: their count, or

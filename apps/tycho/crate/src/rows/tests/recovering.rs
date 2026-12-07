@@ -696,6 +696,24 @@ fn a_refused_rebuild_rests_with_its_filters_until_try_again() {
 }
 
 #[test]
+fn nothing_counts_while_the_engine_is_down() {
+    // A filtered view at rest, its rows counted; the engine stops under
+    // it.
+    let mut bench = rebuilding();
+    let view = &mut bench.views[0];
+    assert!(view.machine.counting() && !view.machine.unbuilt_down());
+    view.send(Event::Lost { blamed: None });
+    // Down: its rows keep their filters and have no table, nothing is
+    // sent to DuckDB, and the page is told they aren't rebuilt, not that
+    // they're being counted.
+    assert!(view.machine.down() && view.machine.forgot());
+    assert!(view.machine.job().is_none());
+    assert!(!view.machine.counting());
+    assert!(view.machine.unbuilt_down());
+    assert_eq!(view.controller, rows(&["A"], None));
+}
+
+#[test]
 fn a_rebuild_stopped_rests_the_same() {
     let mut bench = rebuilding();
     let view = &mut bench.views[0];

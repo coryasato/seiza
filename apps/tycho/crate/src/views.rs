@@ -380,9 +380,14 @@ impl<P> Views<P> {
 }
 
 /// A grouping's view's name: "by " and its keys as the grouped table
-/// names them (`by launch_date (year), country`).
-pub fn group_name(keys: &[String]) -> String {
-    format!("by {}", keys.join(", "))
+/// names them (`by launch_date (year), country`); a pivot's, its spread
+/// after them (`by country across orbit`,
+/// `crate::group::Grouping::across_name`).
+pub fn group_name(keys: &[String], across: Option<&str>) -> String {
+    match across {
+        Some(across) => format!("by {} across {across}", keys.join(", ")),
+        None => format!("by {}", keys.join(", ")),
+    }
 }
 
 /// `duplicates`' view's name: "duplicates of " and its columns.
@@ -484,6 +489,7 @@ pub fn view_line(of: &LineOf<'_>, renamed: bool) -> String {
         }
         LineOf::Groups {
             groups,
+            columns,
             own,
             made_with,
         } => {
@@ -491,6 +497,10 @@ pub fn view_line(of: &LineOf<'_>, renamed: bool) -> String {
                 None => "groups not counted yet".to_owned(),
                 Some(groups) => plural(*groups, "group"),
             }];
+            // A pivot's spread columns, NULL's and "Other" among them.
+            if let Some(columns) = columns {
+                parts.push(plural(*columns as u64, "column"));
+            }
             if *own > 0 {
                 parts.push(filters(*own));
             }
@@ -546,6 +556,8 @@ pub enum LineOf<'a> {
     /// rows `made_with` kept.
     Groups {
         groups: Option<u64>,
+        /// A pivot's spread columns, once its values are read.
+        columns: Option<usize>,
         own: usize,
         made_with: &'a [Filter],
     },
@@ -683,9 +695,22 @@ mod tests {
         let made_with = [filter("object_type", "Payload"), filter("country", "China")];
         let groups = |groups, own, made_with| LineOf::Groups {
             groups,
+            columns: None,
             own,
             made_with,
         };
+        assert_eq!(
+            view_line(
+                &LineOf::Groups {
+                    groups: Some(122),
+                    columns: Some(10),
+                    own: 0,
+                    made_with: &made_with[..1],
+                },
+                false
+            ),
+            "122 groups · 10 columns · from object_type = Payload"
+        );
         assert_eq!(
             view_line(&groups(Some(8), 0, &made_with), false),
             "8 groups · from object_type = Payload and country = China"
@@ -872,7 +897,7 @@ mod tests {
     #[test]
     fn names_of_groupings_and_their_rows() {
         assert_eq!(
-            group_name(&["launch_date (year)".into(), "country".into()]),
+            group_name(&["launch_date (year)".into(), "country".into()], None),
             "by launch_date (year), country"
         );
         assert_eq!(duplicates_name(&["name".into()]), "duplicates of name");

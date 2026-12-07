@@ -223,6 +223,9 @@ export interface RowValues {
     value: string | null;
     /** The whole value's length in characters. */
     length: number;
+    /** What its cell draws, where that isn't the value: a period key's
+     *  period (`2025` for `2025-01-01`). */
+    shown?: string;
   }[];
 }
 
@@ -272,6 +275,9 @@ export interface Tools {
   failed: boolean;
   /** DuckDB is down and the view's rows aren't back: it takes no step. */
   waiting: boolean;
+  /** DuckDB is down and the rows on screen have no table: the count's
+   *  place says "Not rebuilt", never a count or "Counting rows…". */
+  unbuilt: boolean;
   /** Its rows couldn't be built again: what it says, over "Try again". */
   rest: { label: string; note: string } | null;
   /** Shown for the first time since DuckDB stopped, its rows being built
@@ -523,7 +529,7 @@ export const INITIAL: FrameState = {
   answer: null,
   active: null,
   columns: [],
-  tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null, failed: false, waiting: false, rest: null, rebuild: null },
+  tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null, failed: false, waiting: false, unbuilt: false, rest: null, rebuild: null },
   find: { term: null, text: null, error: false, stepping: false, landed: false, opens: 0 },
   profiles: [],
   nullShares: {},

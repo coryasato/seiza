@@ -30,6 +30,7 @@ import init, {
   stop_filter,
   profile,
   fit,
+  set_shade,
   open_file,
   open_row,
   open_sample,
@@ -154,6 +155,7 @@ const hydrate = () => {
     // Typed by the crate (`row::RowValues`).
     row: (index) => row(index) as Promise<RowValues | null>,
     fit,
+    set_shade,
     copy,
     row_text: (index, column) => row_text(index, column) as Promise<string | null>,
     // Typed by the crate (`group::GroupRows`).

@@ -138,6 +138,7 @@ function FieldRow({ field, row, active, menu }: { field: Field; row: number; act
         <Badge kind={field.type} />
         <span className="min-w-0 truncate text-[11.5px] text-foreground-muted">{field.name}</span>
         {field.hidden && <span className="shrink-0 text-[10.5px] whitespace-nowrap text-foreground-subtle select-none">hidden in the table</span>}
+        {field.shown && <span className="shrink-0 text-[10.5px] whitespace-nowrap text-foreground-subtle select-none">drawn as {field.shown}</span>}
         <span className="flex-1" />
         <div className={`flex items-center gap-0.5 ${menu ? '' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-done]]:opacity-100 [@media(hover:none)]:opacity-100'}`}>
           <CopyButton label="Copy this value" run={() => copyRowText(row, field.index, known)} field={{ row, column: field.index }} className={smallButton} size={12} />

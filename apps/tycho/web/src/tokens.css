@@ -33,6 +33,8 @@
   --type-number-tint: oklch(0.758 0.109 181 / 15%); /* Behind a number column's badge */
   --type-time-tint: oklch(0.739 0.132 299 / 16%); /* Behind a timestamp column's badge */
   --data-bar: oklch(0.758 0.109 181 / 22%); /* A data bar behind a number */
+  --shade-low: oklch(0.758 0.109 181 / 5%); /* A pivot's smallest cell's fill */
+  --shade-high: oklch(0.758 0.109 181 / 55%); /* A pivot's largest cell's fill */
   --error: oklch(0.740 0.126 26); /* An error reply, a refused file */
   --ok: oklch(0.781 0.123 156); /* The engine ready */
   --haze: oklch(0.159 0.007 271 / 70%); /* The layer over the page while a file is dragged */
@@ -67,6 +69,8 @@
   --type-number-tint: oklch(0.521 0.091 181 / 10%); /* Behind a number column's badge */
   --type-time-tint: oklch(0.507 0.209 292 / 10%); /* Behind a timestamp column's badge */
   --data-bar: oklch(0.521 0.091 181 / 16%); /* A data bar behind a number */
+  --shade-low: oklch(0.521 0.091 181 / 5%); /* A pivot's smallest cell's fill */
+  --shade-high: oklch(0.521 0.091 181 / 55%); /* A pivot's largest cell's fill */
   --error: oklch(0.501 0.178 29); /* An error reply, a refused file */
   --ok: oklch(0.526 0.129 152); /* The engine ready */
   --haze: oklch(0.159 0.007 271 / 70%); /* The layer over the page while a file is dragged: dark in both */

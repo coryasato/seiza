@@ -958,3 +958,14 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, C7.
 No results note: Tycho records no measurements. Evidence in `PLAN.md`, C8.
 
 - **A set of filters made of ordered filters is only as much a set as its parts.** `Filters` compared as a set, but each `Filter` still derived its equality and hash, so a list's order came back one level down, in the SQL text the engine's copies key on. Making the filter's own equality, hash, fixed order, and SQL read one function (`listed`) put the rule in one place, and the only tests that broke were two of the pivot's that had read "Other"'s `not in` in its columns' order: the writer C8 was decided for.
+
+## M22 part D: the pivot's grammar, controller, and view (2026-12-06)
+
+No results note: Tycho records no measurements. Evidence in `PLAN.md`, D1 to D5.
+
+- **Which side keeps the second name decided how a miss fails.** A pivot's columns have two names, `c3` for DuckDB and a label for everyone else. Counting the readers settled it: about sixty places read a column's name to show it or match it, and five write it into SQL. With the labels as the names and the SQL names beside them, a writer I miss asks DuckDB for a column that doesn't exist and fails at once; the other way round, a reader I miss draws `c3` in a chip and no check sees it.
+- **A view's columns arriving after it opens was the engine's question, not the controller's.** The controller grew its columns in one function. The table's source had been given its names once, at its making, and a sort or a find by index would have named a column the list didn't hold: found by reading where the names go before writing the task, not by a failure.
+- **The first scratch run in a browser passed, and that proved less than it looked.** Every command I typed was one the native tests already ran. What the browser added was what no native test reaches: the task's three steps in order, Stop in each of them on 42 M rows (the values' read alone takes 5 s on a debug build, so two "different" stops both landed in it until the gates were printed), and the haze over a view that already has its columns.
+- **A generator's floor is a claim about reach, so it's set from a run, not from a wish.** The first widening asserted floors the seeds couldn't meet: a task's view was open in about one seed in thirty, so "closed while its task ran" happened once in 3,000. The invariants held throughout; what was wrong was how rarely the new events met a task. Opening one half the time, and steering at it where there is one, is the widening; the floor is then what the run reaches with room to spare.
+- **"Counting rows…" was true of the machine and false of the page.** The rows on screen had no table and none was being built, which the machine calls unbuilt and the stage reads as an index to come. The fact that settles what the page may say (is anything sent to DuckDB?) was already there, `down`; the reader just didn't ask it.
+

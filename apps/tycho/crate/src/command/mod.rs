@@ -6,8 +6,10 @@
 //! `filter owner in US, CN`, `sort launch_date desc`, `clear filters`,
 //! `find starlink`, `pin mag`, `unpin "launch date"`, `hide nst, dmin, rms`,
 //! `show all`, `jump 1,204`, `undo`; `group launch_date by year, owner
-//! sum(mass_kg)`, `rows Geosynchronous` and `rows all` in a grouped view,
-//! `duplicates name, launch_date`. A column's name is bare, or in double
+//! sum(mass_kg)`, a pivot's `group country across orbit` (one more column,
+//! its values across the top; `across` is one of the grammar's words),
+//! `rows Geosynchronous` and `rows all` in a grouped view, `rows China,
+//! "Low Earth"` for a pivot's cell, `duplicates name, launch_date`. A column's name is bare, or in double
 //! quotes with a quote inside written twice; it's matched without regard
 //! to case ([`plan`]). A filter's value is read as its column's type once
 //! the column is known ([`plan`]): text in double quotes when it holds a
@@ -56,7 +58,7 @@ pub const LATER: &[(&str, &str)] = &[("sql", "export"), ("export", "export")];
 /// written in quotes (`sort "desc"`).
 const WORDS: &[&str] = &[
     "asc", "desc", "all", "filters", "and", "is", "null", "not", "between", "contains", "starts",
-    "in", "count", "sum", "avg", "min", "max", "open", "by",
+    "in", "count", "sum", "avg", "min", "max", "open", "by", "across",
 ];
 
 /// One step of an action, as written: names not yet matched to columns.
@@ -94,12 +96,15 @@ pub enum Step {
         column: Name,
         count: Option<String>,
     },
-    /// `group`: its keys, then its summaries beside the count.
+    /// `group`: its keys, a pivot's spread (`across orbit`), then its
+    /// summaries beside the count.
     Group {
         keys: Vec<KeyWritten>,
+        across: Option<AcrossWritten>,
         summaries: Vec<SummaryWritten>,
     },
-    /// `rows`: a group's value for each of the grouped view's keys.
+    /// `rows`: a group's value for each of the grouped view's keys; in a
+    /// pivot's view, one more names a cell by its column.
     Rows(Vec<RowValue>),
     /// `rows all`: every group's rows.
     RowsAll,
@@ -114,6 +119,16 @@ pub enum Step {
 pub struct KeyWritten {
     pub column: Name,
     pub period: Option<Period>,
+}
+
+/// A pivot's spread as written: its column, its period if written
+/// (`across launch_date by year`), and the values JSON carried, if any
+/// (untrusted: `crate::group::Across::carried`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcrossWritten {
+    pub column: Name,
+    pub period: Option<Period>,
+    pub values: Option<Vec<Value>>,
 }
 
 /// A summary as written: its function (`sum`), and its column, none for
@@ -135,20 +150,26 @@ impl SummaryWritten {
 }
 
 /// A group's value as given to `rows`: a typed word (read as its key's
-/// type once the grouped view is known), JSON's, or a null group.
+/// type once the grouped view is known), bare or in quotes (a pivot's
+/// cell tells the bare `other`, its "Other" column, from the text),
+/// JSON's, a null group, or JSON's `{"other": true}`, a pivot's "Other".
 #[derive(Debug, Clone, PartialEq)]
 pub enum RowValue {
     Typed(String),
+    Quoted(String),
     Json(Value),
     Null,
+    Other,
 }
 
 impl RowValue {
     fn written(&self) -> String {
         match self {
             Self::Typed(word) => quote(word),
+            Self::Quoted(word) => quoted(word),
             Self::Json(value) => value_written(value),
             Self::Null => "null".into(),
+            Self::Other => "other".into(),
         }
     }
 }
@@ -158,6 +179,9 @@ impl RowValue {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Given {
     Typed(Vec<String>),
+    /// A typed list holding a bare `null`, which is NULL (`None`); the
+    /// quoted `"null"` is text, as every other word is.
+    Listed(Vec<Option<String>>),
     Json(Values),
 }
 
@@ -172,21 +196,39 @@ pub enum Clear {
     All,
 }
 
-/// A column's name as written.
-#[derive(Debug, Clone, PartialEq)]
+/// A column's name as written. Two are equal when they name the same
+/// thing: a typed line's `"launch date"` and JSON's are one name, so
+/// whether it was typed in quotes ([`Name::quoted`]) isn't compared.
+#[derive(Debug, Clone)]
 pub struct Name {
     pub text: String,
     /// Several bare words read as one name (`pin launch date`): matched if
     /// the file has it, else answered that a name with a space goes in
     /// quotes.
     pub spaced: bool,
+    /// Typed in double quotes: in a pivot's view, a quoted name is a
+    /// value's column before it's one of Tycho's own (`"null"` the text,
+    /// `null` NULL's column).
+    pub quoted: bool,
+}
+
+impl PartialEq for Name {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text && self.spaced == other.spaced
+    }
 }
 
 impl Name {
     fn bare(text: impl Into<String>) -> Self {
+        Self::word(text, false)
+    }
+
+    /// One word, as typed: bare, or in quotes.
+    fn word(text: impl Into<String>, quoted: bool) -> Self {
         Self {
             text: text.into(),
             spaced: false,
+            quoted,
         }
     }
 }
@@ -232,11 +274,19 @@ impl Step {
                 column,
                 count,
             } => entry.words(&quote(&column.text), entry.count_of(count.as_deref())),
-            Self::Group { keys, summaries } => group_words(
+            Self::Group {
+                keys,
+                across,
+                summaries,
+            } => group_words(
                 &keys
                     .iter()
                     .map(|key| key_written(&key.column.text, key.period, " "))
                     .collect::<Vec<_>>(),
+                across
+                    .as_ref()
+                    .map(|across| key_written(&across.column.text, across.period, " "))
+                    .as_deref(),
                 &summaries
                     .iter()
                     .map(SummaryWritten::written)
@@ -296,11 +346,19 @@ impl Step {
                     .as_deref()
                     .map_or(String::new(), |count| format!(" {}", count.trim()))
             ),
-            Self::Group { keys, summaries } => group_line(
+            Self::Group {
+                keys,
+                across,
+                summaries,
+            } => group_line(
                 &keys
                     .iter()
                     .map(|key| key_written(&key.column.text, key.period, " by "))
                     .collect::<Vec<_>>(),
+                across
+                    .as_ref()
+                    .map(|across| key_written(&across.column.text, across.period, " by "))
+                    .as_deref(),
                 &summaries
                     .iter()
                     .map(SummaryWritten::written)
@@ -334,9 +392,14 @@ fn key_written(column: &str, period: Option<Period>, between: &str) -> String {
     }
 }
 
-/// `group`'s line: its keys between commas, then its summaries.
-pub(crate) fn group_line(keys: &[String], summaries: &[String]) -> String {
+/// `group`'s line: its keys between commas, a pivot's spread after
+/// `across`, then its summaries.
+pub(crate) fn group_line(keys: &[String], across: Option<&str>, summaries: &[String]) -> String {
     let mut line = format!("group {}", keys.join(", "));
+    if let Some(across) = across {
+        line.push_str(" across ");
+        line.push_str(across);
+    }
     for summary in summaries {
         line.push(' ');
         line.push_str(summary);
@@ -344,9 +407,14 @@ pub(crate) fn group_line(keys: &[String], summaries: &[String]) -> String {
     line
 }
 
-/// `group`'s words: "Group by orbit and owner, with sum(mass_kg)".
-pub(crate) fn group_words(keys: &[String], summaries: &[String]) -> String {
+/// `group`'s words: "Group by orbit and owner, with sum(mass_kg)"; a
+/// pivot's, "Group by country across orbit".
+pub(crate) fn group_words(keys: &[String], across: Option<&str>, summaries: &[String]) -> String {
     let mut words = format!("Group by {}", list(keys.iter().map(String::as_str), "and"));
+    if let Some(across) = across {
+        words.push_str(" across ");
+        words.push_str(across);
+    }
     if !summaries.is_empty() {
         words.push_str(&format!(
             ", with {}",
@@ -354,6 +422,14 @@ pub(crate) fn group_words(keys: &[String], summaries: &[String]) -> String {
         ));
     }
     words
+}
+
+/// A pivot's cell's `rows`' words: "Show the rows of China in Low Earth".
+pub(crate) fn cell_words(values: &[String], column: &str) -> String {
+    format!(
+        "Show the rows of {} in {column}",
+        list(values.iter().map(String::as_str), "and")
+    )
 }
 
 /// `rows`' words: "Show the rows of the group Geosynchronous".
@@ -405,28 +481,34 @@ pub fn filter_line(
 /// values beside the count, each a function and its column's index. The
 /// count is always a grouping's first value: written first when others
 /// follow it (`group launch_date by year, country count sum(mass_kg)`),
-/// left out alone (`group country`). None with no key, or a column, a
+/// left out alone (`group country`). Its Pivot field (`across`: a column
+/// and its period) is written after the keys: `group country across
+/// orbit`. None with no key, or a column, a
 /// period, or a function the grammar hasn't; the plan checks the rest (a
-/// period a column doesn't take, a function its column's type doesn't).
+/// period a column doesn't take, a function its column's type doesn't, a
+/// pivot's second value).
 pub fn group_editor_line(
     columns: &[seiza_duckdb::sql::ColumnInfo],
     keys: &[(usize, Option<&str>)],
+    across: Option<(usize, Option<&str>)>,
     values: &[(&str, usize)],
 ) -> Option<String> {
     if keys.is_empty() {
         return None;
     }
-    let keys = keys
-        .iter()
-        .map(|&(column, period)| {
-            let name = &columns.get(column)?.name;
-            let period = match period {
-                Some(period) => Some(Period::read(period)?),
-                None => None,
-            };
-            Some(key_written(name, period, " by "))
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let key = |&(column, period): &(usize, Option<&str>)| {
+        let name = &columns.get(column)?.name;
+        let period = match period {
+            Some(period) => Some(Period::read(period)?),
+            None => None,
+        };
+        Some(key_written(name, period, " by "))
+    };
+    let keys = keys.iter().map(key).collect::<Option<Vec<_>>>()?;
+    let across = match &across {
+        Some(across) => Some(key(across)?),
+        None => None,
+    };
     let mut summaries = Vec::new();
     for &(function, column) in values {
         let function = function.to_ascii_lowercase();
@@ -445,7 +527,7 @@ pub fn group_editor_line(
     if !summaries.is_empty() {
         summaries.insert(0, "count".into());
     }
-    Some(group_line(&keys, &summaries))
+    Some(group_line(&keys, across.as_deref(), &summaries))
 }
 
 /// The command the group editor's duplicates form makes of its columns
@@ -479,6 +561,10 @@ pub fn value_written(value: &Value) -> String {
 fn given(op: Op, given: &Given) -> String {
     let values: Vec<String> = match given {
         Given::Typed(words) => words.iter().map(|word| quote(word)).collect(),
+        Given::Listed(words) => words
+            .iter()
+            .map(|word| word.as_deref().map_or_else(|| "null".into(), quote))
+            .collect(),
         Given::Json(Values::None) => Vec::new(),
         Given::Json(Values::One(value)) => vec![value_written(value)],
         Given::Json(Values::Many(values)) => values.iter().map(value_written).collect(),
@@ -711,6 +797,15 @@ fn parse_line(text: &str) -> Parsed {
         None if let Some(entry) = catalog::entry(&first.text)
             && entry.which == catalog::Which::Duplicates =>
         {
+            if rest
+                .iter()
+                .any(|token| !token.quoted && token.text.eq_ignore_ascii_case("across"))
+            {
+                return Parsed::Error(
+                    "duplicates takes columns alone; across is group's: group country across orbit."
+                        .into(),
+                );
+            }
             names_step(rest, entry.name)
                 .map_err(|why| {
                     if rest.is_empty() {
@@ -749,7 +844,7 @@ fn action(step: Step) -> Parsed {
 fn column_step(rest: &[Token], verb: &str) -> Result<Name, String> {
     match rest {
         [] => Err(format!("{verb} takes a column: {verb} mag.")),
-        [one] => Ok(Name::bare(one.text.clone())),
+        [one] => Ok(Name::word(one.text.clone(), one.quoted)),
         _ if rest.iter().all(|token| !token.quoted) => Ok(Name {
             text: rest
                 .iter()
@@ -757,6 +852,7 @@ fn column_step(rest: &[Token], verb: &str) -> Result<Name, String> {
                 .collect::<Vec<_>>()
                 .join(" "),
             spaced: true,
+            quoted: false,
         }),
         _ => Err(format!(
             "{verb} takes one column; a name with a space goes in double quotes."
@@ -1006,24 +1102,34 @@ fn filter_step(rest: &[Token]) -> Result<Step, String> {
             }
         },
         Arity::List => {
-            let mut words = Vec::new();
+            // A bare `null` is NULL; in quotes it's the text.
+            let mut words: Vec<Option<String>> = Vec::new();
             for group in groups(values) {
                 match group.words.as_slice() {
                     [] => {}
-                    [(word, _)] => words.push(word.clone()),
+                    [(word, false)] if word.eq_ignore_ascii_case("null") => words.push(None),
+                    [(word, _)] => words.push(Some(word.clone())),
                     _ => {
                         return Err(format!(
-                            "in takes values between commas; a value with a space goes in double quotes: filter {shown} in \"United States\", China."
+                            "{op} takes values between commas; a value with a space goes in double quotes: filter {shown} {op} \"United States\", China."
                         ));
                     }
                 }
             }
             if words.is_empty() {
                 return Err(format!(
-                    "in takes one or more values between commas: filter {shown} in a, b."
+                    "{op} takes one or more values between commas: filter {shown} {op} a, b."
                 ));
             }
-            words
+            if words.iter().any(Option::is_none) {
+                return Ok(Step::Filter {
+                    column,
+                    period,
+                    op,
+                    value: Given::Listed(words),
+                });
+            }
+            words.into_iter().flatten().collect()
         }
     };
     Ok(Step::Filter {
@@ -1050,9 +1156,11 @@ pub(crate) fn starts_summary(word: &str) -> bool {
 const GROUP_EXAMPLE: &str = "group orbit sum(mass_kg)";
 
 /// `group`'s keys and summaries: the keys between commas, each a column
-/// and a bare `by <period>` after it; then, from the first word that opens
-/// one, the summaries, a space or a comma between them.
+/// and a bare `by <period>` after it; a pivot's spread after a bare
+/// `across`, one column and its period; then, from the first word that
+/// opens one, the summaries, a space or a comma between them.
 fn group_step(text: &str, rest: &[Token]) -> Result<Step, String> {
+    const PIVOT: &str = "group country across orbit";
     let start = rest
         .iter()
         .position(|token| !token.quoted && starts_summary(&token.text));
@@ -1060,9 +1168,13 @@ fn group_step(text: &str, rest: &[Token]) -> Result<Step, String> {
         Some(at) => (&rest[..at], summaries(&text[rest[at].start..])?),
         None => (rest, Vec::new()),
     };
-    let mut written = Vec::new();
-    for group in groups(keys) {
-        let words = group.words.as_slice();
+    let is_across = |token: &Token| !token.quoted && token.text.eq_ignore_ascii_case("across");
+    let (keys, spread) = match keys.iter().position(is_across) {
+        Some(at) => (&keys[..at], Some(&keys[at + 1..])),
+        None => (keys, None),
+    };
+    // A group's words as a column and its period.
+    let key = |words: &[(String, bool)]| -> Result<Option<KeyWritten>, String> {
         let (words, period) = match words {
             [column @ .., (by, false), (period, false)]
                 if !column.is_empty() && by.eq_ignore_ascii_case("by") =>
@@ -1078,8 +1190,8 @@ fn group_step(text: &str, rest: &[Token]) -> Result<Step, String> {
             words => (words, None),
         };
         let column = match words {
-            [] => continue,
-            [(text, _)] => Name::bare(text.clone()),
+            [] => return Ok(None),
+            [(text, quoted)] => Name::word(text.clone(), *quoted),
             words if words.iter().all(|(_, quoted)| !quoted) => Name {
                 text: words
                     .iter()
@@ -1087,6 +1199,7 @@ fn group_step(text: &str, rest: &[Token]) -> Result<Step, String> {
                     .collect::<Vec<_>>()
                     .join(" "),
                 spaced: true,
+                quoted: false,
             },
             _ => {
                 return Err(
@@ -1095,8 +1208,38 @@ fn group_step(text: &str, rest: &[Token]) -> Result<Step, String> {
                 );
             }
         };
-        written.push(KeyWritten { column, period });
+        Ok(Some(KeyWritten { column, period }))
+    };
+    let mut written = Vec::new();
+    for group in groups(keys) {
+        written.extend(key(&group.words)?);
     }
+    let across = match spread {
+        None => None,
+        Some(spread) => {
+            if spread.iter().any(is_across) {
+                return Err(format!("A pivot spreads one column: {PIVOT}."));
+            }
+            let mut columns = Vec::new();
+            for group in groups(spread) {
+                columns.extend(key(&group.words)?);
+            }
+            if written.is_empty() {
+                return Err(format!("A pivot needs a column for its rows: {PIVOT}."));
+            }
+            match <[KeyWritten; 1]>::try_from(columns) {
+                Ok([spread]) => Some(AcrossWritten {
+                    column: spread.column,
+                    period: spread.period,
+                    values: None,
+                }),
+                Err(columns) if columns.is_empty() => {
+                    return Err(format!("across takes the column to spread: {PIVOT}."));
+                }
+                Err(_) => return Err(format!("A pivot spreads one column: {PIVOT}.")),
+            }
+        }
+    };
     if written.is_empty() {
         return Err(format!(
             "group takes one or more columns to group by, then its summaries: {GROUP_EXAMPLE}."
@@ -1104,6 +1247,7 @@ fn group_step(text: &str, rest: &[Token]) -> Result<Step, String> {
     }
     Ok(Step::Group {
         keys: written,
+        across,
         summaries,
     })
 }
@@ -1196,7 +1340,7 @@ fn summaries(text: &str) -> Result<Vec<SummaryWritten>, String> {
                     }
                 }
             }
-            Name::bare(name)
+            Name::word(name, true)
         } else {
             let begun = at;
             while at < chars.len() && chars[at] != ')' {
@@ -1209,6 +1353,7 @@ fn summaries(text: &str) -> Result<Vec<SummaryWritten>, String> {
                 .to_owned();
             Name {
                 spaced: name.contains(char::is_whitespace),
+                quoted: false,
                 text: name,
             }
         };
@@ -1244,7 +1389,8 @@ fn rows_step(rest: &[Token]) -> Result<Step, String> {
         match group.words.as_slice() {
             [] => {}
             [(word, false)] if word.eq_ignore_ascii_case("null") => values.push(RowValue::Null),
-            [(word, _)] => values.push(RowValue::Typed(word.clone())),
+            [(word, true)] => values.push(RowValue::Quoted(word.clone())),
+            [(word, false)] => values.push(RowValue::Typed(word.clone())),
             _ => {
                 return Err(
                     "rows takes one value a key; a value with a space goes in double quotes: rows \"Low Earth\"."
@@ -1272,7 +1418,7 @@ fn names_step(rest: &[Token], verb: &str) -> Result<Vec<Name>, String> {
     for group in groups {
         match group.words.as_slice() {
             [] => {}
-            [(text, _)] => names.push(Name::bare(text.clone())),
+            [(text, quoted)] => names.push(Name::word(text.clone(), *quoted)),
             words if words.iter().all(|(_, quoted)| !quoted) => names.push(Name {
                 text: words
                     .iter()
@@ -1280,6 +1426,7 @@ fn names_step(rest: &[Token], verb: &str) -> Result<Vec<Name>, String> {
                     .collect::<Vec<_>>()
                     .join(" "),
                 spaced: true,
+                quoted: false,
             }),
             _ => {
                 return Err(format!(
@@ -1602,65 +1749,90 @@ fn json_step(
             }
         }
         Some("group") => {
-            const FORM: &str = r#"{"group": {"keys": ["orbit", {"column": "launch_date", "period": "year"}], "summaries": ["sum(mass_kg)"]}}"#;
-            let fields = fields(&["keys", "summaries"])?;
+            const FORM: &str = r#"{"group": {"keys": ["orbit", {"column": "launch_date", "period": "year"}], "summaries": ["sum(mass_kg)"]}}, a pivot's with "across": "orbit""#;
+            let fields = fields(&["keys", "across", "summaries"])?;
+            // A key, or the spread: a column's name, or a column and its
+            // period (the spread's, its values too).
+            let key = |key: &Value, what: &str, parts: &[&str]| match key {
+                Value::String(name) => Ok((Name::bare(name.clone()), None, None)),
+                Value::Object(key) => {
+                    if let Some(unknown) = key.keys().find(|field| !parts.contains(&field.as_str()))
+                    {
+                        return Err(format!("{what} has no part \"{unknown}\": {FORM}."));
+                    }
+                    let column = match key.get("column") {
+                        Some(Value::String(name)) => Name::bare(name.clone()),
+                        _ => return Err(format!("{what} needs a \"column\": {FORM}.")),
+                    };
+                    let period = match key.get("period") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(period)) => {
+                            Some(Period::read(period).ok_or_else(|| {
+                                format!(
+                                    "Tycho has no period {period}. A date or a time takes {}.",
+                                    periods()
+                                )
+                            })?)
+                        }
+                        Some(_) => {
+                            return Err(format!(
+                                "{what}'s \"period\" is a period in quotes, like \"year\"."
+                            ));
+                        }
+                    };
+                    let values = match key.get("values") {
+                        None | Some(Value::Null) => None,
+                        Some(values @ Value::Array(_)) => Some(
+                            serde_json::from_value::<Vec<crate::filter::Value>>(values.clone())
+                                .map_err(|_| {
+                                    "A pivot's \"values\" is a list of numbers, text, true or false, or null."
+                                        .to_owned()
+                                })?,
+                        ),
+                        Some(_) => {
+                            return Err("A pivot's \"values\" is a list.".into());
+                        }
+                    };
+                    Ok((column, period, values))
+                }
+                _ => Err(format!(
+                    "{what} is a column's name, or a column and its period: {FORM}."
+                )),
+            };
+            let across = match fields.get("across") {
+                None | Some(Value::Null) => None,
+                Some(across) => {
+                    let (column, period, values) =
+                        key(across, "across", &["column", "period", "values"])?;
+                    Some(AcrossWritten {
+                        column,
+                        period,
+                        values,
+                    })
+                }
+            };
             let keys = match fields.get("keys") {
-                Some(Value::Array(keys)) if !keys.is_empty() => keys,
-                Some(Value::String(key)) => {
-                    return Ok(Ok(Step::Group {
-                        keys: vec![KeyWritten {
-                            column: Name::bare(key.clone()),
-                            period: None,
-                        }],
-                        summaries: json_summaries(fields.get("summaries"), FORM)?,
-                    }));
+                Some(Value::Array(keys)) if !keys.is_empty() => keys
+                    .iter()
+                    .map(|written| {
+                        key(written, "A key", &["column", "period"])
+                            .map(|(column, period, _)| KeyWritten { column, period })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                Some(Value::String(key)) => vec![KeyWritten {
+                    column: Name::bare(key.clone()),
+                    period: None,
+                }],
+                _ if across.is_some() => {
+                    return Err(
+                        "A pivot needs a column for its rows: group country across orbit.".into(),
+                    );
                 }
                 _ => return Err(format!("group needs \"keys\", a list of columns: {FORM}.")),
             };
-            let keys = keys
-                .iter()
-                .map(|key| match key {
-                    Value::String(name) => Ok(KeyWritten {
-                        column: Name::bare(name.clone()),
-                        period: None,
-                    }),
-                    Value::Object(key) => {
-                        if let Some(unknown) = key
-                            .keys()
-                            .find(|field| !["column", "period"].contains(&field.as_str()))
-                        {
-                            return Err(format!("A key has no part \"{unknown}\": {FORM}."));
-                        }
-                        let column = match key.get("column") {
-                            Some(Value::String(name)) => Name::bare(name.clone()),
-                            _ => return Err(format!("A key needs a \"column\": {FORM}.")),
-                        };
-                        let period = match key.get("period") {
-                            None | Some(Value::Null) => None,
-                            Some(Value::String(period)) => {
-                                Some(Period::read(period).ok_or_else(|| {
-                                    format!(
-                                        "Tycho has no period {period}. A date or a time takes {}.",
-                                        periods()
-                                    )
-                                })?)
-                            }
-                            Some(_) => {
-                                return Err(
-                                    "A key's \"period\" is a period in quotes, like \"year\"."
-                                        .into(),
-                                );
-                            }
-                        };
-                        Ok(KeyWritten { column, period })
-                    }
-                    _ => Err(format!(
-                        "A key is a column's name, or a column and its period: {FORM}."
-                    )),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
             Ok(Ok(Step::Group {
                 keys,
+                across,
                 summaries: json_summaries(fields.get("summaries"), FORM)?,
             }))
         }
@@ -1681,6 +1853,12 @@ fn json_step(
                 .iter()
                 .map(|value| match value {
                     Value::Null => Ok(RowValue::Null),
+                    // A pivot's "Other" column.
+                    Value::Object(other)
+                        if other.len() == 1 && other.get("other") == Some(&Value::Bool(true)) =>
+                    {
+                        Ok(RowValue::Other)
+                    }
                     value => serde_json::from_value(value.clone())
                         .map(RowValue::Json)
                         .map_err(|_| {
@@ -1833,8 +2011,22 @@ fn json_summaries(
 /// twice) when it holds a space, a quote, or a comma, is empty, or reads
 /// as one of the grammar's words.
 pub fn quote(name: &str) -> String {
+    if needs_quotes(name) {
+        quoted(name)
+    } else {
+        name.to_owned()
+    }
+}
+
+/// `name` in double quotes, a quote inside written twice.
+pub fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Whether [`quote`] writes `name` in quotes.
+fn needs_quotes(name: &str) -> bool {
     let word = |list: &[&str]| list.iter().any(|word| word.eq_ignore_ascii_case(name));
-    let needs = name.is_empty()
+    name.is_empty()
         || name
             .chars()
             .any(|c| c.is_whitespace() || c == '"' || c == ',' || OP_SYMBOLS.contains(&c))
@@ -1846,12 +2038,7 @@ pub fn quote(name: &str) -> String {
         || runs().any(|verb| verb.eq_ignore_ascii_case(name))
         || LATER
             .iter()
-            .any(|(verb, _)| verb.eq_ignore_ascii_case(name));
-    if needs {
-        format!("\"{}\"", name.replace('"', "\"\""))
-    } else {
-        name.to_owned()
-    }
+            .any(|(verb, _)| verb.eq_ignore_ascii_case(name))
 }
 
 /// `a`, `a and b`, `a, b, and c`.
@@ -1921,7 +2108,8 @@ mod tests {
             parse("pin launch date"),
             action(Step::Pin(Name {
                 text: "launch date".into(),
-                spaced: true
+                spaced: true,
+                quoted: false,
             }))
         );
     }
@@ -2006,7 +2194,8 @@ mod tests {
             action(Step::Hide(vec![
                 Name {
                     text: "launch date".into(),
-                    spaced: true
+                    spaced: true,
+                    quoted: false,
                 },
                 Name::bare("mag")
             ]))
@@ -2053,6 +2242,7 @@ mod tests {
         assert_eq!(
             typed("group orbit"),
             Step::Group {
+                across: None,
                 keys: vec![key("orbit", None)],
                 summaries: Vec::new()
             }
@@ -2063,6 +2253,7 @@ mod tests {
         assert_eq!(
             step,
             Step::Group {
+                across: None,
                 keys: vec![
                     key("launch_date", Some(Period::Year)),
                     key("launch site", None)
@@ -2086,10 +2277,12 @@ mod tests {
         assert_eq!(
             typed("group launch site sum(mass_kg), avg( mass_kg )"),
             Step::Group {
+                across: None,
                 keys: vec![KeyWritten {
                     column: Name {
                         text: "launch site".into(),
-                        spaced: true
+                        spaced: true,
+                        quoted: false,
                     },
                     period: None
                 }],
@@ -2132,15 +2325,15 @@ mod tests {
             typed(r#"rows Geosynchronous, "Low Earth", null, "null""#),
             Step::Rows(vec![
                 RowValue::Typed("Geosynchronous".into()),
-                RowValue::Typed("Low Earth".into()),
+                RowValue::Quoted("Low Earth".into()),
                 RowValue::Null,
-                RowValue::Typed("null".into()),
+                RowValue::Quoted("null".into()),
             ])
         );
         assert_eq!(typed("rows all"), Step::RowsAll);
         assert_eq!(
             typed(r#"rows "all""#),
-            Step::Rows(vec![RowValue::Typed("all".into())])
+            Step::Rows(vec![RowValue::Quoted("all".into())])
         );
         assert!(error("rows").starts_with("rows takes the group's value for each key"));
         assert_eq!(
@@ -2317,7 +2510,7 @@ mod tests {
             seiza_duckdb::sql::ColumnInfo::new("mass kg", "DOUBLE"),
         ];
         let line = |keys: &[(usize, Option<&str>)], values: &[(&str, usize)]| {
-            group_editor_line(&columns, keys, values)
+            group_editor_line(&columns, keys, None, values)
         };
         // Grouping 4's, and Pivot 2's with the count alone.
         assert_eq!(
@@ -2328,6 +2521,7 @@ mod tests {
         assert_eq!(
             typed(&line(&[(0, Some("year")), (1, None)], &[("sum", 2), ("count", 1)]).unwrap()),
             Step::Group {
+                across: None,
                 keys: vec![key("launch_date", Some(Period::Year)), key("country", None)],
                 summaries: vec![
                     summary("count", None),
@@ -2394,7 +2588,8 @@ mod tests {
                 period: None,
                 column: Name {
                     text: "launch date".into(),
-                    spaced: true
+                    spaced: true,
+                    quoted: false,
                 },
                 op: Op::Gt,
                 value: Given::Typed(vec!["1990-01-01".into()])
@@ -2527,7 +2722,8 @@ mod tests {
             by(
                 Name {
                     text: "launch date".into(),
-                    spaced: true
+                    spaced: true,
+                    quoted: false,
                 },
                 Period::Weekday,
                 Op::Eq,
@@ -2581,7 +2777,8 @@ mod tests {
             Step::Sort {
                 column: Name {
                     text: "launch date".into(),
-                    spaced: true
+                    spaced: true,
+                    quoted: false,
                 },
                 direction: Some(Direction::Desc)
             }
@@ -2734,7 +2931,8 @@ mod tests {
                 entry: catalog::entry("nulls").unwrap(),
                 column: Name {
                     text: "launch 2".into(),
-                    spaced: true
+                    spaced: true,
+                    quoted: false,
                 },
                 count: None
             }
@@ -2824,6 +3022,7 @@ mod tests {
             assert_eq!(
                 typed(&format!("group {}", quote(name))),
                 Step::Group {
+                    across: None,
                     keys: vec![KeyWritten {
                         column: Name::bare(name),
                         period: None,
@@ -2844,5 +3043,201 @@ mod tests {
         assert_eq!(distance("mag", "nag"), 1);
         assert_eq!(distance("magtype", "mag"), 4);
         assert_eq!(distance("pni", "pin"), 1);
+    }
+
+    #[test]
+    fn group_takes_a_spread_after_across() {
+        let name = |text: &str| KeyWritten {
+            column: Name::bare(text),
+            period: None,
+        };
+        let across = |column: &str, period: Option<Period>| {
+            Some(AcrossWritten {
+                column: Name::bare(column),
+                period,
+                values: None,
+            })
+        };
+        assert_eq!(
+            typed("group country across orbit"),
+            Step::Group {
+                keys: vec![name("country")],
+                across: across("orbit", None),
+                summaries: Vec::new(),
+            }
+        );
+        // Several keys, a period on the spread, a value after it.
+        let step = typed(r#"group owner, "launch site" across launch_date by year sum(mass_kg)"#);
+        assert_eq!(
+            step,
+            Step::Group {
+                keys: vec![name("owner"), name("launch site")],
+                across: across("launch_date", Some(Period::Year)),
+                summaries: vec![SummaryWritten {
+                    function: "sum".into(),
+                    column: Some(Name::bare("mass_kg")),
+                }],
+            }
+        );
+        // It writes itself back, and reads the same.
+        assert_eq!(
+            step.written(),
+            r#"group owner, "launch site" across launch_date by year sum(mass_kg)"#
+        );
+        assert_eq!(typed(&step.written()), step);
+        assert_eq!(
+            step.words(),
+            r#"Group by owner and "launch site" across launch_date (year), with sum(mass_kg)"#
+        );
+        // `across` is one of the grammar's words: a column of that name
+        // goes in quotes, as a key and as the spread.
+        assert_eq!(
+            typed(r#"group "across" across "by""#),
+            Step::Group {
+                keys: vec![name("across")],
+                across: across("by", None),
+                summaries: Vec::new(),
+            }
+        );
+        assert_eq!(quote("across"), r#""across""#);
+        // Its edges, each in words.
+        assert_eq!(
+            error("group across orbit"),
+            "A pivot needs a column for its rows: group country across orbit."
+        );
+        assert_eq!(
+            error("group country across"),
+            "across takes the column to spread: group country across orbit."
+        );
+        assert_eq!(
+            error("group country across orbit, owner"),
+            "A pivot spreads one column: group country across orbit."
+        );
+        assert_eq!(
+            error("group country across orbit across owner"),
+            "A pivot spreads one column: group country across orbit."
+        );
+        assert!(
+            error("group country across launch_date by decade")
+                .starts_with("Tycho has no period decade.")
+        );
+        assert_eq!(
+            error("duplicates name across orbit"),
+            "duplicates takes columns alone; across is group's: group country across orbit."
+        );
+        // JSON: the spread a name, or a column, its period, and the values
+        // it carries.
+        let json = |text: &str| match parse(text) {
+            Parsed::Action { steps, .. } => steps,
+            other => panic!("{text} read as {other:?}"),
+        };
+        assert_eq!(
+            json(r#"{"group": {"keys": ["country"], "across": "orbit"}}"#),
+            [typed("group country across orbit")]
+        );
+        assert_eq!(
+            json(
+                r#"{"group": {"keys": ["owner"], "across": {"column": "launch_date", "period": "year", "values": ["2024-01-01", null]}}}"#
+            ),
+            [Step::Group {
+                keys: vec![name("owner")],
+                across: Some(AcrossWritten {
+                    column: Name::bare("launch_date"),
+                    period: Some(Period::Year),
+                    values: Some(vec![Value::Text("2024-01-01".into()), Value::Null]),
+                }),
+                summaries: Vec::new(),
+            }]
+        );
+        assert_eq!(
+            error(r#"{"group": {"across": "orbit"}}"#),
+            "A pivot needs a column for its rows: group country across orbit."
+        );
+        assert!(
+            error(r#"{"group": {"keys": ["a"], "across": {"column": "b", "values": 3}}}"#)
+                .starts_with("A pivot's \"values\" is a list")
+        );
+        assert!(
+            error(r#"{"group": {"keys": ["a"], "across": {"column": "b", "rest": 1}}}"#)
+                .starts_with("across has no part \"rest\"")
+        );
+        // The group editor's Pivot field.
+        let columns = [
+            seiza_duckdb::sql::ColumnInfo::new("country", "VARCHAR"),
+            seiza_duckdb::sql::ColumnInfo::new("launch date", "DATE"),
+            seiza_duckdb::sql::ColumnInfo::new("mass_kg", "DOUBLE"),
+        ];
+        assert_eq!(
+            group_editor_line(
+                &columns,
+                &[(0, None)],
+                Some((1, Some("year"))),
+                &[("sum", 2)]
+            )
+            .as_deref(),
+            Some(r#"group country across "launch date" by year count sum(mass_kg)"#)
+        );
+        assert_eq!(
+            group_editor_line(&columns, &[(0, None)], Some((9, None)), &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_bare_null_in_a_list_is_null_and_rows_names_a_cell() {
+        // `not in` reads as one operator; a bare `null` in its list is
+        // NULL, the quoted one text.
+        assert_eq!(
+            typed(r#"filter orbit not in null, "null", LEO"#),
+            Step::Filter {
+                column: Name::bare("orbit"),
+                period: None,
+                op: Op::NotIn,
+                value: Given::Listed(vec![None, Some("null".into()), Some("LEO".into())]),
+            }
+        );
+        assert_eq!(
+            typed(r#"filter orbit not in null, "null", LEO"#).written(),
+            r#"filter orbit not in null, "null", LEO"#
+        );
+        // With no bare `null`, a list as it always was.
+        assert_eq!(
+            typed("filter orbit in LEO, GEO"),
+            filter("orbit", Op::In, &["LEO", "GEO"])
+        );
+        // Its refusals name the operator typed.
+        assert_eq!(
+            error("filter orbit not in"),
+            "not in takes one or more values between commas: filter orbit not in a, b."
+        );
+        assert!(
+            error("filter orbit not in Low Earth")
+                .starts_with("not in takes values between commas")
+        );
+        // `rows`: a word in quotes is kept apart from a bare one (a
+        // pivot's bare `other` is its "Other" column), and JSON names
+        // "Other" as an object.
+        assert_eq!(
+            typed(r#"rows China, other, "Other""#),
+            Step::Rows(vec![
+                RowValue::Typed("China".into()),
+                RowValue::Typed("other".into()),
+                RowValue::Quoted("Other".into()),
+            ])
+        );
+        assert_eq!(
+            typed(r#"rows China, "Other""#).written(),
+            r#"rows China, "Other""#
+        );
+        match parse(r#"{"rows": ["China", {"other": true}]}"#) {
+            Parsed::Action { steps, .. } => assert_eq!(
+                steps,
+                [Step::Rows(vec![
+                    RowValue::Json(Value::Text("China".into())),
+                    RowValue::Other
+                ])]
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 }

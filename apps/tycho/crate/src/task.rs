@@ -195,6 +195,15 @@ impl Tasks {
         self.list.first().filter(|task| task.started.is_some())
     }
 
+    /// Task `id`'s estimated peak is `estimate` now: a pivot's, known once
+    /// its values are read.
+    pub fn set_estimate(&mut self, id: TaskId, estimate: u64) {
+        if let Some(task) = self.list.iter_mut().find(|task| task.id == id) {
+            task.estimate = estimate;
+            self.revision += 1;
+        }
+    }
+
     pub fn get(&self, id: TaskId) -> Option<&Task> {
         self.list.iter().find(|task| task.id == id)
     }

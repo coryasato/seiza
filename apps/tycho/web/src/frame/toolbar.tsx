@@ -100,9 +100,9 @@ function RowCount({ state, phone, note }: { state: FrameState; phone: boolean; n
   const total = state.file?.rows ?? 0;
   const shown = state.tools.shown;
   if (state.tools.failed) return <Failed what="Rows" />;
-  // Its rows couldn't be built again since DuckDB stopped: no count
-  // ("When DuckDB runs out" 7).
-  if (state.tools.rest)
+  // Its rows couldn't be built again since DuckDB stopped, or aren't yet
+  // while it's down: no count ("When DuckDB runs out" 7).
+  if (state.tools.rest || state.tools.unbuilt)
     return (
       <span data-count className="shrink-0 pl-1.5 text-xs whitespace-nowrap text-foreground-subtle">
         Not rebuilt

@@ -257,6 +257,11 @@ impl Workbench {
                 match controller.of() {
                     Some(crate::view::Of::Grouping(grouping)) => LineOf::Groups {
                         groups: counted,
+                        columns: grouping
+                            .across
+                            .as_ref()
+                            .filter(|across| across.values.is_some())
+                            .map(crate::group::Across::columns),
                         own,
                         made_with: grouping.filters.drawn(),
                     },

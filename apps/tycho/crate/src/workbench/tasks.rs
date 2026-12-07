@@ -65,6 +65,9 @@ pub(super) enum Work {
         /// The rows in view it groups, where they're known: its stored
         /// count is checked against them.
         expected: Option<u64>,
+        /// The rows its estimate counts: a pivot's is made again once its
+        /// values are read.
+        rows: u64,
     },
     /// "Show all rows": the index of every group's rows, for view `view`.
     AllRows {
@@ -273,7 +276,13 @@ impl Workbench {
                     .iter()
                     .map(|column| column.name.clone())
                     .collect();
-                let base = crate::views::group_name(&keys);
+                let base =
+                    crate::views::group_name(&keys, grouping.across_name(&file_columns).as_deref());
+                // A pivot opens with its keys and its count, and takes
+                // its columns once its values are read
+                // (`Workbench::spread_read`); one whose command carried
+                // them has them from here.
+                let labels = grouping.labels(&file_columns).unwrap_or_default();
                 let view = Controller::made_of(
                     crate::view::SourceView {
                         rows: 0,
@@ -281,7 +290,8 @@ impl Workbench {
                     },
                     &columns,
                     Of::Grouping(grouping.clone()),
-                );
+                )
+                .labeled(labels);
                 let state = view.view();
                 let making = Making {
                     base: base.clone(),
@@ -346,6 +356,7 @@ impl Workbench {
                         columns: file_columns,
                         scan,
                         expected,
+                        rows: expected.unwrap_or(file_rows),
                     },
                     cx,
                 );
@@ -762,20 +773,45 @@ impl Workbench {
                 columns,
                 scan,
                 expected,
+                rows,
             } => {
                 let table = self.next_stored();
-                let sent = store(
-                    &engine, &request, &grouping, scan, &columns, &table, expected,
-                );
+                let (sending, sent_by, stored_as) =
+                    (engine.clone(), request.clone(), table.clone());
                 let task = cx.spawn(async move |this, cx| {
-                    let outcome =
-                        match Workbench::admit(this.clone(), admitting, id, estimate, cx).await {
-                            Ok(()) => {
-                                crate::targets::gate("build");
-                                sent.await
+                    let outcome = async {
+                        // A pivot's values first, and its view's columns
+                        // with them: its peak counts its cells.
+                        // The read is admitted too, by the grouping's
+                        // reserve (its estimate until its cells are
+                        // known): it groups every row in view.
+                        if reads_spread(&grouping) {
+                            Workbench::admit(this.clone(), admitting.clone(), id, estimate, cx)
+                                .await
+                                .map_err(Some)?;
+                        }
+                        let read = read_spread(&sending, &sent_by, grouping, &scan, &columns);
+                        let (grouping, estimate) = match read.await? {
+                            (grouping, false) => (grouping, estimate),
+                            (grouping, true) => {
+                                let estimate = this
+                                    .update(cx, |this, cx| {
+                                        this.spread_read(id, view, &grouping, &columns, rows, cx)
+                                    })
+                                    .map_err(|_| None)??;
+                                (grouping, estimate)
                             }
-                            Err(why) => Err(Some(why)),
                         };
+                        Workbench::admit(this.clone(), admitting, id, estimate, cx)
+                            .await
+                            .map_err(Some)?;
+                        crate::targets::gate("build");
+                        store(
+                            &sending, &sent_by, &grouping, scan, &columns, &stored_as, expected,
+                        )
+                        .await
+                    }
+                    .await;
                     let _ = this.update(cx, |this, cx| {
                         this.grouped(id, view, entry, ask, again, outcome, cx);
                     });
@@ -969,6 +1005,61 @@ impl Workbench {
         self.publish_view();
     }
 
+    /// A pivot's values are read, task `id`'s first step done: its view
+    /// takes its columns before anything is stored (the keys and the
+    /// count it opened with, then a column a value), its state the values
+    /// chosen and the row keys' count, so a pivot made again reads
+    /// nothing; and the task its peak, which counts the cells. The rows'
+    /// machine is told nothing: it builds nothing while a task makes its
+    /// view's rows. `Err(None)` for a task no longer the one running (a
+    /// stop's answer); `Err(Some(why))` where the columns can't be made.
+    fn spread_read(
+        &mut self,
+        id: TaskId,
+        view: ViewId,
+        grouping: &Grouping,
+        file: &[seiza_duckdb::sql::ColumnInfo],
+        rows: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<u64, Option<String>> {
+        if !self
+            .works
+            .running
+            .as_ref()
+            .is_some_and(|running| running.id == id)
+        {
+            return Err(None);
+        }
+        let columns = grouping
+            .columns(file)
+            .map_err(|why| Some(why.to_string()))?;
+        let labels = grouping.labels(file).map_err(|why| Some(why.to_string()))?;
+        let (table, controller) = self.view_parts_mut(view).ok_or(None)?;
+        controller.spread(&columns, labels, grouping.clone());
+        let calls = controller.calls();
+        let names: Vec<String> = controller
+            .sql_columns()
+            .iter()
+            .map(|column| column.name.clone())
+            .collect();
+        let table = table.clone();
+        table.update(cx, |table, cx| {
+            table.delegate_mut().view_mut().set_columns(names);
+            calls.apply(table, cx);
+        });
+        let estimate = crate::peak::Build::Group {
+            rows,
+            columns: grouping.columns_read(),
+            cells: grouping.cells(),
+        }
+        .estimate();
+        self.tasks.set_estimate(id, estimate);
+        self.publish_view();
+        self.publish_views();
+        cx.notify();
+        Ok(estimate)
+    }
+
     /// View `view` reads the grouping stored as `table` from now on: its
     /// rows, its bars' range, and the table kept until the last view
     /// reading it goes. So does every view that read the table this one
@@ -1035,7 +1126,7 @@ impl Workbench {
         let table = table.to_owned();
         if let Some((shown, controller)) = self.view_parts_mut(view) {
             controller.set_rows(stored.groups);
-            let paint = controller.paint(stored.most);
+            let paint = controller.paint(stored.most, stored.cell);
             let count = match controller.of() {
                 Some(Of::Grouping(grouping)) => grouping.keys.len(),
                 _ => 0,
@@ -1370,6 +1461,7 @@ impl Workbench {
                     columns: file_columns,
                     scan,
                     expected: None,
+                    rows: file_rows,
                 },
                 crate::peak::Build::Group {
                     rows: file_rows,
@@ -1552,6 +1644,69 @@ pub(super) fn scan_of(source: &crate::table::Source) -> crate::profile::Scan {
         Source::Parquet(parquet) => Scan::parquet(parquet.file.name(), parquet.rows),
         Source::Csv(chunks) => Scan::relation(&chunks.numbered_sql(None), chunks.rows()),
         Source::Stored(stored) => Scan::relation(&source.numbered_sql(None), stored.rows),
+    }
+}
+
+/// Whether `grouping` is a pivot with something still to read
+/// ([`read_spread`]): its values, or its row keys' count.
+fn reads_spread(grouping: &Grouping) -> bool {
+    grouping
+        .across
+        .as_ref()
+        .is_some_and(|across| across.values.is_none() || across.groups.is_none())
+}
+
+/// A pivot's first step, in the background lane: its values read where
+/// none are chosen yet ([`Grouping::across_values_sql`]; the row keys'
+/// count with them), or the row keys' count alone where a command carried
+/// the values. The grouping with what was read, and whether anything
+/// was: nothing for a grouping, or a pivot that has both (one made again
+/// after DuckDB stopped). A cancel's answer is `Err(None)`.
+fn read_spread(
+    engine: &seiza_duckdb::Engine,
+    request: &Rc<Cell<Option<seiza_duckdb::RequestId>>>,
+    mut grouping: Grouping,
+    scan: &crate::profile::Scan,
+    columns: &[seiza_duckdb::sql::ColumnInfo],
+) -> impl std::future::Future<Output = Result<(Grouping, bool), Option<String>>> + 'static {
+    let sql = grouping
+        .across
+        .as_ref()
+        .and_then(|across| match (&across.values, across.groups) {
+            (None, _) => Some(grouping.across_values_sql(scan.clone(), columns)),
+            (Some(_), None) => Some(grouping.row_keys_sql(scan.clone(), columns)),
+            (Some(_), Some(_)) => None,
+        });
+    let column = grouping.across.as_ref().and_then(|across| {
+        columns
+            .iter()
+            .find(|column| column.name == across.column)
+            .cloned()
+    });
+    let (engine, request) = (engine.clone(), request.clone());
+    async move {
+        let Some(sql) = sql else {
+            return Ok((grouping, false));
+        };
+        let sql = sql.map_err(|why| Some(why.to_string()))?;
+        crate::targets::gate("values");
+        let (id, answer) = engine.query_background(&sql);
+        request.set(Some(id));
+        let answer = answer.await.map_err(|error| match error {
+            seiza_duckdb::EngineError::Cancelled => None,
+            error => Some(error.to_string()),
+        })?;
+        request.set(None);
+        let (Some(across), Some(column)) = (grouping.across.as_mut(), column) else {
+            return Err(Some("the pivot's column is gone".to_owned()));
+        };
+        if across.values.is_none() {
+            let read = crate::group::ValuesRead::read(&answer).map_err(|why| Some(why.0))?;
+            across.take(&read, &column);
+        } else {
+            across.groups = Some(crate::profile::count(&answer, 0, 0).map_err(|why| Some(why.0))?);
+        }
+        Ok((grouping, true))
     }
 }
 

@@ -88,6 +88,10 @@ export interface App {
   /** A column's menu's Fit: column `column` (its index) fitted to its
    *  values, as a double-click on its header's edge fits it. */
   fit(column: number): void;
+  /** The shown pivot's shade: its cells filled by their size, or not.
+   *  An entry in the log, which `undo` takes back; nothing in a view
+   *  that isn't a pivot's. */
+  set_shade(on: boolean): void;
   /** A cell's menu's Copy: the table's selection, as Cmd/Ctrl+C copies
    *  it. Run in the press's own task, so the clipboard still counts it as
    *  the press's gesture: never queue it. */
