@@ -532,12 +532,15 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                         }
                     }
                 };
-                let filter = Filter {
+                let mut filter = Filter {
                     period: *period,
                     column: info.name.clone(),
                     op: *op,
                     value,
                 };
+                // A value listed twice is named once: in the line, the
+                // words, and the JSON.
+                filter.drop_repeats();
                 if let Err(why) = filter.sql(&info) {
                     return Err(refuse(filter_refused(&why, &shown, kind), true));
                 }
@@ -1518,6 +1521,40 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    /// A list is a set: a value written twice is named once, and the same
+    /// values in another order are the filter already in the view.
+    #[test]
+    fn a_list_is_named_once_and_found_in_any_order() {
+        let mut catalog = catalog(false);
+        let plan = run("filter magType in mww, mb, mww", &catalog).unwrap();
+        assert_eq!(plan.steps[0].line, "filter magType in mww, mb");
+        assert_eq!(
+            plan.steps[0].words,
+            "Keep rows where magType is any of mww, mb"
+        );
+        assert_eq!(
+            plan.json(),
+            r#"{"filter":{"column":"magType","op":"in","value":["mww","mb"]}}"#
+        );
+        // From JSON alike.
+        let json = run(
+            r#"{"filter": {"column": "magType", "op": "not in", "value": ["mb", "mb", null, null]}}"#,
+            &catalog,
+        )
+        .unwrap();
+        assert_eq!(
+            json.steps[0].words,
+            "Keep rows where magType is none of mb, and not null"
+        );
+        catalog.view = plan.view;
+        let again = run("filter magType in mb, mww", &catalog).unwrap_err();
+        assert_eq!(again.why, "That filter is in the view already.");
+        assert!(!again.error);
+        // `between` keeps its order: the first is the low end.
+        catalog.view = run("filter mag between 1 and 5", &catalog).unwrap().view;
+        assert!(run("filter mag between 5 and 1", &catalog).is_ok());
     }
 
     #[test]

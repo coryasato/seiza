@@ -952,3 +952,9 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, C7.
 - **The seed named one path, and the reply had three.** The model failed on the plan's rule 1; guarding it made the seed pass, and the named case written next still failed, because `say` writes a waiting step's reply from the facts and read rows not made yet as settled. The model never checked what a waiting step is said, only how it ends. A fix that makes the seed pass is where reading starts: write the visitor's view of the case (here, what the log says while it waits) before trusting it.
 - **"Being made" was two states with one flag.** A view made the first time has no count; one made again after a stop has the count it had, and the stop rule says waiting replies stay as they were. A guard on `making` alone failed seed 1710 at once, the stop rewriting a count as "Counting". The machine needed the fact it didn't hold (its task's rows were in once), not a wider guard.
 
+
+## M22 part C8: two lists of the same values in another order (2026-12-06)
+
+No results note: Tycho records no measurements. Evidence in `PLAN.md`, C8.
+
+- **A set of filters made of ordered filters is only as much a set as its parts.** `Filters` compared as a set, but each `Filter` still derived its equality and hash, so a list's order came back one level down, in the SQL text the engine's copies key on. Making the filter's own equality, hash, fixed order, and SQL read one function (`listed`) put the rule in one place, and the only tests that broke were two of the pivot's that had read "Other"'s `not in` in its columns' order: the writer C8 was decided for.

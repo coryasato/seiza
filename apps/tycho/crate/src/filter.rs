@@ -17,7 +17,15 @@ use crate::group::Period;
 
 /// A filter as the view state writes it: on GCAT,
 /// `{"column": "inclination_deg", "op": ">=", "value": 90}`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// **A list (`in`, `not in`) is a set** (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-06): two filters whose lists hold the same values in another
+/// order are equal, hash alike, and write one SQL, all through
+/// [`Filter::listed`]; the order it was written in is kept for its words,
+/// its chip, and its JSON, and a value written twice is dropped where a
+/// filter is made ([`Filter::drop_repeats`]). `between`'s two values stay
+/// as written: the first is the low end.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
     pub column: String,
@@ -304,12 +312,45 @@ impl fmt::Display for FilterRefused {
 }
 
 impl Filter {
-    /// Its values, one by one: none, one, or a list's.
+    /// Its values, one by one, as written: none, one, or a list's.
     pub fn values(&self) -> Vec<&Value> {
         match &self.value {
             Values::None => Vec::new(),
             Values::One(value) => vec![value],
             Values::Many(values) => values.iter().collect(),
+        }
+    }
+
+    /// A list's values as the set it is, for what compares, hashes, or
+    /// writes it: in the fixed order ([`Value::fixed_cmp`]), each once (a
+    /// list of one written as one value, too). None for an operator that
+    /// takes no list, whose values are compared as written.
+    fn listed(&self) -> Option<Vec<&Value>> {
+        if self.op.arity() != Arity::List {
+            return None;
+        }
+        let mut values = self.values();
+        values.sort_by(|a, b| a.fixed_cmp(b));
+        values.dedup_by(|a, b| a.fixed_cmp(b).is_eq());
+        Some(values)
+    }
+
+    /// Drops a list's repeated values, each kept at its first place, so
+    /// its words, its chip, and its JSON name each once. Nothing else
+    /// changes: an operator that takes no list keeps its values as
+    /// written.
+    pub fn drop_repeats(&mut self) {
+        if self.op.arity() != Arity::List {
+            return;
+        }
+        if let Values::Many(values) = &mut self.value {
+            let mut kept: Vec<Value> = Vec::with_capacity(values.len());
+            for value in values.drain(..) {
+                if !kept.iter().any(|seen| seen.fixed_cmp(&value).is_eq()) {
+                    kept.push(value);
+                }
+            }
+            *values = kept;
         }
     }
 
@@ -347,7 +388,11 @@ impl Filter {
             (Arity::None, Values::None) => Vec::new(),
             (Arity::One, Values::One(value)) => vec![value],
             (Arity::Two, Values::Many(values)) if values.len() == 2 => values.iter().collect(),
-            (Arity::List, Values::Many(values)) if !values.is_empty() => values.iter().collect(),
+            // A list as the set it is, so the same values in another order
+            // are one SQL text, and one index or copy.
+            (Arity::List, Values::Many(values)) if !values.is_empty() => {
+                self.listed().unwrap_or_default()
+            }
             // A list of one is one value.
             (Arity::List, Values::One(value)) => vec![value],
             _ => return Err(FilterRefused::Values { op: self.op }),
@@ -456,15 +501,52 @@ impl Values {
 impl Filter {
     /// The fixed order of two filters, which nothing a visitor did sets:
     /// by column, then period (none first), operator (the grammar's
-    /// order), and value. Total, and equal only for the same filter, so
-    /// one set of filters has one fixed order ([`Filters::fixed`]).
+    /// order), and value, a list's as the set it is ([`Filter::listed`]).
+    /// Total, and equal only for equal filters, so one set of filters has
+    /// one fixed order ([`Filters::fixed`]).
     pub fn fixed_cmp(&self, other: &Self) -> Ordering {
         let period = |filter: &Filter| filter.period.map(|period| period as u8);
         self.column
             .cmp(&other.column)
             .then_with(|| period(self).cmp(&period(other)))
             .then_with(|| self.op.cmp(&other.op))
-            .then_with(|| self.value.fixed_cmp(&other.value))
+            .then_with(|| match (self.listed(), other.listed()) {
+                (Some(a), Some(b)) => a
+                    .iter()
+                    .zip(&b)
+                    .map(|(a, b)| a.fixed_cmp(b))
+                    .find(|order| order.is_ne())
+                    .unwrap_or_else(|| a.len().cmp(&b.len())),
+                _ => self.value.fixed_cmp(&other.value),
+            })
+    }
+}
+
+/// Equal as [`Filter::fixed_cmp`] says: a list's values as a set, any
+/// other's as written.
+impl PartialEq for Filter {
+    fn eq(&self, other: &Self) -> bool {
+        self.fixed_cmp(other).is_eq()
+    }
+}
+
+impl Eq for Filter {}
+
+/// Hashed as it's compared: a list's values in the fixed order, each once.
+impl Hash for Filter {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.column.hash(state);
+        self.period.hash(state);
+        self.op.hash(state);
+        match self.listed() {
+            Some(values) => {
+                values.len().hash(state);
+                for value in values {
+                    value.hash(state);
+                }
+            }
+            None => self.value.hash(state),
+        }
     }
 }
 
@@ -540,8 +622,10 @@ impl Filters {
         self.0 == other.0
     }
 
-    /// Adds `filter` last, unless it's there: whether it was added.
-    pub fn push(&mut self, filter: Filter) -> bool {
+    /// Adds `filter` last, its list's repeats dropped, unless it's there:
+    /// whether it was added.
+    pub fn push(&mut self, mut filter: Filter) -> bool {
+        filter.drop_repeats();
         let new = !self.0.contains(&filter);
         if new {
             self.0.push(filter);
@@ -1275,6 +1359,104 @@ mod tests {
         assert_ne!(fewer, Filters::from(vec![a.clone(), c.clone()]));
         assert_ne!(hash(&fewer), hash(&one_way));
         assert_eq!(Filters::new(), Filters::default());
+    }
+
+    /// A list (`in`, `not in`) is a set: the same values in another order,
+    /// or one written twice, are one filter, one hash, and one SQL text,
+    /// its written order kept for its words and JSON. `between`'s two
+    /// values keep theirs.
+    #[test]
+    fn a_list_is_a_set_and_between_is_not() {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
+        let hash =
+            |filter: &Filter| BuildHasherDefault::<DefaultHasher>::default().hash_one(filter);
+        let list = |op: Op, values: &[Value]| filter("name", op, Values::Many(values.to_vec()));
+        let (x, y, z) = (text("x"), text("y"), text("z"));
+        for op in [Op::In, Op::NotIn] {
+            let one_way = list(op, &[x.clone(), Value::Null, y.clone()]);
+            let another = list(op, &[y.clone(), x.clone(), Value::Null]);
+            let twice = list(
+                op,
+                &[y.clone(), Value::Null, x.clone(), y.clone(), Value::Null],
+            );
+            for same in [&another, &twice] {
+                assert_eq!(&one_way, same, "{op}");
+                assert!(one_way.fixed_cmp(same).is_eq(), "{op}");
+                assert_eq!(hash(&one_way), hash(same), "{op}");
+                assert_eq!(sql(&one_way), sql(same), "{op}");
+            }
+            // Its SQL names the values in the fixed order, each once.
+            let written = sql(&twice).unwrap();
+            assert!(written.ends_with("('x', 'y')"), "{written}");
+            // Fewer, more, or other values, or the other operator, aren't it.
+            assert_ne!(one_way, list(op, &[x.clone(), y.clone()]));
+            assert_ne!(
+                one_way,
+                list(op, &[x.clone(), Value::Null, y.clone(), z.clone()])
+            );
+            assert_ne!(one_way, list(op, &[x.clone(), Value::Null, z.clone()]));
+            // A list of one is its one value.
+            assert_eq!(
+                list(op, &[x.clone(), x.clone()]),
+                filter("name", op, one(x.clone()))
+            );
+            assert_eq!(
+                hash(&list(op, std::slice::from_ref(&x))),
+                hash(&filter("name", op, one(x.clone())))
+            );
+        }
+        assert_ne!(
+            list(Op::In, std::slice::from_ref(&x)),
+            list(Op::NotIn, std::slice::from_ref(&x))
+        );
+        // A view's filters hold it once, at its first place, its repeats
+        // dropped, however it came: pushed, listed, or read from JSON.
+        let in_order = || list(Op::In, &[y.clone(), x.clone(), y.clone(), x.clone()]);
+        let mut pushed = Filters::new();
+        assert!(pushed.push(in_order()));
+        assert!(!pushed.push(list(Op::In, &[x.clone(), y.clone()])));
+        assert_eq!(pushed.drawn()[0].values(), [&y, &x]);
+        let json = serde_json::to_string(&vec![in_order()]).unwrap();
+        let read: Filters = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.drawn()[0].values(), [&y, &x]);
+        assert_eq!(
+            serde_json::to_string(&read).unwrap(),
+            r#"[{"column":"name","op":"in","value":["y","x"]}]"#
+        );
+        assert_eq!(
+            super::list_words(Op::In, &read.drawn()[0].values(), |value| value.to_string()),
+            " y, x"
+        );
+        // Two filters on the same set, one each way, are one set of filters.
+        assert_eq!(
+            Filters::from(vec![list(Op::In, &[x.clone(), y.clone()])]),
+            Filters::from(vec![list(Op::In, &[y.clone(), x.clone()])])
+        );
+        // `between` is ordered: its first value is the low end.
+        let n = |value: i64| number(serde_json::json!(value));
+        let low_first = filter(
+            "inclination_deg",
+            Op::Between,
+            Values::Many(vec![n(1), n(5)]),
+        );
+        let high_first = filter(
+            "inclination_deg",
+            Op::Between,
+            Values::Many(vec![n(5), n(1)]),
+        );
+        assert_ne!(low_first, high_first);
+        assert_ne!(sql(&low_first), sql(&high_first));
+        let mut kept = high_first.clone();
+        kept.drop_repeats();
+        assert_eq!(kept.values(), [&n(5), &n(1)]);
+        let mut same_twice = filter(
+            "inclination_deg",
+            Op::Between,
+            Values::Many(vec![n(2), n(2)]),
+        );
+        same_twice.drop_repeats();
+        assert_eq!(same_twice.values().len(), 2);
     }
 
     #[test]

@@ -2503,8 +2503,12 @@ mod tests {
             // "Other"'s rows name them the same way.
             let rows = with.cell_rows(&[None], Cell::Other).unwrap();
             let condition = where_sql(&rows, &source).unwrap().unwrap();
-            let (_, literals) = without_literals(&condition);
-            assert_eq!(literals, hostile, "{case}");
+            // In the fixed order, the list being a set.
+            let (_, mut literals) = without_literals(&condition);
+            let mut expected = hostile;
+            literals.sort();
+            expected.sort();
+            assert_eq!(literals, expected, "{case}");
         }
         // A NUL is never a column, read (its rows "Other"'s) or carried
         // (refused).
@@ -2552,7 +2556,7 @@ mod tests {
             where_sql(&other.drawn()[2..].to_vec().into(), &source)
                 .unwrap()
                 .unwrap(),
-            "(\"orbit\" IS NULL OR \"orbit\" NOT IN ('Low Earth', 'Geosynchronous')) AND (\"orbit\" IS NOT NULL)"
+            "(\"orbit\" IS NULL OR \"orbit\" NOT IN ('Geosynchronous', 'Low Earth')) AND (\"orbit\" IS NOT NULL)"
         );
         // A NULL row key's cell, and a count of values that isn't its keys'.
         assert_eq!(
