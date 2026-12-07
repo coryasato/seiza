@@ -2074,6 +2074,20 @@ impl Workbench {
         .detach();
     }
 
+    /// The open file's own columns (All rows' view's, shown or parked):
+    /// what says a grouping's column is a zoned timestamp.
+    #[cfg(target_family = "wasm")]
+    fn file_columns(&self) -> Option<&[seiza_duckdb::sql::ColumnInfo]> {
+        let Load::Open { views, view, .. } = &self.load else {
+            return None;
+        };
+        if views.current() == crate::views::ALL_ROWS {
+            return Some(view.columns());
+        }
+        let parked = views.get(crate::views::ALL_ROWS)?.payload.parked.as_ref()?;
+        Some(parked.view.columns())
+    }
+
     /// What the toolbar of the shown grouped view (`view`, its table
     /// `table`) says that only the workbench knows: the view it came from,
     /// while it's open, and the rows "Show all rows" opens under
@@ -2093,6 +2107,11 @@ impl Workbench {
             Some(views.get(from)?.name.text())
         });
         grouped.from = crate::frame::Grouped::from_words(from.as_deref(), grouping.filters.len());
+        // The file's columns say whether the spread's is a zoned timestamp.
+        #[cfg(target_family = "wasm")]
+        if let Some(file) = self.file_columns() {
+            grouped.across = grouping.across_chip(file);
+        }
         // A table that failed stays unnamed too: it isn't being read.
         let failed = self
             .views()
@@ -2118,36 +2137,40 @@ impl Workbench {
     }
 
     /// Row `row` of a grouped view's table as its "Show rows" (the cell
-    /// menu's): the `rows` command and its group's rows; none in a view of
-    /// rows, or past its rows.
+    /// menu's), pressed on `column`: the `rows` command and its words, a
+    /// pivot's spread cell its own (`crate::group::CellRows`); none in a
+    /// view of rows, or past its rows.
     #[cfg(target_family = "wasm")]
     pub(crate) fn group_rows(
         &mut self,
         row: u64,
-        answer: futures::channel::oneshot::Sender<Option<crate::group::GroupRows>>,
+        column: Option<usize>,
+        answer: futures::channel::oneshot::Sender<Option<crate::group::CellRows>>,
         cx: &mut Context<Self>,
     ) {
-        let keys = match &self.load {
+        let grouping = match &self.load {
             Load::Open { view, .. } => match view.of() {
-                Some(crate::view::Of::Grouping(grouping)) => grouping.keys.len(),
-                _ => {
-                    let _ = answer.send(None);
-                    return;
-                }
+                Some(crate::view::Of::Grouping(grouping)) => Some(grouping.clone()),
+                _ => None,
             },
-            _ => {
-                let _ = answer.send(None);
-                return;
-            }
+            _ => None,
         };
+        let Some(grouping) = grouping else {
+            let _ = answer.send(None);
+            return;
+        };
+        let across = self
+            .file_columns()
+            .and_then(|file| grouping.across_name(file));
         let (values, read) = futures::channel::oneshot::channel();
         self.row_values(row, usize::MAX, values, cx);
-        cx.spawn(async move |_, _| {
-            let rows = read
-                .await
-                .ok()
-                .flatten()
-                .and_then(|values| crate::group::GroupRows::of(&values, keys));
+        cx.spawn(async move |this, cx| {
+            let mut rows = read.await.ok().flatten().and_then(|values| {
+                crate::group::CellRows::of(&values, &grouping, column, across.as_deref())
+            });
+            if let Some(rows) = &mut rows {
+                let _ = this.update(cx, |this, _| this.say_opens(rows));
+            }
             let _ = answer.send(rows);
         })
         .detach();

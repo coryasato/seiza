@@ -70,6 +70,19 @@ pub struct ViewState {
     pub shade: Shade,
 }
 
+/// A pivot's first key's width as its view opens (Pivot 1), in px.
+pub const KEY_WIDTH: f32 = 150.0;
+/// The same in a table narrower than [`NARROW_TABLE`] (Pivot at a phone):
+/// under half the cells' width of a phone 320 px wide, so it stays pinned.
+pub const KEY_WIDTH_NARROW: f32 = 124.0;
+/// The page's phone breakpoint (`web/src/frame/log.tsx`, `usePhone`: 40rem).
+pub const NARROW_TABLE: f32 = 640.0;
+
+/// The most characters of a spread column's label its header opens wide
+/// enough to show whole, and the width a longer one opens at, in px.
+pub const SPREAD_LABEL_MOST: usize = 20;
+pub const SPREAD_WIDTH_MOST: f32 = 200.0;
+
 /// How a pivot's cells are shaded. A word, so a later setting is one more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -552,7 +565,27 @@ impl Controller {
             names.push(std::mem::replace(&mut info.name, label));
         }
         self.sql = Some(names);
+        // A pivot whose command carried its values has its spread columns
+        // from its open.
+        if let Some(first) = self.spread_from() {
+            self.cut_long_labels(first);
+        }
         self
+    }
+
+    /// A spread column from `from` on whose label is longer than
+    /// [`SPREAD_LABEL_MOST`] characters opens [`SPREAD_WIDTH_MOST`] px
+    /// wide, its header cut with "…" (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-06, (3)): the table lays a column out as wide as its
+    /// header's name until a width is set, so a long value would open a
+    /// column of its own length. Its whole text is in the column list and
+    /// its cells' menu. A width already set is kept.
+    fn cut_long_labels(&mut self, from: usize) {
+        for (info, width) in self.file.iter().zip(&mut self.widths).skip(from) {
+            if width.is_none() && info.name.chars().count() > SPREAD_LABEL_MOST {
+                *width = Some(SPREAD_WIDTH_MOST);
+            }
+        }
     }
 
     /// Its table's columns under their SQL names: what DuckDB is asked
@@ -659,6 +692,26 @@ impl Controller {
         view
     }
 
+    /// A pivot's first key takes the width its boards draw it at, for a
+    /// table `table_width` px wide (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-07): [`KEY_WIDTH`], or [`KEY_WIDTH_NARROW`] under
+    /// [`NARROW_TABLE`], the page's phone breakpoint. The table pins no
+    /// column past half its cells' width, and a text key at its kind's
+    /// width is wider than half a phone's, so without it the key scrolls
+    /// away with the spread columns. Set as the view opens, never after:
+    /// a width the visitor drags or fits is theirs. Nothing for a view
+    /// that isn't a pivot's.
+    pub fn fit_key(&mut self, table_width: f32) {
+        let pivot = matches!(&self.of, Some(Of::Grouping(grouping)) if grouping.across.is_some());
+        if let (true, Some(width)) = (pivot, self.widths.first_mut()) {
+            *width = Some(if table_width < NARROW_TABLE {
+                KEY_WIDTH_NARROW
+            } else {
+                KEY_WIDTH
+            });
+        }
+    }
+
     /// A pivot's values are read: the view takes its spread columns after
     /// the keys and the count it opened with, `columns` its table's whole
     /// (`Grouping::columns`), `labels` their headers (`Grouping::labels`),
@@ -685,6 +738,7 @@ impl Controller {
             .zip(columns)
             .all(|(shown, info)| shown.name == info.name);
         self.sql = (!named).then(|| columns.iter().map(|info| info.name.clone()).collect());
+        self.cut_long_labels(had);
         if let Some(looks) = self.looks() {
             for (at, look) in looks.into_iter().enumerate().skip(had) {
                 self.formats[at] = look.format;
@@ -2251,6 +2305,45 @@ mod tests {
     }
 
     #[test]
+    fn a_spread_column_with_a_long_label_opens_cut() {
+        use crate::group::{Across, Grouping, Key, ValuesRead};
+
+        let long = "The Royal Observatory at Greenwich";
+        let read = ValuesRead {
+            values: vec![(long.into(), 9), ("Uraniborg".into(), 4)],
+            nulls: 0,
+            of: 2,
+            groups: 7,
+        };
+        let pivot = || {
+            let mut grouping = Grouping::new(vec![Key::column("launched")], Vec::new(), Vec::new());
+            grouping.across = Some(Across::new("name", None));
+            grouping
+        };
+        // Read after its open: the long label's column takes the width,
+        // the short one's stays its kind's.
+        let mut grouping = pivot();
+        let columns = grouping.columns(&file()).unwrap();
+        let mut view = Controller::made_of(source(), &columns, Of::Grouping(grouping.clone()));
+        grouping.across.as_mut().unwrap().take(&read, &file()[1]);
+        let columns = grouping.columns(&file()).unwrap();
+        let labels = grouping.labels(&file()).unwrap();
+        view.spread(&columns, labels.clone(), grouping.clone());
+        assert_eq!(view.columns()[2].name, long);
+        assert_eq!(
+            (view.width(2), view.width(3)),
+            (Some(super::SPREAD_WIDTH_MOST), None)
+        );
+        // Carried by its command: the same from its open.
+        let carried =
+            Controller::made_of(source(), &columns, Of::Grouping(grouping)).labeled(labels);
+        assert_eq!(
+            (carried.width(2), carried.width(3)),
+            (Some(super::SPREAD_WIDTH_MOST), None)
+        );
+    }
+
+    #[test]
     fn a_pivot_takes_its_columns_and_keeps_what_was_arranged() {
         use crate::group::{Across, Grouping, Key, ValuesRead};
 
@@ -2261,6 +2354,25 @@ mod tests {
         let mut view = Controller::made_of(source(), &columns, Of::Grouping(grouping.clone()));
         assert_eq!((view.columns().len(), view.pinned()), (2, 1));
         assert_eq!(view.spread_from(), None);
+        // Its first key opens at its boards' width, a phone's narrower so
+        // it fits the half the table pins within; a grouping's is left.
+        assert_eq!(view.width(0), None);
+        view.fit_key(390.0);
+        assert_eq!(view.width(0), Some(super::KEY_WIDTH_NARROW));
+        view.fit_key(832.0);
+        assert_eq!(
+            (view.width(0), view.width(1)),
+            (Some(super::KEY_WIDTH), None)
+        );
+        assert_eq!(view.view().columns[0].width, Some(super::KEY_WIDTH));
+        let plain = Grouping::new(vec![Key::column("name")], Vec::new(), Vec::new());
+        let mut grouped = Controller::made_of(
+            source(),
+            &plain.columns(&file()).unwrap(),
+            Of::Grouping(plain),
+        );
+        grouped.fit_key(390.0);
+        assert_eq!(grouped.width(0), None);
         view.hide(1).unwrap();
         // Its values read: a column each after them, labeled, formatted
         // as its value is, the table's own names kept beside the labels.
@@ -2276,6 +2388,8 @@ mod tests {
         let columns = grouping.columns(&file()).unwrap();
         let labels = grouping.labels(&file()).unwrap();
         view.spread(&columns, labels, grouping.clone());
+        // No label here is long: every spread column at its kind's width.
+        assert!((2..view.columns().len()).all(|at| view.width(at).is_none()));
         let names: Vec<&str> = view
             .columns()
             .iter()

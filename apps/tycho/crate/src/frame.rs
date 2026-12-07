@@ -154,6 +154,10 @@ pub struct Tools {
     pub unsortable: Option<String>,
     /// A grouped view's own chips and words (Grouping 1, Duplicates 1).
     pub grouped: Option<Grouped>,
+    /// The view's rows are the file's own, so `group` and `duplicates`
+    /// read it: a column's menu offers them only then (a grouping's
+    /// view, a pivot's, and "Show all rows"' refuse both).
+    pub groupable: bool,
     /// The view's own rows or groups couldn't be made (its grouping,
     /// `duplicates`, or "Show all rows" refused at its admission, or failed
     /// in DuckDB): nothing to count, its error said in the views list.
@@ -176,12 +180,22 @@ pub struct Tools {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grouped {
-    /// Its keys, a period after its own: `launch_date by year · country`.
+    /// Its keys, a period after its own, UTC after a zoned timestamp's:
+    /// `launch_date by year · country`, `launch_time by hour, UTC`.
     pub keys: String,
     /// How many keys it has (a phone's chip says it).
     pub key_count: usize,
     /// Its values, the count first: `count · sum(mass_kg)`.
     pub values: String,
+    /// A pivot's spread (`crate::group::Grouping::across_chip`): `orbit`,
+    /// `vehicle · 24 of 402`, `launch_time by hour, UTC`; none for a
+    /// grouping. The workbench's to say whole: a zoned column is the
+    /// file's to tell.
+    pub across: Option<String>,
+    /// A pivot's cells are shaded by their size (the view's switch,
+    /// `crate::view::Shade`); none for a grouping, and for a pivot whose
+    /// values aren't read yet, which has no cells to shade.
+    pub shade: Option<bool>,
     /// What it was made of: `from All rows, 1 filter` (the view while
     /// it's open, the filters it was made with); none with neither.
     pub from: Option<String>,
@@ -208,7 +222,12 @@ impl Grouped {
         let keys = grouping
             .keys
             .iter()
-            .map(|key| match key.period {
+            .zip(view.columns())
+            .map(|(key, column)| match key.period {
+                // A zoned timestamp's key is named so in its table.
+                Some(period) if column.name == format!("{} ({period}, UTC)", key.column) => {
+                    format!("{} by {period}, UTC", key.column)
+                }
                 Some(period) => format!("{} by {period}", key.column),
                 None => key.column.clone(),
             })
@@ -224,12 +243,26 @@ impl Grouped {
                         _ => None,
                     }),
             )
+            // A pivot's one value, where it isn't the count: its cells'.
+            .chain(grouping.across.as_ref().and_then(|_| {
+                grouping
+                    .summaries
+                    .iter()
+                    .find(|summary| **summary != crate::group::Summary::Count)
+                    .map(ToString::to_string)
+            }))
             .collect::<Vec<_>>()
             .join(" · ");
         Some(Self {
             keys,
             key_count: grouping.keys.len(),
             values,
+            across: grouping.across_chip(&[]),
+            // Once its values are read: the switch does nothing before
+            // (`Workbench::set_shade`), so it isn't drawn until then.
+            shade: view
+                .spread_from()
+                .map(|_| view.shade() == crate::view::Shade::Size),
             from: None,
             groups: view.rows(),
             reading: false,
@@ -409,6 +442,7 @@ impl Tools {
             counting: building.is_some(),
             unsortable: view.sort_refusal().map(str::to_owned),
             grouped: Grouped::of(view),
+            groupable: view.of().is_none(),
             failed: false,
             waiting: false,
             unbuilt: false,
@@ -1202,15 +1236,17 @@ mod web {
     }
 
     /// A grouped view's row `row` (0-based) as its cell menu's "Show
-    /// rows": a promise of `crate::group::GroupRows` (`{line, rows}`, the
-    /// command a click runs and the rows it opens), or null in a view of
+    /// rows", pressed on column `column` (its index): a promise of
+    /// `crate::group::CellRows` (the command a click runs, the item's
+    /// words, and for a pivot's spread cell its head and what the click
+    /// opens or shows, `Workbench::say_opens`), or null in a view of
     /// rows, past its rows, or its read failed.
     #[wasm_bindgen]
-    pub fn group_rows(row: f64) -> js_sys::Promise {
+    pub fn group_rows(row: f64, column: Option<u32>) -> js_sys::Promise {
         let (answer, answered) = futures::channel::oneshot::channel();
         if row.is_finite() && row >= 0.0 && row.fract() == 0.0 {
             send(on_workbench(move |workbench, _, cx| {
-                workbench.group_rows(row as u64, answer, cx)
+                workbench.group_rows(row as u64, column.map(|column| column as usize), answer, cx)
             }));
         } else {
             let _ = answer.send(None);
@@ -1662,10 +1698,109 @@ mod tests {
     }
 
     #[test]
+    fn a_pivots_toolbar_says_its_spread_its_value_and_its_shade() {
+        use crate::group::{Across, Grouping, Key, Period, Summary, ValuesRead};
+        use crate::view::{Controller, Of, Shade};
+        use seiza_duckdb::sql::ColumnInfo;
+
+        let file = view();
+        let mut source = file.columns().to_vec();
+        source.push(ColumnInfo::new("seen", "TIMESTAMP WITH TIME ZONE"));
+        source.push(ColumnInfo::new("heard", "TIMESTAMP WITH TIME ZONE"));
+        let pivot = |keys: Vec<Key>, across: Across, summaries: Vec<Summary>, of: u64| {
+            let mut grouping = Grouping::new(keys, summaries, Vec::new());
+            let mut across = across;
+            let column = source
+                .iter()
+                .find(|column| column.name == across.column)
+                .unwrap();
+            across.take(
+                &ValuesRead {
+                    values: vec![("2024-01-01".into(), 9), ("2023-01-01".into(), 4)],
+                    nulls: 1,
+                    of,
+                    groups: 3,
+                },
+                column,
+            );
+            grouping.across = Some(across);
+            let columns = grouping.columns(&source).unwrap();
+            let chip = grouping.across_chip(&source);
+            let view = Controller::made_of(file.view().source, &columns, Of::Grouping(grouping));
+            (view, chip)
+        };
+        // Every value a column: the spread alone; NULL's column isn't
+        // counted among the values over the cap.
+        let (mut view, chip) = pivot(
+            vec![Key::column("launch site")],
+            Across::new("launch_date", Some(Period::Year)),
+            vec![Summary::Count],
+            2,
+        );
+        assert_eq!(chip.as_deref(), Some("launch_date by year"));
+        let facts = Tools::of(&view, None, None).grouped.unwrap();
+        assert_eq!(facts.keys, "launch site");
+        assert_eq!(facts.values, "count");
+        assert_eq!(facts.shade, Some(true));
+        view.set_shade(Shade::None);
+        assert_eq!(
+            Tools::of(&view, None, None).grouped.unwrap().shade,
+            Some(false)
+        );
+        let (_, chip) = pivot(
+            vec![Key::column("launch site")],
+            Across::new("launch_date", Some(Period::Year)),
+            vec![Summary::Count],
+            402,
+        );
+        assert_eq!(chip.as_deref(), Some("launch_date by year · 2 of 402"));
+        // A zoned timestamp says UTC, as a key and as the spread; a value
+        // that isn't the count is said after it.
+        let (view, chip) = pivot(
+            vec![Key::by("heard", Period::Hour)],
+            Across::new("seen", Some(Period::Year)),
+            vec![Summary::Sum("mass_kg".into())],
+            2,
+        );
+        assert_eq!(chip.as_deref(), Some("seen by year, UTC"));
+        let facts = Tools::of(&view, None, None).grouped.unwrap();
+        assert_eq!(facts.keys, "heard by hour, UTC");
+        assert_eq!(facts.values, "count · sum(mass_kg)");
+        // Its values not read yet: its spread said, no switch to draw (it
+        // has no cells to shade, and `set_shade` does nothing).
+        let mut unread = Grouping::new(vec![Key::column("launch site")], Vec::new(), Vec::new());
+        unread.across = Some(Across::new("launch_date", Some(Period::Year)));
+        let columns = unread.columns(&source).unwrap();
+        let opening = Controller::made_of(file.view().source, &columns, Of::Grouping(unread));
+        let facts = Tools::of(&opening, None, None).grouped.unwrap();
+        assert_eq!(
+            (facts.across.as_deref(), facts.shade),
+            (Some("launch_date by year"), None)
+        );
+        // A grouping has neither.
+        let grouping = Grouping::new(vec![Key::column("launch site")], Vec::new(), Vec::new());
+        let columns = grouping.columns(&source).unwrap();
+        let grouped = Controller::made_of(file.view().source, &columns, Of::Grouping(grouping));
+        let facts = Tools::of(&grouped, None, None).grouped.unwrap();
+        assert_eq!((facts.across, facts.shade), (None, None));
+        // Neither is grouped again; the file's rows are.
+        assert!(!Tools::of(&grouped, None, None).groupable);
+        assert!(!Tools::of(&view, None, None).groupable);
+        assert!(Tools::of(&file, None, None).groupable);
+    }
+
+    #[test]
     fn the_toolbar_reads_the_view() {
         use crate::filter::{Direction, Op};
         let mut view = view();
-        assert_eq!(Tools::of(&view, None, None), Tools::default());
+        // Nothing applied: the default, but that the file's rows group.
+        assert_eq!(
+            Tools::of(&view, None, None),
+            Tools {
+                groupable: true,
+                ..Tools::default()
+            }
+        );
         view.add_filter(filter("mass_kg", Op::Ge, serde_json::json!(1000)))
             .unwrap();
         view.add_filter(filter(

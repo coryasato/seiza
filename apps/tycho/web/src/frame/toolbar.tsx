@@ -25,7 +25,13 @@
  * filter and sort controls as any view's (one control a kind, so its own
  * filters are the same list), no Columns, what it was made of, and its
  * groups; with filters of its own, "Show all 511 rows" (`rows all`) at its
- * right, before Find.
+ * right, before Find. A pivot's (Pivot 1 and 5) has its spread's chip
+ * between them ("Across: orbit", "Across: vehicle · 24 of 402"), and its
+ * values' chip is a control: a popover holding the view's switch for its
+ * cells' shade, the group editor's own row (`docs/DECISIONS.md`, "Scope",
+ * 2026-12-07). At a phone (Pivot at a phone) the spread's icon chip opens
+ * a sheet that says what the pivot is, in the words the icons leave out,
+ * over the same switch.
  *
  * A sort or a filter still building (Task 2; `docs/DECISIONS.md`, "Scope",
  * 2026-12-01, the chips' wait): the rows stay as they were, and the chip
@@ -41,9 +47,10 @@
 import { Drawer } from '@base-ui/react/drawer';
 import { Popover } from '@base-ui/react/popover';
 import { Select } from '@base-ui/react/select';
+import { Switch } from '@base-ui/react/switch';
 import { createContext, Fragment, type ReactNode, type RefObject, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ShowHideList, SHOW_HIDE_POPUP } from './columns.tsx';
-import { act, appNow, askProfileFor, canvasKeys, closeFind, getFind, setLogOpen, setSheetTab, stopChip, stopFilter, subscribeFind } from './core.ts';
+import { act, appNow, askProfileFor, canvasKeys, closeFind, getFind, setLogOpen, setShade, setSheetTab, stopChip, stopFilter, subscribeFind } from './core.ts';
 import { FindBar, FindButton, useFind } from './find.tsx';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
@@ -59,7 +66,10 @@ type Open =
    *  menu opened it from the column list's row, or from the table). */
   | { kind: 'filter'; column: number | null; back?: HTMLElement | null }
   | { kind: 'sort' }
-  | { kind: 'columns' };
+  | { kind: 'columns' }
+  /** A pivot's values' chip: the shade's switch; at a phone, its spread's
+   *  chip's sheet. */
+  | { kind: 'values' };
 
 let open: (Open & { seq: number }) | null = null;
 let opened = 0;
@@ -169,16 +179,116 @@ function GroupFrom({ grouped }: { grouped: Grouped }) {
   return grouped.from && <span data-from className="shrink-0 pl-1 text-xs whitespace-nowrap text-foreground-subtle">{grouped.from}</span>;
 }
 
+/** The switch for a pivot's cells' shade, the group editor's own row: the
+ *  view's (`App.set_shade`), an entry in the log; `big` a finger's height
+ *  (a phone's sheet). */
+function ShadeRow({ on, big }: { on: boolean; big: boolean }) {
+  return (
+    <label className={`flex cursor-pointer items-center justify-between gap-4 text-foreground ${big ? 'min-h-11 text-sm' : 'min-h-6 text-[12.5px]'}`}>
+      <span>Shade the cells by value</span>
+      <Switch.Root
+        data-shade
+        checked={on}
+        onCheckedChange={setShade}
+        className="relative h-4 w-7 shrink-0 cursor-pointer rounded-full bg-border-strong outline-none focus-visible:ring-2 focus-visible:ring-accent data-[checked]:bg-accent-fill"
+      >
+        <Switch.Thumb className="absolute top-0.5 left-0.5 size-3 rounded-full bg-foreground-muted transition-[left] duration-100 data-[checked]:left-3.5 data-[checked]:bg-accent-on motion-reduce:transition-none" />
+      </Switch.Root>
+    </label>
+  );
+}
+
+/** What a pivot's values' chip opens: the shade's switch; at a phone, what
+ *  the pivot is first, in the words its icons leave out. */
+function PivotFacts({ grouped, phone }: { grouped: Grouped; phone: boolean }) {
+  const row = (name: string, value: string) => (
+    <div className="flex min-h-9 items-center justify-between gap-4 text-sm">
+      <dt className="shrink-0 text-foreground-muted">{name}</dt>
+      <dd className="m-0 min-w-0 truncate text-foreground" title={value}>
+        {value}
+      </dd>
+    </div>
+  );
+  if (!phone)
+    return (
+      <div role="group" aria-label="The pivot's cells" className="w-[248px] px-3 py-2.5">
+        <ShadeRow on={grouped.shade !== false} big={false} />
+      </div>
+    );
+  return (
+    <div role="group" aria-label="The pivot" className="w-full px-4 pt-1 pb-2">
+      <dl className={`m-0 pb-1 ${grouped.shade !== null ? 'border-b border-border' : ''}`}>
+        {row('Group', grouped.keys)}
+        {grouped.across !== null && row('Across', grouped.across)}
+        {row(grouped.values.includes(' · ') ? 'Values' : 'Value', grouped.values)}
+      </dl>
+      {/* Once its values are read: it has no cells to shade before. */}
+      {grouped.shade !== null && <ShadeRow on={grouped.shade} big />}
+    </div>
+  );
+}
+
+/** A pivot's values' chip at a wide page: a control, its popover the
+ *  shade's switch. One shape whatever the switch says, so it stays the
+ *  popover's anchor; cut as a grouping's is when the row is narrow. */
+function ValuesChip({ grouped, cut }: { grouped: Grouped; cut: boolean }) {
+  const current = useOpen();
+  const shown = current?.kind === 'values';
+  return (
+    <Popover.Root
+      open={shown}
+      onOpenChange={(now) => {
+        if (now) setOpen({ kind: 'values' });
+        else if (getOpen()?.kind === 'values') setOpen(null);
+      }}
+    >
+      <Popover.Trigger
+        data-values
+        title={cut ? grouped.values : undefined}
+        aria-label={`Values: ${grouped.values}. Cells ${grouped.shade ? 'shaded by value' : 'not shaded'}`}
+        className={`flex h-[26px] cursor-pointer items-center gap-1.5 rounded-md pr-1.5 pl-2 text-[12.5px] whitespace-nowrap outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)] ${cut ? 'min-w-[60px] shrink' : 'shrink-0'} ${ON}`}
+      >
+        <Icon name="hash" size={13} className="shrink-0" />
+        <span className="min-w-0 truncate">{grouped.values}</span>
+        <Icon name="chevd" size={11} className="shrink-0" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="start" sideOffset={6} collisionPadding={8} className="z-20 outline-none">
+          <Popover.Popup
+            data-menu
+            // Find opened over it: focus is find's; else back on the chip.
+            finalFocus={() => !closedByFind}
+            className="max-w-[calc(100vw-16px)] overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)] outline-none select-none"
+          >
+            <PivotFacts grouped={grouped} phone={false} />
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
 /** A grouped view's keys' and values' chips: what it is, not a control
- *  (Grouping 1). At a phone its keys' icon and how many. */
+ *  (Grouping 1); a pivot's spread's between them, and its values' a
+ *  control (`ValuesChip`). At a phone its keys' icon and how many, and a
+ *  pivot's spread's, which opens its sheet (`PivotFacts`). */
 function GroupChips({ grouped, phone, cut }: { grouped: Grouped; phone: boolean; cut: boolean }) {
   const keys = grouped.keyCount;
+  const pivot = grouped.across !== null;
   if (phone)
     return (
-      <span data-grouped aria-label={`Grouped by ${keys} column${keys === 1 ? '' : 's'}`} className={`flex h-[26px] shrink-0 items-center gap-[5px] rounded-md px-2 text-[12.5px] tabular-nums ${ON}`}>
-        <Icon name="group" size={13} />
-        <span>{keys}</span>
-      </span>
+      <>
+        <span data-grouped aria-label={`Grouped by ${keys} column${keys === 1 ? '' : 's'}`} className={`flex h-[26px] shrink-0 items-center gap-[5px] rounded-md px-2 text-[12.5px] tabular-nums ${ON}`}>
+          <Icon name="group" size={13} />
+          <span>{keys}</span>
+        </span>
+        {pivot && (
+          <button type="button" data-across aria-label={`Spread across 1 column: ${grouped.across}`} onClick={() => setOpen({ kind: 'values' })} className={`${CHIP} h-[26px] gap-[5px] px-2 tabular-nums ${ON}`}>
+            <Icon name="pivot" size={13} />
+            <span>1</span>
+          </button>
+        )}
+      </>
     );
   return (
     <>
@@ -186,10 +296,20 @@ function GroupChips({ grouped, phone, cut }: { grouped: Grouped; phone: boolean;
         <Icon name="group" size={13} />
         <span>Group: {grouped.keys}</span>
       </span>
-      <span data-values title={cut ? grouped.values : undefined} className={`flex h-[26px] items-center gap-1.5 rounded-md pr-[9px] pl-2 text-[12.5px] whitespace-nowrap ${cut ? 'min-w-[46px] shrink' : 'shrink-0'} ${ON}`}>
-        <Icon name="hash" size={13} className="shrink-0" />
-        <span className="min-w-0 truncate">{grouped.values}</span>
-      </span>
+      {pivot && (
+        <span data-across className={`flex h-[26px] shrink-0 items-center gap-1.5 rounded-md pr-[9px] pl-2 text-[12.5px] whitespace-nowrap ${ON}`}>
+          <Icon name="pivot" size={13} />
+          <span>Across: {grouped.across}</span>
+        </span>
+      )}
+      {grouped.shade !== null ? (
+        <ValuesChip grouped={grouped} cut={cut} />
+      ) : (
+        <span data-values title={cut ? grouped.values : undefined} className={`flex h-[26px] items-center gap-1.5 rounded-md pr-[9px] pl-2 text-[12.5px] whitespace-nowrap ${cut ? 'min-w-[46px] shrink' : 'shrink-0'} ${ON}`}>
+          <Icon name="hash" size={13} className="shrink-0" />
+          <span className="min-w-0 truncate">{grouped.values}</span>
+        </span>
+      )}
     </>
   );
 }
@@ -397,6 +517,8 @@ function Inside({ current, state, phone }: { current: Open; state: FrameState; p
       return <SortEditor state={state} phone={phone} />;
     case 'columns':
       return <ShowHideList columns={state.columns} />;
+    case 'values':
+      return state.tools.grouped && <PivotFacts grouped={state.tools.grouped} phone={phone} />;
   }
 }
 
@@ -639,7 +761,7 @@ const CHECKLIST_SHOWN = 6;
 
 /** Filter 2's checklist: a text column's values with their bars and counts,
  *  the search in the field's place narrowing them, the values checked
- *  always among them; a value checked writes `in`'s list. */
+ *  always among them; a value checked writes `in`'s list, or `not in`'s. */
 function Checklist({ values, checked, query, onToggle, phone }: { values: NonNullable<PanelProfile['values']>; checked: string[]; query: string; onToggle: (value: string) => void; phone: boolean }) {
   const needle = query.trim().toLowerCase();
   const matching = needle ? values.filter((value) => value.value.toLowerCase().includes(needle)) : values;
@@ -687,7 +809,7 @@ function Checklist({ values, checked, query, onToggle, phone }: { values: NonNul
  *  preview is the column's profile, asked for while the editor is on it
  *  (`askProfileFor`) and read again by nothing typed: a number's or a
  *  time's bars, those the filter keeps marked (`App.filter_bins`), and a
- *  text column's `is any of` a checklist of its values once every row in
+ *  text column's `is any of` or `is none of` a checklist of its values once every row in
  *  view is read and it has few (`PanelProfile.values`), else a typed
  *  list. */
 function FilterEditor({ state, column: asked, phone }: { state: FrameState; column: number | null; phone: boolean }) {
@@ -709,7 +831,7 @@ function FilterEditor({ state, column: asked, phone }: { state: FrameState; colu
     return () => askProfileFor(asker, null);
   }, [asker, asking]);
   const profile = column && state.profiles.find((profile) => profile.column === column.name);
-  const listed = column?.type === 'text' && op === 'in' ? (profile?.values ?? null) : null;
+  const listed = column?.type === 'text' && (op === 'in' || op === 'not in') ? (profile?.values ?? null) : null;
   const typedList = values[0]!.split(',').map((value) => value.trim()).filter((value) => value !== '');
   // The checklist replaces the typed list once the values are known, if
   // what's typed is all among them (else the typed list stays as typed).
@@ -733,7 +855,7 @@ function FilterEditor({ state, column: asked, phone }: { state: FrameState; colu
   }, [checklist]);
   if (!column) return null;
   const ops = (completion(`filter ${column.typed} `)?.items ?? []).map((item) => ({ value: item.text, label: item.detail }));
-  const arity = op === 'is null' || op === 'not null' ? 0 : op === 'between' ? 2 : op === 'in' ? -1 : 1;
+  const arity = op === 'is null' || op === 'not null' ? 0 : op === 'between' ? 2 : op === 'in' || op === 'not in' ? -1 : 1;
   // Nothing typed is no value: the foot reads `filter mass_kg >=`, and
   // the plan refuses it, where `""` would be a value.
   const given =
@@ -966,7 +1088,7 @@ function SortEditor({ state, phone }: { state: FrameState; phone: boolean }) {
 function Sheet({ current, state }: { current: Open & { seq: number }; state: FrameState }) {
   const [shown, setShown] = useState(true);
   const acted = useRef(false);
-  const label = { filters: 'Filters', filter: 'Filter', sort: 'Sort', columns: 'Columns' }[current.kind];
+  const label = { filters: 'Filters', filter: 'Filter', sort: 'Sort', columns: 'Columns', values: 'The pivot' }[current.kind];
   return (
     <Drawer.Root open={shown} onOpenChange={setShown} onOpenChangeComplete={(now) => now || (getOpen()?.seq === current.seq && setOpen(null))}>
       <Drawer.Portal>
@@ -1097,7 +1219,7 @@ export function Toolbar({ state }: { state: FrameState }) {
   const grouped = state.tools.grouped;
   // A grouped view's columns are its own few: no Columns control.
   const all = controls(state, rings).filter((control) => !grouped || control.kind !== 'columns' || control.on);
-  const fitKey = JSON.stringify([all.map((control) => control.label), grouped?.keys, grouped?.values, grouped?.from, state.tools.shown, state.tools.counting, grouped?.reading, state.tools.failed, rings.sort, finding]);
+  const fitKey = JSON.stringify([all.map((control) => control.label), grouped?.keys, grouped?.across, grouped?.values, grouped?.from, state.tools.shown, state.tools.counting, grouped?.reading, state.tools.failed, rings.sort, finding]);
   const step = useFit(row, clip, fitKey, !phone && !!state.file);
   if (!state.file) return null;
   // The sort's note, while its copy builds (Task 2), at a wide page.

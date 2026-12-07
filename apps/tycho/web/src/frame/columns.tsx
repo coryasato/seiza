@@ -85,7 +85,7 @@ export function ShowHideList({ columns }: { columns: ColumnFacts[] }) {
         {matching(columns, query).map((column) => (
           <li key={column.index} data-column={column.index} className="flex h-7 items-center gap-2 pl-1.5">
             <Badge kind={column.type} />
-            <span className={`min-w-0 flex-1 truncate text-[12.5px] ${column.hidden ? 'text-foreground-subtle' : 'text-foreground'}`}>{column.name}</span>
+            <span title={column.name} className={`min-w-0 flex-1 truncate text-[12.5px] ${column.hidden ? 'text-foreground-subtle' : 'text-foreground'}`}>{column.name}</span>
             <button
               type="button"
               aria-label={`${column.hidden ? 'Show' : 'Hide'} ${column.name}`}
@@ -337,7 +337,7 @@ function ColumnRow({ column, open, file, share, profile, unsortable, focusAsk }:
         className={`group flex h-7 w-full cursor-pointer items-center gap-2 pr-2.5 pl-3 text-left outline-none hover:bg-surface-raised focus-visible:bg-surface-raised focus-visible:shadow-[inset_2px_0_0_var(--accent)] ${open ? 'bg-surface-raised' : ''}`}
       >
         <Badge kind={column.type} />
-        <span className={`min-w-0 flex-1 truncate text-[12.5px] ${column.hidden ? 'text-foreground-subtle' : 'text-foreground'}`}>{column.name}</span>
+        <span title={column.name} className={`min-w-0 flex-1 truncate text-[12.5px] ${column.hidden ? 'text-foreground-subtle' : 'text-foreground'}`}>{column.name}</span>
         {column.hidden ? (
           <Icon name="eyeoff" size={12} className="text-foreground-subtle" />
         ) : (

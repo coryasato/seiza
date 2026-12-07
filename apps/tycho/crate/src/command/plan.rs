@@ -1004,6 +1004,21 @@ pub fn column_of(name: &Name, view: &Controller) -> Result<usize, String> {
     resolve(name, view.columns())
 }
 
+/// What `line` opens, a `rows` of a group or of a pivot's cell: its
+/// rows' filters, by which Enter finds a view already open on them, and
+/// the name a new view of them takes (`crate::views::rows_name` of its
+/// keys' filters). What a cell's menu says its "Show rows" opens. None
+/// for a line that isn't one, or that the plan refuses.
+pub fn rows_opened(line: &str, catalog: &Catalog) -> Option<(Filters, String)> {
+    let super::Parsed::Action { steps, .. } = super::parse(line) else {
+        return None;
+    };
+    match plan(&steps, catalog).ok()?.opens? {
+        Opening::Rows { filters, keys } => Some((filters, crate::views::rows_name(&keys))),
+        _ => None,
+    }
+}
+
 /// The spread column a `rows`' last value names in a pivot's view, its
 /// first at `first`: `null` NULL's, the bare `other` (JSON's `{"other":
 /// true}`) "Other"'s, else the column of that value, read as the spread's
@@ -2330,6 +2345,260 @@ mod tests {
         back.restore(&plan.view.view()).unwrap();
         assert_eq!(back, plan.view);
         assert_eq!(back.sql_columns()[2].name, "c0");
+    }
+
+    /// A row of `pivot`'s table as the page reads it: `key` its key's
+    /// value, `count` its count, every spread cell `cell`.
+    fn pivot_row(
+        pivot: &Catalog,
+        key: &str,
+        count: &str,
+        cell: Option<&str>,
+    ) -> crate::row::RowValues {
+        crate::row::RowValues {
+            row: 0,
+            fields: pivot
+                .view
+                .columns()
+                .iter()
+                .enumerate()
+                .map(|(index, info)| {
+                    let value = match index {
+                        0 => Some(key),
+                        1 => Some(count),
+                        _ => cell,
+                    };
+                    crate::row::Field {
+                        index,
+                        name: info.name.clone(),
+                        kind: if index == 0 { "text" } else { "number" },
+                        data_type: info.data_type.clone(),
+                        hidden: false,
+                        value: value.map(str::to_owned),
+                        length: value.map_or(0, |value| value.chars().count()),
+                        shown: None,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_cells_menu_says_and_runs_its_rows() {
+        use crate::group::{CellRows, Shown};
+
+        let catalog = catalog(false);
+        let pivot = pivoted(
+            &catalog,
+            "group magType across place",
+            &[
+                ("Low Earth", 9),
+                ("null", 7),
+                ("12\" pizza", 4),
+                ("Other", 3),
+                ("all", 2),
+                ("", 1),
+            ],
+            5,
+            9,
+        );
+        let Some(Of::Grouping(grouping)) = pivot.view.of().cloned() else {
+            panic!("a pivot");
+        };
+        let row = pivot_row(&pivot, "mww", "2176", Some("1964"));
+        // A key's cell and the count's: the row's group, as a grouping's.
+        for column in [None, Some(0), Some(1)] {
+            let rows = CellRows::of(&row, &grouping, column, Some("place")).unwrap();
+            assert_eq!(rows.line.as_deref(), Some("rows mww"));
+            assert_eq!(rows.label.as_deref(), Some("Show 2,176 rows"));
+            assert_eq!((rows.head, rows.foot), (None, None));
+        }
+        // Every spread cell's line opens the rows `cell_rows` writes.
+        let shown = grouping.shown();
+        let key = [Some(crate::filter::Value::Text("mww".into()))];
+        let mut cells = 0;
+        for (at, shown) in shown.iter().enumerate() {
+            let Shown::Cell(cell, _) = shown else {
+                continue;
+            };
+            cells += 1;
+            let mut rows = CellRows::of(&row, &grouping, Some(at), Some("place")).unwrap();
+            let line = rows.line.clone().unwrap();
+            let plan = run(&line, &pivot).unwrap_or_else(|why| panic!("{line}: {why}"));
+            let Some(Opening::Rows { filters, .. }) = plan.opens else {
+                panic!("{line} opens no rows");
+            };
+            assert_eq!(Some(filters), grouping.cell_rows(&key, *cell), "{line}");
+            assert_eq!(rows.label.as_deref(), Some("Show these 1,964 rows"));
+            assert_eq!(rows.value.as_deref(), Some("1,964"));
+            let header = &pivot.view.columns()[at].name;
+            assert_eq!(rows.head, Some(format!("magType = mww · place = {header}")));
+            rows.opens(&rows_opened(&line, &pivot).unwrap().1, false);
+            assert!(rows.foot.is_some(), "{line}");
+        }
+        assert_eq!(cells, 8, "six values, NULL's, and Other");
+        // What each says it opens: the view's own name.
+        let said = |at: usize| {
+            let mut rows = CellRows::of(&row, &grouping, Some(at), Some("place")).unwrap();
+            let line = rows.line.clone().unwrap();
+            rows.opens(&rows_opened(&line, &pivot).unwrap().1, false);
+            (line, rows.foot.unwrap())
+        };
+        assert_eq!(
+            said(2),
+            (
+                r#"rows mww, "Low Earth""#.into(),
+                "Opens \u{201c}magType = mww, place = \"Low Earth\"\u{201d}, a view of its own."
+                    .into()
+            )
+        );
+        assert_eq!(
+            said(shown.len() - 1),
+            (
+                "rows mww, other".into(),
+                "Opens \u{201c}magType = mww, place not in 6 values\u{201d}: every place but the 6 shown. NULL is a column of its own, never in Other.".into()
+            )
+        );
+        // A view already open on those rows is shown, not opened; a pivot
+        // with no NULL column says nothing of one.
+        let mut again = CellRows::of(&row, &grouping, Some(2), Some("place")).unwrap();
+        again.opens("Mine", true);
+        assert_eq!(
+            again.foot.as_deref(),
+            Some("Shows \u{201c}Mine\u{201d}, a view already open on these rows.")
+        );
+        let whole = pivoted(
+            &catalog,
+            "group magType across place",
+            &[("Low Earth", 9), ("Nevada", 7)],
+            0,
+            5,
+        );
+        let Some(Of::Grouping(no_nulls)) = whole.view.of().cloned() else {
+            panic!("a pivot");
+        };
+        let mut other = CellRows::of(
+            &pivot_row(&whole, "mww", "20", Some("4")),
+            &no_nulls,
+            Some(4),
+            Some("place"),
+        )
+        .unwrap();
+        other.opens("x", false);
+        assert_eq!(
+            other.foot.as_deref(),
+            Some("Opens \u{201c}x\u{201d}: every place but the 2 shown.")
+        );
+        // A number is said with its thousands apart, whatever its sign
+        // or its fraction; any other text as written.
+        for (value, said) in [
+            ("-12345", "-12,345"),
+            ("1118132.62", "1,118,132.62"),
+            ("-0.5", "-0.5"),
+            ("1e21", "1e21"),
+            ("inf", "inf"),
+        ] {
+            let row = pivot_row(&pivot, "mww", "9", Some(value));
+            let rows = CellRows::of(&row, &grouping, Some(2), None).unwrap();
+            assert_eq!(rows.value.as_deref(), Some(said));
+        }
+        // One row is said as one; a NULL and a count's 0 offer none, their
+        // head still said.
+        let one = pivot_row(&pivot, "mww", "9", Some("1"));
+        assert_eq!(
+            CellRows::of(&one, &grouping, Some(2), None)
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("Show this 1 row")
+        );
+        for empty in [None, Some("0")] {
+            let row = pivot_row(&pivot, "mww", "9", empty);
+            let rows = CellRows::of(&row, &grouping, Some(2), None).unwrap();
+            assert_eq!((rows.line, rows.label), (None, None));
+            assert_eq!(
+                rows.head.as_deref(),
+                Some("magType = mww · place = Low Earth")
+            );
+        }
+        // A null key is said as the table draws it.
+        let null_key = crate::row::RowValues {
+            fields: {
+                let mut fields = row.fields.clone();
+                fields[0].value = None;
+                fields
+            },
+            ..row.clone()
+        };
+        let rows = CellRows::of(&null_key, &grouping, Some(2), None).unwrap();
+        assert_eq!(rows.line.as_deref(), Some(r#"rows null, "Low Earth""#));
+        assert_eq!(
+            rows.head.as_deref(),
+            Some("magType = NULL · place = Low Earth")
+        );
+
+        // A value that isn't the count: its rows aren't counted, and a 0
+        // has rows (a sum of zeros); a `distinct`'s 0 has none.
+        let summed = pivoted(
+            &catalog,
+            "group magType across place sum(mag)",
+            &[("Low Earth", 9)],
+            0,
+            1,
+        );
+        let Some(Of::Grouping(grouping)) = summed.view.of().cloned() else {
+            panic!("a pivot");
+        };
+        for value in ["0", "12.5"] {
+            let row = pivot_row(&summed, "mww", "9", Some(value));
+            let rows = CellRows::of(&row, &grouping, Some(2), None).unwrap();
+            assert_eq!(rows.label.as_deref(), Some("Show this cell's rows"));
+            assert_eq!(rows.value.as_deref(), Some(value));
+            assert_eq!(rows.line.as_deref(), Some(r#"rows mww, "Low Earth""#));
+        }
+        let none = pivot_row(&summed, "mww", "9", None);
+        assert_eq!(
+            CellRows::of(&none, &grouping, Some(2), None).unwrap().line,
+            None
+        );
+        let distinct = pivoted(
+            &catalog,
+            "group magType across place distinct(mag)",
+            &[("Low Earth", 9)],
+            0,
+            1,
+        );
+        let Some(Of::Grouping(grouping)) = distinct.view.of().cloned() else {
+            panic!("a pivot");
+        };
+        let zero = pivot_row(&distinct, "mww", "9", Some("0"));
+        assert_eq!(
+            CellRows::of(&zero, &grouping, Some(2), None).unwrap().line,
+            None
+        );
+
+        // A period's cell is named by its start date, its head by its
+        // header.
+        let years = pivoted(
+            &catalog,
+            r#"group magType across "launch date" by year"#,
+            &[("2024-01-01", 9), ("1999-01-01", 4)],
+            0,
+            2,
+        );
+        let Some(Of::Grouping(grouping)) = years.view.of().cloned() else {
+            panic!("a pivot");
+        };
+        let row = pivot_row(&years, "mww", "13", Some("9"));
+        let across = grouping.across_name(catalog.view.columns());
+        let rows = CellRows::of(&row, &grouping, Some(3), across.as_deref()).unwrap();
+        assert_eq!(rows.line.as_deref(), Some("rows mww, 2024-01-01"));
+        assert_eq!(
+            rows.head.as_deref(),
+            Some("magType = mww · launch date (year) = 2024")
+        );
+        assert!(rows_opened("rows mww, 2024-01-01", &years).is_some());
+        assert_eq!(rows_opened("sort mag", &catalog), None);
     }
 
     #[test]

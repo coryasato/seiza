@@ -303,6 +303,9 @@ impl Workbench {
                 // command in its words' place, and no command says the
                 // shade.
                 let mut view = view;
+                // The table is the window's canvas: its width says which
+                // of the boards' widths a pivot's first key opens at.
+                view.fit_key(f32::from(window.viewport_size().width));
                 let mut words = step.words.clone();
                 let mut line = Some(step.line.clone());
                 if self.unshaded && grouping.across.is_some() {
@@ -621,6 +624,28 @@ impl Workbench {
                 );
                 self.set_making(id, false);
             }
+        }
+    }
+
+    /// Says under a cell's menu what its "Show rows" does, as Enter will:
+    /// shows the view already open on those rows, by its own name, or
+    /// opens one named as the plan names it. Nothing for a line the plan
+    /// refuses now.
+    #[cfg(target_family = "wasm")]
+    pub(super) fn say_opens(&self, rows: &mut crate::group::CellRows) {
+        let opened = rows
+            .line
+            .as_deref()
+            .and_then(|line| crate::command::rows_opened(line, self.catalog().as_ref()?));
+        let Some((filters, name)) = opened else {
+            return;
+        };
+        let open = self
+            .rows_view_of(&filters)
+            .and_then(|id| Some(self.views()?.get(id)?.name.text()));
+        match open {
+            Some(open) => rows.opens(&open, true),
+            None => rows.opens(&name, false),
         }
     }
 

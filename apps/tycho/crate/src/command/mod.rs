@@ -29,7 +29,7 @@ pub(crate) mod complete;
 pub mod plan;
 
 pub use complete::{Completion, Item, Part, Preview, complete, verdict};
-pub use plan::{Catalog, Checked, Plan, Refusal, plan};
+pub use plan::{Catalog, Checked, Plan, Refusal, plan, rows_opened};
 
 use crate::catalog::{self, Entry};
 use crate::filter::{Arity, Direction, Op, Value, Values};

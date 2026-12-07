@@ -62,7 +62,7 @@ import { createBridge } from '@seiza/duckdb/bridge';
 // when its row is pressed.
 import sampleUrl from '../../data/gcat.parquet?url';
 import { askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, slotCanvas } from './frame/core.ts';
-import { type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues, type SpreadLine } from './frame/state.ts';
+import { type CellRows, type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues, type SpreadLine } from './frame/state.ts';
 // The page's other weights (the canvas draws Regular alone), the same
 // release of Plex Sans as the UI face; fetched after the first frame.
 import mediumUrl from './fonts/IBMPlexSans-Medium.woff2?url';
@@ -167,8 +167,8 @@ const hydrate = () => {
     set_shade,
     copy,
     row_text: (index, column) => row_text(index, column) as Promise<string | null>,
-    // Typed by the crate (`group::GroupRows`).
-    group_rows: (index) => group_rows(index) as Promise<{ line: string; rows: number } | null>,
+    // Typed by the crate (`group::CellRows`).
+    group_rows: (index, column) => group_rows(index, column) as Promise<CellRows | null>,
     select,
     open_row,
     find,

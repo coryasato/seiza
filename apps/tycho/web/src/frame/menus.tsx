@@ -9,8 +9,13 @@
  * value, Copy, and Focus row in panel, and in a grouped view first its
  * group's "Show 1,364 rows" (`rows` of its keys: the one way to a group's
  * rows from the table, never a button on the hovered row,
- * `docs/DECISIONS.md`, "Scope", 2026-11-28). The profile's Sort opens
- * a menu of the column's sort alone (`openSortMenu`).
+ * `docs/DECISIONS.md`, "Scope", 2026-11-28). A pivot's spread cell
+ * (Pivot 4 and 5; `docs/DECISIONS.md`, "Scope", 2026-12-07) leads with
+ * its own rows ("Show these 1,964 rows" where its value counts them,
+ * "Show this cell's rows" where it doesn't, none on a cell with no rows),
+ * its head its row's keys and its column, and says under its items what
+ * the click opens. The profile's Sort opens a menu of the column's sort
+ * alone (`openSortMenu`).
  *
  * Opened by the table's presses (`state.ts`, `TablePress`: the header
  * icon's under its bounds, a header's or a cell's context press at the
@@ -38,16 +43,13 @@ import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } fro
 import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, groupRows, openRow, rowValues, showProfile, subscribeFind } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
-import { type ColumnFacts, type FrameState, subscribePress, type TablePress } from './state.ts';
+import { type CellRows, type ColumnFacts, type FrameState, subscribePress, type TablePress } from './state.ts';
 import { openGroupEditor } from './group.tsx';
 import { openFilterEditor } from './toolbar.tsx';
 
 /** What a menu is anchored to: an element (a row of the column list), or a
  *  box in the page (the header's icon, the pointer). */
 type Anchor = Element | { getBoundingClientRect(): DOMRect };
-
-/** A grouped view's row as its "Show rows" (`App.group_rows`). */
-type GroupRows = { line: string; rows: number };
 
 /** The shown view is a grouping's: a cell's menu reads its row's group
  *  before it opens. Set as the menus draw. */
@@ -60,7 +62,7 @@ let cellAsk = 0;
 type Open =
   | { kind: 'column'; index: number; anchor: Anchor; fromTable: boolean }
   | { kind: 'sort'; index: number; anchor: Element }
-  | { kind: 'cell'; index: number; row: number; value: string | null; anchor: Anchor; group: GroupRows | null }
+  | { kind: 'cell'; index: number; row: number; value: string | null; anchor: Anchor; group: CellRows | null }
   | { kind: 'field'; index: number; row: number; value: string | null; known: string | null; anchor: Element };
 
 let open: (Open & { seq: number }) | null = null;
@@ -156,7 +158,7 @@ function pressed(press: TablePress, phone: boolean): void {
     // Its group's count names the item, so the menu opens with it: the
     // row is the table's page, read at once. A later press opens its own.
     const asked = ++cellAsk;
-    void groupRows(press.row).then((group) => {
+    void groupRows(press.row, press.column.index).then((group) => {
       if (cellAsk === asked) setOpen({ ...cell, group });
     });
   }
@@ -194,8 +196,10 @@ function sortItems(column: ColumnFacts, sortable: boolean): Item[] {
  *  duplicates" (`duplicates <column>`), then Pin or
  *  Unpin, Hide, and Fit, then "Show its profile" (the column list opened on
  *  it, focus on its row); a hidden column's only Show and its profile (it
- *  can't be pinned, and has no width to fit). */
-function columnItems(column: ColumnFacts, sortable: boolean, anchor: Anchor, file: number, phone: boolean): Item[][] {
+ *  can't be pinned, and has no width to fit). The two that group are
+ *  offered where they run (`groupable`: a view of the file's own rows;
+ *  a grouping's column, a pivot's spread column among them, has neither). */
+function columnItems(column: ColumnFacts, sortable: boolean, groupable: boolean, anchor: Anchor, file: number, phone: boolean): Item[][] {
   // Where the editor's Escape goes: the column list's row the menu came
   // from, or the table.
   const back = () => (anchor instanceof HTMLElement ? anchor : canvasKeys());
@@ -206,8 +210,12 @@ function columnItems(column: ColumnFacts, sortable: boolean, anchor: Anchor, fil
     ...(sorts.length ? [sorts] : []),
     [
       { icon: 'filter', label: 'Filter this column…', focuses: true, run: () => openFilterEditor(column.index, back()) },
-      { icon: 'group', label: 'Group by this column…', focuses: true, run: () => openGroupEditor(column.index, back()) },
-      { icon: 'search', label: 'Find duplicates', run: () => act(`duplicates ${column.typed}`) },
+      ...(groupable
+        ? [
+            { icon: 'group', label: 'Group by this column…', focuses: true, run: () => openGroupEditor(column.index, back()) } satisfies Item,
+            { icon: 'search', label: 'Find duplicates', run: () => act(`duplicates ${column.typed}`) } satisfies Item,
+          ]
+        : []),
     ],
     [
       column.pinned
@@ -255,9 +263,10 @@ const keepItems = (row: number, column: number): Item[] => [
  *  panel (the cell selected alone, then the Row
  *  tab, opened or turned to, focus at the cell's field: the app's `open`
  *  press, heard above, after the frame carrying the selection). */
-function cellItems(row: number, column: number, group: GroupRows | null): Item[][] {
+function cellItems(row: number, column: number, group: CellRows | null): Item[][] {
+  const line = group?.line;
   return [
-    ...(group ? [[{ icon: 'rows', label: `Show ${group.rows.toLocaleString('en-US')} row${group.rows === 1 ? '' : 's'}`, run: () => act(group.line) } satisfies Item]] : []),
+    ...(line && group.label ? [[{ icon: 'rows', label: group.label, run: () => act(line) } satisfies Item]] : []),
     keepItems(row, column),
     [
       { icon: 'copy', label: 'Copy', hint: copyKey(), run: copySelection },
@@ -293,19 +302,29 @@ function ColumnHead({ column, phone }: { column: ColumnFacts; phone: boolean }) 
   );
 }
 
-function CellHead({ column, row, value, phone }: { column: ColumnFacts; row: number; value: string | null; phone: boolean }) {
+/** A cell's menu's head: its column and row, or `place`, a pivot's spread
+ *  cell's own (its row's keys and its column, whole: a label its header
+ *  cuts is read here). */
+function CellHead({ column, row, value, phone, place }: { column: ColumnFacts; row: number; value: string | null; phone: boolean; place?: string | null }) {
+  const numeric = place ? 'tabular-nums' : '';
   return (
     <div className={`flex flex-col gap-[3px] ${phone ? 'border-b border-border px-4 py-2.5' : 'px-2.5 pt-1 pb-2'}`}>
-      <div className="flex items-center gap-2">
+      <div className={`flex gap-2 ${place ? 'items-start' : 'items-center'}`}>
         <Badge kind={column.type} />
-        <span className="min-w-0 truncate text-[11.5px] text-foreground-muted tabular-nums">
-          {column.name} · row {(row + 1).toLocaleString('en-US')}
-        </span>
+        {place ? (
+          <span data-place className="min-w-0 text-[11.5px] leading-4 break-words text-foreground-muted">
+            {place}
+          </span>
+        ) : (
+          <span className="min-w-0 truncate text-[11.5px] text-foreground-muted tabular-nums">
+            {column.name} · row {(row + 1).toLocaleString('en-US')}
+          </span>
+        )}
       </div>
       {value === null ? (
         <span className="text-[11px] tracking-[0.04em] text-foreground-subtle">NULL</span>
       ) : (
-        <span className="truncate text-[12.5px] text-foreground">{value.split('\n', 1)[0]}</span>
+        <span className={`truncate text-[12.5px] text-foreground ${numeric}`}>{value.split('\n', 1)[0]}</span>
       )}
     </div>
   );
@@ -326,6 +345,7 @@ function finalFocus(acted: Item | null, toTable: boolean): boolean | HTMLElement
 /** At a wide page: Base UI's Menu at its anchor. */
 function PopupMenu({
   head,
+  foot,
   items,
   anchor,
   width,
@@ -335,6 +355,8 @@ function PopupMenu({
   done,
 }: {
   head: ReactNode;
+  /** Said under the items: what a pivot's cell's rows open. */
+  foot?: string | null;
   items: Item[][];
   anchor: Anchor;
   width: number;
@@ -380,6 +402,11 @@ function PopupMenu({
                 ))}
               </Menu.Group>
             ))}
+            {foot && (
+              <div data-foot className="px-2.5 pt-1.5 pb-1 text-[11.5px] leading-4 text-pretty break-words whitespace-normal text-foreground-subtle select-text">
+                {foot}
+              </div>
+            )}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
@@ -389,7 +416,7 @@ function PopupMenu({
 
 /** At a phone: a sheet from the bottom over a scrim, its rows 44 px tall
  *  (Phone 4). */
-function SheetMenu({ head, items, label, toTable = true, done }: { head: ReactNode; items: Item[][]; label: string; toTable?: boolean; done: () => void }) {
+function SheetMenu({ head, foot, items, label, toTable = true, done }: { head: ReactNode; foot?: string | null; items: Item[][]; label: string; toTable?: boolean; done: () => void }) {
   const acted = useRef<Item | null>(null);
   const [open, setOpenHere] = useState(true);
   return (
@@ -429,6 +456,11 @@ function SheetMenu({ head, items, label, toTable = true, done }: { head: ReactNo
                   ))}
                 </div>
               ))}
+              {foot && (
+                <div data-foot className="px-4 pt-2 pb-3 text-xs leading-[17px] text-pretty break-words text-foreground-subtle">
+                  {foot}
+                </div>
+              )}
             </Drawer.Content>
           </Drawer.Popup>
         </Drawer.Viewport>
@@ -470,7 +502,7 @@ export function Menus({ state }: { state: FrameState }) {
   // (an item run, its closing) never carries over.
   const key = current.seq;
   if (current.kind === 'column') {
-    const items = columnItems(column, state.tools.unsortable === null, current.anchor, opening ?? 0, phone);
+    const items = columnItems(column, state.tools.unsortable === null, state.tools.groupable, current.anchor, opening ?? 0, phone);
     if (phone) return <SheetMenu key={key} label={`${column.name}'s menu`} head={<ColumnHead column={column} phone />} items={items} done={done} />;
     return <PopupMenu key={key} head={<ColumnHead column={column} phone={false} />} items={items} anchor={current.anchor} width={236} side={current.fromTable ? 'bottom' : 'right'} done={done} />;
   }
@@ -479,13 +511,15 @@ export function Menus({ state }: { state: FrameState }) {
     if (phone) return <SheetMenu key={key} label={`Sort ${column.name}`} head={<ColumnHead column={column} phone />} items={items} done={done} />;
     return <PopupMenu key={key} head={null} items={items} anchor={current.anchor} width={200} side="bottom" done={done} />;
   }
-  const head = <CellHead column={column} row={current.row} value={current.value} phone={phone} />;
+  const spread = current.kind === 'cell' && current.group?.head ? current.group : null;
+  const head = <CellHead column={column} row={current.row} value={spread ? spread.value : current.value} phone={phone} place={spread?.head} />;
   if (current.kind === 'field') {
     const items = fieldItems(current.row, column.index, current.known);
     if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} items={items} toTable={false} done={done} />;
     return <PopupMenu key={key} head={head} items={items} anchor={current.anchor} width={264} side="bottom" align="end" toTable={false} done={done} />;
   }
   const items = cellItems(current.row, column.index, current.group);
-  if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} items={items} done={done} />;
-  return <PopupMenu key={key} head={head} items={items} anchor={current.anchor} width={264} side="bottom" done={done} />;
+  const foot = current.group?.foot;
+  if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} foot={foot} items={items} done={done} />;
+  return <PopupMenu key={key} head={head} foot={foot} items={items} anchor={current.anchor} width={foot ? 276 : 264} side="bottom" done={done} />;
 }

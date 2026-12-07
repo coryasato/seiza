@@ -1363,6 +1363,34 @@ impl Grouping {
         )
     }
 
+    /// A pivot's spread as the toolbar's chip says it (`docs/DECISIONS.md`,
+    /// "Scope", 2026-12-06, (2) and (9)): its column, its period after
+    /// `by`, UTC for a zoned timestamp's, and over the cap how many of
+    /// its values have columns (`orbit`, `launch_time by hour, UTC`,
+    /// `vehicle · 24 of 402`; NULL's column isn't one of them). None for
+    /// a grouping.
+    pub fn across_chip(&self, source: &[ColumnInfo]) -> Option<String> {
+        let across = self.across.as_ref()?;
+        let zoned = source
+            .iter()
+            .find(|column| column.name == across.column)
+            .is_some_and(zoned);
+        let mut chip = match across.period {
+            Some(period) if zoned => format!("{} by {period}, UTC", across.column),
+            Some(period) => format!("{} by {period}", across.column),
+            None => across.column.clone(),
+        };
+        if let (true, Some(values), Some(of)) = (across.other, &across.values, across.of) {
+            let shown = values.iter().filter(|value| **value != Value::Null).count();
+            chip.push_str(&format!(
+                " · {} of {}",
+                format_count(shown as u64),
+                format_count(of)
+            ));
+        }
+        Some(chip)
+    }
+
     /// The grouped table's column of each group's count.
     pub fn count_column(&self, source: &[ColumnInfo]) -> Result<String, GroupRefused> {
         Ok(self.check(source)?.columns[self.keys.len()].name.clone())
@@ -1868,6 +1896,175 @@ impl GroupRows {
             line: format!("rows {}", values.join(", ")),
             rows,
         })
+    }
+}
+
+/// "Show rows" as a grouped view's cell's menu says and runs it
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-06, (6), and 2026-12-07): a
+/// group's from any cell of a grouping, a key's, or the count's; one
+/// cell's from a pivot's spread column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CellRows {
+    /// The `rows` command a click runs; none where no rows are offered (a
+    /// spread cell that is NULL, or a `count`'s or a `distinct`'s 0).
+    pub line: Option<String>,
+    /// Its item's words: "Show 2,176 rows" (a group's), "Show these 1,964
+    /// rows" (a cell whose value is its rows' count), "Show this cell's
+    /// rows" (any other value: the stored table keeps no count of them).
+    pub label: Option<String>,
+    /// A spread cell's place, the menu's head: its row's keys and its
+    /// column (`country = China · orbit = Low Earth`); none for any other
+    /// cell, whose head is its column and row.
+    pub head: Option<String>,
+    /// A spread cell's value as the head says it under its place: a
+    /// number's exact text with its thousands apart (`1,964`,
+    /// `-12,345.5`); any other as written; none for NULL, or any other
+    /// cell.
+    pub value: Option<String>,
+    /// What the click opens, said under the menu's items
+    /// ([`CellRows::opens`]); none until then.
+    pub foot: Option<String>,
+    /// An "Other" cell's spread, as its foot names it, how many values
+    /// have columns, and whether NULL has one.
+    #[serde(skip)]
+    other: Option<(String, usize, bool)>,
+}
+
+/// `text`, a number as DuckDB writes it in digits, with its whole part's
+/// thousands apart (`-12345.5` as `-12,345.5`); any other text as it is.
+fn thousands(text: &str) -> String {
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(digits) => ("-", digits),
+        None => ("", text),
+    };
+    let (whole, fraction) = match digits.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (digits, None),
+    };
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !all_digits(whole) || fraction.is_some_and(|fraction| !all_digits(fraction)) {
+        return text.to_owned();
+    }
+    let mut out = String::from(sign);
+    for (index, digit) in whole.chars().enumerate() {
+        if index > 0 && (whole.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    if let Some(fraction) = fraction {
+        out.push('.');
+        out.push_str(fraction);
+    }
+    out
+}
+
+/// A group's item's words: "Show 2,176 rows", "Show 1 row".
+fn show_words(rows: u64) -> String {
+    let s = if rows == 1 { "" } else { "s" };
+    format!("Show {} row{s}", format_count(rows))
+}
+
+impl CellRows {
+    /// From a grouped table's row and the column pressed (its index; none
+    /// for the row's group whatever the column). `across` is the pivot's
+    /// spread as its chip names it ([`Grouping::across_name`]). None for a
+    /// row [`GroupRows::of`] can't name.
+    pub fn of(
+        row: &crate::row::RowValues,
+        grouping: &Grouping,
+        column: Option<usize>,
+        across: Option<&str>,
+    ) -> Option<Self> {
+        let keys = grouping.keys.len();
+        let group = GroupRows::of(row, keys)?;
+        let field = |index: usize| row.fields.iter().find(|field| field.index == index);
+        let shown = grouping.shown();
+        let pressed = column.and_then(|at| match shown.get(at) {
+            Some(Shown::Cell(cell, summary)) => Some((field(at)?, *cell, *summary)),
+            _ => None,
+        });
+        let Some((pressed, cell, summary)) = pressed else {
+            return Some(Self {
+                line: Some(group.line),
+                label: Some(show_words(group.rows)),
+                head: None,
+                value: None,
+                foot: None,
+                other: None,
+            });
+        };
+        let spread = grouping.across.as_ref()?;
+        let across = across.unwrap_or(&spread.column);
+        let mut head: Vec<String> = (0..keys)
+            .map(|index| {
+                let key = field(index)?;
+                let value = key.shown.as_deref().or(key.value.as_deref());
+                Some(format!("{} = {}", key.name, value.unwrap_or(NULL_LABEL)))
+            })
+            .collect::<Option<_>>()?;
+        head.push(format!("{across} = {}", pressed.name));
+        // A cell with rows: any but a NULL, and a 0 that counts them.
+        let label = match (pressed.value.as_deref(), summary) {
+            (None, _) | (Some("0"), Summary::Count | Summary::Distinct(_)) => None,
+            (Some(value), Summary::Count) => Some(match value.parse::<u64>() {
+                Ok(1) => "Show this 1 row".to_owned(),
+                Ok(rows) => format!("Show these {} rows", format_count(rows)),
+                Err(_) => "Show this cell's rows".to_owned(),
+            }),
+            _ => Some("Show this cell's rows".to_owned()),
+        };
+        let word = match cell {
+            Cell::Null => "null".to_owned(),
+            Cell::Other => "other".to_owned(),
+            // The bare `other` is "Other"'s column: the text in quotes.
+            Cell::Value(Value::Text(text)) if text.eq_ignore_ascii_case(OTHER_LABEL) => {
+                crate::command::quoted(text)
+            }
+            Cell::Value(value) => crate::command::value_written(value),
+        };
+        let values = || spread.values.iter().flatten();
+        Some(Self {
+            line: label.as_ref().map(|_| format!("{}, {word}", group.line)),
+            label,
+            head: Some(head.join(" · ")),
+            value: pressed.value.as_deref().map(thousands),
+            foot: None,
+            other: (cell == Cell::Other).then(|| {
+                (
+                    across.to_owned(),
+                    values().filter(|value| **value != Value::Null).count(),
+                    values().any(|value| *value == Value::Null),
+                )
+            }),
+        })
+    }
+
+    /// Says what its click does: opens a view named `name`
+    /// (`crate::views::rows_name` of the plan's keys), or shows the one
+    /// of that name already `open` on the same rows, as Enter would; for
+    /// "Other", which rows those are, and where NULL has a column, that
+    /// its rows aren't among them.
+    pub fn opens(&mut self, name: &str, open: bool) {
+        if self.line.is_none() || self.head.is_none() {
+            return;
+        }
+        let does = if open { "Shows" } else { "Opens" };
+        self.foot = Some(match (&self.other, open) {
+            (Some((across, shown, nulls)), _) => format!(
+                "{does} \u{201c}{name}\u{201d}: every {across} but the {} shown.{}",
+                format_count(*shown as u64),
+                if *nulls {
+                    " NULL is a column of its own, never in Other."
+                } else {
+                    ""
+                }
+            ),
+            (None, true) => {
+                format!("Shows \u{201c}{name}\u{201d}, a view already open on these rows.")
+            }
+            (None, false) => format!("Opens \u{201c}{name}\u{201d}, a view of its own."),
+        });
     }
 }
 

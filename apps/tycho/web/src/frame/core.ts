@@ -1,4 +1,4 @@
-import { type Completion, getState, type GroupWords, type PeriodWords, type RowValues, type SpreadLine, subscribe } from './state.ts';
+import { type CellRows, type Completion, getState, type GroupWords, type PeriodWords, type RowValues, type SpreadLine, subscribe } from './state.ts';
 
 /**
  * What the frame does before React and without it: plain TypeScript in the
@@ -115,10 +115,11 @@ export interface App {
    *  with none the whole row, a line of names and a line of values; null
    *  with no such row or column. */
   row_text(row: number, column?: number): Promise<string | null>;
-  /** A grouped view's row `row` as its cell menu's "Show rows": the
-   *  `rows` command a click runs and the rows it opens; null in a view of
-   *  rows (`crate/src/group.rs`, `GroupRows`). */
-  group_rows(row: number): Promise<{ line: string; rows: number } | null>;
+  /** A grouped view's row `row` as its cell menu's "Show rows", pressed
+   *  on column `column` (its index): the `rows` command a click runs and
+   *  its words, a pivot's spread cell its own; null in a view of rows
+   *  (`crate/src/group.rs`, `CellRows`). */
+  group_rows(row: number, column: number): Promise<CellRows | null>;
   /** The Row tab's Previous and Next row: the table's selection made cell
    *  `row` of column `column` (its index), scrolled into view. */
   select(row: number, column: number): void;
@@ -507,9 +508,14 @@ export function rowValues(row: number): Promise<RowValues | null> {
   return new Promise((resolve) => call((app) => app.row(row).then(resolve, () => resolve(null))));
 }
 
-/** A grouped view's row as its "Show rows" (`App.group_rows`). */
-export function groupRows(row: number): Promise<{ line: string; rows: number } | null> {
-  return new Promise((resolve) => call((app) => app.group_rows(row).then(resolve, () => resolve(null))));
+/** A grouped view's cell as its "Show rows" (`App.group_rows`). */
+export function groupRows(row: number, column: number): Promise<CellRows | null> {
+  return new Promise((resolve) => call((app) => app.group_rows(row, column).then(resolve, () => resolve(null))));
+}
+
+/** The shown pivot's shade, its toolbar's switch (`App.set_shade`). */
+export function setShade(on: boolean): void {
+  call((app) => app.set_shade(on));
 }
 
 /** The Row tab's Previous and Next row. */

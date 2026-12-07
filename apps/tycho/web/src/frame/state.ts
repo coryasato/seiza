@@ -270,6 +270,9 @@ export interface Tools {
   unsortable: string | null;
   /** A grouped view's chips and words; null in a view of rows. */
   grouped: Grouped | null;
+  /** The view's rows are the file's own: `group` and `duplicates` read
+   *  it, so a column's menu offers them. */
+  groupable: boolean;
   /** The view's own rows or groups couldn't be made (refused, or failed in
    *  DuckDB): nothing to count, its error said in the views list. */
   failed: boolean;
@@ -294,6 +297,12 @@ export interface Grouped {
   keyCount: number;
   /** `count · sum(mass_kg)` */
   values: string;
+  /** A pivot's spread: `orbit`, `vehicle · 24 of 402`, `launch_time by
+   *  hour, UTC`; null for a grouping. */
+  across: string | null;
+  /** A pivot's cells are shaded by their size (the view's switch); null
+   *  for a grouping, and for a pivot whose values aren't read yet. */
+  shade: boolean | null;
   /** `from All rows, 1 filter`; null with neither. */
   from: string | null;
   /** Its groups, all of them; none counted while `reading`. */
@@ -304,6 +313,26 @@ export interface Grouped {
   showAll: boolean;
   /** The rows it opens, where they're known. */
   behind: number | null;
+}
+
+/** "Show rows" as a grouped view's cell's menu says and runs it
+ *  (`crate/src/group.rs`, `CellRows`): every word the app's. */
+export interface CellRows {
+  /** The `rows` command a click runs; null where no rows are offered (a
+   *  pivot's cell that is NULL, or a count's 0). */
+  line: string | null;
+  /** Its item's words: "Show 2,176 rows", "Show these 1,964 rows", "Show
+   *  this cell's rows". */
+  label: string | null;
+  /** A pivot's spread cell's place, the menu's head: `country = China ·
+   *  orbit = Low Earth`; null for any other cell. */
+  head: string | null;
+  /** A spread cell's value as its head says it (`1,964`); null for NULL,
+   *  or any other cell. */
+  value: string | null;
+  /** What the click opens, or the open view it shows, said under the
+   *  items; null for a group's. */
+  foot: string | null;
 }
 
 /** Find's bar (`crate/src/find.rs`, `FindFacts`). */
@@ -543,7 +572,7 @@ export const INITIAL: FrameState = {
   answer: null,
   active: null,
   columns: [],
-  tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null, failed: false, waiting: false, unbuilt: false, rest: null, rebuild: null },
+  tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null, groupable: false, failed: false, waiting: false, unbuilt: false, rest: null, rebuild: null },
   find: { term: null, text: null, error: false, stepping: false, landed: false, opens: 0 },
   profiles: [],
   nullShares: {},
