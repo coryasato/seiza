@@ -32,14 +32,12 @@ import { Popover } from '@base-ui/react/popover';
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
 import { canvasKeys, openEngine, stopTask, viewCalls } from './core.ts';
 import { openGroupEditor } from './group.tsx';
-import { Icon, type IconName } from './icons.tsx';
+import { Icon, kindIcon, type IconName } from './icons.tsx';
 import type { FrameState, ViewFacts } from './state.ts';
 import { Ring, useBuildingViews, useReadingViews } from './tasks.tsx';
 
 /** The most characters a name has (`views::NAME_MOST`). */
 const NAME_MOST = 40;
-
-const kindIcon = (view: ViewFacts): IconName => (view.kind === 'group' ? 'group' : 'rows');
 
 /** A name, its base cut with an ellipsis where it's narrow and its number
  *  kept whole after it. */

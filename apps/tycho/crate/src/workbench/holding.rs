@@ -563,6 +563,9 @@ impl Workbench {
         // keeps to build again (the Frame page's "When DuckDB runs out"
         // 12).
         for view in &mut facts.built {
+            view.pivot = self
+                .view_parts(view.id)
+                .is_some_and(|(_, controller)| controller.is_pivot());
             if !self.not_rebuilt(view.id) {
                 continue;
             }

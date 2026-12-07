@@ -304,8 +304,9 @@ impl Workbench {
                 // shade.
                 let mut view = view;
                 // The table is the window's canvas: its width says which
-                // of the boards' widths a pivot's first key opens at.
-                view.fit_key(f32::from(window.viewport_size().width));
+                // of the boards' widths a pivot's first key opens at, and
+                // whether its count is pinned.
+                view.fit_pivot(f32::from(window.viewport_size().width));
                 let mut words = step.words.clone();
                 let mut line = Some(step.line.clone());
                 if self.unshaded && grouping.across.is_some() {
@@ -1024,7 +1025,10 @@ impl Workbench {
         }
         match outcome {
             Ok(Outcome::Stored { table, stored }) => {
-                let reply = Reply::Answer(groups_words(stored.groups, stored.rows));
+                let spread = self
+                    .view_parts(view)
+                    .and_then(|(_, controller)| controller.spread_columns());
+                let reply = Reply::Answer(groups_words(stored.groups, spread, stored.rows));
                 let readers = self.read_stored(view, table, &stored, cx);
                 self.task_answered(view, entry, ask, again, reply, cx);
                 // Its rows are in, every group of its table: its own
@@ -1771,13 +1775,20 @@ impl Workbench {
     }
 }
 
-/// A grouping's groups in words: "10 groups of the 29,118 rows in view".
-fn groups_words(groups: u64, rows: u64) -> String {
+/// A grouping's groups in words: "10 groups of the 29,118 rows in view";
+/// a pivot's with its `spread` columns, "122 groups · 10 columns of the
+/// 29,118 rows in view" (`docs/DECISIONS.md`, "Scope", 2026-12-07).
+fn groups_words(groups: u64, spread: Option<usize>, rows: u64) -> String {
     use crate::dataset::format_count;
     format!(
-        "{} group{} of the {} row{} in view",
+        "{} group{}{} of the {} row{} in view",
         format_count(groups),
         if groups == 1 { "" } else { "s" },
+        spread.map_or(String::new(), |columns| format!(
+            " · {} column{}",
+            format_count(columns as u64),
+            if columns == 1 { "" } else { "s" }
+        )),
         format_count(rows),
         if rows == 1 { "" } else { "s" }
     )

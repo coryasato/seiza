@@ -119,6 +119,9 @@ const PATHS = {
 
 export type IconName = keyof typeof PATHS;
 
+/** A view's icon by what it is: a pivot's, a grouping's, or rows'. */
+export const kindIcon = (view: { kind: 'rows' | 'group'; pivot: boolean }): IconName => (view.pivot ? 'pivot' : view.kind === 'group' ? 'group' : 'rows');
+
 export function Icon({ name, size = 14, className }: { name: IconName; size?: number; className?: string }) {
   return (
     <svg

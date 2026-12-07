@@ -248,6 +248,8 @@ pub struct BuiltFacts {
     pub id: ViewId,
     pub name: String,
     pub kind: Kind,
+    /// A pivot's: the pivot's icon, as the views list draws it.
+    pub pivot: bool,
     /// "a filter's index, a sort's copy · 212,340 rows".
     pub what: String,
     pub size: Option<String>,
@@ -441,6 +443,7 @@ pub fn facts(
                 id: view.id,
                 name: view.name.clone(),
                 kind: view.kind,
+                pivot: false,
                 what: what(view),
                 size: view.size.filter(|_| view.holds()).map(size_text),
                 fixed: view.id == crate::views::ALL_ROWS,

@@ -574,6 +574,9 @@ pub struct ViewFacts {
     /// The number `name` ends with, never cut where the list is narrow.
     pub number: Option<u32>,
     pub kind: Kind,
+    /// A grouping's with a spread: drawn with the pivot's icon, never the
+    /// grouping's (`docs/DECISIONS.md`, "Scope", 2026-12-07).
+    pub pivot: bool,
     /// All rows: never renamed or closed.
     pub fixed: bool,
     pub renamed: bool,
@@ -627,6 +630,7 @@ impl<P> Views<P> {
                 name: view.name.text(),
                 number: view.name.number(),
                 kind: view.kind,
+                pivot: false,
                 fixed: view.id == ALL_ROWS,
                 renamed: view.name.renamed,
                 current: view.id == self.current,

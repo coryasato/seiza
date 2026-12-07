@@ -60,6 +60,8 @@ export interface ViewFacts {
    *  list is narrow. */
   number: number | null;
   kind: 'rows' | 'group';
+  /** A grouping with a spread: the pivot's icon, never the grouping's. */
+  pivot: boolean;
   /** All rows: never renamed or closed. */
   fixed: boolean;
   renamed: boolean;
@@ -96,7 +98,7 @@ export interface Holds {
   memory: { used: string; of: string; text: string; share: number; full: boolean; note: string } | null;
   /** What was built for each view, the list's order; a view that built
    *  nothing isn't here. */
-  built: { id: number; name: string; kind: 'rows' | 'group'; what: string; size: string | null; fixed: boolean }[];
+  built: { id: number; name: string; kind: 'rows' | 'group'; pivot: boolean; what: string; size: string | null; fixed: boolean }[];
   /** Their sizes together, where they're measured. */
   builtTotal: string | null;
   /** The rest, a row each: its label, its figure, and a note under it. */

@@ -84,11 +84,14 @@ impl Origin {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     /// The view's rows and columns: with a filter, the rows in view `of`
-    /// the file's.
+    /// the file's. A pivot's `groups`: its rows are groups, and its
+    /// columns its spread columns alone, as the views list counts them
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-07).
     Rows {
         rows: u64,
         of: Option<u64>,
         columns: usize,
+        groups: bool,
     },
     /// A filter's index still being built: its rows come with it
     /// ([`Log::settle`]).
@@ -109,7 +112,8 @@ impl Reply {
         Self::Rows {
             rows: view.view().source.rows,
             of: None,
-            columns: view.columns().len(),
+            columns: view.spread_columns().unwrap_or(view.columns().len()),
+            groups: view.spread_columns().is_some(),
         }
     }
 
@@ -119,7 +123,8 @@ impl Reply {
             Some(rows) => Self::Rows {
                 rows,
                 of: Some(view.view().source.rows),
-                columns: view.columns().len(),
+                columns: view.spread_columns().unwrap_or(view.columns().len()),
+                groups: view.spread_columns().is_some(),
             },
             None => Self::of(view),
         }
@@ -128,10 +133,16 @@ impl Reply {
     /// Its words in the log.
     pub fn text(&self) -> String {
         match self {
-            Self::Rows { rows, of, columns } => format!(
-                "{}{} row{} · {} column{}",
+            Self::Rows {
+                rows,
+                of,
+                columns,
+                groups,
+            } => format!(
+                "{}{} {}{} · {} column{}",
                 format_count(*rows),
                 of.map_or(String::new(), |of| format!(" of {}", format_count(of))),
+                if *groups { "group" } else { "row" },
                 if of.unwrap_or(*rows) == 1 { "" } else { "s" },
                 format_count(*columns as u64),
                 if *columns == 1 { "" } else { "s" },
@@ -318,6 +329,7 @@ impl Log {
             if let Reply::Rows {
                 rows: counted,
                 of: None,
+                groups: false,
                 ..
             } = &mut entry.reply
                 && *counted != rows

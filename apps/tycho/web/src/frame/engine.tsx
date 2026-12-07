@@ -28,7 +28,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { canvasKeys, readHolds, viewCalls } from './core.ts';
-import { Icon } from './icons.tsx';
+import { Icon, kindIcon } from './icons.tsx';
 import type { FrameState, Restart } from './state.ts';
 import { Ring } from './tasks.tsx';
 
@@ -186,7 +186,7 @@ export function EngineTab({ state, shown }: { state: FrameState; shown: boolean 
           <ul className="m-0 flex list-none flex-col p-0">
             {holds.built.map((view) => (
               <li key={view.id} data-engine-view={view.id} className="flex items-center gap-2.5 py-1.5">
-                <Icon name={view.kind === 'group' ? 'group' : 'rows'} className="text-foreground-muted" />
+                <Icon name={kindIcon(view)} className="text-foreground-muted" />
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-medium text-foreground">{view.name}</span>
                   <span className="text-[11.5px] leading-4 text-foreground-subtle">{view.what}</span>

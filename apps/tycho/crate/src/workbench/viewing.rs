@@ -165,6 +165,12 @@ impl Workbench {
                     facts.answer.clone_from(&view.payload.answer);
                 }
                 facts.reading = self.tasks.making(facts.id).is_some();
+                #[cfg(target_family = "wasm")]
+                {
+                    facts.pivot = self
+                        .view_parts(facts.id)
+                        .is_some_and(|(_, controller)| controller.is_pivot());
+                }
                 if let Some(view) = views.get(facts.id) {
                     let machine = &view.payload.machine;
                     facts.waiting = !machine.is_unmade()
