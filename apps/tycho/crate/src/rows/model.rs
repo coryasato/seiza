@@ -19,7 +19,11 @@
 //!   out landed) everything at rest. One is held where it happens
 //!   ([`Do::Reorder`]): a view settled on some filters, asked for the
 //!   same ones in another order, builds nothing and says the same count
-//!   (`docs/DECISIONS.md`, "Scope", 2026-12-06);
+//!   (`docs/DECISIONS.md`, "Scope", 2026-12-06), and one after each
+//!   failure ([`Model::failed_to_screen`]): one that leaves the rows on
+//!   screen still to come, nothing asked beyond them and no step over
+//!   them but ones that changed none, leaves nothing waiting for other
+//!   rows;
 //! - [`Model::parked`]: a view parked and shown again around any stretch
 //!   of it ends where it would have without;
 //! - [`Model::undone`]: `undo` pressed again and again goes to an earlier
@@ -912,7 +916,13 @@ impl Model {
                 }
             }
             Do::Land(view) => self.land(view),
-            Do::Fail(view) => self.fail(view),
+            Do::Fail(view) => {
+                let heard = self.engine.answers() && self.has_job(view);
+                self.fail(view);
+                if heard {
+                    self.failed_to_screen(view);
+                }
+            }
             Do::Late(view, nth, lands) => self.late(view, nth, lands),
             Do::Stray(view, lands) => self.stray(view, lands),
             Do::StopBuild(view) => {
@@ -999,7 +1009,17 @@ impl Model {
             Do::Replace => self.replace(FileIs::Reading),
             Do::CloseFile => self.replace(FileIs::None),
             Do::Slow => self.slow = true,
-            Do::Stop(blame) | Do::Compared(blame) => self.stops(blame),
+            Do::Stop(blame) | Do::Compared(blame) => {
+                // A stop while down is nothing, and leaves the last one's
+                // blame where it was.
+                let heard = self.engine.up != Up::Down;
+                self.stops(blame);
+                if let Some(view) = self.blamed.as_ref().map(|blamed| blamed.view)
+                    && heard
+                {
+                    self.failed_to_screen(view);
+                }
+            }
             Do::Wedge => {
                 if self.engine.answers() {
                     self.engine.wedged = true;
@@ -1036,7 +1056,11 @@ impl Model {
             }
             Do::Blamed(view) => {
                 if self.open(view) && self.views[view].machine.job().is_some() {
+                    let heard = self.engine.answers();
                     self.fail_with(view, STOPPED);
+                    if heard {
+                        self.failed_to_screen(view);
+                    }
                 } else if self.open(view) && std::mem::take(&mut self.views[view].task) {
                     self.send(view, Event::Unmade);
                 }
@@ -1207,6 +1231,44 @@ impl Model {
                 self.send(view, Event::CopyIn { job: id });
             }
         }
+    }
+
+    fn has_job(&self, view: usize) -> bool {
+        self.views
+            .get(view)
+            .is_some_and(|view| view.machine.job().is_some())
+    }
+
+    /// A failure that left nothing asked beyond the rows on screen, still
+    /// to come, leaves nothing waiting for other rows: what an ordinary
+    /// failure's rest answers is answered (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-06).
+    fn failed_to_screen(&self, view: usize) {
+        let machine = &self.views[view].machine;
+        // Written from what the machine shows, not its own predicate: the
+        // rows on screen have no table, nothing is asked beyond them, and
+        // every step waiting over them changed none.
+        let over_later = machine
+            .pending()
+            .filter(|entry| entry.rows.filters == machine.shown().filters)
+            .all(|entry| entry.came == Came::Later);
+        if machine.is_closed()
+            || machine.unmade
+            || !machine.forgot()
+            || machine.asked() != machine.shown()
+            || !over_later
+        {
+            return;
+        }
+        let beyond = machine
+            .pending()
+            .find(|entry| entry.rows.filters != machine.shown().filters);
+        assert!(
+            beyond.is_none(),
+            "a failure left nothing asked beyond view {view}'s rows on screen, yet entry {:?} \
+             waits for other rows",
+            beyond.map(|entry| entry.entry)
+        );
     }
 
     /// The view's job out failed or was refused.

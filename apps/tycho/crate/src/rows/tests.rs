@@ -555,6 +555,23 @@ impl World {
         assert_eq!(world.table, rows(&[], Some("s")));
         world
     }
+
+    /// Sorted by `s`, filtered by `A` (500 rows) and landed, then `undo`
+    /// back to the sort alone, a step adding `B` over that going back, and
+    /// a step changing no rows after it: entries 1 (the going back's), 3,
+    /// and 4.
+    fn a_filter_over_a_going_back() -> Self {
+        let mut world = Self::file();
+        world.step(rows(&[], Some("s")));
+        world.step(rows(&["A"], Some("s")));
+        world.index_in(500);
+        world.copy_in();
+        assert_eq!(world.table, rows(&["A"], Some("s")));
+        assert_eq!(world.undo(), Some(1));
+        world.step(rows(&["B"], Some("s")));
+        world.step(rows(&["B"], Some("s")));
+        world
+    }
 }
 
 mod recovering;
@@ -1185,6 +1202,22 @@ fn a_failed_filter_leaves_an_earlier_step_to_count() {
     assert!(world.says(a, Said::Counting));
     world.index_in(4);
     assert!(world.counted(a, Some(4)));
+}
+
+#[test]
+fn a_failed_filter_over_a_going_back_rests_and_leaves_the_going_back_as_it_was() {
+    // Its step fails, the step after it counts over the rows on screen,
+    // and the going back under it, to rows nothing asks now, is left as
+    // it was: nothing waits. A failure that leaves the rows on screen still
+    // to come answers it the same (`rows/tests/recovering.rs`).
+    let full = "it needs more memory than is free";
+    let mut view = World::a_filter_over_a_going_back();
+    view.fail(full);
+    assert_eq!(*view.reply(3), Reply::Ended(End::Failed(full.into())));
+    assert!(view.says(1, Said::NotCounted) && view.counted(4, Some(500)));
+    assert_eq!(view.controller, rows(&["A"], Some("s")));
+    assert_eq!(view.machine.stage(), Stage::AtRest);
+    assert!(view.machine.pending().next().is_none());
 }
 
 #[test]

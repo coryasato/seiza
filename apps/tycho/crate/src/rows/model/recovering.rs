@@ -138,7 +138,7 @@ impl Engine {
 
 /// The build the queue ran when the engine stopped.
 pub(super) struct Blamed {
-    view: usize,
+    pub(super) view: usize,
     makes: Makes,
     /// The visitor asked the view for rows since.
     asked_again: bool,

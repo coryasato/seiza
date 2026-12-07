@@ -1448,3 +1448,99 @@ fn a_blamed_copy_fails_as_it_would_have_over_rows_that_had_their_table() {
     assert_eq!(with.controller, without.controller);
     assert_eq!(with.line, without.line);
 }
+
+#[test]
+fn a_blamed_filter_over_a_going_back_answers_it_as_a_failure_at_rest_does() {
+    // The engine stops under `B`'s index: its step fails as it would, and
+    // nothing is asked beyond the rows on screen. The going back to entry
+    // 1 is answered as an ordinary failure's rest answers it (left as it
+    // was), not left waiting for rows nothing asks.
+    let mut bench = Bench::new(vec![World::a_filter_over_a_going_back()]);
+    bench.stop(Some(0));
+    let mut without = World::a_filter_over_a_going_back();
+    without.fail(STOPPED);
+    let view = &mut bench.views[0];
+    assert!(view.machine.down());
+    assert_eq!(view.log, without.log);
+    assert_eq!(view.controller, rows(&["A"], Some("s")));
+    assert_eq!(*view.reply(3), Reply::Ended(End::Failed(STOPPED.into())));
+    assert!(view.says(1, Said::NotCounted) && view.counted(4, Some(500)));
+    let waiting: Vec<EntryId> = view.machine.pending().map(|entry| entry.entry).collect();
+    assert_eq!(waiting, [4]);
+    // A Stop meets nothing: only a step that changed no rows waits over
+    // rows that aren't built yet.
+    let log = view.log.clone();
+    assert!(view.send(Event::StopBuild { refused: None }).is_empty());
+    assert_eq!(view.log, log);
+    // Back, they're built again, and the step after counts over them.
+    bench.back();
+    let view = &mut bench.views[0];
+    view.index_in(500);
+    view.copy_in();
+    assert_eq!(view.table, rows(&["A"], Some("s")));
+    assert!(view.counted(4, Some(500)) && view.machine.pending().next().is_none());
+}
+
+/// Filtered by `A` (10 rows) and landed; then `B` added, then `C` and the
+/// sort by `s`, and a step changing no rows after it: entries 2, 3, and 4.
+/// The engine stopped and back: their index is the one out, the rows on
+/// screen to be built again.
+fn steps_over_rows_built_again() -> Bench {
+    let mut view = World::file();
+    view.step(rows(&["A"], None));
+    view.index_in(10);
+    view.step(rows(&["A", "B"], None));
+    view.step(rows(&["A", "B", "C"], Some("s")));
+    view.step(rows(&["A", "B", "C"], Some("s")));
+    let mut bench = Bench::new(vec![view]);
+    bench.restarted();
+    assert!(bench.views[0].machine.forgot());
+    bench
+}
+
+#[test]
+fn a_failure_while_rows_are_built_again_answers_the_steps_for_other_rows() {
+    let mut bench = steps_over_rows_built_again();
+    let view = &mut bench.views[0];
+    view.fail(FULL);
+    assert_eq!(*view.reply(3), Reply::Ended(End::Failed(FULL.into())));
+    assert_eq!(view.controller, rows(&["A"], None));
+    // Entry 2 asked `[A, B]`, which nothing asks now: "Not counted" for
+    // good, as at rest, and no Stop says it stopped.
+    assert!(view.says(2, Said::NotCounted));
+    let waiting: Vec<EntryId> = view.machine.pending().map(|entry| entry.entry).collect();
+    assert_eq!(waiting, [4]);
+    view.send(Event::StopBuild { refused: None });
+    assert!(view.says(2, Said::NotCounted));
+    assert!(view.machine.rest().is_some());
+}
+
+#[test]
+fn a_step_over_the_rows_on_screen_that_changed_them_keeps_its_way_back_through_a_failure() {
+    // `[Z]` landed; `B` added, the sort by `t` set, then `B` cleared: the
+    // last step asks the rows on screen sorted, its copy blamed. That step
+    // changed rows and waits on, so the steps it was taken from wait with
+    // it: a failure of the rows on screen goes back through them.
+    let mut view = World::file();
+    view.step(rows(&["Z"], None));
+    view.index_in(0);
+    view.step(rows(&["Z", "B"], None));
+    view.step(rows(&["Z", "B"], Some("t")));
+    let clear = view.step(rows(&["Z"], Some("t")));
+    let mut bench = Bench::new(vec![view]);
+    bench.stop(Some(0));
+    let view = &bench.views[0];
+    assert_eq!(view.controller, rows(&["Z"], None));
+    assert!(view.machine.pending().any(|entry| entry.entry == clear));
+    assert!(
+        view.machine
+            .pending()
+            .any(|entry| entry.rows.filters != view.table.filters)
+    );
+    bench.back();
+    // The rows on screen can't be built again: what the log goes back to
+    // is what's asked (`World::check`, after every event).
+    let view = &mut bench.views[0];
+    view.fail(FULL);
+    assert_eq!(*view.reply(clear), Reply::Ended(End::Failed(FULL.into())));
+}

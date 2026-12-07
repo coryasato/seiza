@@ -151,6 +151,16 @@
 //!   and a step says so. While they're built again a step that changes no
 //!   rows is answered at once with the count kept, and going back to them
 //!   waits for nothing.
+//! - **A failure that leaves the rows on screen still to come** (they
+//!   lost their table with the engine: blamed as it stops, or failed while
+//!   they're built again), asking
+//!   nothing beyond them, with no step waiting over them but ones that
+//!   changed none: what waited for other rows is answered then, as the
+//!   rest an ordinary failure comes to answers it (a going back left as
+//!   it was, any other step "Not counted"), and a Stop after it meets
+//!   nothing (`docs/DECISIONS.md`, "Scope", 2026-12-06). A step over them
+//!   that changed rows keeps the steps it was taken from waiting: its
+//!   Stop or failure goes back through them.
 //!
 //! **Ending the pending** (a Stop, a failure): the steps waiting, back from
 //! the current entry through the entries each was taken from while each is
@@ -1359,6 +1369,35 @@ impl Machine {
             }
             Build::Copy { over, .. } => self.sort_failed(over, why, out),
         }
+        self.failed_to_screen(out);
+    }
+
+    /// A failure left nothing asked beyond the rows on screen, which are
+    /// still to come (they lost their table with the engine, and DuckDB
+    /// is down or they're built again), and no step over them waits but
+    /// ones that changed none: what waited for other rows is answered as
+    /// the rest an ordinary failure comes to answers it, and the steps
+    /// over them wait for their count. Anywhere else the plan's rest has
+    /// answered them already. A task's own rows made again keep no table
+    /// to lose (`forgot` stays unset), so this never reads them.
+    fn failed_to_screen(&mut self, out: &mut Vec<Effect>) {
+        if !self.closed && !self.unmade && self.beyond_settles() {
+            self.settle_beyond(out);
+        }
+    }
+
+    /// Nothing is asked beyond the rows on screen, which have no table,
+    /// and every step waiting over them changed none: an entry waiting for
+    /// other rows has no step left that could go back to it, and the later
+    /// steps left are no going back's (`lone_later` reads none over them).
+    fn beyond_settles(&self) -> bool {
+        self.forgot
+            && self.asked == self.shown
+            && self
+                .pending
+                .iter()
+                .filter(|entry| entry.rows.filters == self.shown.filters)
+                .all(|entry| entry.came == Came::Later)
     }
 
     /// The engine stopped. `blamed`: this view's build was the one
@@ -1394,10 +1433,15 @@ impl Machine {
             !(self.task_made && plain)
         });
         self.making = self.task_made;
+        let failed = blamed.is_some() && job.is_some();
         self.blame(blamed, job, again, out);
         if let Some(forgot) = forgets {
             self.forgot = forgot;
             self.unbuilt = forgot;
+        }
+        // Read once the rows on screen are marked without a table.
+        if failed {
+            self.failed_to_screen(out);
         }
     }
 
@@ -1596,6 +1640,17 @@ impl Machine {
                 });
             }
         }
+    }
+
+    /// `settle` for the entries whose filters aren't the rows on screen's,
+    /// while those rows are still to come: the entries over them wait on.
+    fn settle_beyond(&mut self, out: &mut Vec<Effect>) {
+        let (over, beyond) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|entry| entry.rows.filters == self.shown.filters);
+        self.pending = beyond;
+        self.settle(out);
+        self.pending = over;
     }
 
     // A build that couldn't be had.
