@@ -36,7 +36,10 @@
 //! 1. **After recovery, each view is what it was, less the blamed step**
 //!    ([`Model::recovered`]): a stop put anywhere, recovered and drained,
 //!    ends where the same events end with no stop, the blamed build
-//!    failed in its place.
+//!    failed in its place. Each view's own entries in the log are
+//!    compared, the stop's mark among them; the order two views' entries
+//!    interleave in is when their rows landed, which no rule decides
+//!    ([`Model::owned_ids`]).
 //! 2. **No table of an engine that's gone is named:** no effect names a
 //!    job of another generation, or of an engine that is down.
 //! 3. **A second stop during recovery always ends closed,** and from
@@ -892,19 +895,59 @@ impl Model {
 
     // 1: a stop anywhere, against none.
 
+    /// Each entry's id as its owner's: `owner × 100,000 + its place among
+    /// the owner's entries`, the owner a view's place plus one, or 0 for a
+    /// stop's mark. Two views' entries interleave in the log in the order
+    /// their rows landed, which no rule decides: each view's machine knows
+    /// its own entries alone, and after a recovery a view's rows are built
+    /// again when it's shown, so which of two views lands first is the
+    /// visitor's switches and the engine's timing. A view's own order, and
+    /// the mark's place in it, is what an ending holds.
+    fn owned_ids(&self) -> Vec<EntryId> {
+        let mut counted: BTreeMap<usize, EntryId> = BTreeMap::new();
+        self.owner
+            .iter()
+            .map(|&owner| {
+                let place = counted.entry(owner).or_default();
+                let named = if owner == NO_VIEW {
+                    0
+                } else {
+                    owner as EntryId + 1
+                };
+                let id = named * 100_000 + *place;
+                *place += 1;
+                id
+            })
+            .collect()
+    }
+
     /// Where everything ended, to compare a stop with none: what each
     /// view's machine holds, its controller, its table, and a refusal's
-    /// line, and every entry of the log.
+    /// line, and each view's entries in the log, the stop's marks among
+    /// them, every id its owner's ([`Model::owned_ids`]).
     fn outcome(&self) -> String {
+        let owned = self.owned_ids();
+        let id = |entry: EntryId| owned.get(entry as usize).copied().unwrap_or(entry);
         let mut outcome = String::new();
         for (at, view) in self.views.iter().enumerate() {
             if view.machine.is_closed() {
                 let _ = writeln!(outcome, "view {at}: closed");
             } else {
+                // The notice's lines it holds while parked keep their
+                // ids: a drained view is shown, and holds none.
+                let mut machine = facts(&view.machine);
+                machine.current = machine.current.map(id);
+                if let Some(refusal) = &mut machine.refusal {
+                    refusal.step = id(refusal.step);
+                    refusal.to = id(refusal.to);
+                }
+                for pending in &mut machine.pending {
+                    pending.id = id(pending.id);
+                    pending.from = pending.from.map(id);
+                }
                 let _ = writeln!(
                     outcome,
-                    "view {at}: {:?}\n  controller {:?}\n  table {:?}, drawn {}\n  line {:?}",
-                    facts(&view.machine),
+                    "view {at}: {machine:?}\n  controller {:?}\n  table {:?}, drawn {}\n  line {:?}",
                     view.controller,
                     super::held(&view.table),
                     view.drawn,
@@ -915,8 +958,23 @@ impl Model {
                 );
             }
         }
-        for (id, entry) in self.log.iter().enumerate() {
-            let _ = writeln!(outcome, "entry {id}: {entry:?}");
+        for at in 0..self.views.len() {
+            for (entry, logged) in self.log.iter().enumerate() {
+                let owner = self.owner.get(entry).copied();
+                if owner != Some(at) && owner != Some(NO_VIEW) {
+                    continue;
+                }
+                let mut logged = logged.clone();
+                logged.from = logged.from.map(id);
+                if let Reply::Added(Added::CouldntGoBack { to, .. }) = &mut logged.reply {
+                    *to = id(*to);
+                }
+                let _ = writeln!(
+                    outcome,
+                    "view {at}'s log, entry {}: {logged:?}",
+                    id(entry as EntryId)
+                );
+            }
         }
         outcome
     }
@@ -986,4 +1044,41 @@ impl Model {
         }
         (true, blame.is_some())
     }
+}
+
+/// Two views' arrow sorts land in one order after a stop and in the other
+/// without (seed 11598): view 0's copy is built again first as the views
+/// are restored, where with no stop view 1's task answers first. Each
+/// view's own entries end alike, and that is what is compared.
+#[test]
+fn two_views_sorts_land_in_either_order_across_a_stop() {
+    let events = [
+        Do::Open(false, true, None, None),
+        Do::Filter(0, "B"),
+        Do::Arrow(0, Some("s")),
+        Do::Arrow(1, Some("t")),
+    ];
+    let mut with = Model::new();
+    with.play(&events);
+    with.apply(Do::Stop(None));
+    with.drain();
+    let mut without = Model::new();
+    without.play(&events);
+    without.apply(Do::Note);
+    without.drain();
+    // The log's order across the views differs, and nothing else.
+    assert_ne!(with.owner, without.owner);
+    assert_eq!(with.outcome(), without.outcome());
+    let mut compared = events.to_vec();
+    compared.push(Do::Compared(None));
+    assert_eq!(Model::recovered(&compared), (true, false));
+    // A view's own entries in another order are still a difference.
+    let first = |model: &Model| model.owner.iter().position(|&owner| owner == 0);
+    let last = |model: &Model| model.owner.iter().rposition(|&owner| owner == 0);
+    let (Some(a), Some(b)) = (first(&without), last(&without)) else {
+        panic!("view 0 has no entries");
+    };
+    assert_ne!(a, b);
+    without.log.swap(a, b);
+    assert_ne!(with.outcome(), without.outcome());
 }
