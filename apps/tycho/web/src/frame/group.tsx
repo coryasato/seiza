@@ -4,14 +4,23 @@
  * time's with its period (its list, the one its range suggests first and
  * said, the cycles after a line); "Showing", the count of rows always
  * first and fixed, then the values beside it, each a function and a column
- * it takes; Pivot's part, shown and disabled until the pivot; what it
- * reads; and its foot, the command it makes, Cancel, and Group.
+ * it takes; Pivot's part (Pivot 2 and 3): "a column for each value of" a
+ * column, a date's or a time's with its period, the line under it saying
+ * the columns it will make, and the switch for the cells' shade; what it
+ * reads; and its foot, the command it makes, Cancel, and Group, or Pivot
+ * with a Pivot column set.
  *
  * Every word and the command are the app's: the periods `App.group_periods`
  * (asked again as the profile reads the key's range: `askProfileFor`), the
  * values' functions and the reads line `App.group_words`, the command
  * `App.group_line`, and whether Group runs the plan's verdict on it read
- * whole (`App.line_preview`), its refusal said under the fields.
+ * whole (`App.line_preview`), its refusal said under the fields. The Pivot
+ * field's line is `App.spread_words` while its values are read ("Reading
+ * orbit's values…", or what the profile already counts) and
+ * `App.spread_values`' answer after, asked when the column or its period
+ * is set and the line would run; the press never waits for it
+ * (`docs/DECISIONS.md`, "Scope", 2026-12-06). Pivot runs `App.pivot`, which
+ * opens the view unshaded where the switch is off.
  *
  * Opened by "+"'s "Group or pivot this view…" (on the table's active
  * column, else the first shown) and a column's "Group by this column…" (on
@@ -28,11 +37,12 @@
 
 import { Drawer } from '@base-ui/react/drawer';
 import { Popover } from '@base-ui/react/popover';
+import { Switch } from '@base-ui/react/switch';
 import { type ReactNode, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { act, appNow, askProfileFor, canvasKeys, getFind, subscribeFind } from './core.ts';
 import { Icon } from './icons.tsx';
 import { usePhone } from './log.tsx';
-import type { ColumnFacts, FrameState, GroupWords, PeriodWords } from './state.ts';
+import type { ColumnFacts, FrameState, GroupWords, PeriodWords, SpreadLine } from './state.ts';
 import { Choice, type ChoiceItem, QUIET, startColumn } from './toolbar.tsx';
 
 /** The editor's form: a grouping, or `duplicates`' columns. */
@@ -248,6 +258,73 @@ function ValueRow({ field, columns, words, big, focus, onChange, onRemove }: {
   );
 }
 
+/** The Pivot field as the editor holds it: its column, and its period as
+ *  chosen, null following the one the column's range suggests. */
+interface AcrossField {
+  column: number;
+  period: string | null;
+}
+
+/** The Pivot field's row: its column ("No column" until one is chosen), a
+ *  date's or a time's period, and its remove once set. Asks for its
+ *  column's profile while it's a time, as a key does. */
+function PivotRow({ field, periods, columns, taken, big, onChange }: {
+  field: AcrossField | null;
+  periods: PeriodWords[];
+  columns: ColumnFacts[];
+  taken: number[];
+  big: boolean;
+  onChange: (field: AcrossField | null) => void;
+}) {
+  const column = columns.find((column) => column.index === field?.column);
+  const asker = useId();
+  const timed = column?.type === 'time' ? column.name : null;
+  useEffect(() => {
+    askProfileFor(asker, timed);
+    return () => askProfileFor(asker, null);
+  }, [asker, timed]);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  // A key's column groups the rows already: a pivot spreads another.
+  const offered = columns.filter((other) => other.index === field?.column || !taken.includes(other.index));
+  return (
+    <div className="flex items-center gap-1.5">
+      <Choice
+        label="Pivot column"
+        big={big}
+        value={field?.column ?? null}
+        items={offered.map(columnItem)}
+        empty="No column"
+        onChange={(next) => onChange({ column: next, period: null })}
+        triggerRef={(element) => {
+          trigger.current = element;
+        }}
+      />
+      {field && periods.length > 0 && (
+        <Choice
+          label={`${column?.name ?? ''}'s period`}
+          big={big}
+          width={big ? 124 : 116}
+          value={field.period ?? periods[0]?.period ?? null}
+          items={periods.map((each, at) => ({ value: each.period, label: each.label, detail: each.detail || undefined, separate: each.cyclic && at > 0 && !periods[at - 1]!.cyclic }))}
+          onChange={(next) => onChange({ ...field, period: next })}
+        />
+      )}
+      {field ? (
+        <Remove
+          label="Remove the pivot column"
+          big={big}
+          onClick={() => {
+            onChange(null);
+            trigger.current?.focus({ preventScroll: true });
+          }}
+        />
+      ) : (
+        <RemoveSpace big={big} />
+      )}
+    </div>
+  );
+}
+
 /** The editor's name, and a phone's sheet's head. */
 const editorTitle = (form: EditorForm): string => (form === 'duplicates' ? 'Find duplicates' : 'Group or pivot');
 
@@ -263,12 +340,18 @@ function Editor({ state, asked, form, phone, close }: { state: FrameState; asked
   const [values, setValues] = useState<ValueField[]>([]);
   // The row just added takes focus, its first select.
   const [added, setAdded] = useState<number | null>(null);
+  const [across, setAcross] = useState<AcrossField | null>(null);
+  const [shade, setShade] = useState(true);
+  // The fields as they were when "Add a value" was refused.
+  const [refused, setRefused] = useState<string | null>(null);
+  // The values' read's answer, for the spread it was asked of.
+  const [read, setRead] = useState<{ spread: string; line: SpreadLine | null } | null>(null);
   const words = appNow()?.group_words(state.tools.counting ? null : (state.tools.shown ?? state.file?.rows), state.views.find((view) => view.current)?.name ?? '') ?? null;
-  if (!words) return null;
-  const reads = plain ? words.repeats : words.reads;
   // Each key's periods, read once a render, and the period each reads.
   const periodLists = keys.map((key) => (plain ? [] : periodsOf(key.column)));
   const resolved = keys.map((key, at) => ({ column: key.column, period: periodOf(key, periodLists[at]!) }));
+  const acrossPeriods = across && !plain ? periodsOf(across.column) : [];
+  const acrossPeriod = across ? (across.period ?? acrossPeriods[0]?.period ?? null) : null;
   const line =
     (plain
       ? appNow()?.duplicates_line(Uint32Array.from(keys.map((key) => key.column)))
@@ -277,15 +360,56 @@ function Editor({ state, asked, form, phone, close }: { state: FrameState; asked
           resolved.map((key) => key.period ?? ''),
           values.map((value) => value.function),
           Uint32Array.from(values.map((value) => value.column)),
+          across?.column,
+          acrossPeriod ?? undefined,
         )) ?? '';
   const preview = line ? appNow()?.line_preview(line) : undefined;
   const ready = preview?.kind === 'command';
+  // The spread's values are read when its column or its period is set,
+  // once the line would run (the read is the one its press would send),
+  // and not again while the keys or the values change: they're the
+  // spread's alone. Another spread, or the editor's end, cancels it.
+  const spread = across ? `${across.column}:${acrossPeriod ?? ''}` : null;
+  const lineNow = useRef(line);
+  lineNow.current = line;
+  const answered = useRef<string | null>(null);
+  // Asked again as DuckDB comes back and as the builds end: an answer
+  // held beside a build, or lost to a stop, isn't the read's.
+  const down = state.recovery !== null;
+  const building = state.tasks.length > 0;
+  useEffect(() => {
+    const app = appNow();
+    if (spread === null || !ready || down || !app || answered.current === spread) return;
+    let live = true;
+    void app.spread_values(lineNow.current).then((answer) => {
+      if (!live) return;
+      // Only the read's own answer ends the asking: one held beside a
+      // build, failed, or canceled under it (DuckDB stopped) is asked
+      // again the next time the line would run.
+      if (answer?.read) answered.current = spread;
+      setRead({ spread, line: answer });
+    });
+    return () => {
+      live = false;
+      app.spread_cancel();
+    };
+  }, [spread, ready, down, building]);
+  // The field's line: the read's answer for this spread, else what's
+  // known while it's out; none while the line wouldn't run (nothing is
+  // being read, and the fault says why).
+  const spreadLine: SpreadLine | null = !across ? null : read?.spread === spread ? read.line : ready ? (appNow()?.spread_words(across.column, acrossPeriod ?? undefined) ?? null) : null;
+  // "Add a value" pressed past a pivot's one value: said while the fields
+  // are as they were at the press.
+  const fieldsNow = JSON.stringify([keys, values, across]);
+  if (!words) return null;
+  const reads = plain ? words.repeats : words.reads;
   // Why Group won't run: a fault in the error's color, a wait (a CSV still
   // loading) muted, as the bar draws them.
   const fault = !ready && preview?.text ? { text: preview.text, error: preview.error } : null;
   const run = () => {
     if (!ready) return;
-    act(line);
+    if (across) appNow()?.pivot(line, shade);
+    else act(line);
     close(true);
   };
   const addKey = () => {
@@ -298,6 +422,9 @@ function Editor({ state, asked, form, phone, close }: { state: FrameState; asked
     setAdded(id);
   };
   const addValue = () => {
+    // A pivot takes one value: a second is refused here in the plan's
+    // words, before the line would be.
+    if (across && values.length >= 1) return setRefused(fieldsNow);
     // The first function a column takes, on the first such column the
     // values don't already show it of.
     for (const each of words.functions) {
@@ -357,13 +484,45 @@ function Editor({ state, asked, form, phone, close }: { state: FrameState; asked
                 />
               ))}
               <Add label="Add a value" big={big} onClick={addValue} />
+              {refused === fieldsNow && across && (
+                <span role="status" data-one-value className="text-[11.5px] leading-4 text-foreground-muted">
+                  {words.one_value}
+                </span>
+              )}
             </Section>
-            {/* The pivot's part, until its item builds it. */}
             <Section label="Pivot" sub="a column for each value of">
-              <div className="flex items-center gap-1.5">
-                <Choice label="Pivot column" big={big} value={null} items={[]} empty="No column" disabled onChange={() => {}} />
-                <RemoveSpace big={big} />
+              <PivotRow
+                field={across}
+                periods={acrossPeriods}
+                columns={columns}
+                taken={keys.map((key) => key.column)}
+                big={big}
+                onChange={setAcross}
+              />
+              {/* Said as it changes: while the values are read, then the
+                  columns they make. */}
+              <div role="status" className="contents">
+                {spreadLine && (
+                  <div data-spread data-reading={spreadLine.reading || undefined} className="flex gap-2 rounded-md bg-surface-raised px-2.5 py-2 text-xs leading-[17px] text-foreground-muted">
+                    <span className="flex shrink-0 pt-0.5">
+                      <Icon name="info" size={13} className={spreadLine.over ? 'text-accent' : 'text-foreground-subtle'} />
+                    </span>
+                    <span className="text-pretty">{spreadLine.text}</span>
+                  </div>
+                )}
               </div>
+              {across && (
+                <label className={`flex cursor-pointer items-center justify-between gap-2 text-foreground ${big ? 'min-h-9 text-[13.5px]' : 'min-h-6 text-[12.5px]'}`}>
+                  <span>Shade the cells by value</span>
+                  <Switch.Root
+                    checked={shade}
+                    onCheckedChange={setShade}
+                    className="relative h-4 w-7 shrink-0 cursor-pointer rounded-full bg-border-strong outline-none focus-visible:ring-2 focus-visible:ring-accent data-[checked]:bg-accent-fill"
+                  >
+                    <Switch.Thumb className="absolute top-0.5 left-0.5 size-3 rounded-full bg-foreground-muted transition-[left] duration-100 data-[checked]:left-3.5 data-[checked]:bg-accent-on motion-reduce:transition-none" />
+                  </Switch.Root>
+                </label>
+              )}
             </Section>
           </>
         )}
@@ -392,7 +551,7 @@ function Editor({ state, asked, form, phone, close }: { state: FrameState; asked
             onClick={run}
             className={`cursor-pointer rounded-md bg-accent-fill px-3 text-[12.5px] font-semibold text-accent-on aria-disabled:cursor-default aria-disabled:opacity-50 ${big ? 'h-9' : 'h-[26px]'}`}
           >
-            {plain ? 'Find duplicates' : 'Group'}
+            {plain ? 'Find duplicates' : across ? 'Pivot' : 'Group'}
           </button>
         </div>
       </div>

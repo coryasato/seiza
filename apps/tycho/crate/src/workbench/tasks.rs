@@ -208,6 +208,10 @@ impl Outcome {
     }
 }
 
+/// What a pivot's opening says after its words where the group editor's
+/// switch was off.
+pub(crate) const UNSHADED: &str = ", cells not shaded";
+
 /// The waiting tasks' work, and the one running.
 #[derive(Default)]
 pub(super) struct Works {
@@ -292,6 +296,20 @@ impl Workbench {
                     Of::Grouping(grouping.clone()),
                 )
                 .labeled(labels);
+                // The group editor's switch, off at its press: the view
+                // opens unshaded, said in its entry's words
+                // (`docs/DECISIONS.md`, "Scope", 2026-12-07).
+                // Its entry is in words, as a drag's is: the log draws a
+                // command in its words' place, and no command says the
+                // shade.
+                let mut view = view;
+                let mut words = step.words.clone();
+                let mut line = Some(step.line.clone());
+                if self.unshaded && grouping.across.is_some() {
+                    view.set_shade(crate::view::Shade::None);
+                    words.push_str(UNSHADED);
+                    line = None;
+                }
                 let state = view.view();
                 let making = Making {
                     base: base.clone(),
@@ -312,19 +330,11 @@ impl Workbench {
                     Ok(id) => id,
                     Err(why) => return refuse(self, why, cx),
                 };
-                let entry = self.opened_view(
-                    id,
-                    from,
-                    Some(step.line),
-                    step.words.clone(),
-                    origin,
-                    state,
-                    window,
-                    cx,
-                );
+                let entry =
+                    self.opened_view(id, from, line, words.clone(), origin, state, window, cx);
                 let label = format!("Grouping {base}");
                 self.log.settle(entry, Reply::Asking(format!("{label}…")));
-                self.say("asking", format!("{label}…"), vec![step.words], false, cx);
+                self.say("asking", format!("{label}…"), vec![words], false, cx);
                 self.set_remake(
                     id,
                     Remake {
@@ -748,6 +758,12 @@ impl Workbench {
         let Some(id) = self.tasks.start_next(seiza::marks::now()) else {
             return;
         };
+        // The group editor's read of a spread's values is counted in no
+        // build's admission: canceled as one starts.
+        #[cfg(target_family = "wasm")]
+        {
+            self.spread_ask = None;
+        }
         #[cfg(target_family = "wasm")]
         self.watch_unanswered(id, cx);
         let Some(at) = self.works.pending.iter().position(|(task, _)| *task == id) else {
@@ -1058,6 +1074,116 @@ impl Workbench {
         self.publish_views();
         cx.notify();
         Ok(estimate)
+    }
+
+    /// The group editor's read of its Pivot field's values, `line` the
+    /// command its fields make (`docs/DECISIONS.md`, "Scope", 2026-12-06):
+    /// the plan's own grouping of it, so the read is the one the press's
+    /// task would send ([`Grouping::across_values_sql`]), in the engine's
+    /// background as a catalog question's is, and nothing of it is kept:
+    /// the press reads them itself. Answers with the field's line
+    /// (`crate::group_editor::spread_read`); with none for a line that
+    /// makes no pivot, with DuckDB down, or once another is asked or it's
+    /// canceled ([`Workbench::cancel_spread_values`]). **Never sent beside
+    /// a build:** while a task runs or waits it answers that the press
+    /// reads them (`spread_held`), and a task starting cancels one out
+    /// (`Workbench::start_tasks`), since it's admitted by no peak.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn spread_values(
+        &mut self,
+        line: &str,
+        answer: futures::channel::oneshot::Sender<Option<crate::group_editor::SpreadLine>>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::command::{Parsed, plan};
+
+        // One at a time: the last asked is the one the editor shows.
+        self.spread_ask = None;
+        let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        let asked = (|| {
+            if engine.is_down() {
+                return None;
+            }
+            let catalog = self.catalog()?;
+            let Parsed::Action { steps, .. } = crate::command::parse(line) else {
+                return None;
+            };
+            let Some(Opening::Group(grouping)) = plan::plan(&steps, &catalog).ok()?.opens else {
+                return None;
+            };
+            let across = grouping.across.clone()?;
+            let (source, file) = self.file_parts(cx)?;
+            let column = file
+                .columns()
+                .iter()
+                .find(|column| column.name == across.column)?
+                .clone();
+            let sql = grouping
+                .across_values_sql(scan_of(&source), file.columns())
+                .ok()?;
+            Some((sql, across, column))
+        })();
+        let Some((sql, mut across, column)) = asked else {
+            let _ = answer.send(None);
+            return;
+        };
+        // It groups every row in view, and no admission counts it: never
+        // beside a build, whose peak was admitted without it. The press
+        // reads the values in its own task, at its turn.
+        if !self.tasks.list().is_empty() {
+            let name = crate::group::spread_name(&column, across.period);
+            let _ = answer.send(Some(crate::group_editor::spread_held(&name)));
+            return;
+        }
+        self.spread_asks += 1;
+        let ask = self.spread_asks;
+        let (request, result) = engine.query_background(&sql);
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = result.await;
+            let name = crate::group::spread_name(&column, across.period);
+            let failed = result.is_err();
+            let line = match result
+                .ok()
+                .and_then(|result| crate::group::ValuesRead::read(&result).ok())
+            {
+                Some(read) => {
+                    across.take(&read, &column);
+                    crate::group_editor::spread_read(&name, &across, &read)
+                }
+                None => crate::group_editor::spread_unread(&name),
+            };
+            let _ = this.update(cx, |this, cx| {
+                // Answered: nothing to cancel, and this task is the one
+                // running. One canceled since answers nothing.
+                let Some((_, mut out)) = this.spread_ask.take_if(|(asked, _)| *asked == ask) else {
+                    return;
+                };
+                if let Some(task) = out.task.take() {
+                    task.detach();
+                }
+                // A stop's failure is the recovery's to say, never a
+                // read that failed: the line says nothing of it.
+                if failed && this.engine_went_down(cx) {
+                    return;
+                }
+                let _ = answer.send(Some(line));
+            });
+        });
+        self.spread_ask = Some((
+            ask,
+            crate::profile::Out {
+                engine,
+                id: request,
+                task: Some(task),
+            },
+        ));
+    }
+
+    /// The editor's read is no longer wanted (its Pivot field cleared, the
+    /// editor closed, its button pressed): canceled in DuckDB.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn cancel_spread_values(&mut self) {
+        self.spread_ask = None;
     }
 
     /// View `view` reads the grouping stored as `table` from now on: its

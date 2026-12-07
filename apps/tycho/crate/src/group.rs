@@ -757,6 +757,17 @@ fn exact(column: &ColumnInfo, text: &str) -> bool {
     }
 }
 
+/// A spread of `column` by `period` as its view's name, its chip, and the
+/// group editor's line say it ([`Grouping::across_name`]): `orbit`,
+/// `launch_date (year)`, `launch_time (hour, UTC)`.
+pub fn spread_name(column: &ColumnInfo, period: Option<Period>) -> String {
+    match period {
+        Some(period) if zoned(column) => format!("{} ({period}, UTC)", column.name),
+        Some(period) => format!("{} ({period})", column.name),
+        None => column.name.clone(),
+    }
+}
+
 /// Two of a period's values in time order: dates as ISO text, a weekday
 /// or an hour as its number.
 fn in_order(a: &Value, b: &Value) -> std::cmp::Ordering {
@@ -1340,14 +1351,16 @@ impl Grouping {
     /// key's column is named. None for a grouping.
     pub fn across_name(&self, source: &[ColumnInfo]) -> Option<String> {
         let across = self.across.as_ref()?;
-        let column = source.iter().find(|column| column.name == across.column);
-        Some(match across.period {
-            Some(period) if column.is_some_and(zoned) => {
-                format!("{} ({period}, UTC)", across.column)
-            }
-            Some(period) => format!("{} ({period})", across.column),
-            None => across.column.clone(),
-        })
+        Some(
+            match source.iter().find(|column| column.name == across.column) {
+                Some(column) => spread_name(column, across.period),
+                // A column the source hasn't: its name and period alone.
+                None => spread_name(
+                    &ColumnInfo::new(across.column.clone(), "VARCHAR"),
+                    across.period,
+                ),
+            },
+        )
     }
 
     /// The grouped table's column of each group's count.

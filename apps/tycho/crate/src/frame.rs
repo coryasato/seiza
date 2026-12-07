@@ -690,6 +690,11 @@ mod web {
         /// once, outside GPUI's turn, so the workbench leaves it here
         /// ([`set_catalog`]) each time it changes.
         static CATALOG: RefCell<Option<Catalog>> = const { RefCell::new(None) };
+        /// Each column's count of different values where the profile has
+        /// one of the rows in view ([`set_distincts`]), by name: what
+        /// [`spread_words`] says while the editor's own read is out.
+        static DISTINCTS: RefCell<std::collections::HashMap<String, crate::profile::Distinct>> =
+            RefCell::new(std::collections::HashMap::new());
         /// The commands sent, numbering each for its answer.
         static ASKS: Cell<u32> = const { Cell::new(0) };
     }
@@ -806,6 +811,12 @@ mod web {
     /// What [`complete`] completes against: the open file's view, or none.
     pub fn set_catalog(catalog: Option<Catalog>) {
         CATALOG.set(catalog);
+    }
+
+    /// What the profile counts of each column's values in the rows in
+    /// view, left with the catalog each time it changes.
+    pub fn set_distincts(distincts: std::collections::HashMap<String, crate::profile::Distinct>) {
+        DISTINCTS.set(distincts);
     }
 
     /// `value` as the page reads it: through JSON, as `globalThis.__tychoView`.
@@ -952,6 +963,21 @@ mod web {
         ask
     }
 
+    /// The group editor's Pivot: its command `text`, as a click's, the
+    /// pivot it opens shaded or not as its switch says (`shade`): a view
+    /// opened unshaded has `"shade": "none"` in its state from its first
+    /// entry, whose words say so, and nothing else differs from
+    /// [`command`] (`docs/DECISIONS.md`, "Scope", 2026-12-07).
+    #[wasm_bindgen]
+    pub fn pivot(text: String, shade: bool) -> u32 {
+        let ask = ASKS.get() + 1;
+        ASKS.set(ask);
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.command_unshaded(&text, !shade, ask, window, cx)
+        }));
+        ask
+    }
+
     /// The bar's completion for `text` with its caret at `caret` (UTF-16
     /// units), at once: the part being typed, what matches, and what Enter
     /// would do (`crate::command::Completion`).
@@ -1072,6 +1098,68 @@ mod web {
                 .map(|rows| rows as u64),
             &view,
         ))
+    }
+
+    /// The group editor's Pivot field's line while its values are read
+    /// (`crate::group_editor::spread_reading`): column `across` (its
+    /// index) by `period` (empty or left out for none), with what the
+    /// profile already counts of it in the rows in view, never for a
+    /// period. Null with no file open or no such column or period. At
+    /// once; the read itself is [`spread_values`].
+    #[wasm_bindgen]
+    pub fn spread_words(across: u32, period: Option<String>) -> JsValue {
+        CATALOG.with_borrow(|catalog| {
+            let Some(info) = catalog
+                .as_ref()
+                .and_then(|catalog| catalog.view.columns().get(across as usize))
+            else {
+                return JsValue::NULL;
+            };
+            let period = match period.as_deref().filter(|period| !period.is_empty()) {
+                Some(period) => match crate::group::Period::read(period) {
+                    Some(period) => Some(period),
+                    None => return JsValue::NULL,
+                },
+                None => None,
+            };
+            let known = match period {
+                Some(_) => None,
+                None => DISTINCTS.with_borrow(|distincts| distincts.get(&info.name).copied()),
+            };
+            json(&crate::group_editor::spread_reading(
+                &crate::group::spread_name(info, period),
+                known,
+            ))
+        })
+    }
+
+    /// The group editor's read of its Pivot field's values, `line` the
+    /// command its fields make: a promise of the field's line once they're
+    /// read (`crate::group_editor::SpreadLine`: the columns the pivot
+    /// will make), or null for a line that makes no pivot, with DuckDB
+    /// down, or once another is asked or [`spread_cancel`] is called. One
+    /// at a time; the press never waits for it.
+    #[wasm_bindgen]
+    pub fn spread_values(line: String) -> js_sys::Promise {
+        let (answer, answered) = futures::channel::oneshot::channel();
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.spread_values(&line, answer, cx)
+        }));
+        wasm_bindgen_futures::future_to_promise(async move {
+            Ok(match answered.await {
+                Ok(Some(line)) => json(&line),
+                _ => JsValue::NULL,
+            })
+        })
+    }
+
+    /// The editor's read of the values is no longer wanted: canceled in
+    /// DuckDB.
+    #[wasm_bindgen]
+    pub fn spread_cancel() {
+        send(on_workbench(|workbench, _, _| {
+            workbench.cancel_spread_values();
+        }));
     }
 
     /// The filter editor's bars: for each of the profile's bins of column
@@ -1457,7 +1545,7 @@ mod web {
 }
 
 #[cfg(target_family = "wasm")]
-pub use web::{first_theme, set_catalog, set_sink};
+pub use web::{first_theme, set_catalog, set_distincts, set_sink};
 
 #[cfg(test)]
 mod tests {

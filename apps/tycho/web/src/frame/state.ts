@@ -474,6 +474,20 @@ export interface GroupWords {
   /** The duplicates form's: … "; the values that repeat open as a view of
    *  their own." */
   repeats: Reads;
+  /** What "Add a value" says past a pivot's one value. */
+  one_value: string;
+}
+
+/** The group editor's Pivot field's line (`crate/src/group_editor.rs`):
+ *  `over` where not every value becomes a column, `reading` while the
+ *  read that replaces it is out. */
+export interface SpreadLine {
+  text: string;
+  over: boolean;
+  reading: boolean;
+  /** The read's own answer: not one held beside a build or failed, which
+   *  the editor asks again. */
+  read: boolean;
 }
 
 /** What `App.complete` returns (`crate/src/command/complete.rs`). */

@@ -10,6 +10,10 @@ import init, {
   filter_line,
   filter_bins,
   group_line,
+  spread_words,
+  spread_values,
+  spread_cancel,
+  pivot,
   duplicates_line,
   group_periods,
   group_words,
@@ -58,7 +62,7 @@ import { createBridge } from '@seiza/duckdb/bridge';
 // when its row is pressed.
 import sampleUrl from '../../data/gcat.parquet?url';
 import { askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, slotCanvas } from './frame/core.ts';
-import { type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues } from './frame/state.ts';
+import { type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues, type SpreadLine } from './frame/state.ts';
 // The page's other weights (the canvas draws Regular alone), the same
 // release of Plex Sans as the UI face; fetched after the first frame.
 import mediumUrl from './fonts/IBMPlexSans-Medium.woff2?url';
@@ -144,7 +148,12 @@ const hydrate = () => {
     complete: (text, caret) => complete(text, caret) as Completion,
     filter_line: (column, op, values) => filter_line(column, op, values) ?? null,
     filter_bins: (column, op, values) => filter_bins(column, op, values) ?? null,
-    group_line: (keys, periods, functions, of) => group_line(keys, periods, functions, of) ?? null,
+    group_line: (keys, periods, functions, of, across, acrossPeriod) => group_line(keys, periods, functions, of, across, acrossPeriod) ?? null,
+    // Typed by the crate (`group_editor::SpreadLine`).
+    spread_words: (across, period) => spread_words(across, period) as SpreadLine | null,
+    spread_values: (line) => spread_values(line) as Promise<SpreadLine | null>,
+    spread_cancel,
+    pivot,
     duplicates_line: (keys) => duplicates_line(keys) ?? null,
     // Typed by the crate (`group_editor::PeriodWords`, `EditorWords`).
     line_preview: (text) => line_preview(text) as Completion['preview'],

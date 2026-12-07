@@ -1,4 +1,4 @@
-import { type Completion, getState, type GroupWords, type PeriodWords, type RowValues, subscribe } from './state.ts';
+import { type Completion, getState, type GroupWords, type PeriodWords, type RowValues, type SpreadLine, subscribe } from './state.ts';
 
 /**
  * What the frame does before React and without it: plain TypeScript in the
@@ -40,9 +40,24 @@ export interface App {
   filter_bins(column: number, op: string, values: string[]): Uint8Array | null;
   /** At once: the group editor's command, its keys each column `keys[i]`
    *  (its index) by `periods[i]` (empty for none), its values beside the
-   *  count each `functions[i]` of column `of[i]`; null with no file open,
-   *  no key, or what the grammar hasn't. */
-  group_line(keys: Uint32Array, periods: string[], functions: string[], of: Uint32Array): string | null;
+   *  count each `functions[i]` of column `of[i]`, and its Pivot field
+   *  where one is set (`across`, a column's index, by `acrossPeriod`);
+   *  null with no file open, no key, or what the grammar hasn't. */
+  group_line(keys: Uint32Array, periods: string[], functions: string[], of: Uint32Array, across?: number, acrossPeriod?: string): string | null;
+  /** At once: the Pivot field's line while its values are read, column
+   *  `across` (its index) by `period`: "Reading orbit's values…", or what
+   *  the profile already counts of it. Null with no file open. */
+  spread_words(across: number, period?: string): SpreadLine | null;
+  /** The group editor's read of its Pivot field's values, `line` its
+   *  command: the field's line once they're read (the columns the pivot
+   *  will make), or null for a line that makes no pivot, with DuckDB down,
+   *  or once another is asked or `spread_cancel` is called. */
+  spread_values(line: string): Promise<SpreadLine | null>;
+  /** The editor's read of the values is no longer wanted. */
+  spread_cancel(): void;
+  /** The group editor's Pivot: its command, as a click's, the pivot it
+   *  opens shaded or not as its switch says. */
+  pivot(line: string, shade: boolean): number;
   /** At once: the duplicates form's command, `duplicates` of the columns
    *  `keys` (their indices); null with no file open or no column. */
   duplicates_line(keys: Uint32Array): string | null;

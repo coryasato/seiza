@@ -597,6 +597,17 @@ pub struct Workbench {
     /// the bar, the next command, the file closed).
     #[cfg(target_family = "wasm")]
     question: Option<Question>,
+    /// The command being run is the group editor's with its shade's
+    /// switch off (`crate::frame::pivot`): the pivot it opens opens
+    /// unshaded (`Workbench::open_view`).
+    unshaded: bool,
+    /// The group editor's read of its Pivot field's values, while it's
+    /// out (`Workbench::spread_values`): canceled in DuckDB when dropped
+    /// (another asked, the editor closed, the file closed, DuckDB stopped).
+    #[cfg(target_family = "wasm")]
+    spread_ask: Option<(u32, crate::profile::Out)>,
+    #[cfg(target_family = "wasm")]
+    spread_asks: u32,
     /// The table that has been laid out at a width (its scrollbar's track
     /// reported with a height): until then its pinned run in effect reads
     /// 0, which says nothing of what it will draw.
@@ -772,6 +783,11 @@ impl Workbench {
             asking: 0,
             #[cfg(target_family = "wasm")]
             question: None,
+            unshaded: false,
+            #[cfg(target_family = "wasm")]
+            spread_ask: None,
+            #[cfg(target_family = "wasm")]
+            spread_asks: 0,
             laid_out: None,
             #[cfg(target_family = "wasm")]
             unloading: Vec::new(),
@@ -1055,6 +1071,10 @@ impl Workbench {
         self.reregister_later = None;
         self.rowing.clear();
         self.question = None;
+        #[cfg(target_family = "wasm")]
+        {
+            self.spread_ask = None;
+        }
         self.log.clear();
         self.answer = None;
         self.drawn.clear();
@@ -2848,7 +2868,13 @@ impl Workbench {
         }
         let catalog = self.catalog();
         #[cfg(target_family = "wasm")]
-        crate::frame::set_catalog(catalog.clone());
+        {
+            crate::frame::set_catalog(catalog.clone());
+            crate::frame::set_distincts(match &catalog {
+                Some(_) => self.profiling.distincts(),
+                None => Default::default(),
+            });
+        }
         self.shown_catalog = Some(catalog);
         self.catalog_lines = lines;
     }
@@ -2860,6 +2886,23 @@ impl Workbench {
             self.log
                 .open(&summary.name, view, self.origin, crate::log::now());
         }
+    }
+
+    /// The group editor's command with its shade's switch
+    /// (`crate::frame::pivot`): a click's command, the pivot it opens
+    /// unshaded where `unshaded`.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn command_unshaded(
+        &mut self,
+        text: &str,
+        unshaded: bool,
+        ask: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.unshaded = unshaded;
+        self.command(text, Origin::Click, ask, window, cx);
+        self.unshaded = false;
     }
 
     /// A command from the bar, typed or pasted (`crate::frame::command`):

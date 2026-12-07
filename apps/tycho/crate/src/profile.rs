@@ -1181,6 +1181,32 @@ impl Profiling {
             .collect()
     }
 
+    /// Each column's count of different values where a profile has read
+    /// one of the rows in view, a sample's a floor: what the group
+    /// editor's Pivot field says while its own read is out
+    /// (`crate::group_editor::spread_reading`). None for a column with
+    /// infinities or NaN: the profile's count leaves them out, and the
+    /// values' read counts each as a value.
+    pub fn distincts(&self) -> HashMap<String, Distinct> {
+        let Some(key) = &self.key else {
+            return HashMap::new();
+        };
+        if self.refused.is_some() || self.loading {
+            return HashMap::new();
+        }
+        self.entries
+            .iter()
+            .filter(|(_, entry)| entry.key == *key)
+            .filter_map(|(name, entry)| {
+                let profile = entry
+                    .profile
+                    .as_ref()
+                    .filter(|profile| profile.nonfinite == 0)?;
+                Some((name.clone(), profile.distinct?))
+            })
+            .collect()
+    }
+
     /// The footer's stage 1 of `column`, if the view is unfiltered.
     fn footer_profile(&self, column: &str) -> Option<Profile> {
         let Footer {
