@@ -404,7 +404,7 @@ impl Workbench {
             Opening::AllRows => {
                 let (grouping, grouped) = match &self.load {
                     Load::Open { view, .. } => match view.of() {
-                        Some(Of::Grouping(grouping)) => (grouping.clone(), view.filters().to_vec()),
+                        Some(Of::Grouping(grouping)) => (grouping.clone(), view.filters().clone()),
                         _ => return,
                     },
                     _ => return,
@@ -503,7 +503,7 @@ impl Workbench {
             }
             Opening::Duplicates { columns, shown } => {
                 let filters = match &self.load {
-                    Load::Open { view, .. } => view.filters().to_vec(),
+                    Load::Open { view, .. } => view.filters().clone(),
                     _ => return,
                 };
                 let Ok((grouping, repeated)) =
@@ -605,7 +605,7 @@ impl Workbench {
 
     /// A view of the file's rows that keeps the same rows as `filters`,
     /// if one is open (its sort and columns its own).
-    fn rows_view_of(&self, filters: &[crate::filter::Filter]) -> Option<ViewId> {
+    fn rows_view_of(&self, filters: &crate::filter::Filters) -> Option<ViewId> {
         let views = self.views()?;
         views
             .list()
@@ -613,8 +613,7 @@ impl Workbench {
             .filter(|view| view.kind == crate::views::Kind::Rows)
             .find(|view| {
                 self.view_parts(view.id).is_some_and(|(_, controller)| {
-                    controller.of().is_none()
-                        && crate::views::same_filters(controller.filters(), filters)
+                    controller.of().is_none() && controller.filters() == filters
                 })
             })
             .map(|view| view.id)

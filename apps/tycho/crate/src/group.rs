@@ -49,12 +49,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{Answers, Entry, Part, PartKind, Which};
 use crate::dataset::format_count;
-use crate::filter::{Filter, FilterRefused, Kind, Op, Value, Values, literal, where_sql};
+use crate::filter::{Filter, FilterRefused, Filters, Kind, Op, Value, Values, literal, where_sql};
 use crate::profile::{Scan, Unreadable, count};
 
 /// A key's period: a date or a timestamp grouped by its year, …, or day,
 /// or by the cyclic weekday or hour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Period {
     Year,
@@ -682,8 +682,8 @@ pub struct Grouping {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub summaries: Vec<Summary>,
     /// The filters of the view it was made of, as they were.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub filters: Vec<Filter>,
+    #[serde(default, skip_serializing_if = "Filters::is_empty")]
+    pub filters: Filters,
     /// Whether its table has a `share` column after the count: each
     /// group's count as a percent of the rows it grouped (Grouping 1). A
     /// grouping's, not `duplicates`' (Duplicates 1 draws none).
@@ -789,11 +789,11 @@ impl Checked<'_> {
 }
 
 impl Grouping {
-    pub fn new(keys: Vec<Key>, summaries: Vec<Summary>, filters: Vec<Filter>) -> Self {
+    pub fn new(keys: Vec<Key>, summaries: Vec<Summary>, filters: impl Into<Filters>) -> Self {
         Self {
             keys,
             summaries,
-            filters,
+            filters: filters.into(),
             share: true,
             across: None,
         }
@@ -1094,7 +1094,7 @@ impl Grouping {
     /// `is null`, or for "Other" `not in` the values shown (a boolean's
     /// each by `!=`) and `not null` beside it, since both keep the NULLs. None for a grouping, or a
     /// count of values that isn't its keys'.
-    pub fn cell_rows(&self, values: &[Option<Value>], cell: Cell<'_>) -> Option<Vec<Filter>> {
+    pub fn cell_rows(&self, values: &[Option<Value>], cell: Cell<'_>) -> Option<Filters> {
         let across = self.across.as_ref()?;
         let mut filters = self.group_rows(values)?;
         let on = |period: Option<Period>, op: Op, value: Values| Filter {
@@ -1103,12 +1103,15 @@ impl Grouping {
             op,
             value,
         };
+        // One the row's filters already hold is there once ([`Filters`]).
         match cell {
             Cell::Value(value) => {
                 filters.push(on(across.period, Op::Eq, Values::One(value.clone())));
             }
             // A period of a NULL is NULL: its column's.
-            Cell::Null => filters.push(on(None, Op::IsNull, Values::None)),
+            Cell::Null => {
+                filters.push(on(None, Op::IsNull, Values::None));
+            }
             Cell::Other => {
                 let shown: Vec<Value> = across
                     .values
@@ -1218,13 +1221,25 @@ impl Grouping {
 
     /// The filters of one group's rows, `values` its keys' values in its
     /// row (a period's the start of its period, or its weekday or hour; a
-    /// null as `None`): the grouping's own filters, then each key's. None
-    /// for a count of values that isn't its keys'.
-    pub fn group_rows(&self, values: &[Option<Value>]) -> Option<Vec<Filter>> {
+    /// null as `None`): the grouping's own filters, then each key's, a
+    /// key's the grouping already has (a view filtered `orbit = LEO`,
+    /// grouped by orbit) written once ([`Filters`]). None for a count of
+    /// values that isn't its keys'.
+    pub fn group_rows(&self, values: &[Option<Value>]) -> Option<Filters> {
+        let mut filters = self.filters.clone();
+        filters.extend(self.key_filters(values)?);
+        Some(filters)
+    }
+
+    /// Each key's filter of one group's rows, in the keys' order: what
+    /// [`Grouping::group_rows`] adds to the grouping's own, and what
+    /// names the group's view, whether or not the grouping has one of
+    /// them already.
+    pub fn key_filters(&self, values: &[Option<Value>]) -> Option<Vec<Filter>> {
         if values.len() != self.keys.len() {
             return None;
         }
-        let mut filters = self.filters.clone();
+        let mut filters = Vec::with_capacity(values.len());
         for (key, value) in self.keys.iter().zip(values) {
             filters.push(match value {
                 // A period of a NULL is NULL: its column's.
@@ -1255,7 +1270,7 @@ impl Grouping {
         &self,
         scan: Scan,
         source: &[ColumnInfo],
-        grouped: &[Filter],
+        grouped: &Filters,
     ) -> Result<String, GroupRefused> {
         let checked = self.check(source)?;
         // Its condition would be the pivot's SQL again in an `EXISTS`.
@@ -1544,7 +1559,7 @@ pub const DUPLICATES: Entry = Entry {
 /// filtered.
 pub fn duplicates(
     columns: &[String],
-    filters: Vec<Filter>,
+    filters: Filters,
     source: &[ColumnInfo],
 ) -> Result<(Grouping, Filter), GroupRefused> {
     let grouping = Grouping {
@@ -2075,7 +2090,7 @@ mod tests {
             .unwrap()
             .take(&read(&[("LEO", 9)], 0, 1), &column("orbit", "VARCHAR"));
         assert_eq!(
-            read_in.all_rows_sql(Scan::parquet("f.parquet", 10), &source, &[]),
+            read_in.all_rows_sql(Scan::parquet("f.parquet", 10), &source, &Filters::new()),
             Err(GroupRefused::AllRows)
         );
     }
@@ -2087,7 +2102,8 @@ mod tests {
             "object_type",
             Op::Eq,
             Values::One(Value::Text("Payload".into())),
-        )];
+        )]
+        .into();
         grouping.across.as_mut().unwrap().take(
             &read(&[("Low Earth", 900), ("It's high", 40)], 41, 9),
             &column("orbit", "VARCHAR"),
@@ -2506,7 +2522,7 @@ mod tests {
             Values::One(Value::Text("Payload".into())),
         );
         let mut grouping = pivot(vec![Key::column("country")], Across::new("orbit", None));
-        grouping.filters = vec![made_with.clone()];
+        grouping.filters = vec![made_with.clone()].into();
         grouping.across.as_mut().unwrap().take(
             &read(&[("Low Earth", 900), ("Geosynchronous", 40)], 41, 9),
             &column("orbit", "VARCHAR"),
@@ -2516,7 +2532,10 @@ mod tests {
         let low = Value::Text("Low Earth".into());
         let key = filter("country", Op::Eq, Values::One(Value::Text("China".into())));
         assert_eq!(
-            grouping.cell_rows(&china, Cell::Value(&low)).unwrap(),
+            grouping
+                .cell_rows(&china, Cell::Value(&low))
+                .unwrap()
+                .drawn(),
             [
                 made_with.clone(),
                 key.clone(),
@@ -2524,18 +2543,20 @@ mod tests {
             ]
         );
         assert_eq!(
-            grouping.cell_rows(&china, Cell::Null).unwrap()[2],
+            grouping.cell_rows(&china, Cell::Null).unwrap().drawn()[2],
             filter("orbit", Op::IsNull, Values::None)
         );
         // "Other": none of the values shown, and not null beside it.
         let other = grouping.cell_rows(&china, Cell::Other).unwrap();
         assert_eq!(
-            where_sql(&other[2..], &source).unwrap().unwrap(),
+            where_sql(&other.drawn()[2..].to_vec().into(), &source)
+                .unwrap()
+                .unwrap(),
             "(\"orbit\" IS NULL OR \"orbit\" NOT IN ('Low Earth', 'Geosynchronous')) AND (\"orbit\" IS NOT NULL)"
         );
         // A NULL row key's cell, and a count of values that isn't its keys'.
         assert_eq!(
-            grouping.cell_rows(&[None], Cell::Null).unwrap()[1],
+            grouping.cell_rows(&[None], Cell::Null).unwrap().drawn()[1],
             filter("country", Op::IsNull, Values::None)
         );
         assert_eq!(grouping.cell_rows(&[], Cell::Null), None);
@@ -2551,7 +2572,9 @@ mod tests {
         );
         let other = by_flag.cell_rows(&[text("a")], Cell::Other).unwrap();
         assert_eq!(
-            where_sql(&other[1..], &flags).unwrap().unwrap(),
+            where_sql(&other.drawn()[1..].to_vec().into(), &flags)
+                .unwrap()
+                .unwrap(),
             "(\"flag\" IS DISTINCT FROM true) AND (\"flag\" IS NOT NULL)"
         );
         // A period's column compares the period, as a key's filter does,
@@ -2566,12 +2589,14 @@ mod tests {
         );
         let year = Value::Text("1999-01-01".into());
         let rows = years.cell_rows(&china, Cell::Value(&year)).unwrap();
+        let rows = rows.drawn();
         assert_eq!(rows[1].period, Some(Period::Year));
         assert_eq!(
             rows[1].sql(&source[2]).unwrap(),
             "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE date_trunc('year', \"launch_date\") END = DATE '1999-01-01'"
         );
         let rows = years.cell_rows(&china, Cell::Other).unwrap();
+        let rows = rows.drawn();
         let period = "CASE WHEN \"launch_date\" IS NULL THEN NULL ELSE date_trunc('year', \"launch_date\") END";
         assert_eq!(
             rows[1].sql(&source[2]).unwrap(),
@@ -2809,7 +2834,7 @@ mod tests {
             ]
         );
         // `duplicates`' grouping has no share, and says so in its JSON.
-        let (repeated, _) = duplicates(&["orbit".into()], Vec::new(), &gcat()).unwrap();
+        let (repeated, _) = duplicates(&["orbit".into()], Filters::new(), &gcat()).unwrap();
         assert_eq!(repeated.shown(), [Shown::Key, Shown::Count]);
         assert_eq!(repeated.columns(&gcat()).unwrap().len(), 2);
         let json = serde_json::to_value(&repeated).unwrap();
@@ -2948,6 +2973,48 @@ mod tests {
     }
 
     #[test]
+    fn a_groups_rows_never_write_one_filter_twice() {
+        // A view filtered `orbit = LEO`, grouped by orbit: its LEO
+        // group's rows are that one filter, the rows of the view of
+        // `orbit = LEO` already open, and the key still names them.
+        let leo = filter("orbit", Op::Eq, Values::One(Value::Text("LEO".into())));
+        let grouping = Grouping::new(vec![Key::column("orbit")], Vec::new(), vec![leo.clone()]);
+        let rows = grouping.group_rows(&[text("LEO")]).unwrap();
+        assert_eq!(rows.drawn(), std::slice::from_ref(&leo));
+        assert_eq!(rows, Filters::from(vec![leo.clone()]));
+        assert_eq!(
+            grouping.key_filters(&[text("LEO")]).unwrap(),
+            std::slice::from_ref(&leo)
+        );
+        // Another group's rows keep both (and keep no row: `orbit = LEO`
+        // and `orbit = GEO`).
+        assert_eq!(grouping.group_rows(&[text("GEO")]).unwrap().len(), 2);
+        // Two keys in either order are one set of filters: the group of
+        // `country, orbit` and the group of `orbit, country`.
+        let by = |first: &str, second: &str| {
+            Grouping::new(
+                vec![Key::column(first), Key::column(second)],
+                Vec::new(),
+                Vec::new(),
+            )
+        };
+        let one_way = by("country", "orbit").group_rows(&[text("CN"), text("LEO")]);
+        let another = by("orbit", "country").group_rows(&[text("LEO"), text("CN")]);
+        assert_eq!(one_way, another);
+        assert_eq!(
+            where_sql(&one_way.unwrap(), &gcat()),
+            where_sql(&another.unwrap(), &gcat())
+        );
+        // A pivot's cell under a filter its column's value already is.
+        let mut cells = pivot(vec![Key::column("country")], Across::new("orbit", None));
+        cells.filters = vec![leo.clone()].into();
+        let low = Value::Text("LEO".into());
+        let cell = cells.cell_rows(&[text("CN")], Cell::Value(&low)).unwrap();
+        assert_eq!(cell.len(), 2);
+        assert_eq!(cell.drawn()[0], leo);
+    }
+
+    #[test]
     fn a_groups_rows_are_its_filters_and_its_keys() {
         let made_with = filter(
             "inclination_deg",
@@ -2960,6 +3027,7 @@ mod tests {
             vec![made_with.clone()],
         );
         let rows = grouping.group_rows(&[text("1999-01-01"), None]).unwrap();
+        let rows = rows.drawn();
         assert_eq!(
             rows,
             [
@@ -3014,9 +3082,13 @@ mod tests {
 
     #[test]
     fn every_groups_rows_are_an_exists_on_its_keys() {
-        let (grouping, repeated) = duplicates(&["name".into()], Vec::new(), &gcat()).unwrap();
+        let (grouping, repeated) = duplicates(&["name".into()], Filters::new(), &gcat()).unwrap();
         let condition = grouping
-            .all_rows_sql(Scan::parquet("f.parquet", 10), &gcat(), &[repeated])
+            .all_rows_sql(
+                Scan::parquet("f.parquet", 10),
+                &gcat(),
+                &vec![repeated].into(),
+            )
             .unwrap();
         assert!(condition.starts_with("EXISTS (SELECT 1 FROM (SELECT \"name\" AS __tycho_g0 FROM (SELECT *, CASE WHEN (\"count\" > 1) THEN true ELSE false END AS __tycho_gk FROM (SELECT c0 AS \"name\", count(*) AS \"count\" FROM"), "{condition}");
         assert!(
@@ -3034,7 +3106,7 @@ mod tests {
             Vec::new(),
         );
         let condition = grouping
-            .all_rows_sql(Scan::parquet("f.parquet", 10), &source, &[])
+            .all_rows_sql(Scan::parquet("f.parquet", 10), &source, &Filters::new())
             .unwrap();
         assert!(
             condition.ends_with("__tycho_gs.__tycho_g0 IS NOT DISTINCT FROM \"k\" AND __tycho_gs.__tycho_g1 IS NOT DISTINCT FROM \"g\")"),
@@ -3042,7 +3114,7 @@ mod tests {
         );
         // `duplicates` of a column named `count` filters the count, `count 2`.
         let source = vec![column("count", "BIGINT")];
-        let (_, repeated) = duplicates(&["count".into()], Vec::new(), &source).unwrap();
+        let (_, repeated) = duplicates(&["count".into()], Filters::new(), &source).unwrap();
         assert_eq!(repeated.column, "count 2");
         // The filters it was made with keep the outer rows too, and a
         // period's key is matched through its period.
@@ -3053,7 +3125,7 @@ mod tests {
             vec![made_with],
         );
         let condition = grouping
-            .all_rows_sql(Scan::parquet("f.parquet", 10), &gcat(), &[])
+            .all_rows_sql(Scan::parquet("f.parquet", 10), &gcat(), &Filters::new())
             .unwrap();
         assert!(
             condition.starts_with("((\"orbit\" IS NOT NULL)) AND EXISTS"),
@@ -3122,7 +3194,7 @@ mod tests {
         // its rows' count through `group_rows`.
         let group = |case: &str, grouping: Grouping, values: Vec<Option<Value>>| {
             let columns = grouping.columns(&source).unwrap();
-            let picked: Vec<Filter> = values
+            let picked: Filters = values
                 .iter()
                 .enumerate()
                 .map(|(at, value)| match value {
@@ -3227,6 +3299,7 @@ mod tests {
         );
         // "Show all rows": the condition keeps the rows its groups hold.
         let all = |case: &str, grouping: Grouping, grouped: Vec<Filter>| {
+            let grouped = Filters::from(grouped);
             let columns = grouping.columns(&source).unwrap();
             let count = quote_identifier(&grouping.count_column(&source).unwrap());
             let kept = where_sql(&grouped, &columns).unwrap();
@@ -3243,10 +3316,10 @@ mod tests {
             );
             line(case, expected, actual);
         };
-        let (names, repeated) = duplicates(&["name".into()], Vec::new(), &source).unwrap();
+        let (names, repeated) = duplicates(&["name".into()], Filters::new(), &source).unwrap();
         all("rows all of duplicates name", names, vec![repeated.clone()]);
         let (pairs, repeated) =
-            duplicates(&["name".into(), "orbit".into()], Vec::new(), &source).unwrap();
+            duplicates(&["name".into(), "orbit".into()], Filters::new(), &source).unwrap();
         all(
             "rows all of duplicates name, orbit (orbit's NULL)",
             pairs,
@@ -3309,8 +3382,11 @@ mod tests {
                 } else {
                     ""
                 };
-                let condition =
-                    where_sql(&[filter(name, op, Values::Many(values))], &source).unwrap();
+                let condition = where_sql(
+                    &vec![filter(name, op, Values::Many(values))].into(),
+                    &source,
+                )
+                .unwrap();
                 line(
                     &format!("{name} {op} a list{null}"),
                     hand(sum),
@@ -3364,7 +3440,7 @@ mod tests {
             // Under a filter: Pivot 1's 122 groups and 10 columns.
             PivotCase {
                 grouping: Grouping {
-                    filters: payloads(),
+                    filters: payloads().into(),
                     ..pivot(vec![Key::column("country")], Across::new("orbit", None))
                 },
                 ..case(
@@ -3435,7 +3511,8 @@ mod tests {
             "inclination_deg",
             Op::Ge,
             Values::One(Value::Number(90.into())),
-        )];
+        )]
+        .into();
         cases.push(PivotCase {
             name: "orbit across object_type sum(mass_kg), under a filter",
             grouping: summed,
@@ -3585,7 +3662,7 @@ mod tests {
                     })
                 })
                 .collect();
-            let rows_of = |filters: Vec<Filter>| {
+            let rows_of = |filters: Filters| {
                 let condition = where_sql(&filters, &source).unwrap();
                 format!(
                     "SELECT count(*) AS n FROM ({})",

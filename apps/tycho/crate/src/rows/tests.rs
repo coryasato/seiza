@@ -6,8 +6,9 @@
 //! right, each as what must hold after it; then the cells the owner
 //! decided (`docs/DECISIONS.md`, "Scope", 2026-12-03), one each; then what
 //! the model test found, each shortened to its fewest events; what the
-//! browser runs found of a refusal's line and its fallback; last, the
-//! older cells the model test found once its engine could stop.
+//! browser runs found of a refusal's line and its fallback; the older
+//! cells the model test found once its engine could stop; last, filters
+//! as a set (`docs/DECISIONS.md`, "Scope", 2026-12-06).
 //!
 //! The engine stopped and started again, with the file's recovery above
 //! the views: `tests/recovering.rs`.
@@ -529,7 +530,7 @@ impl World {
     fn building(&self) -> Option<Vec<Filter>> {
         let job = self.machine.job()?;
         self.started.iter().find_map(|effect| match effect {
-            Effect::StartIndex { job: id, filters } if *id == job => Some(filters.clone()),
+            Effect::StartIndex { job: id, filters } if *id == job => Some(filters.drawn().to_vec()),
             _ => None,
         })
     }
@@ -2108,8 +2109,9 @@ fn a_sorts_failure_gives_the_steps_after_the_filters_on_screen_in_their_order() 
     // From the code review of the fix above: the rows on screen are
     // [N, B]; a step clearing N waits; an action clears B, adds C, and
     // sets the sort; steps after it add N, then B. The sort's copy fails:
-    // the last step's own filters, without C, are the ones on screen, in
-    // the screen's order, so nothing is built and it's counted.
+    // the last step's own filters, without C, are the ones on screen
+    // (rebuilt as [B, N]: the same filters), so nothing is built and it's
+    // counted, and they keep the screen's order, so no chip moves.
     let mut world = World::file();
     world.step(rows(&["N"], None));
     world.index_in(10);
@@ -2124,6 +2126,11 @@ fn a_sorts_failure_gives_the_steps_after_the_filters_on_screen_in_their_order() 
 
     assert_eq!(world.machine.stage(), Stage::AtRest);
     assert_eq!(world.controller, rows(&["N", "B"], None));
+    assert_eq!(drawn(&world.controller), ["N", "B"]);
+    assert_eq!(
+        world.log[last as usize].state.as_ref().map(drawn),
+        Some(vec!["N", "B"])
+    );
     assert!(world.running.is_empty());
     assert!(world.counted(last, Some(5)));
 }
@@ -2257,4 +2264,124 @@ fn a_sorts_stop_keeps_no_stopped_sort_over_rows_that_never_had_it() {
         Some(rows(&["B", "C"], None))
     );
     assert_eq!(world.controller, rows(&["B", "C"], None));
+}
+
+// Filters as a set (`docs/DECISIONS.md`, "Scope", 2026-12-06): the same
+// filters in another order are the same rows.
+
+/// Each filter's column, in the order drawn.
+fn drawn(rows: &Rows) -> Vec<&str> {
+    rows.filters
+        .iter()
+        .map(|filter| filter.column.as_str())
+        .collect()
+}
+
+#[test]
+fn going_back_to_the_filters_on_screen_in_another_order_builds_nothing() {
+    // [A, B] landed keeping 5; A is cleared, then added again: [B, A].
+    let mut world = World::two_filters_landed();
+    let both = world.current.unwrap();
+    world.step(rows(&["B"], None));
+    world.index_in(7);
+    let again = world.step(rows(&["B", "A"], None));
+    world.index_in(5);
+    let started = world.started.len();
+
+    // The way back to [A, B]: the rows on screen, written the other way.
+    world.back(both);
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+    assert_eq!(world.started.len(), started, "no build for the same rows");
+    assert!(world.running.is_empty());
+    assert!(world.counted(both, Some(5)) && world.counted(again, Some(5)));
+    // The order is what draws: the entry's, from the controller on.
+    assert_eq!(drawn(&world.controller), ["A", "B"]);
+    assert_eq!(drawn(world.machine.shown()), ["A", "B"]);
+    assert_eq!(drawn(world.machine.asked()), ["A", "B"]);
+}
+
+#[test]
+fn a_step_asking_the_filters_on_screen_in_another_order_is_answered_at_once() {
+    let mut world = World::two_filters_landed();
+    let started = world.started.len();
+    let other = world.step(rows(&["B", "A"], None));
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+    assert_eq!(world.started.len(), started);
+    assert!(world.counted(other, Some(5)));
+    assert_eq!(drawn(world.machine.shown()), ["B", "A"]);
+}
+
+#[test]
+fn a_step_that_brings_back_the_filters_on_screen_gives_up_the_build() {
+    // [A, B] on screen; A cleared, its index building; A added again.
+    let mut world = World::two_filters_landed();
+    let cleared = world.step(rows(&["B"], None));
+    assert_eq!(world.building(), Some(vec![filter("B")]));
+    let added = world.step(rows(&["B", "A"], None));
+    // The rows on screen are the ones asked: nothing is built for them.
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+    assert!(world.running.is_empty());
+    assert!(world.says(cleared, Said::NotCounted));
+    assert!(world.counted(added, Some(5)));
+    assert_eq!(world.table, rows(&["A", "B"], None));
+}
+
+#[test]
+fn a_build_out_for_the_same_filters_in_another_order_is_kept() {
+    let mut world = World::file();
+    let first = world.step(rows(&["A", "B"], None));
+    world.step(rows(&["B"], None));
+    let other = world.step(rows(&["B", "A"], None));
+    let started = world.started.len();
+
+    // The way back to [A, B] while [B, A]'s index builds: the same index.
+    world.back(first);
+    assert_eq!(world.started.len(), started, "one index for one set");
+    assert_eq!(world.building(), Some(vec![filter("B"), filter("A")]));
+    world.index_in(5);
+    assert!(world.counted(first, Some(5)));
+    assert!(world.counted(other, Some(5)));
+    assert_eq!(world.table, rows(&["A", "B"], None));
+    assert_eq!(drawn(&world.table), ["A", "B"]);
+}
+
+#[test]
+fn an_index_in_hand_fits_the_same_filters_in_another_order() {
+    // [B, A] under a sort: their index is in, their copy builds.
+    let mut world = World::file();
+    let first = world.step(rows(&["A", "B"], Some("s")));
+    world.step(rows(&["B"], Some("s")));
+    world.step(rows(&["B", "A"], Some("s")));
+    world.index_in(5);
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+    let (started, held) = (world.started.len(), world.machine.in_hand());
+
+    // Going back to [A, B] keeps the index, and the copy over it.
+    world.back(first);
+    assert_eq!(world.machine.stage(), Stage::RowsCopy);
+    assert_eq!(world.machine.in_hand(), held);
+    assert_eq!(world.started.len(), started);
+    world.copy_in();
+    assert!(world.counted(first, Some(5)));
+    assert_eq!(world.table, rows(&["A", "B"], Some("s")));
+}
+
+#[test]
+fn a_failed_index_ends_the_steps_that_asked_its_filters_in_any_order() {
+    // Two steps wait for one set of filters, written two ways.
+    let mut world = World::file();
+    let first = world.step(rows(&["A", "B"], None));
+    world.step(rows(&["B"], None));
+    let other = world.step(rows(&["B", "A"], None));
+    world.back(first);
+    world.fail("no memory");
+    // The step gone back to still waited as its own: it ends with the
+    // index, whichever way its filters were written when it was asked.
+    assert_eq!(
+        *world.reply(first),
+        Reply::Ended(End::Failed("no memory".into()))
+    );
+    assert!(world.running.is_empty());
+    assert_eq!(world.controller, Rows::default());
+    assert!(world.says(other, Said::NotCounted));
 }

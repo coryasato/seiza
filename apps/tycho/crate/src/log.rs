@@ -464,14 +464,14 @@ impl Log {
     pub fn rebase(
         &mut self,
         id: u32,
-        filters: &[crate::filter::Filter],
+        filters: &crate::filter::Filters,
         sort: Option<&crate::filter::SortView>,
         reply: Reply,
     ) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
             && let Some(view) = &mut entry.view
         {
-            view.filters = filters.to_vec();
+            view.filters = filters.clone();
             view.sort = sort.cloned();
             entry.reply = reply;
             self.changed();
@@ -1648,7 +1648,7 @@ mod tests {
 
     fn sorted(column: &str) -> crate::rows::Rows {
         crate::rows::Rows {
-            filters: Vec::new(),
+            filters: crate::filter::Filters::new(),
             sort: Some(crate::filter::SortView {
                 column: column.into(),
                 direction: crate::filter::Direction::Asc,
@@ -1731,7 +1731,8 @@ mod tests {
                 period: None,
                 op: crate::filter::Op::NotNull,
                 value: crate::filter::Values::None,
-            }],
+            }]
+            .into(),
             sort: None,
         };
         let step = world.step("Filter mag is not null", &filtered);
@@ -1757,7 +1758,8 @@ mod tests {
             period: None,
             op: crate::filter::Op::NotNull,
             value: crate::filter::Values::None,
-        }];
+        }]
+        .into();
         world.take(&asked);
         let opening = world.log.opened(
             1,
@@ -1862,7 +1864,7 @@ mod tests {
         log.failed(&[filter], "Couldn't filter: DuckDB is full.");
         let mut kept = open.clone();
         kept.pin(2).unwrap();
-        log.rebase(pin, &[], None, Reply::of(&kept));
+        log.rebase(pin, &crate::filter::Filters::new(), None, Reply::of(&kept));
         assert_eq!(log.current_id(), Some(pin));
         assert_eq!(log.current().unwrap().view, Some(kept.view()));
         assert_eq!(log.current().unwrap().reply, Reply::of(&kept));

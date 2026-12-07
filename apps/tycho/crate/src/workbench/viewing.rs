@@ -258,13 +258,13 @@ impl Workbench {
                     Some(crate::view::Of::Grouping(grouping)) => LineOf::Groups {
                         groups: counted,
                         own,
-                        made_with: &grouping.filters,
+                        made_with: grouping.filters.drawn(),
                     },
                     Some(crate::view::Of::AllRows { filters, .. }) => LineOf::AllRows {
                         rows: counted,
                         file: summary.rows,
                         filters: own,
-                        groups_kept: filters,
+                        groups_kept: filters.drawn(),
                     },
                     None => LineOf::Rows {
                         rows: counted,

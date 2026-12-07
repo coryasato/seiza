@@ -36,7 +36,7 @@ use seiza_tall_table::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::filter::{Direction, Filter, SortView};
+use crate::filter::{Direction, Filter, Filters, SortView};
 use crate::group::Grouping;
 
 /// A view of a file, as it's written down: what a probe publishes, and what
@@ -52,9 +52,10 @@ pub struct ViewState {
     /// width.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub pinned: usize,
-    /// The rows kept: each filter's, combined with `AND`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub filters: Vec<Filter>,
+    /// The rows kept: each filter's, combined with `AND`, in the order
+    /// they draw.
+    #[serde(default, skip_serializing_if = "Filters::is_empty")]
+    pub filters: Filters,
     /// The order the rows are read in; none for the file's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort: Option<SortView>,
@@ -62,6 +63,17 @@ pub struct ViewState {
     /// every row of a grouping's groups (`crate::views`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of: Option<Of>,
+}
+
+impl ViewState {
+    /// Whether `other` is written as this is, its filters in the same
+    /// order: what a published copy is compared by (`==` alone holds for
+    /// the same filters in any order).
+    pub fn drawn_alike(&self, other: &Self) -> bool {
+        self == other
+            && self.filters.drawn_alike(&other.filters)
+            && Of::drawn_alike(self.of.as_ref(), other.of.as_ref())
+    }
 }
 
 /// What a view's rows are made of, beside the file's own: its columns are
@@ -76,12 +88,30 @@ pub enum Of {
     /// `grouping`'s table, the filters of the grouped view it came from.
     AllRows {
         grouping: Grouping,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        filters: Vec<Filter>,
+        #[serde(default, skip_serializing_if = "Filters::is_empty")]
+        filters: Filters,
     },
 }
 
 impl Of {
+    /// Whether two views' `of`, equal already, are written alike: the
+    /// filters each holds (its grouping's, and "Show all rows"' own) in
+    /// the same order. Two groupings made of the same filters added the
+    /// other way round are equal and read "from …" in their own order.
+    fn drawn_alike(a: Option<&Self>, b: Option<&Self>) -> bool {
+        let own = |of: &Self| match of {
+            Self::Grouping(_) => None,
+            Self::AllRows { filters, .. } => Some(filters.drawn().to_vec()),
+        };
+        match (a, b) {
+            (Some(a), Some(b)) => {
+                a.grouping().filters.drawn_alike(&b.grouping().filters) && own(a) == own(b)
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// The grouping it's made of.
     pub fn grouping(&self) -> &Grouping {
         match self {
@@ -393,7 +423,7 @@ pub struct Controller {
     hidden: Vec<bool>,
     pinned: usize,
     /// Each names its column; checked against the file's types.
-    filters: Vec<Filter>,
+    filters: Filters,
     /// The file's column, and which way.
     sort: Option<(usize, Direction)>,
     /// Why the table may not sort this file, if it may not: no header
@@ -416,7 +446,7 @@ impl Controller {
             formats: vec![None; file.len()],
             hidden: vec![false; file.len()],
             pinned: 0,
-            filters: Vec::new(),
+            filters: Filters::new(),
             sort: None,
             unsortable: None,
             of: None,
@@ -799,7 +829,7 @@ impl Controller {
     }
 
     /// The filters, in the order they were added.
-    pub fn filters(&self) -> &[Filter] {
+    pub fn filters(&self) -> &Filters {
         &self.filters
     }
 
@@ -813,15 +843,11 @@ impl Controller {
             column: filter.column.clone(),
             why: why.to_string(),
         })?;
-        if self.filters.contains(&filter) {
-            return Ok(false);
-        }
-        self.filters.push(filter);
-        Ok(true)
+        Ok(self.filters.push(filter))
     }
 
     /// Removes the filters `keep` says no to: how many went.
-    pub fn remove_filters(&mut self, keep: impl Fn(&Filter) -> bool) -> usize {
+    pub fn remove_filters(&mut self, keep: impl FnMut(&Filter) -> bool) -> usize {
         let before = self.filters.len();
         self.filters.retain(keep);
         before - self.filters.len()
@@ -832,12 +858,8 @@ impl Controller {
     /// in, so this fails only on a filter a change of type left behind:
     /// it's said, never built over every row.
     pub fn where_sql(&self) -> Result<Option<String>, Refused> {
-        crate::filter::where_sql(&self.filters, &self.file).map_err(|(index, why)| {
-            Refused::Filter {
-                column: self.filters[index].column.clone(),
-                why,
-            }
-        })
+        crate::filter::where_sql(&self.filters, &self.file)
+            .map_err(|(column, why)| Refused::Filter { column, why })
     }
 
     /// The sort: the file's column and which way.
@@ -885,11 +907,21 @@ impl Controller {
 
     /// The filters, as they were before a filter that couldn't be built:
     /// each was checked when it came in.
-    pub fn set_filters(&mut self, filters: Vec<Filter>) {
-        self.filters = filters;
+    pub fn set_filters(&mut self, filters: impl Into<Filters>) {
+        self.filters = filters.into();
     }
 
-    /// Whether `other` keeps the same rows (its filters).
+    /// Whether `other` draws as this does, its filters in the same order:
+    /// what a copy kept to compare is compared by (`==` alone holds for
+    /// the same filters in any order).
+    pub fn drawn_alike(&self, other: &Self) -> bool {
+        self == other
+            && self.filters.drawn_alike(&other.filters)
+            && Of::drawn_alike(self.of.as_ref(), other.of.as_ref())
+    }
+
+    /// Whether `other` keeps the same rows: the same filters, in any
+    /// order.
     pub fn same_rows(&self, other: &Self) -> bool {
         self.filters == other.filters
     }
@@ -981,7 +1013,7 @@ mod tests {
     };
 
     use super::{ColumnView, Controller, Format, Of, Refused, SourceKind, SourceView, ViewState};
-    use crate::filter::Filter;
+    use crate::filter::{Filter, Filters};
 
     fn file() -> Vec<ColumnInfo> {
         vec![
@@ -1037,7 +1069,7 @@ mod tests {
                 column("launched", "DATE"),
             ],
             pinned: 1,
-            filters: Vec::new(),
+            filters: Filters::new(),
             sort: None,
             of: None,
         }
@@ -1076,12 +1108,41 @@ mod tests {
         assert_eq!(view.pinned(), 1);
         let all = Of::AllRows {
             grouping: grouping.clone(),
-            filters: Vec::new(),
+            filters: Filters::new(),
         };
         assert_eq!(
             serde_json::to_value(&all).unwrap(),
             serde_json::json!({ "allRows": { "grouping": { "keys": [{ "column": "launched", "period": "year" }], "summaries": ["sum(mass)"] } } })
         );
+        // Two groupings made of the same filters added the other way
+        // round: equal views, each written (and published) its own way.
+        use crate::filter::Op;
+        let heavy = filter("mass", Op::Ge, serde_json::json!(90));
+        let named = filter("name", Op::Contains, serde_json::json!("x"));
+        let made = |filters: Vec<Filter>| {
+            let grouping = Grouping::new(grouping.keys.clone(), Vec::new(), filters);
+            let columns = grouping.columns(&file()).unwrap();
+            Controller::made_of(source(), &columns, Of::Grouping(grouping))
+        };
+        let one_way = made(vec![heavy.clone(), named.clone()]);
+        let another = made(vec![named.clone(), heavy.clone()]);
+        assert!(one_way == another && one_way.view() == another.view());
+        assert!(!one_way.drawn_alike(&another));
+        assert!(!one_way.view().drawn_alike(&another.view()));
+        assert!(one_way.drawn_alike(&one_way.clone()));
+        // "Show all rows"' own filters too.
+        let all = |filters: Vec<Filter>| {
+            let of = Of::AllRows {
+                grouping: grouping.clone(),
+                filters: filters.into(),
+            };
+            Controller::made_of(source(), &file(), of)
+        };
+        let (one_way, another) = (
+            all(vec![heavy.clone(), named.clone()]),
+            all(vec![named, heavy]),
+        );
+        assert!(one_way == another && !one_way.drawn_alike(&another));
     }
 
     #[test]
@@ -1293,10 +1354,20 @@ mod tests {
         back.restore(&arranged()).unwrap();
         assert!(back.filters().is_empty() && back.sort().is_none());
         assert!(!back.same_rows(&controller));
+        // The same filters the other way round: the same rows and an
+        // equal view, written (and so published) another way.
+        let mut turned = view.clone();
+        turned.filters = view.filters.drawn().iter().rev().cloned().collect();
+        let other = Controller::new(&turned, &file()).unwrap();
+        assert!(other.same_rows(&controller) && other == controller);
+        assert_eq!(turned, view);
+        assert!(!turned.drawn_alike(&view) && !other.drawn_alike(&controller));
+        assert!(view.drawn_alike(&view.clone()) && controller.drawn_alike(&controller.clone()));
+        assert_eq!(other.where_sql(), controller.where_sql());
         // A filter its column can't take, and a column the file doesn't
         // have, refuse the view whole.
         let mut wrong = view.clone();
-        wrong.filters[0] = filter("mass", Op::Contains, serde_json::json!("x"));
+        wrong.filters = vec![filter("mass", Op::Contains, serde_json::json!("x"))].into();
         assert!(matches!(
             Controller::new(&wrong, &file()),
             Err(Refused::Filter { column, .. }) if column == "mass"

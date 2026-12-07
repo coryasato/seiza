@@ -551,15 +551,6 @@ pub enum LineOf<'a> {
     },
 }
 
-/// Whether `a` and `b` keep the same rows: the same filters, whatever
-/// their order (a "Show rows" view of a group already open is switched
-/// to, not made again).
-pub fn same_filters(a: &[Filter], b: &[Filter]) -> bool {
-    a.len() == b.len()
-        && a.iter().all(|filter| b.contains(filter))
-        && b.iter().all(|filter| a.contains(filter))
-}
-
 /// The list as the page will draw it and the probe publishes it
 /// (`globalThis.__tychoViews`, while measuring).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -908,28 +899,6 @@ mod tests {
             rows_name(&[year, key("owner", Some("Intelsat Corp"))]),
             "launch_date (year) = 1999-01-01, owner = \"Intelsat Corp\""
         );
-    }
-
-    #[test]
-    fn the_same_filters_in_any_order() {
-        let a = Filter {
-            column: "orbit".into(),
-            period: None,
-            op: Op::IsNull,
-            value: Values::None,
-        };
-        let b = Filter {
-            column: "owner".into(),
-            period: None,
-            op: Op::IsNull,
-            value: Values::None,
-        };
-        assert!(same_filters(
-            &[a.clone(), b.clone()],
-            &[b.clone(), a.clone()]
-        ));
-        assert!(!same_filters(std::slice::from_ref(&a), &[a.clone(), b]));
-        assert!(same_filters(&[], &[]));
     }
 
     #[test]

@@ -16,7 +16,10 @@
 //!
 //! - [`Model::always`]: the invariants after every event, and after a
 //!   drain (the engine up and the file back, every view shown, every job
-//!   out landed) everything at rest;
+//!   out landed) everything at rest. One is held where it happens
+//!   ([`Do::Reorder`]): a view settled on some filters, asked for the
+//!   same ones in another order, builds nothing and says the same count
+//!   (`docs/DECISIONS.md`, "Scope", 2026-12-06);
 //! - [`Model::parked`]: a view parked and shown again around any stretch
 //!   of it ends where it would have without;
 //! - [`Model::undone`]: `undo` pressed again and again goes to an earlier
@@ -65,6 +68,8 @@ enum Do {
     Sort(usize, Option<&'static str>),
     /// A step that changes no rows.
     Hide(usize),
+    /// A step asking the same filters in another order: no rows change.
+    Reorder(usize),
     /// An action adding a filter and setting the sort.
     FilterSort(usize, &'static str, &'static str),
     /// A step clearing one filter and adding another.
@@ -97,6 +102,11 @@ enum Do {
     /// A view opens, parked: every group's rows, its rows a task's to
     /// make, and the filter and sort it opens with.
     Open(bool, bool, Option<&'static str>, Option<&'static str>),
+    /// "Show rows": a view of the file's rows under these filters (one
+    /// named twice is one filter) and this sort opens, parked; or, where a
+    /// view of the file's rows is open on the same filters in any order,
+    /// that one is shown and none opens.
+    Rows([&'static str; 3], Option<&'static str>),
     /// The rows a task makes for the view are in.
     Made(usize),
     /// The task making the view's rows failed.
@@ -157,6 +167,7 @@ impl Do {
             Do::Clear(..) => "clear",
             Do::Sort(..) => "sort",
             Do::Hide(..) => "hide",
+            Do::Reorder(..) => "reorder",
             Do::FilterSort(..) => "filter_sort",
             Do::Swap(..) => "swap",
             Do::ClearSort(..) => "clear_sort",
@@ -172,6 +183,7 @@ impl Do {
             Do::StopFilter(..) => "stop_filter",
             Do::Refused(..) => "refused",
             Do::Open(..) => "open",
+            Do::Rows(..) => "rows",
             Do::Made(..) => "made",
             Do::Unmade(..) => "unmade",
             Do::Park(..) | Do::Away(..) => "park",
@@ -238,13 +250,13 @@ struct Key {
     /// The view whose condition the rows keep (every group's rows); none
     /// for the file's.
     source: Option<usize>,
-    filters: Vec<Filter>,
+    filters: Filters,
     sort: SortView,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Makes {
-    Index(Vec<Filter>),
+    Index(Filters),
     Copy(Key),
 }
 
@@ -306,6 +318,9 @@ struct View {
     waiting_said: u64,
     /// The engine stopped under it at least once.
     lost: bool,
+    /// A view of the file's rows, its filters its own ("Show rows"): one
+    /// a later "Show rows" of the same filters switches to.
+    plain: bool,
 }
 
 /// What a run reached.
@@ -329,6 +344,19 @@ struct Tally {
     closed_itself: u64,
     parked_compared: u64,
     undone: u64,
+    /// A view at rest on two filters or more, asked for them in another
+    /// order: nothing built, the same count said.
+    reordered: u64,
+    /// Views opened on two filters or more.
+    opened_several: u64,
+    /// Views asked with one filter named twice.
+    named_twice: u64,
+    /// "Show rows" of filters a view was open on, in another order or the
+    /// same: switched to.
+    switched: u64,
+    /// Those whose filters were asked in another order than the view
+    /// draws them.
+    switched_turned: u64,
     /// What it reached of the engine's stops.
     reached: Reached,
 }
@@ -378,6 +406,11 @@ impl Tally {
         self.closed_itself += other.closed_itself;
         self.parked_compared += other.parked_compared;
         self.undone += other.undone;
+        self.reordered += other.reordered;
+        self.opened_several += other.opened_several;
+        self.named_twice += other.named_twice;
+        self.switched += other.switched;
+        self.switched_turned += other.switched_turned;
         self.reached.add(&other.reached);
     }
 
@@ -386,7 +419,9 @@ impl Tally {
             "{} events, {} jobs; a copy joined {} times, two tables on one copy after {} events; \
              steps added: {} stopped going back, {} couldn't go back ({} rewritten), {} couldn't \
              keep the sort, {} an arrow's; rows landed under a refusal's line {} times; {} views \
-             closed themselves; parked compared {} times, undo chains {}\n",
+             closed themselves; parked compared {} times, undo chains {}; filters as sets: {} \
+             asked in another order at rest, {} views opened on several, {} with one named \
+             twice, {} switched to ({} in another order)\n",
             self.events,
             self.jobs,
             self.joined,
@@ -400,6 +435,11 @@ impl Tally {
             self.closed_itself,
             self.parked_compared,
             self.undone,
+            self.reordered,
+            self.opened_several,
+            self.named_twice,
+            self.switched,
+            self.switched_turned,
         );
         let _ = writeln!(
             said,
@@ -468,11 +508,22 @@ fn rows_of(filters: &[&str], sort: Option<&str>) -> Rows {
 }
 
 /// The rows an index of `filters` keeps: the same whichever job built it.
-fn count_of(filters: &[Filter]) -> u64 {
+fn count_of(filters: &Filters) -> u64 {
     if filters.iter().any(|filter| filter.column == "Z") {
         0
     } else {
         1000 >> filters.len()
+    }
+}
+
+/// A table's rows as text to compare: its filters in their fixed order.
+/// Nothing reads the order a table holds them in (its SQL is written in
+/// the fixed one), and a table keeps the order of the last rows it took,
+/// while the same filters asked in another order give it none to take.
+fn held(table: &Rows) -> Rows {
+    Rows {
+        filters: table.filters.fixed().into_iter().cloned().collect(),
+        sort: table.sort.clone(),
     }
 }
 
@@ -515,6 +566,7 @@ impl Model {
                 drawn: true,
                 waiting_said: 0,
                 lost: false,
+                plain: false,
             }],
             log: vec![Logged {
                 reply: Reply::Said(Said::Rows(None)),
@@ -769,7 +821,7 @@ impl Model {
                     "view {at}: {:?}\n  controller {:?}\n  table {:?}\n  notices {:?}",
                     facts(&view.machine),
                     view.controller,
-                    view.table,
+                    held(&view.table),
                     view.notices
                 );
             }
@@ -808,6 +860,7 @@ impl Model {
             }
             Do::Sort(view, sort) => self.step(view, |rows| rows.sort = sort.map(by)),
             Do::Hide(view) => self.step(view, |_| {}),
+            Do::Reorder(view) => self.reorder(view),
             Do::FilterSort(view, column, sort) => self.step(view, |rows| {
                 let filter = filter(column);
                 if !rows.filters.contains(&filter) {
@@ -892,8 +945,13 @@ impl Model {
             }
             Do::StopFilter(view, column, refuses) => self.stop_filter(view, column, refuses),
             Do::Open(conditioned, making, column, sort) => {
-                self.open_view(conditioned, making, column, sort);
+                let rows = Rows {
+                    filters: column.map(filter).into_iter().collect(),
+                    sort: sort.map(by),
+                };
+                self.open_view(conditioned, making, rows);
             }
+            Do::Rows(columns, sort) => self.show_rows(columns, sort),
             // A task answers once, made or not.
             Do::Made(view) => {
                 if self.open(view)
@@ -1022,22 +1080,77 @@ impl Model {
         self.send(view, Event::Back { entry, rows });
     }
 
-    fn open_view(
-        &mut self,
-        conditioned: bool,
-        making: bool,
-        column: Option<&'static str>,
-        sort: Option<&'static str>,
-    ) {
+    /// A step asking the view's filters in another order (the last
+    /// first). Where the view is at rest, nothing is built for it and its
+    /// reply is the rows on screen's, at once.
+    fn reorder(&mut self, view: usize) {
+        if !self.open(view) || self.refused_down(view) {
+            return;
+        }
+        let machine = &self.views[view].machine;
+        let settled = machine.stage() == Stage::AtRest && machine.job().is_none();
+        let before = machine.on_screen();
+        let several = machine.asked().filters.len() > 1;
+        let jobs = self.jobs.len();
+        self.step(view, |rows| {
+            rows.filters = rows.filters.drawn().iter().rev().cloned().collect();
+        });
+        if !settled {
+            return;
+        }
+        let entry = self.views[view].current.expect("the step's entry");
+        assert!(
+            self.jobs.len() == jobs && self.views[view].machine.job().is_none(),
+            "the same filters in another order started a build: view {view}"
+        );
+        assert!(
+            self.log[entry as usize].reply == Reply::Said(before),
+            "the same filters in another order say another count: view {view}"
+        );
+        self.tally.reordered += u64::from(several);
+    }
+
+    /// "Show rows" of `columns`' filters, as the workbench opens a group's
+    /// rows: one view of the file's rows a set of filters.
+    fn show_rows(&mut self, columns: [&'static str; 3], sort: Option<&'static str>) {
+        if self.gone || self.recovery.down() {
+            return;
+        }
+        let filters: Filters = columns.into_iter().map(filter).collect();
+        let twice = filters.len() < columns.len();
+        let open = (0..self.views.len()).find(|&view| {
+            self.open(view)
+                && self.views[view].plain
+                && self.views[view].controller.filters == filters
+        });
+        if let Some(view) = open {
+            self.tally.switched += 1;
+            let turned = !self.views[view].controller.filters.drawn_alike(&filters);
+            self.tally.switched_turned += u64::from(turned);
+            self.send(view, Event::Shown);
+            return;
+        }
+        if self.views.len() == MOST_VIEWS {
+            return;
+        }
+        self.tally.named_twice += u64::from(twice);
+        self.tally.opened_several += u64::from(filters.len() > 1);
+        let rows = Rows {
+            filters,
+            sort: sort.map(by),
+        };
+        self.open_view(false, false, rows);
+        if let Some(view) = self.views.last_mut() {
+            view.plain = true;
+        }
+    }
+
+    fn open_view(&mut self, conditioned: bool, making: bool, rows: Rows) {
         // A command that opens a view is refused whole while DuckDB is
         // down, as a step is.
         if self.gone || self.views.len() == MOST_VIEWS || self.recovery.down() {
             return;
         }
-        let rows = Rows {
-            filters: column.map(filter).into_iter().collect(),
-            sort: sort.map(by),
-        };
         let entry = self.log.len() as EntryId;
         self.log.push(Logged {
             reply: Reply::None,
@@ -1063,6 +1176,7 @@ impl Model {
             drawn: !making,
             waiting_said: 0,
             lost: false,
+            plain: false,
         });
         self.send(view, Event::Opened { entry, rows });
     }
@@ -1617,7 +1731,7 @@ impl Model {
                             !view.conditioned,
                             "a copy of every row for a view whose every row is an index"
                         );
-                        Vec::new()
+                        Filters::new()
                     }
                 };
                 let key = Key {
@@ -2198,7 +2312,51 @@ impl Rng {
         }
     }
 
+    /// "Show rows" of any three filters: often one twice.
+    fn rows(&mut self) -> Do {
+        let columns = [
+            self.pick(&FILTERS),
+            self.pick(&FILTERS),
+            self.pick(&FILTERS),
+        ];
+        Do::Rows(columns, self.one_in(3).then(|| self.pick(&SORTS)))
+    }
+
+    /// "Show rows" of the filters a view of the file's rows is open on,
+    /// in another order (the last first, the first again where it has
+    /// fewer than three); of any three where none is.
+    fn rows_again(&mut self, model: &Model) -> Do {
+        let open: Vec<&View> = model
+            .views
+            .iter()
+            .filter(|view| view.plain && !view.machine.is_closed())
+            .filter(|view| !view.controller.filters.is_empty())
+            .collect();
+        if open.is_empty() {
+            return self.rows();
+        }
+        let view = self.pick(&open);
+        // The order it draws them in, turned round.
+        let drawn = view.controller.filters.drawn().iter().rev();
+        let named: Vec<&'static str> = drawn
+            .filter_map(|kept| {
+                FILTERS
+                    .iter()
+                    .copied()
+                    .find(|column| kept.column == *column)
+            })
+            .collect();
+        let mut columns = [named[0]; 3];
+        for (place, column) in columns.iter_mut().zip(&named) {
+            *place = column;
+        }
+        Do::Rows(columns, None)
+    }
+
     fn open(&mut self) -> Do {
+        if self.one_in(3) {
+            return self.rows();
+        }
         let column = self.one_in(2).then(|| self.pick(&FILTERS));
         let sort = self.one_in(2).then(|| self.pick(&SORTS));
         Do::Open(self.one_in(4), self.one_in(4), column, sort)
@@ -2236,7 +2394,8 @@ impl Rng {
             0..=9 => Do::Filter(view, self.pick(&FILTERS)),
             10..=14 => Do::Clear(view, self.pick(&FILTERS)),
             15..=20 => Do::Sort(view, self.sort()),
-            21..=24 => Do::Hide(view),
+            21..=23 => Do::Hide(view),
+            24 => Do::Reorder(view),
             25..=26 => Do::FilterSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
             27 => Do::ClearSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
             28..=29 => Do::Swap(view, self.pick(&FILTERS), self.pick(&FILTERS)),
@@ -2373,6 +2532,16 @@ impl Rng {
         if machine.parked && self.one_in(3) {
             return Do::Show(view);
         }
+        // Filters as a set: the same ones asked in another order, more
+        // often where that's all the step is; a view's own asked again
+        // as "Show rows".
+        let rests = machine.stage() == Stage::AtRest && machine.job().is_none();
+        if rests && machine.asked().filters.len() > 1 && self.one_in(8) {
+            return Do::Reorder(view);
+        }
+        if model.views[view].plain && self.one_in(12) {
+            return self.rows_again(model);
+        }
         if model.views[view].task && self.one_in(3) {
             return if self.one_in(3) {
                 Do::Unmade(view)
@@ -2410,7 +2579,8 @@ impl Rng {
                 76..=78 => Do::Clear(view, one_asked(self)),
                 79 => Do::ClearSort(view, one_asked(self), self.pick(&SORTS)),
                 80..=83 => Do::Sort(view, self.sort()),
-                84..=86 => Do::Hide(view),
+                84..=85 => Do::Hide(view),
+                86 => Do::Reorder(view),
                 87..=91 => Do::Undo(view),
                 92..=93 => Do::Back(view, self.below(8) as usize),
                 94..=95 => Do::Arrow(view, self.sort()),
@@ -2422,7 +2592,8 @@ impl Rng {
                 0..=24 => Do::Filter(view, self.pick(&FILTERS)),
                 25..=32 => Do::Clear(view, one_asked(self)),
                 33..=44 => Do::Sort(view, self.sort()),
-                45..=49 => Do::Hide(view),
+                45..=47 => Do::Hide(view),
+                48..=49 => Do::Reorder(view),
                 50..=52 => Do::FilterSort(view, self.pick(&FILTERS), self.pick(&SORTS)),
                 53 => Do::ClearSort(view, one_asked(self), self.pick(&SORTS)),
                 54..=56 => Do::Swap(view, one_asked(self), self.pick(&FILTERS)),
@@ -2431,6 +2602,7 @@ impl Rng {
                 77..=82 => Do::Back(view, self.below(8) as usize),
                 83..=86 => Do::Park(view),
                 87..=89 => Do::Show(view),
+                90..=92 if self.one_in(3) => self.rows_again(model),
                 90..=92 => self.open(),
                 93..=94 => Do::Late(view, self.below(4) as usize, !self.one_in(3)),
                 95 => Do::Stray(view, self.one_in(2)),
@@ -2649,6 +2821,14 @@ fn random_sequences_hold_what_must_always_hold() {
             "a step the machine adds was never added"
         );
         assert!(tally.parked_compared > count / 10 && tally.undone > count / 10);
+        assert!(
+            tally.reordered > count / 20
+                && tally.opened_several > count / 10
+                && tally.named_twice > count / 20
+                && tally.switched > count / 50
+                && tally.switched_turned > count / 100,
+            "filters as sets were reached too seldom"
+        );
         assert!(
             tally.reached.compared > count / 10 && tally.reached.compared_blamed > count / 50,
             "a stop was compared with none too seldom"

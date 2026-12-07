@@ -347,7 +347,7 @@ impl Tools {
     pub fn of(
         view: &crate::view::Controller,
         shown: Option<u64>,
-        building: Option<&[crate::filter::Filter]>,
+        building: Option<&crate::filter::Filters>,
     ) -> Self {
         use crate::command::quote;
         use crate::filter::Kind;
@@ -1615,7 +1615,7 @@ mod tests {
         let mut view = view();
         view.add_filter(filter("mass_kg", Op::Ge, serde_json::json!(1000)))
             .unwrap();
-        let applied = view.filters().to_vec();
+        let applied = view.filters().clone();
         view.add_filter(filter("launch_date", Op::IsNull, serde_json::Value::Null))
             .unwrap();
         // The second asked while the rows show the first: it alone waits.
@@ -1631,7 +1631,7 @@ mod tests {
         assert!(tools.filters.iter().all(|facts| !facts.waiting));
         // A filter removed (or all cleared) while the rows asked build:
         // no chip asked them, so the control alone waits.
-        let both = view.filters().to_vec();
+        let both = view.filters().clone();
         let mut fewer = self::view();
         fewer
             .add_filter(filter("mass_kg", Op::Ge, serde_json::json!(1000)))
@@ -1684,12 +1684,12 @@ mod tests {
         // Values with a quote and a comma, read back as they were typed.
         let after = run(&line(1, "=", &[quoted]).unwrap(), &view);
         assert_eq!(
-            after.filters()[0].value,
+            after.filters().drawn()[0].value,
             Values::One(Value::Text(quoted.into()))
         );
         let after = run(&line(1, "in", &["a", "b, c"]).unwrap(), &view);
         assert_eq!(
-            after.filters()[0].value,
+            after.filters().drawn()[0].value,
             Values::Many(vec![Value::Text("a".into()), Value::Text("b, c".into())])
         );
     }

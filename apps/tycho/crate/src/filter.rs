@@ -5,7 +5,9 @@
 //! through [`literal`], which reads it as the column's type and quotes it:
 //! a filter's text is never joined into SQL as given.
 
+use std::cmp::Ordering;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 
 use seiza_duckdb::sql::{ColumnInfo, quote_identifier, string_literal};
 use seiza_tall_table::ColumnKind;
@@ -15,7 +17,7 @@ use crate::group::Period;
 
 /// A filter as the view state writes it: on GCAT,
 /// `{"column": "inclination_deg", "op": ">=", "value": 90}`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
     pub column: String,
@@ -31,7 +33,7 @@ pub struct Filter {
 }
 
 /// A filter's operator, as the grammar spells it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Op {
     #[serde(rename = "=")]
     Eq,
@@ -230,7 +232,7 @@ impl Kind {
 }
 
 /// A filter's value or values, as written.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Values {
     #[default]
@@ -249,7 +251,7 @@ impl Values {
 /// ISO form too), or a boolean; and `null`, which only a list takes (`in`'s
 /// and `not in`'s, and a pivot's values, `crate::group::Across`): no
 /// [`literal`] is written of it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
     Null,
@@ -397,6 +399,219 @@ impl Filter {
             Op::IsNull => format!("{name} IS NULL"),
             Op::NotNull => format!("{name} IS NOT NULL"),
         })
+    }
+}
+
+impl Value {
+    /// Its place in the fixed order ([`Filter::fixed_cmp`]): a null, a
+    /// boolean, a number, then text, each kind by its value. Two numbers
+    /// JSON reads as equal are equal here; any other two differ (`1` and
+    /// `1.0` by how they're written).
+    fn fixed_cmp(&self, other: &Self) -> Ordering {
+        fn rank(value: &Value) -> u8 {
+            match value {
+                Value::Null => 0,
+                Value::Bool(_) => 1,
+                Value::Number(_) => 2,
+                Value::Text(_) => 3,
+            }
+        }
+        match (self, other) {
+            (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+            (Value::Number(a), Value::Number(b)) if a == b => Ordering::Equal,
+            (Value::Number(a), Value::Number(b)) => {
+                let float = |number: &serde_json::Number| number.as_f64().unwrap_or(f64::NAN);
+                float(a)
+                    .total_cmp(&float(b))
+                    .then_with(|| a.to_string().cmp(&b.to_string()))
+            }
+            (Value::Text(a), Value::Text(b)) => a.cmp(b),
+            (a, b) => rank(a).cmp(&rank(b)),
+        }
+    }
+}
+
+impl Values {
+    fn fixed_cmp(&self, other: &Self) -> Ordering {
+        fn rank(values: &Values) -> u8 {
+            match values {
+                Values::None => 0,
+                Values::One(_) => 1,
+                Values::Many(_) => 2,
+            }
+        }
+        match (self, other) {
+            (Values::One(a), Values::One(b)) => a.fixed_cmp(b),
+            (Values::Many(a), Values::Many(b)) => a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| a.fixed_cmp(b))
+                .find(|order| order.is_ne())
+                .unwrap_or_else(|| a.len().cmp(&b.len())),
+            (a, b) => rank(a).cmp(&rank(b)),
+        }
+    }
+}
+
+impl Filter {
+    /// The fixed order of two filters, which nothing a visitor did sets:
+    /// by column, then period (none first), operator (the grammar's
+    /// order), and value. Total, and equal only for the same filter, so
+    /// one set of filters has one fixed order ([`Filters::fixed`]).
+    pub fn fixed_cmp(&self, other: &Self) -> Ordering {
+        let period = |filter: &Filter| filter.period.map(|period| period as u8);
+        self.column
+            .cmp(&other.column)
+            .then_with(|| period(self).cmp(&period(other)))
+            .then_with(|| self.op.cmp(&other.op))
+            .then_with(|| self.value.fixed_cmp(&other.value))
+    }
+}
+
+/// A view's filters (`docs/DECISIONS.md`, "Scope", 2026-12-06): a set,
+/// kept in the order it draws.
+///
+/// - **Never one filter twice:** however it's made (a push, a list, JSON),
+///   a filter already there is passed over.
+/// - **Equal when it holds the same filters,** whatever their order: the
+///   rows they keep are the same. Nothing compares two views' filters any
+///   other way, and nothing reaches the list under it but through
+///   [`Filters::drawn`] (the order to draw) or [`Filters::fixed`] (the
+///   order to name by). A copy kept to tell whether to draw again
+///   compares with [`Filters::drawn_alike`] too, or the same filters in
+///   another order would never be drawn.
+/// - **The order it draws** ([`Filters::drawn`], [`Filters::iter`]) is the
+///   order the filters came in: the chips, the log's steps, a filter's
+///   place in a line of words, the JSON a link carries.
+/// - **The fixed order** ([`Filters::fixed`], by [`Filter::fixed_cmp`]) is
+///   for anything that names, hashes, or caches by filters: their SQL
+///   ([`where_sql`], which the engine's shared copies and the profile key
+///   on as text), and [`Hash`]. The same filters in another order are one
+///   name, so they never build a second index or copy.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Filters(#[serde(deserialize_with = "no_filter_twice")] Vec<Filter>);
+
+/// A list as JSON carries it, each filter once.
+fn no_filter_twice<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Filter>, D::Error> {
+    Ok(Filters::from(Vec::<Filter>::deserialize(from)?).0)
+}
+
+impl Filters {
+    pub const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn contains(&self, filter: &Filter) -> bool {
+        self.0.contains(filter)
+    }
+
+    /// The filters in the order they draw.
+    pub fn drawn(&self) -> &[Filter] {
+        &self.0
+    }
+
+    /// The filters in the order they draw.
+    pub fn iter(&self) -> std::slice::Iter<'_, Filter> {
+        self.0.iter()
+    }
+
+    /// The filters in the fixed order: what names, hashes, or caches by
+    /// them reads.
+    pub fn fixed(&self) -> Vec<&Filter> {
+        let mut fixed: Vec<&Filter> = self.0.iter().collect();
+        fixed.sort_by(|a, b| a.fixed_cmp(b));
+        fixed
+    }
+
+    /// Whether `other` draws as this does: the same filters in the same
+    /// order. Only for what is drawn again when the order alone changes
+    /// (a probe, a copy kept to compare); two views' rows are compared
+    /// by `==`.
+    pub fn drawn_alike(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+
+    /// Adds `filter` last, unless it's there: whether it was added.
+    pub fn push(&mut self, filter: Filter) -> bool {
+        let new = !self.0.contains(&filter);
+        if new {
+            self.0.push(filter);
+        }
+        new
+    }
+
+    /// Keeps the filters `keep` says yes to, in their order.
+    pub fn retain(&mut self, keep: impl FnMut(&Filter) -> bool) {
+        self.0.retain(keep);
+    }
+}
+
+impl PartialEq for Filters {
+    fn eq(&self, other: &Self) -> bool {
+        // Neither holds one twice, so as many and each found is the same
+        // set.
+        self.0.len() == other.0.len() && self.0.iter().all(|filter| other.0.contains(filter))
+    }
+}
+
+impl Eq for Filters {}
+
+impl Hash for Filters {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let fixed = self.fixed();
+        fixed.len().hash(state);
+        for filter in fixed {
+            filter.hash(state);
+        }
+    }
+}
+
+impl Extend<Filter> for Filters {
+    fn extend<I: IntoIterator<Item = Filter>>(&mut self, filters: I) {
+        for filter in filters {
+            self.push(filter);
+        }
+    }
+}
+
+impl FromIterator<Filter> for Filters {
+    fn from_iter<I: IntoIterator<Item = Filter>>(filters: I) -> Self {
+        let mut made = Self::new();
+        made.extend(filters);
+        made
+    }
+}
+
+impl std::convert::From<Vec<Filter>> for Filters {
+    fn from(filters: Vec<Filter>) -> Self {
+        filters.into_iter().collect()
+    }
+}
+
+impl<'a> IntoIterator for &'a Filters {
+    type Item = &'a Filter;
+    type IntoIter = std::slice::Iter<'a, Filter>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl IntoIterator for Filters {
+    type Item = Filter;
+    type IntoIter = std::vec::IntoIter<Filter>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
     }
 }
 
@@ -569,22 +784,23 @@ pub(crate) fn iso_time(text: &str, timestamp: bool) -> Option<String> {
     Some(format!("{date} {time}"))
 }
 
-/// The filters as one `WHERE` condition, combined with `AND`, each over
-/// its column in `columns` (by name, the first of that name), or the
-/// first that can't apply. None with no filters.
+/// The filters as one `WHERE` condition, combined with `AND` in their
+/// fixed order ([`Filters::fixed`]: the same filters are the same text,
+/// whatever order they came in), each over its column in `columns` (by
+/// name, the first of that name); or the first that can't apply, as its
+/// column and why. None with no filters.
 pub fn where_sql(
-    filters: &[Filter],
+    filters: &Filters,
     columns: &[ColumnInfo],
-) -> Result<Option<String>, (usize, String)> {
+) -> Result<Option<String>, (String, String)> {
     let mut parts = Vec::with_capacity(filters.len());
-    for (index, filter) in filters.iter().enumerate() {
+    for filter in filters.fixed() {
+        let refused = |why: String| (filter.column.clone(), why);
         let column = columns
             .iter()
             .find(|column| column.name == filter.column)
-            .ok_or_else(|| (index, format!("there's no column {}", filter.column)))?;
-        let sql = filter
-            .sql(column)
-            .map_err(|refused| (index, refused.to_string()))?;
+            .ok_or_else(|| refused(format!("there's no column {}", filter.column)))?;
+        let sql = filter.sql(column).map_err(|why| refused(why.to_string()))?;
         parts.push(format!("({sql})"));
     }
     Ok((!parts.is_empty()).then(|| parts.join(" AND ")))
@@ -634,7 +850,9 @@ pub struct SortView {
 mod tests {
     use seiza_duckdb::sql::ColumnInfo;
 
-    use super::{Direction, Filter, FilterRefused, Kind, Op, Value, Values, literal, where_sql};
+    use super::{
+        Direction, Filter, FilterRefused, Filters, Kind, Op, Value, Values, literal, where_sql,
+    };
 
     fn number(value: serde_json::Value) -> Value {
         serde_json::from_value(value).unwrap()
@@ -976,6 +1194,144 @@ mod tests {
     }
 
     #[test]
+    fn filters_never_hold_one_twice() {
+        let polar = || {
+            filter(
+                "inclination_deg",
+                Op::Ge,
+                one(number(serde_json::json!(90))),
+            )
+        };
+        let named = || filter("name", Op::Contains, one(text("starlink")));
+        // Pushed, listed, and read from JSON alike; the first place kept.
+        let mut pushed = Filters::new();
+        assert!(pushed.push(polar()));
+        assert!(pushed.push(named()));
+        assert!(!pushed.push(polar()));
+        assert_eq!(pushed.drawn(), [polar(), named()]);
+        let listed = Filters::from(vec![named(), polar(), named()]);
+        assert_eq!(listed.drawn(), [named(), polar()]);
+        let json = serde_json::to_string(&vec![polar(), named(), polar()]).unwrap();
+        let read: Filters = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.drawn(), [polar(), named()]);
+        let mut extended = Filters::new();
+        extended.extend([named(), named()]);
+        assert_eq!(extended.len(), 1);
+        // Written as a list, in the order drawn.
+        assert_eq!(
+            serde_json::to_string(&listed).unwrap(),
+            serde_json::to_string(&vec![named(), polar()]).unwrap()
+        );
+        // A filter that differs in any field is another: the period, the
+        // operator, the value, and `1` beside `1.0`.
+        let mut others = Filters::new();
+        for value in [serde_json::json!(1), serde_json::json!(1.0)] {
+            assert!(others.push(filter("satcat_no", Op::Eq, one(number(value)))));
+        }
+        let year = Filter {
+            period: Some(crate::group::Period::Year),
+            ..filter("launch_date", Op::Eq, one(text("1999-01-01")))
+        };
+        assert!(others.push(year.clone()));
+        assert!(others.push(Filter {
+            period: None,
+            ..year
+        }));
+        assert_eq!(others.len(), 4);
+    }
+
+    #[test]
+    fn filters_are_equal_in_any_order_and_named_in_one() {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
+        let a = filter("name", Op::Contains, one(text("starlink")));
+        let b = filter("crewed", Op::Eq, one(Value::Bool(true)));
+        let c = filter("name", Op::IsNull, Values::None);
+        let one_way = Filters::from(vec![a.clone(), b.clone(), c.clone()]);
+        let another = Filters::from(vec![c.clone(), a.clone(), b.clone()]);
+        assert_eq!(one_way, another);
+        // Each keeps the order it draws, which a copy kept to draw from
+        // is compared by.
+        assert!(!one_way.drawn_alike(&another) && one_way.drawn_alike(&one_way.clone()));
+        assert_eq!(one_way.drawn(), [a.clone(), b.clone(), c.clone()]);
+        assert_eq!(another.drawn(), [c.clone(), a.clone(), b.clone()]);
+        // One fixed order, one hash, and one SQL text for both: what the
+        // engine's shared copies and the profile key on.
+        assert_eq!(one_way.fixed(), [&b, &a, &c]);
+        assert_eq!(another.fixed(), one_way.fixed());
+        let hash =
+            |filters: &Filters| BuildHasherDefault::<DefaultHasher>::default().hash_one(filters);
+        assert_eq!(hash(&one_way), hash(&another));
+        let sql = where_sql(&one_way, &columns()).unwrap().unwrap();
+        assert_eq!(
+            sql,
+            r#"("crewed" = true) AND (contains(lower("name"), lower('starlink'))) AND ("name" IS NULL)"#
+        );
+        assert_eq!(where_sql(&another, &columns()).unwrap().unwrap(), sql);
+        // Fewer, more, or other filters aren't equal.
+        let fewer = Filters::from(vec![a.clone(), b.clone()]);
+        assert_ne!(one_way, fewer);
+        assert_ne!(fewer, one_way);
+        assert_ne!(fewer, Filters::from(vec![a.clone(), c.clone()]));
+        assert_ne!(hash(&fewer), hash(&one_way));
+        assert_eq!(Filters::new(), Filters::default());
+    }
+
+    #[test]
+    fn the_fixed_order_is_total() {
+        use std::cmp::Ordering;
+
+        // By column, then period, operator, and value; two that compare
+        // equal are the same filter.
+        let n = |value: serde_json::Value| one(number(value));
+        let ordered = [
+            filter("a", Op::Eq, n(serde_json::json!(-1))),
+            filter("a", Op::Eq, n(serde_json::json!(1))),
+            filter("a", Op::Eq, n(serde_json::json!(1.0))),
+            filter("a", Op::Eq, n(serde_json::json!(1.5))),
+            filter("a", Op::Eq, n(serde_json::json!(9_007_199_254_740_992_u64))),
+            filter("a", Op::Eq, n(serde_json::json!(9_007_199_254_740_993_u64))),
+            filter("a", Op::Eq, one(text("1"))),
+            filter("a", Op::Ne, one(Value::Bool(false))),
+            filter("a", Op::Ne, one(Value::Bool(true))),
+            filter("a", Op::In, Values::Many(vec![Value::Null, text("x")])),
+            filter("a", Op::In, Values::Many(vec![text("x")])),
+            filter("a", Op::In, Values::Many(vec![text("x"), text("y")])),
+            filter("a", Op::IsNull, Values::None),
+            Filter {
+                period: Some(crate::group::Period::Year),
+                ..filter("a", Op::Eq, one(text("1999-01-01")))
+            },
+            Filter {
+                period: Some(crate::group::Period::Hour),
+                ..filter("a", Op::Eq, n(serde_json::json!(3)))
+            },
+            filter("b", Op::Eq, n(serde_json::json!(0))),
+        ];
+        for (at, a) in ordered.iter().enumerate() {
+            for (other, b) in ordered.iter().enumerate() {
+                assert_eq!(a.fixed_cmp(b), at.cmp(&other), "{a:?} and {b:?}");
+                assert_eq!(a.fixed_cmp(b) == Ordering::Equal, a == b);
+            }
+        }
+        // Listed any way, they're named in that order.
+        let mut reversed: Vec<Filter> = ordered.to_vec();
+        reversed.reverse();
+        let fixed: Vec<Filter> = Filters::from(reversed)
+            .fixed()
+            .into_iter()
+            .cloned()
+            .collect();
+        assert_eq!(fixed, ordered);
+        // A zero is a zero, signed or not, as JSON's numbers compare.
+        let zero = |value: f64| filter("a", Op::Eq, n(serde_json::json!(value)));
+        assert_eq!(
+            zero(0.0) == zero(-0.0),
+            zero(0.0).fixed_cmp(&zero(-0.0)).is_eq()
+        );
+    }
+
+    #[test]
     fn values_are_quoted_never_joined() {
         // Quotes, backslashes, LIKE's wildcards, and a NUL.
         let cases = [
@@ -1184,14 +1540,15 @@ mod tests {
 
     #[test]
     fn filters_combine_with_and() {
-        let filters = [
+        let filters = vec![
             filter(
                 "inclination_deg",
                 Op::Ge,
                 one(number(serde_json::json!(90))),
             ),
             filter("name", Op::Contains, one(text("starlink"))),
-        ];
+        ]
+        .into();
         assert_eq!(
             where_sql(&filters, &columns()),
             Ok(Some(
@@ -1199,8 +1556,8 @@ mod tests {
                     .into()
             ))
         );
-        assert_eq!(where_sql(&[], &columns()), Ok(None));
-        let gone = [filter("gone", Op::IsNull, Values::None)];
-        assert_eq!(where_sql(&gone, &columns()).unwrap_err().0, 0);
+        assert_eq!(where_sql(&Filters::new(), &columns()), Ok(None));
+        let gone = vec![filter("gone", Op::IsNull, Values::None)].into();
+        assert_eq!(where_sql(&gone, &columns()).unwrap_err().0, "gone");
     }
 }

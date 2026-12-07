@@ -174,7 +174,7 @@ struct ProfileSeen {
     file: Option<String>,
     rows: u64,
     loading: bool,
-    filters: Vec<crate::filter::Filter>,
+    filters: crate::filter::Filters,
     columns: usize,
 }
 
@@ -685,7 +685,7 @@ pub struct Workbench {
 struct Question {
     entry: u32,
     ask: u32,
-    filters: Vec<crate::filter::Filter>,
+    filters: crate::filter::Filters,
     out: crate::profile::Out,
 }
 
@@ -2083,7 +2083,7 @@ impl Workbench {
                 crate::table::Source::Stored(stored) if stored.table.is_empty()
             );
         if let crate::table::Source::Stored(stored) = table.delegate().view().query()
-            && let [filter] = view.filters()
+            && let [filter] = view.filters().drawn()
             && view
                 .columns()
                 .get(grouping.keys.len())
@@ -2578,7 +2578,7 @@ impl Workbench {
                                 .filtered()
                                 .then(|| table.read(cx).rows())
                         });
-                    let on_screen = machine.map(|machine| machine.shown().filters.as_slice());
+                    let on_screen = machine.map(|machine| &machine.shown().filters);
                     let mut tools =
                         crate::frame::Tools::of(view, shown, on_screen.filter(|_| building));
                     tools.counting = machine.is_some_and(crate::rows::Machine::counting);
@@ -2833,7 +2833,7 @@ impl Workbench {
             (Some(Some(shown)), Load::Open { view, csv, .. }) => {
                 self.catalog_lines == lines
                     && shown.building == self.rows_wait()
-                    && shown.view == **view
+                    && shown.view.drawn_alike(view)
                     && shown.loading
                         == csv
                             .as_ref()
@@ -3371,7 +3371,7 @@ impl Workbench {
             return;
         };
         let columns = view.columns().to_vec();
-        let filters = view.filters().to_vec();
+        let filters = view.filters().clone();
         let scan = match self.rows_condition(&filters, cx) {
             Ok(condition) => scan.filtered(condition),
             Err(why) => {
@@ -3487,7 +3487,7 @@ impl Workbench {
     #[cfg(target_family = "wasm")]
     fn question_outlived(&mut self) {
         let outlived = match (&self.question, &self.load) {
-            (Some(question), Load::Open { view, .. }) => question.filters != view.filters(),
+            (Some(question), Load::Open { view, .. }) => question.filters != *view.filters(),
             (Some(_), _) => true,
             (None, _) => false,
         };
@@ -3517,7 +3517,12 @@ impl Workbench {
             Load::Open { view, .. } => Some(view.view()),
             _ => None,
         };
-        if self.shown_view.as_ref() == Some(&view) {
+        let same = match (&self.shown_view, &view) {
+            (Some(Some(shown)), Some(view)) => shown.drawn_alike(view),
+            (Some(None), None) => true,
+            _ => false,
+        };
+        if same {
             return;
         }
         #[cfg(target_family = "wasm")]
@@ -3682,7 +3687,7 @@ impl Workbench {
         let filters = if shown.is_some() {
             self.shown_filters()
         } else {
-            Vec::new()
+            crate::filter::Filters::new()
         };
         self.find.sync(shown, &filters, cx);
     }

@@ -906,7 +906,7 @@ impl Model {
                     "view {at}: {:?}\n  controller {:?}\n  table {:?}, drawn {}\n  line {:?}",
                     facts(&view.machine),
                     view.controller,
-                    view.table,
+                    super::held(&view.table),
                     view.drawn,
                     // "No row matches" is said again as rows built again
                     // land, where a refusal since cleared had taken its

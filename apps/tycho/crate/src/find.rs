@@ -85,7 +85,7 @@ pub struct Key {
     pub table: u64,
     pub term: String,
     pub columns: Vec<usize>,
-    pub filters: Vec<crate::filter::Filter>,
+    pub filters: crate::filter::Filters,
     pub rows: Option<u64>,
 }
 
@@ -241,7 +241,7 @@ mod web {
         pub fn sync(
             &mut self,
             table: Option<(Entity<RowTable>, Vec<usize>)>,
-            filters: &[crate::filter::Filter],
+            filters: &crate::filter::Filters,
             cx: &mut Context<Workbench>,
         ) {
             let (Some(term), Some((table, columns))) = (self.term.clone(), table) else {
@@ -253,7 +253,7 @@ mod web {
                 table: table.entity_id().as_u64(),
                 term,
                 columns,
-                filters: filters.to_vec(),
+                filters: filters.clone(),
                 rows: {
                     use seiza_duckdb::view::RowSource;
                     shown

@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use gpui_kit::*;
 
 use super::{About, Load, Notice, Workbench, refusal_words};
-use crate::filter::{Filter, SortView};
+use crate::filter::{Filters, SortView};
 use crate::log::Building;
 use crate::rows::{Effect, Event, JobId, Machine, Over, Rows, RowsFrom};
 use crate::table::{CopyOf, RowTable, Taking};
@@ -116,7 +116,7 @@ impl Workbench {
     }
 
     /// The filters the shown table's rows are chosen by.
-    pub(super) fn shown_filters(&self) -> Vec<Filter> {
+    pub(super) fn shown_filters(&self) -> Filters {
         self.shown_machine()
             .map(|machine| machine.shown().filters.clone())
             .unwrap_or_default()
@@ -344,7 +344,7 @@ impl Workbench {
     pub(super) fn rows_condition_of(
         &self,
         view: ViewId,
-        filters: &[Filter],
+        filters: &Filters,
         cx: &App,
     ) -> Result<Option<String>, String> {
         let Some((_, controller)) = parts(&self.load, view) else {
@@ -376,7 +376,7 @@ impl Workbench {
     /// [`Workbench::rows_condition_of`] the shown view.
     pub(super) fn rows_condition(
         &self,
-        filters: &[Filter],
+        filters: &Filters,
         cx: &App,
     ) -> Result<Option<String>, String> {
         match self.views() {
@@ -431,13 +431,7 @@ impl Workbench {
 
     /// Starts `filters`' index as `job`: built by the engine when the
     /// queue gives its turn, and told to the view's rows as it answers.
-    fn start_index(
-        &mut self,
-        view: ViewId,
-        job: JobId,
-        filters: &[Filter],
-        cx: &mut Context<Self>,
-    ) {
+    fn start_index(&mut self, view: ViewId, job: JobId, filters: &Filters, cx: &mut Context<Self>) {
         use seiza_duckdb::view::RowSource as _;
 
         let Some((table, controller)) = parts(&self.load, view) else {

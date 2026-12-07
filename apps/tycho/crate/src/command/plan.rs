@@ -13,7 +13,7 @@ use super::{
     value_written, values_written,
 };
 use crate::dataset::format_count;
-use crate::filter::{Arity, Filter, FilterRefused, Kind, Op, Values};
+use crate::filter::{Arity, Filter, FilterRefused, Filters, Kind, Op, Values};
 use crate::group::{Grouping, Key, Summary};
 use crate::view::{Controller, HideRefused, Of, PinRefused};
 
@@ -90,10 +90,7 @@ pub enum Opening {
     Group(Grouping),
     /// `rows`, in a grouped view: a group's rows, the grouping's filters
     /// then the group's keys' (`keys`, which name the view).
-    Rows {
-        filters: Vec<Filter>,
-        keys: Vec<Filter>,
-    },
+    Rows { filters: Filters, keys: Vec<Filter> },
     /// `rows all`, in a grouped view: every row of the groups it keeps.
     AllRows,
     /// `duplicates`: its columns (the file's names), and as written; its
@@ -218,7 +215,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                         read.push(read_one);
                     }
                 }
-                let grouping = Grouping::new(resolved, read, view.filters().to_vec());
+                let grouping = Grouping::new(resolved, read, view.filters().clone());
                 grouping
                     .columns(view.columns())
                     .map_err(|why| refuse(why.to_string(), true))?;
@@ -308,7 +305,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     json: serde_json::json!({ "rows": read }),
                     pins: None,
                 });
-                let keys = filters[grouping.filters.len()..].to_vec();
+                let keys = grouping.key_filters(&read).unwrap_or_default();
                 opens = Some(Opening::Rows { filters, keys });
             }
             Step::RowsAll => {
@@ -344,7 +341,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                         columns.push(column);
                     }
                 }
-                crate::group::duplicates(&columns, view.filters().to_vec(), view.columns())
+                crate::group::duplicates(&columns, view.filters().clone(), view.columns())
                     .map_err(|why| refuse(why.to_string(), true))?;
                 let shown: Vec<String> = columns.iter().map(|column| quote(column)).collect();
                 checked.push(Checked {
@@ -1110,12 +1107,25 @@ mod tests {
         let Some(Opening::Rows { filters, keys }) = &plan.opens else {
             panic!("{:?}", plan.opens);
         };
-        assert_eq!(filters, keys);
+        assert_eq!(filters.drawn(), keys);
         assert_eq!(
             serde_json::to_value(&keys[0]).unwrap(),
             serde_json::json!({ "column": "magType", "op": "=", "value": "mww" })
         );
         assert_eq!(plan.steps[0].words, "Show the rows of the group mww");
+        // A view filtered by its key's own value, grouped: that group's
+        // rows are the one filter, written once, and its key names them.
+        let only = run("filter magType = mww", &catalog).unwrap();
+        let only = Catalog {
+            view: only.view,
+            ..catalog.clone()
+        };
+        let plan = run("rows mww", &grouped(&only, "group magType")).unwrap();
+        let Some(Opening::Rows { filters, keys }) = &plan.opens else {
+            panic!("{:?}", plan.opens);
+        };
+        assert_eq!(filters, only.view.filters());
+        assert_eq!((filters.len(), keys.len()), (1, 1));
         // A null group, typed and as JSON alike.
         let null = run("rows null", &by_type).unwrap();
         assert_eq!(
@@ -1418,7 +1428,7 @@ mod tests {
         // A weekday is a number, and the JSON reads back to the same plan.
         let weekday = run(r#"filter "launch date" by weekday = 3"#, &catalog).unwrap();
         assert_eq!(
-            weekday.view.filters()[0].value,
+            weekday.view.filters().drawn()[0].value,
             crate::filter::Values::One(crate::filter::Value::Number(3.into()))
         );
         assert_eq!(

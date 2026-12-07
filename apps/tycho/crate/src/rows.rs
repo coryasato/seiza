@@ -191,12 +191,23 @@
 //! restore. A state it won't restore as the log falls back (a Stop's, a
 //! failure's) reaches it: `refused` on each Stop, and `BackRefused`.
 //!
+//! **Filters are a set** (`crate::filter::Filters`; `docs/DECISIONS.md`,
+//! "Scope", 2026-12-06): every comparison here is of the filters held,
+//! never their order, since the rows they keep are the same. `asked` is
+//! `shown`, the rows are settled, the index in hand fits, the job out is
+//! the one wanted, a step asked the filters that failed: each is true of
+//! the same filters in any order. So rows asked with the filters on screen
+//! in another order (the way back to an entry that added them the other
+//! way round) build nothing and say the count on screen. The order is only
+//! what draws: at rest `shown` takes `asked`'s, so a step the machine adds
+//! is written as the chips read.
+//!
 //! **A new way the rows change** (a kind of build, of refusal, of view) is
 //! an event or an effect here, its rule written above and its case in
 //! `rows/tests.rs` before the code, and the model test (`rows/model.rs`)
 //! run over more seeds; never a field or a branch in the workbench.
 
-use crate::filter::{Filter, SortView};
+use crate::filter::{Filter, Filters, SortView};
 
 #[cfg(test)]
 mod model;
@@ -227,9 +238,10 @@ pub struct Ids {
 }
 
 /// A view's rows: the filters that keep them and the order they're read in.
+/// Equal with the same filters in any order ([`Filters`]).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rows {
-    pub filters: Vec<Filter>,
+    pub filters: Filters,
     pub sort: Option<SortView>,
 }
 
@@ -447,7 +459,7 @@ pub enum Effect {
     /// Start `filters`' index as `job`.
     StartIndex {
         job: JobId,
-        filters: Vec<Filter>,
+        filters: Filters,
     },
     /// Start (or join) the copy sorted by `sort` as `job`: of the rows on
     /// screen, or of rows to come, those `index` built (none: every row).
@@ -543,7 +555,7 @@ struct Pending {
     before: Rows,
     /// What its step changed: the filters it added, whether it removed
     /// one, whether it changed the sort.
-    added: Vec<Filter>,
+    added: Filters,
     removes: bool,
     sorts: bool,
     /// What its reply reads, as last written.
@@ -557,7 +569,7 @@ impl Pending {
     /// `filters`, a later step's, without what this step changed of them:
     /// the filters before it that are still there or that it cleared, in
     /// their order, then those added since that it didn't add.
-    fn without(&self, filters: &[Filter]) -> Vec<Filter> {
+    fn without(&self, filters: &Filters) -> Filters {
         let before = &self.before.filters;
         let cleared = |kept: &Filter| !self.rows.filters.contains(kept);
         before
@@ -582,14 +594,14 @@ enum Build {
 #[derive(Debug, Clone, PartialEq)]
 struct Job {
     id: JobId,
-    filters: Vec<Filter>,
+    filters: Filters,
     build: Build,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct InHand {
     job: JobId,
-    filters: Vec<Filter>,
+    filters: Filters,
     count: u64,
 }
 
@@ -931,13 +943,14 @@ impl Machine {
             && adder.added.contains(filter)
             && !adder.removes
             && !adder.sorts;
-        let rest: Vec<&Filter> = self
+        let rest: Filters = self
             .asked
             .filters
             .iter()
             .filter(|kept| !adder.added.contains(kept))
+            .cloned()
             .collect();
-        let on_screen = self.chosen() && rest.iter().copied().eq(self.shown.filters.iter());
+        let on_screen = self.chosen() && rest == self.shown.filters;
         (alone && !on_screen).then_some(FilterStep { entry: adder.id })
     }
 
@@ -1146,7 +1159,7 @@ impl Machine {
                 came: Came::Opened,
                 from: None,
                 before: self.shown.clone(),
-                added: Vec::new(),
+                added: Filters::new(),
                 removes: false,
                 sorts: false,
                 said: None,
@@ -1185,6 +1198,9 @@ impl Machine {
                 entry,
                 said: self.on_screen(),
             });
+            // The same rows, in the order the step drew their filters.
+            self.asked = rows;
+            self.shown = self.asked.clone();
             return;
         }
         self.pending.push(Pending {
@@ -1262,7 +1278,7 @@ impl Machine {
                 came: Came::Back,
                 from: None,
                 before: rows.clone(),
-                added: Vec::new(),
+                added: Filters::new(),
                 removes: false,
                 sorts: false,
                 said: None,
@@ -1439,6 +1455,8 @@ impl Machine {
         }
         // 1. What's asked is what's shown: nothing is built.
         if self.asked == self.shown && !self.unbuilt {
+            // The same filters, in the order asked: what draws.
+            self.shown = self.asked.clone();
             self.give_up(out);
             self.drop_in_hand(out);
             // At rest nothing waits: the pending are settled as a land
@@ -1480,7 +1498,7 @@ impl Machine {
     /// The job out is `build` for `filters`: kept if it is already, else
     /// started in place of any other. A view that isn't shown, or whose
     /// rows a task still makes, starts none: the plan runs again then.
-    fn want(&mut self, filters: Vec<Filter>, build: Build, out: &mut Vec<Effect>) {
+    fn want(&mut self, filters: Filters, build: Build, out: &mut Vec<Effect>) {
         if self
             .job
             .as_ref()
@@ -1585,20 +1603,14 @@ impl Machine {
     /// `failed`'s index couldn't be built: the waiting steps that asked
     /// those filters end, and what the entry left current asks is asked
     /// again.
-    fn index_failed(&mut self, failed: Vec<Filter>, why: String, out: &mut Vec<Effect>) {
+    fn index_failed(&mut self, failed: Filters, why: String, out: &mut Vec<Effect>) {
         self.steps_failed(failed, why, false, out);
     }
 
     /// The steps waiting for `failed`'s rows end, as their index's failure
     /// ends them. `sort`: it was their sort's copy that couldn't be had,
     /// said already.
-    fn steps_failed(
-        &mut self,
-        failed: Vec<Filter>,
-        why: String,
-        sort: bool,
-        out: &mut Vec<Effect>,
-    ) {
+    fn steps_failed(&mut self, failed: Filters, why: String, sort: bool, out: &mut Vec<Effect>) {
         let waiting: Vec<(EntryId, Came)> = self
             .waiting()
             .into_iter()
@@ -1737,7 +1749,12 @@ impl Machine {
                         } else {
                             entry.rows.sort.clone()
                         };
-                        let filters = self.on_screen_order(asker.without(&entry.rows.filters));
+                        // The same filters as the rows on screen keep
+                        // the order they draw in there: no chip moves
+                        // for rows that didn't change.
+                        let filters = Some(asker.without(&entry.rows.filters))
+                            .filter(|filters| *filters != self.shown.filters)
+                            .unwrap_or_else(|| self.shown.filters.clone());
                         (entry.id, Rows { filters, sort })
                     })
                     .collect();
@@ -2137,16 +2154,6 @@ impl Machine {
         found
     }
 
-    /// `filters` in the order the rows on screen have them, where they're
-    /// the same filters: a list rebuilt from a step's (`Pending::without`)
-    /// compares in order, and the same filters in another order would
-    /// build an index for the rows on screen.
-    fn on_screen_order(&self, filters: Vec<Filter>) -> Vec<Filter> {
-        let shown = &self.shown.filters;
-        let same = filters.len() == shown.len() && filters.iter().all(|kept| shown.contains(kept));
-        if same { shown.clone() } else { filters }
-    }
-
     /// The later step the way back went to, where only later steps wait:
     /// the going back they waited behind was left behind by the way back
     /// elsewhere, so their build is this going back's. Its id.
@@ -2209,7 +2216,7 @@ impl Machine {
                     came: Came::Back,
                     from: None,
                     before: self.logged.clone(),
-                    added: Vec::new(),
+                    added: Filters::new(),
                     removes: false,
                     sorts: false,
                     said: None,
