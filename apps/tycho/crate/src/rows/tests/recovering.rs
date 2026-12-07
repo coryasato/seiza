@@ -1544,3 +1544,37 @@ fn a_step_over_the_rows_on_screen_that_changed_them_keeps_its_way_back_through_a
     view.fail(FULL);
     assert_eq!(*view.reply(clear), Reply::Ended(End::Failed(FULL.into())));
 }
+
+#[test]
+fn an_undo_to_a_task_views_every_row_while_its_task_makes_them_again_waits_for_it() {
+    // Seed 74810. A task's view opened sorted, its sort's Stop, then `Z`
+    // landed: rows a step chose over the task's table. "Restart DuckDB"
+    // takes that table with it, so the task makes it again, and `undo` to
+    // every row of it (no filter, no sort) waits for the task: every row
+    // is its table's, and there is none to land on until it's made.
+    let mut view = World::view(false, true, rows(&[], Some("s")));
+    view.send(Event::Made { count: None });
+    let cleared = view.stop_sort().expect("the sort's Stop is a step");
+    view.step(rows(&["Z"], None));
+    view.index_in(0);
+    let mut bench = Bench::new(vec![view]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    assert!(view.machine.making && view.machine.forgot());
+    let table = view.table.clone();
+    assert_eq!(view.undo(), Some(cleared));
+    // Nothing lands: the table still draws `Z`'s rows, without a table,
+    // and the view waits for its task.
+    assert_eq!(view.table, table);
+    assert!(view.machine.making && view.machine.forgot() && view.machine.waits());
+    assert!(view.running.is_empty());
+    assert!(view.machine.pending().any(|entry| entry.entry == cleared));
+    // The task's rows are in: every row of them lands, the going back
+    // answered with them.
+    view.send(Event::Made { count: None });
+    assert_eq!(view.table, rows(&[], None));
+    assert!(!view.machine.making && !view.machine.forgot());
+    assert_eq!(view.machine.stage(), Stage::AtRest);
+    assert_eq!(*view.reply(cleared), Reply::Said(Said::Rows(None)));
+    assert!(view.machine.pending().next().is_none());
+}

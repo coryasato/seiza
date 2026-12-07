@@ -140,7 +140,11 @@
 //!   (nothing is built for it); rows that need a table have their index,
 //!   then their copy, then land, once the view is shown; a view being made
 //!   again waits for its task's `Made`, which the holder queues when it is
-//!   shown.
+//!   shown. It is made again whatever its rows are, since every index and
+//!   copy of it reads the task's table, so a step meanwhile waits as one
+//!   during a build does, `undo` to every row of it too: nothing lands
+//!   until `Made`, which lands what's asked then (`docs/DECISIONS.md`,
+//!   "Scope", 2026-12-06).
 //! - **Rows that can't be built again** (the build of the rows that were
 //!   on screen failed or was refused, or a Stop of the build met it):
 //!   whatever waited is answered as that failure or Stop answers it, and
@@ -1534,8 +1538,12 @@ impl Machine {
             self.want(filters, Build::Copy { sort, over }, out);
             return;
         }
-        // 4. Nothing left to build: they land.
+        // 4. Nothing left to build: they land, once the task making the
+        // source's rows has made them (every row is its table's).
         self.give_up(out);
+        if self.making {
+            return;
+        }
         self.land(None, out);
     }
 
