@@ -2004,9 +2004,13 @@ impl CellRows {
             })
             .collect::<Option<_>>()?;
         head.push(format!("{across} = {}", pressed.name));
-        // A cell with rows: any but a NULL, and a 0 that counts them.
+        // A cell with rows: any but a NULL, and a 0 that counts them. A
+        // count's, a `count(col)`'s, and a `distinct`'s 0 is the pivot's
+        // empty cell (its SQL's `coalesce`), or rows whose column is all
+        // NULL, which the stored table can't tell apart: none.
         let label = match (pressed.value.as_deref(), summary) {
-            (None, _) | (Some("0"), Summary::Count | Summary::Distinct(_)) => None,
+            (None, _)
+            | (Some("0"), Summary::Count | Summary::CountOf(_) | Summary::Distinct(_)) => None,
             (Some(value), Summary::Count) => Some(match value.parse::<u64>() {
                 Ok(1) => "Show this 1 row".to_owned(),
                 Ok(rows) => format!("Show these {} rows", format_count(rows)),

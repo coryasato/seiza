@@ -510,6 +510,21 @@ enum About {
     Recovered,
 }
 
+/// The group editor's read of a spread's values, out (`Workbench::spread_values`).
+#[cfg(target_family = "wasm")]
+pub(crate) struct SpreadAsk {
+    /// Which ask it is: one answered after another was asked answers
+    /// nothing.
+    pub(crate) ask: u32,
+    /// The query, canceled in DuckDB as this is dropped.
+    pub(crate) out: crate::profile::Out,
+    /// The editor's answer, sent by the read, or by a task starting
+    /// (`spread_held`), which cancels it; dropped unsent otherwise.
+    pub(crate) answer: futures::channel::oneshot::Sender<Option<crate::group_editor::SpreadLine>>,
+    /// The spread's name, for the held line's words.
+    pub(crate) name: String,
+}
+
 #[cfg_attr(
     not(target_family = "wasm"),
     expect(dead_code, reason = "only the web build opens files")
@@ -605,7 +620,7 @@ pub struct Workbench {
     /// out (`Workbench::spread_values`): canceled in DuckDB when dropped
     /// (another asked, the editor closed, the file closed, DuckDB stopped).
     #[cfg(target_family = "wasm")]
-    spread_ask: Option<(u32, crate::profile::Out)>,
+    spread_ask: Option<SpreadAsk>,
     #[cfg(target_family = "wasm")]
     spread_asks: u32,
     /// The table that has been laid out at a width (its scrollbar's track

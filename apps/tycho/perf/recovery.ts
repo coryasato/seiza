@@ -33,9 +33,9 @@
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
 // 4. What the page draws (the Frame page's "When DuckDB runs out" 1 to 15):
-//    `drawn` (the quick path's haze, the disabled toolbar, the list's "not
-//    rebuilt", the Engine tab's lines, the notice, a view built again when
-//    shown), `slow` (the offer on the CSV fixture, slow to open: its
+//    `drawn` (the quick path's haze, the disabled toolbar and a chip's
+//    focus given to the table, the list's "not rebuilt", the Engine tab's
+//    lines, the notice, a view built again when shown), `slow` (the offer on the CSV fixture, slow to open: its
 //    focus, a step refused before and after the press, the read's bar),
 //    `close` (the offer's Close the file), `rests` (a rebuild stopped, Try
 //    again), `restart` (asked once in place, Cancel, the visitor's entry),
@@ -44,6 +44,8 @@
 //    forever: the silence line, and Restart cures it), `refused` (a
 //    rebuild refused at its admission, `?peak_line_mib` lowered mid-run:
 //    it rests saying why, and Try again builds it once there's room),
+//    `typing` (a rebuild refused while the command bar is typed in: the
+//    typing stays in the bar),
 //    `silence` (a task long unanswered, the line lowered by
 //    `?unanswered_ms`), `firstread` (a CSV stopped in its first read), and
 //    `changed` (a file rewritten on disk, chosen again in the dialog).
@@ -52,7 +54,7 @@
 // how long it is back after a stop (from the offer's press where it asks),
 // for the line between quick and slow. Printed, never judged.
 //
-// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,starting,opening,restoring,drawn,slow,close,rests,restart,restarted,wedge,refused,silence,firstread,changed] [--browsers chromium,firefox,webkit] [--time file,…]
+// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,starting,opening,restoring,drawn,slow,close,rests,restart,restarted,wedge,refused,typing,silence,firstread,changed] [--browsers chromium,firefox,webkit] [--time file,…]
 
 import { copyFileSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -431,6 +433,10 @@ async function drawn(page: Page, check: Check): Promise<void> {
   await openFiltered(page);
   await twoViews(page);
   await page.getByRole('tab', { name: 'Engine' }).click();
+  // A chip holds the focus as the toolbar is disabled.
+  const chip = page.locator('#toolbar [data-clip] button').first();
+  await chip.focus();
+  const held = await chip.evaluate((at) => at === document.activeElement);
   await stopWorker(page);
   await waitProbe(page, "w.recovery === 'starting'", STEP);
   const mending = await haze(page);
@@ -443,6 +449,9 @@ async function drawn(page: Page, check: Check): Promise<void> {
   const tab = await page.locator('#engine [data-engine-view]').allInnerTexts();
   check('the Engine tab says what each view keeps', tab.length === 2 && tab.every((line) => /Not rebuilt · its filter is kept/.test(line)), tab.join(' | ').replace(/\s+/g, ' '));
   check('the tab says DuckDB starts again', await page.locator('#engine [data-restart] [role=status]').isVisible(), 'beside Restart DuckDB');
+  // Read after what needs the recovery under way: a wait here outlasts it.
+  const given = await page.waitForFunction(() => document.activeElement?.matches('body > textarea'), null, { timeout: 2000 }).then(() => true).catch(() => false);
+  check('a chip that held the focus gives it to the table as the toolbar is disabled', held && given, `${held ? 'held' : 'never held'}, then ${await focus(page)}`);
   await recovered(page);
   const w = await probe(page);
   check('the notice says what happened', /^DuckDB stopped(?: while .+ was running)?, and was started again\.$/.test(w?.notice ?? ''), String(w?.notice));
@@ -518,11 +527,17 @@ async function rests(page: Page, check: Check): Promise<void> {
   await page.click('[data-action=read-again]');
   await recovered(page);
   await showView(page, 1);
-  const stop = page.locator('[data-task-haze=rebuild] [data-task-stop]');
-  await stop.waitFor({ timeout: STEP });
+  // The sort's Stop: the rebuild is the filter's index, quick enough in
+  // Firefox to end under a press, then the sort's copy, held half a second
+  // between, when the haze has no Stop.
+  const sortStop = () => {
+    const sort = (globalThis as CheckGlobal).__tychoViews!.tasks.find((task) => (task as { kind: string }).kind === 'sort') as { id: number } | undefined;
+    return (sort && document.querySelector<HTMLElement>(`[data-task-haze=rebuild] [data-task-stop="${sort.id}"]`)) || null;
+  };
+  await page.waitForFunction(sortStop, null, { timeout: STEP, polling: 50 });
   const rebuilding = await haze(page);
   check('a view shown since is built again under the haze, with Stop', rebuilding?.kind === 'rebuild' && /^Building All rows 2 again Stop Its filter and its sort, as they were before DuckDB stopped\.$/.test(rebuilding.text), JSON.stringify(rebuilding));
-  await page.evaluate(() => document.querySelector<HTMLElement>('[data-task-haze=rebuild] [data-task-stop]')?.click());
+  await page.evaluate(`(${sortStop})()?.click()`);
   await page.waitForSelector('[data-task-haze=rest]', { timeout: STEP }).catch(async () => console.log('rests:', JSON.stringify(await haze(page)), JSON.stringify(await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews))));
   const rest = await haze(page);
   check('a stopped rebuild rests, as an alert, with Try again', rest?.role === 'alert' && /^All rows 2 wasn't built again Try again Its build was stopped\. Its filter and its sort are kept\.$/.test(rest.text), JSON.stringify(rest));
@@ -620,19 +635,27 @@ async function wedge(page: Page, check: Check): Promise<void> {
  *  line is lowered under any build (`?peak_line_mib`, read at each
  *  admission), so a view shown since can't be built again. It rests,
  *  saying why, with Try again, which builds it once the line is back. */
-async function refused(page: Page, check: Check): Promise<void> {
+/** `?peak_line_mib`, set (lowered to `mib`) or taken away mid-run. */
+const peakLine = (page: Page, mib: string | null) =>
+  page.evaluate((mib) => {
+    const at = new URL(location.href);
+    if (mib) at.searchParams.set('peak_line_mib', mib);
+    else at.searchParams.delete('peak_line_mib');
+    history.replaceState(null, '', at);
+  }, mib);
+
+/** Two views after a stop, the second's rows not built again since. */
+async function refusable(page: Page): Promise<void> {
   await openFiltered(page);
   await twoViews(page, 'sort launch_date');
   await stopWorker(page);
   await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
   await recovered(page);
-  const line = (mib: string | null) =>
-    page.evaluate((mib) => {
-      const at = new URL(location.href);
-      if (mib) at.searchParams.set('peak_line_mib', mib);
-      else at.searchParams.delete('peak_line_mib');
-      history.replaceState(null, '', at);
-    }, mib);
+}
+
+async function refused(page: Page, check: Check): Promise<void> {
+  await refusable(page);
+  const line = (mib: string | null) => peakLine(page, mib);
   await line('1');
   await showView(page, 1);
   await page.waitForSelector('[data-task-haze=rest]', { timeout: STEP }).catch(() => null);
@@ -649,6 +672,31 @@ async function refused(page: Page, check: Check): Promise<void> {
   await idle(page);
   const waiting = await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.views.filter((view) => view.waiting).map((view) => view.name));
   check('Try again builds it once there is room', !waiting.includes('All rows 2') && (await haze(page)) === null, waiting.join(', ') || 'none waits');
+}
+
+/** A rebuild refused while the visitor types in the command bar: the haze
+ *  takes the focus only from the table, the body, a button, or itself, so
+ *  the typing stays in the bar and never lands on Try again. The view is
+ *  shown by a scripted click on its row, which moves no focus. */
+async function typing(page: Page, check: Check): Promise<void> {
+  await refusable(page);
+  await peakLine(page, '1');
+  await page.keyboard.press(`${MOD}+K`);
+  const bar = page.locator('#command-bar [role=combobox]');
+  await bar.waitFor({ timeout: STEP });
+  await page.keyboard.type('sort na');
+  await page.evaluate(() => document.querySelectorAll<HTMLElement>('section[aria-label=Views] li')[1]?.querySelector<HTMLElement>('button')?.click());
+  const rested = await page.waitForSelector('[data-task-haze=rest]', { timeout: STEP }).then(() => true).catch(() => false);
+  check('the rebuild is refused while the bar is open', rested, JSON.stringify(await haze(page)));
+  await page.waitForTimeout(200);
+  await page.keyboard.type('me');
+  const kept = await page.evaluate(() => {
+    const at = document.activeElement as HTMLInputElement | null;
+    return { bar: !!at?.matches('#command-bar [role=combobox]'), value: at?.value ?? null };
+  });
+  check("the typing stays in the bar: Try again doesn't take the focus", kept.bar && kept.value === 'sort name', JSON.stringify(kept));
+  await page.keyboard.press('Escape');
+  await peakLine(page, null);
 }
 
 /** A task long unanswered is said over Restart DuckDB (13): the line
@@ -739,6 +787,7 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'restarted', run: restarted },
   { name: 'wedge', run: wedge, params: { unanswered_ms: '1000' } },
   { name: 'refused', run: refused },
+  { name: 'typing', run: typing },
   { name: 'silence', run: silence, params: { unanswered_ms: '1000' } },
   { name: 'firstread', run: firstRead },
   { name: 'changed', run: changed },

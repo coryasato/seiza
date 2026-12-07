@@ -785,10 +785,13 @@ impl Workbench {
             return;
         };
         // The group editor's read of a spread's values is counted in no
-        // build's admission: canceled as one starts.
+        // build's admission: canceled as one starts, its line held, so the
+        // editor asks again as the builds end.
         #[cfg(target_family = "wasm")]
-        {
-            self.spread_ask = None;
+        if let Some(out) = self.spread_ask.take() {
+            let _ = out
+                .answer
+                .send(Some(crate::group_editor::spread_held(&out.name)));
         }
         #[cfg(target_family = "wasm")]
         self.watch_unanswered(id, cx);
@@ -1167,6 +1170,7 @@ impl Workbench {
         self.spread_asks += 1;
         let ask = self.spread_asks;
         let (request, result) = engine.query_background(&sql);
+        let name = crate::group::spread_name(&column, across.period);
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result = result.await;
             let name = crate::group::spread_name(&column, across.period);
@@ -1184,12 +1188,13 @@ impl Workbench {
             let _ = this.update(cx, |this, cx| {
                 // Answered: nothing to cancel, and this task is the one
                 // running. One canceled since answers nothing.
-                let Some((_, mut out)) = this.spread_ask.take_if(|(asked, _)| *asked == ask) else {
+                let Some(mut out) = this.spread_ask.take_if(|out| out.ask == ask) else {
                     return;
                 };
-                if let Some(task) = out.task.take() {
+                if let Some(task) = out.out.task.take() {
                     task.detach();
                 }
+                let answer = out.answer;
                 // A stop's failure is the recovery's to say, never a
                 // read that failed: the line says nothing of it.
                 if failed && this.engine_went_down(cx) {
@@ -1198,14 +1203,16 @@ impl Workbench {
                 let _ = answer.send(Some(line));
             });
         });
-        self.spread_ask = Some((
+        self.spread_ask = Some(crate::workbench::SpreadAsk {
             ask,
-            crate::profile::Out {
+            out: crate::profile::Out {
                 engine,
                 id: request,
                 task: Some(task),
             },
-        ));
+            answer,
+            name,
+        });
     }
 
     /// The editor's read is no longer wanted (its Pivot field cleared, the

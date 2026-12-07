@@ -303,10 +303,22 @@ function useHazeContent(state: FrameState, current: ViewFacts | undefined, readi
   };
 }
 
+/** Whether the haze may take the focus from `at`: the table, the body, the
+ *  haze itself, or a button or link outside a popup. Never a field typed
+ *  in (the command bar, find's bar, a filter's, a name's) nor anything in
+ *  a menu, a list of options, a popover, or a sheet, whose keys would land
+ *  on the press and whose popup would close. */
+function yields(at: Element | null, haze: HTMLElement | null): boolean {
+  if (!at || at === document.body || at === canvasKeys() || haze?.contains(at)) return true;
+  return (at instanceof HTMLButtonElement || at instanceof HTMLAnchorElement) && !at.closest('[role=menu], [role=listbox], [role=dialog]');
+}
+
 /** The shown view's haze over its placeholder rows, under its headers
  *  (Task 1, and "When DuckDB runs out"): over the table's slot, the canvas
  *  showing through. A press it asks for (Read it again, Try again, Close
- *  this view) takes the focus as it comes; focus inside it when its
+ *  this view) takes the focus as it comes, but only from where its keys
+ *  would land on nothing of the visitor's (`yields`; `docs/DECISIONS.md`,
+ *  "Jump to row and focus", 2026-12-07); focus inside it when its
  *  content changes or it goes is given to the table. */
 export function TaskHaze({ state }: { state: FrameState }) {
   const reading = useReadingViews(state);
@@ -315,19 +327,21 @@ export function TaskHaze({ state }: { state: FrameState }) {
   const content = useHazeContent(state, current, reading, { lead });
   const key = content ? `${current?.id}:${content.key}` : null;
   const focused = useRef(false);
+  const haze = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // What it held went, with the focus: the table takes it.
     if (focused.current && (document.activeElement === document.body || document.activeElement === null)) {
       focused.current = false;
       canvasKeys()?.focus({ preventScroll: true });
     }
-    if (key !== null) lead.current?.focus({ preventScroll: true });
+    if (key !== null && yields(document.activeElement, haze.current)) lead.current?.focus({ preventScroll: true });
   }, [key]);
   if (!content) return null;
   return (
     // Under the header row (the table's header is a row high: the ghost's
     // 30 px and its rule), which stays drawn and in use.
     <div
+      ref={haze}
       data-task-haze={content.key}
       onFocus={() => (focused.current = true)}
       // Focus that leaves it for nothing is still its own: Safari blurs a

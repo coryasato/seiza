@@ -519,6 +519,8 @@ export interface SpreadLine {
   /** The read's own answer: not one held beside a build or failed, which
    *  the editor asks again. */
   read: boolean;
+  /** Held beside a build: asked again once none runs. */
+  held: boolean;
 }
 
 /** What `App.complete` returns (`crate/src/command/complete.rs`). */

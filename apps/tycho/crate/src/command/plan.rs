@@ -2538,7 +2538,8 @@ mod tests {
         );
 
         // A value that isn't the count: its rows aren't counted, and a 0
-        // has rows (a sum of zeros); a `distinct`'s 0 has none.
+        // has rows (a sum of zeros); a `distinct`'s 0 and a `count(col)`'s
+        // have none (the pivot's SQL fills an empty cell with 0).
         let summed = pivoted(
             &catalog,
             "group magType across place sum(mag)",
@@ -2575,6 +2576,29 @@ mod tests {
         assert_eq!(
             CellRows::of(&zero, &grouping, Some(2), None).unwrap().line,
             None
+        );
+        let counted = pivoted(
+            &catalog,
+            "group magType across place count(mag)",
+            &[("Low Earth", 9)],
+            0,
+            1,
+        );
+        let Some(Of::Grouping(grouping)) = counted.view.of().cloned() else {
+            panic!("a pivot");
+        };
+        let zero = pivot_row(&counted, "mww", "9", Some("0"));
+        assert_eq!(
+            CellRows::of(&zero, &grouping, Some(2), None).unwrap().line,
+            None
+        );
+        let some = pivot_row(&counted, "mww", "9", Some("3"));
+        assert_eq!(
+            CellRows::of(&some, &grouping, Some(2), None)
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("Show this cell's rows")
         );
 
         // A period's cell is named by its start date, its head by its

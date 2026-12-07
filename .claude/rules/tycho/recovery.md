@@ -25,7 +25,7 @@ The open file's recovery after the engine stops, "Restart DuckDB", and their che
 
 ## On the page
 
-Every word is Rust's. The haze holds the recovery's state first (`web/src/frame/tasks.tsx`, `useHazeContent`; `.claude/rules/tycho/tasks.md`); a waiting view's toolbar is a disabled `fieldset`; the views list's clock and "not rebuilt" (`ViewFacts::clock`) show on a view waiting with nothing building it; Restart and the silence line are the Engine tab's (`.claude/rules/tycho/holds.md`); the first screen's closing lines carry Retry.
+Every word is Rust's. The haze holds the recovery's state first (`web/src/frame/tasks.tsx`, `useHazeContent`; `.claude/rules/tycho/tasks.md`); a waiting view's toolbar is a disabled `fieldset`, and a chip that held the focus gives it to the table; the views list's clock and "not rebuilt" (`ViewFacts::clock`) show on a view waiting with nothing building it; Restart and the silence line are the Engine tab's (`.claude/rules/tycho/holds.md`); the first screen's closing lines carry Retry.
 
 ## Its check
 

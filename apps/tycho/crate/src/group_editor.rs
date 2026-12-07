@@ -240,6 +240,8 @@ pub struct SpreadLine {
     /// this spread. Not so where it failed or was held, which it asks
     /// again.
     pub read: bool,
+    /// Held beside a build ([`spread_held`]): asked again once none runs.
+    pub held: bool,
 }
 
 fn values(n: u64) -> String {
@@ -278,6 +280,7 @@ pub fn spread_reading(name: &str, known: Option<Distinct>) -> SpreadLine {
         over,
         reading: true,
         read: false,
+        held: false,
     }
 }
 
@@ -364,6 +367,7 @@ pub fn spread_read(name: &str, across: &Across, read: &ValuesRead) -> SpreadLine
         over: rest > 0,
         reading: false,
         read: true,
+        held: false,
     }
 }
 
@@ -375,6 +379,7 @@ pub fn spread_held(name: &str) -> SpreadLine {
         over: false,
         reading: false,
         read: false,
+        held: true,
     }
 }
 
@@ -385,6 +390,7 @@ pub fn spread_unread(name: &str) -> SpreadLine {
         over: false,
         reading: false,
         read: false,
+        held: false,
     }
 }
 
@@ -636,6 +642,9 @@ mod tests {
         );
         // Held beside a build, or failed: asked again, so not the read's.
         assert!(!spread_held("orbit").read && !spread_unread("orbit").read);
+        // Only the held one is asked again when the page draws no build: a
+        // failed read is asked again only as the builds or DuckDB change.
+        assert!(spread_held("orbit").held && !spread_unread("orbit").held);
         assert_eq!(
             spread_held("orbit").text,
             "orbit's values are read when Pivot is pressed: another build is running."

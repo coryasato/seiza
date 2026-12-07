@@ -266,7 +266,9 @@ impl Grouped {
             from: None,
             groups: view.rows(),
             reading: false,
-            show_all: !view.filters().is_empty(),
+            // Never in a pivot, whose condition would be its SQL again:
+            // the plan refuses `rows all` there.
+            show_all: grouping.across.is_none() && !view.filters().is_empty(),
             behind: None,
         })
     }
@@ -1747,6 +1749,11 @@ mod tests {
             Tools::of(&view, None, None).grouped.unwrap().shade,
             Some(false)
         );
+        // A filter of its own offers no "Show all rows": a pivot opens one
+        // cell's rows, and the plan refuses `rows all`.
+        view.add_filter(filter("count", crate::filter::Op::Gt, serde_json::json!(1)))
+            .unwrap();
+        assert!(!Tools::of(&view, None, None).grouped.unwrap().show_all);
         let (_, chip) = pivot(
             vec![Key::column("launch site")],
             Across::new("launch_date", Some(Period::Year)),

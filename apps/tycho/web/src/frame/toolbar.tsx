@@ -1216,6 +1216,23 @@ export function Toolbar({ state }: { state: FrameState }) {
   };
   const row = useRef<HTMLDivElement>(null);
   const clip = useRef<HTMLFieldSetElement>(null);
+  // A chip that held the focus when the `fieldset` is disabled loses it to
+  // the body (or keeps it disabled, as Firefox may), where no key reaches
+  // the table: the table takes it. Whether one held it is read as the
+  // render that disables them starts, before the commit moves the focus.
+  const held = useRef(false);
+  const waiting = state.tools.waiting;
+  const was = useRef(waiting);
+  if (was.current !== waiting) {
+    was.current = waiting;
+    held.current = waiting && typeof document !== 'undefined' && !!clip.current?.contains(document.activeElement);
+  }
+  useEffect(() => {
+    if (!waiting || !held.current) return;
+    held.current = false;
+    const at = document.activeElement;
+    if (!at || at === document.body || clip.current?.contains(at)) canvasKeys()?.focus({ preventScroll: true });
+  }, [waiting]);
   const grouped = state.tools.grouped;
   // A grouped view's columns are its own few: no Columns control.
   const all = controls(state, rings).filter((control) => !grouped || control.kind !== 'columns' || control.on);

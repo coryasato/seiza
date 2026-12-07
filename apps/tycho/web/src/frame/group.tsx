@@ -377,23 +377,31 @@ function Editor({ state, asked, form, phone, close }: { state: FrameState; asked
   // held beside a build, or lost to a stop, isn't the read's.
   const down = state.recovery !== null;
   const building = state.tasks.length > 0;
+  const buildingNow = useRef(building);
+  buildingNow.current = building;
+  // A held answer while the page draws no build (one started and ended
+  // between two of the app's frames): asked again after a pause.
+  const [again, setAgain] = useState(0);
   useEffect(() => {
     const app = appNow();
     if (spread === null || !ready || down || !app || answered.current === spread) return;
     let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     void app.spread_values(lineNow.current).then((answer) => {
       if (!live) return;
       // Only the read's own answer ends the asking: one held beside a
       // build, failed, or canceled under it (DuckDB stopped) is asked
       // again the next time the line would run.
       if (answer?.read) answered.current = spread;
+      if (answer?.held && !buildingNow.current) timer = setTimeout(() => setAgain((n) => n + 1), 500);
       setRead({ spread, line: answer });
     });
     return () => {
       live = false;
+      clearTimeout(timer);
       app.spread_cancel();
     };
-  }, [spread, ready, down, building]);
+  }, [spread, ready, down, building, again]);
   // The field's line: the read's answer for this spread, else what's
   // known while it's out; none while the line wouldn't run (nothing is
   // being read, and the fault says why).
