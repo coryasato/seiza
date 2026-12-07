@@ -1106,13 +1106,17 @@ impl Model {
 
     /// A step asking the view's filters in another order (the last
     /// first). Where the view is at rest, nothing is built for it and its
-    /// reply is the rows on screen's, at once.
+    /// reply is the rows on screen's, at once; where a task still makes
+    /// its rows, it waits for `Made` as any step does, "Counting" the
+    /// first time and the count it had when made again.
     fn reorder(&mut self, view: usize) {
         if !self.open(view) || self.refused_down(view) {
             return;
         }
         let machine = &self.views[view].machine;
         let settled = machine.stage() == Stage::AtRest && machine.job().is_none();
+        // Rows a task makes the first time have no count yet.
+        let first_make = machine.making && !machine.made;
         let before = machine.on_screen();
         let several = machine.asked().filters.len() > 1;
         let jobs = self.jobs.len();
@@ -1127,8 +1131,9 @@ impl Model {
             self.jobs.len() == jobs && self.views[view].machine.job().is_none(),
             "the same filters in another order started a build: view {view}"
         );
+        let said = if first_make { Said::Counting } else { before };
         assert!(
-            self.log[entry as usize].reply == Reply::Said(before),
+            self.log[entry as usize].reply == Reply::Said(said),
             "the same filters in another order say another count: view {view}"
         );
         self.tally.reordered += u64::from(several);
@@ -1852,6 +1857,12 @@ impl Model {
                         || !matches!(said, Said::Rows(_) | Said::Unmade),
                     "entry {entry} of view {at} is said {said:?}"
                 );
+                // No count before a task's rows were first in.
+                let machine = &self.views[at].machine;
+                assert!(
+                    !(matches!(said, Said::Rows(_)) && machine.making && !machine.made),
+                    "entry {entry} of view {at} is counted before its task's rows are in"
+                );
                 write(&mut self.log, &mut self.views[at].current, effect);
                 if let Said::Rows(count) = said {
                     self.counted(at, *entry, *count);
@@ -1881,6 +1892,12 @@ impl Model {
                 ..
             } => {
                 assert!(!self.gone, "a step added to a log that's gone");
+                // No count before a task's rows were first in.
+                let machine = &self.views[at].machine;
+                assert!(
+                    !(machine.making && !machine.made),
+                    "a step added to view {at} is counted before its task's rows are in"
+                );
                 if let From::Before(entry) = from {
                     self.entry_named(at, *entry);
                 }
@@ -2210,11 +2227,9 @@ impl Model {
             }
             // At rest nothing waits; anywhere else a build is out, unless
             // the view starts none yet.
-            // A view whose task makes its rows again asks nothing beyond
-            // them, and isn't at rest: a later step over them is answered
-            // when they're made.
-            let made_again = machine.making && view.lost;
-            if machine.stage() == Stage::AtRest && !machine.down() && !made_again {
+            // A view whose task makes its rows, first or again, isn't at
+            // rest: a step over them is answered when they're made.
+            if machine.stage() == Stage::AtRest && !machine.down() && !machine.making {
                 assert!(
                     machine.pending().next().is_none(),
                     "at rest, view {at} has steps pending"

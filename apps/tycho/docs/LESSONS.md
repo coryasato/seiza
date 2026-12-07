@@ -944,3 +944,11 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, C5.
 No results note: Tycho records no measurements. Evidence in `PLAN.md`, C6.
 
 - **A guard on one rule of the plan is a guard on one rule.** `want` refused to start a build while a task makes the view's rows, so "nothing is built while `making`" read as true; but the plan's last rule, every row lands with nothing to build, never passes through `want`. Before a view first opens that can't be reached (the rows on screen are already every row); after a stop the rows on screen can be a step's, so `undo` to every row reached it. When a state can be entered a second way, read every exit of the rule that guards it, not the one it was written for.
+
+## M22 part C7: a step counted before its view's rows exist (2026-12-06)
+
+No results note: Tycho records no measurements. Evidence in `PLAN.md`, C7.
+
+- **The seed named one path, and the reply had three.** The model failed on the plan's rule 1; guarding it made the seed pass, and the named case written next still failed, because `say` writes a waiting step's reply from the facts and read rows not made yet as settled. The model never checked what a waiting step is said, only how it ends. A fix that makes the seed pass is where reading starts: write the visitor's view of the case (here, what the log says while it waits) before trusting it.
+- **"Being made" was two states with one flag.** A view made the first time has no count; one made again after a stop has the count it had, and the stop rule says waiting replies stay as they were. A guard on `making` alone failed seed 1710 at once, the stop rewriting a count as "Counting". The machine needed the fact it didn't hold (its task's rows were in once), not a wider guard.
+

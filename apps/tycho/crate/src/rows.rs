@@ -88,7 +88,12 @@
 //!   whose whole build falls back there too): it took the rows, and the
 //!   refusal is said as a way back refused.
 //! - **The rows a task makes are in** (`Made`): their count is the rows on
-//!   screen's from then.
+//!   screen's from then. Until then no step is answered, the first make
+//!   or one again after a stop: a step that changes no rows waits, and so
+//!   does an arrow pressed back to the order on screen, as a step during a
+//!   build does, saying "Counting the rows…" (made again, the count it
+//!   had); `Made` answers them with its count, the arrow's entry added
+//!   then (`docs/DECISIONS.md`, "Scope", 2026-12-06).
 //! - **The task making them failed** (`Unmade`): the view has no rows, and
 //!   never will. Its opening's reply is the task's, as `Made`'s is; an
 //!   arrow pressed meanwhile goes, its sort never had; a step taken
@@ -153,8 +158,9 @@
 //!   (`TryAgain`) or a step. A sort's Stop over them is the build's. Their
 //!   sort's copy refused is the cell it always was: they land unsorted,
 //!   and a step says so. While they're built again a step that changes no
-//!   rows is answered at once with the count kept, and going back to them
-//!   waits for nothing.
+//!   rows is answered at once with the count kept (where a task makes them
+//!   again, it waits for `Made`, below it), and going back to them waits
+//!   for nothing.
 //! - **A failure that leaves the rows on screen still to come** (they
 //!   lost their table with the engine: blamed as it stops, or failed while
 //!   they're built again), asking
@@ -668,6 +674,9 @@ pub struct Machine {
     /// A task makes its rows (a grouping, `duplicates`, every group's
     /// rows): after the engine stops they're made again.
     task_made: bool,
+    /// Its task's rows were in once (`Made`): made again, they keep the
+    /// count they had.
+    made: bool,
     /// The engine is gone or not yet back: nothing is built, nothing
     /// lands.
     down: bool,
@@ -729,6 +738,7 @@ impl Machine {
             next_entry: 0,
             fell: false,
             task_made: false,
+            made: false,
             down: false,
             forgot: false,
             rest: None,
@@ -1121,8 +1131,11 @@ impl Machine {
                 // The rows on screen are the task's: their count with them.
                 // Made again under rows that had a table of their own: those
                 // are still to build, their count kept.
-                if std::mem::take(&mut self.making) && !self.forgot {
-                    self.count = count;
+                if std::mem::take(&mut self.making) {
+                    self.made = true;
+                    if !self.forgot {
+                        self.count = count;
+                    }
                 }
                 self.unbuilt = self.forgot;
                 self.plan(&mut out);
@@ -1206,8 +1219,9 @@ impl Machine {
         self.logged = rows.clone();
         // Nothing waits and it changed nothing: answered at once.
         // So is one over rows being built again: their count is kept.
+        // Never while a task makes the rows: it waits for their count.
         let rebuilt = self.forgot && self.asked == self.shown && self.pending.is_empty();
-        if came == Came::Later && (self.stage() == Stage::AtRest || rebuilt) {
+        if came == Came::Later && !self.making && (self.stage() == Stage::AtRest || rebuilt) {
             out.push(Effect::Says {
                 entry,
                 said: self.on_screen(),
@@ -1507,6 +1521,11 @@ impl Machine {
             self.shown = self.asked.clone();
             self.give_up(out);
             self.drop_in_hand(out);
+            // A task still makes them: nothing is counted yet, and what
+            // waits is answered when they're made (or not).
+            if self.making {
+                return;
+            }
             // At rest nothing waits: the pending are settled as a land
             // settles them.
             self.settle(out);
@@ -2378,8 +2397,12 @@ impl Machine {
     /// not counted where they aren't the ones asked. One that came back
     /// keeps the reply it has.
     fn say(&mut self, out: &mut Vec<Effect>) {
-        // Rows that lost their table with the engine keep their count.
-        let settled = self.asked.filters == self.shown.filters && self.chosen();
+        // Rows that lost their table with the engine keep their count, as
+        // do rows a task makes again; rows it makes the first time have
+        // none until they're in.
+        let settled = self.asked.filters == self.shown.filters
+            && self.chosen()
+            && !(self.making && !self.made);
         let on_screen = self.on_screen();
         for entry in &mut self.pending {
             if entry.came == Came::Back || entry.quiet {

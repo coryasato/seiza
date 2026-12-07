@@ -1327,6 +1327,54 @@ fn a_step_taken_while_a_task_makes_the_rows_is_answered_when_it_fails() {
 }
 
 #[test]
+fn an_arrow_back_to_the_order_on_screen_while_a_task_makes_the_rows_counts_nothing() {
+    // The model test's seed 51018: a view a task makes, opened sorted; a
+    // step that changes no rows, then an arrow back to no sort, which puts
+    // the asked rows at those on screen. Before the fix the plan's first
+    // rule settled the step with a count of rows not made yet, and the
+    // task's failure then said it not counted.
+    let mut world = World::view(false, true, rows(&[], Some("t")));
+    let hide = world.step(rows(&[], Some("t")));
+    world.send(Event::Arrow {
+        sort: None,
+        pressed: true,
+    });
+    assert!(world.says(hide, Said::Counting));
+    let entries = world.log.len();
+    world.send(Event::Unmade);
+    assert!(world.says(hide, Said::Unmade));
+    // The arrow's sort goes, never had, with no entry of its own.
+    assert_eq!(world.controller, rows(&[], Some("t")));
+    assert_eq!(world.log.len(), entries);
+
+    // Made instead: the step is counted with the task's rows, and the
+    // arrow has its entry then.
+    let mut world = World::view(false, true, rows(&[], Some("t")));
+    let hide = world.step(rows(&[], Some("t")));
+    world.send(Event::Arrow {
+        sort: None,
+        pressed: true,
+    });
+    let entries = world.log.len();
+    world.send(Event::Made { count: Some(40) });
+    assert!(world.counted(hide, Some(40)));
+    assert_eq!(world.log.len(), entries + 1);
+    assert_eq!(world.controller, Rows::default());
+    assert_eq!(world.machine.stage(), Stage::AtRest);
+}
+
+#[test]
+fn a_step_that_changes_no_rows_while_a_task_makes_them_waits_for_their_count() {
+    // Opened on the rows the table already draws (a grouping's): a drag
+    // at once had said a count no task had made.
+    let mut world = World::view(false, true, Rows::default());
+    let drag = world.step(Rows::default());
+    assert!(world.says(drag, Said::Counting));
+    world.send(Event::Made { count: Some(12) });
+    assert!(world.counted(drag, Some(12)));
+}
+
+#[test]
 fn going_back_to_a_failed_views_opening_keeps_its_error() {
     // From the code review of the fix above: `duplicates` fails, the
     // visitor clears its count's filter (a step that changes the rows),
