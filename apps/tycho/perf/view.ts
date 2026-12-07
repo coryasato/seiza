@@ -13,7 +13,11 @@
 //    pinned, moved, and widened while the file loads; once it's read, the
 //    column is text and keeps its place, its width, and the pin. The view
 //    must still have the number type when the arrangement is done, or the
-//    run proves nothing and fails.
+//    run proves nothing and fails. The edge is dragged once the row count
+//    has passed the gutter's last widening (`GUTTER_SETTLED`).
+//
+// Every press waits until its point is the table's canvas (`hoverCanvas`):
+// the view is published before the page's frame leaves the first screen.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
@@ -32,6 +36,13 @@ const TIMEOUT = 60_000;
 const DRAG_MOVES = 8;
 /** How much wider a column's edge is dragged, CSS px. */
 const WIDER = 60;
+/** The CSV's row count past which its gutter keeps its width (`csvRun`). */
+const GUTTER_SETTLED = 1_000_000;
+/** The CSV's size, and its rows at 36 bytes each (`widenedCsv`). */
+const CSV_MIB = 240;
+const CSV_ROWS = Math.round((CSV_MIB * 1024 * 1024) / 36);
+// Past the gutter's next digit, the edge would move under the drag again.
+if (CSV_ROWS >= 10 * GUTTER_SETTLED) throw new Error(`the CSV's ${CSV_ROWS} rows reach the gutter's next digit at ${10 * GUTTER_SETTLED}: keep CSV_MIB under 343`);
 
 interface ColumnView {
   name: string;
@@ -144,13 +155,38 @@ const names = (v: View | null) => v?.columns.map((column) => column.name) ?? [];
 const grab = (column: { width: number; icon?: { x: number; width: number } | null }) =>
   Math.min(Math.max(column.icon ? column.icon.x + column.icon.width + 6 : 12, column.width / 2), column.width - 12);
 
+/** Moves the pointer to `at` once the page point is the table's canvas,
+ *  then waits two frames (WebKit's hover, `.claude/rules/perf-harness.md`),
+ *  so the move lands on the canvas and GPUI hovers what's pressed. The
+ *  view is published before the page's frame has left the first screen
+ *  for the open file's: a press at a header's place then lands on the top
+ *  bar's command button, and the command bar it opens covers the header
+ *  for the presses after it. Throws naming what covers the point. */
+async function hoverCanvas(page: Page, at: { x: number; y: number }): Promise<void> {
+  try {
+    await page.waitForFunction(
+      (at) => document.elementFromPoint(at.x, at.y) === document.querySelector('#table-slot canvas'),
+      at,
+      { timeout: 10_000 },
+    );
+  } catch {
+    const covering = await page.evaluate((at) => {
+      const element = document.elementFromPoint(at.x, at.y);
+      const named = element?.closest('[id],[role],[aria-label],[data-action]');
+      return element ? `${element.tagName.toLowerCase()} in ${named ? `${named.tagName.toLowerCase()}#${named.id} role=${named.getAttribute('role')} label=${named.getAttribute('aria-label')}` : 'the page'}` : 'nothing';
+    }, at);
+    throw new Error(`the point (${at.x}, ${at.y}) never became the table's canvas in 10 s: ${covering} covers it`);
+  }
+  await page.mouse.move(at.x, at.y);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
 /** A press and release at `at`, with no move: on a header, selects its
  *  column, which a drag then moves (the table's `select` with `reorder`:
  *  only a press inside the selected columns drags). Waits past the
  *  double press's 400 ms after, so the drag's press is a first. */
 async function selectAt(page: Page, at: { x: number; y: number }): Promise<void> {
-  await page.mouse.move(at.x, at.y);
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await hoverCanvas(page, at);
   await page.mouse.down();
   await page.mouse.up();
   await page.waitForTimeout(450);
@@ -158,10 +194,7 @@ async function selectAt(page: Page, at: { x: number; y: number }): Promise<void>
 
 /** A press at `from`, moved in steps to `to`, released. */
 async function drag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
-  await page.mouse.move(from.x, from.y);
-  // WebKit can deliver the press before the hover lands, and GPUI presses
-  // only what's hovered: two frames first (`.claude/rules/perf-harness.md`).
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await hoverCanvas(page, from);
   await page.mouse.down();
   for (let step = 1; step <= DRAG_MOVES; step++) {
     await page.mouse.move(from.x + ((to.x - from.x) * step) / DRAG_MOVES, from.y + ((to.y - from.y) * step) / DRAG_MOVES);
@@ -294,15 +327,15 @@ async function sampleRun(page: Page): Promise<Outcome[]> {
 }
 
 /** A CSV whose `code` column is a number on every row but the last, of
- *  `mib` MiB's worth of rows at 36 bytes each (they run longer: 240 makes
- *  298 MiB), so the widening chunk comes seconds after the first rows,
- *  past the arranging, whose header presses wait out a double press. */
-async function widenedCsv(mib: number): Promise<string> {
+ *  `rows` rows (`CSV_ROWS`: `CSV_MIB` at 36 bytes each; they run longer,
+ *  240 MiB's making 298), so the widening chunk comes seconds after the
+ *  first rows, past the arranging, whose header presses wait out a double
+ *  press. */
+async function widenedCsv(rows: number): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-view-'));
   const file = join(dir, 'widens.csv');
   const out = createWriteStream(file);
   out.write('id,code,name,value\n');
-  const rows = Math.round((mib * 1024 * 1024) / 36);
   let lines: string[] = [];
   for (let row = 0; row < rows; row++) {
     const code = row === rows - 1 ? 'X1' : String((row * 7919) % 100_000);
@@ -351,15 +384,27 @@ async function csvRun(page: Page, csv: string): Promise<Outcome[]> {
   await page.evaluate(() => (globalThis as CheckGlobal).__tychoPin!(2));
   await viewWhere(page, 'v.pinned === 2');
   await moveFirst(page, 1);
-  await viewWhere(page, "v.columns[0].name === 'code'");
+  const movedFirst = await viewWhere(page, "v.columns[0].name === 'code'");
+  if (movedFirst?.columns[0]?.name !== 'code') {
+    return [...outcomes, { what: 'code dragged first', ok: false, detail: `the view's order: ${names(movedFirst).join(', ')}` }];
+  }
+  // The gutter widens with the row count's digits, moving every column
+  // right (15 px at 1,000,000, its digit and separator): an edge aimed
+  // before then is pressed inside the header. The file's rows stay under
+  // 10,000,000 (`CSV_ROWS`), so past 1,000,000 the edge stays where it's read.
+  const settled = await viewWhere(page, `v.source.rows >= ${GUTTER_SETTLED}`, TIMEOUT);
+  if ((settled?.source.rows ?? 0) < GUTTER_SETTLED) {
+    return [...outcomes, { what: "the gutter's width settled", ok: false, detail: `${settled?.source.rows ?? 'no'} rows read in ${TIMEOUT / 1000} s, ${GUTTER_SETTLED} needed` }];
+  }
   const before = (await layout(page)).columns[0]!;
   await widen(page, 0, WIDER);
   const arranged = await viewWhere(page, 'v.columns[0].width !== undefined');
   const ingest = await page.evaluate(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest ?? null);
+  const first = arranged?.columns[0];
   outcomes.push({
     what: 'arranged before the column widened',
-    ok: arranged?.columns[0]?.type === codeType && codeType !== 'VARCHAR' && ingest === 'loading',
-    detail: `code is ${arranged?.columns[0]?.type} (${codeType} at the open), the load ${ingest}`,
+    ok: first?.name === 'code' && first.type === codeType && codeType !== 'VARCHAR' && first.width !== undefined && ingest === 'loading',
+    detail: `${first?.name} first, a ${first?.type} (code a ${codeType} at the open) at ${first?.width ?? 'its kind\'s'} px, the load ${ingest} at ${arranged?.source.rows} rows`,
   });
 
   await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest !== 'loading', undefined, { timeout: TIMEOUT });
@@ -403,7 +448,7 @@ async function inBrowser(type: BrowserType, run: (page: Page) => Promise<Outcome
   }
 }
 
-const csv = await widenedCsv(240);
+const csv = await widenedCsv(CSV_ROWS);
 let failures = 0;
 const print = (browser: string, part: string, outcome: Outcome) => {
   if (!outcome.ok) failures += 1;
