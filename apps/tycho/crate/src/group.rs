@@ -1962,6 +1962,36 @@ fn folded_columns(
             at - first
         ));
     }
+    // Every distinct count's groups' counts added up: no fewer than the
+    // distinct values its totals' read holds, each counted once a group
+    // it's in ([`Folded::distinct`]).
+    let distinct: Vec<String> = checked
+        .columns
+        .iter()
+        .enumerate()
+        .skip(first)
+        .filter(|(at, _)| {
+            matches!(
+                shown[*at],
+                Shown::Summary(Summary::Distinct(_)) | Shown::Cell(_, Summary::Distinct(_))
+            )
+        })
+        .map(|(_, column)| {
+            format!(
+                "coalesce(sum({}){}, 0)",
+                quote_identifier(&column.name),
+                within(&[kept])
+            )
+        })
+        .collect();
+    select.push(format!(
+        "CAST({} AS BIGINT) AS total_distinct",
+        if distinct.is_empty() {
+            "0".to_owned()
+        } else {
+            distinct.join(" + ")
+        }
+    ));
     select.join(", ")
 }
 
@@ -2037,16 +2067,20 @@ pub struct Folded {
     pub null_shown: bool,
     /// A total a column past the keys, none where it isn't folded.
     pub values: Vec<Option<CellValue<'static>>>,
+    /// Its distinct counts' groups' counts added up, a bound on the
+    /// distinct values the totals' read holds (0 with none): what its
+    /// estimate counts (`crate::peak::Build::Totals`).
+    pub distinct: u64,
 }
 
 impl Folded {
     /// From `result`'s first row, its columns from `from` on, `folding` a
     /// column past the keys ([`Grouping::folding`]).
     pub fn read(result: &QueryResult, from: usize, folding: &[bool]) -> Result<Self, Unreadable> {
-        if result.fields.len() < from + 4 + folding.len() {
+        if result.fields.len() < from + 5 + folding.len() {
             return Err(Unreadable(format!(
                 "totals read {} columns for {}",
-                result.fields.len().saturating_sub(from + 4),
+                result.fields.len().saturating_sub(from + 5),
                 folding.len()
             )));
         }
@@ -2062,6 +2096,7 @@ impl Folded {
                     folds.then(|| owned(TallTablePage::value(result, 0, from + 4 + at)))
                 })
                 .collect(),
+            distinct: count(result, 0, from + 4 + folding.len())?,
         })
     }
 
@@ -2074,6 +2109,7 @@ impl Folded {
             null_of: false,
             null_shown: false,
             values: vec![Some(CellValue::Text(repeated.rows.to_string().into()))],
+            distinct: 0,
         }
     }
 }
@@ -5072,6 +5108,11 @@ mod tests {
                         "name": column.name,
                         "type": column.data_type,
                         "folds": folding[at],
+                        "distinct": matches!(
+                            shown[named + at],
+                            Shown::Summary(Summary::Distinct(_))
+                                | Shown::Cell(_, Summary::Distinct(_))
+                        ),
                         "part": part,
                         "value": value,
                     })
@@ -5176,6 +5217,7 @@ mod tests {
             null_of,
             null_shown,
             values: Vec::new(),
+            distinct: 0,
         }
     }
 

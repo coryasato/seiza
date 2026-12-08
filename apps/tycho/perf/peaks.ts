@@ -19,11 +19,22 @@
 // `duplicates`', or "Show all rows"' on its view, read in the log). A view
 // that failed otherwise fails its case, with or without `--estimate`.
 //
+// A `totals` case measures the totals' read from the rows (a task of its
+// own, queued as its view's rows land or a filter in it settles): its peak
+// over the last reading before that task ran, the readings taken while it
+// ran alone, and its estimate the totals task's. DuckDB's count misses an
+// ungrouped median's and distinct count's state, so its SQL (the last the
+// app sent, logged by an init script) is sent again alone in a fresh page
+// with the file open, and the growth of DuckDB's worker's wasm heap over
+// it is printed as `heap` (the heap never shrinks, so growth is a floor:
+// memory freed before may be reused). Not where its SQL reads a stored
+// table (a filter in the view's semi join), whose keys DuckDB counts.
+//
 // Usage: node apps/tycho/perf/peaks.ts [url] [--only cases] [--every ms] [--estimate]
 
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { chromium, type Browser, type Page } from '@playwright/test';
+import { chromium, type Browser, type Page, type Worker } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
@@ -55,6 +66,7 @@ type CheckGlobal = {
   __tychoBridge?: { query(sql: string, id: number): Promise<Uint8Array> };
   __tychoView?: { source: { name: string } } | null;
   __tychoViews?: { views: { id: number; current: boolean; error?: boolean }[]; tasks: { kind: string; running: boolean; estimate?: number | null }[] };
+  __totalsSql?: string;
   __tychoWorkbench?: { status?: string | null; ingest?: string | null; rows?: number | null };
 };
 
@@ -67,6 +79,8 @@ interface Case {
   /** Refused at its admission (its estimate past what's free), so not
    *  measured: with `--estimate`, a pass only if refused. */
   refused?: true;
+  /** Measures the totals' task its build queues, not the build. */
+  totals?: true;
 }
 const CASES: Case[] = [
   { name: 'sort-x3', file: 'asteroids-x3.parquet', setup: [], build: 'sort H' },
@@ -115,6 +129,27 @@ const CASES: Case[] = [
   { name: 'duplicates-x27-wide', file: 'asteroids-x27.parquet', setup: [], build: 'duplicates full_name, pdes, class, H, a, e' },
   { name: 'rows-all-x27', file: 'asteroids-x27.parquet', setup: ['group class count'], build: 'rows all' },
   { name: 'rows-all-x27-many', file: 'asteroids-x27.parquet', setup: ['duplicates pdes'], build: 'rows all' },
+  // The totals read from the rows (`peak.rs`, `Build::Totals`): a median's
+  // and a distinct count's state over every row, few groups and many, a
+  // pivot's (its spread, no row keys), and under a filter in the view, the
+  // semi join to the kept keys.
+  { name: 'totals-x3-median', file: 'asteroids-x3.parquet', setup: [], build: 'group class count median(H)', totals: true },
+  { name: 'totals-x3-distinct', file: 'asteroids-x3.parquet', setup: [], build: 'group class count distinct(pdes)', totals: true },
+  { name: 'totals-x27-median', file: 'asteroids-x27.parquet', setup: [], build: 'group class count median(H)', totals: true },
+  { name: 'totals-x27-medians', file: 'asteroids-x27.parquet', setup: [], build: 'group class median(H) median(a) median(e)', totals: true, refused: true },
+  { name: 'totals-x27-distinct', file: 'asteroids-x27.parquet', setup: [], build: 'group class count distinct(pdes)', totals: true },
+  { name: 'totals-x27-many', file: 'asteroids-x27.parquet', setup: [], build: 'group pdes count median(H)', totals: true },
+  { name: 'totals-x27-pivot', file: 'asteroids-x27.parquet', setup: [], build: 'group class across first_obs by year median(H)', totals: true },
+  { name: 'totals-x27-semi', file: 'asteroids-x27.parquet', setup: ['group pdes count median(H)'], build: 'filter median(H) < 15', totals: true },
+  { name: 'totals-x27-semi-half', file: 'asteroids-x27.parquet', setup: ['group pdes count median(H)'], build: 'filter median(H) < 17', totals: true },
+  // A distinct count over many distinct values: `groupings.parquet`'s
+  // 30 M rows (`just tycho drop-files groupings`), 10 M and 30 M of them,
+  // as integers and as 64-character text.
+  { name: 'totals-g-distinct-10m', file: 'groupings.parquet', setup: [], build: 'group g1m_int count distinct(g10m_int)', totals: true },
+  { name: 'totals-g-distinct-30m', file: 'groupings.parquet', setup: [], build: 'group g1m_int count distinct(g30m_int)', totals: true },
+  { name: 'totals-g-distinct-30m-text', file: 'groupings.parquet', setup: [], build: 'group g1m_int count distinct(g30m_t64)', totals: true },
+  { name: 'totals-csv-median', file: 'asteroids-x6.csv', setup: [], build: 'group class count median(H)', totals: true },
+  { name: 'totals-csv-distinct', file: 'asteroids-x6.csv', setup: [], build: 'group class count distinct(pdes)', totals: true },
 ];
 
 let nextId = 700_000;
@@ -165,6 +200,77 @@ async function idle(page: Page): Promise<void> {
 }
 const f = (n: number) => n.toFixed(0).padStart(6);
 
+/** Keeps the last totals' SQL the app sends (a read with no `CREATE`, its
+ *  columns `t0`, …: `group.rs`, `Grouping::totals_sql`; not the stored or
+ *  folded reads, whose `total_of` it lacks) in `__totalsSql`. */
+function logTotalsSql(): void {
+  type Bridge = { query(sql: string, id: number, options?: unknown): Promise<Uint8Array> };
+  let bridge: Bridge | undefined;
+  Object.defineProperty(globalThis, '__tychoBridge', {
+    configurable: true,
+    get: () => bridge,
+    set(given: Bridge) {
+      const { query } = given;
+      given.query = (...args) => {
+        if (!/^\s*CREATE/i.test(args[0]) && /\bAS t0\b/.test(args[0]) && !/\bAS total_of\b/.test(args[0])) (globalThis as CheckGlobal).__totalsSql = args[0];
+        return query.apply(given, args);
+      };
+      bridge = given;
+    },
+  });
+}
+
+type WorkerGlobal = { DUCKDB_RUNTIME?: Record<string, unknown>; __peaksModule?: { HEAPU8: Uint8Array } };
+/** DuckDB's worker: the one with DuckDB-Wasm's runtime. */
+async function duckdbWorker(page: Page): Promise<Worker> {
+  for (const worker of page.workers()) {
+    if (await worker.evaluate(() => typeof (globalThis as WorkerGlobal).DUCKDB_RUNTIME === 'object').catch(() => false)) return worker;
+  }
+  throw new Error("DuckDB's worker wasn't found");
+}
+const heapBytes = (worker: Worker) => worker.evaluate(() => (globalThis as WorkerGlobal).__peaksModule?.HEAPU8.buffer.byteLength ?? null);
+
+/** How far DuckDB's worker's wasm heap grows, in MiB, over `sql` sent
+ *  alone in a fresh page with `path` open: its module is caught from the
+ *  runtime's `readFile` (each read of the file, the open's included). */
+async function heapGrowth(browser: Browser, path: string, sql: string): Promise<number> {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  try {
+    await page.goto(url.href);
+    await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+    const worker = await duckdbWorker(page);
+    await worker.evaluate(() => {
+      const g = globalThis as WorkerGlobal;
+      const runtime = g.DUCKDB_RUNTIME as { readFile: (mod: { HEAPU8: Uint8Array }, ...rest: unknown[]) => unknown };
+      const read = runtime.readFile;
+      runtime.readFile = function (mod, ...rest) {
+        g.__peaksModule ??= mod;
+        return read.call(this, mod, ...rest);
+      };
+    });
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#first [data-action=pick]')]);
+    await chooser.setFiles(path);
+    await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(path), { timeout: TIMEOUT });
+    await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest !== 'loading', null, { timeout: LONG, polling: 500 });
+    await idle(page);
+    const start = await heapBytes(worker);
+    if (start == null) throw new Error("DuckDB's module wasn't caught from a read");
+    const error = await page.evaluate(
+      ([sql, id]) =>
+        (globalThis as CheckGlobal).__tychoBridge!.query(sql as string, id as number).then(
+          () => null,
+          (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        ),
+      [sql, nextId++] as const,
+    );
+    if (error) throw new Error(`its totals' SQL failed alone: ${error.slice(0, 160)}`);
+    return ((await heapBytes(worker))! - start) / MIB;
+  } finally {
+    await context.close();
+  }
+}
+
 async function run(browser: Browser, test: Case): Promise<string | null> {
   const path = join(DROP, test.file);
   if (!existsSync(path)) {
@@ -172,6 +278,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     return null;
   }
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  if (test.totals) await context.addInitScript(logTotalsSql);
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
@@ -194,14 +301,17 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     // A setup step's notice dismissed, so the one read after is the build's.
     if (await page.$('[data-notice] [aria-label=Dismiss]')) await page.click('[data-notice] [aria-label=Dismiss]');
     const before = await both(page);
-    const readings: { at: number; counted: number; tables: number }[] = [];
+    const readings: { at: number; counted: number; tables: number; totals: boolean }[] = [];
+    const totalsRunning = () =>
+      page.evaluate(() => (globalThis as CheckGlobal).__tychoViews?.tasks.some((task) => task.kind === 'totals' && task.running) ?? false);
     let polling = true;
     const start = Date.now();
     const poller = (async () => {
       while (polling) {
         const sent = Date.now();
+        const totals = test.totals ? await totalsRunning().catch(() => false) : false;
         const reading = await both(page).catch(() => null);
-        if (reading) readings.push({ at: (Date.now() - start) / 1000, ...reading });
+        if (reading) readings.push({ at: (Date.now() - start) / 1000, ...reading, totals: totals && (!test.totals || (await totalsRunning().catch(() => false))) });
         const wait = every - (Date.now() - sent);
         if (wait > 0) await new Promise((done) => setTimeout(done, wait));
       }
@@ -210,15 +320,16 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     // The largest estimate its task carries while it runs: a pivot's is
     // the grouping's reserve while its values are read, then its cells'.
     if (estimate) {
-      await page.evaluate(() => {
+      await page.evaluate((totals) => {
         const g = globalThis as CheckGlobal & { __peaksEstimate?: number | null; __peaksTimer?: number };
         g.__peaksEstimate = null;
         g.__peaksTimer = setInterval(() => {
           for (const task of g.__tychoViews?.tasks ?? []) {
+            if (totals && task.kind !== 'totals') continue;
             if (task.estimate != null) g.__peaksEstimate = Math.max(g.__peaksEstimate ?? 0, task.estimate);
           }
         }, 20) as unknown as number;
-      });
+      }, !!test.totals);
     }
     await command(page, test.build);
     if (estimate) {
@@ -238,10 +349,26 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     polling = false;
     await poller;
     const after = await both(page);
-    const peak = Math.max(before.counted, ...readings.map((reading) => reading.counted));
-    const peakTables = Math.max(before.tables, ...readings.map((reading) => reading.tables));
-    const kept = after.tables - before.tables;
-    const over = peak - before.counted;
+    // A totals case: its task's readings alone, over the last before it.
+    let base = before;
+    let measured = readings;
+    let heap: number | null = null;
+    if (test.totals) {
+      const first = readings.findIndex((reading) => reading.totals);
+      // One refused at its turn runs nothing to read.
+      if (first < 0 && !test.refused) throw new Error('no reading landed while its totals task ran (lower --every?)');
+      base = first > 0 ? readings[first - 1]! : before;
+      measured = readings.filter((reading) => reading.totals);
+      const sql = test.refused ? null : await page.evaluate(() => (globalThis as CheckGlobal).__totalsSql ?? null);
+      if (!sql && !test.refused) throw new Error("its totals' SQL wasn't sent");
+      // A CSV's tables are its chunks, cut anew in each page: its SQL
+      // names tables another page doesn't have.
+      if (sql && !sql.includes('tycho_view.') && !sql.includes('tycho_csv.')) heap = await heapGrowth(browser, path, sql);
+    }
+    const peak = Math.max(base.counted, ...measured.map((reading) => reading.counted));
+    const peakTables = Math.max(base.tables, ...measured.map((reading) => reading.tables));
+    const kept = test.totals ? 0 : after.tables - before.tables;
+    const over = peak - base.counted;
     let notice = await page.evaluate(() => document.querySelector('[data-notice-text]')?.textContent ?? '');
     // A grouping's, `duplicates`', or "Show all rows"' refusal is said on
     // its view (its `error`, its words in the log's entry), not the notice.
@@ -252,8 +379,9 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
       notice = `the view failed: ${entries.findLast((entry) => entry.includes(FREE_SOME)) ?? entries.at(-1) ?? ''}`;
     }
     const line =
-      `${test.name.padEnd(20)} ${rows.slice(0, 34).padEnd(34)} ${f(before.counted)} ${f(peak)} ${f(over)} ${f(peakTables - before.tables)} ${f(kept)} ${(over / Math.max(kept, 1)).toFixed(1).padStart(6)} ${String(readings.length).padStart(4)} ${took.toFixed(1).padStart(6)}` +
-      (estimated != null ? ` ${f(estimated / MIB)}${over > estimated / MIB ? ' OVER' : ''}` : '') +
+      `${test.name.padEnd(20)} ${rows.slice(0, 34).padEnd(34)} ${f(base.counted)} ${f(peak)} ${f(over)} ${f(peakTables - base.tables)} ${f(kept)} ${(over / Math.max(kept, 1)).toFixed(1).padStart(6)} ${String(measured.length).padStart(4)} ${took.toFixed(1).padStart(6)}` +
+      (estimated != null ? ` ${f(estimated / MIB)}${Math.max(over, heap ?? 0) > estimated / MIB ? ' OVER' : ''}` : '') +
+      (heap != null ? `  heap +${heap.toFixed(0)} MiB` : '') +
       (notice ? `  notice: ${notice.slice(0, 120)}` : '') +
       (errors.length ? `  errors: ${errors[0]!.slice(0, 120)}` : '');
     console.log(line);
@@ -266,7 +394,8 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     }
     if (!refused && notice.startsWith('the view failed')) return `${test.name}: ${notice.slice(0, 200)}`;
     if (estimate && !refused && estimated == null) return `${test.name}: no estimate read from its task`;
-    return estimated != null && over > estimated / MIB ? `${test.name}: peak ${over.toFixed(0)} MiB over its estimate of ${(estimated / MIB).toFixed(0)}` : null;
+    const worst = Math.max(over, heap ?? 0);
+    return estimated != null && worst > estimated / MIB ? `${test.name}: peak ${worst.toFixed(0)} MiB over its estimate of ${(estimated / MIB).toFixed(0)}` : null;
   } finally {
     await context.close();
   }

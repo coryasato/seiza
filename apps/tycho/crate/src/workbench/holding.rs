@@ -295,10 +295,11 @@ impl Workbench {
         start: u64,
         cx: &mut Context<Self>,
     ) {
-        if !self.running_task(id) {
+        self.holding.so_far = None;
+        // A read that keeps nothing (the totals') has no "so far" to say.
+        if !self.running_task(id) || !self.tasks.get(id).is_some_and(|task| task.kind.stores()) {
             return;
         }
-        self.holding.so_far = None;
         self.holding.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;

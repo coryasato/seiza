@@ -98,16 +98,32 @@ const GROUP_ROW_COLUMN: u64 = 56;
 const PIVOT_CELL: u64 = 24;
 
 /// The totals read from the rows (`crate::totals`), a key the semi join
-/// keeps: measured at 45 MiB over 783,762 kept keys on ×27
-/// (`perf/totals.ts`, DuckDB's own count), so 64 bytes. **Provisional:** a
-/// median's and a distinct count's state, which DuckDB's count doesn't
-/// see, are measured with `perf/peaks.ts` before this closes; until then
-/// a distinct count is estimated as a grouping of its column and a median
-/// at [`TOTALS_MEDIAN_ROW`] a row.
+/// keeps (the stored table's groups, an upper bound on those a filter
+/// keeps): measured at 45 MiB over 783,762 kept keys on ×27
+/// (`perf/totals.ts`) and 7 to 25 MiB over 83,826 and more
+/// (`perf/peaks.ts`, DuckDB's own count), so 64 bytes.
 const TOTALS_KEY: u64 = 64;
-/// A median's state a row it reads, provisional (above): a value and its
-/// slot.
-const TOTALS_MEDIAN_ROW: u64 = 16;
+
+/// A median's state over every row it reads, which DuckDB's count
+/// doesn't see: measured as the growth of DuckDB's worker's heap over its
+/// read alone (`perf/peaks.ts`' `heap`, a floor), 25.3 bytes a row over
+/// ×27's 42 M rows (1,011 MiB), 26.5 over ×3's 4.7 M, 21.6 over the 1 GB
+/// CSV's 9.4 M, 26.7 a median with three over ×27 (3,231 MiB), and 22 a
+/// pivot's (886 MiB), so 32. Three over ×27 are refused at their turn.
+const TOTALS_MEDIAN_ROW: u64 = 32;
+
+/// A distinct count's state, fixed a count and a distinct value it holds:
+/// its values are bounded by its groups' distinct counts added up (the
+/// stored table's, `crate::group::Folded::distinct`). Measured with
+/// DuckDB's count, its heap alike: 1.57 M short texts at 80 to 81 MiB on
+/// ×3 and ×27, 10 M and 30 M integers at 282 and 945 MiB (heap 1,009) on
+/// `groupings.parquet`, so 64 MiB and 64 bytes a value; on the 1 GB CSV,
+/// whose text is cast from its chunks' tables, 1.57 M at 254 and 316 MiB,
+/// so 256 bytes a value there. A long text's (past 12 characters, held
+/// apart) isn't measured: its grouping ran out of memory first.
+const TOTALS_DISTINCT_FIXED: u64 = 64 * MIB;
+const TOTALS_DISTINCT_VALUE: u64 = 64;
+const TOTALS_DISTINCT_CSV_VALUE: u64 = 256;
 
 /// The words a refusal for memory ends with, which the notice's "What it
 /// holds" goes with.
@@ -136,11 +152,14 @@ pub enum Build {
     Group { rows: u64, columns: u64, cells: u64 },
     /// A grouped view's totals read from `rows` rows: through a semi join
     /// to `kept` groups where a filter keeps some (0 with none), with
-    /// `distinct` distinct counts and `medians` medians among them.
+    /// `distinct` distinct counts holding at most `values` distinct
+    /// values (of a CSV's tables where `csv`), and `medians` medians.
     Totals {
         rows: u64,
         kept: u64,
         distinct: u64,
+        values: u64,
+        csv: bool,
         medians: u64,
     },
 }
@@ -199,16 +218,18 @@ impl Build {
                 rows,
                 kept,
                 distinct,
+                values,
+                csv,
                 medians,
             } => {
-                let grouping = Build::Group {
-                    rows,
-                    columns: 1,
-                    cells: 0,
-                }
-                .estimate();
+                let value = if csv {
+                    TOTALS_DISTINCT_CSV_VALUE
+                } else {
+                    TOTALS_DISTINCT_VALUE
+                };
                 kept.saturating_mul(TOTALS_KEY)
-                    .saturating_add(distinct.saturating_mul(grouping))
+                    .saturating_add(distinct.saturating_mul(TOTALS_DISTINCT_FIXED))
+                    .saturating_add(values.saturating_mul(value))
                     .saturating_add(medians.saturating_mul(rows.saturating_mul(TOTALS_MEDIAN_ROW)))
             }
         }
@@ -499,6 +520,54 @@ mod tests {
         assert!(refusal(0, peak(keys * 26) * MIB).is_none());
         // A few row keys cost a grouping's reserve; no cells, a grouping's.
         assert_eq!(peak(13 * 26), peak(0));
+    }
+
+    #[test]
+    fn a_totals_estimate_is_over_its_measured_peak() {
+        let peak = |rows: u64, kept: u64, medians: u64| {
+            Build::Totals {
+                rows,
+                kept,
+                distinct: 0,
+                values: 0,
+                csv: false,
+                medians,
+            }
+            .estimate()
+                / MIB
+        };
+        let distinct = |rows: u64, values: u64, csv: bool| {
+            Build::Totals {
+                rows,
+                kept: 0,
+                distinct: 1,
+                values,
+                csv,
+                medians: 0,
+            }
+            .estimate()
+                / MIB
+        };
+        // Measured (`perf/peaks.ts`): a median's heap over ×3, ×27, and
+        // the CSV; three over ×27.
+        assert!(peak(4_702_569, 0, 1) > 119);
+        assert!(peak(42_323_121, 0, 1) > 1011);
+        assert!(peak(9_405_186, 0, 1) > 194);
+        assert!(peak(42_323_121, 0, 3) > 3231);
+        // A distinct count by its values: 1.57 M over ×27 and the CSV, 10 M
+        // and 30 M integers.
+        assert!(distinct(42_323_121, 1_567_523, false) > 81);
+        assert!(distinct(9_405_186, 1_567_523, true) > 316);
+        assert!(distinct(30_000_000, 10_000_000, false) > 282);
+        assert!(distinct(30_000_000, 30_000_000, false) > 1009);
+        // Thirty million fit at their turn; its rows alone don't decide it.
+        assert!(refusal(0, distinct(30_000_000, 30_000_000, false) * MIB).is_none());
+        assert_eq!(distinct(42_323_121, 0, false), distinct(100, 0, false));
+        // The semi join's keys: 45 MiB over 783,762 kept.
+        assert!(peak(42_323_121, 783_762, 0) > 45);
+        // One median over ×27 fits; three are refused at their turn.
+        assert!(refusal(0, peak(42_323_121, 1_567_523, 1) * MIB).is_none());
+        assert!(refusal(0, peak(42_323_121, 0, 3) * MIB).is_some());
     }
 
     #[test]

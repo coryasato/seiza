@@ -502,7 +502,7 @@ interface TotalsCase {
   from: number;
   rows: string;
   all_rows: string | null;
-  columns: { name: string; type: string; folds: boolean; part: string; value: string | null }[];
+  columns: { name: string; type: string; folds: boolean; distinct: boolean; part: string; value: string | null }[];
   filtered: boolean;
 }
 
@@ -563,6 +563,12 @@ async function checkTotals(test: TotalsCase): Promise<string[]> {
     if (column.folds && !alike(fromFolded, fromRows, double)) wrong.push(`${column.name}, folded: ${fromFolded}, from the rows ${fromRows}`);
     if (!column.folds && fromFolded !== null) wrong.push(`${column.name} doesn't fold and its folded read is ${fromFolded}`);
   });
+  // The folded read's bound on the distinct values the read from the rows
+  // holds (its estimate's): no fewer than its distinct counts there.
+  const bound = Number(folded[test.from + 4 + test.columns.length]);
+  const held = test.columns.reduce((sum, column, at) => sum + (column.distinct ? Number(plain(rows[at]) ?? 0) : 0), 0);
+  if (!(bound >= held)) wrong.push(`the distinct values' bound is ${bound}, under the ${held} the rows' read holds`);
+  if (!test.columns.some((column) => column.distinct) && bound !== 0) wrong.push(`no distinct count, and a bound of ${bound}`);
   // The semi join's rows are "Show all rows"' rows.
   if (test.all_rows !== null) {
     const all = await count(test.all_rows);

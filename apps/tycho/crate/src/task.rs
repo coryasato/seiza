@@ -72,6 +72,12 @@ impl Kind {
     pub fn holds_turn(self) -> bool {
         self.engine_built() || self == Kind::Totals
     }
+    /// Whether it keeps a table in DuckDB: all but the totals' read,
+    /// which "What DuckDB holds" counts nothing for, not even what it
+    /// takes while it runs (`docs/DECISIONS.md`, "Scope", 2026-12-07).
+    pub fn stores(self) -> bool {
+        self != Kind::Totals
+    }
 }
 
 /// A task in the queue.
@@ -692,6 +698,53 @@ mod tests {
                 .collect::<Vec<_>>(),
             [third]
         );
+    }
+
+    #[test]
+    fn a_totals_read_queued_for_a_parked_view_runs_at_its_turn_and_stores_nothing() {
+        let mut tasks = Tasks::default();
+        // View 1's totals queued behind view 1's sort; the visitor then
+        // switches to view 2 (the queue knows no park) and sorts it.
+        let (sort, _) = tasks.add(
+            Kind::Sort,
+            1,
+            "Sorting by H".into(),
+            "the sort by H".into(),
+            Some(10),
+            0,
+        );
+        let (totals, _) = tasks.add(
+            Kind::Totals,
+            1,
+            "Totals of by country".into(),
+            "the totals of by country".into(),
+            Some(10),
+            0,
+        );
+        let (other, _) = tasks.add(
+            Kind::Sort,
+            2,
+            "Sorting by a".into(),
+            "the sort by a".into(),
+            Some(10),
+            0,
+        );
+        assert_eq!(tasks.start_next(0.0), Some(sort));
+        assert!(tasks.remove(sort).is_some());
+        assert_eq!(tasks.start_next(1.0), Some(totals), "parked, it runs on");
+        assert!(tasks.remove(totals).is_some());
+        assert_eq!(tasks.start_next(2.0), Some(other));
+        // What DuckDB holds counts every build's table but the totals'.
+        assert!(!Kind::Totals.stores());
+        for kind in [
+            Kind::Group,
+            Kind::AllRows,
+            Kind::Duplicates,
+            Kind::Sort,
+            Kind::Filter,
+        ] {
+            assert!(kind.stores(), "{kind:?}");
+        }
     }
 
     #[test]

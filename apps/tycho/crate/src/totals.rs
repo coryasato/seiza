@@ -203,6 +203,13 @@ impl Totals {
         self.made.as_ref().map_or(0, |made| made.base.of)
     }
 
+    /// Its distinct counts' groups' counts added up with no filter: a
+    /// bound on the distinct values any read of its rows holds
+    /// (`Folded::distinct`; a filter keeps fewer).
+    pub fn distinct(&self) -> u64 {
+        self.made.as_ref().map_or(0, |made| made.base.distinct)
+    }
+
     pub fn rows(&self) -> &FromRows {
         &self.rows
     }
@@ -374,6 +381,7 @@ mod tests {
             null_of: false,
             null_shown: false,
             values: values.into_iter().map(|value| value.map(text)).collect(),
+            distinct: 0,
         }
     }
 

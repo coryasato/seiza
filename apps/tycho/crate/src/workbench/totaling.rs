@@ -134,14 +134,12 @@ impl Workbench {
         };
         let grouping = totals.grouping().clone();
         let effects = totals.event(event);
+        // The row is drawn after the reads: one that can't be sent answers
+        // at once, and its row ("Not read") is the latest.
+        let mut footer = false;
         for effect in effects {
             match effect {
-                Effect::Footer(row) => {
-                    if let Some((table, _)) = self.view_parts(view) {
-                        let table = table.clone();
-                        table.update(cx, |table, cx| table.set_footer(Some(row), cx));
-                    }
-                }
+                Effect::Footer(_) => footer = true,
                 Effect::ReadFolded { asked, own, typed } => {
                     self.read_folded(view, asked, &own, &typed, &grouping, cx);
                 }
@@ -149,6 +147,13 @@ impl Workbench {
                     self.queue_totals(view, asked, &kept, rows, &grouping, cx);
                 }
             }
+        }
+        if footer
+            && let Some(row) = self.totals_of(view).and_then(Totals::footer)
+            && let Some((table, _)) = self.view_parts(view)
+        {
+            let table = table.clone();
+            table.update(cx, |table, cx| table.set_footer(Some(row), cx));
         }
     }
 
@@ -231,6 +236,8 @@ impl Workbench {
             rows,
             kept: if kept_table.is_some() { groups } else { 0 },
             distinct: counted(|summary| matches!(summary, Summary::Distinct(_))),
+            values: self.totals_of(view).map_or(0, Totals::distinct),
+            csv: matches!(source, crate::table::Source::Csv(_)),
             medians: counted(|summary| matches!(summary, Summary::Median(_))),
         };
         self.cancel_totals_of(view);
@@ -259,17 +266,22 @@ impl Workbench {
         if matches!(outcome, Err(Totaled::Failed(_))) && self.engine_went_down(cx) {
             return;
         }
+        // One the visitor stopped says nothing of how it ended: its cells
+        // say "Stopped" already (a Stop while it's admitted leaves its ask).
+        let stopped = self.tasks.get(id).is_some_and(|task| task.stopping);
         self.task_ended(id, cx);
-        let latest = self
-            .totals_of(view)
-            .and_then(Totals::asked)
-            .is_some_and(|latest| latest == asked);
+        let latest = !stopped
+            && self
+                .totals_of(view)
+                .and_then(Totals::asked)
+                .is_some_and(|latest| latest == asked);
         let event = match outcome {
             Ok(values) => Event::RowsRead { asked, values },
             Err(Totaled::Stopped) => Event::RowsStopped { asked },
             Err(Totaled::Refused(why)) => {
                 if latest {
-                    self.rows_notice(why, Some(view));
+                    let why = super::refusal_words(&why);
+                    self.rows_notice(format!("Couldn't read the totals: {why}."), Some(view));
                 }
                 Event::RowsRefused { asked }
             }
