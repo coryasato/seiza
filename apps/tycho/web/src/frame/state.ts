@@ -448,6 +448,39 @@ export interface FrameState {
   reopen: 'pick' | 'fetch' | null;
   /** The Engine tab's "Restart DuckDB"; null with no file open. */
   restart: Restart | null;
+  /** The shown grouped view's totals row, a cell a column of its table by
+   *  index (`crate/src/totals.rs`, `Written`), which `totals.tsx` draws
+   *  under the canvas; null for a view of rows or before its totals are in. */
+  totals: TotalCell[] | null;
+}
+
+/** A cell of the totals row, written as the table writes its cells, a
+ *  float fitted to its cell's width (`crate/src/totals.rs`, `written`). */
+export interface TotalCell {
+  text: string;
+  /** A float's exact value: its tooltip where it's rounded or cut. */
+  exact?: string;
+  /** `text` rounds `exact`. */
+  rounded: boolean;
+  /** At its column's right: a number column's. */
+  end: boolean;
+  /** "Stopped", "Not read", and NULL, muted as a NULL is. */
+  muted: boolean;
+}
+
+/** Where the shown table's columns are (`crate/src/frame.rs`, `Footing`),
+ *  for the totals row: in CSS px from the canvas's left. */
+export interface Footing {
+  /** The cells' left edge, right of the row numbers. */
+  left: number;
+  /** The cells area's width, less the vertical scrollbar. */
+  cellsWidth: number;
+  rowHeight: number;
+  /** The places that don't scroll. */
+  pinned: number;
+  /** Each shown column in drawn order: its index, its left edge in the
+   *  scrolled content, and its width. */
+  columns: { index: number; x: number; width: number }[];
 }
 
 /** "Restart DuckDB" (`crate/src/frame.rs`, `RestartView`): what it asks
@@ -587,6 +620,7 @@ export const INITIAL: FrameState = {
   recovery: null,
   reopen: null,
   restart: null,
+  totals: null,
 };
 
 let state = INITIAL;
@@ -617,12 +651,43 @@ export const frameSink = {
     document.documentElement.toggleAttribute('data-file', next.file !== null);
     // The first screen's ghost of a table steps aside for the panel.
     document.documentElement.toggleAttribute('data-panel', next.panel);
+    // The canvas ends a row higher, over the totals row (`totals.tsx`).
+    document.documentElement.toggleAttribute('data-totals', next.totals !== null);
     for (const listener of listeners) listener();
   },
   press(press: TablePress): void {
     for (const listener of pressListeners) listener(press);
   },
+  footing(next: Footing | null): void {
+    footing = next;
+    if (next) document.documentElement.style.setProperty('--totals-height', `${next.rowHeight}px`);
+    for (const listener of footingListeners) listener();
+  },
+  scrolled(x: number): void {
+    scrollX = x;
+    for (const listener of scrollListeners) listener(x);
+  },
 };
+
+let footing: Footing | null = null;
+let scrollX = 0;
+const footingListeners = new Set<() => void>();
+const scrollListeners = new Set<(x: number) => void>();
+
+export const getFooting = (): Footing | null => footing;
+export const getScrollX = (): number => scrollX;
+
+export function subscribeFooting(listener: () => void): () => void {
+  footingListeners.add(listener);
+  return () => footingListeners.delete(listener);
+}
+
+/** The shown table's sideways scroll, every frame it moves: heard apart
+ *  from React, so the totals row follows it without a render. */
+export function subscribeScroll(listener: (x: number) => void): () => void {
+  scrollListeners.add(listener);
+  return () => scrollListeners.delete(listener);
+}
 
 const pressListeners = new Set<(press: TablePress) => void>();
 

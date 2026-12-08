@@ -85,6 +85,76 @@ pub struct FrameView {
     /// The Engine tab's "Restart DuckDB" (`web/src/frame/state.ts`,
     /// `Restart`); none with no file open.
     pub restart: Option<RestartView>,
+    /// The shown grouped view's totals row, a cell a column of its table
+    /// by index (`crate::totals::written`), which the page draws under the
+    /// canvas; none for a view of rows, or before its totals are in.
+    pub totals: Option<std::rc::Rc<[crate::totals::Written]>>,
+}
+
+/// Where the shown table's columns are, for the totals row the page draws
+/// under it: from the table's layout probe, sent apart from the frame
+/// (`web::footing`) as it changes, its sideways scroll alone each frame it
+/// moves (`web::scrolled`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Footing {
+    /// The cells' left edge, right of the row numbers, from the canvas's.
+    pub left: f32,
+    /// The cells area's width, less the vertical scrollbar.
+    pub cells_width: f32,
+    pub row_height: f32,
+    /// The shown columns that don't scroll, the first of `columns`.
+    pub pinned: usize,
+    /// Each shown column in drawn order.
+    pub columns: Vec<FootingColumn>,
+    /// Each character a format writes and its advance in the cells' font:
+    /// what a float's fit measures (`crate::totals::Fit`), the page's no
+    /// business.
+    #[serde(skip)]
+    pub advances: Vec<(char, f32)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FootingColumn {
+    /// Its index in the table's columns: the row's cell it draws.
+    pub index: usize,
+    /// Its left edge in the scrolled content, from the cells' left.
+    pub x: f32,
+    pub width: f32,
+    /// The characters a float may take at the automatic digits.
+    #[serde(skip)]
+    pub budget: usize,
+}
+
+impl Footing {
+    /// The table's `layout`, its hidden columns left out.
+    pub fn of(layout: &seiza_tall_table::TallTableLayout) -> Self {
+        Self {
+            left: layout.left,
+            cells_width: layout.cells_width,
+            row_height: layout.row_height,
+            // The pin counts places, a hidden column's among them; the
+            // page's columns are the shown ones.
+            pinned: layout
+                .columns
+                .iter()
+                .take(layout.pinned)
+                .filter(|column| !column.hidden)
+                .count(),
+            columns: layout
+                .columns
+                .iter()
+                .filter(|column| !column.hidden)
+                .map(|column| FootingColumn {
+                    index: column.index,
+                    x: column.x,
+                    width: column.width,
+                    budget: column.budget,
+                })
+                .collect(),
+            advances: layout.advances.clone(),
+        }
+    }
 }
 
 /// The Engine tab's "Restart DuckDB": what it asks, once in place, and
@@ -668,7 +738,7 @@ pub fn facts(summary: &FileSummary, shown: Option<u64>) -> String {
 }
 
 #[cfg(target_family = "wasm")]
-pub use web::{Frame, connect, copy_outcome, press, publish};
+pub use web::{Frame, connect, copy_outcome, footing, press, publish, scrolled};
 
 #[cfg(target_family = "wasm")]
 mod web {
@@ -693,6 +763,13 @@ mod web {
         /// Takes a press in the table the page answers.
         #[wasm_bindgen(method)]
         fn press(this: &Frame, press: &JsValue);
+        /// Takes where the shown table's columns are, for the totals row
+        /// (null with no table laid out).
+        #[wasm_bindgen(method)]
+        fn footing(this: &Frame, footing: &JsValue);
+        /// Takes the shown table's sideways scroll.
+        #[wasm_bindgen(method)]
+        fn scrolled(this: &Frame, x: f64);
     }
 
     /// One of the page's calls, run with the window and the app: never
@@ -880,6 +957,24 @@ mod web {
         }));
     }
 
+    /// Sends where the shown table's columns are to the page.
+    pub fn footing(footing: Option<&super::Footing>) {
+        SINK.with_borrow(|sink| {
+            if let Some(sink) = sink {
+                sink.footing(&footing.map_or(JsValue::NULL, json));
+            }
+        });
+    }
+
+    /// Sends the shown table's sideways scroll to the page.
+    pub fn scrolled(x: f32) {
+        SINK.with_borrow(|sink| {
+            if let Some(sink) = sink {
+                sink.scrolled(f64::from(x));
+            }
+        });
+    }
+
     /// Sends a press in the table to the page.
     pub fn press(press: &super::Press) {
         SINK.with_borrow(|sink| {
@@ -959,6 +1054,12 @@ mod web {
             ),
             ("reopen", text(view.reopen)),
             ("restart", view.restart.as_ref().map_or(JsValue::NULL, json)),
+            (
+                "totals",
+                view.totals
+                    .as_ref()
+                    .map_or(JsValue::NULL, |totals| json(&totals.as_ref())),
+            ),
         ])
     }
 

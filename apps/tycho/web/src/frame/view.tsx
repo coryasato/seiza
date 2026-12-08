@@ -27,6 +27,7 @@ import { GroupEditor } from './group.tsx';
 import { Toolbar } from './toolbar.tsx';
 import { getState, INITIAL, subscribe, type FrameState, type Line } from './state.ts';
 import { TaskHaze, TaskNews, TasksButton, useShownTasks } from './tasks.tsx';
+import { TotalsRow } from './totals.tsx';
 import { TopBarViews } from './views.tsx';
 
 /** The app's state; the prerendered page's while hydrating. */
@@ -303,6 +304,7 @@ export function Frame() {
       <Toolbar state={state} />
       <PhoneLine state={state} />
       <FirstScreen state={state} />
+      <TotalsRow state={state} />
       <TaskHaze state={state} />
       <Notice state={state} />
       <ColumnsPanel state={state} />

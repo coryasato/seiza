@@ -470,6 +470,9 @@ pub struct TableCalls {
     /// ([`Controller::sql_columns`]): what a table made from these calls
     /// asks DuckDB for a column by, never a column's label.
     pub sql: Vec<String>,
+    /// A grouped view's: the page draws its totals row under the table,
+    /// laid out from the table's layout and scroll (its probes on).
+    pub totals: bool,
 }
 
 impl TableCalls {
@@ -1187,7 +1190,13 @@ impl Controller {
                 .iter()
                 .map(|info| info.name.clone())
                 .collect(),
+            totals: matches!(self.of, Some(Of::Grouping(_))),
         }
+    }
+
+    /// Column `index`'s format, none for the automatic.
+    pub fn format_of(&self, index: usize) -> Option<&Format> {
+        self.formats.get(index)?.as_ref()
     }
 
     /// What the table reported, taken into the view: a width (`resize`),

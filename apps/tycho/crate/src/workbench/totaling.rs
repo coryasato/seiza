@@ -2,9 +2,9 @@
 //! (`crate::totals`, held in the view's slot) events and carries out what
 //! it answers: the folded read of the stored table under a filter typed in
 //! the view (no task: it reads no rows), the totals' task from the rows
-//! (`task::Kind::Totals`, queued in `super::tasks`), and the table's
-//! footer, which the table keeps across a sort, a move, a hide, a resize,
-//! and a park.
+//! (`task::Kind::Totals`, queued in `super::tasks`), and the row the page
+//! draws under the table (`totals_written`, in the frame; laid out from
+//! the table's layout and scroll, `Workbench::footing_event`).
 
 use gpui_kit::*;
 
@@ -13,7 +13,7 @@ use super::{Load, Workbench};
 use crate::filter::{Filter, Filters, Op, Value, Values};
 use crate::group::{Folded, Summary};
 use crate::task::{Kind, TaskId};
-use crate::totals::{Asked, Effect, Event, Totals};
+use crate::totals::{Asked, Effect, Event, Totals, Written, written};
 use crate::view::Of;
 use crate::views::ViewId;
 
@@ -134,8 +134,6 @@ impl Workbench {
         };
         let grouping = totals.grouping().clone();
         let effects = totals.event(event);
-        // The row is drawn after the reads: one that can't be sent answers
-        // at once, and its row ("Not read") is the latest.
         let mut footer = false;
         for effect in effects {
             match effect {
@@ -148,13 +146,54 @@ impl Workbench {
                 }
             }
         }
-        if footer
-            && let Some(row) = self.totals_of(view).and_then(Totals::footer)
-            && let Some((table, _)) = self.view_parts(view)
-        {
-            let table = table.clone();
-            table.update(cx, |table, cx| table.set_footer(Some(row), cx));
+        // The page draws the row from the frame (`totals_written`).
+        if footer {
+            cx.notify();
         }
+    }
+
+    /// The shown view's totals row as the page draws it, a cell a column
+    /// of its table by index; none for a view of rows or before its
+    /// totals are in.
+    pub(super) fn totals_written(&self, cx: &App) -> Option<std::rc::Rc<[Written]>> {
+        let Load::Open {
+            table, view, views, ..
+        } = &self.load
+        else {
+            return None;
+        };
+        let totals = views.shown().payload.totals.as_ref()?;
+        let row = totals.row()?;
+        let keys = totals.grouping().keys.len();
+        let columns = table.read(cx).columns();
+        let footing = self.shown_footing();
+        // A float's cell's room and budget, as the table fits its cells.
+        let fit = |index: usize| {
+            let footing = footing?;
+            let column = footing
+                .columns
+                .iter()
+                .find(|column| column.index == index)?;
+            Some(crate::totals::Fit {
+                room: column.width - crate::totals::CELL_PADDING - 1.0,
+                budget: column.budget,
+                advances: &footing.advances,
+            })
+        };
+        Some(
+            row.iter()
+                .enumerate()
+                .map(|(index, total)| {
+                    // A key's cell holds words, at its left whatever its
+                    // kind ("Not read" too).
+                    let kind = columns
+                        .get(index)
+                        .filter(|_| index >= keys)
+                        .map_or(seiza_tall_table::ColumnKind::Text, |column| column.kind());
+                    written(total, kind, view.format_of(index), fit(index))
+                })
+                .collect(),
+        )
     }
 
     /// Reads view `view`'s folded totals under `own` and `typed`, of the

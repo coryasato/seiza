@@ -112,6 +112,14 @@
   position: absolute;
   inset: 0;
 }
+/* A grouped view's totals row under the table (`frame/totals.tsx`): the
+   canvas ends a row higher, and the notice stands over the row. */
+[data-file][data-totals] #table-slot > canvas {
+  bottom: var(--totals-height, 30px);
+}
+[data-file][data-totals] [data-notice] {
+  translate: 0 calc(-1 * var(--totals-height, 30px));
+}
 
 /* A file open: the table in place of the first screen. */
 [data-file] #first {

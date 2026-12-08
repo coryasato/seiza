@@ -591,6 +591,14 @@ pub struct Workbench {
     focus_handle: FocusHandle,
     /// What the page's frame was last sent (`crate::frame::publish`).
     shown_frame: Option<FrameView>,
+    /// Each grouped view's table's layout and sideways scroll as it last
+    /// reported them, for the totals row the page draws under the shown
+    /// one ([`Workbench::footing_event`]); and the table they were last
+    /// sent for.
+    #[cfg(target_family = "wasm")]
+    footings: std::collections::HashMap<EntityId, Footed>,
+    #[cfg(target_family = "wasm")]
+    footing_sent: Option<EntityId>,
     /// The frame's column list, built only when the view it was built
     /// from changes ([`Workbench::refresh_columns`]): the frame is compared
     /// every render, and a shared list compares by pointer first.
@@ -791,6 +799,10 @@ impl Workbench {
 
             focus_handle: cx.focus_handle(),
             shown_frame: None,
+            #[cfg(target_family = "wasm")]
+            footings: Default::default(),
+            #[cfg(target_family = "wasm")]
+            footing_sent: None,
             columns: Rc::from([]),
             columns_of: None,
             shown_view: None,
@@ -1672,6 +1684,8 @@ impl Workbench {
             // Only the table on screen: a replaced one's late report would
             // overwrite the probes, and the shown one sends them only when
             // they change.
+            #[cfg(target_family = "wasm")]
+            this.footing_event(&table, event, current, cx);
             if current {
                 crate::table::publish(event);
                 if let TallTableEvent::Scrollbar { track, .. } = event
@@ -2679,6 +2693,10 @@ impl Workbench {
             #[cfg(not(target_family = "wasm"))]
             holds: Default::default(),
             tasks: self.tasks.written(),
+            #[cfg(target_family = "wasm")]
+            totals: self.totals_written(cx),
+            #[cfg(not(target_family = "wasm"))]
+            totals: None,
         }
     }
 
@@ -3807,6 +3825,8 @@ impl Workbench {
     /// Sends the frame's state to the page when it changed.
     fn publish_frame(&mut self, cx: &App) {
         self.refresh_columns();
+        #[cfg(target_family = "wasm")]
+        self.send_footing();
         let view = self.frame_view(cx);
         if self.shown_frame.as_ref() != Some(&view) {
             #[cfg(target_family = "wasm")]
@@ -3818,6 +3838,90 @@ impl Workbench {
         if let Some((column, row)) = self.open_after_frame.take() {
             self.press("open", column, Some(row), None, cx);
         }
+    }
+}
+
+/// A table's layout and sideways scroll as it last reported them.
+#[cfg(target_family = "wasm")]
+struct Footed {
+    table: WeakEntity<RowTable>,
+    footing: Option<crate::frame::Footing>,
+    scroll_x: f32,
+}
+
+#[cfg(target_family = "wasm")]
+impl Workbench {
+    /// `table`'s layout or scroll, `event`, kept for the totals row, and
+    /// sent to the page if it's the shown table's. Only a grouped view's
+    /// table reports them (`TableCalls::totals`), and the rest only while
+    /// measuring.
+    fn footing_event(
+        &mut self,
+        table: &Entity<RowTable>,
+        event: &TallTableEvent,
+        current: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (layout, scroll_x) = match event {
+            TallTableEvent::Layout(layout) => (Some(layout), None),
+            TallTableEvent::Probe(probe) => (None, Some(probe.scroll_x)),
+            _ => return,
+        };
+        let id = table.entity_id();
+        let footed = self.footings.entry(id).or_insert_with(|| Footed {
+            table: table.downgrade(),
+            footing: None,
+            scroll_x: 0.0,
+        });
+        let sent = current && self.footing_sent == Some(id);
+        if let Some(layout) = layout {
+            let footing = crate::frame::Footing::of(layout);
+            if footed.footing.as_ref() != Some(&footing) {
+                if sent {
+                    crate::frame::footing(Some(&footing));
+                }
+                footed.footing = Some(footing);
+                // The row's floats fit their cells' widths: written again.
+                if current {
+                    cx.notify();
+                }
+            }
+        }
+        if let Some(scroll_x) = scroll_x
+            && footed.scroll_x != scroll_x
+        {
+            footed.scroll_x = scroll_x;
+            if sent {
+                crate::frame::scrolled(scroll_x);
+            }
+        }
+    }
+
+    /// Where the shown table's columns are, as it last reported them.
+    pub(super) fn shown_footing(&self) -> Option<&crate::frame::Footing> {
+        let Load::Open { table, .. } = &self.load else {
+            return None;
+        };
+        self.footings.get(&table.entity_id())?.footing.as_ref()
+    }
+
+    /// The shown table's layout and scroll, to the page as it changes
+    /// tables (a switch, a view opened, a file closed); tables gone since
+    /// are forgotten then.
+    fn send_footing(&mut self) {
+        let shown = match &self.load {
+            Load::Open { table, .. } => Some(table.entity_id()),
+            _ => None,
+        };
+        if self.footing_sent == shown {
+            return;
+        }
+        self.footing_sent = shown;
+        self.footings
+            .retain(|_, footed| footed.table.upgrade().is_some());
+        let footed = shown.and_then(|id| self.footings.get(&id));
+        crate::frame::footing(footed.and_then(|footed| footed.footing.as_ref()));
+        crate::frame::scrolled(footed.map_or(0.0, |footed| footed.scroll_x));
     }
 }
 

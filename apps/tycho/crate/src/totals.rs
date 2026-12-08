@@ -21,8 +21,6 @@
 //!   which keeps it across a sort, a move, a hide, a resize, and a park.
 //!   Nothing of it is stored in DuckDB.
 
-use std::borrow::Cow;
-
 use seiza_tall_table::CellValue;
 
 use crate::filter::Filters;
@@ -59,6 +57,9 @@ pub struct Totals {
     /// Its row is on the view's table: a take of the same filters draws
     /// nothing.
     drawn: bool,
+    /// The row last written: drawn while the next is read (a filter's
+    /// folded read, the rows made again), so nothing shifts.
+    last: Option<Vec<Total>>,
 }
 
 /// A view's rows made from a stored table.
@@ -149,8 +150,35 @@ pub enum Effect {
         kept: Filters,
         rows: u64,
     },
-    /// Set the table's footer.
-    Footer(Vec<CellValue<'static>>),
+    /// The row changed: the page draws it again.
+    Footer(Vec<Total>),
+}
+
+/// One cell of the row, as the page draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Total {
+    /// The first key's cell: how many groups it totals.
+    Words(String),
+    /// A total, its column's value.
+    Value(CellValue<'static>),
+    /// Its read was stopped ([`STOPPED`]).
+    Stopped,
+    /// Its read was refused or failed ([`NOT_READ`]).
+    NotRead,
+    /// Another key's cell, or a total still being read.
+    Empty,
+}
+
+impl std::fmt::Display for Total {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Words(words) => f.write_str(words),
+            Self::Value(value) => value.fmt(f),
+            Self::Stopped => f.write_str(STOPPED),
+            Self::NotRead => f.write_str(NOT_READ),
+            Self::Empty => Ok(()),
+        }
+    }
 }
 
 impl Totals {
@@ -168,6 +196,7 @@ impl Totals {
             failed: false,
             rows: FromRows::None,
             drawn: false,
+            last: None,
         }
     }
 
@@ -239,6 +268,20 @@ impl Totals {
     }
 
     pub fn event(&mut self, event: Event) -> Vec<Effect> {
+        let effects = self.step(event);
+        if let Some(row) = self.footer() {
+            self.last = Some(row);
+        }
+        effects
+    }
+
+    /// The row the page draws: the latest, or while it's read again the
+    /// one before it; none until a row is first written.
+    pub fn row(&self) -> Option<Vec<Total>> {
+        self.footer().or_else(|| self.last.clone())
+    }
+
+    fn step(&mut self, event: Event) -> Vec<Effect> {
         let mut effects = Vec::new();
         match event {
             Event::Made(made) => {
@@ -297,15 +340,8 @@ impl Totals {
             }
             Event::FoldedFailed { asked } if self.current(&asked) => {
                 self.failed = true;
-                let base = self.made.as_ref().map(|made| made.base.clone());
-                self.folded = base.map(|base| Folded {
-                    values: base
-                        .values
-                        .iter()
-                        .map(|value| value.as_ref().map(|_| text(NOT_READ)))
-                        .collect(),
-                    ..base
-                });
+                // Its cells the base's, each drawn as not read (`footer`).
+                self.folded = self.made.as_ref().map(|made| made.base.clone());
             }
             Event::RowsRead { asked, values } if self.current(&asked) => {
                 self.rows = FromRows::Read(values);
@@ -334,38 +370,321 @@ impl Totals {
         effects
     }
 
-    /// The row as the table draws it, a value a column of the grouped
+    /// The row as the page draws it, a cell a column of the grouped
     /// table: the first key's cell its words, the other keys' empty, each
     /// folded total, then each read from the rows or what became of its
     /// read. None while its folded totals aren't in (the row drawn before
     /// stays).
-    pub fn footer(&self) -> Option<Vec<CellValue<'static>>> {
+    pub fn footer(&self) -> Option<Vec<Total>> {
         let folded = self.folded.as_ref()?;
         let filters = self.filters.as_ref()?;
         let filtered = !self.split(filters).1.is_empty();
         let keys = self.grouping.keys.len();
         let mut row = vec![if self.failed {
-            text(NOT_READ)
+            Total::NotRead
         } else {
-            text(&self.grouping.totals_words(folded, filtered))
+            Total::Words(self.grouping.totals_words(folded, filtered))
         }];
-        row.extend((1..keys).map(|_| text("")));
+        row.extend((1..keys).map(|_| Total::Empty));
         for (at, folds) in self.folding.iter().enumerate() {
-            let value = match (folds, &self.rows) {
-                (true, _) => folded.values.get(at).cloned().flatten(),
-                (false, FromRows::Read(values)) => values.get(at).cloned(),
-                (false, FromRows::Stopped) => Some(text(STOPPED)),
-                (false, FromRows::NotRead) => Some(text(NOT_READ)),
+            let total = match (folds, &self.rows) {
+                // A folded total not read (its read failed) says so.
+                (true, _) => folded.values.get(at).cloned().flatten().map(|value| {
+                    if self.failed {
+                        Total::NotRead
+                    } else {
+                        Total::Value(value)
+                    }
+                }),
+                (false, FromRows::Read(values)) => values.get(at).cloned().map(Total::Value),
+                (false, FromRows::Stopped) => Some(Total::Stopped),
+                (false, FromRows::NotRead) => Some(Total::NotRead),
                 (false, FromRows::None | FromRows::Reading) => None,
-            };
-            row.push(value.unwrap_or_else(|| text("")));
+            }
+            .unwrap_or(Total::Empty);
+            row.push(total);
         }
         Some(row)
     }
 }
 
-fn text(words: &str) -> CellValue<'static> {
-    CellValue::Text(Cow::Owned(words.to_owned()))
+/// A cell of the row as the page draws it (`web/src/frame/totals.tsx`).
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
+pub struct Written {
+    pub text: String,
+    /// A float's exact value: its tooltip where it's rounded or cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exact: Option<String>,
+    /// `text` rounds `exact`: its tooltip opens.
+    pub rounded: bool,
+    /// At its column's right: a number column's.
+    pub end: bool,
+    /// Muted, as a NULL is: "Stopped", "Not read", and NULL.
+    pub muted: bool,
+}
+
+/// A cell's padding, both sides: the table's at its one density (Tycho
+/// turns on no `density`).
+pub const CELL_PADDING: f32 = 16.0;
+
+/// What a column's cell fits, for a float's digits (from the table's
+/// layout, `frame::Footing`): its room, its budget of characters at the
+/// automatic digits, and the digits' advances.
+#[derive(Debug, Clone, Copy)]
+pub struct Fit<'a> {
+    /// Its width less the cell's padding and a pixel, as the table's.
+    pub room: f32,
+    /// The characters a float may take (`ColumnProbe::budget`).
+    pub budget: usize,
+    /// Each character a format writes and its advance; any other (a
+    /// suffix's) is counted at the widest, a little over the table's
+    /// shaped suffix.
+    pub advances: &'a [(char, f32)],
+}
+
+impl Fit<'_> {
+    fn width(&self, text: &str) -> f32 {
+        let widest = self.advances.iter().map(|(_, px)| *px).fold(0.0, f32::max);
+        text.chars()
+            .map(|ch| {
+                self.advances
+                    .iter()
+                    .find(|(each, _)| *each == ch)
+                    .map_or(widest, |(_, px)| *px)
+            })
+            .sum()
+    }
+}
+
+/// `total`, in a column of `kind` written with `format` (none for the
+/// automatic), as the table writes its cells: a number column's numbers
+/// at its right, grouped, signed, rounded, and suffixed as its format
+/// says; anything else as written, at its left. A float fits its cell as
+/// the table's do, given `fit`: its format's text if that fits, else the
+/// automatic digits that do (none: as written, before the table is laid
+/// out).
+pub fn written(
+    total: &Total,
+    kind: seiza_tall_table::ColumnKind,
+    format: Option<&crate::view::Format>,
+    fit: Option<Fit<'_>>,
+) -> Written {
+    use seiza_tall_table::ColumnKind;
+
+    let numeric = matches!(
+        kind,
+        ColumnKind::Integer { .. } | ColumnKind::Float | ColumnKind::Decimal
+    );
+    let words = |text: &str, muted: bool| Written {
+        text: text.to_owned(),
+        end: numeric,
+        muted,
+        ..Written::default()
+    };
+    let value = match total {
+        Total::Words(words) => {
+            return Written {
+                text: words.clone(),
+                ..Written::default()
+            };
+        }
+        Total::Empty => return Written::default(),
+        Total::Stopped => return words(STOPPED, true),
+        Total::NotRead => return words(NOT_READ, true),
+        Total::Value(value) => value,
+    };
+    let exact = value.to_string();
+    let plain = Written {
+        text: exact.clone(),
+        end: numeric,
+        ..Written::default()
+    };
+    match value {
+        CellValue::Null => words("NULL", true),
+        CellValue::Float(_) | CellValue::Float32(_) if kind == ColumnKind::Float => {
+            let float = match *value {
+                CellValue::Float(float) => float,
+                CellValue::Float32(float) => f64::from(float),
+                _ => unreachable!(),
+            };
+            if !float.is_finite() {
+                return plain;
+            }
+            // The automatic digits that fit: rounded where they aren't its
+            // exact text.
+            let automatic = |fit: Fit<'_>| {
+                let text = fit_float(float, exact.clone(), fit.budget);
+                (text != exact, text)
+            };
+            let (rounded, text) = match (format, fit) {
+                (Some(format), fit) => {
+                    let digits = match format.decimals {
+                        Some(decimals) => format!("{:.*}", usize::from(decimals), float.abs()),
+                        None => exact.trim_start_matches('-').to_owned(),
+                    };
+                    let text = dressed(float < 0.0, float == 0.0, &digits, format);
+                    match fit {
+                        Some(fit) if fit.width(&text) > fit.room => automatic(fit),
+                        // Rounded where its digits read back as another
+                        // value (`2.50` is 2.5's), as the table's tooltip
+                        // opens.
+                        _ => (
+                            match *value {
+                                CellValue::Float32(float) => {
+                                    digits.parse::<f32>() != Ok(float.abs())
+                                }
+                                _ => digits.parse::<f64>() != Ok(float.abs()),
+                            },
+                            text,
+                        ),
+                    }
+                }
+                (None, Some(fit)) => automatic(fit),
+                (None, None) => (false, exact.clone()),
+            };
+            Written {
+                exact: Some(exact),
+                rounded,
+                ..Written { text, ..plain }
+            }
+        }
+        CellValue::Text(text)
+            if matches!(kind, ColumnKind::Integer { .. } | ColumnKind::Decimal) =>
+        {
+            let (negative, digits) = match text.strip_prefix('-') {
+                Some(digits) => (true, digits),
+                None => (false, text.as_ref()),
+            };
+            if !plain_number(digits) {
+                return plain;
+            }
+            let zero = digits.bytes().all(|byte| byte == b'0' || byte == b'.');
+            let default = crate::view::Format::default();
+            Written {
+                text: dressed(negative, zero, digits, format.unwrap_or(&default)),
+                ..plain
+            }
+        }
+        _ => plain,
+    }
+}
+
+/// `digits` (no sign) with `format`'s sign, grouping, and suffix.
+fn dressed(negative: bool, zero: bool, digits: &str, format: &crate::view::Format) -> String {
+    let digits = if format.grouping && !digits.contains('e') {
+        let (whole, rest) = digits.split_at(digits.find('.').unwrap_or(digits.len()));
+        let mut grouped = String::with_capacity(digits.len() + whole.len() / 3);
+        for (at, digit) in whole.chars().enumerate() {
+            if at > 0 && (whole.len() - at) % 3 == 0 {
+                grouped.push(',');
+            }
+            grouped.push(digit);
+        }
+        grouped.push_str(rest);
+        grouped
+    } else {
+        digits.to_owned()
+    };
+    let sign = match (negative, zero, format.always_sign) {
+        (_, true, _) => "",
+        (true, false, _) => "-",
+        (false, false, true) => "+",
+        (false, false, false) => "",
+    };
+    let suffix = format.suffix.as_deref().unwrap_or("");
+    format!("{sign}{digits}{suffix}")
+}
+
+/// A float as the table shows it in at most `budget` characters at the
+/// automatic digits: `exact` if it fits, else rounded to the decimals that
+/// do, in plain notation while it keeps a few digits, in scientific
+/// otherwise. The table's own rule (`components/tall-table/src/format.rs`,
+/// `fit_float`, crate-private), ported: a change there is made here too.
+fn fit_float(value: f64, exact: String, budget: usize) -> String {
+    if exact.len() <= budget || !value.is_finite() {
+        return exact;
+    }
+    match fit_plain(value, budget) {
+        Some((plain, digits)) if digits >= MIN_SIGNIFICANT => plain,
+        Some((plain, _)) => {
+            let scientific = fit_scientific(value, budget);
+            if plain.parse::<f64>() == scientific.parse() {
+                plain
+            } else {
+                scientific
+            }
+        }
+        None => fit_scientific(value, budget),
+    }
+}
+
+/// Plain text keeping fewer significant digits goes scientific, if that
+/// keeps more.
+const MIN_SIGNIFICANT: usize = 3;
+
+/// `value` rounded to the decimals that fit in `budget` characters, with
+/// the significant digits it kept; none when its whole part doesn't fit or
+/// it rounds to zero.
+fn fit_plain(value: f64, budget: usize) -> Option<(String, usize)> {
+    let sign = usize::from(value.is_sign_negative());
+    let magnitude = value.abs();
+    let whole = if magnitude < 1.0 {
+        1
+    } else {
+        magnitude.log10().floor() as usize + 1
+    };
+    let mut decimals = budget.saturating_sub(sign + whole + 1);
+    loop {
+        let rounded = format!("{value:.decimals$}");
+        let shown = trim_zeros(&rounded);
+        // Rounding can carry into another digit (`999.96` → `1000.0`).
+        if shown.len() <= budget {
+            let digits = rounded
+                .chars()
+                .filter(char::is_ascii_digit)
+                .skip_while(|digit| *digit == '0')
+                .count();
+            return (rounded.bytes().any(|byte| (b'1'..=b'9').contains(&byte)))
+                .then_some((shown, digits));
+        }
+        decimals = decimals.checked_sub(1)?;
+    }
+}
+
+/// `value` in scientific notation with as many mantissa digits as fit.
+fn fit_scientific(value: f64, budget: usize) -> String {
+    let sign = usize::from(value.is_sign_negative());
+    let exponent = format!("e{}", value.abs().log10().floor());
+    let mut digits = budget.saturating_sub(sign + 2 + exponent.len()).min(16);
+    loop {
+        let text = format!("{value:.digits$e}");
+        let shown = match text.split_once('e') {
+            Some((mantissa, exponent)) => format!("{}e{exponent}", trim_zeros(mantissa)),
+            None => text,
+        };
+        if shown.len() <= budget || digits == 0 {
+            return shown;
+        }
+        digits -= 1;
+    }
+}
+
+/// `45.1200` → `45.12`, `45.000` → `45`.
+fn trim_zeros(text: &str) -> String {
+    if !text.contains('.') {
+        return text.to_string();
+    }
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Digits, with at most one `.` between digits.
+fn plain_number(digits: &str) -> bool {
+    let mut parts = digits.split('.');
+    let whole = parts.next().unwrap_or("");
+    let fraction = parts.next();
+    let digits_only =
+        |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    parts.next().is_none() && digits_only(whole) && fraction.is_none_or(digits_only)
 }
 
 #[cfg(test)]
@@ -373,6 +692,10 @@ mod tests {
     use super::*;
     use crate::filter::{Filter, Op, Value, Values};
     use crate::group::{Key, Summary};
+
+    fn text(words: &str) -> CellValue<'static> {
+        CellValue::Text(std::borrow::Cow::Owned(words.to_owned()))
+    }
 
     fn folded(of: u64, shown: u64, values: Vec<Option<&str>>) -> Folded {
         Folded {
@@ -496,6 +819,18 @@ mod tests {
                 },
             ],
             "the row drawn before stays until the folded read lands"
+        );
+        assert_eq!(
+            totals
+                .row()
+                .map(|row| row.iter().map(ToString::to_string).collect::<Vec<_>>()),
+            Some(vec![
+                "All 122 groups".into(),
+                "71431".into(),
+                "100.0".into(),
+                "950".into()
+            ]),
+            "the page draws the row before while the folded read is out"
         );
         // The first read's answer, late, is dropped.
         let late = Event::RowsRead {
@@ -720,5 +1055,103 @@ mod tests {
         ));
         let effects = totals.event(takes(Filters::new()));
         assert_eq!(words(&effects), ["All 40 groups", "", "71431", "100.0"]);
+    }
+
+    #[test]
+    fn a_total_is_written_as_its_columns_cells_are() {
+        use crate::view::Format;
+        use seiza_tall_table::ColumnKind;
+
+        let integer = ColumnKind::Integer { max_chars: 9 };
+        let grouped = Format {
+            grouping: true,
+            ..Format::default()
+        };
+        let share = Format {
+            decimals: Some(1),
+            suffix: Some("%".into()),
+            ..Format::default()
+        };
+        let two = Format {
+            decimals: Some(2),
+            ..Format::default()
+        };
+        let value = |value: CellValue<'static>| Total::Value(value);
+        let float = |float: f64, format: Option<&Format>, fit: Option<Fit<'_>>| {
+            written(
+                &value(CellValue::Float(float)),
+                ColumnKind::Float,
+                format,
+                fit,
+            )
+        };
+        // Every format character 7 px: a cell of `chars` of them.
+        let advances: Vec<(char, f32)> = "0123456789+-.,e".chars().map(|ch| (ch, 7.0)).collect();
+        let fit = |chars: usize| Fit {
+            room: chars as f32 * 7.0,
+            budget: chars,
+            advances: &advances,
+        };
+        // A count grouped, at its column's right.
+        let count = written(&value(text("1571431")), integer, Some(&grouped), None);
+        assert_eq!(
+            (count.text.as_str(), count.end, count.muted),
+            ("1,571,431", true, false)
+        );
+        assert_eq!(
+            written(
+                &value(text("-1234.50")),
+                ColumnKind::Decimal,
+                Some(&grouped),
+                None
+            )
+            .text,
+            "-1,234.50"
+        );
+        // A share to one place, its exact value its tooltip.
+        let shared = float(99.96, Some(&share), Some(fit(8)));
+        assert_eq!(
+            (
+                shared.text.as_str(),
+                shared.exact.as_deref(),
+                shared.rounded
+            ),
+            ("100.0%", Some("99.96"), true)
+        );
+        // Too narrow for its format: the automatic digits that fit.
+        assert_eq!(float(99.96, Some(&share), Some(fit(4))).text, "100");
+        // Padded, not rounded: no tooltip.
+        assert!(!float(2.5, Some(&two), None).rounded);
+        assert!(float(2.567, Some(&two), None).rounded);
+        // A sum grouped, its digits as they are: no tooltip.
+        let sum = float(62835174.5, Some(&grouped), Some(fit(12)));
+        assert_eq!((sum.text.as_str(), sum.rounded), ("62,835,174.5", false));
+        // The automatic digits, as the table's: zeros trimmed, never a
+        // zero for a value that isn't, scientific where plain can't fit.
+        let mean = float(1234.5996, None, Some(fit(6)));
+        assert_eq!((mean.text.as_str(), mean.rounded), ("1234.6", true));
+        assert_eq!(float(0.000123, None, Some(fit(5))).text, "1e-4");
+        assert_eq!(float(62835174.53, None, Some(fit(7))).text, "6.284e7");
+        assert_eq!(float(1234.5678, None, None).text, "1234.5678");
+        // Words, muted where a total wasn't read; the key's cell at the left.
+        let stopped = written(&Total::Stopped, ColumnKind::Float, None, None);
+        assert_eq!(
+            (stopped.text.as_str(), stopped.end, stopped.muted),
+            (STOPPED, true, true)
+        );
+        let key = written(&Total::Words("All 122 groups".into()), integer, None, None);
+        assert_eq!(
+            (key.text.as_str(), key.end, key.muted),
+            ("All 122 groups", false, false)
+        );
+        assert!(written(&Total::NotRead, ColumnKind::Text, None, None).muted);
+        assert!(written(&value(CellValue::Null), integer, None, None).muted);
+        // A date as written, at the left.
+        let date = written(&value(text("2024-03-01")), ColumnKind::Date, None, None);
+        assert_eq!((date.text.as_str(), date.end), ("2024-03-01", false));
+        assert_eq!(
+            written(&Total::Empty, integer, None, None),
+            Written::default()
+        );
     }
 }

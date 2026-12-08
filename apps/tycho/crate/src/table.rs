@@ -872,6 +872,7 @@ pub fn new(
         pinned,
         shade,
         sql,
+        totals,
         ..
     } = view;
     // The engine's view names a column by its table's own name (a
@@ -890,7 +891,9 @@ pub fn new(
             seiza::marks::now,
             seiza::perf::is_visible,
         ))
-        .probe_frames(crate::targets::measuring())
+        // A grouped view's totals row is laid out from the table's layout
+        // and its sideways scroll (`Workbench::footing`).
+        .probe_frames(crate::targets::measuring() || totals)
         .probe_cells(crate::targets::probing_cells());
     // A file's own view moves and pins nothing; a view given with the file
     // would (a link, once one opens a view).
@@ -1181,8 +1184,10 @@ pub fn publish(event: &TallTableEvent) {
         // measuring (marks are never cleared).
         filled_mark: measuring.then_some(VIEWPORT_FILLED_MARK),
         scrollbar: true,
-        probe: Some("__tychoTable"),
-        layout: Some("__tychoTableLayout"),
+        // A grouped view's table reports them for its totals row too: the
+        // checks' globals only while measuring.
+        probe: measuring.then_some("__tychoTable"),
+        layout: measuring.then_some("__tychoTableLayout"),
         cells: Some("__tychoCells"),
         // What the table reports of its own features, while measuring.
         selection: measuring.then_some("__tychoSelection"),
