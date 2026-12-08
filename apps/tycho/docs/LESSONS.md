@@ -917,7 +917,7 @@ No results note: Tycho records no measurements. The wasm 3,116.4 KiB brotli agai
 
 ## M22 part C3: `view`'s unsteadiness (2026-12-06)
 
-No results note: Tycho records no measurements. Evidence in `PLAN.md`, C3.
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, C3.
 
 - **The failure's words named a bug the trace didn't have.** "code VARCHAR at its kind's px" after "arranged" had passed read as a width taken, then lost when the column widened, and the plan's reading list followed it into `retype` and `set_columns`. One scratch run that logged each change to the probe showed the width had never been taken: "arranged" checked the type and the load and not the width it was named for, so its timed-out wait passed in silence. A check's step that waits for something should fail on it there, or the next step's failure gets the blame.
 - **A canvas table's targets move under a growing file.** The row gutter widens by a digit and a separator at 1,000,000 rows, 15 px, and every column moves with it; a press aimed from the layout a frame earlier lands somewhere else. The sample never grows, so only the CSV's run met it, and only when the press came near the millionth row: on a quiet laptop more often than a busy one (5 and 6 in 20, against C2's 11 in 16), since the load is faster there and the edge drag lands nearer the threshold.
@@ -926,14 +926,14 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, C3.
 
 ## M22 part C4: an entry's id after a stop (2026-12-06)
 
-No results note: Tycho records no measurements. Evidence in `PLAN.md`, C4.
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, C4.
 
 - **One log for every view made the comparison stricter than any rule.** "Stopped and recovered ends where no stop ends" printed the log by its ids, which are one counter across views, so it asked two views' arrow sorts to land in the same order with a stop and without. Nothing decides that order: each view's machine knows only its own entries, and the workbench rebuilds a view when it's shown. With no stop, the model's drain answered view 1's task first; with one, restoring the views built view 0's copy first. When a comparison fails on one seed of 60,000, ask what it compared before asking what the code did.
 - **Renaming ids is safer than dropping them.** Leaving the ids out would have hidden a view's `current` pointing at the wrong one of its own entries. Naming each id by its view and its place among that view's entries keeps that check and drops only the order across views; the named case swaps two of one view's entries to show the comparison still sees it.
 
 ## M22 part C5: a Stop while DuckDB is down that says nothing (2026-12-06)
 
-No results note: Tycho records no measurements. Evidence in `PLAN.md`, C5.
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, C5.
 
 - **The bug was in the state, not the words.** The log read the same with the fix and without: the going back's reply was already "Not counted", and an ordinary rest drops it silently too. What was wrong was an entry waiting for rows nothing asked, which only the check "every Stop that meets something leaves an answer" could see. A machine whose invariants are about what it says needs some about what it holds.
 - **The invariant as first worded was one rule too wide, and the tests said so at once.** "Nothing asked beyond the screen, nothing pending for other rows" after every event failed a decided case (a Stop over rows built again says two steps stopped); checked after failures only, it still failed a seed where a waiting step's own failure must go back through the steps it was taken from. The rule's real edge was already in the header, as the condition for a Stop that meets nothing: no step waits but ones that changed none. Before writing a new invariant, look for the condition the code already guards on.
@@ -941,13 +941,13 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, C5.
 
 ## M22 part C6: a task's view drawing rows with no table after a restart (2026-12-06)
 
-No results note: Tycho records no measurements. Evidence in `PLAN.md`, C6.
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, C6.
 
 - **A guard on one rule of the plan is a guard on one rule.** `want` refused to start a build while a task makes the view's rows, so "nothing is built while `making`" read as true; but the plan's last rule, every row lands with nothing to build, never passes through `want`. Before a view first opens that can't be reached (the rows on screen are already every row); after a stop the rows on screen can be a step's, so `undo` to every row reached it. When a state can be entered a second way, read every exit of the rule that guards it, not the one it was written for.
 
 ## M22 part C7: a step counted before its view's rows exist (2026-12-06)
 
-No results note: Tycho records no measurements. Evidence in `PLAN.md`, C7.
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, C7.
 
 - **The seed named one path, and the reply had three.** The model failed on the plan's rule 1; guarding it made the seed pass, and the named case written next still failed, because `say` writes a waiting step's reply from the facts and read rows not made yet as settled. The model never checked what a waiting step is said, only how it ends. A fix that makes the seed pass is where reading starts: write the visitor's view of the case (here, what the log says while it waits) before trusting it.
 - **"Being made" was two states with one flag.** A view made the first time has no count; one made again after a stop has the count it had, and the stop rule says waiting replies stay as they were. A guard on `making` alone failed seed 1710 at once, the stop rewriting a count as "Counting". The machine needed the fact it didn't hold (its task's rows were in once), not a wider guard.
@@ -955,13 +955,13 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, C7.
 
 ## M22 part C8: two lists of the same values in another order (2026-12-06)
 
-No results note: Tycho records no measurements. Evidence in `PLAN.md`, C8.
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, C8.
 
 - **A set of filters made of ordered filters is only as much a set as its parts.** `Filters` compared as a set, but each `Filter` still derived its equality and hash, so a list's order came back one level down, in the SQL text the engine's copies key on. Making the filter's own equality, hash, fixed order, and SQL read one function (`listed`) put the rule in one place, and the only tests that broke were two of the pivot's that had read "Other"'s `not in` in its columns' order: the writer C8 was decided for.
 
 ## M22 part D: the pivot's grammar, controller, and view (2026-12-06)
 
-No results note: Tycho records no measurements. Evidence in `PLAN.md`, D1 to D5.
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, D1 to D5.
 
 - **Which side keeps the second name decided how a miss fails.** A pivot's columns have two names, `c3` for DuckDB and a label for everyone else. Counting the readers settled it: about sixty places read a column's name to show it or match it, and five write it into SQL. With the labels as the names and the SQL names beside them, a writer I miss asks DuckDB for a column that doesn't exist and fails at once; the other way round, a reader I miss draws `c3` in a chip and no check sees it.
 - **A view's columns arriving after it opens was the engine's question, not the controller's.** The controller grew its columns in one function. The table's source had been given its names once, at its making, and a sort or a find by index would have named a column the list didn't hold: found by reading where the names go before writing the task, not by a failure.
@@ -971,7 +971,7 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, D1 to D5.
 
 ## M22 part E1: the group editor's Pivot field (2026-12-07)
 
-No results note: Tycho records no measurements. Evidence in `PLAN.md`, E1.
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, E1.
 
 - **The check read as page work, and half of it was the crate's.** Part D left the page a disabled select; the line under it needed words, a count from the profile, and a read of DuckDB that nothing but a task had sent before. Asking the plan for the grouping of the editor's own line made that read the task's SQL with no second writer, which is also why the line can promise the columns: it runs `Across::take` on the answer, as the build will.
 - **The call the plan named for the switch couldn't carry it.** `set_shade` looks for a pivot's spread columns, and a pivot has none until its values are read, so a press followed by the call did nothing, silently. Found by reading `spread_from` before wiring the switch, not by a failure; a scratch run would have shown a shaded pivot and nothing else.
@@ -980,7 +980,7 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, E1.
 
 ## M22 part E2: the pivot's toolbar and its cells (2026-12-07)
 
-No results note: Tycho records no measurements. Evidence in `PLAN.md`, E2.
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, E2.
 
 - **Two of the part's checks were written as things to look at, and both were false when looked at.** "At a phone the key stays pinned" and "a long label cut with … in its header" read as the table's behavior, already there. The key was pinned in the view's state and not on screen: the table drops a pin past half its width, and a text column opens wider than half a phone. The header was never cut: the table opens a column as wide as its name. Neither failed anything; a screenshot after a sideways scroll, and a made-up CSV with a 60-character value, showed them. The sample has no long label among its largest values, so the sample alone would have passed the check.
 - **A decision made on a board's width quietly assumed the build's widths.** "Every key pinned, the first alone at a phone" was decided beside a board that draws the key 124 px wide; the build's was 245. The boards' widths were part of the decision, and nobody had read them as such.
@@ -990,9 +990,27 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, E2.
 
 ## M22 part E3: the Pivot boards read beside the build (2026-12-07)
 
-No results note: Tycho records no measurements. Evidence in `PLAN.md`, E3.
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, E3.
 
 - **A note carried from the last part was wrong.** E2 listed the profile's "find duplicates" lead as running a refused command in a grouped view; the crate has dropped that lead outside a view of the file's own rows since 2026-11-29, with the guard in the panel's cache key. One look at a pivot's key column's profile settled it. A carried finding is a claim to check, not a task to do.
 - **The widest difference was a default nobody chose.** Every spread column opened at a `BIGINT`'s 185 px, so Pivot 1's four visible columns were two. No decision had picked 185; the table just used its kind's width. The fix is an estimate (7.5 px a character, the table's own, plus 66 for the header's badge, arrow, and padding) that put "Chang Zheng 4B" and "Kosmos 11K63" whole on the first try.
 - **The tokens and the page's pixels agreed to the hundredth.** Dark's darkest fill computed from the oklch tokens at 4.54:1 and read off a screenshot at 4.55:1. Measuring on the page was worth doing once to trust the arithmetic next time.
 - **A perl one-liner put a test assertion into the crate's first line.** Its `|` delimiter turned the pattern into an alternation that matched the first "at" in the file. The node scripts that assert each string occurs exactly once never do this; I should have used one.
+
+## M22 part E4: focus under the haze and the disabled toolbar (2026-12-07)
+
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, E4.
+
+- **A list of where the focus may not be taken from is never finished.** The first fix named the fields a visitor types in; the review found a menu's item, a list of options, a popover, and a sheet each let through. The decision already said it the other way round (the table, the body, a button), and the code now reads it as written: an allow-list, where a place nobody thought of keeps its focus.
+- **Focus and blur don't say where the focus is.** A chip's focus was tracked by its own events, and a click on the page's ground or the chip's removal left the flag saying a chip held it. Asking `document.activeElement` at the render that disables the toolbar is the one reading that can't go stale.
+- **A check that failed on the new code failed the same way on the old one.** `rests` failed every Firefox run, which looked like the part's regression until the page's two files were stashed: the press came in the half second the haze has no Stop. Running a failing check on the code before the change is the quickest way to tell the app's fault from the script's.
+
+## M22 part F: the pivot end to end, a second reading, the runs, and the close (2026-12-07)
+
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M22, Part F.
+
+- **A check's helper was right only while nothing had scrolled.** `group.ts`' `cell()` aimed at a column's content `x` without the table's `scrollX`. Every grouping before the pivot fit on one screen, so it never mattered; a pivot's 26 columns made it aim at the wrong cell. The helper reads the layout's own offset now.
+- **Reviewers given the contracts, not the conclusions, found what part-by-part reviews hadn't.** Every one of F2's four findings sat in code reviewed at its own part. Three came from one idea none of those reviews tested: a value is what its column compares it as, not how its JSON spells it (`1` and `1.0`, two spellings of one time, a `FLOAT`'s `0.1`). The part reviews checked each part against its spec; the contracts asked what any two values must do.
+- **A decision's commit runs the checks of the files it touched, and an older check kept the old behavior.** E4 decided the haze never takes the focus from a field typed in, and ran `recovery` and `group`. `views` expected `duplicates`' haze to take the focus from the command bar, which stays open on its answer. The app was right; the check was stale until the final runs read it.
+- **Two probes published at different moments make a race that only load shows.** A Stop publishes the task list at once, while `__tychoBuilt` and the log are published at the workbench's next render. `interplay`'s `stops` read them in that gap and failed 5 times in 28 runs, 4 of them beside another heavy run, while 14 runs alone in a row passed. The trace (DuckDB's log: no `CREATE`, only the copy's `DROP`) said it was the read, not the rows, before any app code was opened.
+- **The pivot's estimate was met with room on every file.** Its peak over the grouping's ran 14 to 20 bytes a cell at 1.57 M row keys by 26 columns, under the 24 decided from A1's timings. The margin set for an approximate row count covers the spread between files now that the count is exact.

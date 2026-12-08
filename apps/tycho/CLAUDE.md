@@ -48,7 +48,7 @@ Each feature's crate, page, and checks are one rule in `.claude/rules/tycho/`, w
 | `find-filter.md` | Find; the toolbar and find's bar; the check of sort, filter, and find |
 | `menus.md` | The menus and the row view; the check of the menus, the column list, the popover, and the row view |
 | `profile.md` | The profile, the catalog's questions, the panel's words, the column list; their check |
-| `grouping.md` | Grouping and the group editor; the check of views and grouping end to end |
+| `grouping.md` | Grouping, the pivot, and the group editor; the check of views, grouping, and the pivot end to end |
 | `views.md` | Views, the views list, the notice; their checks |
 | `holds.md` | What DuckDB holds, the Engine tab; the checks of sizes and memory |
 | `tasks.md` | The task queue, each build's admission, the task component |

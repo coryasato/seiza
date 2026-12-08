@@ -15,8 +15,10 @@
 // 4. `group orbit count` typed: the bar's foot names the view it reads
 //    before Enter; the group editor's line names it too.
 // 5. `duplicates jcat`: its view is in the list at once; nothing repeats,
-//    so it stays, "No duplicates" under the haze with the log's line,
-//    focus on "Close this view", and Enter closes it back to All rows.
+//    so it stays, "No duplicates" under the haze with the log's line;
+//    the bar, open on its answer, keeps the focus (the haze takes none
+//    from a field typed in), and Escape gives it back to New view; Enter
+//    on "Close this view" closes it back to All rows.
 //    `duplicates owner` opens the values that repeat.
 // 6. The ceiling: views made up to 100, the next refused in a notice in
 //    the accent's tone, dismissed by its ×, and shown again when it's
@@ -232,17 +234,24 @@ async function wide(page: Page, _browser: string, check: Check): Promise<void> {
   await viewCount(page, 3);
   const atOnce = (await views(page)).find((view) => view.name === 'duplicates of jcat');
   await idle(page);
-  if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
   await page.waitForSelector('[data-view-answer]', { timeout: STEP });
   const answer = await text(page, '[data-view-answer]');
-  await page.waitForFunction(() => document.activeElement?.textContent === 'Close this view', null, { timeout: STEP }).catch(() => null);
+  // The answer lands while the bar, open on it, holds the focus: the haze
+  // takes none from a field typed in (`docs/DECISIONS.md`, "Jump to row
+  // and focus", 2026-12-07), and Escape gives it back where the bar was
+  // opened from, New view.
+  const inBar = await page.evaluate(() => !!document.activeElement?.closest('#command-bar'));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.activeElement?.textContent === 'New view', null, { timeout: STEP }).catch(() => null);
   const focused = await page.evaluate(() => document.activeElement?.textContent ?? '');
   const logged = await entryText(page);
   check(
     'duplicates opens its view at once, and nothing repeating stays and says so',
-    !!atOnce && (atOnce.reading || atOnce.answer !== null) && atOnce.current && /^No duplicates ?Close this view ?jcat is unique in the 71,431 rows in view\.$/.test(answer) && focused === 'Close this view' && /jcat is unique in the 71,431 rows in view/.test(logged),
-    `in the list at once: ${!!atOnce}; "${answer}"; focus on "${focused}"`,
+    !!atOnce && (atOnce.reading || atOnce.answer !== null) && atOnce.current && /^No duplicates ?Close this view ?jcat is unique in the 71,431 rows in view\.$/.test(answer) && /jcat is unique in the 71,431 rows in view/.test(logged),
+    `in the list at once: ${!!atOnce}; "${answer}"`,
   );
+  check("the haze's answer leaves the focus in the bar, and Escape gives it back to New view", inBar && focused === 'New view', `in the bar: ${inBar}; then on "${focused}"`);
+  await page.locator('[data-view-answer] button', { hasText: 'Close this view' }).focus();
   await page.keyboard.press('Enter');
   await viewCount(page, 2);
   const back = await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.current);

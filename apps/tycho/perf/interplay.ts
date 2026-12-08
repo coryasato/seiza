@@ -930,8 +930,12 @@ async function stopsScenario(run: Run): Promise<void> {
     const left = (await views(page)).some((view) => view.id === id);
     return [!left, left ? 'its view is still open' : 'its view closed'];
   };
+  // A Stop publishes the task list at once, and `__tychoBuilt` at the
+  // workbench's next render: read until it has caught up, 5 s at most.
   const unsorted = (id: number) => async (): Promise<[boolean, string]> => {
-    const sort = (await builtViews(page)).find((view) => view.id === id)?.sort ?? null;
+    const sortOf = async () => (await builtViews(page)).find((view) => view.id === id)?.sort ?? null;
+    await until(page, async () => !(await sortOf()), 5000);
+    const sort = await sortOf();
     return [!sort, `sort ${sort ?? 'none'}`];
   };
   await stop(allRows, '"Show all rows" waiting', closed(allRows?.view ?? -1));
@@ -1026,7 +1030,10 @@ async function stopsScenario(run: Run): Promise<void> {
   else if (!waits || !(await stopTask(page, given.id))) run.skip(undoStop, 'the sort ahead of it ended before its Stop', true);
   else {
     await until(page, async () => !(await tasks(page)).some((task) => task.id === given.id), TIMEOUT);
-    // One more than before the Stop: never an earlier step's words.
+    // One more than before the Stop: never an earlier step's words. The
+    // log is drawn from the frame, published at the next render, after the
+    // task list: read until it's there, 5 s at most.
+    await until(page, async () => (await goingBack()) - wentBack >= 1, 5000);
     const said = (await goingBack()) - wentBack === 1;
     const from = await pageNow(page);
     await show(page, back.id);

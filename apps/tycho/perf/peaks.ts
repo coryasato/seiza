@@ -11,7 +11,9 @@
 // over what it keeps, and the readings taken while it built (a reading
 // sent during a `CREATE` in the foreground waits for one of its slices).
 // With `--estimate`, each case's estimate as the app makes it is read from
-// the tasks' `estimate` and printed beside its peak, and a peak over its
+// the tasks' `estimate` (the largest its task carried: a pivot's grows
+// from the grouping's reserve to its cells' once its values are read) and
+// printed beside its peak, and a peak over its
 // estimate fails, and so does a case refused at its admission (its peak
 // is nothing: a sort's or a filter's said in the notice, a grouping's,
 // `duplicates`', or "Show all rows"' on its view, read in the log). A view
@@ -89,6 +91,13 @@ const CASES: Case[] = [
   { name: 'group-x3-few', file: 'asteroids-x3.parquet', setup: [], build: 'group class count median(H)' },
   { name: 'group-x3-many', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes count avg(H)' },
   { name: 'group-x3-median', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes count median(H)' },
+  // A pivot: its peak follows its row keys by its columns (`peak.rs`,
+  // `PIVOT_CELL`), its values read before the build, then admitted by its
+  // cells. Few row keys, and 1.57 M by a spread of few values and by one
+  // over the cap (24 years, NULL's, "Other").
+  { name: 'pivot-x3-few', file: 'asteroids-x3.parquet', setup: [], build: 'group class across first_obs by year median(H)' },
+  { name: 'pivot-x3-many', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes across class' },
+  { name: 'pivot-x3-capped', file: 'asteroids-x3.parquet', setup: [], build: 'group pdes across first_obs by year' },
   { name: 'duplicates-x3-few', file: 'asteroids-x3.parquet', setup: [], build: 'duplicates class' },
   { name: 'duplicates-x3-many', file: 'asteroids-x3.parquet', setup: [], build: 'duplicates pdes' },
   { name: 'duplicates-x3-wide', file: 'asteroids-x3.parquet', setup: [], build: 'duplicates full_name, pdes, class, H, a, e' },
@@ -99,6 +108,8 @@ const CASES: Case[] = [
   { name: 'group-x27-few', file: 'asteroids-x27.parquet', setup: [], build: 'group class count median(H)' },
   { name: 'group-x27-many', file: 'asteroids-x27.parquet', setup: [], build: 'group pdes count avg(H)' },
   { name: 'group-x27-median', file: 'asteroids-x27.parquet', setup: [], build: 'group pdes count median(H)' },
+  { name: 'pivot-x27-capped', file: 'asteroids-x27.parquet', setup: [], build: 'group pdes across first_obs by year' },
+  { name: 'pivot-csv-many', file: 'asteroids-x6.csv', setup: [], build: 'group pdes across class' },
   { name: 'duplicates-x27-few', file: 'asteroids-x27.parquet', setup: [], build: 'duplicates class' },
   { name: 'duplicates-x27-many', file: 'asteroids-x27.parquet', setup: [], build: 'duplicates pdes' },
   { name: 'duplicates-x27-wide', file: 'asteroids-x27.parquet', setup: [], build: 'duplicates full_name, pdes, class, H, a, e' },
@@ -196,14 +207,33 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
       }
     })();
     let estimated: number | null = null;
+    // The largest estimate its task carries while it runs: a pivot's is
+    // the grouping's reserve while its values are read, then its cells'.
+    if (estimate) {
+      await page.evaluate(() => {
+        const g = globalThis as CheckGlobal & { __peaksEstimate?: number | null; __peaksTimer?: number };
+        g.__peaksEstimate = null;
+        g.__peaksTimer = setInterval(() => {
+          for (const task of g.__tychoViews?.tasks ?? []) {
+            if (task.estimate != null) g.__peaksEstimate = Math.max(g.__peaksEstimate ?? 0, task.estimate);
+          }
+        }, 20) as unknown as number;
+      });
+    }
     await command(page, test.build);
     if (estimate) {
-      estimated = await page
-        .waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.tasks.find((task) => task.estimate != null)?.estimate ?? null, null, { timeout: 10_000, polling: 50 })
-        .then((handle) => handle.jsonValue() as Promise<number>)
+      await page
+        .waitForFunction(() => (globalThis as { __peaksEstimate?: number | null }).__peaksEstimate != null, null, { timeout: 10_000, polling: 50 })
         .catch(() => null);
     }
     await idle(page);
+    if (estimate) {
+      estimated = await page.evaluate(() => {
+        const g = globalThis as { __peaksEstimate?: number | null; __peaksTimer?: number };
+        clearInterval(g.__peaksTimer);
+        return g.__peaksEstimate ?? null;
+      });
+    }
     const took = (Date.now() - start) / 1000;
     polling = false;
     await poller;
