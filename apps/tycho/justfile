@@ -308,6 +308,18 @@ groupings url="http://localhost:5173/" *args:
 pivots url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/pivots.ts {{url}} {{args}}
 
+# By hand, in Chromium, on the release build: a grouped or pivoted view's
+# totals timed, each beside its view's build: read from the rows (the
+# grouping with no keys) and folded from the stored table, and under a
+# filter typed in the view, the rows of the groups shown read three ways
+# (an EXISTS as "Show all rows" writes it, one against the stored table, a
+# semi join on its kept keys), with each one's peak. Judges only that the
+# ways agree. --files gcat,gcat-csv,x3,x27,x6csv (gcat and x3 by default;
+# gcat-csv takes --gcat-csv <path>), --only <regex>, --forms (the filtered
+# cases alone); header of perf/totals.ts. Against the dev server by default.
+totals url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/totals.ts {{url}} {{args}}
+
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: what a build in
 # tycho_view leaves behind, each case in a fresh page through the bridge: a
 # copy's CREATE canceled at set points (with and without another connection

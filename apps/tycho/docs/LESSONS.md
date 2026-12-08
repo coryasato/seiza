@@ -1021,3 +1021,11 @@ No results note: Tycho records no measurements. Evidence in `docs/milestones.md`
 
 - **A decision named a piece that didn't exist.** "The shade's icon in place of `#`" read as settled, but Tycho had no shade icon, on the page or the boards; it was drawn and chosen in the session. A decision about a visible piece is read for every piece it names before its milestone is planned.
 - **Six characters cut a board's count.** "Cells: " on the values chip pushed Pivot 5's count past its 832 px crop. The build steps the toolbar down and never cuts the count; the board had drawn every step at its widest, so it's drawn at the step the build takes there.
+
+## M24 part A: the totals' SQL timed, and the row decided (2026-12-07)
+
+No results note: Tycho records no measurements. Evidence in `PLAN.md`, M24's A1 to A3 (the raw runs in the gitignored `perf/results/raw/totals-2026-12-07-*`).
+
+- **The form the decision named was the costly one, for a reason that had nothing to do with it.** "Show all rows"' `EXISTS` peaked at 1.8 GiB on 42 M rows, and the same `EXISTS` against the stored table, the obvious fix, saved time but not memory. Both sit in the scan's `CASE`, written so DuckDB-Wasm doesn't push a text comparison into a Parquet scan, and that `CASE` builds over every row. A semi join to the kept keys, with no `CASE`, read the same rows at 45 MiB. A gotcha's workaround holds for the shape it was written for, not for every query that borrows its form.
+- **A median's peak read as nothing.** A view of medians over 42 M rows, whose state holds every value, read 2 MiB at its peak in DuckDB's counted memory, where a `distinct` on the CSV read 53. The count seems not to see every aggregate's state, so a `median`'s or a `distinct`'s estimate is measured with `perf/peaks.ts`, not read from `MEMORY_SQL`.
+- **A bench's NULL compared as NaN.** Two sums agreeing to fifteen digits failed the check, because a NULL cell parsed to NaN, which equals nothing. A check that compares numbers compares their text first.
