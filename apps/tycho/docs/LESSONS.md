@@ -1072,3 +1072,12 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, M25's C1 
 - **A constant named for "the one density" was a second copy of the table's rule.** The totals row's float fit took 16 px of padding as fixed, true only while Tycho had no density; at Compact the table pads 7 px a side. The page's copy of the row had the same 8 px and 14 px written in, which only the code review found. A length ported from a crate-private rule is ported as the rule (scaled by the text), not as its value at the base, and every copy of it is found by grepping for the value, not the name.
 - **Fitting a figure and formatting it fought.** The table's fit falls back to its automatic digits when a format's text is too wide, which drops the grouping; a figure in the status bar has no cell to fall back to. Fitting the digits first and then dressing them in the format keeps both.
 
+
+## M25 part D: the page (2026-12-08)
+
+No results note: Tycho records no measurements. Evidence in `PLAN.md`, M25's D1.
+
+- **A live region keyed on a line that changes by itself speaks too often.** The readout's live region was set 150 ms after its text last changed, which is right for a drag, but a whole column's count grows with every CSV chunk, about every 200 ms, so a screen reader would have heard each chunk. The crate knew what grows; the page didn't. A live region is keyed on what the visitor did (the crate's `steady` head), not on the text it shows.
+- **Base UI's radio items don't close their menu on a click.** `Menu.RadioItem`'s `closeOnClick` is false by default, where `Menu.Item`'s is true, so the density menu stayed open after a choice and focus stayed in its popup. A menu of settings built on radio items passes `closeOnClick`.
+- **A board's figures aren't the build's formats.** The Selection boards drew grouped sums ("1,453"), but Tycho's cells write a number with no format ungrouped, and "written as its cells are" was the decision. Read a board's sample text against the rule that decided it before calling the build wrong.
+- **The page's check covered a view of rows only, and the review found the pivot broken.** Every range over a pivot's spread columns failed its read: the query named the columns' labels ("Low Earth"), where the stored table's are `c0`, `c1`, …. Find, the profile, and a sort's copy already read `sql_columns`; the summary was the one new query that didn't. A new query over a view's rows reads `Controller::sql_columns`, and a check through the page takes a grouped and a pivoted view, not only the file's rows.

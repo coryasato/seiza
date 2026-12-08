@@ -24,6 +24,7 @@ const PATHS = {
   ),
   edit: <path d="M3 13l.6-2.6L11 3l2 2-7.4 7.4zM9.8 4.2l2 2" />,
   chevd: <path d="M3.5 6L8 10.5 12.5 6" />,
+  chevu: <path d="M3.5 10L8 5.5 12.5 10" />,
   up: <path d="M8 13V3M8 3L4.5 6.5M8 3l3.5 3.5" />,
   filter: <path d="M2.5 3.5h11l-4.2 5v4l-2.6 1v-5z" />,
   sort: <path d="M5 3v10M5 13l-2-2M5 13l2-2M11 13V3M11 3L9 5M11 3l2 2" />,

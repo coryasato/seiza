@@ -27,6 +27,7 @@ import { GroupEditor } from './group.tsx';
 import { Toolbar } from './toolbar.tsx';
 import { getState, INITIAL, subscribe, type FrameState, type Line } from './state.ts';
 import { TaskHaze, TaskNews, TasksButton, useShownTasks } from './tasks.tsx';
+import { DensityMenu, Readout, SpokenReadout } from './summary.tsx';
 import { TotalsRow } from './totals.tsx';
 import { TopBarViews } from './views.tsx';
 
@@ -279,7 +280,22 @@ function StatusBar({ state }: { state: FrameState }) {
         <Icon name="lock" size={12} />
         Local only
       </span>
-      {hint && <span className={`ml-auto min-w-0 truncate ${hint.error ? 'text-error' : ''}`}>{hint.text}</span>}
+      {/* The right end (Selection 1 to 4, Density): the workbench's line
+          while it's up, else the selection's readout; the density menu
+          stays at the end, so it never moves. */}
+      <span className="ml-auto flex min-w-0 items-center gap-3.5 tabular-nums">
+        {hint ? (
+          <span data-hint className={`min-w-0 truncate ${hint.error ? 'text-error' : ''}`}>
+            {hint.text}
+          </span>
+        ) : (
+          state.readout && <Readout readout={state.readout} view={String(state.views.find((view) => view.current)?.id ?? '')} />
+        )}
+        {state.file && <DensityMenu />}
+      </span>
+      {/* Kept while the line is up, so its going doesn't speak the
+          readout again. */}
+      <SpokenReadout readout={state.readout} />
     </footer>
   );
 }

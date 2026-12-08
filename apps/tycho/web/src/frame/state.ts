@@ -464,6 +464,9 @@ export interface Readout {
    *  "mass_kg · 29,118 cells", "3 columns · 87,354 cells", "Every cell
    *  · 960,894 cells". */
   head: string;
+  /** The head as a screen reader is told it again: less its count where
+   *  that grows with a CSV's chunks (a whole column's while it loads). */
+  steady: string;
   /** "16 numbers", "1 null", "45 infinite or NaN"; empty until read. */
   counts: string[];
   /** Sum, Avg, Min, and Max, or Earliest and Latest; empty until read. */

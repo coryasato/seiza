@@ -4,7 +4,7 @@
 
 use seiza_duckdb::arrow::Value;
 use seiza_duckdb::sql::ColumnInfo;
-use seiza_tall_table::TallTableSelection;
+use seiza_tall_table::{CellValue, TallTableSelection};
 
 use super::{Effect, Event, Kind, NOT_READ, Readout, Shape, WAITS_FOR_LOAD};
 use crate::summary::{Extreme, Figures, Numbers, Selected, Sum, Summary};
@@ -161,15 +161,20 @@ fn a_csv_counts_at_once_and_reads_its_figures_when_its_load_ends() {
     let words = readout.view(&columns(), |_| None).unwrap();
     assert_eq!(words.head, "b · 100 cells");
     assert_eq!(words.wait, Some(WAITS_FOR_LOAD));
+    // A screen reader is told the range, not each chunk's count.
+    assert_eq!(words.steady, "b");
     // Each chunk grows the column's count, and sends nothing.
     assert_eq!(readout.event(Event::Loading(true)), []);
     assert_eq!(readout.event(Event::Selected(column(250))), []);
+    let words = readout.view(&columns(), |_| None).unwrap();
+    assert_eq!(words.head, "b · 250 cells");
+    assert_eq!(words.steady, "b");
+    // The load's end asks for the figures, and the count is spoken again.
+    assert_eq!(readout.event(Event::Loading(false)), [Effect::Settle(3)]);
     assert_eq!(
-        readout.view(&columns(), |_| None).unwrap().head,
+        readout.view(&columns(), |_| None).unwrap().steady,
         "b · 250 cells"
     );
-    // The load's end asks for the figures.
-    assert_eq!(readout.event(Event::Loading(false)), [Effect::Settle(3)]);
     assert!(matches!(
         readout.event(Event::Settled(3))[..],
         [Effect::Read { ask: 3, .. }]
@@ -224,6 +229,7 @@ fn duckdb_down_keeps_the_count_and_reads_again_once_the_rows_are_back() {
     assert_eq!(readout.event(Event::Down), [Effect::Cancel]);
     let words = readout.view(&columns(), |_| None).unwrap();
     assert_eq!(words.head, "8 cells");
+    assert_eq!(words.steady, words.head);
     assert!(!words.reading);
     assert!(words.figures.is_empty());
     // A selection meanwhile asks nothing.
@@ -372,7 +378,7 @@ fn the_figures_are_written_as_their_cells_are() {
         figures,
         [
             ("Sum", "1,770,180.08"),
-            ("Avg", "136,167.6984615"),
+            ("Avg", "136,167.698"),
             ("Min", "-3"),
             ("Max", "1,000,000.5"),
         ]
@@ -480,7 +486,11 @@ fn a_float_too_wide_goes_scientific_with_its_exact_text() {
                 sum: Sum::Float(1.234_567_890_123_456_7e20),
                 avg: 6.172_839_450_617_284e19,
                 min: extreme,
-                max: extreme,
+                // A FLOAT's (f32) greatest, fitted as a DOUBLE's is.
+                max: Extreme {
+                    column: 1,
+                    value: Value::Float32(1.234_567_9e30),
+                },
                 columns: vec![1],
             }),
         },
@@ -490,4 +500,10 @@ fn a_float_too_wide_goes_scientific_with_its_exact_text() {
     assert!(sum.text.contains('e'), "{}", sum.text);
     assert!(sum.text.len() <= super::FIGURE_CHARS, "{}", sum.text);
     assert_eq!(sum.exact.as_deref(), Some("1.2345678901234567e20"));
+    let max = &view.figures[3];
+    assert!(max.text.len() <= super::FIGURE_CHARS, "{}", max.text);
+    assert_eq!(
+        max.exact.as_deref(),
+        Some(CellValue::Float32(1.234_567_9e30).to_string().as_str())
+    );
 }

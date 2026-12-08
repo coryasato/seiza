@@ -46,7 +46,7 @@ pub const NOT_READ: &str = "the figures couldn't be read";
 
 /// The characters a float figure (an average, a double's sum) is fitted
 /// to, at the automatic digits, as the table fits a float to its cell.
-pub const FIGURE_CHARS: usize = 14;
+pub const FIGURE_CHARS: usize = 10;
 
 /// What's selected: its cells and its kind of range.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,10 +345,13 @@ impl Readout {
         };
         let cells = shape.selected.cells();
         let counted = format!("{} {}", format_count(cells), plural(cells, "cell", "cells"));
+        let mut steady = None;
         let head = match shape.kind {
             Kind::Cell { row, column } => {
+                let head = format!("Selected: row {}, {}", format_count(row + 1), name(column));
                 return Some(ReadoutView {
-                    head: format!("Selected: row {}, {}", format_count(row + 1), name(column)),
+                    steady: head.clone(),
+                    head,
                     ..ReadoutView::default()
                 });
             }
@@ -361,13 +364,23 @@ impl Readout {
                     plural(rows, "row", "rows")
                 )
             }
-            Kind::Columns { every: true } => format!("Every cell · {counted}"),
-            Kind::Columns { every: false } => match shape.selected.columns.as_slice() {
-                [one] => format!("{} · {counted}", name(*one)),
-                many => format!("{} columns · {counted}", format_count(many.len() as u64)),
-            },
+            Kind::Columns { every } => {
+                let named = match (every, shape.selected.columns.as_slice()) {
+                    (true, _) => "Every cell".to_owned(),
+                    (false, [one]) => name(*one),
+                    (false, many) => format!("{} columns", format_count(many.len() as u64)),
+                };
+                // A whole column's count grows with each chunk while a CSV
+                // loads: a screen reader is told the range once, not each
+                // chunk's count.
+                if self.loading {
+                    steady = Some(named.clone());
+                }
+                format!("{named} · {counted}")
+            }
         };
         let mut view = ReadoutView {
+            steady: steady.unwrap_or_else(|| head.clone()),
             head,
             ..ReadoutView::default()
         };
@@ -505,6 +518,10 @@ pub struct ReadoutView {
     /// "mass_kg · 29,118 cells", "3 columns · 87,354 cells", "Every cell
     /// · 960,894 cells".
     pub head: String,
+    /// The head as a screen reader is told it again: the head, less its
+    /// count where that grows with a CSV's chunks (a whole column's while
+    /// the file loads), so a chunk alone isn't spoken.
+    pub steady: String,
     /// What the figures leave out or cover: "16 numbers", "1 null", "45
     /// infinite or NaN"; empty until they're read.
     pub counts: Vec<String>,
@@ -539,12 +556,18 @@ impl FigureView {
         // characters by the table's rule, then dressed in its format
         // (grouped, signed, suffixed) at the decimals that fit.
         let mut fitted;
-        let format = match (&value, format) {
-            (CellValue::Float(float), format)
+        // A FLOAT's (f32) too, widened, its exact text its own.
+        let float = match value {
+            CellValue::Float(float) => Some(float),
+            CellValue::Float32(float) => Some(f64::from(float)),
+            _ => None,
+        };
+        let format = match (float, format) {
+            (Some(float), format)
                 if float.is_finite() && format.is_none_or(|format| format.decimals.is_none()) =>
             {
-                let exact = CellValue::Float(*float).to_string();
-                let text = crate::totals::fit_float(*float, exact.clone(), FIGURE_CHARS);
+                let exact = value.to_string();
+                let text = crate::totals::fit_float(float, exact.clone(), FIGURE_CHARS);
                 if text.contains('e') {
                     // Scientific: as the table writes it in a narrow cell,
                     // its exact text in the tooltip.

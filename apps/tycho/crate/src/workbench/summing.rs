@@ -9,9 +9,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::*;
-use seiza_duckdb::view::RowSource;
 
-use super::{Load, Workbench};
+use super::{IngestState, Load, Workbench};
 use crate::summary::readout::{Effect, Event, ReadoutView, SETTLE, Shape};
 use crate::summary::{Selected, Summary, overflowed};
 use crate::views::ViewId;
@@ -60,8 +59,12 @@ impl Workbench {
         let Some(view) = self.views().map(|views| views.current()) else {
             return;
         };
+        // A CSV's load alone: `busy()` is also a grouping's stored table
+        // being made, which no load's end would clear.
         let loading = match &self.load {
-            Load::Open { table, .. } => table.read(cx).delegate().view().query().busy().is_some(),
+            Load::Open { csv, .. } => csv
+                .as_ref()
+                .is_some_and(|load| load.state == IngestState::Loading),
             _ => false,
         };
         self.readout_event(view, Event::Loading(loading), cx);
@@ -132,7 +135,9 @@ impl Workbench {
         let Some((table, controller)) = self.view_parts(view) else {
             return;
         };
-        let columns = controller.columns().to_vec();
+        // The names its rows are read by: a pivot's stored columns (`c0`,
+        // …), not their labels.
+        let columns = controller.sql_columns().to_vec();
         let range = table
             .read(cx)
             .delegate()
