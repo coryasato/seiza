@@ -45,6 +45,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M21 | When DuckDB runs out: recovery after the engine stops and "Restart DuckDB" (a grouping's memory warning measured and struck) | Done 2026-12-06 |
 | M22 | Pivot: a grouping with one key spread across the top, `not in`, and a period drawn as its period | Done 2026-12-07 |
 | M23 | What reviews found outside their diffs: the observatory's contract's clipboard read, and the pivot's values chip | Done 2026-12-07 |
+| M24 | The totals row: a grouped or pivoted view's totals, kept in view on the tall table's footer row | Active, opened 2026-12-07 |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -62,7 +63,39 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None: M23 closed 2026-12-07. The next is the roadmap's head, the pivot's totals row.
+### M24: The totals row
+
+Opened 2026-12-07 from the roadmap's head, a small milestone, planned in three parts, one session each. It is local, as every item before "Ship the rebuild" is.
+
+**What it is:** a grouped or pivoted view's totals, one row kept in view under its rows on the tall table's footer row ("Waiting on": *Ready*; [its README](../../components/tall-table/README.md), "The footer row"), as the Pivot page's totals board on [the design canvas](https://claude.ai/artifact/CR8skvUDrUsVxE4zXJtRmK) draws it ("Later, a small milestone after Pivot · a totals row"). The key's cell says how many groups it totals ("All 122 groups"); every other column holds its value over every row those groups hold, never a total of the cells above it: a count's and a sum's total is their sum, but an average's is the average of every row, a median's every row's median, a distinct count's the distinct values among every row, and a minimum's and maximum's the least and greatest. A spread column's total is its value's rows ("Other"'s and NULL's too); the whole row's count's, the rows in view. As decided (`docs/DECISIONS.md`, "Scope", 2026-11-27 and 2026-12-07; [the research](../../docs/research/tycho-workbench.md), "Grouping and the pivot"):
+
+- **A grouping's view has it too,** `duplicates`' included: the same row, from the grouping with no keys.
+- **Under a filter typed in the view, it totals the groups shown** ("40 of 122 groups"), over their rows (the condition "Show all rows" reads, `Grouping::all_rows_sql`).
+- **At a phone too:** the same row of the same table.
+- **The footer is the view's totals, never a selection's:** a summary of selected cells is "The selection's summary", in the status bar.
+
+A gap between a board and the build is specced and decided, never silent: only the pivot's totals are drawn, wide and unfiltered, so the rest is drawn in Part A.
+
+**Not in it:** a selection's figures ("The selection's summary"); a footer under a view of rows (a view's sums: not asked, and it would join the roadmap first); a screen reader's reading of the totals (the open question "The table for a screen reader"; the footer's silence is said in `README.md`'s "Canvas tradeoffs", rule 4); the totals in an export or the copied context; several values and shares ("More of grouping").
+
+**Done when** every check below passes, a part a session:
+
+### Part A: the totals' SQL timed, and what the boards leave open (the bench and the canvas; no app code)
+
+- [ ] **A1. The totals' SQL, timed.** The grouping with no keys over the rows in view (a pivot's: spread, no row keys), against the totals folded from the stored table where a summary allows it (`count`, `sum`, `min`, `max`, `count(col)`; an average's from a sum and a count only if both are stored, which they aren't; a median's and a distinct count's never); under a filter typed in the grouped view, each over the condition "Show all rows" reads. Through `?bench`'s bridge on the release build, on GCAT (Parquet and CSV), `drop/asteroids-x3.parquet`, `drop/asteroids-x27.parquet`, and the 1 GB `drop/asteroids-x6.csv`; few row keys and 1.57 M; `count`, `sum`, `median`, `distinct`; a spread of few values and of 24. With each: its time against its view's build, and its peak in DuckDB's memory.
+- [ ] **A2. What the decisions leave open, each read against the code and proposed,** with its case and its cost: when the totals run (a step of the build's own task after its cells, admitted with it, or a query of its own in the background once the view shows, as the profile's), and so what a stop, a cancel, and recovery do to them; what the row shows until they land (its key's cell and empty cells, so nothing shifts, or no row until then); how they're read again after a filter in the view, and whether a filter's totals wait for its index; where they're held (one row, in the view, nothing stored in DuckDB) and whether "What DuckDB holds" counts them; the key's cell's words with several keys, a period key, and `duplicates`; a share column's total; a time's total (a minimum's and maximum's in the column's form); and the shade (the board's footer is unshaded, its values bold where a medium face is loaded, which Tycho doesn't load: the table's README, "Weight 500 only where the host loads a medium face").
+- [ ] **A3. The boards drawn and decided:** a grouping's view with its totals (Grouping 1's), a filtered pivot's "40 of 122 groups", the phone's pivot with its row, and the row before its totals land, as option boards where A2 offers a visitor a choice to see; the owner decides; the losers removed, the chosen applied to the shared pieces; the decisions in `docs/DECISIONS.md`, "Scope".
+
+### Part B: the totals built
+
+- [ ] **B1. The totals' SQL in `crate/src/group.rs`,** natively tested, and `just tycho group-check` reading every kind of key, summary, spread, filter, and `duplicates`' totals against a query written by hand on native DuckDB (in `pivot_cases` and `BY_HAND` both).
+- [ ] **B2. The workbench sets them,** as A2 decided: the table's `footer` feature on in Tycho's `Cargo.toml` (`just tycho check` passes its wasm-size gate, the added size noted in `perf/budget-notes.md` if over it); the row set when a grouped or pivoted view opens, kept across a sort, a move, a hide, and a resize (the table keeps it), read again after a filter in the view, canceled with its view, built again with its view after DuckDB stops and restarts; never set in a view of rows. Natively tested where the rows' machine or recovery's carries it.
+- [ ] **B3. On the page:** the row drawn as the boards decided, wide and at a phone, in both themes, its cut value's tooltip; `README.md`'s "Canvas tradeoffs" says the totals aren't read aloud or found by Ctrl+F.
+
+### Part C: the check, the docs, and the close
+
+- [ ] **C1. `just tycho group` reads the totals through the page** (the footer's drawn values, through `?cells`'s probes) against `group-check`'s, in three browsers, wide and at a phone: a grouping, a pivot, a pivot with a period spread, `duplicates`, and a filtered pivot's; `recovery`'s `pivot` scenario holds its totals after a stop.
+- [ ] **C2. The docs and the close:** `.claude/rules/tycho/grouping.md` says where the totals are written and set; the Pivot and Grouping built notes on the design canvas; the research's "Grouping and the pivot" says the totals row is built; the "Waiting on" row for the footer leaves; a `docs/LESSONS.md` entry; the spec and evidence to `docs/milestones.md`.
 
 ---
 
@@ -77,8 +110,6 @@ Built locally; production stays as deployed until its last item. The order is de
 **Before the next item, a short milestone: what a review found outside its diff.** A code review reads more than the change it was asked about; what it finds that the active milestone can't take cleanly is listed here as it's found, each read against the code before it's fixed, and the list is a milestone of its own, opened when the active one closes. Found so far:
 
 None yet: the last list was M23 (`docs/milestones.md`).
-
-**Next, the pivot's totals row, a small milestone** (decided with "Pivot": `docs/DECISIONS.md`, "Scope", 2026-11-27): a pivot's totals row, kept in view under its rows on the tall table's footer row ("Waiting on": *Ready*), as the Pivot page's totals board draws it; a total of an average is the average of every row, not of the groups' averages. *("Grouping and the pivot", "More of grouping".)*
 
 1. **The selection's summary:** the count, sum, average, minimum, and maximum of the selected cells, at the status bar's right end where the selection is named (`docs/DECISIONS.md`, "Scope", 2026-11-25), from one background query over the selection's range in the view, whatever of it is loaded, a grouped or pivoted view included. As the Selection page draws it (Selection 1 to 3, Density): a range across columns sums every number in it and says how many are numbers; text has its count, dates their earliest and latest; a whole column is every row in view; at a phone there is no summary. The table's `density` is adopted with it, as Comfortable and Compact in a menu at the same end of the bar (`docs/DECISIONS.md`, "Scope", 2026-11-27). Its opening settles a selection of several ranges, a CSV still loading (proposed: the figures wait for the load), and density's two sets of numbers. *("The table's own tools", "The selection's summary".)*
 2. **How a CSV was read, and reading it again:** what the sniffer chose shown with the file's facts (the delimiter, the header row, each column's type), and the visitor's corrections: a column read as text (a ZIP code keeps its zeros), dates read day-first, a decimal comma (1.234,56), another delimiter, the first row as a header or not. As the "Reading a CSV" page draws it (Read 1 to 6): the choices show in the menu under the file's name and are corrected in one editor, which a column's menu opens too; a column whose values start with zeros is kept as text by Tycho, said in the opening's log entry with the way back; a correction reads the whole file again and is a step in the log, the views kept (`docs/DECISIONS.md`, "Scope", 2026-11-27). Proposed, reviewed at its opening: the verb `read`, and reading again as a task over the old rows under a haze. The corrections are part of the view state's source, so a link to the view carries them. A CSV only (JSONL takes it when it comes); a Parquet column's type is the file's, and changing it is a computed column's work. Its opening settles the test for "starts with zeros" and what becomes of a filter or a grouping on a column whose type a correction changes. Not in it: other encodings. With it, two refusals that say what to do: a file that isn't UTF-8 (a UTF-16 byte-order mark, or text that decodes to replacement characters) and a spreadsheet's file (`.xlsx`, `.xls`), each asked for again as a UTF-8 CSV saved from the visitor's own spreadsheet app. It comes before "Export", which would write a wrong guess into the file it saves. *("Opening a file", "A CSV read wrongly".)*
