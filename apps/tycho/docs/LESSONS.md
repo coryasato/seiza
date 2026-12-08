@@ -1014,3 +1014,10 @@ No results note: Tycho records no measurements. Evidence in `docs/milestones.md`
 - **A decision's commit runs the checks of the files it touched, and an older check kept the old behavior.** E4 decided the haze never takes the focus from a field typed in, and ran `recovery` and `group`. `views` expected `duplicates`' haze to take the focus from the command bar, which stays open on its answer. The app was right; the check was stale until the final runs read it.
 - **Two probes published at different moments make a race that only load shows.** A Stop publishes the task list at once, while `__tychoBuilt` and the log are published at the workbench's next render. `interplay`'s `stops` read them in that gap and failed 5 times in 28 runs, 4 of them beside another heavy run, while 14 runs alone in a row passed. The trace (DuckDB's log: no `CREATE`, only the copy's `DROP`) said it was the read, not the rows, before any app code was opened.
 - **The pivot's estimate was met with room on every file.** Its peak over the grouping's ran 14 to 20 bytes a cell at 1.57 M row keys by 26 columns, under the 24 decided from A1's timings. The margin set for an approximate row count covers the spread between files now that the count is exact.
+
+## M23: what reviews found outside their diffs (2026-12-07)
+
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M23.
+
+- **A decision named a piece that didn't exist.** "The shade's icon in place of `#`" read as settled, but Tycho had no shade icon, on the page or the boards; it was drawn and chosen in the session. A decision about a visible piece is read for every piece it names before its milestone is planned.
+- **Six characters cut a board's count.** "Cells: " on the values chip pushed Pivot 5's count past its 832 px crop. The build steps the toolbar down and never cuts the count; the board had drawn every step at its widest, so it's drawn at the step the build takes there.

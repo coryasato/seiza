@@ -49,8 +49,10 @@
 //     "Show these n rows" from its menu, each the cell's drawn value and
 //     the count of the view it opens ("Other"'s through `not in`, its line
 //     "every vehicle but the 24 shown"), `undo` closing each.
-// 13. The shade switched off from the values chip's popover (no cell
-//     filled, `"shade": "none"`, an entry in the log), on again by `undo`.
+// 13. The values chip reading "Cells: count", its name saying the shade
+//     (a grouping's chip "# count", no "Cells", in 2.); the shade switched
+//     off from its popover (no cell filled, `"shade": "none"`, an entry in
+//     the log, the name "not shaded"), on again by `undo`.
 // 14. The group editor over GCAT's payloads: country, then the Pivot
 //     column orbit, its line before the press ("orbit has 9 values and
 //     nulls in the rows in view: 10 columns, the largest first."), Pivot
@@ -60,7 +62,8 @@
 // At 390×760 with touch: a grouping typed, and the views from the top
 // bar's button, both listed; and in a page of its own, `group country
 // across orbit`, its key pinned and in place while the spread scrolls
-// sideways, and the spread's chip's sheet turning the shade off.
+// sideways, and the spread's chip's sheet (Group, Across, Cells) turning
+// the shade off.
 // No console errors.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
@@ -342,10 +345,11 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   const groups = await counted(page);
   const columns = ((await view(page))?.columns ?? []).map((column) => column.name);
   const chips = await text(page, '#toolbar [data-grouped]');
+  const values = await text(page, '#toolbar [data-values]');
   check(
-    'group typed: one key and every summary',
-    (await shown(page)).kind === 'group' && SUMMARIES.every((summary) => columns.includes(summary)) && columns[0] === 'orbit' && groups.n !== null && groups.n > 1 && /^Group: orbit$/.test(chips),
-    `${groups.text}; ${chips}; columns ${columns.join(', ')}`,
+    'group typed: one key and every summary, the values chip a fact (no "Cells", no control)',
+    (await shown(page)).kind === 'group' && SUMMARIES.every((summary) => columns.includes(summary)) && columns[0] === 'orbit' && groups.n !== null && groups.n > 1 && /^Group: orbit$/.test(chips) && values.startsWith('count · sum(mass_kg)') && (await page.locator('#toolbar button[data-values]').count()) === 0,
+    `${groups.text}; ${chips}; "${values}"; columns ${columns.join(', ')}`,
   );
 
   await toolbarFits(page, 'by orbit, every summary', check);
@@ -658,18 +662,23 @@ async function pivotWide(page: Page, _browser: string, check: Check): Promise<vo
   // 13. The shade's switch, from the values chip's popover, and `undo`.
   const fills = async () => (await drawnCells(page)).filter((cell) => cell.column >= 2 && cell.fill !== null).length;
   const shaded = await until(page, fills, (n) => n > 0);
+  const chip = page.locator('#toolbar button[data-values]');
+  const named = async () => (await chip.getAttribute('aria-label', { timeout: STEP }).catch(() => null)) ?? '';
+  const valuesChip = { text: await text(page, '#toolbar [data-values]'), name: await named() };
+  check("a pivot's values chip reads \"Cells: count\", its name the shade", valuesChip.text === 'Cells: count' && valuesChip.name === 'Cells: count, shaded by value', JSON.stringify(valuesChip));
   await page.click('#toolbar [data-values]');
   await page.waitForSelector('[data-shade]', { timeout: STEP });
   await page.click('[data-shade]');
   const off = await until(page, (page) => page.evaluate(() => (globalThis as PivotGlobal).__tychoView?.shade ?? null), (shade) => shade === 'none');
   const plain = await until(page, fills, (n) => n === 0);
   const entry = await entryText(page);
+  const offName = await named();
   await page.keyboard.press('Escape');
   await page.waitForSelector('[data-shade]', { state: 'detached', timeout: STEP }).catch(() => null);
   await command(page, 'undo');
   const on = await until(page, (page) => page.evaluate(() => (globalThis as PivotGlobal).__tychoView?.shade ?? null), (shade) => shade === null);
   const again = await until(page, fills, (n) => n > 0);
-  check('the shade switched off from the values chip, in the log, and on again by `undo`', shaded > 0 && off === 'none' && plain === 0 && on === null && again > 0, `${shaded} shaded cells; off: "${off}", ${plain}; "${entry}"; undone: ${on}, ${again}`);
+  check('the shade switched off from the values chip, in the log and its name, and on again by `undo`', shaded > 0 && off === 'none' && plain === 0 && offName === 'Cells: count, not shaded' && on === null && again > 0, `${shaded} shaded cells; off: "${off}", ${plain}, "${offName}"; "${entry}"; undone: ${on}, ${again}`);
 
   // 14. The group editor's line before the press (Pivot 2), then Pivot
   //     (group-check, payloads: 122 rows by 10 columns).
@@ -740,7 +749,7 @@ async function pivotPhone(page: Page, _browser: string, check: Check): Promise<v
   const sheet = await text(page, '[role=group][aria-label="The pivot"]');
   await page.click('[data-shade]');
   const off = await until(page, (page) => page.evaluate(() => (globalThis as PivotGlobal).__tychoView?.shade ?? null), (shade) => shade === 'none');
-  check("the spread's chip opens the pivot's sheet, and its switch turns the shade off", /Group\s*country/.test(sheet) && /Across\s*orbit/.test(sheet) && off === 'none', `"${sheet}"; ${off}`);
+  check("the spread's chip opens the pivot's sheet, and its switch turns the shade off", /Group\s*country/.test(sheet) && /Across\s*orbit/.test(sheet) && /Cells\s*count/.test(sheet) && off === 'none', `"${sheet}"; ${off}`);
 }
 
 /** Under the peak's line lowered to 2 MiB: a pivot refused at its

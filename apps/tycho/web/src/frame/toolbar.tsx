@@ -220,7 +220,7 @@ function PivotFacts({ grouped, phone }: { grouped: Grouped; phone: boolean }) {
       <dl className={`m-0 pb-1 ${grouped.shade !== null ? 'border-b border-border' : ''}`}>
         {row('Group', grouped.keys)}
         {grouped.across !== null && row('Across', grouped.across)}
-        {row(grouped.values.includes(' · ') ? 'Values' : 'Value', grouped.values)}
+        {row('Cells', grouped.values)}
       </dl>
       {/* Once its values are read: it has no cells to shade before. */}
       {grouped.shade !== null && <ShadeRow on={grouped.shade} big />}
@@ -228,9 +228,10 @@ function PivotFacts({ grouped, phone }: { grouped: Grouped; phone: boolean }) {
   );
 }
 
-/** A pivot's values' chip at a wide page: a control, its popover the
- *  shade's switch. One shape whatever the switch says, so it stays the
- *  popover's anchor; cut as a grouping's is when the row is narrow. */
+/** A pivot's values' chip at a wide page, "Cells: count" with the shade's
+ *  icon (a grouping's says "# count"): a control, its popover the shade's
+ *  switch. One shape whatever the switch says, so it stays the popover's
+ *  anchor; cut as a grouping's is when the row is narrow. */
 function ValuesChip({ grouped, cut }: { grouped: Grouped; cut: boolean }) {
   const current = useOpen();
   const shown = current?.kind === 'values';
@@ -244,12 +245,12 @@ function ValuesChip({ grouped, cut }: { grouped: Grouped; cut: boolean }) {
     >
       <Popover.Trigger
         data-values
-        title={cut ? grouped.values : undefined}
-        aria-label={`Values: ${grouped.values}. Cells ${grouped.shade ? 'shaded by value' : 'not shaded'}`}
+        title={cut ? `Cells: ${grouped.values}` : undefined}
+        aria-label={`Cells: ${grouped.values}, ${grouped.shade ? 'shaded by value' : 'not shaded'}`}
         className={`flex h-[26px] cursor-pointer items-center gap-1.5 rounded-md pr-1.5 pl-2 text-[12.5px] whitespace-nowrap outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)] ${cut ? 'min-w-[60px] shrink' : 'shrink-0'} ${ON}`}
       >
-        <Icon name="hash" size={13} className="shrink-0" />
-        <span className="min-w-0 truncate">{grouped.values}</span>
+        <Icon name="shade" size={13} className="shrink-0" />
+        <span className="min-w-0 truncate">Cells: {grouped.values}</span>
         <Icon name="chevd" size={11} className="shrink-0" />
       </Popover.Trigger>
       <Popover.Portal>
@@ -305,9 +306,13 @@ function GroupChips({ grouped, phone, cut }: { grouped: Grouped; phone: boolean;
       {grouped.shade !== null ? (
         <ValuesChip grouped={grouped} cut={cut} />
       ) : (
-        <span data-values title={cut ? grouped.values : undefined} className={`flex h-[26px] items-center gap-1.5 rounded-md pr-[9px] pl-2 text-[12.5px] whitespace-nowrap ${cut ? 'min-w-[46px] shrink' : 'shrink-0'} ${ON}`}>
-          <Icon name="hash" size={13} className="shrink-0" />
-          <span className="min-w-0 truncate">{grouped.values}</span>
+        // A pivot's before its values are read says what it will: no switch yet.
+        <span data-values title={cut ? `${pivot ? 'Cells: ' : ''}${grouped.values}` : undefined} className={`flex h-[26px] items-center gap-1.5 rounded-md pr-[9px] pl-2 text-[12.5px] whitespace-nowrap ${cut ? 'min-w-[46px] shrink' : 'shrink-0'} ${ON}`}>
+          <Icon name={pivot ? 'shade' : 'hash'} size={13} className="shrink-0" />
+          <span className="min-w-0 truncate">
+            {pivot && 'Cells: '}
+            {grouped.values}
+          </span>
         </span>
       )}
     </>

@@ -13,6 +13,15 @@ const PATHS = {
       <path d="M2.5 6.5h11M6.5 2.5v11" />
     </>
   ),
+  /** A pivot's cells shaded by value: a grid, one cell light, one full. */
+  shade: (
+    <>
+      <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" />
+      <path d="M2.5 8h11M8 2.5v11" />
+      <rect x="2.5" y="2.5" width="5.5" height="5.5" fill="currentColor" fillOpacity="0.35" stroke="none" />
+      <rect x="8" y="8" width="5.5" height="5.5" fill="currentColor" stroke="none" />
+    </>
+  ),
   edit: <path d="M3 13l.6-2.6L11 3l2 2-7.4 7.4zM9.8 4.2l2 2" />,
   chevd: <path d="M3.5 6L8 10.5 12.5 6" />,
   up: <path d="M8 13V3M8 3L4.5 6.5M8 3l3.5 3.5" />,
