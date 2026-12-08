@@ -25,15 +25,42 @@
 //    answer, and "Show all rows" from it.
 // 8. In Chromium, with `data/drop/asteroids-x27.parquet` built: a grouping
 //    with a median shown under its haze, its Stop closing its view (no
-//    file: `skip`).
+//    file: `skip`); then a pivot (`group class across first_obs by year
+//    median(H)`) stopped under its haze in each step of its task, its
+//    values' read (the gate `values`, before any `build`) and its build,
+//    each Stop closing its view.
 // 9. A view refused at its admission, in a page with the peak's line
 //    lowered (`?peak_line_mib=`, `crate/src/peak.rs`' `line`): at 2 MiB,
-//    `group orbit` refused, its count "Groups couldn't be made"; at 96 MiB,
-//    the grouping built and its "Show all rows" refused, its count "Rows
-//    couldn't be made"; each its error, in Tycho's words, on its row, and
-//    no header of it drawing a sort arrow (the layout's `arrow`).
+//    `group orbit` refused, its count "Groups couldn't be made", and
+//    `group country across orbit` the same; at 96 MiB, the grouping built
+//    and its "Show all rows" refused, its count "Rows couldn't be made";
+//    each its error, in Tycho's words, on its row, and no header of it
+//    drawing a sort arrow (the layout's `arrow`).
+// The pivot, at 1440×900 in a page of its own with `?cells` (each drawn
+// cell's text and fill), its numbers `just tycho group-check`'s for the
+// same pivots:
+// 10. `group launch_date by month`: its key drawn as its month (`1999-05`),
+//     its value the month's start.
+// 11. `group launch_date by year across end_date by quarter`: 70 groups,
+//     24 columns labeled `2025 Q1` in time order, then NULL's and "Other";
+//     its key drawn as its year.
+// 12. `group country across vehicle`: 123 groups, the chip "Across:
+//     vehicle · 24 of 404", "Other" last; a spread cell's and "Other"'s
+//     "Show these n rows" from its menu, each the cell's drawn value and
+//     the count of the view it opens ("Other"'s through `not in`, its line
+//     "every vehicle but the 24 shown"), `undo` closing each.
+// 13. The shade switched off from the values chip's popover (no cell
+//     filled, `"shade": "none"`, an entry in the log), on again by `undo`.
+// 14. The group editor over GCAT's payloads: country, then the Pivot
+//     column orbit, its line before the press ("orbit has 9 values and
+//     nulls in the rows in view: 10 columns, the largest first."), Pivot
+//     opening "by country across orbit", 122 groups, 10 columns, the log's
+//     words; its largest country's first column's and NULL's cells' rows
+//     their counts (none offered on a 0).
 // At 390×760 with touch: a grouping typed, and the views from the top
-// bar's button, both listed.
+// bar's button, both listed; and in a page of its own, `group country
+// across orbit`, its key pinned and in place while the spread scrolls
+// sideways, and the spread's chip's sheet turning the shade off.
 // No console errors.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
@@ -73,9 +100,12 @@ interface Layout {
   left: number;
   top: number;
   rowHeight: number;
+  cellsWidth: number;
+  pinned?: number;
   columns: { name: string; x: number; width: number; arrow?: unknown }[];
 }
 type CheckGlobal = {
+  __tychoTable?: { scrollX: number };
   __tychoView?: { source: { name: string }; columns: { name: string }[]; filters?: { column: string; op: string }[] } | null;
   __tychoViews?: { views: ViewProbe[]; tasks: TaskProbe[]; current: number };
   __tychoTableLayout?: Layout;
@@ -189,16 +219,31 @@ async function rowMenu(page: Page, id: number): Promise<void> {
 }
 const rowItem = (page: Page, name: string) => page.locator('[data-row-menu] [role=menuitem]', { hasText: name });
 
+/** Each column's left edge in the page as drawn now: a column at place
+ *  `c` is at `left + x - scrollX`, less no scroll where it's pinned (the
+ *  table's `TallTableLayout`). */
+const placed = (page: Page) =>
+  page.evaluate(() => {
+    const g = globalThis as CheckGlobal;
+    const probe = g.__tychoTableLayout!;
+    const scrollX = g.__tychoTable?.scrollX ?? 0;
+    const canvas = document.querySelector('#table-slot canvas')!.getBoundingClientRect();
+    return {
+      top: probe.top + canvas.top,
+      rowHeight: probe.rowHeight,
+      right: canvas.left + probe.left + probe.cellsWidth,
+      middle: { x: canvas.left + canvas.width / 2, y: canvas.top + canvas.height / 2 },
+      scrollX,
+      columns: probe.columns.map((c, at) => ({ name: c.name, width: c.width, left: canvas.left + probe.left + c.x - (at < (probe.pinned ?? 0) ? 0 : scrollX) })),
+    };
+  });
+
 /** A cell's middle in the page, in drawn row `row` of `column`. */
 async function cell(page: Page, column: string, row: number): Promise<{ x: number; y: number }> {
-  const l = await page.evaluate(() => {
-    const probe = (globalThis as CheckGlobal).__tychoTableLayout!;
-    const canvas = document.querySelector('#table-slot canvas')!.getBoundingClientRect();
-    return { ...probe, left: probe.left + canvas.left, top: probe.top + canvas.top };
-  });
+  const l = await placed(page);
   const c = l.columns.find((c) => c.name === column);
   if (!c) throw new Error(`no column ${column} in the layout: ${l.columns.map((c) => c.name).join(', ')}`);
-  return { x: l.left + c.x + Math.min(30, c.width / 2), y: l.top + l.rowHeight * (row + 0.5) };
+  return { x: c.left + Math.min(30, c.width / 2), y: l.top + l.rowHeight * (row + 0.5) };
 }
 
 /** Right-clicks a grouped view's cell, reads its menu's "Show n rows", and
@@ -413,6 +458,30 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
     opened === 'All rows' && reads !== null && haze.includes(reads) && made === 'All rows, by class' && (await names(page)) === 'All rows',
     `opened with ${opened}; "${haze}" (wanted "${reads}"); ${made} → ${await names(page)}`,
   );
+
+  // 8b. A pivot stopped under its haze in each of its task's steps: while
+  //     its values are read (the gate `values`), then while it builds
+  //     (`build`), each Stop closing its view.
+  await page.evaluate(() => {
+    const g = globalThis as PivotGlobal;
+    g.__checkSteps = [];
+    g.__tychoGate = (step) => g.__checkSteps!.push(step);
+  });
+  for (const step of ['values', 'build']) {
+    await page.evaluate(() => ((globalThis as PivotGlobal).__checkSteps = []));
+    await command(page, 'group class across first_obs by year median(H)');
+    await page.waitForFunction((step) => (globalThis as PivotGlobal).__checkSteps!.includes(step), step, { timeout: TIMEOUT });
+    const made = await names(page);
+    await page.click('[data-task-haze] [data-task-stop]');
+    await viewCount(page, 1);
+    await idle(page);
+    const steps = await page.evaluate(() => (globalThis as PivotGlobal).__checkSteps!);
+    check(
+      `a pivot stopped under its haze in its ${step === 'values' ? "values' read" : 'build'} closes its view`,
+      made === 'All rows, by class across first_obs (year)' && (await names(page)) === 'All rows' && (step === 'build' || !steps.includes('build')),
+      `${made} → ${await names(page)}; steps ${steps.join(', ')}`,
+    );
+  }
 }
 
 async function phone(page: Page, _browser: string, check: Check): Promise<void> {
@@ -427,6 +496,262 @@ async function phone(page: Page, _browser: string, check: Check): Promise<void> 
   await page.locator('#views-dropdown li[data-view="0"] button').first().click();
   await showing(page, 'All rows');
   check('a view shown from it', (await shown(page)).id === 0, await names(page));
+}
+
+// ---------------------------------------------------------------- pivots
+
+interface DrawnCell {
+  row: number;
+  column: number;
+  exact: string | null;
+  shown: string | null;
+  fill: unknown;
+}
+type PivotGlobal = CheckGlobal & {
+  __tychoCells?: DrawnCell[];
+  __tychoView?: (NonNullable<CheckGlobal['__tychoView']> & { shade?: string; pinned?: number; of?: { grouping?: { across?: { of: number | null; groups: number | null; values: (string | null)[]; other: boolean } } } }) | null;
+  __tychoGate?: (step: string) => void;
+  __checkSteps?: string[];
+};
+
+/** The shown view's columns' names (a pivot's labels), in order. */
+const columnNames = async (page: Page) => ((await view(page))?.columns ?? []).map((column) => column.name);
+/** A pivot's spread columns: every column after its keys and its count. */
+const spreadOf = (columns: string[]) => columns.slice(columns.indexOf('count') + 1);
+const across = (page: Page) => page.evaluate(() => (globalThis as PivotGlobal).__tychoView?.of?.grouping?.across ?? null);
+const drawnCells = (page: Page) => page.evaluate(() => (globalThis as PivotGlobal).__tychoCells ?? []);
+
+/** Waits for a view that isn't one of `before` to be shown, and idle. */
+async function opened(page: Page, before: Set<number>, timeout = TIMEOUT): Promise<ViewProbe> {
+  const now = await until(page, shown, (view) => !before.has(view.id), timeout);
+  if (before.has(now.id)) throw new Error(`no new view was shown: ${await names(page)}`);
+  await idle(page);
+  return shown(page);
+}
+const ids = async (page: Page) => new Set((await views(page)).map((view) => view.id));
+
+/** The table scrolled sideways until `column` is wholly in the canvas. */
+async function scrollTo(page: Page, column: string): Promise<void> {
+  let l = await placed(page);
+  for (let tries = 0; tries < 40; tries++) {
+    const c = l.columns.find((c) => c.name === column);
+    if (!c) throw new Error(`no column ${column} in the layout`);
+    if (c.left + c.width <= l.right + 0.5) return;
+    await page.mouse.move(l.middle.x, l.middle.y);
+    await page.mouse.wheel(Math.min(400, c.left + c.width - l.right + 8), 0);
+    // Pressed once the scroll has landed (`perf-harness.md`).
+    const was = l.scrollX;
+    await until(page, placed, (now) => now.scrollX !== was, 2000);
+    await frames(page);
+    l = await placed(page);
+  }
+  throw new Error(`the table never scrolled to ${column} (scrollX ${l.scrollX})`);
+}
+
+/** A pivot's cell, as a visitor reads it: its drawn text (`?cells`), its
+ *  menu's head and first item, and, where the item is offered, the rows
+ *  view it opens and that view's count. */
+async function pivotCell(page: Page, column: string, row: number): Promise<{ exact: string | null; item: string | null; foot: string; opened: string | null; rows: number | null; ops: string[] }> {
+  await scrollTo(page, column);
+  const index = (await page.evaluate(() => (globalThis as CheckGlobal).__tychoTableLayout!.columns.map((c) => c.name))).indexOf(column);
+  const drawn = await until(page, drawnCells, (cells) => cells.some((cell) => cell.row === row && cell.column === index));
+  const exact = drawn.find((cell) => cell.row === row && cell.column === index)?.exact ?? null;
+  const at = await cell(page, column, row);
+  await page.mouse.move(at.x, at.y);
+  await frames(page);
+  await page.mouse.click(at.x, at.y, { button: 'right' });
+  await page.waitForSelector('[data-menu]', { timeout: STEP });
+  // The head is drawn at once; the item once the cell's rows are read.
+  await page.waitForSelector('[data-menu] [data-place]', { timeout: STEP });
+  await page.waitForTimeout(300);
+  const item = page.locator('[data-menu] [role=menuitem]', { hasText: /^Show (these [\d,]+ rows?|this cell's rows|[\d,]+ rows?)$/ }).first();
+  const label = (await item.count()) ? ((await item.textContent()) ?? '').trim() : null;
+  const foot = await text(page, '[data-menu] [data-foot]');
+  if (!label) {
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-menu]', { state: 'detached', timeout: STEP });
+    return { exact, item: null, foot, opened: null, rows: null, ops: [] };
+  }
+  const before = await ids(page);
+  await item.click();
+  await page.waitForSelector('[data-menu]', { state: 'detached', timeout: STEP }).catch(() => null);
+  const rowsView = await opened(page, before);
+  const count = await counted(page, (n) => n < ALL, 'rows');
+  const ops = ((await view(page))?.filters ?? []).map((f) => `${f.column} ${f.op}`);
+  return { exact, item: label, foot, opened: rowsView.name, rows: count.n, ops };
+}
+
+const numberIn = (label: string | null) => (label ? Number(/([\d,]+)/.exec(label)?.[1]?.replaceAll(',', '') ?? NaN) : NaN);
+
+/** Back to the view named `name`, by its row in the list. */
+async function showByName(page: Page, name: string): Promise<void> {
+  const target = (await views(page)).find((view) => view.name === name);
+  if (!target) throw new Error(`no view ${name}: ${await names(page)}`);
+  await page.click(`#views li[data-view="${target.id}"] button`);
+  await showing(page, name);
+  await idle(page);
+}
+
+/** The pivot end to end at 1440 (`?cells`), its numbers
+ *  `just tycho group-check`'s for the same pivots over GCAT. */
+async function pivotWide(page: Page, _browser: string, check: Check): Promise<void> {
+  await openSample(page);
+  await page.click('header [data-action=log]');
+  await page.click('header [data-action=columns]');
+  await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
+
+  // 10. A grouped view's period key drawn in its period's form.
+  let before = await ids(page);
+  await command(page, 'group launch_date by month');
+  await opened(page, before);
+  const months = (await until(page, drawnCells, (cells) => cells.some((cell) => cell.row === 0 && cell.column === 0))).find((cell) => cell.row === 0 && cell.column === 0);
+  check("a grouped view's month drawn as its month, its value the month's start", /^\d{4}-\d{2}$/.test(months?.shown ?? '') && months?.exact === `${months?.shown}-01`, JSON.stringify(months));
+
+  // 11. A period spread's labels, by a period's key (group-check: 70 rows
+  //     by 26 columns, 24 quarters in time order, NULL's, and "Other").
+  await showByName(page, 'All rows');
+  before = await ids(page);
+  await command(page, 'group launch_date by year across end_date by quarter');
+  const quarters = await opened(page, before);
+  const groups = await counted(page, () => true, 'groups');
+  const spread = spreadOf(await columnNames(page));
+  const labels = spread.slice(0, -2);
+  const inTime = labels.every((label, at) => at === 0 || labels[at - 1]! < label);
+  const years = await drawnCells(page);
+  const key = years.find((cell) => cell.row === 0 && cell.column === 0);
+  check(
+    "a period spread's columns labeled in the period's form, in time order, by a key drawn as its year",
+    groups.n === 70 && spread.length === 26 && labels.every((label) => /^\d{4} Q[1-4]$/.test(label)) && inTime && spread.at(-2) === 'NULL' && spread.at(-1) === 'Other' && /^\d{4}$/.test(key?.shown ?? '') && key?.exact === `${key?.shown}-01-01`,
+    `"${quarters.name}", ${groups.text}, ${spread.length} columns: ${spread.join(', ')}; key ${JSON.stringify(key)}`,
+  );
+
+  // 12. A capped pivot (group-check: 123 rows by 25 columns): its chip,
+  //     "Other" last, and its cells' rows, "Other"'s through `not in`.
+  await showByName(page, 'All rows');
+  before = await ids(page);
+  await command(page, 'group country across vehicle');
+  const capped = await opened(page, before);
+  const cappedGroups = await counted(page, () => true, 'groups');
+  const vehicles = spreadOf(await columnNames(page));
+  const chips = [await text(page, '#toolbar [data-grouped]'), await text(page, '#toolbar [data-across]')];
+  const read = await across(page);
+  check(
+    'a capped pivot: 24 columns and "Other", its chip saying how many of how many',
+    capped.name === 'by country across vehicle' && cappedGroups.n === 123 && vehicles.length === 25 && vehicles.at(-1) === 'Other' && chips[0] === 'Group: country' && chips[1] === `Across: vehicle · 24 of ${read?.of?.toLocaleString('en-US')}` && read?.other === true,
+    `"${capped.name}", ${cappedGroups.text}; ${chips.join(' | ')}; ${vehicles.length} columns, last ${vehicles.at(-1)}; of ${read?.of}`,
+  );
+  const first = await pivotCell(page, vehicles[0]!, 0);
+  check("a spread cell's rows are its count", /^Show these [\d,]+ rows?$/.test(first.item ?? '') && numberIn(first.item) === Number(first.exact) && first.rows === Number(first.exact), JSON.stringify(first));
+  await command(page, 'undo');
+  await showing(page, capped.name);
+  await idle(page);
+  const other = await pivotCell(page, 'Other', 0);
+  check(
+    '"Other"\'s rows are its count, every vehicle but the 24 shown',
+    numberIn(other.item) === Number(other.exact) && other.rows === Number(other.exact) && /every vehicle but the 24 shown/.test(other.foot) && other.ops.includes('vehicle not in'),
+    JSON.stringify(other),
+  );
+  await command(page, 'undo');
+  await showing(page, capped.name);
+  await idle(page);
+
+  // 13. The shade's switch, from the values chip's popover, and `undo`.
+  const fills = async () => (await drawnCells(page)).filter((cell) => cell.column >= 2 && cell.fill !== null).length;
+  const shaded = await until(page, fills, (n) => n > 0);
+  await page.click('#toolbar [data-values]');
+  await page.waitForSelector('[data-shade]', { timeout: STEP });
+  await page.click('[data-shade]');
+  const off = await until(page, (page) => page.evaluate(() => (globalThis as PivotGlobal).__tychoView?.shade ?? null), (shade) => shade === 'none');
+  const plain = await until(page, fills, (n) => n === 0);
+  const entry = await entryText(page);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-shade]', { state: 'detached', timeout: STEP }).catch(() => null);
+  await command(page, 'undo');
+  const on = await until(page, (page) => page.evaluate(() => (globalThis as PivotGlobal).__tychoView?.shade ?? null), (shade) => shade === null);
+  const again = await until(page, fills, (n) => n > 0);
+  check('the shade switched off from the values chip, in the log, and on again by `undo`', shaded > 0 && off === 'none' && plain === 0 && on === null && again > 0, `${shaded} shaded cells; off: "${off}", ${plain}; "${entry}"; undone: ${on}, ${again}`);
+
+  // 14. The group editor's line before the press (Pivot 2), then Pivot
+  //     (group-check, payloads: 122 rows by 10 columns).
+  await showByName(page, 'All rows');
+  await command(page, 'filter object_type = Payload');
+  await idle(page);
+  await newView(page, 0);
+  await page.waitForSelector('[data-group-editor]', { timeout: STEP });
+  await page.locator('[data-group-editor] [aria-label=Key]').first().click();
+  await page.getByRole('option', { name: /^country(?!_)/ }).click();
+  await page.waitForSelector('[role=listbox]', { state: 'detached', timeout: STEP }).catch(() => null);
+  await page.locator('[data-group-editor] [aria-label="Pivot column"]').click();
+  await page.getByRole('option', { name: /^orbit(?!_)/ }).click();
+  await page.waitForSelector('[role=listbox]', { state: 'detached', timeout: STEP }).catch(() => null);
+  const said = await until(page, (page) => text(page, '[data-group-editor] [data-spread]:not([data-reading])'), (line) => line !== '', TIMEOUT);
+  const line = await text(page, '[data-group-editor] [data-line]');
+  before = await ids(page);
+  await page.locator('[data-group-editor] button', { hasText: /^Pivot$/ }).click();
+  const pivot = await opened(page, before);
+  const pivotGroups = await counted(page, () => true, 'groups');
+  const orbits = spreadOf(await columnNames(page));
+  const answer = await entryText(page);
+  check(
+    "the editor says the pivot's columns before the press, and Pivot opens them",
+    /^orbit has 9 values and nulls in the rows in view: 10 columns, the largest first\.$/.test(said) && line === 'group country across orbit' && pivot.name === 'by country across orbit' && pivotGroups.n === 122 && orbits.length === 10 && orbits.includes('NULL') && /122 groups · 10 columns of the 29,118 rows in view/.test(answer),
+    `"${said}"; "${line}"; "${pivot.name}", ${pivotGroups.text}; ${orbits.join(', ')}; "${answer}"`,
+  );
+  // Its largest country's cells, each column's rows its count (group-check
+  // reads every cell's).
+  for (const column of [orbits[0]!, 'NULL']) {
+    const got = await pivotCell(page, column, 0);
+    const zero = got.exact === '0';
+    check(
+      `a cell's rows are its count (${column}${zero ? ', a 0: none offered' : ''})`,
+      zero ? got.item === null : numberIn(got.item) === Number(got.exact) && got.rows === Number(got.exact) && got.ops.length === 3,
+      JSON.stringify(got),
+    );
+    if (!zero) {
+      await command(page, 'undo');
+      await showing(page, pivot.name);
+      await idle(page);
+    }
+  }
+}
+
+/** At 390 with touch: a pivot typed, its key pinned and on screen after a
+ *  sideways scroll, and the shade switched from the spread's chip's sheet. */
+async function pivotPhone(page: Page, _browser: string, check: Check): Promise<void> {
+  await openSample(page);
+  const before = await ids(page);
+  await command(page, 'group country across orbit');
+  await opened(page, before);
+  const layout = async () => {
+    const l = await placed(page);
+    return { scrollX: l.scrollX, columns: l.columns.slice(0, 2).map((c) => ({ name: c.name, left: c.left })) };
+  };
+  const start = await layout();
+  await scrollTo(page, 'NULL');
+  const after = await layout();
+  const pinned = await page.evaluate(() => (globalThis as PivotGlobal).__tychoView?.pinned ?? 0);
+  check(
+    'at a phone the key stays pinned while the spread columns scroll',
+    pinned === 1 && after.scrollX > 0 && after.columns[0]?.name === 'country' && after.columns[0].left === start.columns[0]?.left && (after.columns[1]?.left ?? 0) < (start.columns[1]?.left ?? 0),
+    `pinned ${pinned}; ${JSON.stringify(start)} → ${JSON.stringify(after)}`,
+  );
+  await page.click('#toolbar [data-across]');
+  await page.waitForSelector('[data-shade]', { timeout: STEP });
+  const sheet = await text(page, '[role=group][aria-label="The pivot"]');
+  await page.click('[data-shade]');
+  const off = await until(page, (page) => page.evaluate(() => (globalThis as PivotGlobal).__tychoView?.shade ?? null), (shade) => shade === 'none');
+  check("the spread's chip opens the pivot's sheet, and its switch turns the shade off", /Group\s*country/.test(sheet) && /Across\s*orbit/.test(sheet) && off === 'none', `"${sheet}"; ${off}`);
+}
+
+/** Under the peak's line lowered to 2 MiB: a pivot refused at its
+ *  admission, its error on its row. */
+async function refusedPivot(page: Page, _browser: string, check: Check): Promise<void> {
+  await openSample(page);
+  await page.click('header [data-action=columns]');
+  await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
+  await command(page, 'group country across orbit');
+  await showing(page, 'by country across orbit');
+  await failedCount(page, check, 'a pivot', "Groups couldn't be made");
 }
 
 /** `--only firefox,webkit`: those browsers alone. Any other flag is refused. */
@@ -522,13 +847,19 @@ for (const { name, type } of ENGINES) {
     const desk = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     outcomes = await runIn(desk, name, wide, '1440');
     await desk.close();
-    for (const [drive, line] of [[refusedGroup, '2'], [refusedRows, '96']] as const) {
+    const pivotDesk = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    outcomes.push(...(await runIn(pivotDesk, name, pivotWide, '1440, pivots', { cells: '' })));
+    await pivotDesk.close();
+    for (const [drive, line] of [[refusedGroup, '2'], [refusedRows, '96'], [refusedPivot, '2']] as const) {
       const low = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       outcomes.push(...(await runIn(low, name, drive, `1440, line ${line} MiB`, { peak_line_mib: line })));
       await low.close();
     }
     const touch = await browser.newContext({ viewport: { width: 390, height: 760 }, hasTouch: true });
     outcomes.push(...(await runIn(touch, name, phone, '390')));
+    await touch.close();
+    const pivotTouch = await browser.newContext({ viewport: { width: 390, height: 760 }, hasTouch: true });
+    outcomes.push(...(await runIn(pivotTouch, name, pivotPhone, '390, a pivot')));
   } finally {
     await browser.close();
   }

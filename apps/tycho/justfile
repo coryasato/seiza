@@ -252,8 +252,12 @@ views url="http://localhost:5173/" *args:
 # from the editor (one key with every summary, two keys, a period); "Show
 # rows" from a cell's menu on each kind of group, its rows its count (the
 # NULL group's too); `undo` closing a view; "Show all rows"; `duplicates`
-# from the profile's lead; in Chromium, with the ~1 GB file built, Stop under
-# a haze; at 390×760 the views from the top bar. Against the dev server by
+# from the profile's lead; a pivot (a period's labels and key, a capped
+# pivot's "Other", each cell's rows its count, the shade's switch, the
+# editor's line before Pivot); in Chromium, with the ~1 GB file built, a
+# grouping and a pivot stopped under a haze; builds refused under a lowered
+# peak's line; at 390×760 the views from the top bar and a pivot's pinned
+# key and sheet. Against the dev server by
 # default; pass the preview's URL for the release build; --only names
 # browsers.
 group url="http://localhost:5173/" *args:

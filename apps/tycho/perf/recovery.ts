@@ -45,7 +45,9 @@
 //    rebuild refused at its admission, `?peak_line_mib` lowered mid-run:
 //    it rests saying why, and Try again builds it once there's room),
 //    `typing` (a rebuild refused while the command bar is typed in: the
-//    typing stays in the bar),
+//    typing stays in the bar), `pivot` (a pivot among the views, built
+//    again after a stop, shown and not shown, with its columns and groups
+//    and no second read of its values),
 //    `silence` (a task long unanswered, the line lowered by
 //    `?unanswered_ms`), `firstread` (a CSV stopped in its first read), and
 //    `changed` (a file rewritten on disk, chosen again in the dialog).
@@ -54,7 +56,7 @@
 // how long it is back after a stop (from the offer's press where it asks),
 // for the line between quick and slow. Printed, never judged.
 //
-// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,starting,opening,restoring,drawn,slow,close,rests,restart,restarted,wedge,refused,typing,silence,firstread,changed] [--browsers chromium,firefox,webkit] [--time file,…]
+// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,starting,opening,restoring,drawn,slow,close,rests,restart,restarted,wedge,refused,typing,pivot,silence,firstread,changed] [--browsers chromium,firefox,webkit] [--time file,…]
 
 import { copyFileSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -699,6 +701,62 @@ async function typing(page: Page, check: Check): Promise<void> {
   await peakLine(page, null);
 }
 
+/** A pivot among the views: built again from its state after a stop, shown
+ *  and not shown, with its columns and its groups as they were and its
+ *  values never read again (no gate `values` after the stop). */
+async function pivot(page: Page, check: Check): Promise<void> {
+  await openFiltered(page);
+  if (!(await page.$('section[aria-label=Views] li'))) await page.click('[data-action=columns]');
+  await command(page, 'group country across orbit');
+  await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.views.length === 2, null, { timeout: STEP });
+  await idle(page);
+  type Pivot = { columns: { name: string }[]; of?: { grouping?: { across?: { values: unknown[] } } } };
+  const read = () =>
+    page.evaluate(() => {
+      const g = globalThis as CheckGlobal;
+      const view = g.__tychoView as unknown as Pivot | null;
+      return {
+        name: g.__tychoViews!.views.find((each) => each.id === g.__tychoViews!.current)?.name ?? null,
+        columns: (view?.columns ?? []).map((column) => column.name).join(', '),
+        values: JSON.stringify(view?.of?.grouping?.across?.values ?? null),
+        rows: g.__tychoTable?.rows ?? null,
+      };
+    });
+  const before = await read();
+  if (before.name !== 'by country across orbit' || before.rows !== 122) throw new Error(`the pivot didn't open: ${JSON.stringify(before)}`);
+  const since = async () => {
+    const carried = await steps(page);
+    return carried.slice(carried.lastIndexOf('lose'));
+  };
+  const same = (after: Awaited<ReturnType<typeof read>>) => after.name === before.name && after.columns === before.columns && after.values === before.values && after.rows === before.rows;
+
+  // Shown as DuckDB stops.
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
+  await recovered(page);
+  const shownBack = await read();
+  const shownSteps = await since();
+  check('a pivot shown as DuckDB stops is built again with its columns and groups, its values not read again', same(shownBack) && shownSteps.includes('build') && !shownSteps.includes('values'), `${JSON.stringify(shownBack)}; steps ${shownSteps.join(' → ')}`);
+
+  // Not shown: built again when it is.
+  await showView(page, 0);
+  await idle(page);
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
+  await recovered(page);
+  const rows = await listRows(page);
+  await showView(page, 1);
+  await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.current !== 0, null, { timeout: STEP });
+  await idle(page);
+  const hiddenBack = await read();
+  const hiddenSteps = await since();
+  check(
+    'a pivot not shown says "not rebuilt", and is built again as it was when shown, its values not read again',
+    rows[1]?.size === 'not rebuilt' && same(hiddenBack) && hiddenSteps.includes('build') && !hiddenSteps.includes('values'),
+    `${JSON.stringify(rows)}; ${JSON.stringify(hiddenBack)}; steps ${hiddenSteps.join(' → ')}`,
+  );
+}
+
 /** A task long unanswered is said over Restart DuckDB (13): the line
  *  lowered to a second by `?unanswered_ms`. */
 async function silence(page: Page, check: Check): Promise<void> {
@@ -788,6 +846,7 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'wedge', run: wedge, params: { unanswered_ms: '1000' } },
   { name: 'refused', run: refused },
   { name: 'typing', run: typing },
+  { name: 'pivot', run: pivot },
   { name: 'silence', run: silence, params: { unanswered_ms: '1000' } },
   { name: 'firstread', run: firstRead },
   { name: 'changed', run: changed },
