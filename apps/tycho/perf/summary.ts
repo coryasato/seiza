@@ -6,7 +6,8 @@
 // but that two ways of reading one range agree: it prints each run, and the
 // verdict is read from them.
 //
-// The SQL is written here, by hand, since the crate has no summary yet: a
+// The SQL is written here, by hand, as it was timed before the crate had
+// one (the crate's is `crate/src/summary.rs`, checked by `summary-check`): a
 // count of the range's rows, and for each column in it, by its kind, its
 // values (a number's finite ones counted, summed, and their least and
 // greatest; a date's or a time's earliest and latest; a text's or a

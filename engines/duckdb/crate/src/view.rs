@@ -753,6 +753,38 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         self.read_with(rows, request)
     }
 
+    /// The view's rows `rows` (0-based, in its order) as one relation, for
+    /// a query over all of them at once (a host's summary of a selection),
+    /// read as a page addresses them: the source's by number, a sort's
+    /// copy by `rowid`, and a filter's after one query for its slice's
+    /// bounds ([`RangeRows::Filtered`]). Its columns are the source's row
+    /// number as [`ROW`], then the table's; its rows in no order.
+    /// `None` while its sort's copy isn't built: building, or failed
+    /// until the sort is cleared (a host that gives the view only a built
+    /// copy never meets either).
+    pub fn range_rows(&self, rows: Range<u64>) -> Option<RangeRows> {
+        if self
+            .order
+            .as_ref()
+            .is_some_and(|order| !order.copy.gate.is_built())
+        {
+            return None;
+        }
+        Some(match self.kind() {
+            Kind::Source => RangeRows::Ready(self.query.numbered_sql(Some(rows))),
+            Kind::Copy(table) => RangeRows::table(&table, rows),
+            Kind::Index(table) => RangeRows::Filtered(FilteredRange {
+                bounds_sql: slice_bounds_sql(&table, &rows),
+                numbered: numbered_for(&self.query),
+                where_sql: self
+                    .filter
+                    .as_ref()
+                    .map(|filter| filter.where_sql.clone())
+                    .unwrap_or_default(),
+            }),
+        })
+    }
+
     fn read_with(&self, rows: Range<u64>, request: Rc<Request<R::Id>>) -> PageLoad<QueryResult> {
         let kind = self.kind();
         let gate = self.order.as_ref().map(|order| order.copy.gate.clone());
@@ -906,6 +938,94 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
                 format!("SELECT {ROW} AS {AT}, * FROM ({rows})")
             }
         }
+    }
+}
+
+/// A range of a view's rows as one relation ([`ViewRows::range_rows`]).
+#[derive(Clone)]
+pub enum RangeRows {
+    /// Its SQL, to read at once.
+    Ready(String),
+    /// A filter's: its slice's bounds read first, then its rows.
+    Filtered(FilteredRange),
+}
+
+impl RangeRows {
+    /// Rows `rows` of `table`, a table stored in its rows' order and read
+    /// by `rowid` (a sort's copy, a host's own stored table).
+    pub fn table(table: &str, rows: Range<u64>) -> Self {
+        Self::Ready(format!(
+            "SELECT * FROM {table} WHERE rowid >= {} AND rowid < {}",
+            rows.start, rows.end
+        ))
+    }
+
+    /// A filter's range of rows over `numbered` (the source's rows by
+    /// number, [`RowSource::numbered_sql`]): `index`'s slice `rows`, its
+    /// rows those `where_sql` keeps between the slice's bounds.
+    pub fn filtered(
+        index: &str,
+        where_sql: &str,
+        numbered: Rc<dyn Fn(Option<Range<u64>>) -> String>,
+        rows: Range<u64>,
+    ) -> Self {
+        Self::Filtered(FilteredRange {
+            bounds_sql: slice_bounds_sql(index, &rows),
+            numbered,
+            where_sql: where_sql.to_owned(),
+        })
+    }
+}
+
+/// A filter's range of rows: its index's slice read for its first and
+/// last row number ([`FilteredRange::bounds_sql`]), then the source's rows
+/// between them that the filter's `CASE` keeps
+/// ([`FilteredRange::rows_sql`]). The index keeps the source's order, so
+/// they're the slice's rows; read this way, never by the page read's join
+/// of the slice, whose hash holds the whole range (1.5 GiB for every cell
+/// of a 1 GB file, against a few MiB: Tycho's `docs/DECISIONS.md`,
+/// "Scope", 2026-12-08).
+#[derive(Clone)]
+pub struct FilteredRange {
+    bounds_sql: String,
+    numbered: Rc<dyn Fn(Option<Range<u64>>) -> String>,
+    where_sql: String,
+}
+
+impl FilteredRange {
+    /// The slice's first and last row number, as `lo` and `hi` (NULL for
+    /// an empty slice).
+    pub fn bounds_sql(&self) -> &str {
+        &self.bounds_sql
+    }
+
+    /// The range's rows, given [`FilteredRange::bounds_sql`]'s answer: an
+    /// empty slice reads no row of the source.
+    pub fn rows_sql(&self, bounds: &QueryResult) -> String {
+        self.rows_between(slice_range(bounds))
+    }
+
+    /// The source's rows numbered `rows` that the filter keeps.
+    pub fn rows_between(&self, rows: Range<u64>) -> String {
+        kept_sql(&(self.numbered)(Some(rows)), &self.where_sql)
+    }
+}
+
+/// The source's rows a slice's bounds name ([`slice_bounds_sql`]'s
+/// answer), its last included; none for an empty slice.
+fn slice_range(bounds: &QueryResult) -> Range<u64> {
+    let read = |name| {
+        column(bounds, name)
+            .ok()
+            .and_then(|at| match bounds.value(0, at) {
+                Some(Value::Int(value)) => u64::try_from(value).ok(),
+                Some(Value::UInt(value)) => Some(value),
+                _ => None,
+            })
+    };
+    match (read("lo"), read("hi")) {
+        (Some(lo), Some(hi)) => lo..hi + 1,
+        _ => 0..0,
     }
 }
 
@@ -1338,21 +1458,8 @@ async fn rows_relation<R: Runner>(
         ),
         Kind::Index(table) => {
             let bounds = reader.send(&slice_bounds_sql(table, &rows)).await?;
-            let read = |name| {
-                column(&bounds, name)
-                    .ok()
-                    .and_then(|at| match bounds.value(0, at) {
-                        Some(Value::Int(value)) => u64::try_from(value).ok(),
-                        Some(Value::UInt(value)) => Some(value),
-                        _ => None,
-                    })
-            };
             // An empty slice reads no row of the source.
-            let range = match (read("lo"), read("hi")) {
-                (Some(lo), Some(hi)) => lo..hi + 1,
-                _ => 0..0,
-            };
-            slice_rows_sql(table, &rows, &numbered(Some(range)))
+            slice_rows_sql(table, &rows, &numbered(Some(slice_range(&bounds))))
         }
     })
 }
@@ -2216,6 +2323,82 @@ mod tests {
         view.set_filter(None);
         assert_eq!(fake.sent().last().unwrap(), "DROP TABLE IF EXISTS view.v0");
         assert_eq!(view.rows_in_view(), 100);
+    }
+
+    #[cfg(feature = "sort")]
+    #[gpui_kit::test]
+    fn a_range_of_rows_is_read_as_a_page_addresses_them(cx: &mut TestAppContext) {
+        use super::RangeRows;
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let ready = |range: Option<RangeRows>| match range {
+            Some(RangeRows::Ready(sql)) => sql,
+            _ => panic!("not a relation to read at once"),
+        };
+        let fake = Fake::default();
+        let mut view = view(&fake);
+        // No filter: the source's rows by number.
+        assert_eq!(ready(view.range_rows(10..20)), "NUMBERED 10..20");
+        // A filter's: its slice's bounds, then the rows its `CASE` keeps
+        // between them, no join.
+        let filtered = filtered(&fake, &view, 40);
+        view.set_filter(Some(filtered));
+        let Some(RangeRows::Filtered(range)) = view.range_rows(10..20) else {
+            panic!("a filter's range reads its bounds first");
+        };
+        assert_eq!(
+            range.bounds_sql(),
+            format!(
+                "SELECT min({ROW}) AS lo, max({ROW}) AS hi FROM view.v0 WHERE rowid >= 10 AND rowid < 20"
+            )
+        );
+        let bounds = result(vec![
+            ("lo", Arc::new(Int64Array::from(vec![Some(17)])) as ArrayRef),
+            ("hi", Arc::new(Int64Array::from(vec![Some(93)])) as ArrayRef),
+        ]);
+        assert_eq!(
+            range.rows_sql(&bounds),
+            KEPT.replace("(NUMBERED)", "(NUMBERED 17..94)")
+        );
+        // An empty slice reads no row of the source.
+        let empty = result(vec![
+            (
+                "lo",
+                Arc::new(Int64Array::from(vec![None::<i64>])) as ArrayRef,
+            ),
+            (
+                "hi",
+                Arc::new(Int64Array::from(vec![None::<i64>])) as ArrayRef,
+            ),
+        ]);
+        assert!(range.rows_sql(&empty).contains("(NUMBERED 0..0)"));
+        // A sort's copy: nothing while it builds, then by `rowid`.
+        fake.hold.borrow_mut().push("CREATE TABLE");
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Descending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(view.range_rows(0..5).is_none());
+        fake.release("CREATE TABLE", count(40));
+        cx.run_until_parked();
+        assert_eq!(
+            ready(view.range_rows(0..5)),
+            "SELECT * FROM view.v1 WHERE rowid >= 0 AND rowid < 5"
+        );
+        // Each read gives the same SQL as the forms built apart.
+        assert_eq!(
+            ready(Some(RangeRows::table("view.v1", 0..5))),
+            ready(view.range_rows(0..5))
+        );
+        // A copy that failed: nothing, until the sort is cleared.
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        cx.update(|cx| view.sort(&[Sort::new(0, SortDirection::Ascending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        fake.release("CREATE TABLE", count(39));
+        cx.run_until_parked();
+        assert!(!view.sorting());
+        assert!(view.range_rows(0..5).is_none());
     }
 
     #[gpui_kit::test]

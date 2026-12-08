@@ -1055,3 +1055,11 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, M25's A1 
 - **The decision's shortcut had a figure missing.** A whole column was to be read from the profile's exact stage, which turned out to hold a mean and no sum, and to cost more than the summary's own query (median and distinct count). Read what a source holds before deciding to reuse it.
 - **A bench's text comparison failed two equal sums again.** Sums of doubles read in another order differ in their last digits; the totals bench met the same thing a day earlier (a NULL as NaN). A check that compares two forms compares numbers within a tolerance from the start.
 - **Density boards a zoomed-out canvas can't tell apart.** Four boards differing by 13 to 20 rows in one height read the same to the owner at the canvas's zoom; the count was only in their titles. Boards that differ in scale say their difference in large type on the board, or sit side by side in one board.
+
+## M25 part B: the summary's SQL and its check by hand (2026-12-08)
+
+No results note: Tycho records no measurements. Evidence in `PLAN.md`, M25's B1 and B2.
+
+- **Native DuckDB reads a zoned time in the machine's zone.** The session's `TimeZone` was the laptop's, so a check by hand that cast a `TIMESTAMPTZ` to a `TIMESTAMP` would have compared local times against the app's UTC ones, where DuckDB-Wasm has no ICU and reads every zoned time as UTC. A check that reads zoned times on native DuckDB sets `TimeZone` to UTC first.
+- **Checking the crate's read, not only its SQL, took a pass more.** Running the crate's query on native DuckDB proves the SQL; the figures the readout shows are the crate's read of the answer (an exact sum added in Rust at the widest scale). Node can't hand Rust Arrow bytes, so each answer comes back as text in its DuckDB type and the test builds the Arrow the engine's reader reads. A check of a read builds its input in the reader's own format.
+- **DuckDB fails a whole query when one column's sum overflows, and `try` doesn't catch it.** An exact sum of a `HUGEINT` or a `DECIMAL(38, s)` past 38 digits raises "Overflow in HUGEINT addition" and takes every other figure with it; `try(sum(x))` raises the same. The fallback had been written for adding columns in Rust, where it never mattered. An exact aggregate's overflow is a second query, sent on DuckDB's words.

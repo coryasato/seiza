@@ -86,6 +86,14 @@ drop-files *args: data-deps
 group-check: data-deps
     set -o pipefail; cd {{root}} && export TYCHO_GROUP_FILE={{app_dir}}/data/gcat.parquet && cargo test -q -p tycho print_group_checks -- --ignored --nocapture | node {{app_dir}}/data/group-check.ts
 
+# The selection's summary on native DuckDB over the sample: each kind of
+# range over each source the view reads, and a table of odd values, the
+# crate's figures (its SQL and its read, `crate/src/summary/check.rs`, run
+# by data/summary-check.ts in three passes) against figures written by hand.
+# Needs data/gcat.parquet (`just tycho data`).
+summary-check: data-deps
+    cd {{root}} && TYCHO_GROUP_FILE={{app_dir}}/data/gcat.parquet node {{app_dir}}/data/summary-check.ts
+
 # Install drop-files' dependencies (native DuckDB, tens of MB).
 data-deps:
     npm install --prefix {{app_dir}}/data --no-audit --no-fund --silent

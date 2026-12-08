@@ -25,6 +25,7 @@ pub mod row;
 pub mod rows;
 #[cfg(target_family = "wasm")]
 mod selftest;
+pub mod summary;
 pub mod table;
 mod targets;
 pub mod task;

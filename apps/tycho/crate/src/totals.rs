@@ -17,9 +17,12 @@
 //!   stopped or refused leaves "Stopped" or "Not read" in each total it
 //!   would have read, read again at the next filter or once the rows are
 //!   made again (after the engine stops), never by a switch back.
-//! - **Held here, in the view's slot,** and on its table (`set_footer`),
-//!   which keeps it across a sort, a move, a hide, a resize, and a park.
-//!   Nothing of it is stored in DuckDB.
+//! - **Held here, in the view's slot,** so it's kept across a sort, a move,
+//!   a hide, a resize, and a park; nothing of it is stored in DuckDB. The
+//!   page draws it under the canvas (`docs/DECISIONS.md`, "Scope",
+//!   2026-12-07, "The totals row is drawn in the page"): the shown view's
+//!   row, each cell [`written`] as its column's are, goes out in the frame,
+//!   and where the table's columns are in `crate::frame::Footing`.
 
 use seiza_tall_table::CellValue;
 
