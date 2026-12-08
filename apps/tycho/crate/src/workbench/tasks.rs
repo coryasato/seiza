@@ -1083,7 +1083,12 @@ impl Workbench {
             .map_err(|why| Some(why.to_string()))?;
         let labels = grouping.labels(file).map_err(|why| Some(why.to_string()))?;
         let (table, controller) = self.view_parts_mut(view).ok_or(None)?;
-        controller.spread(&columns, labels, grouping.clone());
+        // Its entries, the opening among them, written before the columns
+        // were known: given them as they open, or going back draws them at
+        // their kinds' widths (`Controller::restore`).
+        let state = controller
+            .spread(&columns, labels, grouping.clone())
+            .then(|| controller.view());
         let calls = controller.calls();
         let names: Vec<String> = controller
             .sql_columns()
@@ -1095,6 +1100,9 @@ impl Workbench {
             table.delegate_mut().view_mut().set_columns(names);
             calls.apply(table, cx);
         });
+        if let Some(state) = state {
+            self.log.spread(view, &state);
+        }
         let estimate = crate::peak::Build::Group {
             rows,
             columns: grouping.columns_read(),

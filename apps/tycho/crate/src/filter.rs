@@ -335,6 +335,21 @@ impl Filter {
         Some(values)
     }
 
+    /// Its values as `column` compares them ([`normal_value`]), whichever
+    /// way they came (typed, listed, or an agent's JSON), so two
+    /// spellings of one value are one filter; then [`Filter::drop_repeats`].
+    pub fn normalize(&mut self, column: &ColumnInfo) {
+        let normal = |value: &mut Value| {
+            *value = normal_value(column, std::mem::replace(value, Value::Null));
+        };
+        match &mut self.value {
+            Values::None => {}
+            Values::One(value) => normal(value),
+            Values::Many(values) => values.iter_mut().for_each(normal),
+        }
+        self.drop_repeats();
+    }
+
     /// Drops a list's repeated values, each kept at its first place, so
     /// its words, its chip, and its JSON name each once. Nothing else
     /// changes: an operator that takes no list keeps its values as
@@ -783,8 +798,45 @@ pub fn typed_value(column: &ColumnInfo, text: &str) -> Value {
         Kind::Number => number(text).map_or_else(|| Value::Text(text.to_owned()), Value::Number),
         Kind::Boolean if text.eq_ignore_ascii_case("true") => Value::Bool(true),
         Kind::Boolean if text.eq_ignore_ascii_case("false") => Value::Bool(false),
-        _ => Value::Text(text.to_owned()),
+        _ => normal_value(column, Value::Text(text.to_owned())),
     }
+}
+
+/// `value` as `column` compares it, where two spellings are one value: a
+/// time in its normal form ([`time_normal`]), so two spellings of one time
+/// (`2024-03-01T12:30`, `2024-03-01 12:30:00.000`) are one filter, as their
+/// SQL is. Any other value, and a time that isn't one, as it is.
+pub fn normal_value(column: &ColumnInfo, value: Value) -> Value {
+    match (Kind::of(column), value) {
+        (Kind::Time, Value::Text(text)) => Value::Text(
+            time_normal(&text, column.data_type.starts_with("TIMESTAMP")).unwrap_or(text),
+        ),
+        (_, value) => value,
+    }
+}
+
+/// `text` as an ISO date or time ([`iso_time`]) in one form for one time:
+/// the date; then, where the time isn't midnight, `HH:MM`; its seconds
+/// where they or their fraction aren't zero; its fraction cut to the
+/// microsecond a `TIMESTAMP` literal keeps, its trailing zeros dropped.
+/// `2024-03-01T00:00:00.000` is `2024-03-01`, `12:30:00` is `12:30`, as
+/// they're most often typed. None where [`iso_time`] has none.
+pub(crate) fn time_normal(text: &str, timestamp: bool) -> Option<String> {
+    let iso = iso_time(text, timestamp)?;
+    let Some((date, time)) = iso.split_once(' ') else {
+        return Some(iso);
+    };
+    let (clock, fraction) = time.split_once('.').unwrap_or((time, ""));
+    let fraction = fraction.get(..6).unwrap_or(fraction).trim_end_matches('0');
+    let mut fields = clock.split(':');
+    let (hour, minute) = (fields.next()?, fields.next()?);
+    let second = fields.next().unwrap_or("00");
+    Some(match (hour, minute, second, fraction) {
+        ("00", "00", "00", "") => date.to_owned(),
+        (_, _, "00", "") => format!("{date} {hour}:{minute}"),
+        (_, _, _, "") => format!("{date} {hour}:{minute}:{second}"),
+        _ => format!("{date} {hour}:{minute}:{second}.{fraction}"),
+    })
 }
 
 /// `text` as a number, as JSON reads one, or as a finite float Rust reads
@@ -1721,6 +1773,60 @@ mod tests {
         assert_eq!(
             typed("launch_date", "1990-01-01"),
             Value::Text("1990-01-01".into())
+        );
+        // Two spellings of one time are one value, so one filter: the
+        // normal form the literal writes. One that isn't a time stays as
+        // typed, for `literal` to refuse.
+        assert_eq!(
+            typed("launch_time", "1969-07-16T13:32"),
+            typed("launch_time", " 1969-07-16 13:32")
+        );
+        assert_eq!(
+            typed("launch_time", "1969-07-16T13:32"),
+            Value::Text("1969-07-16 13:32".into())
+        );
+        assert_eq!(
+            typed("launch_date", "1969-07-16T13:32"),
+            Value::Text("1969-07-16T13:32".into())
+        );
+        // Every spelling of one time is one: seconds and a fraction that
+        // are zero, midnight, and past the microsecond a literal keeps.
+        for (spellings, normal) in [
+            (
+                &["1969-07-16 13:32:00", "1969-07-16T13:32:00.000"][..],
+                "1969-07-16 13:32",
+            ),
+            (
+                &["1969-07-16 00:00", "1969-07-16T00:00:00"][..],
+                "1969-07-16",
+            ),
+            (
+                &["1969-07-16 13:32:05.5000001", "1969-07-16 13:32:05.50"][..],
+                "1969-07-16 13:32:05.5",
+            ),
+        ] {
+            for spelling in spellings {
+                assert_eq!(
+                    typed("launch_time", spelling),
+                    Value::Text(normal.into()),
+                    "{spelling}"
+                );
+            }
+        }
+        // An agent's JSON is made the same, and a list's repeats then
+        // named once.
+        let mut json = filter(
+            "launch_time",
+            Op::In,
+            Values::Many(vec![
+                Value::Text("1969-07-16T13:32".into()),
+                Value::Text("1969-07-16 13:32:00".into()),
+            ]),
+        );
+        json.normalize(column("launch_time"));
+        assert_eq!(
+            json.value,
+            Values::Many(vec![Value::Text("1969-07-16 13:32".into())])
         );
         assert_eq!(Op::read(">="), Some(Op::Ge));
         assert_eq!(Op::read("=="), Some(Op::Eq));

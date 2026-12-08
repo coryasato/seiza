@@ -490,6 +490,42 @@ impl Log {
         }
     }
 
+    /// A pivot's spread columns, read after its view opened (`spread`,
+    /// its controller's state once they're in): each of `view`'s entries
+    /// written before them gains the columns it doesn't name, as they
+    /// opened (their widths and formats), so going back to its opening
+    /// draws them as they opened rather than at their kinds' widths. Its
+    /// `of` too, the grouping with its values, so the entry's state says
+    /// what the view is; going back keeps the controller's own
+    /// (`Controller::restore`).
+    pub fn spread(&mut self, view: ViewId, spread: &crate::view::ViewState) {
+        let mut changed = false;
+        for entry in self
+            .entries
+            .iter_mut()
+            .filter(|entry| entry.view_id == view)
+        {
+            let Some(state) = &mut entry.view else {
+                continue;
+            };
+            let missing: Vec<_> = spread
+                .columns
+                .iter()
+                .filter(|column| !state.columns.iter().any(|own| own.name == column.name))
+                .cloned()
+                .collect();
+            if missing.is_empty() && state.of == spread.of {
+                continue;
+            }
+            state.columns.extend(missing);
+            state.of.clone_from(&spread.of);
+            changed = true;
+        }
+        if changed {
+            self.changed();
+        }
+    }
+
     /// The entries `ids` asked for a filter that couldn't be built: each
     /// is a refusal now, with no way back, and the current entry goes
     /// back to the one they were taken from.

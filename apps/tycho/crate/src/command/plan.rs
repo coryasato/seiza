@@ -235,8 +235,13 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     grouping.across = Some(match &across.values {
                         None => Across::new(info.name.clone(), across.period),
                         Some(values) => {
-                            Across::carried(info.name.clone(), across.period, values.clone())
-                                .map_err(|why| refuse(why.to_string(), true))?
+                            let mut carried =
+                                Across::carried(info.name.clone(), across.period, values.clone())
+                                    .map_err(|why| refuse(why.to_string(), true))?;
+                            // Two spellings of one value (`1`, `1.0`) are
+                            // one, as one spelled twice is.
+                            carried.merge_alike(info);
+                            carried
                         }
                     });
                     spread = Some((
@@ -658,9 +663,10 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     op: *op,
                     value,
                 };
-                // A value listed twice is named once: in the line, the
-                // words, and the JSON.
-                filter.drop_repeats();
+                // A value spelled as the column compares it, whichever way
+                // it came, and one listed twice named once: in the line,
+                // the words, and the JSON.
+                filter.normalize(&typed_as);
                 if let Err(why) = filter.sql(&info) {
                     return Err(refuse(filter_refused(&why, &shown, kind), true));
                 }

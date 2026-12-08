@@ -807,11 +807,16 @@ impl Controller {
     /// (`Grouping::columns`), `labels` their headers (`Grouping::labels`),
     /// and `grouping` the pivot with its values chosen. What the visitor
     /// arranged of the keys and the count meanwhile is kept. Nothing for
-    /// columns that aren't the view's own and more.
-    pub fn spread(&mut self, columns: &[ColumnInfo], labels: Vec<String>, grouping: Grouping) {
+    /// columns that aren't the view's own and more: whether it took them.
+    pub fn spread(
+        &mut self,
+        columns: &[ColumnInfo],
+        labels: Vec<String>,
+        grouping: Grouping,
+    ) -> bool {
         let had = self.file.len();
         if columns.len() < had || labels.len() != columns.len() {
-            return;
+            return false;
         }
         self.of = Some(Of::Grouping(grouping));
         for (at, info) in columns.iter().enumerate().skip(had) {
@@ -834,6 +839,7 @@ impl Controller {
                 self.formats[at] = look.format;
             }
         }
+        true
     }
 
     /// Column `index`'s value `text` as its cells draw it, where that
@@ -2430,6 +2436,23 @@ mod tests {
         // "Uraniborg", 9 characters: 9 × 7.5 + 66.
         assert_eq!(
             (view.width(2), view.width(3)),
+            (Some(super::SPREAD_WIDTH_MOST), Some(134.0))
+        );
+        // Its opening entry, written before the values were read, given
+        // the spread columns as they opened: going back to it draws them
+        // at their widths, not their kinds'.
+        let opened = Controller::made_of(source(), &pivot().columns(&file()).unwrap(), {
+            Of::Grouping(pivot())
+        });
+        let mut log = crate::log::Log::default();
+        log.open("launches.parquet", &opened, crate::log::Origin::Typed, 1.0);
+        let entry = log.entries()[0].clone();
+        log.spread(entry.view_id, &view.view());
+        let mut back = view.clone();
+        back.restore(log.entries()[0].view.as_ref().unwrap())
+            .unwrap();
+        assert_eq!(
+            (back.width(2), back.width(3)),
             (Some(super::SPREAD_WIDTH_MOST), Some(134.0))
         );
         // Carried by its command: the same from its open.

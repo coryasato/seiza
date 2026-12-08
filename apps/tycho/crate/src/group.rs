@@ -145,6 +145,26 @@ impl Period {
     }
 }
 
+impl Period {
+    /// Whether `text`, a value of this period as a command may carry it,
+    /// could be one its [`Period::sql`] gives: a year's, a quarter's, a
+    /// month's, or an ISO week's first day. A text that doesn't read as a
+    /// date is left for its literal to refuse; a day, a weekday, or an
+    /// hour takes any.
+    pub fn starts(self, text: &str) -> bool {
+        let Some(date) = Date::read(text) else {
+            return true;
+        };
+        match self {
+            Period::Year => date.month == 1 && date.day == 1,
+            Period::Quarter => date.day == 1 && date.month % 3 == 1,
+            Period::Month => date.day == 1,
+            Period::Week => date.weekday() == 1,
+            Period::Day | Period::Weekday | Period::Hour => true,
+        }
+    }
+}
+
 impl fmt::Display for Period {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -252,12 +272,17 @@ impl<'a> Date<'a> {
         })
     }
 
+    /// Its ISO weekday: Monday is 1.
+    fn weekday(&self) -> i64 {
+        // 1970-01-01 was a Thursday.
+        (days_from_civil(self.year, self.month, self.day) + 3).rem_euclid(7) + 1
+    }
+
     /// Its ISO week-year (astronomical) and week: its Thursday's year,
     /// and that Thursday's week of it.
     fn iso_week(&self) -> (i64, u32) {
         let days = days_from_civil(self.year, self.month, self.day);
-        // 1970-01-01 was a Thursday: Monday is 1.
-        let weekday = (days + 3).rem_euclid(7) + 1;
+        let weekday = self.weekday();
         let ordinal = days - days_from_civil(self.year, 1, 1) + 1;
         let week = (ordinal - weekday + 10) / 7;
         let weeks_in = |year: i64| {
@@ -497,8 +522,13 @@ pub enum GroupRefused {
     OneValue,
     /// A pivot's list of more values than [`ACROSS_CAP`].
     TooManyValues(usize),
-    /// A pivot's list naming a value twice.
+    /// A pivot's list naming a value twice: two values one literal
+    /// writes alike (`1` and `1.0`; a timestamp with and without its
+    /// zero seconds) are one.
     ValueTwice(String),
+    /// A pivot's list naming, for a period, a date that isn't one's start
+    /// (`2024-03-15` by month): its column would hold no row.
+    NotAStart { value: String, period: Period },
     /// A pivot asked for its SQL before its values are read.
     Unread,
     /// "Show all rows" of a pivot.
@@ -537,6 +567,10 @@ impl fmt::Display for GroupRefused {
                 "A pivot takes at most {ACROSS_CAP} values, and this names {named}."
             ),
             Self::ValueTwice(value) => write!(f, "A pivot's values name {value} twice."),
+            Self::NotAStart { value, period } => write!(
+                f,
+                "A pivot by {period} takes each {period}'s first day, and {value} isn't one."
+            ),
             Self::Unread => f.write_str("The pivot's values aren't read yet."),
             Self::AllRows => f.write_str("A pivot shows a cell's rows, not every group's."),
         }
@@ -662,6 +696,26 @@ impl Across {
         })
     }
 
+    /// Drops a carried value the column compares as one before it
+    /// ([`compared_as`]: `1.0` after `1`), as [`Across::carried`] drops one
+    /// spelled twice, so a command names a value once however it spells
+    /// it; `column` its own in the source.
+    pub fn merge_alike(&mut self, column: &ColumnInfo) {
+        let typed = self.typed(column);
+        if let Some(values) = &mut self.values {
+            let mut seen: Vec<String> = Vec::with_capacity(values.len());
+            values.retain(|value| {
+                if *value == Value::Null {
+                    return true;
+                }
+                let same = compared_as(&typed, value);
+                let new = !seen.contains(&same);
+                seen.push(same);
+                new
+            });
+        }
+    }
+
     /// The column its values are read as: its period's type, or `column`'s
     /// own.
     fn typed(&self, column: &ColumnInfo) -> ColumnInfo {
@@ -780,29 +834,66 @@ fn in_order(a: &Value, b: &Value) -> std::cmp::Ordering {
     }
 }
 
-/// A spread value's header: its text; a text that reads as one of Tycho's
+/// A spread value's header: its text; one that reads as one of Tycho's
 /// own headers (`taken`: the keys' and the count's; NULL's and "Other"'s;
 /// case ignored), holds a quote, or is empty is drawn in double quotes, a
 /// quote inside it doubled as the grammar's string does, so no two headers
-/// draw alike. A `FLOAT`'s (`float`) is the number its column's cells
-/// show, not the double its literal compares.
+/// draw alike: a number's or a boolean's too (a key named `2020` across a
+/// year). A `FLOAT`'s (`float`) is the number its column's cells show, not
+/// the double its literal compares.
 fn label(value: &Value, taken: &[String], float: bool) -> String {
-    match value {
-        Value::Null => NULL_LABEL.to_owned(),
+    let text = match value {
+        Value::Null => return NULL_LABEL.to_owned(),
         Value::Number(number) if float => number
             .as_f64()
             .map_or_else(|| number.to_string(), |double| (double as f32).to_string()),
-        Value::Text(text)
-            if text.is_empty()
-                || text.contains('"')
-                || [NULL_LABEL, OTHER_LABEL]
-                    .into_iter()
-                    .chain(taken.iter().map(String::as_str))
-                    .any(|header| header.eq_ignore_ascii_case(text)) =>
-        {
-            format!("\"{}\"", text.replace('"', "\"\""))
-        }
+        Value::Text(text) => text.clone(),
         other => other.to_string(),
+    };
+    if text.is_empty()
+        || text.contains('"')
+        || [NULL_LABEL, OTHER_LABEL]
+            .into_iter()
+            .chain(taken.iter().map(String::as_str))
+            .any(|header| header.eq_ignore_ascii_case(&text))
+    {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text
+    }
+}
+
+/// A spread value as the column compares it, and as its header draws it:
+/// equal for two values whose literals equal the same rows or whose
+/// headers draw alike, so a list naming one twice is merged
+/// ([`Across::merge_alike`]) or refused ([`Grouping`]'s check). A whole
+/// number as the integer it is, however written (`1` and `1.0`,
+/// `10000000000000000000` and `1e19`); a `FLOAT`'s as the single its
+/// header draws (`0.1` and `0.10000000149011612`); a time in its normal
+/// form (`filter::time_normal`: to the microsecond, so `2024-01-01` and
+/// `2024-01-01 00:00:00.0000001` are one).
+fn compared_as(column: &ColumnInfo, value: &Value) -> String {
+    match (Kind::of(column), value) {
+        (Kind::Number, Value::Number(number)) => {
+            let float = number.as_f64().unwrap_or(f64::NAN);
+            if matches!(column.data_type.as_str(), "FLOAT" | "REAL") {
+                (float as f32).to_string()
+            } else if let Some(int) = number.as_i64() {
+                int.to_string()
+            } else if let Some(int) = number.as_u64() {
+                int.to_string()
+            } else if float.is_finite() && float.fract() == 0.0 && float.abs() < 1e38 {
+                // A whole double is an integer exactly, within i128's range.
+                (float as i128).to_string()
+            } else {
+                format!("{float:?}")
+            }
+        }
+        (Kind::Time, _) => match crate::filter::normal_value(column, value.clone()) {
+            Value::Text(text) => text,
+            other => other.to_string(),
+        },
+        (_, value) => value.to_string(),
     }
 }
 
@@ -1131,23 +1222,37 @@ impl Grouping {
                 let cell_type = value.result_type(value_column);
                 let typed = across.typed(column);
                 let mut literals = Vec::new();
+                let mut compared = Vec::new();
                 if let Some(values) = &across.values {
                     let named = values.iter().filter(|at| **at != Value::Null).count();
                     if named > ACROSS_CAP {
                         return Err(GroupRefused::TooManyValues(named));
                     }
-                    for (at, value) in values.iter().enumerate() {
-                        if values[..at].contains(value) {
-                            return Err(GroupRefused::ValueTwice(value.to_string()));
+                    for value in values {
+                        if let (Some(period), Value::Text(text)) = (across.period, value)
+                            && !period.starts(text)
+                        {
+                            return Err(GroupRefused::NotAStart {
+                                value: text.clone(),
+                                period,
+                            });
                         }
-                        // The one way a value is written into the SQL.
-                        literals.push(match value {
+                        // The one way a value is written into the SQL;
+                        // two values written alike are one, whose second
+                        // column would hold no row.
+                        let written = match value {
                             Value::Null => None,
                             value => Some(
                                 literal(&typed, value)
                                     .map_err(|why| GroupRefused::Filter(why.to_string()))?,
                             ),
-                        });
+                        };
+                        let same = written.as_ref().map(|_| compared_as(&typed, value));
+                        if compared.contains(&same) {
+                            return Err(GroupRefused::ValueTwice(value.to_string()));
+                        }
+                        compared.push(same);
+                        literals.push(written);
                     }
                     // `c0`, `c1`, …: never a value's text. One a key or
                     // the count is named as takes an underscore.
@@ -2445,6 +2550,120 @@ mod tests {
             wrong.columns(&gcat()).unwrap_err().to_string(),
             "Heavy isn't a number."
         );
+        // Two values the column compares as one are one: the second's
+        // column would hold no row, and its "Show rows" the first's.
+        let refused = |column: &str, period: Option<Period>, values: Vec<Value>| {
+            pivot(
+                vec![Key::column("country")],
+                Across::carried(column, period, values).unwrap(),
+            )
+            .columns(&gcat())
+            .map(|_| ())
+            .map_err(|why| why.to_string())
+        };
+        let number = |json: &str| Value::Number(serde_json::from_str(json).unwrap());
+        assert_eq!(
+            refused("mass_kg", None, vec![number("1"), number("1.0")]),
+            Err("A pivot's values name 1.0 twice.".into())
+        );
+        assert_eq!(
+            refused("mass_kg", None, vec![number("1"), number("1.5")]),
+            Ok(())
+        );
+        // A whole number however written; a FLOAT's as its header draws
+        // it; a time to the microsecond its literal keeps.
+        let wide = vec![column("country", "VARCHAR"), column("big", "UBIGINT")];
+        let big = pivot(
+            vec![Key::column("country")],
+            Across::carried(
+                "big",
+                None,
+                vec![number("10000000000000000000"), number("1e19")],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            big.columns(&wide).unwrap_err(),
+            GroupRefused::ValueTwice("1e+19".into())
+        );
+        let floats = vec![column("country", "VARCHAR"), column("f", "FLOAT")];
+        let single = pivot(
+            vec![Key::column("country")],
+            Across::carried(
+                "f",
+                None,
+                vec![number("0.1"), number("0.10000000149011612")],
+            )
+            .unwrap(),
+        );
+        assert!(matches!(
+            single.columns(&floats),
+            Err(GroupRefused::ValueTwice(_))
+        ));
+        assert_eq!(
+            refused(
+                "launch_time",
+                None,
+                vec![
+                    text("2024-01-01 00:00:00.0000001"),
+                    text("2024-01-01 00:00:00.0000002")
+                ]
+            ),
+            Err("A pivot's values name 2024-01-01 00:00:00.0000002 twice.".into())
+        );
+        // A command's own list merges them, as it does a value spelled
+        // twice: the first spelling kept.
+        let mut merged = Across::carried(
+            "mass_kg",
+            None,
+            vec![number("1"), number("1.0"), number("2")],
+        )
+        .unwrap();
+        merged.merge_alike(&gcat()[8]);
+        assert_eq!(
+            merged.values.as_deref().unwrap(),
+            [number("1"), number("2"), Value::Null]
+        );
+        assert_eq!(
+            refused(
+                "launch_time",
+                None,
+                vec![text("2024-01-01"), text("2024-01-01T00:00:00.000")]
+            ),
+            Err("A pivot's values name 2024-01-01T00:00:00.000 twice.".into())
+        );
+        assert_eq!(
+            refused(
+                "launch_time",
+                None,
+                vec![text("2024-01-01"), text("2024-01-01 00:00:00.5")]
+            ),
+            Ok(())
+        );
+        // A period's value is its start, or no row is in its column.
+        assert_eq!(
+            refused(
+                "launch_date",
+                Some(Period::Month),
+                vec![text("2024-03-01"), text("2024-03-15")]
+            ),
+            Err("A pivot by month takes each month's first day, and 2024-03-15 isn't one.".into())
+        );
+        for (period, start, not) in [
+            (Period::Year, "2024-01-01", "2024-02-01"),
+            (Period::Quarter, "2024-04-01", "2024-05-01"),
+            (Period::Week, "2024-03-04", "2024-03-05"),
+        ] {
+            assert_eq!(
+                refused("launch_date", Some(period), vec![text(start)]),
+                Ok(())
+            );
+            assert!(refused("launch_date", Some(period), vec![text(not)]).is_err());
+        }
+        assert_eq!(
+            refused("launch_date", Some(Period::Day), vec![text("2024-03-15")]),
+            Ok(())
+        );
     }
 
     #[test]
@@ -2786,6 +3005,16 @@ mod tests {
         assert_eq!(label(&Value::Null, &own, false), "NULL");
         assert_eq!(label(&Value::Number(12.into()), &own, false), "12");
         assert_eq!(label(&Value::Bool(true), &own, false), "true");
+        // A number's or a boolean's that reads as a key's header is quoted
+        // too, or a filter on the spread column reads the key (a key named
+        // `2020` across a year; one named `true` across a boolean).
+        let numbered = vec!["2020".to_owned(), "TRUE".to_owned(), "count".to_owned()];
+        assert_eq!(
+            label(&Value::Number(2020.into()), &numbered, false),
+            "\"2020\""
+        );
+        assert_eq!(label(&Value::Bool(true), &numbered, false), "\"true\"");
+        assert_eq!(label(&Value::Number(2021.into()), &numbered, false), "2021");
         // A `FLOAT`'s header is its cells' number, not its literal's double.
         let floats = vec![column("k", "VARCHAR"), column("f", "FLOAT")];
         let mut by_float = pivot(vec![Key::column("k")], Across::new("f", None));
