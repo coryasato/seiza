@@ -320,6 +320,17 @@ pivots url="http://localhost:5173/" *args:
 totals url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/totals.ts {{url}} {{args}}
 
+# By hand, in Chromium, on the release build: the selection's summary timed,
+# one query over a range of cells as page reads address its rows (the file
+# by number, a sort's copy, a filter's index joined or its CASE again, a
+# grouping's table), a few cells to every cell, each with its peak, a whole
+# column beside the profile's exact stage, and a page read beside it. Judges
+# only that two forms agree. --files gcat,gcat-csv,x3,x27,x6csv (gcat and x3
+# by default; gcat-csv takes --gcat-csv <path>), --views, --only <regex>;
+# header of perf/summary.ts. Against the dev server by default.
+summary url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/summary.ts {{url}} {{args}}
+
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: what a build in
 # tycho_view leaves behind, each case in a fresh page through the bridge: a
 # copy's CREATE canceled at set points (with and without another connection
