@@ -978,12 +978,17 @@ async function wideContract(): Promise<void> {
       await page.keyboard.up('Shift');
       await page.keyboard.press('ControlOrMeta+KeyC');
       // Polled from here: `waitForFunction` takes a Promise as truthy and
-      // never waits for the text.
+      // never waits for the text. A read that fails is kept and retried, so
+      // it fails this line, not the whole check.
       let pasted = '';
+      let readError = '';
       for (const until = Date.now() + 10_000; !pasted && Date.now() < until; await page.waitForTimeout(100)) {
-        pasted = await page.evaluate(() => navigator.clipboard.readText());
+        pasted = await page.evaluate(() => navigator.clipboard.readText()).catch((error: unknown) => {
+          readError = error instanceof Error ? (error.message.split('\n')[0] ?? '') : String(error);
+          return '';
+        });
       }
-      check(pasted.split('\n').length === 4 && pasted.split('\n').every((line) => line.split('\t').length === 3), `wide without ?measure: a block's Cmd+C wrote ${JSON.stringify(pasted.slice(0, 80))}, not its 4 × 3 cells`);
+      check(pasted.split('\n').length === 4 && pasted.split('\n').every((line) => line.split('\t').length === 3), `wide without ?measure: a block's Cmd+C wrote ${JSON.stringify(pasted.slice(0, 80))}, not its 4 × 3 cells${!pasted && readError ? ` (the clipboard's read failed: ${readError})` : ''}`);
       await page.keyboard.press('ControlOrMeta+KeyA');
       await page.keyboard.press('ControlOrMeta+KeyC');
       await page.waitForTimeout(500);
