@@ -57,6 +57,9 @@ pub(super) struct Slot {
     /// The engine stopped and its task isn't queued again yet: it is once
     /// the view is shown (`Workbench::holds`).
     pub(super) remaking: bool,
+    /// A grouped or pivoted view's totals row (`crate::totals`), from its
+    /// rows' first making on; none for a view of the file's rows.
+    pub(super) totals: Option<crate::totals::Totals>,
 }
 
 impl Slot {
@@ -77,6 +80,7 @@ impl Slot {
             #[cfg(target_family = "wasm")]
             remake: None,
             remaking: false,
+            totals: None,
         }
     }
 }
@@ -616,6 +620,8 @@ impl Workbench {
                 laid_out: false,
             });
             if made {
+                #[cfg(target_family = "wasm")]
+                self.totals_copied(id, new);
                 self.rows_event(new, crate::rows::Event::Made { count: None }, cx);
             }
         }

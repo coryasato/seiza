@@ -45,6 +45,7 @@ use std::fmt;
 
 use seiza_duckdb::arrow::QueryResult;
 use seiza_duckdb::sql::{ColumnInfo, keep_case, quote_identifier};
+use seiza_tall_table::{CellValue, TallTablePage};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{Answers, Entry, Part, PartKind, Which};
@@ -141,6 +142,28 @@ impl Period {
         match self {
             Period::Weekday | Period::Hour => "BIGINT",
             _ => "DATE",
+        }
+    }
+}
+
+impl Period {
+    /// Its unit as the totals row counts its groups: `year`, `years`.
+    pub fn unit(self, one: bool) -> &'static str {
+        match (self, one) {
+            (Period::Year, true) => "year",
+            (Period::Year, false) => "years",
+            (Period::Quarter, true) => "quarter",
+            (Period::Quarter, false) => "quarters",
+            (Period::Month, true) => "month",
+            (Period::Month, false) => "months",
+            (Period::Week, true) => "week",
+            (Period::Week, false) => "weeks",
+            (Period::Day, true) => "day",
+            (Period::Day, false) => "days",
+            (Period::Weekday, true) => "weekday",
+            (Period::Weekday, false) => "weekdays",
+            (Period::Hour, true) => "hour",
+            (Period::Hour, false) => "hours",
         }
     }
 }
@@ -598,6 +621,11 @@ const ALL_ROWS_KEEP: &str = "__tycho_gk";
 /// column of it may be named so.
 const STORED_ROW: &str = "rowid";
 const ALL_ROWS_GROUPS: &str = "__tycho_gs";
+/// The flag that keeps the groups a grouped table's own filter keeps
+/// (`duplicates`' `count > 1`), in its folded totals' read.
+const TOTALS_OWN: &str = "__tycho_go";
+/// The rows in a totals' semi join.
+const TOTALS_ROWS: &str = "__tycho_gr";
 
 /// The most of a spread column's values that become a pivot's columns,
 /// NULL's and "Other" beside them (`docs/DECISIONS.md`, "Scope",
@@ -1374,7 +1402,7 @@ impl Grouping {
              SELECT * FROM (SELECT {text}, n, CAST(NULL AS BIGINT), CAST(NULL AS BIGINT), \
              row_number() OVER (ORDER BY n DESC, s) AS place FROM d WHERE s IS NOT NULL) \
              WHERE place <= {ACROSS_READ} ORDER BY place",
-            rows = spread_rows(&checked, spread, scan, false),
+            rows = spread_rows(&checked, spread, scan, true, false),
             keys = row_keys(checked.keys.len()),
             text = spread.text("s"),
         ))
@@ -1388,7 +1416,7 @@ impl Grouping {
         Ok(format!(
             "SELECT {} AS n FROM ({})",
             row_keys(checked.keys.len()),
-            spread_rows(&checked, spread, scan, false)
+            spread_rows(&checked, spread, scan, true, false)
         ))
     }
 
@@ -1565,7 +1593,8 @@ impl Grouping {
             "SELECT count(*) AS groups, CAST(coalesce(sum({count}), 0) AS BIGINT) AS n, \
              count(*) FILTER ({count} > 1) AS keys, \
              CAST(coalesce(sum({count}) FILTER ({count} > 1), 0) AS BIGINT) AS repeated, \
-             coalesce(max({count}), 0) AS most, CAST({cell} AS DOUBLE) AS cell FROM {table}"
+             coalesce(max({count}), 0) AS most, CAST({cell} AS DOUBLE) AS cell, {} FROM {table}",
+            folded_columns(self, &checked, None, None)
         ))
     }
 
@@ -1629,48 +1658,423 @@ impl Grouping {
         }
         let kept =
             where_sql(grouped, &checked.columns).map_err(|(_, why)| GroupRefused::Filter(why))?;
-        let picks = checked
-            .keys
-            .iter()
-            .enumerate()
-            .map(|(at, _)| {
-                format!(
-                    "{} AS {ALL_ROWS_KEY}{at}",
-                    quote_identifier(&checked.columns[at].name)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        // The grouped table's filters kept by a `CASE` as the source's are.
-        let groups = match kept {
-            Some(kept) => format!(
-                "SELECT {picks} FROM (SELECT *, {} AS {ALL_ROWS_KEEP} FROM ({})) WHERE {ALL_ROWS_KEEP}",
-                keep_case(&kept),
-                grouped_sql(&checked, scan)
-            ),
-            None => format!("SELECT {picks} FROM ({})", grouped_sql(&checked, scan)),
-        };
+        let groups = kept_groups(
+            &checked,
+            &format!("({})", grouped_sql(&checked, scan)),
+            kept.as_deref(),
+        );
         // The outer row's key, by its column's bare name: the subquery's
         // only names are its own.
-        let matches = checked
-            .keys
-            .iter()
-            .enumerate()
-            .map(|(at, (key, column))| {
-                let name = quote_identifier(&column.name);
-                let outer = match key.period {
-                    Some(period) => period.sql(&name, column),
-                    None => name,
-                };
-                format!("{ALL_ROWS_GROUPS}.{ALL_ROWS_KEY}{at} IS NOT DISTINCT FROM {outer}")
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ");
+        let matches = key_match(&checked, &|at: usize| {
+            let (key, column): (&Key, &ColumnInfo) = checked.keys[at];
+            let name = quote_identifier(&column.name);
+            match key.period {
+                Some(period) => period.sql(&name, column),
+                None => name,
+            }
+        });
         let exists = format!("EXISTS (SELECT 1 FROM ({groups}) {ALL_ROWS_GROUPS} WHERE {matches})");
         Ok(match &checked.condition {
             Some(condition) => format!("({condition}) AND {exists}"),
             None => exists,
         })
+    }
+
+    /// Whether each of its table's columns past its keys has a total folded
+    /// from its cells (`docs/DECISIONS.md`, "Scope", 2026-12-07, "How the
+    /// totals row is read"): a count's, a `count(col)`'s, a sum's, a
+    /// minimum's, a maximum's, and `share`'s; never an average's, a
+    /// median's, or a distinct count's, which are read from the rows.
+    pub fn folding(&self) -> Vec<bool> {
+        self.shown()[self.keys.len()..]
+            .iter()
+            .map(|shown| fold(*shown).is_some())
+            .collect()
+    }
+
+    /// Whether every total folds, so none is read from the rows.
+    pub fn folds(&self) -> bool {
+        self.folding().into_iter().all(|folds| folds)
+    }
+
+    /// Its totals folded from its stored `table` under a filter: the
+    /// groups `own` keeps (`duplicates`' `count > 1`; none for any other)
+    /// and those `own` and `typed`, the filter typed in its view, keep
+    /// together, read by [`Folded::read`] from its first column. Every
+    /// filter is over [`Grouping::columns`]. With no filter, the same
+    /// columns close [`Grouping::stored_rows_sql`]'s read.
+    pub fn folded_totals_sql(
+        &self,
+        table: &str,
+        source: &[ColumnInfo],
+        own: &Filters,
+        typed: &Filters,
+    ) -> Result<String, GroupRefused> {
+        let checked = self.check(source)?;
+        let condition = |filters: &Filters| {
+            where_sql(filters, &checked.columns).map_err(|(_, why)| GroupRefused::Filter(why))
+        };
+        let mut both = own.clone();
+        both.extend(typed.iter().cloned());
+        let flags = [
+            condition(own)?.map(|own| format!("{} AS {TOTALS_OWN}", keep_case(&own))),
+            condition(&both)?.map(|kept| format!("{} AS {ALL_ROWS_KEEP}", keep_case(&kept))),
+        ];
+        let flags: Vec<String> = flags.into_iter().flatten().collect();
+        let own = (!own.is_empty()).then_some(TOTALS_OWN);
+        let kept = (!both.is_empty()).then_some(ALL_ROWS_KEEP);
+        let from = if flags.is_empty() {
+            table.to_owned()
+        } else {
+            format!("(SELECT *, {} FROM {table})", flags.join(", "))
+        };
+        Ok(format!(
+            "SELECT {} FROM {from}",
+            folded_columns(self, &checked, own, kept)
+        ))
+    }
+
+    /// Its totals read from the rows (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-07, "How the totals row is read"): the grouping with no
+    /// keys over the rows in view of `scan` (a pivot's, its spread and no
+    /// row keys), one row, a column a column of its table past its keys
+    /// (`t0`, …; read by [`totals_read`]). With `kept`, a stored table and
+    /// a filter over [`Grouping::columns`] (`duplicates`' own, a filter
+    /// typed in the view, or both), the rows of the groups it keeps
+    /// alone: **a semi join of the rows to the stored table's kept keys**
+    /// ([`kept_groups`], [`key_match`], as "Show all rows" writes them), so
+    /// a NULL key's rows are counted and the hash is built over the kept
+    /// keys alone. `share`'s is of every row grouped, the stored table's.
+    pub fn totals_sql(
+        &self,
+        scan: Scan,
+        source: &[ColumnInfo],
+        kept: Option<(&str, &Filters)>,
+    ) -> Result<String, GroupRefused> {
+        let checked = self.check(source)?;
+        let mut stored = None;
+        if let Some((table, filters)) = kept {
+            let condition = where_sql(filters, &checked.columns)
+                .map_err(|(_, why)| GroupRefused::Filter(why))?;
+            if let Some(condition) = condition {
+                stored = Some((table, kept_groups(&checked, table, Some(&condition))));
+            }
+        }
+        let semi = |rows: String, outer: &dyn Fn(usize) -> String| match &stored {
+            Some((_, groups)) => format!(
+                "SELECT * FROM ({rows}) {TOTALS_ROWS} SEMI JOIN ({groups}) {ALL_ROWS_GROUPS} \
+                 ON {}",
+                key_match(&checked, outer)
+            ),
+            None => rows,
+        };
+        let first = checked.keys.len();
+        let cast = |at: usize, value: String| {
+            format!(
+                "CAST({value} AS {}) AS t{}",
+                checked.columns[at].data_type,
+                at - first
+            )
+        };
+        let mut select = vec![cast(first, "count(*)".into())];
+        if let Some(spread) = &checked.spread {
+            let rows = spread_rows(&checked, spread, scan, stored.is_some(), true);
+            let rows = semi(rows, &|at| format!("{TOTALS_ROWS}.k{at}"));
+            select[0] = cast(first, "coalesce(sum(n), 0)".into());
+            for at in 0..checked.columns.len() - first - 1 {
+                select.push(cast(first + 1 + at, spread_cell(spread, at)));
+            }
+            return Ok(format!(
+                "SELECT {} FROM (SELECT {} AS j, count(*) AS n{} FROM ({rows}) GROUP BY ALL)",
+                select.join(", "),
+                spread_column(spread),
+                spread_value(spread),
+            ));
+        }
+        // Each source column it reads, once, as `c<n>`: the keys' where
+        // they're matched, and one at least, since a scan reads one.
+        let mut read: Vec<&ColumnInfo> = Vec::new();
+        if stored.is_some() || checked.summaries.iter().all(|(_, column)| column.is_none()) {
+            for (_, column) in &checked.keys {
+                alias(&mut read, column);
+            }
+        }
+        if checked.share {
+            let whole = match &stored {
+                Some((table, _)) => format!(
+                    "(SELECT sum({}) FROM {table})",
+                    quote_identifier(&checked.columns[first].name)
+                ),
+                None => "nullif(count(*), 0)".into(),
+            };
+            select.push(cast(
+                first + 1,
+                format!("CAST(count(*) AS DOUBLE) * 100 / {whole}"),
+            ));
+        }
+        let summaries = checked.first_summary();
+        for (at, (summary, column)) in checked.summaries.iter().enumerate() {
+            let operand = column
+                .map(|column| alias(&mut read, column))
+                .unwrap_or_default();
+            select.push(cast(summaries + at, summary.sql(&operand)));
+        }
+        let outer = |at: usize| {
+            let (key, column) = checked.keys[at];
+            let operand = format!(
+                "{TOTALS_ROWS}.c{}",
+                read.iter()
+                    .position(|seen| seen.name == column.name)
+                    .unwrap_or_default()
+            );
+            match key.period {
+                Some(period) => period.sql(&operand, column),
+                None => operand,
+            }
+        };
+        let rows = semi(rows_in_view(&checked, scan, &read), &outer);
+        Ok(format!("SELECT {} FROM ({rows})", select.join(", ")))
+    }
+
+    /// The totals row's key cell (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-07, "What the totals row draws"): "All 122 groups"; with
+    /// `filtered` (a filter typed in the view) "35 of 122 groups"; one
+    /// group, "1 group". A grouping by one period key (a pivot's one row
+    /// key too) says its period ("All 70 years"), its NULL group named
+    /// apart so the count is of periods ("All 69 years, and NULL"; under a
+    /// filter, ", and NULL" where the filter keeps it; its NULL group alone,
+    /// "NULL only").
+    pub fn totals_words(&self, folded: &Folded, filtered: bool) -> String {
+        let period = match self.keys.as_slice() {
+            [key] => key.period,
+            _ => None,
+        };
+        let (mut of, mut shown) = (folded.of, folded.shown);
+        let null = match period {
+            Some(_) => {
+                of -= u64::from(folded.null_of);
+                shown -= u64::from(folded.null_shown);
+                if filtered {
+                    folded.null_shown
+                } else {
+                    folded.null_of
+                }
+            }
+            None => false,
+        };
+        let unit = |one: bool| match period {
+            Some(period) => period.unit(one),
+            None if one => "group",
+            None => "groups",
+        };
+        // A period's groups all NULL: no period to count.
+        if null && of == 0 {
+            return "NULL only".into();
+        }
+        let mut words = if filtered {
+            format!(
+                "{} of {} {}",
+                format_count(shown),
+                format_count(of),
+                unit(of == 1)
+            )
+        } else if of == 1 {
+            format!("1 {}", unit(true))
+        } else {
+            format!("All {} {}", format_count(of), unit(false))
+        };
+        if null {
+            words.push_str(", and NULL");
+        }
+        words
+    }
+}
+
+/// The total of a grouped table's column folded from its cells, the
+/// function over them: none for a key, an average's, a median's, or a
+/// distinct count's.
+fn fold(shown: Shown) -> Option<&'static str> {
+    match shown {
+        Shown::Key => None,
+        Shown::Count | Shown::Share => Some("sum"),
+        Shown::Summary(summary) | Shown::Cell(_, summary) => match summary {
+            Summary::Count | Summary::CountOf(_) | Summary::Sum(_) => Some("sum"),
+            Summary::Min(_) => Some("min"),
+            Summary::Max(_) => Some("max"),
+            Summary::Avg(_) | Summary::Median(_) | Summary::Distinct(_) => None,
+        },
+    }
+}
+
+/// The folded totals' columns over a stored table ([`Folded::read`]'s):
+/// the groups `own` names a flag that keeps (all, with none), those `kept`
+/// keeps, whether a NULL first key is among each, and a column past the
+/// keys each, its total over the groups `kept` keeps where it folds (a
+/// count's and a share's 0 over none), else NULL, in its column's type.
+fn folded_columns(
+    grouping: &Grouping,
+    checked: &Checked,
+    own: Option<&str>,
+    kept: Option<&str>,
+) -> String {
+    let null = format!("{} IS NULL", quote_identifier(&checked.columns[0].name));
+    let within = |flags: &[Option<&str>]| {
+        let flags: Vec<&str> = flags.iter().flatten().copied().collect();
+        if flags.is_empty() {
+            String::new()
+        } else {
+            format!(" FILTER (WHERE {})", flags.join(" AND "))
+        }
+    };
+    let mut select = vec![
+        format!("count(*){} AS total_of", within(&[own])),
+        format!("count(*){} AS total_shown", within(&[kept])),
+        format!("count(*){} AS total_null_of", within(&[own, Some(&null)])),
+        format!(
+            "count(*){} AS total_null_shown",
+            within(&[kept, Some(&null)])
+        ),
+    ];
+    let first = checked.keys.len();
+    let shown = grouping.shown();
+    for (at, column) in checked.columns.iter().enumerate().skip(first) {
+        let value = match fold(shown[at]) {
+            Some(function) => {
+                let total = format!(
+                    "{function}({}){}",
+                    quote_identifier(&column.name),
+                    within(&[kept])
+                );
+                match shown[at] {
+                    Shown::Count | Shown::Share => format!("coalesce({total}, 0)"),
+                    Shown::Summary(Summary::CountOf(_))
+                    | Shown::Cell(_, Summary::Count | Summary::CountOf(_)) => {
+                        format!("coalesce({total}, 0)")
+                    }
+                    _ => total,
+                }
+            }
+            None => "NULL".into(),
+        };
+        select.push(format!(
+            "CAST({value} AS {}) AS t{}",
+            column.data_type,
+            at - first
+        ));
+    }
+    select.join(", ")
+}
+
+/// The keys of the groups a grouped table keeps, from `from` (a stored
+/// table, or a grouping's SQL in brackets) under `kept`, a condition over
+/// its columns: each key as `__tycho_g<n>`, kept by a `CASE` as the
+/// source's rows are. What "Show all rows"' `EXISTS` and the totals' semi
+/// join both read ([`key_match`]).
+fn kept_groups(checked: &Checked, from: &str, kept: Option<&str>) -> String {
+    let picks = (0..checked.keys.len())
+        .map(|at| {
+            format!(
+                "{} AS {ALL_ROWS_KEY}{at}",
+                quote_identifier(&checked.columns[at].name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    match kept {
+        Some(kept) => format!(
+            "SELECT {picks} FROM (SELECT *, {} AS {ALL_ROWS_KEEP} FROM {from}) WHERE {ALL_ROWS_KEEP}",
+            keep_case(kept)
+        ),
+        None => format!("SELECT {picks} FROM {from}"),
+    }
+}
+
+/// A row's keys matched against [`kept_groups`]' (as `__tycho_gs`), each
+/// `IS NOT DISTINCT FROM`, so a NULL key's rows match its group: `outer`
+/// writes key `n` of the row, a period's by the grouping's own expression.
+fn key_match(checked: &Checked, outer: &dyn Fn(usize) -> String) -> String {
+    (0..checked.keys.len())
+        .map(|at| {
+            format!(
+                "{ALL_ROWS_GROUPS}.{ALL_ROWS_KEY}{at} IS NOT DISTINCT FROM {}",
+                outer(at)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// The totals read from the rows ([`Grouping::totals_sql`]'s one row), a
+/// value a column past the keys, as the table draws a cell.
+pub fn totals_read(result: &QueryResult) -> Vec<CellValue<'static>> {
+    (0..result.fields.len())
+        .map(|at| owned(TallTablePage::value(result, 0, at)))
+        .collect()
+}
+
+/// A drawn value kept past its page; none read is NULL.
+fn owned(value: Option<CellValue<'_>>) -> CellValue<'static> {
+    match value {
+        None | Some(CellValue::Null) => CellValue::Null,
+        Some(CellValue::Float(value)) => CellValue::Float(value),
+        Some(CellValue::Float32(value)) => CellValue::Float32(value),
+        Some(value) => CellValue::Text(std::borrow::Cow::Owned(value.to_string())),
+    }
+}
+
+/// A grouped view's totals folded from its stored table
+/// ([`Grouping::folded_totals_sql`], or the close of
+/// [`Grouping::stored_rows_sql`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Folded {
+    /// The groups of the view without a filter typed in it (`duplicates`'
+    /// those that repeat).
+    pub of: u64,
+    /// The groups shown.
+    pub shown: u64,
+    /// Whether a group whose first key is NULL is among each.
+    pub null_of: bool,
+    pub null_shown: bool,
+    /// A total a column past the keys, none where it isn't folded.
+    pub values: Vec<Option<CellValue<'static>>>,
+}
+
+impl Folded {
+    /// From `result`'s first row, its columns from `from` on, `folding` a
+    /// column past the keys ([`Grouping::folding`]).
+    pub fn read(result: &QueryResult, from: usize, folding: &[bool]) -> Result<Self, Unreadable> {
+        if result.fields.len() < from + 4 + folding.len() {
+            return Err(Unreadable(format!(
+                "totals read {} columns for {}",
+                result.fields.len().saturating_sub(from + 4),
+                folding.len()
+            )));
+        }
+        Ok(Self {
+            of: count(result, 0, from)?,
+            shown: count(result, 0, from + 1)?,
+            null_of: count(result, 0, from + 2)? > 0,
+            null_shown: count(result, 0, from + 3)? > 0,
+            values: folding
+                .iter()
+                .enumerate()
+                .map(|(at, folds)| {
+                    folds.then(|| owned(TallTablePage::value(result, 0, from + 4 + at)))
+                })
+                .collect(),
+        })
+    }
+
+    /// `duplicates`' totals with no filter typed in its view, from its
+    /// stored read: the keys that repeat, and their rows.
+    pub fn repeated(repeated: Repeated) -> Self {
+        Self {
+            of: repeated.keys,
+            shown: repeated.keys,
+            null_of: false,
+            null_shown: false,
+            values: vec![Some(CellValue::Text(repeated.rows.to_string().into()))],
+        }
     }
 }
 
@@ -1734,13 +2138,15 @@ fn rows_in_view(checked: &Checked, scan: Scan, read: &[&ColumnInfo]) -> String {
     scan.kept_columns(&columns)
 }
 
-/// A pivot's rows in view: each key as `k<n>` (its period's value), the
-/// spread's value as `s`, and with `value` the column its one value reads
-/// as `x`. Names of its own, so no column of the source's is met.
-fn spread_rows(checked: &Checked, spread: &Spread, scan: Scan, value: bool) -> String {
+/// A pivot's rows in view: with `keys` each key as `k<n>` (its period's
+/// value), the spread's value as `s`, and with `value` the column its one
+/// value reads as `x`. Names of its own, so no column of the source's is
+/// met.
+fn spread_rows(checked: &Checked, spread: &Spread, scan: Scan, keys: bool, value: bool) -> String {
     let mut read: Vec<&ColumnInfo> = Vec::new();
     let mut select = Vec::new();
-    for (at, (key, column)) in checked.keys.iter().enumerate() {
+    let keys = if keys { checked.keys.as_slice() } else { &[] };
+    for (at, (key, column)) in keys.iter().enumerate() {
         let operand = alias(&mut read, column);
         let key = match key.period {
             Some(period) => period.sql(&operand, column),
@@ -1788,29 +2194,11 @@ fn pivot_sql(checked: &Checked, spread: &Spread, scan: Scan) -> Result<String, G
         .map(|at| format!("k{at}"))
         .collect::<Vec<_>>()
         .join(", ");
-    // Past the values: "Other"'s column where there is one, else none's.
-    let other = spread.literals.len();
-    let branches: String = spread
-        .literals
-        .iter()
-        .enumerate()
-        .map(|(at, literal)| match literal {
-            None => format!(" WHEN s IS NULL THEN {at}"),
-            Some(literal) => format!(" WHEN s = {literal} THEN {at}"),
-        })
-        .collect();
-    let column = if branches.is_empty() {
-        other.to_string()
-    } else {
-        format!("CASE{branches} ELSE {other} END")
-    };
-    let value = match spread.value {
-        Summary::Count => String::new(),
-        summary => format!(", {} AS v", summary.sql("x")),
-    };
     let grouped = format!(
-        "SELECT {keys}, {column} AS j, count(*) AS n{value} FROM ({}) GROUP BY ALL",
-        spread_rows(checked, spread, scan, true)
+        "SELECT {keys}, {} AS j, count(*) AS n{} FROM ({}) GROUP BY ALL",
+        spread_column(spread),
+        spread_value(spread),
+        spread_rows(checked, spread, scan, true, true)
     );
     let mut select: Vec<String> = (0..named)
         .map(|at| format!("k{at} AS {}", quote_identifier(&checked.columns[at].name)))
@@ -1820,16 +2208,11 @@ fn pivot_sql(checked: &Checked, spread: &Spread, scan: Scan) -> Result<String, G
         quote_identifier(&checked.columns[named].name)
     ));
     for (at, cell) in checked.columns[named + 1..].iter().enumerate() {
-        let cell = quote_identifier(&cell.name);
-        select.push(match spread.value {
-            Summary::Count => {
-                format!("coalesce(any_value(n) FILTER (WHERE j = {at}), 0) AS {cell}")
-            }
-            Summary::CountOf(_) | Summary::Distinct(_) => {
-                format!("coalesce(any_value(v) FILTER (WHERE j = {at}), 0) AS {cell}")
-            }
-            _ => format!("any_value(v) FILTER (WHERE j = {at}) AS {cell}"),
-        });
+        select.push(format!(
+            "{} AS {}",
+            spread_cell(spread, at),
+            quote_identifier(&cell.name)
+        ));
     }
     // By place: an output's name could be one of `g`'s own.
     let order = std::iter::once(format!("{} DESC", named + 1))
@@ -1840,6 +2223,49 @@ fn pivot_sql(checked: &Checked, spread: &Spread, scan: Scan) -> Result<String, G
         "WITH g AS ({grouped}) SELECT {} FROM g GROUP BY {keys} ORDER BY {order}",
         select.join(", ")
     ))
+}
+
+/// Each row's spread column's number, `j`, over [`spread_rows`]' `s`: a
+/// `CASE` over the values' literals, **NULL a branch of its own** (a NULL
+/// fails every `=`, and would fall to the `ELSE`, which is "Other"); past
+/// the values, "Other"'s column where there is one, else none's.
+fn spread_column(spread: &Spread) -> String {
+    let other = spread.literals.len();
+    let branches: String = spread
+        .literals
+        .iter()
+        .enumerate()
+        .map(|(at, literal)| match literal {
+            None => format!(" WHEN s IS NULL THEN {at}"),
+            Some(literal) => format!(" WHEN s = {literal} THEN {at}"),
+        })
+        .collect();
+    if branches.is_empty() {
+        other.to_string()
+    } else {
+        format!("CASE{branches} ELSE {other} END")
+    }
+}
+
+/// The pivot's one value over [`spread_rows`]' `x`, as `v`, after a comma;
+/// none for the count, which is `n`.
+fn spread_value(spread: &Spread) -> String {
+    match spread.value {
+        Summary::Count => String::new(),
+        summary => format!(", {} AS v", summary.sql("x")),
+    }
+}
+
+/// Spread column `at`'s cell over the rows grouped by `j`: a `count`'s and
+/// a `distinct`'s with no rows 0, any other summary's NULL.
+fn spread_cell(spread: &Spread, at: usize) -> String {
+    match spread.value {
+        Summary::Count => format!("coalesce(any_value(n) FILTER (WHERE j = {at}), 0)"),
+        Summary::CountOf(_) | Summary::Distinct(_) => {
+            format!("coalesce(any_value(v) FILTER (WHERE j = {at}), 0)")
+        }
+        _ => format!("any_value(v) FILTER (WHERE j = {at})"),
+    }
 }
 
 /// `column`'s alias among those `read` reads, added if it's new.
@@ -2176,6 +2602,10 @@ impl CellRows {
         });
     }
 }
+
+/// Where [`Grouping::stored_rows_sql`]'s folded totals start
+/// ([`Folded::read`]).
+pub const STORED_TOTALS: usize = 6;
 
 /// What a stored grouping holds ([`Grouping::stored_rows_sql`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2892,21 +3322,18 @@ mod tests {
             .unwrap()
             .take(&read(&[("LEO", 9)], 2, 3), &column("orbit", "VARCHAR"));
         let stored = counted.stored_rows_sql("tycho_view.g1", &source).unwrap();
-        assert!(stored.ends_with(
-            "coalesce(max(\"count\"), 0) AS most, CAST(greatest(coalesce(max(abs(\"c0\")), 0), \
-             coalesce(max(abs(\"c1\")), 0), coalesce(max(abs(\"c2\")), 0)) AS DOUBLE) AS cell FROM tycho_view.g1"
-        ), "{stored}");
+        assert!(
+            stored.contains(
+                "coalesce(max(\"count\"), 0) AS most, CAST(greatest(coalesce(max(abs(\"c0\")), 0), \
+             coalesce(max(abs(\"c1\")), 0), coalesce(max(abs(\"c2\")), 0)) AS DOUBLE) AS cell, "
+            ),
+            "{stored}"
+        );
         counted.summaries = vec![Summary::Min("launch_date".into())];
         let stored = counted.stored_rows_sql("tycho_view.g1", &source).unwrap();
-        assert!(
-            stored.ends_with("CAST(0 AS DOUBLE) AS cell FROM tycho_view.g1"),
-            "{stored}"
-        );
+        assert!(stored.contains("CAST(0 AS DOUBLE) AS cell, "), "{stored}");
         let stored = plain.stored_rows_sql("tycho_view.g1", &source).unwrap();
-        assert!(
-            stored.ends_with("CAST(0 AS DOUBLE) AS cell FROM tycho_view.g1"),
-            "{stored}"
-        );
+        assert!(stored.contains("CAST(0 AS DOUBLE) AS cell, "), "{stored}");
     }
 
     #[test]
@@ -4375,6 +4802,302 @@ mod tests {
         println!("{}", serde_json::json!({ "cases": cases.len() }));
     }
 
+    /// The totals' cases, by name (`data/group-check.ts`'s `TOTALS_BY_HAND`
+    /// writes each again by hand): a grouping or a pivot over GCAT, its
+    /// own filter (`duplicates`' `count > 1`), and a filter typed in its
+    /// view, each over [`Grouping::columns`]. A pivot's values are
+    /// carried, so its SQL is written with no first read.
+    fn totals_cases() -> Vec<(&'static str, Grouping, Vec<Filter>, Vec<Filter>)> {
+        let count_over =
+            |column: &str, n: i64| filter(column, Op::Gt, Values::One(Value::Number(n.into())));
+        let count_under =
+            |column: &str, n: i64| filter(column, Op::Lt, Values::One(Value::Number(n.into())));
+        let every = || {
+            vec![
+                Summary::Sum("mass_kg".into()),
+                Summary::Avg("mass_kg".into()),
+                Summary::Min("launch_date".into()),
+                Summary::Max("launch_date".into()),
+                Summary::CountOf("orbit".into()),
+                Summary::Distinct("vehicle".into()),
+                Summary::Median("mass_kg".into()),
+            ]
+        };
+        let folding = || {
+            vec![
+                Summary::Sum("mass_kg".into()),
+                Summary::Min("launch_date".into()),
+                Summary::Max("launch_time".into()),
+                Summary::CountOf("orbit".into()),
+            ]
+        };
+        let country = || vec![Key::column("country")];
+        let carried = |column: &str, period, values: &[&str]| {
+            Across::carried(
+                column,
+                period,
+                values
+                    .iter()
+                    .map(|value| Value::Text((*value).into()))
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let summed = |mut grouping: Grouping, summary: Summary| {
+            grouping.summaries = vec![summary];
+            grouping
+        };
+        let (names, repeated) = duplicates(&["name".into()], Filters::new(), &gcat()).unwrap();
+        let (pairs, repeated_pairs) =
+            duplicates(&["name".into(), "orbit".into()], Filters::new(), &gcat()).unwrap();
+        vec![
+            (
+                "country, every summary",
+                Grouping::new(country(), every(), Vec::new()),
+                Vec::new(),
+                Vec::new(),
+            ),
+            (
+                "country, every summary, count > 20",
+                Grouping::new(country(), every(), Vec::new()),
+                Vec::new(),
+                vec![count_over("count", 20)],
+            ),
+            (
+                "country, folding summaries, count > 20",
+                Grouping::new(country(), folding(), Vec::new()),
+                Vec::new(),
+                vec![count_over("count", 20)],
+            ),
+            // A NULL key's group (orbit's 86 rows) kept by the filter.
+            (
+                "orbit, median, count < 200 (orbit's NULL)",
+                Grouping::new(
+                    vec![Key::column("orbit")],
+                    vec![Summary::Median("mass_kg".into())],
+                    Vec::new(),
+                ),
+                Vec::new(),
+                vec![count_under("count", 200)],
+            ),
+            (
+                "end_date by year, median",
+                Grouping::new(
+                    vec![Key::by("end_date", Period::Year)],
+                    vec![Summary::Median("mass_kg".into())],
+                    Vec::new(),
+                ),
+                Vec::new(),
+                Vec::new(),
+            ),
+            (
+                "end_date by year, distinct, count > 1000 (a period's NULL)",
+                Grouping::new(
+                    vec![Key::by("end_date", Period::Year)],
+                    vec![Summary::Distinct("vehicle".into())],
+                    Vec::new(),
+                ),
+                Vec::new(),
+                vec![count_over("count", 1000)],
+            ),
+            (
+                "object_type, status, sum and max, under a filter, count > 5",
+                Grouping::new(
+                    vec![Key::column("object_type"), Key::column("status")],
+                    vec![
+                        Summary::Sum("mass_kg".into()),
+                        Summary::Max("end_date".into()),
+                    ],
+                    vec![filter(
+                        "inclination_deg",
+                        Op::Ge,
+                        Values::One(Value::Number(90.into())),
+                    )],
+                ),
+                Vec::new(),
+                vec![count_over("count", 5)],
+            ),
+            (
+                "zoned by day, avg, count > 30",
+                Grouping::new(
+                    vec![Key::by("zoned", Period::Day)],
+                    vec![Summary::Avg("inclination_deg".into())],
+                    Vec::new(),
+                ),
+                Vec::new(),
+                vec![count_over("count", 30)],
+            ),
+            (
+                "duplicates name",
+                names.clone(),
+                vec![repeated.clone()],
+                Vec::new(),
+            ),
+            (
+                "duplicates name, count > 3",
+                names,
+                vec![repeated],
+                vec![count_over("count", 3)],
+            ),
+            (
+                "duplicates name, orbit, count > 2 (orbit's NULL)",
+                pairs,
+                vec![repeated_pairs],
+                vec![count_over("count", 2)],
+            ),
+            (
+                "country across orbit",
+                pivot(
+                    country(),
+                    carried("orbit", None, &["Low Earth", "Geotransfer"]),
+                ),
+                Vec::new(),
+                Vec::new(),
+            ),
+            (
+                "country across orbit, count > 20",
+                pivot(
+                    country(),
+                    carried("orbit", None, &["Low Earth", "Geotransfer"]),
+                ),
+                Vec::new(),
+                vec![count_over("count", 20)],
+            ),
+            (
+                "country across orbit sum(mass_kg), count > 20",
+                summed(
+                    pivot(
+                        country(),
+                        carried("orbit", None, &["Low Earth", "Geotransfer"]),
+                    ),
+                    Summary::Sum("mass_kg".into()),
+                ),
+                Vec::new(),
+                vec![count_over("count", 20)],
+            ),
+            (
+                "orbit across launch_date by year median(mass_kg), count < 500",
+                summed(
+                    pivot(
+                        vec![Key::column("orbit")],
+                        carried(
+                            "launch_date",
+                            Some(Period::Year),
+                            &["1999-01-01", "2000-01-01"],
+                        ),
+                    ),
+                    Summary::Median("mass_kg".into()),
+                ),
+                Vec::new(),
+                vec![count_under("count", 500)],
+            ),
+            (
+                "launch_date by year across orbit distinct(vehicle)",
+                summed(
+                    pivot(
+                        vec![Key::by("launch_date", Period::Year)],
+                        carried("orbit", None, &["Low Earth"]),
+                    ),
+                    Summary::Distinct("vehicle".into()),
+                ),
+                Vec::new(),
+                Vec::new(),
+            ),
+        ]
+    }
+
+    /// The totals' check (`data/group-check.ts`): for each case, one JSON
+    /// line: `create` (the grouping, stored as `table`), `folded` (its
+    /// folded totals, from `from`: `stored_rows_sql`'s close where no filter
+    /// applies, else `folded_totals_sql`), `rows` (`totals_sql`, under the
+    /// filters by the semi join), `all_rows` (where "Show all rows" applies,
+    /// the rows its condition keeps, counted), `columns` (each column past
+    /// the keys: its name, type, whether it folds, and a pivot's cell's
+    /// part and value), and `filtered`. Then `{"cases": n}`. The key's
+    /// cell's words are tested natively, from the counts this reads.
+    #[test]
+    #[ignore]
+    fn print_totals_checks() {
+        let file = std::env::var("TYCHO_GROUP_FILE").unwrap();
+        let mut source = gcat();
+        source.push(column("zoned", "TIMESTAMP WITH TIME ZONE"));
+        let from = format!(
+            "SELECT *, CAST(launch_time AS TIMESTAMPTZ) AS zoned FROM read_parquet({})",
+            seiza_duckdb::sql::string_literal(&file)
+        );
+        let scan = || Scan::relation(&from, 71_431);
+        let cases = totals_cases();
+        for (at, (name, grouping, own, typed)) in cases.iter().enumerate() {
+            let own = Filters::from(own.clone());
+            let typed = Filters::from(typed.clone());
+            let table = format!("totals_{at}");
+            let mut both = own.clone();
+            both.extend(typed.iter().cloned());
+            let (folded, from) = if both.is_empty() {
+                (
+                    grouping.stored_rows_sql(&table, &source).unwrap(),
+                    STORED_TOTALS,
+                )
+            } else {
+                (
+                    grouping
+                        .folded_totals_sql(&table, &source, &own, &typed)
+                        .unwrap(),
+                    0,
+                )
+            };
+            let kept = (!both.is_empty()).then_some((table.as_str(), &both));
+            let all_rows = (grouping.across.is_none() && !both.is_empty()).then(|| {
+                let condition = grouping.all_rows_sql(scan(), &source, &both).unwrap();
+                format!(
+                    "SELECT count(*) AS n FROM ({})",
+                    scan().filtered(Some(condition)).kept("1")
+                )
+            });
+            let columns = grouping.columns(&source).unwrap();
+            let shown = grouping.shown();
+            let folding = grouping.folding();
+            let named = grouping.keys.len();
+            let described: Vec<serde_json::Value> = columns[named..]
+                .iter()
+                .enumerate()
+                .map(|(at, column)| {
+                    let (part, value) = match shown[named + at] {
+                        Shown::Cell(Cell::Value(value), _) => ("value", Some(value.to_string())),
+                        Shown::Cell(Cell::Null, _) => ("null", None),
+                        Shown::Cell(Cell::Other, _) => ("other", None),
+                        _ => ("", None),
+                    };
+                    serde_json::json!({
+                        "name": column.name,
+                        "type": column.data_type,
+                        "folds": folding[at],
+                        "part": part,
+                        "value": value,
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::json!({
+                    "case": name,
+                    "table": table,
+                    "create": format!(
+                        "CREATE TEMP TABLE {table} AS {}",
+                        grouping.sql(scan(), &source).unwrap()
+                    ),
+                    "folded": folded,
+                    "from": from,
+                    "rows": grouping.totals_sql(scan(), &source, kept).unwrap(),
+                    "all_rows": all_rows,
+                    "columns": described,
+                    "filtered": !typed.is_empty(),
+                })
+            );
+        }
+        println!("{}", serde_json::json!({ "cases": cases.len() }));
+    }
+
     /// A grouping's memory, the SQL to measure it with: over
     /// `data/drop/groupings.parquet` (`data/drop_files.ts`), registered as
     /// `TYCHO_GROUPINGS_NAME` with `TYCHO_GROUPINGS_ROWS` rows, every
@@ -4444,6 +5167,241 @@ mod tests {
             }
         }
         println!("{}", serde_json::json!({ "cases": printed }));
+    }
+
+    fn folded(of: u64, shown: u64, null_of: bool, null_shown: bool) -> Folded {
+        Folded {
+            of,
+            shown,
+            null_of,
+            null_shown,
+            values: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_totals_key_cell_counts_its_groups() {
+        let by = |keys: Vec<Key>| Grouping::new(keys, Vec::new(), Vec::new());
+        let country = by(vec![Key::column("country")]);
+        assert_eq!(
+            country.totals_words(&folded(122, 122, false, false), false),
+            "All 122 groups"
+        );
+        assert_eq!(
+            country.totals_words(&folded(122, 35, false, false), true),
+            "35 of 122 groups"
+        );
+        assert_eq!(
+            country.totals_words(&folded(1, 1, false, false), false),
+            "1 group"
+        );
+        assert_eq!(
+            country.totals_words(&folded(1, 1, false, false), true),
+            "1 of 1 group"
+        );
+        // A NULL key that isn't a period's is a group as any.
+        assert_eq!(
+            country.totals_words(&folded(123, 123, true, true), false),
+            "All 123 groups"
+        );
+        assert_eq!(
+            country.totals_words(&folded(1_570_000, 783_762, false, false), true),
+            "783,762 of 1,570,000 groups"
+        );
+        // A period says its period, its NULL group apart.
+        let years = by(vec![Key::by("launch_date", Period::Year)]);
+        assert_eq!(
+            years.totals_words(&folded(70, 70, false, false), false),
+            "All 70 years"
+        );
+        assert_eq!(
+            years.totals_words(&folded(70, 35, false, false), true),
+            "35 of 70 years"
+        );
+        assert_eq!(
+            years.totals_words(&folded(1, 1, false, false), false),
+            "1 year"
+        );
+        let ended = by(vec![Key::by("end_date", Period::Year)]);
+        assert_eq!(
+            ended.totals_words(&folded(70, 70, true, true), false),
+            "All 69 years, and NULL"
+        );
+        assert_eq!(
+            ended.totals_words(&folded(70, 36, true, true), true),
+            "35 of 69 years, and NULL"
+        );
+        assert_eq!(
+            ended.totals_words(&folded(70, 35, true, false), true),
+            "35 of 69 years"
+        );
+        assert_eq!(
+            ended.totals_words(&folded(1, 1, true, true), false),
+            "NULL only"
+        );
+        assert_eq!(
+            ended.totals_words(&folded(1, 1, true, true), true),
+            "NULL only"
+        );
+        for (period, unit) in [
+            (Period::Quarter, "quarters"),
+            (Period::Month, "months"),
+            (Period::Week, "weeks"),
+            (Period::Day, "days"),
+            (Period::Weekday, "weekdays"),
+            (Period::Hour, "hours"),
+        ] {
+            let grouping = by(vec![Key::by("launch_time", period)]);
+            assert_eq!(
+                grouping.totals_words(&folded(5, 5, false, false), false),
+                format!("All 5 {unit}")
+            );
+        }
+        // Several keys, a period among them, say groups.
+        let two = by(vec![
+            Key::by("launch_date", Period::Year),
+            Key::column("orbit"),
+        ]);
+        assert_eq!(
+            two.totals_words(&folded(300, 300, true, true), false),
+            "All 300 groups"
+        );
+        // A pivot's one row key a period: its period too.
+        let pivoted = pivot(
+            vec![Key::by("launch_date", Period::Year)],
+            Across::new("orbit", None),
+        );
+        assert_eq!(
+            pivoted.totals_words(&folded(70, 70, false, false), false),
+            "All 70 years"
+        );
+        // `duplicates`' groups are those that repeat.
+        let (names, _) = duplicates(&["name".into()], Filters::new(), &gcat()).unwrap();
+        assert_eq!(
+            names.totals_words(&folded(87, 40, false, false), true),
+            "40 of 87 groups"
+        );
+    }
+
+    #[test]
+    fn a_total_folds_where_its_summary_allows() {
+        let grouping = Grouping::new(
+            vec![Key::column("country")],
+            vec![
+                Summary::Sum("mass_kg".into()),
+                Summary::Avg("mass_kg".into()),
+                Summary::Min("launch_date".into()),
+                Summary::Max("launch_date".into()),
+                Summary::CountOf("orbit".into()),
+                Summary::Distinct("vehicle".into()),
+                Summary::Median("mass_kg".into()),
+            ],
+            Vec::new(),
+        );
+        // The count, share, sum, avg, min, max, count(col), distinct, median.
+        assert_eq!(
+            grouping.folding(),
+            [true, true, true, false, true, true, true, false, false]
+        );
+        assert!(!grouping.folds());
+        assert!(Grouping::new(vec![Key::column("country")], Vec::new(), Vec::new()).folds());
+        let mut cells = pivot(
+            vec![Key::column("country")],
+            Across::carried("orbit", None, vec![Value::Text("LEO".into())]).unwrap(),
+        );
+        // The count, LEO's, NULL's, and Other's.
+        assert_eq!(cells.folding(), [true; 4]);
+        cells.summaries = vec![Summary::Median("mass_kg".into())];
+        assert_eq!(cells.folding(), [true, false, false, false]);
+        let (names, _) = duplicates(&["name".into()], Filters::new(), &gcat()).unwrap();
+        assert!(names.folds());
+    }
+
+    #[test]
+    fn the_totals_read_the_kept_groups_rows_by_a_semi_join() {
+        let source = gcat();
+        let scan = || Scan::relation("SELECT * FROM gcat", 71_431);
+        let typed: Filters = vec![filter(
+            "count",
+            Op::Gt,
+            Values::One(Value::Number(20.into())),
+        )]
+        .into();
+        let years = Grouping::new(
+            vec![Key::by("end_date", Period::Year), Key::column("orbit")],
+            vec![Summary::Median("mass_kg".into())],
+            Vec::new(),
+        );
+        // With no filter, the rows alone: no join, no key read.
+        let rows = years.totals_sql(scan(), &source, None).unwrap();
+        assert!(
+            !rows.contains("SEMI JOIN") && !rows.contains("end_date"),
+            "{rows}"
+        );
+        let empty = Filters::new();
+        assert_eq!(
+            years
+                .totals_sql(scan(), &source, Some(("t", &empty)))
+                .unwrap(),
+            rows
+        );
+        // Under one, the rows of the groups it keeps, each key matched as
+        // "Show all rows" matches it, a period by its own expression.
+        let rows = years
+            .totals_sql(scan(), &source, Some(("t", &typed)))
+            .unwrap();
+        assert!(
+            rows.contains("SEMI JOIN (SELECT \"end_date (year)\" AS __tycho_g0"),
+            "{rows}"
+        );
+        let period = Period::Year.sql("__tycho_gr.c0", &column("end_date", "DATE"));
+        assert!(
+            rows.contains(&format!(
+                "__tycho_gs.__tycho_g0 IS NOT DISTINCT FROM {period}"
+            )),
+            "{rows}"
+        );
+        assert!(
+            rows.contains("__tycho_gs.__tycho_g1 IS NOT DISTINCT FROM __tycho_gr.c1"),
+            "{rows}"
+        );
+        // `share` of every row grouped, the stored table's.
+        assert!(rows.contains("/ (SELECT sum(\"count\") FROM t)"), "{rows}");
+        let all = years.all_rows_sql(scan(), &source, &typed).unwrap();
+        assert!(
+            all.contains(&format!(
+                "__tycho_gs.__tycho_g0 IS NOT DISTINCT FROM {}",
+                Period::Year.sql("\"end_date\"", &column("end_date", "DATE"))
+            )),
+            "{all}"
+        );
+        // A pivot's: its keys matched where it's filtered, none read where
+        // it isn't.
+        let cells = pivot(
+            vec![Key::column("country")],
+            Across::carried("orbit", None, vec![Value::Text("LEO".into())]).unwrap(),
+        );
+        let rows = cells.totals_sql(scan(), &source, None).unwrap();
+        assert!(!rows.contains("country") && !rows.contains(" k0"), "{rows}");
+        let rows = cells
+            .totals_sql(scan(), &source, Some(("t", &typed)))
+            .unwrap();
+        assert!(
+            rows.contains("__tycho_gs.__tycho_g0 IS NOT DISTINCT FROM __tycho_gr.k0"),
+            "{rows}"
+        );
+        // The folded read: the groups, the shown, NULL's, and a total a
+        // column past the keys, a median's NULL.
+        let folded = years
+            .folded_totals_sql("t", &source, &Filters::new(), &typed)
+            .unwrap();
+        assert!(
+            folded.contains("count(*) FILTER (WHERE __tycho_gk) AS total_shown"),
+            "{folded}"
+        );
+        assert!(folded.contains("CAST(NULL AS DOUBLE) AS t2"), "{folded}");
+        let stored = years.stored_rows_sql("t", &source).unwrap();
+        assert!(stored.contains("count(*) AS total_of"), "{stored}");
     }
 
     #[test]

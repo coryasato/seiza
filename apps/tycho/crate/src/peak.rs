@@ -97,6 +97,18 @@ const GROUP_ROW_COLUMN: u64 = 56;
 /// measured spread alone (`docs/DECISIONS.md`, "Scope", 2026-12-06).
 const PIVOT_CELL: u64 = 24;
 
+/// The totals read from the rows (`crate::totals`), a key the semi join
+/// keeps: measured at 45 MiB over 783,762 kept keys on ×27
+/// (`perf/totals.ts`, DuckDB's own count), so 64 bytes. **Provisional:** a
+/// median's and a distinct count's state, which DuckDB's count doesn't
+/// see, are measured with `perf/peaks.ts` before this closes; until then
+/// a distinct count is estimated as a grouping of its column and a median
+/// at [`TOTALS_MEDIAN_ROW`] a row.
+const TOTALS_KEY: u64 = 64;
+/// A median's state a row it reads, provisional (above): a value and its
+/// slot.
+const TOTALS_MEDIAN_ROW: u64 = 16;
+
 /// The words a refusal for memory ends with, which the notice's "What it
 /// holds" goes with.
 pub const FREE_SOME: &str = "Close a view to free some memory.";
@@ -122,6 +134,15 @@ pub enum Build {
     /// rows; a pivot with them, of `cells` cells (its row keys by its
     /// spread columns, `crate::group::Grouping::cells`; 0 for any other).
     Group { rows: u64, columns: u64, cells: u64 },
+    /// A grouped view's totals read from `rows` rows: through a semi join
+    /// to `kept` groups where a filter keeps some (0 with none), with
+    /// `distinct` distinct counts and `medians` medians among them.
+    Totals {
+        rows: u64,
+        kept: u64,
+        distinct: u64,
+        medians: u64,
+    },
 }
 
 /// A grouping's condition a build reads its rows through ("Show all
@@ -173,6 +194,22 @@ impl Build {
                 reserve
                     .min(groups)
                     .saturating_add(cells.saturating_mul(PIVOT_CELL))
+            }
+            Build::Totals {
+                rows,
+                kept,
+                distinct,
+                medians,
+            } => {
+                let grouping = Build::Group {
+                    rows,
+                    columns: 1,
+                    cells: 0,
+                }
+                .estimate();
+                kept.saturating_mul(TOTALS_KEY)
+                    .saturating_add(distinct.saturating_mul(grouping))
+                    .saturating_add(medians.saturating_mul(rows.saturating_mul(TOTALS_MEDIAN_ROW)))
             }
         }
     }

@@ -29,6 +29,7 @@ pub mod table;
 mod targets;
 pub mod task;
 pub mod theme;
+pub mod totals;
 pub mod view;
 pub mod views;
 mod workbench;

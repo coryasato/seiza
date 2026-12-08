@@ -6,6 +6,9 @@ paths:
   - "apps/tycho/perf/group.ts"
   - "apps/tycho/data/group-check.ts"
   - "apps/tycho/perf/pivots.ts"
+  - "apps/tycho/crate/src/totals.rs"
+  - "apps/tycho/crate/src/workbench/totaling.rs"
+  - "apps/tycho/perf/totals.ts"
 ---
 
 # Grouping (Tycho)
@@ -22,7 +25,8 @@ A grouping and a pivot as state and their SQL, the group editor, and the check o
 - **A grouped view opens sorted by its count, the order it's stored in,** read as the stored table's own order with no copy (`Rows::sort`, by `table::Stored::count`); any other sort is refused until it's in.
 - The group editor's words are `crate/src/group_editor.rs` (natively tested): a key's periods, the one its range suggests first and why; the values' functions; what it reads. Its Pivot field's line too: `spread_reading` while the values are read (the profile's count where it has one, `Profiling::distincts`, never for a period), then `spread_read`, which runs `Across::take` on the read so it says the columns the build makes.
 - **The editor's read of the values is the press's own** (`Workbench::spread_values`; `docs/DECISIONS.md`, "Scope", 2026-12-07): the plan's grouping of the editor's line, in the engine's background, one at a time, canceled when dropped, nothing kept. **Never beside a build** (no admission counts it): held while a task runs or waits (`spread_held`), canceled as one starts, which answers the held line (`SpreadAsk` keeps the editor's answer); a stop's failure answers nothing. A pivot opened with the editor's switch off (`frame::pivot`, `Workbench::unshaded`) has its shade off from its first entry, which is in words.
-- **A change to a grouping's SQL runs `just tycho group-check`** (`data/group-check.ts`: its counts on native DuckDB, over the SQL `print_group_checks` prints; a pivot's cells in two passes, each against its rows and a `GROUP BY` written by hand, so a new case is written in both `pivot_cases` and `BY_HAND`).
+- **The totals row** (`docs/DECISIONS.md`, "Scope", 2026-12-07, "How the totals row is read, and when" and "What the totals row draws"): its SQL is `group.rs`'s, folded from the stored table where every summary allows (`Grouping::folding`; with no filter, the close of `stored_rows_sql`, read by `Folded::read`; under one, `folded_totals_sql`), else from the rows (`totals_sql`, under a filter by a semi join to the kept keys, `kept_groups` and `key_match`, which "Show all rows" writes its `EXISTS` with too), and the key's cell `totals_words`. **What's read when is one pure type, `crate/src/totals.rs`** (natively tested), held in the view's slot; `crate/src/workbench/totaling.rs` sends it events (a grouping's task made the rows, `totals_made`; a duplicate takes the original's, `totals_copied`; the table took rows under its filters, from the rows' `TableTakes`) and carries out its effects: the folded read (no task), the totals' task from the rows (`task::Kind::Totals`), and `set_footer`. Every read names its stored table, so an answer of an earlier file's is dropped. `duplicates`' own `count > 1` is its rows, not a filter typed in it, while its chip is kept.
+- **A change to a grouping's SQL runs `just tycho group-check`** (`data/group-check.ts`: its counts on native DuckDB, over the SQL `print_group_checks` prints; a pivot's cells in two passes, each against its rows and a `GROUP BY` written by hand, so a new case is written in both `pivot_cases` and `BY_HAND`; the totals' cases, `totals_cases` and `TOTALS_BY_HAND`, each read from the rows against SQL by hand, folded against from the rows, and the semi join against "Show all rows").
 
 ## On the page (`web/src/frame/group.tsx`)
 

@@ -113,7 +113,8 @@ In the order they're built:
 
 | App | Asks for | Why | Built in | Status |
 |---|---|---|---|---|
-| Tycho ([its PLAN](../../apps/tycho/PLAN.md), "Waiting on") | Multi-column sort | Its sort editor as a list, after its first release | Not planned ("Notes") | *Not ready* |
+| Tycho ([its PLAN](../../apps/tycho/PLAN.md), "Waiting on") | The footer's number at its column's right, and a muted value | Its totals row: an integer total (which Tycho gives as text, as its cells) at the right of its column, and "Stopped" or "Not read" muted as a NULL is. Asked 2026-12-07, with its totals row built and waiting on it | "Follow-ups to built features" ("The footer's numbers and muted words") | *Not ready* |
+| Tycho | Multi-column sort | Its sort editor as a list, after its first release | Not planned ("Notes") | *Not ready* |
 | Tycho | Row marks | The investigator's bookmarks and tags, after its first release | Not planned ("Notes"), with row pinning's research | *Not ready* |
 | Tycho | Its loaded pages given up while it isn't shown, as a call of its own | A parked view's table drops its pages through `live`'s `invalidate_rows` today, which works; a call that needs no `live` would be the fitting one. Not required, and behind every other ask: Tycho isn't waiting on it | "Follow-ups to built features" ("Pages given up while a table isn't shown") | *Not ready* |
 
@@ -134,6 +135,15 @@ None. Every candidate waits for a host ("Candidates").
 Found by the code review of 2026-11-19 (after `find` closed), a nit; fixed in a session of its own, with a check that fails before its fix. (The review's `find` and harness findings are fixed: [`docs/milestones.md`](docs/milestones.md), "M20 follow-up".)
 
 - **Docs: milestone IDs in the bodies of `docs/DECISIONS.md` entries** ("part A's draft", "Revises check C1's remedy", and others since 2026-10-24), where the root `CLAUDE.md` allows them only in the *[source]* tags. Fix: name the thing in each; and `check-terms` made to read `DECISIONS.md`'s bodies (outside its tags), so it can't drift again.
+
+### The footer's numbers and muted words
+
+Asked by Tycho (2026-12-07, its totals row, built on `footer`), ahead of every other ask: its totals milestone waits on it. Two gaps of the footer as built ("The footer row" in the README: "a text, in any column, at the left"):
+
+- **A number given as text is drawn at the left.** A host whose integer cells come as text (DuckDB's adapter writes every value but a float as its text, `engines/duckdb/crate/src/tall_table.rs`, `cell_value`) gets its integer totals at the left of their columns, formatted (`70,912`), where its body draws them at the right; a `Float` in an integer column isn't formatted (`71431.0`). Proposed: in a numeric column, a text the column's format reads as a number (its fitted text, `footer_text`'s `whole`) is drawn at the right, as a body cell's is; a label (`All 122 groups` in a number column) stays at the left.
+- **No muted text.** A host can't draw a word muted as `NULL` is ("Stopped", "Not read", where a total wasn't read). Proposed: a value muted as `Null` is, with its own text: a new `CellValue` variant or a footer-only setting, decided at its opening.
+
+Each is specced and decided here before it's built, measured in the bare host as any change to a feature, and its row in Tycho's "Waiting on" flipped to *Ready* at its close.
 
 ### Pages given up while a table isn't shown
 

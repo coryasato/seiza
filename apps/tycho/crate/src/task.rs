@@ -46,6 +46,9 @@ pub enum Kind {
     /// A filter's index, for its view: Stop gives back the filters its
     /// rows show, as a waiting filter chip's × does.
     Filter,
+    /// A grouped view's totals read from the rows (`crate::totals`): it
+    /// makes no rows, and its Stop leaves the folded totals.
+    Totals,
 }
 
 impl Kind {
@@ -61,6 +64,13 @@ impl Kind {
     /// DuckDB has answered its cancel.
     pub fn engine_built(self) -> bool {
         matches!(self, Kind::Sort | Kind::Filter)
+    }
+
+    /// Whether one running, stopped or replaced, keeps its place until
+    /// DuckDB answers its cancel: an engine's build, and the totals' read,
+    /// which stores nothing to drop after.
+    pub fn holds_turn(self) -> bool {
+        self.engine_built() || self == Kind::Totals
     }
 }
 
@@ -135,7 +145,7 @@ impl Tasks {
             .iter()
             .position(|task| task.view == view && task.kind == kind && !task.stopping)
             .and_then(|at| {
-                if self.list[at].kind.engine_built() && self.list[at].started.is_some() {
+                if self.list[at].kind.holds_turn() && self.list[at].started.is_some() {
                     self.list[at].stopping = true;
                     None
                 } else {
@@ -251,7 +261,7 @@ impl Tasks {
         for mut task in std::mem::take(&mut self.list) {
             if !gone(&task) {
                 kept.push(task);
-            } else if task.kind.engine_built() && task.started.is_some() {
+            } else if task.kind.holds_turn() && task.started.is_some() {
                 marked |= !task.stopping;
                 task.stopping = true;
                 kept.push(task);
@@ -392,6 +402,13 @@ fn reads(kind: Kind, rows: Option<u64>) -> String {
             format!("Reads the {} for the ones it keeps.", count(rows))
         }
         (Kind::Filter, None) => "Reads every row for the ones it keeps.".into(),
+        (Kind::Totals, Some(rows)) => {
+            format!(
+                "Reads the {} in view; the totals row fills here.",
+                count(rows)
+            )
+        }
+        (Kind::Totals, None) => "Reads every row in view; the totals row fills here.".into(),
     }
 }
 
@@ -628,6 +645,53 @@ mod tests {
         assert_eq!(json[0]["kind"], "filter");
         assert_eq!(json[0]["making"], false);
         assert_eq!(json[0]["estimate"], 0);
+    }
+
+    #[test]
+    fn a_totals_read_makes_no_rows_and_keeps_its_place_until_canceled() {
+        let mut tasks = Tasks::default();
+        let totals = |tasks: &mut Tasks, view| {
+            tasks.add(
+                Kind::Totals,
+                view,
+                "Totals of by country".into(),
+                "the totals of by country".into(),
+                Some(10),
+                0,
+            )
+        };
+        let (first, _) = totals(&mut tasks, 1);
+        assert!(tasks.making(1).is_none(), "its view reads on meanwhile");
+        assert_eq!(tasks.start_next(0.0), Some(first));
+        let facts = tasks.facts();
+        assert!(!facts[0].making && facts[0].stoppable);
+        assert_eq!(
+            facts[0].reads,
+            "Reads the 10 rows in view; the totals row fills here."
+        );
+        // A filter's totals replace it: it stays, stopping, until DuckDB
+        // answers its cancel, and the next waits.
+        let (second, replaced) = totals(&mut tasks, 1);
+        assert_eq!(replaced, None);
+        assert!(tasks.get(first).is_some_and(|task| task.stopping));
+        assert_eq!(tasks.start_next(1.0), None);
+        assert!(tasks.remove(first).is_some());
+        assert_eq!(tasks.start_next(2.0), Some(second));
+        // Its Stop marks it; closing its view leaves it stopping too.
+        tasks.stop(second);
+        assert!(tasks.get(second).is_some_and(|task| task.stopping));
+        assert!(tasks.remove_view(1).is_empty());
+        assert_eq!(tasks.list().len(), 1);
+        // A waiting one goes at once.
+        let (third, _) = totals(&mut tasks, 2);
+        assert_eq!(
+            tasks
+                .remove_view(2)
+                .iter()
+                .map(|task| task.id)
+                .collect::<Vec<_>>(),
+            [third]
+        );
     }
 
     #[test]

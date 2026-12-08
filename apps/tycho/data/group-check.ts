@@ -35,6 +35,14 @@
 // carried in a command: each is a column under exactly its label, never a
 // name in the SQL, and the value holding a NUL is "Other"'s.
 //
+// Then the totals row's (`print_totals_checks`): for each case, its
+// totals read from the rows (under a filter, by the semi join to the kept
+// keys) against a query written here by hand (`TOTALS_BY_HAND`), every
+// foldable total folded from the stored table against the same total read
+// from the rows (integers and decimals exactly, doubles within 1e-9 of
+// each other), the groups counted, shown, and NULL's among each, and the
+// semi join's rows against "Show all rows"' for each filtered grouping.
+//
 // Run: just tycho group-check (which builds the first lines and pipes them
 // here; the pivot's passes run cargo from here, and need TYCHO_GROUP_FILE),
 // or, for the grouping's cases alone: node apps/tycho/data/group-check.ts
@@ -431,6 +439,166 @@ if (!process.argv.includes('--no-pivot')) {
     } catch (error) {
       failed++;
       console.log(`FAIL  pivot: ${pivot.pivot}: ${(error as Error).message.slice(0, 600)}`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- totals
+
+/** Each totals case by hand, written from its name alone: its rows' keys
+ *  and the filters on its groups as a `GROUP BY` over the rows, sharing
+ *  none of the crate's code (a period is `date_trunc`; a group's rows are
+ *  found by an `EXISTS` written here). `own` is `duplicates`' filter on
+ *  its groups, `typed` the one typed in the view, each over the group's
+ *  count `n`. A grouping's `totals` are each column past its keys, in
+ *  order (`share`: its rows of every row); a pivot's are its count and a
+ *  cell a printed column, of `value` (the count where none) over `spread`. */
+interface TotalsByHand {
+  keys: string[];
+  where?: string;
+  own?: string;
+  typed?: string;
+  totals?: string[];
+  spread?: string;
+  value?: string;
+}
+const EVERY = ['count(*)', 'share', 'sum(mass_kg)', 'avg(mass_kg)', 'min(launch_date)', 'max(launch_date)', 'count(orbit)', 'count(DISTINCT vehicle)', 'median(mass_kg)'];
+const yearOf = (column: string): string => `date_trunc('year', ${column})`;
+const TOTALS_BY_HAND: Record<string, TotalsByHand> = {
+  'country, every summary': { keys: ['country'], totals: EVERY },
+  'country, every summary, count > 20': { keys: ['country'], typed: 'n > 20', totals: EVERY },
+  'country, folding summaries, count > 20': { keys: ['country'], typed: 'n > 20', totals: ['count(*)', 'share', 'sum(mass_kg)', 'min(launch_date)', 'max(launch_time)', 'count(orbit)'] },
+  "orbit, median, count < 200 (orbit's NULL)": { keys: ['orbit'], typed: 'n < 200', totals: ['count(*)', 'share', 'median(mass_kg)'] },
+  'end_date by year, median': { keys: [yearOf('end_date')], totals: ['count(*)', 'share', 'median(mass_kg)'] },
+  "end_date by year, distinct, count > 1000 (a period's NULL)": { keys: [yearOf('end_date')], typed: 'n > 1000', totals: ['count(*)', 'share', 'count(DISTINCT vehicle)'] },
+  'object_type, status, sum and max, under a filter, count > 5': {
+    keys: ['object_type', 'status'],
+    where: 'inclination_deg >= 90',
+    typed: 'n > 5',
+    totals: ['count(*)', 'share', 'sum(mass_kg)', 'max(end_date)'],
+  },
+  // UTC: the zoned time read as the timestamp it was made from.
+  'zoned by day, avg, count > 30': { keys: ["date_trunc('day', launch_time)"], typed: 'n > 30', totals: ['count(*)', 'share', 'avg(inclination_deg)'] },
+  'duplicates name': { keys: ['name'], own: 'n > 1', totals: ['count(*)'] },
+  'duplicates name, count > 3': { keys: ['name'], own: 'n > 1', typed: 'n > 3', totals: ['count(*)'] },
+  "duplicates name, orbit, count > 2 (orbit's NULL)": { keys: ['name', 'orbit'], own: 'n > 1', typed: 'n > 2', totals: ['count(*)'] },
+  'country across orbit': { keys: ['country'], spread: 'orbit' },
+  'country across orbit, count > 20': { keys: ['country'], spread: 'orbit', typed: 'n > 20' },
+  'country across orbit sum(mass_kg), count > 20': { keys: ['country'], spread: 'orbit', typed: 'n > 20', value: 'sum(mass_kg)' },
+  'orbit across launch_date by year median(mass_kg), count < 500': {
+    keys: ['orbit'],
+    spread: `CAST(CAST(${yearOf('launch_date')} AS DATE) AS VARCHAR)`,
+    typed: 'n < 500',
+    value: 'median(mass_kg)',
+  },
+  'launch_date by year across orbit distinct(vehicle)': { keys: [yearOf('launch_date')], spread: 'orbit', value: 'count(DISTINCT vehicle)' },
+};
+
+interface TotalsCase {
+  case: string;
+  table: string;
+  create: string;
+  folded: string;
+  from: number;
+  rows: string;
+  all_rows: string | null;
+  columns: { name: string; type: string; folds: boolean; part: string; value: string | null }[];
+  filtered: boolean;
+}
+
+/** A value as compared: numbers as numbers, anything else (a date) as its text. */
+const plain = (cell: unknown): Cell => (cell === null || typeof cell === 'number' || typeof cell === 'boolean' ? cell : typeof cell === 'bigint' ? Number(cell) : String(cell));
+/** Two totals alike: integers and decimals exactly, doubles within a small
+ *  relative tolerance (a sum of doubles read in another order differs in
+ *  its last digits), anything else as text. */
+const alike = (a: Cell, b: Cell, double: boolean): boolean => {
+  if (typeof a === 'number' && typeof b === 'number') return double ? Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b)) : a === b;
+  return a === b;
+};
+const literalOf = (text: string): string => `'${text.replaceAll("'", "''")}'`;
+
+async function checkTotals(test: TotalsCase): Promise<string[]> {
+  const wrong: string[] = [];
+  const hand = TOTALS_BY_HAND[test.case];
+  if (!hand) return [`no case by hand named ${test.case}: write it in TOTALS_BY_HAND`];
+  await connection.run(test.create);
+  // By hand.
+  const keys = hand.keys.map((key, at) => `${key} AS hk${at}`).join(', ');
+  const spread = hand.spread ? `, ${hand.spread} AS hs` : '';
+  const names = hand.keys.map((_, at) => `hk${at}`);
+  let totals: string[];
+  if (hand.spread) {
+    const values = test.columns.filter((column) => column.part === 'value').map((column) => literalOf(column.value ?? ''));
+    const value = hand.value ?? 'count(*)';
+    totals = ['count(*)'];
+    for (const column of test.columns.slice(1)) {
+      const where = column.part === 'value' ? `hs = ${literalOf(column.value ?? '')}` : column.part === 'null' ? 'hs IS NULL' : `hs IS NOT NULL AND hs NOT IN (${values.join(', ')})`;
+      totals.push(`${value} FILTER (WHERE ${where})`);
+    }
+  } else {
+    totals = hand.totals ?? [];
+  }
+  const select = totals.map((total) => (total === 'share' ? 'count(*) * 100.0 / (SELECT count(*) FROM r)' : total)).join(', ');
+  const byHand = `WITH r AS (SELECT *, ${keys}${spread} FROM ${gcat()}${hand.where ? ` WHERE ${hand.where}` : ''}), \
+    g AS (SELECT ${names.join(', ')}, count(*) AS n FROM r GROUP BY ALL), \
+    o AS (SELECT * FROM g${hand.own ? ` WHERE ${hand.own}` : ''}), \
+    k AS (SELECT * FROM o${hand.typed ? ` WHERE ${hand.typed}` : ''}) \
+    SELECT (SELECT count(*) FROM o), (SELECT count(*) FROM k), (SELECT count(*) FROM o WHERE hk0 IS NULL), (SELECT count(*) FROM k WHERE hk0 IS NULL), ${select} \
+    FROM r WHERE EXISTS (SELECT 1 FROM k WHERE ${names.map((name) => `k.${name} IS NOT DISTINCT FROM r.${name}`).join(' AND ')})`;
+  const [want] = await rowsOf(byHand);
+  const [folded] = await rowsOf(test.folded);
+  const [rows] = await rowsOf(test.rows);
+  if (!want || !folded || !rows) return ['a read gave no row'];
+  if (totals.length !== test.columns.length) wrong.push(`${totals.length} totals by hand for ${test.columns.length} columns`);
+  const counts = ['groups', 'groups shown', 'NULL groups', 'NULL groups shown'];
+  counts.forEach((what, at) => {
+    const [got, by] = [Number(folded[test.from + at]), Number(want[at])];
+    if (got !== by) wrong.push(`${what}: ${got}, by hand ${by}`);
+  });
+  if (Number(want[1]) === 0) wrong.push('the filter keeps no group');
+  test.columns.forEach((column, at) => {
+    const double = column.type === 'DOUBLE';
+    const [byHandValue, fromRows, fromFolded] = [plain(want[4 + at]), plain(rows[at]), plain(folded[test.from + 4 + at])];
+    if (!alike(fromRows, byHandValue, double)) wrong.push(`${column.name}, from the rows: ${fromRows}, by hand ${byHandValue}`);
+    if (column.folds && !alike(fromFolded, fromRows, double)) wrong.push(`${column.name}, folded: ${fromFolded}, from the rows ${fromRows}`);
+    if (!column.folds && fromFolded !== null) wrong.push(`${column.name} doesn't fold and its folded read is ${fromFolded}`);
+  });
+  // The semi join's rows are "Show all rows"' rows.
+  if (test.all_rows !== null) {
+    const all = await count(test.all_rows);
+    if (all !== Number(rows[0])) wrong.push(`the semi join keeps ${rows[0]} rows, and "Show all rows" ${all}`);
+  }
+  if (!wrong.length) console.log(`ok    totals: ${test.case}: ${said(Number(rows[0]))} rows of ${said(Number(folded[test.from + 1]))} groups${test.filtered ? ` of ${said(Number(folded[test.from]))}` : ''}, ${test.columns.length} totals`);
+  return wrong;
+}
+
+if (!process.argv.includes('--no-pivot')) {
+  const named = new Set<string>();
+  const output = execFileSync('cargo', ['test', '-q', '-p', 'tycho', 'print_totals_checks', '--', '--ignored', '--nocapture'], {
+    encoding: 'utf8',
+    env: process.env,
+    maxBuffer: 1 << 30,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  for (const test of linesOf(output, 'the totals\' test') as unknown as TotalsCase[]) {
+    total++;
+    named.add(test.case);
+    try {
+      const wrong = await checkTotals(test);
+      if (wrong.length) {
+        failed++;
+        console.log(`FAIL  totals: ${test.case}\n${wrong.map((line) => `        ${line}`).join('\n')}`);
+      }
+    } catch (error) {
+      failed++;
+      console.log(`FAIL  totals: ${test.case}: ${(error as Error).message.slice(0, 600)}`);
+    }
+  }
+  for (const name of Object.keys(TOTALS_BY_HAND)) {
+    if (!named.has(name)) {
+      failed++;
+      total++;
+      console.log(`FAIL  totals: ${name} is written by hand and the test printed no such case`);
     }
   }
 }

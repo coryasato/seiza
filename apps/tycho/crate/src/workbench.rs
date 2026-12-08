@@ -31,6 +31,8 @@ mod recovering;
 mod rowing;
 #[cfg(target_family = "wasm")]
 mod tasks;
+#[cfg(target_family = "wasm")]
+mod totaling;
 mod viewing;
 
 use std::rc::Rc;

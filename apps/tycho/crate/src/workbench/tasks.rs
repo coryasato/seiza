@@ -11,6 +11,7 @@ use std::rc::Rc;
 use gpui_kit::*;
 use seiza_duckdb::view::Turn;
 
+use super::totaling::Totaled;
 use super::viewing::{Making, Stored};
 use super::{Load, Workbench};
 use crate::command::plan::Opening;
@@ -94,6 +95,13 @@ pub(super) enum Work {
     /// A sort's copy or a filter's index, which the engine builds once its
     /// turn is given, and which ends its turn itself.
     Turn(Turn),
+    /// A grouped view's totals read from the rows (`crate::totals`),
+    /// answering its read `asked`: `sql`, or why it can't be written.
+    Totals {
+        view: ViewId,
+        asked: crate::totals::Asked,
+        sql: Result<String, String>,
+    },
 }
 
 /// The task running: what cancels it in DuckDB, and its future.
@@ -118,6 +126,29 @@ enum Cancel {
     /// A build the engine runs: its view's own sort or filter cancels it,
     /// and it ends its turn once DuckDB answers.
     Turn,
+    /// The totals' read: canceled in DuckDB, it keeps its place until
+    /// DuckDB answers (it stores nothing to drop).
+    Totals {
+        engine: seiza_duckdb::Engine,
+        request: Rc<Cell<Option<seiza_duckdb::RequestId>>>,
+    },
+}
+
+impl Cancel {
+    /// Whether the task keeps its place, running, until DuckDB answers
+    /// its cancel: its answer ends it (`Workbench::task_ended`).
+    fn holds_turn(&self) -> bool {
+        matches!(self, Cancel::Turn | Cancel::Totals { .. })
+    }
+
+    /// Cancels a totals' read in DuckDB; nothing for any other here.
+    fn cancel_totals(&self) {
+        if let Cancel::Totals { engine, request } = self
+            && let Some(id) = request.take()
+        {
+            engine.cancel(id);
+        }
+    }
 }
 
 impl Work {
@@ -127,7 +158,7 @@ impl Work {
             Work::Group { entry, ask, .. }
             | Work::AllRows { entry, ask, .. }
             | Work::Duplicates { entry, ask, .. } => Some((*entry, *ask)),
-            Work::Turn(_) => None,
+            Work::Turn(_) | Work::Totals { .. } => None,
         }
     }
 
@@ -150,6 +181,12 @@ impl Running {
         if let (Cancel::Turn, Some(task)) = (&self.cancel, self.task) {
             task.detach();
         }
+    }
+
+    /// Whether it is view `view`'s totals' read.
+    fn totals_of(&self, view: ViewId, tasks: &crate::task::Tasks) -> bool {
+        matches!(self.cancel, Cancel::Totals { .. })
+            && tasks.get(self.id).is_some_and(|task| task.view == view)
     }
 
     /// Cancels it in DuckDB: what it stored is dropped once DuckDB is done
@@ -180,6 +217,12 @@ impl Running {
             // Its view's sort cleared, its filter replaced, or its table
             // closed has cancelled it in DuckDB already.
             Cancel::Turn => {}
+            Cancel::Totals { .. } => {
+                self.cancel.cancel_totals();
+                if let Some(task) = self.task {
+                    task.detach();
+                }
+            }
         }
     }
 }
@@ -189,6 +232,8 @@ enum Outcome {
     Stored {
         table: String,
         stored: crate::group::Stored,
+        /// Its totals folded from the stored read, with no filter.
+        folded: crate::group::Folded,
     },
     Filtered(seiza_duckdb::view::Filtered),
 }
@@ -669,7 +714,7 @@ impl Workbench {
     /// Asks for a task: it waits its turn, the one of its kind for its
     /// view stopped (the latest step wins).
     #[expect(clippy::too_many_arguments, reason = "a task's every part")]
-    fn queue_task(
+    pub(super) fn queue_task(
         &mut self,
         kind: Kind,
         view: ViewId,
@@ -738,7 +783,7 @@ impl Workbench {
         let asked = if let Some(running) = self
             .works
             .running
-            .take_if(|running| running.id == id && !matches!(running.cancel, Cancel::Turn))
+            .take_if(|running| running.id == id && !running.cancel.holds_turn())
         {
             let asked = running.asked;
             running.stop();
@@ -752,7 +797,11 @@ impl Workbench {
             // A build the engine runs holds its turn until DuckDB has
             // answered its cancel: the next waits, so it never meets the
             // canceled one's memory or its open transaction. Its turn's
-            // end (`queue_turn`'s watcher) starts the next.
+            // end (`queue_turn`'s watcher) starts the next; a totals'
+            // read's answer ends it.
+            if let Some(running) = &self.works.running {
+                running.cancel.cancel_totals();
+            }
             None
         } else if let Some(at) = self.works.pending.iter().position(|(task, _)| *task == id) {
             let (_, work) = self.works.pending.remove(at);
@@ -937,6 +986,40 @@ impl Workbench {
                     Some(task),
                 )
             }
+            Work::Totals { view, asked, sql } => {
+                let (sending, sent_by) = (engine.clone(), request.clone());
+                let task = cx.spawn(async move |this, cx| {
+                    let outcome = async {
+                        Workbench::admit(this.clone(), admitting, id, estimate, cx)
+                            .await
+                            .map_err(Totaled::Refused)?;
+                        // Stopped or replaced while it was admitted.
+                        let asked = this
+                            .update(cx, |this, _| {
+                                this.tasks.get(id).is_some_and(|task| !task.stopping)
+                            })
+                            .unwrap_or(false);
+                        if !asked {
+                            return Err(Totaled::Stopped);
+                        }
+                        crate::targets::gate("build");
+                        let sql = sql.map_err(Totaled::Failed)?;
+                        let (request, read) = sending.query_background(&sql);
+                        sent_by.set(Some(request));
+                        let read = read.await.map_err(|error| match error {
+                            seiza_duckdb::EngineError::Cancelled => Totaled::Stopped,
+                            error => Totaled::Failed(error.to_string()),
+                        })?;
+                        sent_by.set(None);
+                        Ok(crate::group::totals_read(&read))
+                    }
+                    .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.totals_answered(id, view, asked, outcome, cx);
+                    });
+                });
+                (Cancel::Totals { engine, request }, Some(task))
+            }
             Work::Turn(turn) => {
                 // Ended while it waited (its watcher's update still to
                 // come): the next goes instead.
@@ -986,7 +1069,7 @@ impl Workbench {
 
     /// Task `id` answered: it leaves the queue, the next starts. Whether
     /// it was still asked for (a task stopped since answers into nothing).
-    fn task_ended(&mut self, id: TaskId, cx: &mut Context<Self>) -> bool {
+    pub(super) fn task_ended(&mut self, id: TaskId, cx: &mut Context<Self>) -> bool {
         let asked = self.tasks.remove(id).is_some();
         // A build whose turn the engine ended while it waited (re-sorted,
         // its sort stopped, its filter replaced) leaves no work behind.
@@ -1027,12 +1110,22 @@ impl Workbench {
             return;
         }
         match outcome {
-            Ok(Outcome::Stored { table, stored }) => {
+            Ok(Outcome::Stored {
+                table,
+                stored,
+                folded,
+            }) => {
                 let spread = self
                     .view_parts(view)
                     .and_then(|(_, controller)| controller.spread_columns());
                 let reply = Reply::Answer(groups_words(stored.groups, spread, stored.rows));
-                let readers = self.read_stored(view, table, &stored, cx);
+                let made = super::totaling::Made {
+                    base: folded,
+                    own_base: None,
+                    own: crate::filter::Filters::new(),
+                    rows: stored.rows,
+                };
+                let readers = self.read_stored(view, table, &stored, made, cx);
                 self.task_answered(view, entry, ask, again, reply, cx);
                 // Its rows are in, every group of its table: its own
                 // filters and sort, if it has some, are built from here.
@@ -1240,6 +1333,7 @@ impl Workbench {
         view: ViewId,
         table: String,
         stored: &crate::group::Stored,
+        made: super::totaling::Made,
         cx: &mut Context<Self>,
     ) -> Vec<ViewId> {
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
@@ -1252,6 +1346,7 @@ impl Workbench {
         });
         for view in &readers {
             self.read_stored_in(*view, &table, stored, kept.clone(), cx);
+            self.totals_made(*view, &table, made.clone(), cx);
         }
         readers
     }
@@ -1393,8 +1488,12 @@ impl Workbench {
         if !self.task_ended(id, cx) {
             return;
         }
-        let (table, stored) = match outcome {
-            Ok(Outcome::Stored { table, stored }) => (table, stored),
+        let (table, stored, folded) = match outcome {
+            Ok(Outcome::Stored {
+                table,
+                stored,
+                folded,
+            }) => (table, stored, folded),
             // A grouping's task answers with what it stored, never an
             // index: said all the same, so the entry never waits on.
             Ok(wrong @ Outcome::Filtered(_)) => {
@@ -1406,7 +1505,13 @@ impl Workbench {
                 return self.view_failed(view, entry, ask, again, "Couldn't find them", why, cx);
             }
         };
-        let readers = self.read_stored(view, table, &stored, cx);
+        let made = super::totaling::Made {
+            base: folded,
+            own_base: Some(crate::group::Folded::repeated(stored.repeated)),
+            own: self.repeated_filter(view),
+            rows: stored.rows,
+        };
+        let readers = self.read_stored(view, table, &stored, made, cx);
         let shown_refs: Vec<&str> = shown.iter().map(String::as_str).collect();
         let mut words = stored.repeated.words(&shown_refs);
         if stored.repeated.keys == 0 {
@@ -1591,6 +1696,9 @@ impl Workbench {
             if let Some(stored) = &slot.payload.stored {
                 stored.gone.set(true);
             }
+            if let Some(totals) = &mut slot.payload.totals {
+                totals.event(crate::totals::Event::Forgotten);
+            }
             slot.payload.remaking = slot.payload.remake.is_some() && slot.payload.failed.is_none();
         }
     }
@@ -1756,6 +1864,20 @@ impl Workbench {
                 self.publish_views();
             }
             Kind::Filter => self.stop_build(task.view, cx),
+            // Its read alone: the folded totals stay, and the rest say it
+            // stopped. Listed, stopping, until DuckDB answers its cancel.
+            Kind::Totals => {
+                self.drop_work(id, cx);
+                if task.started.is_some() {
+                    self.tasks.stop(id);
+                } else {
+                    self.tasks.remove(id);
+                }
+                self.totals_stopped(task.view, cx);
+                self.start_tasks(cx);
+                self.publish_views();
+                cx.notify();
+            }
             Kind::Group | Kind::AllRows | Kind::Duplicates => {
                 self.close_view(task.view, window, cx);
             }
@@ -1766,10 +1888,22 @@ impl Workbench {
     /// copy another view reads, whose task is that view's from now on.
     pub(super) fn stop_view_tasks(&mut self, view: ViewId, cx: &mut Context<Self>) {
         self.sync_sort_tasks(Some(view), cx);
+        // Its totals' read, running, stays until DuckDB answers its cancel.
+        self.cancel_totals_of(view);
         for task in self.tasks.remove_view(view) {
             self.drop_work(task.id, cx);
         }
         self.start_tasks(cx);
+    }
+
+    /// View `view`'s totals' read, if it's the one running, canceled in
+    /// DuckDB: it keeps its place, stopping, until DuckDB answers.
+    pub(super) fn cancel_totals_of(&mut self, view: ViewId) {
+        if let Some(running) = &self.works.running
+            && running.totals_of(view, &self.tasks)
+        {
+            running.cancel.cancel_totals();
+        }
     }
 
     /// Every task: the file is closing.
@@ -1780,10 +1914,13 @@ impl Workbench {
         }
         // A build the engine runs stays running until DuckDB answers its
         // cancel (`drop_work`): the next file's first build waits for it.
+        if let Some(running) = &self.works.running {
+            running.cancel.cancel_totals();
+        }
         if let Some(running) = self
             .works
             .running
-            .take_if(|running| !matches!(running.cancel, Cancel::Turn))
+            .take_if(|running| !running.cancel.holds_turn())
         {
             running.stop();
         }
@@ -1911,6 +2048,7 @@ fn store(
         .sql(scan, columns)
         .map(|select| format!("CREATE TABLE {table} AS {select}"));
     let counts = grouping.stored_rows_sql(table, columns);
+    let folding = grouping.folding();
     let (engine, request, table) = (engine.clone(), request.clone(), table.to_owned());
     async move {
         let sent = Cell::new(false);
@@ -1960,6 +2098,14 @@ fn store(
                     return Err(Some(why.0));
                 }
             };
+            let folded =
+                match crate::group::Folded::read(&read, crate::group::STORED_TOTALS, &folding) {
+                    Ok(folded) => folded,
+                    Err(why) => {
+                        drop_table().await;
+                        return Err(Some(why.0));
+                    }
+                };
             if stored.rows != expected {
                 drop_table().await;
                 return Err(Some(format!(
@@ -1968,7 +2114,11 @@ fn store(
                     crate::dataset::format_count(expected)
                 )));
             }
-            Ok(Outcome::Stored { table, stored })
+            Ok(Outcome::Stored {
+                table,
+                stored,
+                folded,
+            })
         }
         .await;
         if sent.get() {

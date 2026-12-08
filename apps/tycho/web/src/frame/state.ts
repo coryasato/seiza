@@ -112,7 +112,7 @@ export interface Holds {
 /** A slow task (`crate/src/task.rs`, `TaskFacts`). */
 export interface TaskFacts {
   id: number;
-  kind: 'group' | 'allRows' | 'duplicates' | 'sort' | 'filter';
+  kind: 'group' | 'allRows' | 'duplicates' | 'sort' | 'filter' | 'totals';
   view: number;
   label: string;
   /** The rows it reads, where they're known. */

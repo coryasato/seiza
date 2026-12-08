@@ -279,6 +279,8 @@ impl Workbench {
                     );
                     self.arrow_pressed(&table, table.read(cx).sort().first().copied(), false, cx);
                 }
+                // A grouped view's totals follow the filters its rows show.
+                self.totals_take(view, rows.filters, cx);
             }
             Effect::Controller { rows, back_to } => self.controller_takes(view, &rows, back_to, cx),
             Effect::ViewClosed | Effect::Notice(_) => {}

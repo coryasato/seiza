@@ -450,6 +450,9 @@ impl Workbench {
         let task = self.tasks.running()?;
         let views = match task.kind {
             Kind::Group | Kind::AllRows | Kind::Duplicates => vec![task.view],
+            // It makes no view's rows: a stop under it rebuilds them, and
+            // they read their totals again.
+            Kind::Totals => Vec::new(),
             Kind::Filter => self
                 .rowing
                 .job_of(task.id)
