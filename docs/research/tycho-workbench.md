@@ -81,7 +81,7 @@ What someone needs to check something in a large file, with no LLM anywhere:
 
 - **Decided:** one query over the selection's range in the view (its filter's index and its sorted copy, as page reads use them), sent in the engine's background as a profile's are, so it counts cells that were never loaded.
 - **Decided (2026-11-27, from the boards):** a count for any cells; a sum, an average, a minimum, and a maximum for numbers, and the earliest and latest for dates; nulls, infinities, and NaN left out and counted, as the profile does. A range across columns sums every number in it and says how many are numbers, which a pivot's spread columns need. A whole column is every row in view, read from the profile's exact stage where it has the figures. A phone has no summary. `density` is adopted with it, as Comfortable and Compact.
-- **Open:** a selection of several ranges, and a CSV still loading (proposed: the figures wait for the load).
+- **Decided (2026-12-08, at its opening):** one range, since the table holds one; a CSV still loading counts the cells at once and its figures wait for the load; density one setting for the page, Comfortable at a phone with no switch, Compact's numbers from boards (`apps/tycho/docs/DECISIONS.md`, "Scope", 2026-12-08).
 
 ### 3. The catalog: formulas by type
 
