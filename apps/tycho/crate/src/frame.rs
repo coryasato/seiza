@@ -89,6 +89,10 @@ pub struct FrameView {
     /// by index (`crate::totals::written`), which the page draws under the
     /// canvas; none for a view of rows, or before its totals are in.
     pub totals: Option<std::rc::Rc<[crate::totals::Written]>>,
+    /// The shown view's selection readout, at the status bar's right end
+    /// (`crate::summary::readout`): its count at once, its figures once
+    /// read; none with nothing selected.
+    pub readout: Option<crate::summary::readout::ReadoutView>,
 }
 
 /// Where the shown table's columns are, for the totals row the page draws
@@ -103,6 +107,10 @@ pub struct Footing {
     /// The cells area's width, less the vertical scrollbar.
     pub cells_width: f32,
     pub row_height: f32,
+    /// A cell's padding each side, and its text's size, at the density in
+    /// effect (`crate::table::Density`): the page draws the row with them.
+    pub pad: f32,
+    pub text_size: f32,
     /// The shown columns that don't scroll, the first of `columns`.
     pub pinned: usize,
     /// Each shown column in drawn order.
@@ -127,12 +135,14 @@ pub struct FootingColumn {
 }
 
 impl Footing {
-    /// The table's `layout`, its hidden columns left out.
-    pub fn of(layout: &seiza_tall_table::TallTableLayout) -> Self {
+    /// The table's `layout` at `density`, its hidden columns left out.
+    pub fn of(layout: &seiza_tall_table::TallTableLayout, density: crate::table::Density) -> Self {
         Self {
             left: layout.left,
             cells_width: layout.cells_width,
             row_height: layout.row_height,
+            pad: density.cell_padding() / 2.0,
+            text_size: density.text_px(),
             // The pin counts places, a hidden column's among them; the
             // page's columns are the shown ones.
             pinned: layout
@@ -1060,6 +1070,7 @@ mod web {
                     .as_ref()
                     .map_or(JsValue::NULL, |totals| json(&totals.as_ref())),
             ),
+            ("readout", view.readout.as_ref().map_or(JsValue::NULL, json)),
         ])
     }
 
@@ -1673,6 +1684,19 @@ mod web {
     #[wasm_bindgen]
     pub fn set_theme(dark: bool) {
         send(Box::new(move |_, _, cx| crate::theme::apply(dark, cx)));
+    }
+
+    /// The table's density, `comfortable` or `compact`, for every view's
+    /// table and every file's until a reload: the page sends Comfortable
+    /// while it's a phone's width (`crate::table::Density`).
+    #[wasm_bindgen]
+    pub fn set_density(name: String) {
+        let Some(density) = crate::table::Density::named(&name) else {
+            return;
+        };
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.set_density(density, cx);
+        }));
     }
 
     /// The perf panel's key: the page takes it wherever focus is

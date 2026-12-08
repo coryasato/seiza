@@ -60,6 +60,9 @@ pub(super) struct Slot {
     /// A grouped or pivoted view's totals row (`crate::totals`), from its
     /// rows' first making on; none for a view of the file's rows.
     pub(super) totals: Option<crate::totals::Totals>,
+    /// Its selection's readout (`crate::summary::readout`), kept while
+    /// it's parked.
+    pub(super) readout: crate::summary::readout::Readout,
 }
 
 impl Slot {
@@ -81,6 +84,7 @@ impl Slot {
             remake: None,
             remaking: false,
             totals: None,
+            readout: Default::default(),
         }
     }
 }
@@ -368,7 +372,8 @@ impl Workbench {
         self.park_pages(current, cx);
         self.laid_out = laid_out;
         self.log.show(id);
-        // What's the shown table's alone starts again with it.
+        // What's the shown table's alone starts again with it: its
+        // selection, which the Row tab follows, is the table's own still.
         self.active = None;
         self.cancel_question();
         if self.find.term.is_some() {
@@ -389,6 +394,13 @@ impl Workbench {
         // A refusal's line about the view parked goes; its log keeps it.
         self.clear_other_views_line(id);
         self.rows_event(id, crate::rows::Event::Shown, cx);
+        // The shown table's selection, for the Row tab and the readout:
+        // the table kept it while parked.
+        if let Load::Open { table, .. } = &self.load {
+            let table = table.read(cx);
+            self.active = super::active_of(table.selection(), table.order());
+        }
+        self.readout_switched(current, id, cx);
         if let Load::Open { table, .. } = &self.load {
             let focus = table.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
@@ -402,6 +414,37 @@ impl Workbench {
         self.publish_view();
         cx.notify();
         true
+    }
+
+    /// The page's density: every view's table takes it, and every table
+    /// opened from now on (`crate::table::new`).
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn set_density(&mut self, density: crate::table::Density, cx: &mut Context<Self>) {
+        if cx
+            .try_global::<crate::table::Density>()
+            .copied()
+            .unwrap_or_default()
+            == density
+        {
+            return;
+        }
+        cx.set_global(density);
+        let tables: Vec<Entity<RowTable>> = match &self.load {
+            Load::Open { table, views, .. } => std::iter::once(table.clone())
+                .chain(
+                    views
+                        .list()
+                        .iter()
+                        .filter_map(|view| view.payload.parked.as_ref())
+                        .map(|parked| parked.table.clone()),
+                )
+                .collect(),
+            _ => Vec::new(),
+        };
+        for table in tables {
+            table.update(cx, |table, cx| table.set_density(density.table(), cx));
+        }
+        cx.notify();
     }
 
     /// View `parked` was just parked: its table's loaded pages are to be
@@ -748,6 +791,8 @@ impl Workbench {
                 return;
             }
         }
+        // Its selection's summary out, if any, is canceled in DuckDB.
+        self.summing.take_if(|out| out.view == id);
         // Its rows give up what they wait for and hold, while its table
         // is still there; entries still counting them never will.
         self.close_rows(id, cx);

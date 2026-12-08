@@ -452,6 +452,33 @@ export interface FrameState {
    *  index (`crate/src/totals.rs`, `Written`), which `totals.tsx` draws
    *  under the canvas; null for a view of rows or before its totals are in. */
   totals: TotalCell[] | null;
+  /** The shown view's selection readout, at the status bar's right end
+   *  (`crate/src/summary/readout.rs`, `ReadoutView`); null with nothing
+   *  selected. */
+  readout: Readout | null;
+}
+
+/** The selection's readout: its count at once, its figures once read. */
+export interface Readout {
+  /** "Selected: row 6, name", "8 cells", "3 rows · 99 cells",
+   *  "mass_kg · 29,118 cells", "3 columns · 87,354 cells", "Every cell
+   *  · 960,894 cells". */
+  head: string;
+  /** "16 numbers", "1 null", "45 infinite or NaN"; empty until read. */
+  counts: string[];
+  /** Sum, Avg, Min, and Max, or Earliest and Latest; empty until read. */
+  figures: Figure[];
+  /** The figures are being read: the ring, after about 0.4 s. */
+  reading: boolean;
+  /** Why a range has no figures yet: a CSV loading, a read that failed. */
+  wait: string | null;
+}
+
+/** One figure, written as its cells are; `exact` where `text` rounds. */
+export interface Figure {
+  name: string;
+  text: string;
+  exact?: string;
 }
 
 /** A cell of the totals row, written as the table writes its cells, a
@@ -476,6 +503,10 @@ export interface Footing {
   /** The cells area's width, less the vertical scrollbar. */
   cellsWidth: number;
   rowHeight: number;
+  /** A cell's padding each side and its text's size, at the density in
+   *  effect (`crate/src/table.rs`, `Density`). */
+  pad: number;
+  textSize: number;
   /** The places that don't scroll. */
   pinned: number;
   /** Each shown column in drawn order: its index, its left edge in the
@@ -621,6 +652,7 @@ export const INITIAL: FrameState = {
   reopen: null,
   restart: null,
   totals: null,
+  readout: null,
 };
 
 let state = INITIAL;

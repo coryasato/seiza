@@ -908,7 +908,67 @@ pub fn new(
         table.set_pinned(pinned, cx);
     }
     settle(&mut table, cx);
+    // The page's density, for every table it opens until a reload.
+    let density = cx.try_global::<Density>().copied().unwrap_or_default();
+    if density != Density::Comfortable {
+        table.set_density(density.table(), cx);
+    }
     table
+}
+
+/// The table's density: one setting for the page, every view and file,
+/// until a reload (`docs/DECISIONS.md`, "Scope", 2026-12-08: "The
+/// selection's summary: one range, …" and "Compact is 22 px rows and 12 px
+/// text"). The page holds the visitor's choice and sends Comfortable while
+/// it's a phone's width; each new table takes the one in effect
+/// (`table::new`), and `Workbench::set_density` every table open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Density {
+    /// The table's base: 30 px rows and 14 px text.
+    #[default]
+    Comfortable,
+    /// 22 px rows and 12 px text.
+    Compact,
+}
+
+impl gpui_kit::Global for Density {}
+
+impl Density {
+    /// The page's name for it: `comfortable` or `compact`.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "comfortable" => Some(Self::Comfortable),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+
+    /// As the table takes it.
+    pub fn table(self) -> seiza_tall_table::Density {
+        match self {
+            Self::Comfortable => seiza_tall_table::Density::default(),
+            Self::Compact => seiza_tall_table::Density::new(gpui_kit::px(22.), gpui_kit::px(12.)),
+        }
+    }
+
+    /// The cells' text size in px: the base's 14 (`rems(0.875)` at the
+    /// web's 16 px rem), or 12.
+    pub fn text_px(self) -> f32 {
+        match self {
+            Self::Comfortable => 14.0,
+            Self::Compact => 12.0,
+        }
+    }
+
+    /// A cell's padding, both sides: 8 px a side, scaled by the text over
+    /// the base's 14 px and rounded, as the table scales it (its
+    /// crate-private `Sizes::pad`: a change there is made here too).
+    pub fn cell_padding(self) -> f32 {
+        match self {
+            Self::Comfortable => 16.0,
+            Self::Compact => 2.0 * (8.0_f32 * 12.0 / 14.0).round(),
+        }
+    }
 }
 
 /// The table's settings for Tycho's menus and its popover (`docs/DECISIONS.md`,

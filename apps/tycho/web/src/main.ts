@@ -49,6 +49,7 @@ import init, {
   row_text,
   group_rows,
   select,
+  set_density,
   set_theme,
   start,
   toggle_perf,
@@ -142,6 +143,7 @@ const hydrate = () => {
     try_again,
     open_now,
     set_theme,
+    set_density,
     toggle_perf,
     command,
     // Typed by the crate (`command::Completion`); wasm-bindgen says `any`.

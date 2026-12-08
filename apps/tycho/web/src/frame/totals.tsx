@@ -2,9 +2,6 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { type FrameState, type Footing, type TotalCell, getFooting, getScrollX, subscribeFooting, subscribeScroll } from './state.ts';
 
-/** A cell's padding each side: the table's cells' (`px_2`). */
-const PAD = 8;
-
 /**
  * A grouped or pivoted view's totals row (`docs/DECISIONS.md`, "Scope",
  * 2026-12-07, "The totals row is drawn in the page"): DOM under the canvas,
@@ -25,7 +22,8 @@ export function TotalsRow({ state }: { state: FrameState }) {
       role="group"
       aria-label="Totals"
       className="relative z-[1] self-end overflow-hidden border-t border-border bg-surface text-[14px] leading-none text-foreground tabular-nums [grid-area:main]"
-      style={{ height: 'var(--totals-height, 30px)' }}
+      // The table's text size at its density (`Footing.textSize`).
+      style={{ height: 'var(--totals-height, 30px)', fontSize: footing?.textSize }}
     >
       {footing && <Cells footing={footing} totals={totals} />}
     </div>
@@ -48,7 +46,7 @@ function Cells({ footing, totals }: { footing: Footing; totals: TotalCell[] }) {
   const cells = (columns: Footing['columns'], from: number) =>
     columns.map((column) => {
       const cell = totals[column.index];
-      return cell ? <Cell key={column.index} cell={cell} left={column.x - from} width={column.width} /> : null;
+      return cell ? <Cell key={column.index} cell={cell} left={column.x - from} width={column.width} pad={footing.pad} /> : null;
     });
   return (
     <>
@@ -66,7 +64,9 @@ function Cells({ footing, totals }: { footing: Footing; totals: TotalCell[] }) {
   );
 }
 
-function Cell({ cell, left, width }: { cell: TotalCell; left: number; width: number }) {
+/** A cell, padded each side as the table's cells are at its density
+ *  (`Footing.pad`). */
+function Cell({ cell, left, width, pad }: { cell: TotalCell; left: number; width: number; pad: number }) {
   const text = useRef<HTMLSpanElement>(null);
   const [cut, setCut] = useState(false);
   useLayoutEffect(() => {
@@ -81,7 +81,7 @@ function Cell({ cell, left, width }: { cell: TotalCell; left: number; width: num
       data-total={cell.text}
       title={title}
       className={`absolute inset-y-0 flex items-center ${cell.end ? 'justify-end' : ''} ${cell.muted ? 'text-foreground-muted' : ''}`}
-      style={{ left, width, paddingInline: PAD }}
+      style={{ left, width, paddingInline: pad }}
     >
       <span ref={text} className="min-w-0 truncate">
         {cell.text}

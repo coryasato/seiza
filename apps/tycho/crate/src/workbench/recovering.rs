@@ -390,6 +390,7 @@ impl Workbench {
         self.recovering.reading = None;
         self.question = None;
         self.spread_ask = None;
+        self.summing = None;
         // A stop still being recovered from (the visitor's restart while
         // it was): its entry never says the file is back, so it says why.
         if let Some(mark) = self

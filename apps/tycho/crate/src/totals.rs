@@ -426,10 +426,6 @@ pub struct Written {
     pub muted: bool,
 }
 
-/// A cell's padding, both sides: the table's at its one density (Tycho
-/// turns on no `density`).
-pub const CELL_PADDING: f32 = 16.0;
-
 /// What a column's cell fits, for a float's digits (from the table's
 /// layout, `frame::Footing`): its room, its budget of characters at the
 /// automatic digits, and the digits' advances.
@@ -603,7 +599,7 @@ fn dressed(negative: bool, zero: bool, digits: &str, format: &crate::view::Forma
 /// do, in plain notation while it keeps a few digits, in scientific
 /// otherwise. The table's own rule (`components/tall-table/src/format.rs`,
 /// `fit_float`, crate-private), ported: a change there is made here too.
-fn fit_float(value: f64, exact: String, budget: usize) -> String {
+pub(crate) fn fit_float(value: f64, exact: String, budget: usize) -> String {
     if exact.len() <= budget || !value.is_finite() {
         return exact;
     }

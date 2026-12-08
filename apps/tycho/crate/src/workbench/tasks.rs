@@ -1701,6 +1701,7 @@ impl Workbench {
             }
             slot.payload.remaking = slot.payload.remake.is_some() && slot.payload.failed.is_none();
         }
+        self.readout_down(view, cx);
     }
 
     /// Queues the task that makes view `view`'s rows again, the engine

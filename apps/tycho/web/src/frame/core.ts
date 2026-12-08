@@ -24,6 +24,9 @@ export interface App {
   /** "Open it as it is now" for a file from a URL that changed. */
   open_now(): void;
   set_theme(dark: boolean): void;
+  /** The table's density for every view's table, until a reload
+   *  (`crate/src/table.rs`, `Density`). */
+  set_density(name: Density): void;
   toggle_perf(): void;
   /** The command bar's Enter; its answer comes in the frame's state,
    *  carrying the number this returns (`Answer.ask`). */
@@ -431,6 +434,30 @@ export function setSheetTab(tab: SheetTab): void {
   for (const listener of sheetListeners) listener();
 }
 
+/** The table's density: one setting for the page, every view and file,
+ *  until a reload, in memory only (`docs/DECISIONS.md`, "Scope",
+ *  2026-12-08). The app is sent Comfortable while the page is a phone's
+ *  width (`max-sm`, as the status bar's), and the setting again above it. */
+export type Density = 'comfortable' | 'compact';
+let density: Density = 'comfortable';
+const densityListeners = new Set<() => void>();
+const PHONE = '(width < 40rem)';
+export const getDensity = (): Density => density;
+export function subscribeDensity(listener: () => void): () => void {
+  densityListeners.add(listener);
+  return () => densityListeners.delete(listener);
+}
+export function setDensity(next: Density): void {
+  if (next === density) return;
+  density = next;
+  sendDensity();
+  for (const listener of densityListeners) listener();
+}
+function sendDensity(): void {
+  const drawn = matchMedia(PHONE).matches ? 'comfortable' : density;
+  call((app) => app.set_density(drawn));
+}
+
 /** The right panel's tab at a wide page: Log first, then kept where it
  *  was left. */
 export type PanelTab = 'log' | 'row' | 'engine';
@@ -795,6 +822,9 @@ export function bindFrame(): void {
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (query) => {
     if (followSystem) setTheme(query.matches);
   });
+  // A window crossing a phone's width: Comfortable under it, the setting
+  // again above it.
+  matchMedia(PHONE).addEventListener('change', sendDensity);
 
   // A dragged file hazes the page (CSS, on `data-dragging`). `dragenter`
   // and `dragleave` fire for every element the pointer crosses; only the

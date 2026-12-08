@@ -281,6 +281,9 @@ impl Workbench {
                 }
                 // A grouped view's totals follow the filters its rows show.
                 self.totals_take(view, rows.filters, cx);
+                // Other rows under the selection: its figures are read
+                // again.
+                self.readout_rows_changed(view, cx);
             }
             Effect::Controller { rows, back_to } => self.controller_takes(view, &rows, back_to, cx),
             Effect::ViewClosed | Effect::Notice(_) => {}

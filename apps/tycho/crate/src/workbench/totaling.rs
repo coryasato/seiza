@@ -167,6 +167,11 @@ impl Workbench {
         let keys = totals.grouping().keys.len();
         let columns = table.read(cx).columns();
         let footing = self.shown_footing();
+        let padding = cx
+            .try_global::<crate::table::Density>()
+            .copied()
+            .unwrap_or_default()
+            .cell_padding();
         // A float's cell's room and budget, as the table fits its cells.
         let fit = |index: usize| {
             let footing = footing?;
@@ -175,7 +180,7 @@ impl Workbench {
                 .iter()
                 .find(|column| column.index == index)?;
             Some(crate::totals::Fit {
-                room: column.width - crate::totals::CELL_PADDING - 1.0,
+                room: column.width - padding - 1.0,
                 budget: column.budget,
                 advances: &footing.advances,
             })

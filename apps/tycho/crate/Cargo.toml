@@ -30,6 +30,7 @@ seiza-tall-table = { workspace = true, features = [
     "find",
     "custom-cells",
     "live",
+    "density",
 ] }
 # What Tycho does with the table's events: its marks, targets, and probes.
 tall-table-bridge = { workspace = true, features = [
@@ -46,6 +47,7 @@ tall-table-bridge = { workspace = true, features = [
     "sort",
     "find",
     "custom-cells",
+    "density",
 ] }
 # The view state's serialized form (`view.rs`), already in the wasm through
 # gpui and the engine.

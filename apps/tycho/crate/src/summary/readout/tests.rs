@@ -1,0 +1,493 @@
+//! The readout's machine, event by event: the settle, the latest ask
+//! winning, a CSV's wait, a view parked and shown again, DuckDB down; and
+//! its words, as Selection 1 to 4 draw them.
+
+use seiza_duckdb::arrow::Value;
+use seiza_duckdb::sql::ColumnInfo;
+use seiza_tall_table::TallTableSelection;
+
+use super::{Effect, Event, Kind, NOT_READ, Readout, Shape, WAITS_FOR_LOAD};
+use crate::summary::{Extreme, Figures, Numbers, Selected, Sum, Summary};
+use crate::view::Format;
+
+fn block(rows: std::ops::Range<u64>, columns: &[usize]) -> Option<Shape> {
+    Some(Shape {
+        selected: Selected {
+            rows,
+            columns: columns.to_vec(),
+        },
+        kind: Kind::Block,
+    })
+}
+
+fn summary(cells: u64) -> Summary {
+    Summary {
+        rows: cells,
+        cells,
+        nulls: 0,
+        nonfinite: 0,
+        numbers: 0,
+        times: 0,
+        figures: Figures::Count,
+    }
+}
+
+/// A readout with `shape` selected and its figures read.
+fn read(shape: Option<Shape>) -> Readout {
+    let mut readout = Readout::default();
+    let Effect::Settle(ask) = readout.event(Event::Selected(shape))[0] else {
+        panic!("not settling");
+    };
+    readout.event(Event::Settled(ask));
+    readout.event(Event::Read {
+        ask,
+        summary: summary(8),
+    });
+    assert!(readout.summary().is_some());
+    readout
+}
+
+#[test]
+fn a_range_is_asked_once_it_settles() {
+    let mut readout = Readout::default();
+    let effects = readout.event(Event::Selected(block(0..4, &[0, 1])));
+    assert_eq!(effects, [Effect::Settle(1)]);
+    // Nothing is sent until it settles.
+    assert_eq!(readout.out(), None);
+    let effects = readout.event(Event::Settled(1));
+    assert_eq!(
+        effects,
+        [Effect::Read {
+            ask: 1,
+            selected: block(0..4, &[0, 1]).unwrap().selected,
+        }]
+    );
+    assert_eq!(readout.out(), Some(1));
+    readout.event(Event::Read {
+        ask: 1,
+        summary: summary(8),
+    });
+    assert_eq!(readout.summary(), Some(&summary(8)));
+}
+
+#[test]
+fn a_drag_sends_one_query_when_it_pauses() {
+    let mut readout = Readout::default();
+    // A drag's cells, each replacing the one before: each restarts the
+    // settle, and an earlier settle sends nothing.
+    for end in 2..6 {
+        readout.event(Event::Selected(block(0..end, &[0])));
+    }
+    for ask in 1..4 {
+        assert_eq!(readout.event(Event::Settled(ask)), []);
+    }
+    assert!(matches!(
+        readout.event(Event::Settled(4))[..],
+        [Effect::Read { ask: 4, .. }]
+    ));
+}
+
+#[test]
+fn the_latest_ask_cancels_the_one_out_and_its_answer_is_dropped() {
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(block(0..4, &[0])));
+    readout.event(Event::Settled(1));
+    assert_eq!(readout.out(), Some(1));
+    let effects = readout.event(Event::Selected(block(0..8, &[0])));
+    assert_eq!(effects, [Effect::Cancel, Effect::Settle(2)]);
+    // The canceled query's answer, landing late, changes nothing.
+    readout.event(Event::Read {
+        ask: 1,
+        summary: summary(4),
+    });
+    assert_eq!(readout.summary(), None);
+    readout.event(Event::Settled(2));
+    readout.event(Event::Read {
+        ask: 2,
+        summary: summary(8),
+    });
+    assert_eq!(readout.summary(), Some(&summary(8)));
+}
+
+#[test]
+fn the_same_selection_again_asks_nothing() {
+    let mut readout = read(block(0..4, &[0, 1]));
+    assert_eq!(readout.event(Event::Selected(block(0..4, &[0, 1]))), []);
+    assert!(readout.summary().is_some());
+}
+
+#[test]
+fn one_cell_and_nothing_ask_nothing() {
+    let mut readout = Readout::default();
+    let cell = Some(Shape {
+        selected: Selected {
+            rows: 5..6,
+            columns: vec![2],
+        },
+        kind: Kind::Cell { row: 5, column: 2 },
+    });
+    assert_eq!(readout.event(Event::Selected(cell)), []);
+    let mut readout = read(block(0..4, &[0]));
+    assert_eq!(readout.event(Event::Selected(None)), []);
+    assert_eq!(readout.summary(), None);
+}
+
+#[test]
+fn rows_landing_read_the_same_range_again() {
+    let mut readout = read(block(0..4, &[0]));
+    let effects = readout.event(Event::RowsChanged(block(0..4, &[0])));
+    assert_eq!(effects, [Effect::Settle(2)]);
+    assert_eq!(readout.summary(), None);
+    // A land that cleared the range clears the readout.
+    let mut readout = read(block(0..4, &[0]));
+    assert_eq!(readout.event(Event::RowsChanged(None)), []);
+    assert!(readout.shape().is_none());
+}
+
+#[test]
+fn a_csv_counts_at_once_and_reads_its_figures_when_its_load_ends() {
+    let mut readout = Readout::default();
+    readout.event(Event::Loading(true));
+    let column = |rows| {
+        Some(Shape {
+            selected: Selected {
+                rows: 0..rows,
+                columns: vec![1],
+            },
+            kind: Kind::Columns { every: false },
+        })
+    };
+    assert_eq!(readout.event(Event::Selected(column(100))), []);
+    let words = readout.view(&columns(), |_| None).unwrap();
+    assert_eq!(words.head, "b · 100 cells");
+    assert_eq!(words.wait, Some(WAITS_FOR_LOAD));
+    // Each chunk grows the column's count, and sends nothing.
+    assert_eq!(readout.event(Event::Loading(true)), []);
+    assert_eq!(readout.event(Event::Selected(column(250))), []);
+    assert_eq!(
+        readout.view(&columns(), |_| None).unwrap().head,
+        "b · 250 cells"
+    );
+    // The load's end asks for the figures.
+    assert_eq!(readout.event(Event::Loading(false)), [Effect::Settle(3)]);
+    assert!(matches!(
+        readout.event(Event::Settled(3))[..],
+        [Effect::Read { ask: 3, .. }]
+    ));
+}
+
+#[test]
+fn a_parked_view_keeps_its_figures_and_is_read_again_only_if_needed() {
+    // Kept as it was: shown again with the same selection, nothing asked.
+    let mut readout = read(block(0..4, &[0]));
+    assert_eq!(readout.event(Event::Parked), []);
+    assert_eq!(readout.event(Event::Shown(block(0..4, &[0]))), []);
+    assert!(readout.summary().is_some());
+
+    // Its rows landed while parked: read once it's shown, not before.
+    let mut readout = read(block(0..4, &[0]));
+    readout.event(Event::Parked);
+    assert_eq!(readout.event(Event::RowsChanged(block(0..4, &[0]))), []);
+    assert_eq!(
+        readout.event(Event::Shown(block(0..4, &[0]))),
+        [Effect::Settle(3)]
+    );
+
+    // A read out when it's parked is canceled, and asked again on its
+    // return.
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(block(0..4, &[0])));
+    readout.event(Event::Settled(1));
+    assert_eq!(readout.event(Event::Parked), [Effect::Cancel]);
+    readout.event(Event::Read {
+        ask: 1,
+        summary: summary(4),
+    });
+    assert_eq!(readout.summary(), None);
+    assert_eq!(
+        readout.event(Event::Shown(block(0..4, &[0]))),
+        [Effect::Settle(3)]
+    );
+
+    // A settle that ends while it's parked sends nothing.
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(block(0..4, &[0])));
+    readout.event(Event::Parked);
+    assert_eq!(readout.event(Event::Settled(1)), []);
+}
+
+#[test]
+fn duckdb_down_keeps_the_count_and_reads_again_once_the_rows_are_back() {
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(block(0..4, &[0, 1])));
+    readout.event(Event::Settled(1));
+    assert_eq!(readout.event(Event::Down), [Effect::Cancel]);
+    let words = readout.view(&columns(), |_| None).unwrap();
+    assert_eq!(words.head, "8 cells");
+    assert!(!words.reading);
+    assert!(words.figures.is_empty());
+    // A selection meanwhile asks nothing.
+    assert_eq!(readout.event(Event::Selected(block(0..2, &[0, 1]))), []);
+    assert_eq!(
+        readout.event(Event::RowsChanged(block(0..2, &[0, 1]))),
+        [Effect::Settle(4)]
+    );
+}
+
+#[test]
+fn a_range_not_addressable_yet_is_read_when_the_rows_land() {
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(block(0..4, &[0])));
+    readout.event(Event::Settled(1));
+    readout.event(Event::Unready(1));
+    assert!(!readout.view(&columns(), |_| None).unwrap().reading);
+    assert_eq!(
+        readout.event(Event::RowsChanged(block(0..4, &[0]))),
+        [Effect::Settle(2)]
+    );
+}
+
+#[test]
+fn a_failed_read_says_so() {
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(block(0..4, &[0])));
+    readout.event(Event::Settled(1));
+    readout.event(Event::Failed(1));
+    assert_eq!(
+        readout.view(&columns(), |_| None).unwrap().wait,
+        Some(NOT_READ)
+    );
+}
+
+fn columns() -> Vec<ColumnInfo> {
+    ["a", "b", "c", "d"]
+        .iter()
+        .zip(["BIGINT", "DOUBLE", "VARCHAR", "DECIMAL(10,2)"])
+        .map(|(name, data_type)| ColumnInfo::new(*name, data_type))
+        .collect()
+}
+
+#[test]
+fn each_kind_of_range_is_named() {
+    let selection = |selection| {
+        let order = [0, 1, 2, 3];
+        let shape = Shape::of(&selection, 29_118, &order, |index| index != 3);
+        let mut readout = Readout::default();
+        readout.event(Event::Selected(shape));
+        readout.view(&columns(), |_| None).unwrap().head
+    };
+    assert_eq!(
+        selection(TallTableSelection::Cells {
+            anchor: (5, 2),
+            head: (5, 2),
+        }),
+        "Selected: row 6, c"
+    );
+    assert_eq!(
+        selection(TallTableSelection::Cells {
+            anchor: (0, 0),
+            head: (3, 1),
+        }),
+        "8 cells"
+    );
+    // The hidden column is skipped.
+    assert_eq!(
+        selection(TallTableSelection::Rows {
+            anchor: (2, 0),
+            head: (0, 0),
+        }),
+        "3 rows · 9 cells"
+    );
+    assert_eq!(
+        selection(TallTableSelection::Columns {
+            anchor: (0, 1),
+            head: (0, 1),
+        }),
+        "b · 29,118 cells"
+    );
+    assert_eq!(
+        selection(TallTableSelection::Columns {
+            anchor: (0, 0),
+            head: (0, 2),
+        }),
+        "3 columns · 87,354 cells"
+    );
+    // Every place, the hidden one's too: Cmd+A.
+    assert_eq!(
+        selection(TallTableSelection::Columns {
+            anchor: (0, 0),
+            head: (0, 3),
+        }),
+        "Every cell · 87,354 cells"
+    );
+}
+
+#[test]
+fn the_figures_are_written_as_their_cells_are() {
+    let mut readout = Readout::default();
+    let shape = block(0..8, &[0, 1, 2]);
+    readout.event(Event::Selected(shape));
+    readout.event(Event::Settled(1));
+    let numbers = Summary {
+        rows: 8,
+        cells: 24,
+        nulls: 1,
+        nonfinite: 2,
+        numbers: 13,
+        times: 0,
+        figures: Figures::Numbers(Numbers {
+            sum: Sum::Float(1_770_180.080_000_006_6),
+            avg: 136_167.698_461_538_9,
+            min: Extreme {
+                column: 0,
+                value: Value::Int(-3),
+            },
+            max: Extreme {
+                column: 1,
+                value: Value::Float(1_000_000.5),
+            },
+            columns: vec![0, 1],
+        }),
+    };
+    readout.event(Event::Read {
+        ask: 1,
+        summary: numbers,
+    });
+    let grouped = Format {
+        grouping: true,
+        ..Format::default()
+    };
+    let view = readout
+        .view(&columns(), |index| (index == 1).then_some(&grouped))
+        .unwrap();
+    assert_eq!(view.head, "24 cells");
+    assert_eq!(view.counts, ["13 numbers", "1 null", "2 infinite or NaN"]);
+    let figures: Vec<(&str, &str)> = view
+        .figures
+        .iter()
+        .map(|figure| (figure.name, figure.text.as_str()))
+        .collect();
+    // Unlike formats: the sum and the average plain, grouped, fitted.
+    assert_eq!(
+        figures,
+        [
+            ("Sum", "1,770,180.08"),
+            ("Avg", "136,167.6984615"),
+            ("Min", "-3"),
+            ("Max", "1,000,000.5"),
+        ]
+    );
+    assert!(view.figures[0].exact.is_some());
+
+    // An exact sum of decimals in their shared format.
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(block(0..2, &[3])));
+    readout.event(Event::Settled(1));
+    readout.event(Event::Read {
+        ask: 1,
+        summary: Summary {
+            rows: 2,
+            cells: 2,
+            nulls: 0,
+            nonfinite: 0,
+            numbers: 2,
+            times: 0,
+            figures: Figures::Numbers(Numbers {
+                sum: Sum::Exact {
+                    value: 123_456_789,
+                    scale: 2,
+                },
+                avg: 617_283.945,
+                min: Extreme {
+                    column: 3,
+                    value: Value::Decimal {
+                        value: 100,
+                        scale: 2,
+                    },
+                },
+                max: Extreme {
+                    column: 3,
+                    value: Value::Decimal {
+                        value: 123_456_689,
+                        scale: 2,
+                    },
+                },
+                columns: vec![3],
+            }),
+        },
+    });
+    let view = readout
+        .view(&columns(), |index| (index == 3).then_some(&grouped))
+        .unwrap();
+    // One column: no count of numbers.
+    assert!(view.counts.is_empty());
+    assert_eq!(view.figures[0].text, "1,234,567.89");
+    assert_eq!(view.figures[3].text, "1,234,566.89");
+}
+
+#[test]
+fn a_number_column_with_no_finite_value_isnt_another_kind() {
+    // Two number columns, the double's every value NULL: no count of
+    // numbers, as no other kind shares the range.
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(block(0..4, &[0, 1])));
+    readout.event(Event::Settled(1));
+    let extreme = Extreme {
+        column: 0,
+        value: Value::Int(1),
+    };
+    readout.event(Event::Read {
+        ask: 1,
+        summary: Summary {
+            rows: 4,
+            cells: 8,
+            nulls: 4,
+            nonfinite: 0,
+            numbers: 4,
+            times: 0,
+            figures: Figures::Numbers(Numbers {
+                sum: Sum::Exact { value: 4, scale: 0 },
+                avg: 1.0,
+                min: extreme,
+                max: extreme,
+                columns: vec![0],
+            }),
+        },
+    });
+    let view = readout.view(&columns(), |_| None).unwrap();
+    assert_eq!(view.counts, ["4 nulls"]);
+}
+
+#[test]
+fn a_float_too_wide_goes_scientific_with_its_exact_text() {
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(block(0..2, &[1])));
+    readout.event(Event::Settled(1));
+    let extreme = Extreme {
+        column: 1,
+        value: Value::Float(1.0),
+    };
+    readout.event(Event::Read {
+        ask: 1,
+        summary: Summary {
+            rows: 2,
+            cells: 2,
+            nulls: 0,
+            nonfinite: 0,
+            numbers: 2,
+            times: 0,
+            figures: Figures::Numbers(Numbers {
+                sum: Sum::Float(1.234_567_890_123_456_7e20),
+                avg: 6.172_839_450_617_284e19,
+                min: extreme,
+                max: extreme,
+                columns: vec![1],
+            }),
+        },
+    });
+    let view = readout.view(&columns(), |_| None).unwrap();
+    let sum = &view.figures[0];
+    assert!(sum.text.contains('e'), "{}", sum.text);
+    assert!(sum.text.len() <= super::FIGURE_CHARS, "{}", sum.text);
+    assert_eq!(sum.exact.as_deref(), Some("1.2345678901234567e20"));
+}

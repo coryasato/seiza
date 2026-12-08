@@ -30,6 +30,8 @@ mod recovering;
 #[cfg(target_family = "wasm")]
 mod rowing;
 #[cfg(target_family = "wasm")]
+mod summing;
+#[cfg(target_family = "wasm")]
 mod tasks;
 #[cfg(target_family = "wasm")]
 mod totaling;
@@ -633,6 +635,10 @@ pub struct Workbench {
     spread_ask: Option<SpreadAsk>,
     #[cfg(target_family = "wasm")]
     spread_asks: u32,
+    /// The selection's summary out, for the view that asked it
+    /// (`workbench/summing.rs`): canceled in DuckDB when dropped.
+    #[cfg(target_family = "wasm")]
+    summing: Option<summing::Out>,
     /// The table that has been laid out at a width (its scrollbar's track
     /// reported with a height): until then its pinned run in effect reads
     /// 0, which says nothing of what it will draw.
@@ -817,6 +823,8 @@ impl Workbench {
             spread_ask: None,
             #[cfg(target_family = "wasm")]
             spread_asks: 0,
+            #[cfg(target_family = "wasm")]
+            summing: None,
             laid_out: None,
             #[cfg(target_family = "wasm")]
             unloading: Vec::new(),
@@ -1041,6 +1049,7 @@ impl Workbench {
     fn close_current(&mut self, cx: &mut Context<Self>) {
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         self.held = None;
+        self.summing = None;
         self.stop_reopening(&engine);
         match std::mem::replace(&mut self.load, Load::Idle) {
             Load::Opening { sent, csv, .. } => {
@@ -1545,6 +1554,9 @@ impl Workbench {
             }
         }
         self.show_csv_stats(cx);
+        // A whole column's count grows with each chunk, and the load's end
+        // reads the figures.
+        self.readout_selected(cx);
         cx.notify();
     }
 
@@ -1712,6 +1724,15 @@ impl Workbench {
                         | TallTableEvent::ColumnsHidden(_)
                 ) {
                     this.table_changed(&table, event, cx);
+                    // A column hidden, shown, or moved changes the cells a
+                    // range covers, held by place.
+                    #[cfg(target_family = "wasm")]
+                    if matches!(
+                        event,
+                        TallTableEvent::ColumnsMoved { .. } | TallTableEvent::ColumnsHidden(_)
+                    ) {
+                        this.readout_selected(cx);
+                    }
                 }
                 match event {
                     TallTableEvent::FindStarted => {
@@ -1805,27 +1826,12 @@ impl Workbench {
         };
         match event {
             TallTableEvent::Selected(selection) => {
-                // A column's range picks no row (its anchor's row is the
-                // first in view), so it leaves no active cell: the Row
-                // tab says none is selected.
-                let active = selection
-                    .filter(|selection| {
-                        !matches!(
-                            selection,
-                            seiza_tall_table::TallTableSelection::Columns { .. }
-                        )
-                    })
-                    .map(|selection| {
-                        let (row, place) = selection.anchor();
-                        ActiveCell {
-                            row,
-                            column: index(place, cx),
-                        }
-                    });
+                let active = active_of(*selection, table.read(cx).order());
                 if active != self.active {
                     self.active = active;
                     cx.notify();
                 }
+                self.readout_selected(cx);
             }
             TallTableEvent::Clicked(click) => match (click.kind, click.target) {
                 // A header's press: at a phone, a finger's tap opens its
@@ -2697,6 +2703,10 @@ impl Workbench {
             totals: self.totals_written(cx),
             #[cfg(not(target_family = "wasm"))]
             totals: None,
+            #[cfg(target_family = "wasm")]
+            readout: self.readout_view(),
+            #[cfg(not(target_family = "wasm"))]
+            readout: None,
         }
     }
 
@@ -3875,7 +3885,11 @@ impl Workbench {
         });
         let sent = current && self.footing_sent == Some(id);
         if let Some(layout) = layout {
-            let footing = crate::frame::Footing::of(layout);
+            let density = cx
+                .try_global::<crate::table::Density>()
+                .copied()
+                .unwrap_or_default();
+            let footing = crate::frame::Footing::of(layout, density);
             if footed.footing.as_ref() != Some(&footing) {
                 if sent {
                     crate::frame::footing(Some(&footing));
@@ -3923,6 +3937,29 @@ impl Workbench {
         crate::frame::footing(footed.and_then(|footed| footed.footing.as_ref()));
         crate::frame::scrolled(footed.map_or(0.0, |footed| footed.scroll_x));
     }
+}
+
+/// The table's active cell for `selection`, its columns drawn as `order`
+/// says: its anchor, which the Row tab follows. A column's range picks no
+/// row (its anchor's row is the first in view), so it leaves none: the Row
+/// tab says none is selected.
+#[cfg(target_family = "wasm")]
+fn active_of(
+    selection: Option<seiza_tall_table::TallTableSelection>,
+    order: &[usize],
+) -> Option<ActiveCell> {
+    let selection = selection?;
+    if matches!(
+        selection,
+        seiza_tall_table::TallTableSelection::Columns { .. }
+    ) {
+        return None;
+    }
+    let (row, place) = selection.anchor();
+    Some(ActiveCell {
+        row,
+        column: order.get(place).copied().unwrap_or(place),
+    })
 }
 
 /// Each column's width as drawn, by index.
