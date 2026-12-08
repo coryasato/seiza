@@ -13,22 +13,36 @@
 //    `min`, `max`, `distinct(col)`, `median(col)`, `count(col)`): its view
 //    "by orbit", its columns, and its groups.
 //    The toolbar's count never cut off, both panels open (and again in 5).
+//    Its totals row (`web/src/frame/totals.tsx`), every total against
+//    native DuckDB's over GCAT (`ORBIT_TOTALS`), each cell under its column
+//    and the row right under the canvas, as a column is hidden, one is
+//    pinned (moved first), and a pinned one hidden, then all shown again.
 // 3. "Show rows" from a cell's menu on the largest group: the view's rows
 //    are its group's count. `undo` closes that view, back to "by orbit".
 // 4. The NULL group (`filter orbit is null` in the grouped view), its
 //    "Show rows" the same, its view's filter `is null`.
 // 5. "Show all rows" from the toolbar of a grouped view with a filter of
-//    its own: its rows the count the button says.
+//    its own: its rows the count the button says. Before it, that view's
+//    totals: "5 of 10 groups", each over their rows (`ORBIT_OVER_1000`).
 // 6. Two keys pasted as JSON, and a period from the group editor
-//    ("by launch_date (year)"), each group's "Show rows" its count.
+//    ("by launch_date (year)"), each group's "Show rows" its count; the
+//    totals' key cell "All 37 groups" with the second key's empty, and "All
+//    70 years". Then `end_date` by year with a `max` of dates: "All 70
+//    years, and NULL", the date at its left as its cells are; under
+//    `count < 2000`, the NULL group gone from the words.
 // 7. `duplicates` from a text column's profile's lead: its view, its log
-//    answer, and "Show all rows" from it.
+//    answer, and "Show all rows" from it; its totals "All 1,311 groups",
+//    then "574 of 1,311 groups" under `count > 3`.
 // 8. In Chromium, with `data/drop/asteroids-x27.parquet` built: a grouping
 //    with a median shown under its haze, its Stop closing its view (no
 //    file: `skip`); then a pivot (`group class across first_obs by year
 //    median(H)`) stopped under its haze in each step of its task, its
 //    values' read (the gate `values`, before any `build`) and its build,
-//    each Stop closing its view.
+//    each Stop closing its view. Then a median's totals: the row before
+//    they land (its key's cell, the count, the share, the median empty),
+//    after, and under a filter typed in the view the folded cells at once,
+//    the totals' task's Stop (the top bar's list) leaving them and
+//    "Stopped", muted, in the median's.
 // 9. A view refused at its admission, in a page with the peak's line
 //    lowered (`?peak_line_mib=`, `crate/src/peak.rs`' `line`): at 2 MiB,
 //    `group orbit` refused, its count "Groups couldn't be made", and
@@ -43,12 +57,14 @@
 //     its value the month's start.
 // 11. `group launch_date by year across end_date by quarter`: 70 groups,
 //     24 columns labeled `2025 Q1` in time order, then NULL's and "Other";
-//     its key drawn as its year.
+//     its key drawn as its year. Its totals: "All 70 years", each column's
+//     rows adding up to every row, NULL's the rows with no `end_date`.
 // 12. `group country across vehicle`: 123 groups, the chip "Across:
 //     vehicle · 24 of 404", "Other" last; a spread cell's and "Other"'s
 //     "Show these n rows" from its menu, each the cell's drawn value and
 //     the count of the view it opens ("Other"'s through `not in`, its line
-//     "every vehicle but the 24 shown"), `undo` closing each.
+//     "every vehicle but the 24 shown"), `undo` closing each. Its totals
+//     add up to every row, "Other"'s among them.
 // 13. The values chip reading "Cells: count", its name saying the shade
 //     (a grouping's chip "# count", no "Cells", in 2.); the shade switched
 //     off from its popover (no cell filled, `"shade": "none"`, an entry in
@@ -59,11 +75,17 @@
 //     opening "by country across orbit", 122 groups, 10 columns, the log's
 //     words; its largest country's first column's and NULL's cells' rows
 //     their counts (none offered on a 0).
+// 15. That pivot's totals, "All 122 groups" and each orbit's payloads, then
+//     under `count > 20` "35 of 122 groups" (native DuckDB's, by hand); its
+//     pinned count hidden, the key alone pinned, every total under its
+//     column after a sideways scroll.
 // At 390×760 with touch: a grouping typed, and the views from the top
 // bar's button, both listed; and in a page of its own, `group country
 // across orbit`, its key pinned and in place while the spread scrolls
-// sideways, and the spread's chip's sheet (Group, Across, Cells) turning
-// the shade off.
+// sideways, its totals row too (the key's total pinned, the spread's
+// moving with their columns), and the spread's chip's sheet (Group,
+// Across, Cells) turning the shade off; then a key's total too long for
+// its cell ("All 70 years, and NULL"), cut, its words its tooltip.
 // No console errors.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
@@ -84,6 +106,39 @@ const MOD = 'ControlOrMeta';
 const ALL = 71_431;
 /** GCAT's rows in the orbits of over 1,000 objects. */
 const OVER_1000 = 70_699;
+/** The totals of `group orbit` with every summary over GCAT, and under
+ *  `count > 1000` (its 5 of 10 orbits' rows), on native DuckDB, written by
+ *  hand as `just tycho group-check`'s `TOTALS_BY_HAND` reads them. */
+const ORBIT_TOTALS = {
+  count: ALL,
+  share: 100,
+  'sum(mass_kg)': 62_835_174.432000205,
+  'avg(mass_kg)': 1599.9178701431024,
+  'min(launch_date)': '1957-10-04',
+  'max(mass_kg)': 120_000,
+  'distinct(owner)': 1985,
+  'median(mass_kg)': 575,
+  'count(apogee_km)': 71_430,
+};
+const ORBIT_OVER_1000 = {
+  count: OVER_1000,
+  share: (OVER_1000 * 100) / ALL,
+  'sum(mass_kg)': 60_211_963.7320002,
+  'avg(mass_kg)': 1561.3921046599123,
+  'min(launch_date)': '1957-10-04',
+  'max(mass_kg)': 120_000,
+  'distinct(owner)': 1957,
+  'median(mass_kg)': 575,
+  'count(apogee_km)': OVER_1000,
+};
+/** GCAT's rows with no `end_date`: a period spread's NULL column's total. */
+const NO_END_DATE = 34_737;
+/** GCAT's payloads by orbit, and those of the 35 of 122 countries with
+ *  over 20 payloads (`count > 20`): the payloads' pivot's totals. */
+const PAYLOADS = 29_118;
+const PAYLOADS_BY_ORBIT = { 'Low Earth': 26_382, Geosynchronous: 1364, 'Medium Earth': 488, 'Highly elliptical': 338, 'Earth escape': 137, Cislunar: 128, 'High Earth': 104, Geotransfer: 88, NULL: 83, Suborbital: 6 };
+const PAYLOADS_OVER_20 = 28_602;
+const PAYLOADS_OVER_20_BY_ORBIT = { 'Low Earth': 26_018, Geosynchronous: 1230, 'Medium Earth': 486, 'Highly elliptical': 330, 'Earth escape': 137, Cislunar: 126, 'High Earth': 98, Geotransfer: 88, NULL: 83, Suborbital: 6 };
 const LARGE = resolve(dirname(fileURLToPath(import.meta.url)), '../data/drop/asteroids-x27.parquet');
 
 interface ViewProbe {
@@ -105,7 +160,7 @@ interface Layout {
   rowHeight: number;
   cellsWidth: number;
   pinned?: number;
-  columns: { name: string; x: number; width: number; arrow?: unknown }[];
+  columns: { name: string; x: number; width: number; hidden?: boolean; arrow?: unknown }[];
 }
 type CheckGlobal = {
   __tychoTable?: { scrollX: number };
@@ -234,12 +289,114 @@ const placed = (page: Page) =>
     return {
       top: probe.top + canvas.top,
       rowHeight: probe.rowHeight,
+      bottom: canvas.bottom,
       right: canvas.left + probe.left + probe.cellsWidth,
       middle: { x: canvas.left + canvas.width / 2, y: canvas.top + canvas.height / 2 },
       scrollX,
-      columns: probe.columns.map((c, at) => ({ name: c.name, width: c.width, left: canvas.left + probe.left + c.x - (at < (probe.pinned ?? 0) ? 0 : scrollX) })),
+      columns: probe.columns.map((c, at) => ({ name: c.name, width: c.width, hidden: !!c.hidden, left: canvas.left + probe.left + c.x - (at < (probe.pinned ?? 0) ? 0 : scrollX) })),
     };
   });
+
+// ---------------------------------------------------------------- totals
+
+/** A cell of the totals row as the page draws it (`web/src/frame/totals.tsx`). */
+interface TotalCell {
+  text: string;
+  /** Its tooltip: a rounded or cut value's exact text, or empty. */
+  title: string;
+  /** At its column's right. */
+  end: boolean;
+  muted: boolean;
+  /** Its text overflows its cell. */
+  cut: boolean;
+  left: number;
+  width: number;
+}
+
+const totalCells = (page: Page): Promise<TotalCell[]> =>
+  page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>('#totals [data-total]')].map((cell) => {
+      const box = cell.getBoundingClientRect();
+      const inner = cell.firstElementChild as HTMLElement;
+      return {
+        text: cell.dataset.total ?? '',
+        title: cell.title,
+        end: cell.classList.contains('justify-end'),
+        muted: cell.classList.contains('text-foreground-muted'),
+        cut: inner.scrollWidth > inner.clientWidth,
+        left: box.left,
+        width: box.width,
+      };
+    }),
+  );
+
+/** The totals row read against the table's columns as drawn now: each
+ *  cell by the shown column it's under (its left and width the column's,
+ *  a hidden column never matched), any cell under none, and whether the
+ *  row sits right under the canvas at the table's row height. */
+async function totalsRow(page: Page): Promise<{ by: Record<string, TotalCell>; stray: TotalCell[]; under: boolean; layout: string }> {
+  const [cells, l, row] = await Promise.all([
+    totalCells(page),
+    placed(page),
+    page.evaluate(() => {
+      const box = document.querySelector('#totals')?.getBoundingClientRect();
+      return box ? { top: box.top, height: box.height } : null;
+    }),
+  ]);
+  const by: Record<string, TotalCell> = {};
+  const stray: TotalCell[] = [];
+  const shownColumns = l.columns.filter((c) => !c.hidden);
+  for (const cell of cells) {
+    const column = shownColumns.find((c) => Math.abs(c.left - cell.left) <= 1 && Math.abs(c.width - cell.width) <= 1);
+    if (column) by[column.name] = cell;
+    else stray.push(cell);
+  }
+  return {
+    by,
+    stray,
+    under: !!row && Math.abs(row.top - l.bottom) <= 1 && Math.abs(row.height - l.rowHeight) <= 1,
+    layout: `row ${JSON.stringify(row)}, canvas to ${l.bottom}, scrollX ${l.scrollX}; ${shownColumns.map((c) => `${c.name}@${Math.round(c.left)}+${Math.round(c.width)}`).join(' ')}`,
+  };
+}
+
+/** The totals row once its key's cell reads `words` and `ready` holds of
+ *  it (its totals from the rows in, say), or as it is at the timeout. */
+async function totalsOnce(page: Page, key: string, words: RegExp, ready: (by: Record<string, TotalCell>) => boolean = () => true): Promise<Awaited<ReturnType<typeof totalsRow>>> {
+  return until(page, totalsRow, (row) => words.test(row.by[key]?.text ?? '') && ready(row.by), TIMEOUT);
+}
+
+/** A number as drawn, or its tooltip's exact text where it has one. */
+const totalNumber = (cell: TotalCell | undefined): number => (cell ? Number((cell.title || cell.text).replaceAll(',', '').replace(/%$/, '')) : NaN);
+/** Within a double's last digits: a sum of doubles read in another order
+ *  differs there (`group-check`'s tolerance). */
+const near = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+
+/** Each of `want`'s columns' totals against the row: a number (within a
+ *  double's last digits, at its column's right) or a text (exactly). */
+function totalsMatch(by: Record<string, TotalCell>, want: Record<string, number | string>): string[] {
+  const wrong: string[] = [];
+  for (const [column, value] of Object.entries(want)) {
+    const cell = by[column];
+    if (typeof value === 'number') {
+      if (!cell || !near(totalNumber(cell), value) || !cell.end) wrong.push(`${column}: ${cell ? `"${cell.text}" (${cell.title || 'no tooltip'}${cell.end ? '' : ', at its left'})` : 'none'}, wanted ${value}`);
+    } else if ((cell?.text ?? '') !== value) wrong.push(`${column}: "${cell?.text ?? ''}", wanted "${value}"`);
+  }
+  return wrong;
+}
+
+/** The row under its columns: every cell under a shown column, none
+ *  stray, the row under the canvas. */
+async function totalsPlaced(page: Page, what: string, check: Check): Promise<Awaited<ReturnType<typeof totalsRow>>> {
+  await frames(page);
+  const row = await totalsRow(page);
+  check(`the totals row under its columns (${what})`, row.under && row.stray.length === 0 && Object.keys(row.by).length > 0, row.stray.length ? `stray ${JSON.stringify(row.stray)}; ${row.layout}` : row.layout);
+  return row;
+}
+
+const saidOf = (row: Awaited<ReturnType<typeof totalsRow>>) =>
+  Object.entries(row.by)
+    .map(([column, cell]) => `${column}: ${cell.text}${cell.title ? ` (${cell.title})` : ''}${cell.muted ? ' muted' : ''}`)
+    .join('; ');
 
 /** A cell's middle in the page, in drawn row `row` of `column`. */
 async function cell(page: Page, column: string, row: number): Promise<{ x: number; y: number }> {
@@ -354,6 +511,34 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
 
   await toolbarFits(page, 'by orbit, every summary', check);
 
+  // 2b. Its totals row: the key's cell its groups, every summary's total
+  //     over every row, and each cell under its column as columns are
+  //     hidden, pinned, and a pinned one hidden.
+  const orbitTotals = await totalsOnce(page, 'orbit', /^All 10 groups$/, (by) => !!by['median(mass_kg)']);
+  const orbitWrong = totalsMatch(orbitTotals.by, { orbit: 'All 10 groups', ...ORBIT_TOTALS });
+  check("a grouping's totals row: its groups, and every summary's total over every row", orbitWrong.length === 0 && !orbitTotals.by.orbit!.end && !orbitTotals.by['min(launch_date)']!.end, orbitWrong.join('; ') || saidOf(orbitTotals));
+  await totalsPlaced(page, 'by orbit', check);
+  await command(page, 'hide avg(mass_kg)');
+  const hiddenOne = await until(page, totalsRow, (row) => !row.by['avg(mass_kg)'] && row.stray.length === 0);
+  check('a hidden column has no total, and the rest stay under theirs', !hiddenOne.by['avg(mass_kg)'] && totalsMatch(hiddenOne.by, { 'min(launch_date)': '1957-10-04', 'count(apogee_km)': 71_430 }).length === 0, `${saidOf(hiddenOne)}; ${hiddenOne.layout}`);
+  await totalsPlaced(page, 'a column hidden', check);
+  await command(page, 'pin count');
+  await until(page, (page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoTableLayout!.columns[0]!.name), (name) => name === 'count');
+  const pinnedRow = await totalsPlaced(page, 'count pinned, moved first', check);
+  check('a pinned column moved first keeps its total', totalsMatch(pinnedRow.by, { count: ALL, orbit: 'All 10 groups' }).length === 0, saidOf(pinnedRow));
+  // A hidden column among the pinned (the pin counts places): count pinned
+  // and orbit, the key, hidden; then shown again.
+  await command(page, 'pin orbit');
+  await command(page, 'hide count');
+  const pinHidden = await until(page, totalsRow, (row) => !row.by.count && row.stray.length === 0);
+  check('a hidden pinned column shifts no total', !pinHidden.by.count && totalsMatch(pinHidden.by, { orbit: 'All 10 groups', share: 100 }).length === 0, `${saidOf(pinHidden)}; ${pinHidden.layout}`);
+  await totalsPlaced(page, 'a pinned column hidden', check);
+  await command(page, 'show all');
+  await command(page, 'unpin orbit');
+  await command(page, 'unpin count');
+  const shownAgain = await until(page, totalsRow, (row) => Object.keys(row.by).length === 10 && row.stray.length === 0);
+  check('every column shown and unpinned: every total back under its column', totalsMatch(shownAgain.by, { orbit: 'All 10 groups', ...ORBIT_TOTALS }).length === 0, `${saidOf(shownAgain)}; ${shownAgain.layout}`);
+
   // 3. "Show rows" on the largest group, then `undo`.
   const largest = await showRows(page, 'count', 0);
   check("a group's rows are its count (one key)", largest.group !== null && largest.group === largest.rows && /^orbit = /.test(largest.name), `"${largest.label}" → "${largest.name}", ${largest.count}`);
@@ -380,6 +565,12 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await idle(page);
   await toolbarFits(page, 'by orbit, a filter of its own', check);
   await idle(page);
+  // Its totals: the groups shown, over their rows (the median's and the
+  // average's read from them by the semi join, the rest folded).
+  const filtered = await totalsOnce(page, 'orbit', /^5 of 10 groups$/, (by) => near(totalNumber(by['median(mass_kg)']), 575) && near(totalNumber(by.count), OVER_1000));
+  const filteredWrong = totalsMatch(filtered.by, { orbit: '5 of 10 groups', ...ORBIT_OVER_1000 });
+  check("under a filter typed in the view, the totals of the groups shown, over their rows", filteredWrong.length === 0, filteredWrong.join('; ') || saidOf(filtered));
+  await totalsPlaced(page, 'by orbit, filtered', check);
   const button = await text(page, '#toolbar [data-action-show-all]');
   // The groups' rows aren't counted before they're asked for ("Show all
   // rows"), so their sum is GCAT's, as `just tycho group-check` reads it.
@@ -398,6 +589,9 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await command(page, '{"group": {"keys": ["object_type", "orbit"], "summaries": ["count"]}}', 'pasted');
   await showing(page, 'by object_type, orbit');
   await idle(page);
+  // Several keys: the first key's cell says the groups, the others empty.
+  const twoTotals = await totalsOnce(page, 'object_type', /^All 37 groups$/);
+  check("with two keys the first key's cell says the groups, the second's empty", !twoTotals.by.orbit && totalsMatch(twoTotals.by, { object_type: 'All 37 groups', count: ALL }).length === 0, saidOf(twoTotals));
   const two = await showRows(page, 'count', 0);
   check("two keys pasted as JSON, a group's rows its count", two.group !== null && two.group === two.rows, `"${two.label}" → "${two.name}", ${two.count}`);
   await page.click('#views li[data-view="0"] button');
@@ -411,9 +605,31 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await page.locator('[data-group-editor] button', { hasText: /^Group$/ }).click();
   await showing(page, 'by launch_date (year)');
   await idle(page);
+  const yearsTotals = await totalsOnce(page, 'launch_date (year)', /^All 70 years$/);
+  check("a period key's cell counts its periods", totalsMatch(yearsTotals.by, { 'launch_date (year)': 'All 70 years', count: ALL }).length === 0, saidOf(yearsTotals));
   const period = await showRows(page, 'count', 0);
   const periodFilter = ((await view(page))?.filters ?? []).map((f) => `${f.column} ${f.op}`).join('; ');
   check("a period from the editor, its group's rows its count", /^group launch_date by year$/.test(line) && period.group !== null && period.group === period.rows && /launch_date/.test(periodFilter), `"${line}"; "${period.label}" → "${period.name}", ${period.count}`);
+
+  // 6b. A period key with a NULL group (70 years of `end_date`, and the
+  //     34,737 rows with none), a `max` of dates drawn as its cells are;
+  //     under `count < 2000` the NULL group isn't shown, nor named.
+  await page.click('#views li[data-view="0"] button');
+  await showing(page, 'All rows');
+  await command(page, 'group end_date by year count max(launch_date)');
+  await showing(page, 'by end_date (year)');
+  await idle(page);
+  const nullYears = await totalsOnce(page, 'end_date (year)', /^All 70 years, and NULL$/);
+  check(
+    "a period key's NULL group named apart, and a `max` of dates in its column's form",
+    totalsMatch(nullYears.by, { 'end_date (year)': 'All 70 years, and NULL', count: ALL, 'max(launch_date)': '2026-11-22' }).length === 0 && !nullYears.by['max(launch_date)']!.end,
+    saidOf(nullYears),
+  );
+  await command(page, 'filter count < 2000');
+  await idle(page);
+  const fewYears = await totalsOnce(page, 'end_date (year)', /^\d+ of 70 years$/);
+  const fewShown = await counted(page, () => true, 'groups');
+  check("under a filter that drops the NULL group, it isn't named", fewYears.by['end_date (year)']?.text === `${fewShown.n} of 70 years` && totalNumber(fewYears.by.count) < ALL - NO_END_DATE, `${saidOf(fewYears)}; toolbar ${fewShown.text}`);
 
   // 7. `duplicates` from the profile's lead.
   await page.click('#views li[data-view="0"] button');
@@ -434,6 +650,15 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await idle(page);
   const dupRows = await counted(page, (n) => n < ALL);
   check("duplicates' \"Show all rows\" holds every repeated row", dupRows.n === dupBehind && new RegExp(`in ${dupButton.replace(/^Show all /, '').replace(/ rows$/, '')} rows`).test(answer), `"${dupButton}" → ${dupRows.text}`);
+  // Its totals: 1,311 repeated names in 34,811 rows; under `count > 3`,
+  // 574 of them in 33,184.
+  await showByName(page, 'duplicates of name');
+  const dupTotals = await totalsOnce(page, 'name', /^All 1,311 groups$/);
+  check("duplicates' totals row: its groups and their rows", totalsMatch(dupTotals.by, { name: 'All 1,311 groups', count: 34_811 }).length === 0, saidOf(dupTotals));
+  await command(page, 'filter count > 3');
+  await idle(page);
+  const dupFiltered = await totalsOnce(page, 'name', /^574 of 1,311 groups$/, (by) => totalNumber(by.count) === 33_184);
+  check("duplicates' totals under a filter typed in it: the groups shown", totalsMatch(dupFiltered.by, { name: '574 of 1,311 groups', count: 33_184 }).length === 0, saidOf(dupFiltered));
 
   // 8. Stop under a haze, on a large file.
   if (browser !== 'chromium') return;
@@ -486,6 +711,45 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
       `${made} → ${await names(page)}; steps ${steps.join(', ')}`,
     );
   }
+
+  // 8c. A median's totals read from the rows: the row before they land
+  //     (its key's cell and the folded count and share, the median's
+  //     empty), then after; under a filter typed in the view, the folded
+  //     cells at once and the task's Stop, from the top bar's list,
+  //     leaving them and "Stopped", muted, in the median's.
+  await command(page, 'group class count median(H)');
+  await showing(page, 'by class');
+  const pending = await until(
+    page,
+    async (page) => ({ row: await totalsRow(page), tasks: (await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.tasks)).map((task) => task.kind) }),
+    ({ row, tasks }) => /^All \d+ groups$/.test(row.by.class?.text ?? '') && tasks.includes('totals'),
+    5 * TIMEOUT,
+  );
+  check(
+    'before a median\'s totals land: its key\'s cell, the count, and the share, the median empty',
+    /^All \d+ groups$/.test(pending.row.by.class?.text ?? '') && totalNumber(pending.row.by.count) === fileRows && near(totalNumber(pending.row.by.share), 100) && !pending.row.by['median(H)'],
+    `${saidOf(pending.row)}; tasks ${pending.tasks.join(', ')}`,
+  );
+  await idle(page);
+  const landed = await totalsOnce(page, 'class', /^All \d+ groups$/, (by) => !!by['median(H)']);
+  check('then the median lands, a number at its right', Number.isFinite(totalNumber(landed.by['median(H)'])) && !!landed.by['median(H)']?.end && !landed.by['median(H)']?.muted, saidOf(landed));
+  await command(page, 'filter count > 1000000');
+  const folded = await until(
+    page,
+    async (page) => ({ row: await totalsRow(page), tasks: (await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.tasks)).map((task) => task.kind) }),
+    ({ row, tasks }) => /^\d+ of \d+ groups$/.test(row.by.class?.text ?? '') && tasks.includes('totals'),
+    TIMEOUT,
+  );
+  await page.click('[data-tasks]');
+  await page.click('#tasks [data-task-stop]');
+  const stoppedRow = await until(page, totalsRow, (row) => row.by['median(H)']?.text === 'Stopped', TIMEOUT);
+  await page.keyboard.press('Escape');
+  const stoppedCell = stoppedRow.by['median(H)'];
+  check(
+    'a Stop of the totals\' task leaves the folded cells, and "Stopped", muted, in the median\'s',
+    /^\d+ of \d+ groups$/.test(stoppedRow.by.class?.text ?? '') && totalNumber(stoppedRow.by.count) < (fileRows ?? 0) && !!stoppedCell?.muted && !!stoppedCell.end && (await views(page)).some((view) => view.name === 'by class' && view.current),
+    `under the filter ${saidOf(folded.row)} (tasks ${folded.tasks.join(', ')}); stopped ${saidOf(stoppedRow)}`,
+  );
 }
 
 async function phone(page: Page, _browser: string, check: Check): Promise<void> {
@@ -628,6 +892,15 @@ async function pivotWide(page: Page, _browser: string, check: Check): Promise<vo
     groups.n === 70 && spread.length === 26 && labels.every((label) => /^\d{4} Q[1-4]$/.test(label)) && inTime && spread.at(-2) === 'NULL' && spread.at(-1) === 'Other' && /^\d{4}$/.test(key?.shown ?? '') && key?.exact === `${key?.shown}-01-01`,
     `"${quarters.name}", ${groups.text}, ${spread.length} columns: ${spread.join(', ')}; key ${JSON.stringify(key)}`,
   );
+  // Its totals: the years, every row, and each spread column's rows, which
+  // add up to every row, NULL's the rows with no `end_date`.
+  const quarterTotals = await totalsOnce(page, 'launch_date (year)', /^All 70 years$/);
+  const quarterSum = spread.reduce((sum, column) => sum + totalNumber(quarterTotals.by[column]), 0);
+  check(
+    "a period spread's totals: each column's rows, NULL's and \"Other\"'s too, adding up to every row",
+    totalsMatch(quarterTotals.by, { 'launch_date (year)': 'All 70 years', count: ALL, NULL: NO_END_DATE }).length === 0 && quarterSum === ALL && spread.every((column) => quarterTotals.by[column] || false),
+    `${quarterSum} over ${spread.length} columns; ${saidOf(quarterTotals)}`,
+  );
 
   // 12. A capped pivot (group-check: 123 rows by 25 columns): its chip,
   //     "Other" last, and its cells' rows, "Other"'s through `not in`.
@@ -644,6 +917,9 @@ async function pivotWide(page: Page, _browser: string, check: Check): Promise<vo
     capped.name === 'by country across vehicle' && cappedGroups.n === 123 && vehicles.length === 25 && vehicles.at(-1) === 'Other' && chips[0] === 'Group: country' && chips[1] === `Across: vehicle · 24 of ${read?.of?.toLocaleString('en-US')}` && read?.other === true,
     `"${capped.name}", ${cappedGroups.text}; ${chips.join(' | ')}; ${vehicles.length} columns, last ${vehicles.at(-1)}; of ${read?.of}`,
   );
+  const cappedTotals = await totalsOnce(page, 'country', /^All 123 groups$/);
+  const vehicleSum = vehicles.reduce((sum, column) => sum + totalNumber(cappedTotals.by[column]), 0);
+  check('a capped pivot\'s totals: each column\'s rows, "Other"\'s every vehicle not shown, adding up to every row', totalNumber(cappedTotals.by.count) === ALL && vehicleSum === ALL && totalNumber(cappedTotals.by.Other) > 0, `${vehicleSum}; ${saidOf(cappedTotals)}`);
   const first = await pivotCell(page, vehicles[0]!, 0);
   check("a spread cell's rows are its count", /^Show these [\d,]+ rows?$/.test(first.item ?? '') && numberIn(first.item) === Number(first.exact) && first.rows === Number(first.exact), JSON.stringify(first));
   await command(page, 'undo');
@@ -722,6 +998,33 @@ async function pivotWide(page: Page, _browser: string, check: Check): Promise<vo
       await idle(page);
     }
   }
+
+  // 15. The payloads' pivot's totals (group-check's by hand: 122 countries,
+  //     29,118 payloads, each orbit's), then under `count > 20` (35 of
+  //     them); its count, pinned with its key, hidden: the key alone
+  //     pinned, every total under its column after a sideways scroll.
+  const payloadTotals = await totalsOnce(page, 'country', /^All 122 groups$/);
+  const payloadWrong = totalsMatch(payloadTotals.by, { country: 'All 122 groups', count: PAYLOADS, ...PAYLOADS_BY_ORBIT });
+  check("a pivot's totals: its groups, and each spread column's rows", payloadWrong.length === 0, payloadWrong.join('; ') || saidOf(payloadTotals));
+  await totalsPlaced(page, 'a pivot', check);
+  await command(page, 'filter count > 20');
+  await idle(page);
+  const over20 = await totalsOnce(page, 'country', /^35 of 122 groups$/, (by) => totalNumber(by.count) === PAYLOADS_OVER_20);
+  const over20Wrong = totalsMatch(over20.by, { country: '35 of 122 groups', count: PAYLOADS_OVER_20, ...PAYLOADS_OVER_20_BY_ORBIT });
+  check("a filtered pivot's totals: the groups shown, each column over their rows", over20Wrong.length === 0, over20Wrong.join('; ') || saidOf(over20));
+  await totalsPlaced(page, 'a filtered pivot', check);
+  const pinned = await page.evaluate(() => (globalThis as PivotGlobal).__tychoView?.pinned ?? 0);
+  await command(page, 'hide count');
+  await until(page, totalsRow, (row) => !row.by.count);
+  await scrollTo(page, 'Suborbital');
+  const scrolled = await totalsPlaced(page, 'its pinned count hidden, scrolled sideways', check);
+  const keyCell = scrolled.by.country;
+  check(
+    'with a pinned column hidden the key stays pinned, and each spread total moves with its column',
+    pinned === 2 && !scrolled.by.count && keyCell?.text === '35 of 122 groups' && totalsMatch(scrolled.by, PAYLOADS_OVER_20_BY_ORBIT).length === 0 && (await placed(page)).scrollX > 0,
+    `pinned ${pinned}; ${saidOf(scrolled)}; ${scrolled.layout}`,
+  );
+  await command(page, 'show all');
 }
 
 /** At 390 with touch: a pivot typed, its key pinned and on screen after a
@@ -736,8 +1039,16 @@ async function pivotPhone(page: Page, _browser: string, check: Check): Promise<v
     return { scrollX: l.scrollX, columns: l.columns.slice(0, 2).map((c) => ({ name: c.name, left: c.left })) };
   };
   const start = await layout();
+  const startTotals = await totalsOnce(page, 'country', /^All 123 groups$/);
+  await totalsPlaced(page, 'a pivot at a phone', check);
   await scrollTo(page, 'NULL');
   const after = await layout();
+  const afterTotals = await totalsPlaced(page, 'a pivot at a phone, scrolled sideways', check);
+  check(
+    "at a phone the totals' key cell stays pinned while the spread's totals scroll with their columns",
+    afterTotals.by.country?.left === startTotals.by.country?.left && afterTotals.by.country?.text === 'All 123 groups' && totalNumber(afterTotals.by.NULL) === totalNumber(startTotals.by.NULL) && (afterTotals.by['Low Earth']?.left ?? 0) < (startTotals.by['Low Earth']?.left ?? 0),
+    `${saidOf(startTotals)} → ${saidOf(afterTotals)}`,
+  );
   const pinned = await page.evaluate(() => (globalThis as PivotGlobal).__tychoView?.pinned ?? 0);
   check(
     'at a phone the key stays pinned while the spread columns scroll',
@@ -750,6 +1061,20 @@ async function pivotPhone(page: Page, _browser: string, check: Check): Promise<v
   await page.click('[data-shade]');
   const off = await until(page, (page) => page.evaluate(() => (globalThis as PivotGlobal).__tychoView?.shade ?? null), (shade) => shade === 'none');
   check("the spread's chip opens the pivot's sheet, and its switch turns the shade off", /Group\s*country/.test(sheet) && /Across\s*orbit/.test(sheet) && /Cells\s*count/.test(sheet) && off === 'none', `"${sheet}"; ${off}`);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-shade]', { state: 'detached', timeout: STEP }).catch(() => null);
+
+  // A key's cell too long for its column at a phone: cut, its words its
+  // tooltip.
+  await page.click('[data-phone-views]');
+  await page.locator('#views-dropdown li[data-view="0"] button').first().click();
+  await showing(page, 'All rows');
+  const before2 = await ids(page);
+  await command(page, 'group end_date by year across orbit');
+  await opened(page, before2);
+  const long = await totalsOnce(page, 'end_date (year)', /^All 70 years, and NULL$/);
+  const cut = long.by['end_date (year)'];
+  check("a cut total's tooltip is its words", !!cut?.cut && cut.title === 'All 70 years, and NULL', JSON.stringify(cut));
 }
 
 /** Under the peak's line lowered to 2 MiB: a pivot refused at its

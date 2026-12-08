@@ -113,9 +113,11 @@
   inset: 0;
 }
 /* A grouped view's totals row under the table (`frame/totals.tsx`): the
-   canvas ends a row higher, and the notice stands over the row. */
+   canvas ends a row higher, and the notice stands over the row. Its height,
+   not its `bottom`: gpui-pre-web sets `height: 100%` on the canvas itself,
+   which a `bottom` loses to, leaving the table's last row under the totals. */
 [data-file][data-totals] #table-slot > canvas {
-  bottom: var(--totals-height, 30px);
+  height: calc(100% - var(--totals-height, 30px)) !important;
 }
 [data-file][data-totals] [data-notice] {
   translate: 0 calc(-1 * var(--totals-height, 30px));

@@ -46,8 +46,9 @@
 //    it rests saying why, and Try again builds it once there's room),
 //    `typing` (a rebuild refused while the command bar is typed in: the
 //    typing stays in the bar), `pivot` (a pivot among the views, built
-//    again after a stop, shown and not shown, with its columns and groups
-//    and no second read of its values),
+//    again after a stop, shown and not shown, with its columns, groups,
+//    and totals row and no second read of its values; and a grouping by a
+//    median, its totals read from the rows again after a stop),
 //    `silence` (a task long unanswered, the line lowered by
 //    `?unanswered_ms`), `firstread` (a CSV stopped in its first read), and
 //    `changed` (a file rewritten on disk, chosen again in the dialog).
@@ -720,6 +721,8 @@ async function pivot(page: Page, check: Check): Promise<void> {
         columns: (view?.columns ?? []).map((column) => column.name).join(', '),
         values: JSON.stringify(view?.of?.grouping?.across?.values ?? null),
         rows: g.__tychoTable?.rows ?? null,
+        // The totals row as the page draws it (`web/src/frame/totals.tsx`).
+        totals: [...document.querySelectorAll<HTMLElement>('#totals [data-total]')].map((cell) => cell.dataset.total).join(' | '),
       };
     });
   const before = await read();
@@ -728,7 +731,8 @@ async function pivot(page: Page, check: Check): Promise<void> {
     const carried = await steps(page);
     return carried.slice(carried.lastIndexOf('lose'));
   };
-  const same = (after: Awaited<ReturnType<typeof read>>) => after.name === before.name && after.columns === before.columns && after.values === before.values && after.rows === before.rows;
+  if (!/^All 122 groups \| 29,118 \| /.test(before.totals)) throw new Error(`the pivot's totals didn't land: ${before.totals}`);
+  const same = (after: Awaited<ReturnType<typeof read>>) => after.name === before.name && after.columns === before.columns && after.values === before.values && after.rows === before.rows && after.totals === before.totals;
 
   // Shown as DuckDB stops.
   await stopWorker(page);
@@ -736,7 +740,28 @@ async function pivot(page: Page, check: Check): Promise<void> {
   await recovered(page);
   const shownBack = await read();
   const shownSteps = await since();
-  check('a pivot shown as DuckDB stops is built again with its columns and groups, its values not read again', same(shownBack) && shownSteps.includes('build') && !shownSteps.includes('values'), `${JSON.stringify(shownBack)}; steps ${shownSteps.join(' → ')}`);
+  check('a pivot shown as DuckDB stops is built again with its columns, groups, and totals, its values not read again', same(shownBack) && shownSteps.includes('build') && !shownSteps.includes('values'), `${JSON.stringify(shownBack)}; steps ${shownSteps.join(' → ')}`);
+
+  // A grouping whose totals are read from the rows (a median), shown as
+  // DuckDB stops: its totals read again, the same.
+  await showView(page, 0);
+  await idle(page);
+  await command(page, 'group orbit median(mass_kg)');
+  await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.views.length === 3, null, { timeout: STEP });
+  await idle(page);
+  const median = await read();
+  if (median.name !== 'by orbit' || !/^All 10 groups \| 29,118 \| [\d.%]+ \| [\d.]+$/.test(median.totals)) throw new Error(`the median's totals didn't land: ${JSON.stringify(median)}`);
+  await stopWorker(page);
+  // Its totals' task, queued again once its rows are built again: nothing
+  // of them is kept across a stop.
+  const readAgain = page
+    .waitForFunction(() => ((globalThis as CheckGlobal).__tychoViews!.tasks as { kind: string }[]).some((task) => task.kind === 'totals'), null, { timeout: TIMEOUT, polling: 20 })
+    .then(() => true)
+    .catch(() => false);
+  await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
+  await recovered(page);
+  const medianBack = await read();
+  check("a grouping whose totals are read from the rows (a median) has them read again after a stop, the same", (await readAgain) && medianBack.name === median.name && medianBack.totals === median.totals, `${median.totals} → ${medianBack.totals}; its totals' task seen again: ${await readAgain}`);
 
   // Not shown: built again when it is.
   await showView(page, 0);
@@ -751,7 +776,7 @@ async function pivot(page: Page, check: Check): Promise<void> {
   const hiddenBack = await read();
   const hiddenSteps = await since();
   check(
-    'a pivot not shown says "not rebuilt", and is built again as it was when shown, its values not read again',
+    'a pivot not shown says "not rebuilt", and is built again as it was when shown, its totals too, its values not read again',
     rows[1]?.size === 'not rebuilt' && same(hiddenBack) && hiddenSteps.includes('build') && !hiddenSteps.includes('values'),
     `${JSON.stringify(rows)}; ${JSON.stringify(hiddenBack)}; steps ${hiddenSteps.join(' → ')}`,
   );

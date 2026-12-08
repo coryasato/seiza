@@ -1038,3 +1038,11 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`, M24's B1 
 - **The page's fit didn't fit, twice.** In JS, `getComputedStyle(element).font` came back empty, so a canvas measured the totals in its default 10 px font and every float "fit"; and `toFixed` isn't the table's rounding (no trimmed zeros, no scientific, a small value rounded to `0`). The fit moved to Rust as the table's own rule, ported, from the budgets and advances its layout probe already reports.
 - **A pin counts places, hidden ones included.** The layout's `pinned` is a count of places, and a hidden column keeps its place at width 0, so a list of shown columns sliced by it pinned one too many.
 - **Turning the table's `footer` off didn't make the wasm smaller.** 3,151.9 KiB brotli with it on and the canvas row set, 3,153.4 with it off and the page drawing the row: the page's side (the layout probe on for grouped tables, the row's writing) costs about what the feature did.
+
+## M24 part C: the totals read through the page, and the close (2026-12-08)
+
+No results note: Tycho records no measurements. Evidence in `docs/milestones.md`, M24's C1 and C2.
+
+- **A CSS rule that looked right never applied.** The canvas was to end a row higher by its `bottom`, but gpui-pre-web sets `height: 100%` on the canvas itself, and a height outranks a `bottom`, so the totals row sat over the table's last row and its scrollbar's foot. B3's screenshots, taken at the top of the rows, couldn't show it; a check that asked for the row right under the canvas found it at once. A layout an element's own inline style also sets is read from where it lands, not from the rule.
+- **The spec's numbers were older than its data.** C1 asked for "All 69 years, and NULL"; GCAT's `end_date` holds 70 years and a NULL group, which the row said all along. A check's expected numbers come from the data at the time it's written (native DuckDB here), not from a spec's sentence.
+- **Hiding the key hides the row's words.** The key's cell is where the totals row says how many groups it totals, so with the key hidden the row has numbers and no words; with several keys, hiding the first loses them though the second is shown. Asked of the owner at the close, not decided here.
