@@ -599,7 +599,7 @@ impl Chunks {
                     .collect();
                 format!(
                     "SELECT * EXCLUDE (tycho_part, tycho_row) FROM ({}) ORDER BY tycho_part, tycho_row",
-                    selects.join(" UNION ALL ")
+                    seiza_duckdb::sql::union_all(&selects)
                 )
             }
         }
@@ -668,7 +668,9 @@ impl Chunks {
                 None => format!("SELECT NULL::BIGINT AS {ROW} LIMIT 0"),
             };
         }
-        parts.join(" UNION ALL ")
+        // A balanced union past a few chunks: a chain of 72 ran out of
+        // stack in WebKit (`sql::union_all`).
+        seiza_duckdb::sql::union_all(&parts)
     }
 }
 
@@ -1417,6 +1419,25 @@ mod tests {
         assert!(chunks.loading());
         chunks.finish();
         assert!(!chunks.loading());
+    }
+
+    #[test]
+    fn many_chunks_read_as_a_balanced_union() {
+        // The 1 GB CSV's 131 chunk tables: a chain of them ran out of stack
+        // in WebKit, so they nest, each still once and in order.
+        let mut chunks = Chunks::new("rowid");
+        for k in 0..131 {
+            chunks.push(table(1, k), 10);
+        }
+        let sql = chunks.numbered_sql(None);
+        assert!(sql.contains(" UNION ALL SELECT * FROM ("), "{sql}");
+        let starts: Vec<u64> = sql
+            .match_indices(" + rowid AS __seiza_row")
+            .map(|(at, _)| sql[..at].rsplit(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(starts, (0..131).map(|k| k * 10).collect::<Vec<_>>());
+        // A range of a few chunks stays a chain.
+        assert!(!chunks.numbered_sql(Some(5..25)).contains('('));
     }
 
     #[test]

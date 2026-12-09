@@ -506,8 +506,8 @@ const unscaled = (value: bigint, scale: number): string => {
 
 /** The figures over a range (the union of `ranges`, each a relation of
  *  the range's rows) of `columns`, as `summary-check`'s `byHand` writes
- *  them. Read part by part and added up here, so no read unions more than
- *  a few of a CSV's chunk tables. */
+ *  them, read part by part and added up here. A CSV's range is one part:
+ *  the app's own union of its chunk tables. */
 async function byHand(
   page: Page,
   ranges: string[],
@@ -639,15 +639,6 @@ async function fileRows(page: Page, key: string): Promise<string> {
   // A CSV's chunk tables, each part already numbered `ROW`.
   return from.replace(/^\(([\s\S]*)\)$/, "$1");
 }
-
-/** A CSV's rows as its chunk tables' parts, each numbered `ROW`
- *  (WebKit's stack overflows in DuckDB on a union of the 1 GB CSV's 131). */
-const chunks = (whole: string) => whole.split(" UNION ALL ");
-/** Parts unioned 16 at a time. */
-const batches = (parts: string[]) =>
-  Array.from({ length: Math.ceil(parts.length / 16) }, (_, i) =>
-    parts.slice(i * 16, i * 16 + 16).join(" UNION ALL "),
-  );
 
 /** A view of the file's rows as the hand numbers them: `where` its filter,
  *  `order` its sort (then the file's order). */
@@ -839,15 +830,14 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
       const picked = shown.map(
         (name) => types.find((c) => c.name === name) ?? { name, type: "?" },
       );
-      // A CSV's chunk tables in the file's order: a few at a time, each
-      // read by its numbers (`ROW`, the view's place with no sort or filter).
+      // A CSV's rows as the app reads them (its chunk tables' union, the
+      // 1 GB file's 131 nested so WebKit's stack holds), by their numbers
+      // (`ROW`, the view's place with no sort or filter).
       const ranges =
         typeof view !== "string"
-          ? batches(
-              view.map(
-                (part) =>
-                  `SELECT * FROM (${part}) WHERE ${ROW} >= ${lo} AND ${ROW} < ${hi}`,
-              ),
+          ? view.map(
+              (part) =>
+                `SELECT * FROM (${part}) WHERE ${ROW} >= ${lo} AND ${ROW} < ${hi}`,
             )
           : [
               wholeColumns
@@ -1278,7 +1268,7 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
         await idle(page);
         const csvWhole = await fileRows(page, "class");
         await selectColumn(page, "H");
-        await against("the CSV once loaded, a whole column", chunks(csvWhole));
+        await against("the CSV once loaded, a whole column", [csvWhole]);
         await press(page, await at(page, "H", 0));
         const shownColumns = (await layout(page)).columns.filter(
           (c) => !c.hidden,
@@ -1287,7 +1277,7 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
         const before =
           shownColumns[shownColumns.findIndex((c) => c.name === "H") - 1]!.name;
         await press(page, await at(page, before, 7), true);
-        await against("the CSV once loaded, a block", chunks(csvWhole));
+        await against("the CSV once loaded, a block", [csvWhole]);
       });
 
     // 9. A reload.

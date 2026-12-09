@@ -25,7 +25,7 @@ use std::collections::HashMap;
 
 use gpui_kit::{Bounds, Pixels};
 use seiza_duckdb::arrow::{QueryResult, Value};
-use seiza_duckdb::sql::{ColumnInfo, keep_case, quote_identifier, string_literal};
+use seiza_duckdb::sql::{ColumnInfo, keep_case, quote_identifier, string_literal, union_all};
 use serde::Serialize;
 
 use crate::filter::Kind;
@@ -279,7 +279,7 @@ pub fn footer_sql(file: &str, columns: &[ColumnInfo]) -> Option<String> {
             "WITH m AS MATERIALIZED (SELECT path_in_schema, stats_min, stats_max, stats_null_count \
              FROM parquet_metadata({})) {}",
             string_literal(file),
-            arms.join(" UNION ALL ")
+            union_all(&arms)
         )
     })
 }

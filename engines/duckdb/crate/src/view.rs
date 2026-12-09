@@ -1060,13 +1060,13 @@ fn slice_rows_sql(table: &str, rows: &Range<u64>, numbered: &str) -> String {
 /// isn't there or none is asked.
 fn match_sum(names: &[String], term: &str, columns: &[usize]) -> Option<String> {
     let flags = match_flags(names, term, columns)?;
-    Some(
-        flags
+    // Nested past a few columns: a chain of 126 ran out of stack in WebKit.
+    Some(crate::sql::added(
+        &flags
             .iter()
             .map(|flag| format!("({flag})::INT"))
-            .collect::<Vec<_>>()
-            .join(" + "),
-    )
+            .collect::<Vec<_>>(),
+    ))
 }
 
 /// Each of `columns`' match, in their order, as a boolean (never NULL).

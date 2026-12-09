@@ -52,7 +52,7 @@ let (id, result) = engine.query("SELECT count(*) FROM 'a.parquet'");
 - `Engine::load_parquet()`: loads the Parquet extension, or joins the load running. Every Parquet query waits for it.
 - `EngineError::is_read_failure()`: whether registering the file again under a new name could fix the error.
 - `arrow::decode(bytes)`: the Arrow IPC reader, for null, bool, ints, floats, decimal128, utf8, binary, dates, times, and timestamps; any other type decodes as a column that shows its type name.
-- `sql`: `ColumnInfo` (a column's name and DuckDB type), `string_literal`, `quote_identifier`, `keep_case` (a condition as the `CASE` a row is kept by, for a host's own filtered SQL), and typed reads of metadata results (`column`, `text`, `count`).
+- `sql`: `ColumnInfo` (a column's name and DuckDB type), `string_literal`, `quote_identifier`, `keep_case` (a condition as the `CASE` a row is kept by, for a host's own filtered SQL), `union_all` and `added` (a `UNION ALL`, or a sum, of many parts nested as a balanced tree, for a count that grows with a file: a long chain runs out of stack in WebKit), and typed reads of metadata results (`column`, `text`, `count`).
 
 **The `tall-table` feature** makes DuckDB a [`seiza-tall-table`](../../components/tall-table/) source (in the browser; natively there's no engine, so `QueryRows::new` takes only the query and every page fails):
 

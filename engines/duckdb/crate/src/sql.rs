@@ -50,6 +50,53 @@ pub fn keep_case(condition: &str) -> String {
     format!("CASE WHEN {condition} THEN true ELSE false END")
 }
 
+/// How many parts [`union_all`] and [`added`] chain flat before they nest.
+const FLAT_UNION: usize = 16;
+
+/// `parts` (each a whole `SELECT`, the first naming the columns) as one
+/// `UNION ALL`, in order. Up to [`FLAT_UNION`] parts are chained as written;
+/// past that, runs of that many are joined as a balanced tree of subqueries,
+/// so the statement's depth grows with the log of its parts. DuckDB parses
+/// a chain as one level per part, and in WebKit a chain of 72 ran out of
+/// stack ("Maximum call stack size exceeded"; Chromium, about 768), where a
+/// tree of 2,048 read in both (`docs/DECISIONS.md`, "Engine and bridge",
+/// 2026-12-09). Empty for no parts.
+pub fn union_all(parts: &[String]) -> String {
+    balanced(parts, " UNION ALL ", "SELECT * FROM (")
+}
+
+/// `terms` added up, in order, nested as [`union_all`] nests a union: a
+/// chain of `+` is one level a term too, and in WebKit 77 to 126 terms ran
+/// out of stack (`docs/DECISIONS.md`, "Engine and bridge", 2026-12-09). Empty for
+/// no terms.
+pub fn added(terms: &[String]) -> String {
+    balanced(terms, " + ", "(")
+}
+
+/// `parts` joined by `join` up to [`FLAT_UNION`] of them, and past that as a
+/// balanced tree of runs, each side but a left run alone wrapped in `open`
+/// and `)`: the right side always, so it never lengthens the chain before it.
+fn balanced(parts: &[String], join: &str, open: &str) -> String {
+    fn tree(runs: &[&[String]], join: &str, open: &str) -> String {
+        match runs {
+            [run] => run.join(join),
+            runs => {
+                let (left, right) = runs.split_at(runs.len().div_ceil(2));
+                let left = match left {
+                    [run] => run.join(join),
+                    left => format!("{open}{})", tree(left, join, open)),
+                };
+                format!("{left}{join}{open}{})", tree(right, join, open))
+            }
+        }
+    }
+    if parts.len() <= FLAT_UNION {
+        return parts.join(join);
+    }
+    let runs: Vec<&[String]> = parts.chunks(FLAT_UNION).collect();
+    tree(&runs, join, open)
+}
+
 /// The index of `result`'s column named `name`.
 pub fn column(result: &QueryResult, name: &str) -> Result<usize, String> {
     result
@@ -84,5 +131,86 @@ mod tests {
     fn literals_double_quotes() {
         assert_eq!(string_literal("it's"), "'it''s'");
         assert_eq!(quote_identifier("a\"b"), "\"a\"\"b\"");
+    }
+
+    fn parts(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("SELECT {i}")).collect()
+    }
+
+    /// The deepest nesting of `sql`'s subqueries.
+    fn depth(sql: &str) -> usize {
+        let (mut at, mut most) = (0usize, 0);
+        for c in sql.chars() {
+            match c {
+                '(' => {
+                    at += 1;
+                    most = most.max(at);
+                }
+                ')' => at -= 1,
+                _ => {}
+            }
+        }
+        most
+    }
+
+    #[test]
+    fn many_terms_are_added_as_a_balanced_tree() {
+        let terms: Vec<String> = (0..40).map(|i| format!("t{i}")).collect();
+        assert_eq!(added(&terms[..3]), "t0 + t1 + t2");
+        let sql = added(&terms);
+        let chain = |run: std::ops::Range<usize>| terms[run].join(" + ");
+        // Three runs: the left two nested, the right one wrapped.
+        assert_eq!(
+            sql,
+            format!(
+                "({} + ({})) + ({})",
+                chain(0..16),
+                chain(16..32),
+                chain(32..40)
+            )
+        );
+    }
+
+    #[test]
+    fn a_short_union_is_one_chain() {
+        assert_eq!(union_all(&[]), "");
+        assert_eq!(union_all(&parts(1)), "SELECT 0");
+        assert_eq!(
+            union_all(&parts(3)),
+            "SELECT 0 UNION ALL SELECT 1 UNION ALL SELECT 2"
+        );
+        assert!(!union_all(&parts(FLAT_UNION)).contains('('));
+    }
+
+    #[test]
+    fn a_long_union_is_a_balanced_tree_of_chains_in_order() {
+        assert_eq!(
+            union_all(&parts(FLAT_UNION + 1)),
+            format!(
+                "{} UNION ALL SELECT * FROM (SELECT 16)",
+                union_all(&parts(FLAT_UNION))
+            )
+        );
+        for n in [17, 33, 131, 1000, 4096] {
+            let sql = union_all(&parts(n));
+            // Every part once, in order.
+            let order: Vec<usize> = sql
+                .match_indices("SELECT ")
+                .filter_map(|(at, _)| sql[at + 7..].split([' ', ')']).next()?.parse().ok())
+                .collect();
+            assert_eq!(order, (0..n).collect::<Vec<_>>(), "{n} parts");
+            // No chain longer than a run, nested by the log of the runs (one
+            // more: a right side of one run is wrapped too).
+            assert!(
+                sql.split(['(', ')'])
+                    .all(|piece| piece.matches("UNION ALL").count() <= FLAT_UNION)
+            );
+            let runs = n.div_ceil(FLAT_UNION);
+            assert!(
+                depth(&sql) <= runs.next_power_of_two().ilog2() as usize + 1,
+                "{n} parts nest {}",
+                depth(&sql)
+            );
+        }
     }
 }

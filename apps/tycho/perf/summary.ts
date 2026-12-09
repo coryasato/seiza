@@ -68,6 +68,20 @@ const LONG = 600_000;
 const MOD = 'ControlOrMeta';
 const MIB = 1 << 20;
 const ROW = '__seiza_row';
+/** `parts` as one `UNION ALL`, as the engine's `sql::union_all` writes it:
+ *  runs of 16 chained, nested past that as a balanced tree (a chain of 72
+ *  runs out of stack in WebKit). */
+function unionAll(parts: string[]): string {
+  const tree = (runs: string[][]): string => {
+    if (runs.length === 1) return runs[0]!.join(' UNION ALL ');
+    const split = Math.ceil(runs.length / 2);
+    const [left, right] = [runs.slice(0, split), runs.slice(split)];
+    const l = left.length === 1 ? left[0]!.join(' UNION ALL ') : `SELECT * FROM (${tree(left)})`;
+    return `${l} UNION ALL SELECT * FROM (${tree(right)})`;
+  };
+  if (parts.length <= 16) return parts.join(' UNION ALL ');
+  return tree(Array.from({ length: Math.ceil(parts.length / 16) }, (_, i) => parts.slice(i * 16, i * 16 + 16)));
+}
 const every = Number(flag('every') ?? 250);
 const only = flag('only') ? new RegExp(flag('only')!) : null;
 const views = list('views') ?? ['source', 'sorted', 'filtered', 'grouped'];
@@ -310,11 +324,14 @@ async function open(browser: Browser, data: Dataset): Promise<Opened> {
   } else {
     // A CSV's chunk tables, as `Chunks::numbered_sql` writes them for every row.
     whole = from.replace(/^\(([\s\S]*)\)$/, '$1');
-    const parts = whole.split(' UNION ALL ').map((part) => {
-      const at = part.match(/^SELECT (\d+) \+ (\S+) AS __seiza_row, ([\s\S]+) FROM (\S+)$/);
-      if (!at) throw new Error(`couldn't read a chunk table's part: ${part.slice(0, 200)}`);
-      return { start: Number(at[1]), row: at[2]!, projection: at[3]!, table: at[4]! };
-    });
+    // Each chunk's part, wherever `sql::union_all` nested it.
+    const parts = [...whole.matchAll(/SELECT (\d+) \+ (\S+) AS __seiza_row, ([\s\S]+?) FROM (tycho_csv\.[\w.]+)/g)].map((at) => ({
+      start: Number(at[1]),
+      row: at[2]!,
+      projection: at[3]!,
+      table: at[4]!,
+    }));
+    if (parts.length !== whole.split(' AS __seiza_row, ').length - 1) throw new Error(`couldn't read every chunk table's part: ${whole.slice(0, 300)}`);
     const counts = await Promise.all(parts.map((part) => read(page, `SELECT count(*) FROM ${part.table}`)));
     const chunks = parts.map((part, i) => ({ ...part, count: Number(counts[i]) }));
     numbered = (a, b) => {
@@ -325,7 +342,7 @@ async function open(browser: Browser, data: Dataset): Promise<Opened> {
           const hi = Math.min(b, chunk.start + chunk.count) - chunk.start;
           return `SELECT ${chunk.start} + ${chunk.row} AS ${ROW}, ${chunk.projection} FROM ${chunk.table} WHERE ${chunk.row} >= ${lo} AND ${chunk.row} < ${hi}`;
         });
-      return selects.join(' UNION ALL ');
+      return unionAll(selects);
     };
     console.log(`  ${chunks.length} chunk tables`);
   }

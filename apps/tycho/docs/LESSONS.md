@@ -1167,3 +1167,12 @@ No results note: Tycho records no measurements. Evidence under F1 to F3 in `docs
 - **The review's fixes needed their own pass through the page, and two failed it.** The phone sheet's way back was the file's name in the top bar, which at a phone is in the page but hidden: `isConnected` passed it and focus fell to the body. A way back is now one that is drawn (`getClientRects`). And the double stop's check had timed out on a `read city as found` that read nothing (`city` had no correction), not on the app: the steps the gate saw showed no read had begun.
 - **`engine`'s self-test is the one check that times something, and it fails under load.** Its cancel limit failed once in F1.a and once in F2 (214.8 ms), each time run in a batch of checks, and passed when run again alone. A failure there is read as the machine's load before the app's code.
 - **Two stops a few GPUI turns apart land between two renders,** so the page sees only the last news: the close, never the read's start (Firefox heard both). The page says the latest news, as decided; what matters is that the last word is the close.
+
+## The bug: a union of a large CSV's chunk tables in WebKit (2026-12-09)
+
+No results note: Tycho records no measurements. The line and the fix are in the engine's `docs/DECISIONS.md`, "Engine and bridge", 2026-12-09.
+
+- **WebKit's line was 72 parts, and it was the union's depth, not its length.** A probe below the app, on small tables, found it in a minute; the 178 MB fixture's ~20 chunk tables were under it, which is why every earlier check on that file passed.
+- **The same kind of chain was in two more places, and one of them wasn't a chain problem.** Find's sum over the searched columns is a `+` chain, which failed at 77 to 126 terms below the app, and nesting fixed it. The profile's footer failed past about 105 columns either way, because every arm reads one `MATERIALIZED` CTE; it's a bug of its own now. A count that grows with the file is the thing to look for, not the CSV.
+- **A warmed page holds more stack than a fresh one.** The same footer query failed on one page and passed on another that had run other queries first, and a line found by bisecting in one page came out too generous. A line is found with a fresh page a trial.
+- **The check's hand had gone around the bug, and the fix broke it.** `perf/selection.ts` split the app's union on `UNION ALL` to sum it 16 parts at a time, so the nested form came apart into bad SQL. Its hand now reads the app's relation whole, which checks the union itself in WebKit.
