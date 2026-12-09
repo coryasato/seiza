@@ -9,7 +9,9 @@
 //! sum(mass_kg)`, a pivot's `group country across orbit` (one more column,
 //! its values across the top; `across` is one of the grammar's words),
 //! `rows Geosynchronous` and `rows all` in a grouped view, `rows China,
-//! "Low Earth"` for a pivot's cell, `duplicates name, launch_date`. A column's name is bare, or in double
+//! "Low Earth"` for a pivot's cell, `duplicates name, launch_date`; `read
+//! order_id as text, dates day first` for how a CSV is read, its words
+//! read inside `read` alone ([`ReadChange`]). A column's name is bare, or in double
 //! quotes with a quote inside written twice; it's matched without regard
 //! to case ([`plan`]). A filter's value is read as its column's type once
 //! the column is known ([`plan`]): text in double quotes when it holds a
@@ -34,6 +36,7 @@ pub use plan::{Catalog, Checked, Plan, Refusal, plan, rows_opened};
 use crate::catalog::{self, Entry};
 use crate::filter::{Arity, Direction, Op, Value, Values};
 use crate::group::Period;
+use crate::read::{DateOrder, Delimiter, FirstRow, Numbers};
 
 /// A verb the bar runs now, with what it does (completion's hint).
 pub const VERBS: &[(&str, &str)] = &[
@@ -48,6 +51,7 @@ pub const VERBS: &[(&str, &str)] = &[
     ("clear", "Clear filters or the sort"),
     ("group", "Group the rows by columns"),
     ("rows", "Open a group's rows"),
+    ("read", "Read a CSV differently"),
     ("undo", "Go back one step"),
 ];
 
@@ -110,7 +114,131 @@ pub enum Step {
     RowsAll,
     /// `duplicates`: the columns whose values repeat together.
     Duplicates(Vec<Name>),
+    /// `read`: what changes of how the CSV is read, in the order written.
+    /// The rest of its reading stays.
+    Read(Vec<ReadChange>),
     Undo,
+}
+
+/// One change to how a CSV is read, as `read` writes it between commas:
+/// `order_id as text`, `postal_code as numbers`, `launch_date as found`,
+/// `dates day first`, `numbers decimal comma` (or `as found`), `delimiter
+/// semicolon`, `first row as data`, and `as found` alone for no correction
+/// at all. These words are read inside `read` alone, so a column named
+/// `dates` needs no quotes elsewhere; here, a column is the words before
+/// `as text`, `as numbers`, or `as found`, but for `numbers as found`,
+/// which is the setting (the column is `"numbers" as found`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReadChange {
+    Column {
+        column: Name,
+        read: ColumnAs,
+    },
+    Dates(DateOrder),
+    /// None: as found.
+    Numbers(Option<Numbers>),
+    Delimiter(Delimiter),
+    FirstRow(FirstRow),
+    AsFound,
+}
+
+/// What a column is read as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnAs {
+    Text,
+    Numbers,
+    /// The sniffer's own type.
+    Found,
+}
+
+impl ColumnAs {
+    pub const ALL: [Self; 3] = [Self::Text, Self::Numbers, Self::Found];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Numbers => "numbers",
+            Self::Found => "found",
+        }
+    }
+
+    pub fn read(word: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|read| read.word().eq_ignore_ascii_case(word))
+    }
+}
+
+/// The words that open one of `read`'s settings: a column named one is
+/// written in quotes inside `read`.
+pub(crate) const READ_WORDS: &[&str] = &["dates", "numbers", "delimiter", "first", "as"];
+
+/// A column's name as `read` writes it: in quotes where [`quote`] writes
+/// them, or where it reads as one of `read`'s own words.
+pub(crate) fn read_name(name: &str) -> String {
+    if READ_WORDS
+        .iter()
+        .any(|word| word.eq_ignore_ascii_case(name))
+    {
+        quoted(name)
+    } else {
+        quote(name)
+    }
+}
+
+impl ReadChange {
+    /// As a command writes it, `name` for a column's.
+    pub(crate) fn written_as(&self, name: &str) -> String {
+        match self {
+            Self::Column { read, .. } => format!("{} as {}", read_name(name), read.word()),
+            Self::Dates(order) => format!("dates {} first", order.word()),
+            Self::Numbers(Some(numbers)) => format!("numbers decimal {}", numbers.word()),
+            Self::Numbers(None) => "numbers as found".into(),
+            Self::Delimiter(delimiter) => format!("delimiter {}", delimiter.word()),
+            Self::FirstRow(row) => format!("first row as {}", row.word()),
+            Self::AsFound => "as found".into(),
+        }
+    }
+
+    /// In words, `name` for a column's.
+    pub(crate) fn words_as(&self, name: &str) -> String {
+        match self {
+            Self::Column {
+                read: ColumnAs::Found,
+                ..
+            } => format!("{} as Tycho found it", quote(name)),
+            Self::Column { read, .. } => format!("{} as {}", quote(name), read.word()),
+            Self::Dates(order) => format!("dates {} first", order.word()),
+            Self::Numbers(Some(Numbers::DecimalComma)) => {
+                "numbers with a decimal comma (1.234,56)".into()
+            }
+            Self::Numbers(Some(Numbers::DecimalPoint)) => {
+                "numbers with a decimal point (1,234.56)".into()
+            }
+            Self::Numbers(None) => "numbers as Tycho found them".into(),
+            Self::Delimiter(delimiter) => format!("fields split at each {}", delimiter.word()),
+            Self::FirstRow(FirstRow::Names) => "the first row as the columns' names".into(),
+            Self::FirstRow(FirstRow::Data) => "the first row as data".into(),
+            Self::AsFound => "everything as Tycho found it".into(),
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Column { column, .. } => &column.text,
+            _ => "",
+        }
+    }
+}
+
+/// `read`'s line of its changes, each as written.
+pub(crate) fn read_line(changes: &[String]) -> String {
+    format!("read {}", changes.join(", "))
+}
+
+/// `read`'s words: "Read order_id as text and dates day first".
+pub(crate) fn read_words(changes: &[String]) -> String {
+    format!("Read {}", list(changes.iter().map(String::as_str), "and"))
 }
 
 /// A grouping's key as written: its column, and its period if written
@@ -297,6 +425,12 @@ impl Step {
             }
             Self::RowsAll => ROWS_ALL_WORDS.into(),
             Self::Duplicates(names) => format!("Find the repeated values of {}", spoken(names)),
+            Self::Read(changes) => read_words(
+                &changes
+                    .iter()
+                    .map(|change| change.words_as(change.name()))
+                    .collect::<Vec<_>>(),
+            ),
             Self::Undo => "Undo".into(),
         }
     }
@@ -374,6 +508,12 @@ impl Step {
             ),
             Self::RowsAll => "rows all".into(),
             Self::Duplicates(names) => format!("duplicates {}", listed(names)),
+            Self::Read(changes) => read_line(
+                &changes
+                    .iter()
+                    .map(|change| change.written_as(change.name()))
+                    .collect::<Vec<_>>(),
+            ),
             Self::Undo => "undo".into(),
         }
     }
@@ -786,6 +926,7 @@ fn parse_line(text: &str) -> Parsed {
         }
         Some("group") => group_step(text, rest).map_or_else(Parsed::Error, action),
         Some("rows") => rows_step(rest).map_or_else(Parsed::Error, action),
+        Some("read") => read_step(rest).map_or_else(Parsed::Error, action),
         Some(_) => {
             if rest.is_empty() {
                 action(Step::Undo)
@@ -1405,6 +1546,130 @@ fn rows_step(rest: &[Token]) -> Result<Step, String> {
     Ok(Step::Rows(values))
 }
 
+/// What `read` takes, said where a part of it doesn't read.
+const READ_TAKES: &str = "read takes a column as text, as numbers, or as found, or a setting (dates, numbers, delimiter, first row), several between commas: read order_id as text, dates day first.";
+
+/// `read`'s changes, one or more between commas.
+fn read_step(rest: &[Token]) -> Result<Step, String> {
+    let mut changes: Vec<ReadChange> = Vec::new();
+    for group in groups(rest) {
+        if group.words.is_empty() {
+            continue;
+        }
+        let change = read_change(&group.words)?;
+        // A column named twice is the plan's to say, once its names are
+        // matched to the file's: `Code` and `code` can be two columns.
+        let again = !matches!(change, ReadChange::Column { .. })
+            && changes
+                .iter()
+                .any(|had| std::mem::discriminant(had) == std::mem::discriminant(&change));
+        if again {
+            return Err(format!(
+                "read takes each setting once, and {} is there twice.",
+                match &change {
+                    ReadChange::Column { .. } => unreachable!("a column isn't a setting"),
+                    ReadChange::Dates(_) => "dates",
+                    ReadChange::Numbers(_) => "numbers",
+                    ReadChange::Delimiter(_) => "delimiter",
+                    ReadChange::FirstRow(_) => "first row",
+                    ReadChange::AsFound => "as found",
+                }
+            ));
+        }
+        changes.push(change);
+    }
+    if changes.is_empty() {
+        return Err(READ_TAKES.into());
+    }
+    read_alone(&changes)?;
+    Ok(Step::Read(changes))
+}
+
+/// `as found` drops every correction, so nothing is written beside it.
+fn read_alone(changes: &[ReadChange]) -> Result<(), String> {
+    if changes.len() > 1 && changes.contains(&ReadChange::AsFound) {
+        return Err(
+            "read as found drops every correction, so it's written alone: read as found.".into(),
+        );
+    }
+    Ok(())
+}
+
+/// One of `read`'s changes from its words, each with whether it was in
+/// quotes.
+fn read_change(words: &[(String, bool)]) -> Result<ReadChange, String> {
+    let bare: Vec<Option<String>> = words
+        .iter()
+        .map(|(word, quoted)| (!quoted).then(|| word.to_lowercase()))
+        .collect();
+    let bare: Vec<Option<&str>> = bare.iter().map(Option::as_deref).collect();
+    // A column: the words before `as text`, `as numbers`, or `as found`.
+    if let [names @ .., Some("as"), Some(last)] = bare.as_slice()
+        && !names.is_empty()
+        && let Some(read) = ColumnAs::read(last)
+        && !matches!(bare.as_slice(), [Some("numbers"), _, Some("found")])
+    {
+        let names = &words[..names.len()];
+        let column = match names {
+            [(text, quoted)] => Name::word(text.clone(), *quoted),
+            _ if names.iter().all(|(_, quoted)| !quoted) => Name {
+                text: names
+                    .iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                spaced: true,
+                quoted: false,
+            },
+            _ => {
+                return Err(
+                    "read takes one column before as; a name with a space goes in double quotes."
+                        .into(),
+                );
+            }
+        };
+        return Ok(ReadChange::Column { column, read });
+    }
+    match bare.as_slice() {
+        [Some("as"), Some("found")] => Ok(ReadChange::AsFound),
+        [Some("dates"), rest @ ..] => match rest {
+            [Some(order), Some("first")] if let Some(order) = DateOrder::read(order) => {
+                Ok(ReadChange::Dates(order))
+            }
+            _ => Err(
+                "read dates takes day first, month first, or year first: read dates day first."
+                    .into(),
+            ),
+        },
+        [Some("numbers"), rest @ ..] => match rest {
+            [Some("decimal"), Some(mark)] if let Some(numbers) = Numbers::read(mark) => {
+                Ok(ReadChange::Numbers(Some(numbers)))
+            }
+            [Some("as"), Some("found")] => Ok(ReadChange::Numbers(None)),
+            _ => Err(
+                "read numbers takes decimal comma (1.234,56), decimal point (1,234.56), or as found: read numbers decimal comma."
+                    .into(),
+            ),
+        },
+        [Some("delimiter"), rest @ ..] => match rest {
+            [Some(word)] if let Some(delimiter) = Delimiter::read(word) => {
+                Ok(ReadChange::Delimiter(delimiter))
+            }
+            _ => Err(
+                "read delimiter takes comma, semicolon, tab, or pipe: read delimiter semicolon."
+                    .into(),
+            ),
+        },
+        [Some("first"), rest @ ..] => match rest {
+            [Some("row"), Some("as"), Some(word)] if let Some(row) = FirstRow::read(word) => {
+                Ok(ReadChange::FirstRow(row))
+            }
+            _ => Err("read first row takes as data or as names: read first row as data.".into()),
+        },
+        _ => Err(READ_TAKES.into()),
+    }
+}
+
 /// `show all`'s one word, bare: a column named `all` is written in quotes.
 fn is_all(rest: &[Token]) -> bool {
     matches!(rest, [word] if !word.quoted && word.text.eq_ignore_ascii_case("all"))
@@ -1886,6 +2151,90 @@ fn json_step(
             Some(_) => Err("jump's \"row\" is a row's number.".into()),
             None => Err("jump needs a \"row\".".into()),
         },
+        Some("read") => {
+            const FORM: &str = r#"{"read": {"columns": [{"column": "order_id", "as": "text"}], "dates": "day first"}}, or {"read": "as found"}"#;
+            if let Value::String(all) = parts {
+                return if all.eq_ignore_ascii_case("as found") {
+                    Ok(Ok(Step::Read(vec![ReadChange::AsFound])))
+                } else {
+                    Err(format!("read takes its changes: {FORM}."))
+                };
+            }
+            let fields = fields(&["columns", "dates", "numbers", "delimiter", "first_row"])?;
+            let mut changes = Vec::new();
+            match fields.get("columns") {
+                None | Some(Value::Null) => {}
+                Some(Value::Array(columns)) => {
+                    for entry in columns {
+                        let read = match entry {
+                            Value::Object(entry)
+                                if entry.keys().all(|key| key == "column" || key == "as") =>
+                            {
+                                match (entry.get("column"), entry.get("as")) {
+                                    (Some(Value::String(name)), Some(Value::String(read))) => {
+                                        ColumnAs::read(read).map(|read| (name.clone(), read))
+                                    }
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        let Some((name, read)) = read else {
+                            return Err(format!(
+                                "read's \"columns\" each name a \"column\" and what it's read \"as\": \"text\", \"numbers\", or \"found\": {FORM}."
+                            ));
+                        };
+                        changes.push(ReadChange::Column {
+                            column: Name::bare(name),
+                            read,
+                        });
+                    }
+                }
+                Some(_) => return Err(format!("read's \"columns\" is a list: {FORM}.")),
+            }
+            let word = |key: &str| match fields.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(word)) => Ok(Some(word.trim().to_lowercase())),
+                Some(_) => Err(format!("read's \"{key}\" is a setting in quotes: {FORM}.")),
+            };
+            if let Some(dates) = word("dates")? {
+                let order = dates
+                    .strip_suffix(" first")
+                    .and_then(DateOrder::read)
+                    .ok_or(
+                        "read's \"dates\" is \"day first\", \"month first\", or \"year first\".",
+                    )?;
+                changes.push(ReadChange::Dates(order));
+            }
+            if let Some(numbers) = word("numbers")? {
+                let numbers = match numbers.as_str() {
+                    "as found" => None,
+                    other => Some(
+                        other
+                            .strip_prefix("decimal ")
+                            .and_then(Numbers::read)
+                            .ok_or(
+                                "read's \"numbers\" is \"decimal comma\", \"decimal point\", or \"as found\".",
+                            )?,
+                    ),
+                };
+                changes.push(ReadChange::Numbers(numbers));
+            }
+            if let Some(delimiter) = word("delimiter")? {
+                changes.push(ReadChange::Delimiter(Delimiter::read(&delimiter).ok_or(
+                    "read's \"delimiter\" is \"comma\", \"semicolon\", \"tab\", or \"pipe\".",
+                )?));
+            }
+            if let Some(row) = word("first_row")? {
+                changes.push(ReadChange::FirstRow(
+                    FirstRow::read(&row).ok_or("read's \"first_row\" is \"names\" or \"data\".")?,
+                ));
+            }
+            if changes.is_empty() {
+                return Err(format!("read takes its changes: {FORM}."));
+            }
+            Ok(Ok(Step::Read(changes)))
+        }
         Some(_) => match parts {
             Value::Null | Value::Bool(true) => Ok(Ok(Step::Undo)),
             Value::Object(fields) if fields.is_empty() => Ok(Ok(Step::Undo)),
@@ -2141,7 +2490,7 @@ mod tests {
         );
         assert_eq!(
             error("42"),
-            "Tycho has no command 42. It runs filter, sort, find, pin, unpin, hide, show, jump, clear, group, rows, undo, top, nulls, distinct, and duplicates."
+            "Tycho has no command 42. It runs filter, sort, find, pin, unpin, hide, show, jump, clear, group, rows, read, undo, top, nulls, distinct, and duplicates."
         );
         assert_eq!(
             error("hide"),
@@ -3238,6 +3587,256 @@ mod tests {
                 ])]
             ),
             other => panic!("{other:?}"),
+        }
+    }
+
+    fn read(changes: Vec<ReadChange>) -> Step {
+        Step::Read(changes)
+    }
+
+    fn column(name: &str, read: ColumnAs) -> ReadChange {
+        ReadChange::Column {
+            column: Name::bare(name),
+            read,
+        }
+    }
+
+    #[test]
+    fn read_takes_columns_and_settings_between_commas() {
+        assert_eq!(
+            typed("read order_id as text"),
+            read(vec![column("order_id", ColumnAs::Text)])
+        );
+        assert_eq!(
+            typed("read postal_code as numbers"),
+            read(vec![column("postal_code", ColumnAs::Numbers)])
+        );
+        assert_eq!(
+            typed("read launch_date as found"),
+            read(vec![column("launch_date", ColumnAs::Found)])
+        );
+        for (line, order) in [
+            ("read dates day first", DateOrder::Day),
+            ("read dates month first", DateOrder::Month),
+            ("READ Dates Year First", DateOrder::Year),
+        ] {
+            assert_eq!(typed(line), read(vec![ReadChange::Dates(order)]));
+        }
+        assert_eq!(
+            typed("read numbers decimal comma"),
+            read(vec![ReadChange::Numbers(Some(Numbers::DecimalComma))])
+        );
+        assert_eq!(
+            typed("read numbers decimal point"),
+            read(vec![ReadChange::Numbers(Some(Numbers::DecimalPoint))])
+        );
+        assert_eq!(
+            typed("read numbers as found"),
+            read(vec![ReadChange::Numbers(None)])
+        );
+        for delimiter in Delimiter::ALL {
+            assert_eq!(
+                typed(&format!("read delimiter {}", delimiter.word())),
+                read(vec![ReadChange::Delimiter(delimiter)])
+            );
+        }
+        assert_eq!(
+            typed("read first row as data"),
+            read(vec![ReadChange::FirstRow(FirstRow::Data)])
+        );
+        assert_eq!(
+            typed("read first row as names"),
+            read(vec![ReadChange::FirstRow(FirstRow::Names)])
+        );
+        assert_eq!(typed("read as found"), read(vec![ReadChange::AsFound]));
+        // Several, in the order written; a comma may touch its word.
+        let several = typed("read order_id as text,postal_code as numbers , dates day first");
+        assert_eq!(
+            several,
+            read(vec![
+                column("order_id", ColumnAs::Text),
+                column("postal_code", ColumnAs::Numbers),
+                ReadChange::Dates(DateOrder::Day),
+            ])
+        );
+        assert_eq!(
+            several.written(),
+            "read order_id as text, postal_code as numbers, dates day first"
+        );
+        assert_eq!(
+            several.words(),
+            "Read order_id as text, postal_code as numbers, and dates day first"
+        );
+        assert_eq!(
+            typed("read numbers decimal comma, delimiter semicolon, first row as data").words(),
+            "Read numbers with a decimal comma (1.234,56), fields split at each semicolon, and the first row as data"
+        );
+        assert_eq!(
+            typed("read as found").words(),
+            "Read everything as Tycho found it"
+        );
+        assert_eq!(typed("read x as found").words(), "Read x as Tycho found it");
+    }
+
+    #[test]
+    fn a_column_named_as_a_setting_is_a_column_before_as() {
+        // `dates as text` is the column `dates`; the setting takes an order.
+        assert_eq!(
+            typed("read dates as text"),
+            read(vec![column("dates", ColumnAs::Text)])
+        );
+        assert_eq!(
+            typed("read delimiter as numbers, first as text, text as text"),
+            read(vec![
+                column("delimiter", ColumnAs::Numbers),
+                column("first", ColumnAs::Text),
+                column("text", ColumnAs::Text),
+            ])
+        );
+        // `numbers as found` is the setting; the column is in quotes.
+        let quoted = typed(r#"read "numbers" as found"#);
+        assert_eq!(
+            quoted,
+            read(vec![ReadChange::Column {
+                column: Name::word("numbers", true),
+                read: ColumnAs::Found,
+            }])
+        );
+        assert_eq!(quoted.written(), r#"read "numbers" as found"#);
+        assert_eq!(
+            typed("read numbers as text").written(),
+            r#"read "numbers" as text"#
+        );
+        assert_eq!(
+            typed("read dates as text").written(),
+            r#"read "dates" as text"#
+        );
+        // A column named `as`, and bare words read as one name.
+        assert_eq!(
+            typed("read as as text"),
+            read(vec![column("as", ColumnAs::Text)])
+        );
+        match typed("read launch date as text") {
+            Step::Read(changes) => match &changes[0] {
+                ReadChange::Column { column, .. } => {
+                    assert_eq!((column.text.as_str(), column.spaced), ("launch date", true));
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            typed(r#"read "first row" as text"#).written(),
+            r#"read "first row" as text"#
+        );
+        // None of read's words joins the grammar's own: a column named
+        // one is bare elsewhere.
+        for name in [
+            "dates",
+            "numbers",
+            "delimiter",
+            "first",
+            "text",
+            "found",
+            "row",
+        ] {
+            assert_eq!(quote(name), name);
+        }
+        assert_eq!(quote("read"), "\"read\"");
+    }
+
+    #[test]
+    fn read_faults() {
+        assert!(error("read").starts_with("read takes a column as text"));
+        assert!(error("read order_id").starts_with("read takes a column as text"));
+        assert!(error("read order_id as dates").starts_with("read takes a column as text"));
+        assert!(error("read ,").starts_with("read takes a column as text"));
+        assert!(error("read dates").starts_with("read dates takes day first"));
+        assert!(error("read dates day").starts_with("read dates takes day first"));
+        assert!(error("read dates week first").starts_with("read dates takes day first"));
+        assert!(error("read numbers").starts_with("read numbers takes decimal comma"));
+        assert!(error("read numbers 1.234,56").starts_with("read numbers takes decimal comma"));
+        assert!(error("read delimiter").starts_with("read delimiter takes comma"));
+        assert!(error("read delimiter colon").starts_with("read delimiter takes comma"));
+        assert!(error("read first row").starts_with("read first row takes as data"));
+        assert!(error("read first row as text x").starts_with("read first row takes"));
+        assert_eq!(
+            error("read as found, dates day first"),
+            "read as found drops every correction, so it's written alone: read as found."
+        );
+        assert_eq!(
+            error("read dates day first, dates month first"),
+            "read takes each setting once, and dates is there twice."
+        );
+        // Two names alike but for their case may be two columns: the plan
+        // says a column named twice.
+        assert_eq!(
+            typed("read a as text, A as numbers"),
+            read(vec![
+                column("a", ColumnAs::Text),
+                column("A", ColumnAs::Numbers)
+            ])
+        );
+        assert!(error(r#"read "a" b as text"#).starts_with("read takes one column before as"));
+    }
+
+    #[test]
+    fn read_as_json() {
+        let json = |text: &str| match parse(text) {
+            Parsed::Action { steps, form } if steps.len() == 1 => {
+                assert_eq!(form, Form::Json);
+                steps.into_iter().next().unwrap()
+            }
+            other => panic!("{text:?} read as {other:?}"),
+        };
+        assert_eq!(json(r#"{"read": "as found"}"#), typed("read as found"));
+        assert_eq!(
+            json(
+                r#"{"read": {"columns": [{"column": "order_id", "as": "text"}, {"column": "zip", "as": "numbers"}, {"column": "d", "as": "found"}]}}"#
+            ),
+            typed("read order_id as text, zip as numbers, d as found")
+        );
+        assert_eq!(
+            json(
+                r#"{"read": {"dates": "day first", "numbers": "decimal comma", "delimiter": "semicolon", "first_row": "data"}}"#
+            ),
+            typed(
+                "read dates day first, numbers decimal comma, delimiter semicolon, first row as data"
+            )
+        );
+        assert_eq!(
+            json(r#"{"read": {"numbers": "As Found", "dates": null}}"#),
+            typed("read numbers as found")
+        );
+        for (text, starts) in [
+            (r#"{"read": {}}"#, "read takes its changes"),
+            (r#"{"read": "everything"}"#, "read takes its changes"),
+            (r#"{"read": {"quote": "'"}}"#, "read has no part \"quote\""),
+            (
+                r#"{"read": {"columns": "order_id"}}"#,
+                "read's \"columns\" is a list",
+            ),
+            (
+                r#"{"read": {"columns": [{"column": "a", "as": "dates"}]}}"#,
+                "read's \"columns\" each name",
+            ),
+            (
+                r#"{"read": {"columns": [{"column": "a"}]}}"#,
+                "read's \"columns\" each name",
+            ),
+            (r#"{"read": {"dates": "day"}}"#, "read's \"dates\" is"),
+            (r#"{"read": {"dates": 1}}"#, "read's \"dates\" is a setting"),
+            (
+                r#"{"read": {"numbers": "1.234,56"}}"#,
+                "read's \"numbers\" is",
+            ),
+            (r#"{"read": {"delimiter": ";"}}"#, "read's \"delimiter\" is"),
+            (
+                r#"{"read": {"first_row": "header"}}"#,
+                "read's \"first_row\" is",
+            ),
+        ] {
+            assert!(error(text).starts_with(starts), "{text}: {}", error(text));
         }
     }
 }

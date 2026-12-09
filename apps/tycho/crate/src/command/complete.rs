@@ -260,6 +260,7 @@ fn part_at(
             (Part::Column, span, items)
         }
         "group" => group_part(text, rest, caret, catalog),
+        "read" => read_part(text, rest, caret, catalog),
         "rows" => {
             let at = rest
                 .iter()
@@ -885,6 +886,155 @@ fn clear_part(
     }
 }
 
+/// `read`'s parts, each change between commas: a setting's word or one of
+/// the file's columns, then the words that follow it. The settings come
+/// first, then the columns (the sniffer's, which are the file's in every
+/// view).
+fn read_part(
+    text: &str,
+    rest: &[Token],
+    caret: usize,
+    catalog: Option<&Catalog>,
+) -> (Part, std::ops::Range<usize>, Vec<Item>) {
+    // The change the caret is in starts after the last comma before it.
+    let mut start = rest.first().map_or(caret, |first| first.start.min(caret));
+    let mut commas = 0;
+    for token in rest.iter().filter(|token| !token.quoted) {
+        for (at, _) in token.text.match_indices(',') {
+            commas += 1;
+            if token.start + at < caret {
+                start = token.start + at + 1;
+            }
+        }
+    }
+    let before = tokenize(&text[start..caret]);
+    let typing = before
+        .last()
+        .is_some_and(|last| start + last.end == caret && (last.quoted || !last.text.is_empty()));
+    // A name begun in quotes is a column's, never a setting's word.
+    let quoted = typing && before.last().is_some_and(|last| last.quoted);
+    let (words, typed, from) = match before.split_last() {
+        Some((last, words)) if typing => (words, last.text.clone(), start + last.start),
+        _ => (before.as_slice(), String::new(), caret),
+    };
+    // To the end of the word the caret is in.
+    let to = caret
+        + text[caret..]
+            .find(|c: char| c.is_whitespace() || c == ',')
+            .unwrap_or(text.len() - caret);
+    let span = from..to;
+    let typed = typed.to_lowercase();
+    let bare: Vec<Option<String>> = words
+        .iter()
+        .map(|word| (!word.quoted).then(|| word.text.to_lowercase()))
+        .collect();
+    let bare: Vec<Option<&str>> = bare.iter().map(Option::as_deref).collect();
+    let word = |text: &str, detail: &str| Item::word(text, detail, false);
+    let (part, mut items) = match bare.as_slice() {
+        [] => {
+            let mut items = vec![
+                Item::word("dates", "Day, month, or year first", true),
+                Item::word("numbers", "1,234.56 or 1.234,56", true),
+                Item::word("delimiter", "Comma, semicolon, tab, or pipe", true),
+                Item::word("first row as", "Names or data", true),
+            ];
+            // Alone on its line.
+            if commas == 0 {
+                items.push(word("as found", "Drop every correction"));
+            }
+            items.retain(|item| !quoted && item.text.starts_with(&typed));
+            if let Some(reading) = catalog.and_then(|catalog| catalog.reading.as_ref()) {
+                let starts = reading
+                    .sniffed
+                    .iter()
+                    .filter(|info| info.name.to_lowercase().starts_with(&typed));
+                let holds = reading.sniffed.iter().filter(|info| {
+                    let name = info.name.to_lowercase();
+                    !name.starts_with(&typed) && name.contains(&typed)
+                });
+                items.extend(starts.chain(holds).take(MOST).map(|info| Item {
+                    text: super::read_name(&info.name),
+                    label: info.name.clone(),
+                    detail: info.data_type.clone(),
+                    later: false,
+                    kind: Some(kind(info)),
+                    space: true,
+                }));
+            }
+            return (Part::Column, span, items);
+        }
+        [Some("dates")] => (
+            Part::Value,
+            vec![
+                word("day first", "03/10/2026 is 3 October"),
+                word("month first", "03/10/2026 is 10 March"),
+                word("year first", "2026/10/03 is 3 October"),
+            ],
+        ),
+        [Some("dates"), Some("day" | "month" | "year")] => (Part::Value, vec![word("first", "")]),
+        [Some("numbers")] => (
+            Part::Value,
+            vec![
+                word("decimal comma", "1.234,56"),
+                word("decimal point", "1,234.56"),
+                word("as found", "As Tycho found them"),
+            ],
+        ),
+        [Some("numbers"), Some("decimal")] => (
+            Part::Value,
+            vec![word("comma", "1.234,56"), word("point", "1,234.56")],
+        ),
+        [Some("delimiter")] => (
+            Part::Value,
+            crate::read::Delimiter::ALL
+                .into_iter()
+                .map(|delimiter| word(delimiter.word(), ""))
+                .collect(),
+        ),
+        [Some("first")] => (
+            Part::Value,
+            vec![
+                word("row as data", "The columns are column0, column1, …"),
+                word("row as names", "The first row names the columns"),
+            ],
+        ),
+        [Some("first"), Some("row")] => {
+            (Part::Value, vec![word("as data", ""), word("as names", "")])
+        }
+        [Some("first"), Some("row"), Some("as")] => {
+            (Part::Value, vec![word("data", ""), word("names", "")])
+        }
+        [Some("as")] | [Some("numbers"), Some("as")] => (Part::Value, vec![word("found", "")]),
+        // A change with all its words: nothing more, until a comma.
+        [Some("dates"), Some(_), Some("first")]
+        | [Some("numbers"), Some("decimal"), Some(_)]
+        | [Some("numbers" | "as"), Some("found")]
+        | [Some("numbers"), Some("as"), Some("found")]
+        | [Some("delimiter"), Some(_)]
+        | [Some("first"), Some("row"), Some("as"), Some(_)]
+        | [_, .., Some("as"), Some("text" | "numbers" | "found")] => (Part::None, Vec::new()),
+        // A column, then what it's read as.
+        [.., Some("as")] => (
+            Part::Value,
+            vec![
+                word("text", "Its values as the file writes them"),
+                word("numbers", "A column kept as text, as numbers"),
+                word("found", "As Tycho found it"),
+            ],
+        ),
+        _ => (
+            Part::Value,
+            vec![
+                word("as text", "Its values as the file writes them"),
+                word("as numbers", "A column kept as text, as numbers"),
+                word("as found", "As Tycho found it"),
+            ],
+        ),
+    };
+    items.retain(|item| item.text.starts_with(&typed));
+    (part, span, items)
+}
+
 /// What's typed of the part from `start` to the caret, a quote opening it
 /// taken off.
 fn typed_part(text: &str, start: usize, caret: usize) -> String {
@@ -1094,6 +1244,7 @@ fn slots(text: &str, part: Part, preview: &Preview) -> Vec<Slot> {
         "find" => (&["text"], vec![all]),
         "undo" => (&[], Vec::new()),
         "rows" => (&["values"], vec![all]),
+        "read" => (&["changes"], vec![all]),
         "group" => {
             let at = rest
                 .iter()
@@ -1159,6 +1310,7 @@ fn slots(text: &str, part: Part, preview: &Preview) -> Vec<Slot> {
     };
     let whole = preview.kind == "command";
     let now = match part {
+        Part::Column | Part::Value if names == ["changes"] => Some(0),
         Part::Column => names.iter().position(|name| name.starts_with("column")),
         Part::Row | Part::Clear | Part::Text | Part::Period => Some(0),
         Part::Value if names == ["values"] => Some(0),
@@ -1243,6 +1395,7 @@ mod tests {
                 kind: SourceKind::Parquet,
                 name: "quakes.parquet".into(),
                 rows: 25_000,
+                read: None,
             },
             &file,
         );
@@ -1253,6 +1406,7 @@ mod tests {
             lines: Default::default(),
             spans: Default::default(),
             building: None,
+            reading: None,
         }
     }
 
@@ -1428,6 +1582,7 @@ mod tests {
                 "clear",
                 "group",
                 "rows",
+                "read",
                 "undo",
                 "top",
                 "nulls",
@@ -1626,6 +1781,7 @@ mod tests {
                     kind: SourceKind::Parquet,
                     name: "gcat.parquet".into(),
                     rows: 10,
+                    read: None,
                 },
                 &file,
             ),
@@ -1633,6 +1789,7 @@ mod tests {
             lines: Default::default(),
             spans: Default::default(),
             building: None,
+            reading: None,
         };
         let at = |text: &str| complete(text, text.encode_utf16().count(), Some(&catalog));
         assert_eq!(
@@ -1670,6 +1827,7 @@ mod tests {
             lines: Default::default(),
             spans: Default::default(),
             building: None,
+            reading: None,
         };
         let refused = complete("sort ", 5, Some(&large));
         assert!(refused.items.is_empty());
@@ -1968,5 +2126,166 @@ mod tests {
             at_end("filter magType not in mb, ").part,
             at_end("filter magType in mb, ").part
         );
+    }
+
+    /// A CSV's catalog, its reading's columns the file's.
+    fn csv() -> Catalog {
+        let mut catalog = catalog();
+        let sniffed = vec![
+            ColumnInfo::new("order_id", "BIGINT"),
+            ColumnInfo::new("dates", "VARCHAR"),
+            ColumnInfo::new("ordered", "DATE"),
+        ];
+        catalog.view = Controller::of_file(
+            SourceView {
+                kind: SourceKind::Csv,
+                name: "orders.csv".into(),
+                rows: 10,
+                read: None,
+            },
+            &sniffed,
+        );
+        catalog.reading = Some(plan::ReadFacts {
+            sniffed,
+            stopped: false,
+        });
+        catalog
+    }
+
+    #[test]
+    fn read_completes_its_settings_then_the_files_columns() {
+        let catalog = csv();
+        let at = |text: &str| complete(text, text.encode_utf16().count(), Some(&catalog));
+        let texts = |completion: &Completion| -> Vec<String> {
+            completion
+                .items
+                .iter()
+                .map(|item| item.text.clone())
+                .collect()
+        };
+        // The verb, a space after it.
+        let verb = at("rea");
+        assert_eq!(labels(&verb), ["read"]);
+        assert!(verb.items[0].space);
+        // The settings, then the columns, a column named as a setting in
+        // quotes; a part follows each but `as found`.
+        let start = at("read ");
+        assert_eq!(start.part, Part::Column);
+        assert_eq!(
+            texts(&start),
+            [
+                "dates",
+                "numbers",
+                "delimiter",
+                "first row as",
+                "as found",
+                "order_id",
+                "\"dates\"",
+                "ordered"
+            ]
+        );
+        assert!(
+            start
+                .items
+                .iter()
+                .all(|item| item.space == (item.text != "as found"))
+        );
+        assert_eq!(start.items[5].kind, Some("number"));
+        let typed = at("read d");
+        assert_eq!(
+            texts(&typed),
+            ["dates", "delimiter", "\"dates\"", "order_id", "ordered"]
+        );
+        assert_eq!((typed.from, typed.to), (5, 6));
+        // Each setting's words.
+        assert_eq!(
+            texts(&at("read dates ")),
+            ["day first", "month first", "year first"]
+        );
+        assert_eq!(texts(&at("read dates m")), ["month first"]);
+        assert_eq!(texts(&at("read dates month ")), ["first"]);
+        assert_eq!(
+            texts(&at("read numbers ")),
+            ["decimal comma", "decimal point", "as found"]
+        );
+        assert_eq!(texts(&at("read numbers decimal ")), ["comma", "point"]);
+        assert_eq!(texts(&at("read numbers as ")), ["found"]);
+        assert_eq!(
+            texts(&at("read delimiter ")),
+            ["comma", "semicolon", "tab", "pipe"]
+        );
+        assert_eq!(texts(&at("read first ")), ["row as data", "row as names"]);
+        assert_eq!(texts(&at("read first row as ")), ["data", "names"]);
+        // A column, then what it's read as.
+        let after = at("read order_id ");
+        assert_eq!(after.part, Part::Value);
+        assert_eq!(texts(&after), ["as text", "as numbers", "as found"]);
+        assert_eq!(
+            texts(&at("read order_id as ")),
+            ["text", "numbers", "found"]
+        );
+        assert_eq!(texts(&at("read order_id as n")), ["numbers"]);
+        // A change with all its words takes nothing more.
+        for whole in [
+            "read dates day first ",
+            "read numbers decimal comma ",
+            "read numbers as found ",
+            "read delimiter semicolon ",
+            "read first row as data ",
+            "read as found ",
+            "read order_id as text ",
+            "read launch date as numbers ",
+        ] {
+            assert_eq!(texts(&at(whole)), [] as [&str; 0], "{whole}");
+        }
+        // A name begun in quotes is a column's: no setting is offered.
+        assert_eq!(texts(&at("read \"da")), ["\"dates\""]);
+        // After a comma: another change, `as found` no longer offered.
+        let second = at("read order_id as text, ");
+        assert_eq!(
+            texts(&second),
+            [
+                "dates",
+                "numbers",
+                "delimiter",
+                "first row as",
+                "order_id",
+                "\"dates\"",
+                "ordered"
+            ]
+        );
+        assert_eq!(
+            texts(&at("read order_id as text,or")),
+            ["order_id", "ordered"]
+        );
+        assert_eq!(texts(&at("read order_id as text, dates ")).len(), 3);
+        // What Enter would do.
+        let whole = at("read order_id as text");
+        assert_eq!(whole.preview.kind, "command");
+        assert_eq!(whole.preview.steps, ["Read order_id as text"]);
+        assert_eq!(
+            whole.preview.json.as_deref(),
+            Some(r#"{"read":{"columns":[{"column":"order_id","as":"text"}]}}"#)
+        );
+        assert_eq!(
+            whole
+                .slots
+                .iter()
+                .map(|slot| (slot.text.as_str(), slot.state))
+                .collect::<Vec<_>>(),
+            [("read", "done"), ("order_id as text", "done")]
+        );
+        assert_eq!(
+            at("read ")
+                .slots
+                .iter()
+                .map(|slot| (slot.text.as_str(), slot.state))
+                .collect::<Vec<_>>(),
+            [("read", "done"), ("changes", "now")]
+        );
+        // A Parquet file: said.
+        let parquet = verdict("read id as text", Some(&super::tests::catalog()));
+        assert_eq!(parquet.kind, "refused");
+        assert!(parquet.text.unwrap().contains("is a Parquet file"));
     }
 }

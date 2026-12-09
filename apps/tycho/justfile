@@ -94,6 +94,15 @@ group-check: data-deps
 summary-check: data-deps
     cd {{root}} && TYCHO_GROUP_FILE={{app_dir}}/data/gcat.parquet node {{app_dir}}/data/summary-check.ts
 
+# How a CSV is read, on native DuckDB: the test files in
+# data/fixtures-src/read/ read as the crate reads a CSV (its sniff with the
+# visitor's corrections, its options, its guarded chunks; the crate's side,
+# `crate/src/read/check.rs`, run by data/read-check.ts until it asks for
+# nothing) against values written by hand, and the guard's cast against
+# read_csv's own read of each numbers' setting.
+read-check: data-deps
+    cd {{root}} && node {{app_dir}}/data/read-check.ts
+
 # Install drop-files' dependencies (native DuckDB, tens of MB).
 data-deps:
     npm install --prefix {{app_dir}}/data --no-audit --no-fund --silent

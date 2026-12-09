@@ -1250,6 +1250,7 @@ mod tests {
                 kind: SourceKind::Csv,
                 name: "quakes.csv".into(),
                 rows: 1_204,
+                read: None,
             },
             &[
                 ColumnInfo::new("time", "TIMESTAMP"),

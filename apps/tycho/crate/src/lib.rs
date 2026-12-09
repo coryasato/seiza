@@ -20,6 +20,7 @@ pub mod panel;
 pub mod peak;
 pub mod preview;
 pub mod profile;
+pub mod read;
 pub mod recovery;
 pub mod row;
 pub mod rows;

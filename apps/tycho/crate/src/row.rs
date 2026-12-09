@@ -171,6 +171,7 @@ mod tests {
                 kind: SourceKind::Parquet,
                 name: "launches.parquet".into(),
                 rows: 3,
+                read: None,
             },
             &file,
         )

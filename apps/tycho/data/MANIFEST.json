@@ -299,6 +299,11 @@
     "sha256": "022693137275c2f9b23df5e097b00c52a7b29fbdaad49ba474a7ab67a9eaa5df",
     "source": "written by hand: one edge of a value that starts with a zero in each column"
   },
+  "fixtures-src/read/zeros-later.csv": {
+    "bytes": 91,
+    "sha256": "7f3c2681101a6b512d8148859e2a65336610dce1d37554befaa1626da5c6b405",
+    "source": "written by hand: zeros.csv's later chunk, no header: a ZIP code with a leading zero, and zeros in a column its first chunk read as a number"
+  },
   "fixtures-src/read/zeros.csv": {
     "bytes": 353,
     "sha256": "15563477186d335b1df172a05511f805a39b89a885a88b57f5afde19d06eff9c",

@@ -1195,6 +1195,7 @@ impl Workbench {
                                     },
                                     name: summary.name.clone(),
                                     rows: summary.rows,
+                                    read: None,
                                 },
                                 &summary.columns,
                             );
@@ -1313,8 +1314,14 @@ impl Workbench {
             let (stop, name) = (stop.clone(), name.clone());
             cx.spawn_in(window, async move |this, cx| {
                 let first = async {
-                    let mut ingest =
-                        Ingest::start(engine.clone(), file, open, stop.clone()).await?;
+                    let mut ingest = Ingest::start(
+                        engine.clone(),
+                        file,
+                        open,
+                        stop.clone(),
+                        crate::read::Corrections::default(),
+                    )
+                    .await?;
                     if stop.stopped() {
                         return Err(EngineError::Cancelled);
                     }
@@ -1427,6 +1434,7 @@ impl Workbench {
                 kind: SourceKind::Csv,
                 name: summary.name.clone(),
                 rows: summary.rows,
+                read: None,
             },
             &summary.columns,
         );
@@ -2911,6 +2919,7 @@ impl Workbench {
             lines: self.profiling.lines(view.columns()),
             spans: self.profiling.spans(),
             building: self.rows_wait(),
+            reading: None,
         })
     }
 
@@ -3112,6 +3121,12 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A `read` is checked only against a reading the catalog gives,
+        // and the workbench gives none until it carries a read out.
+        if plan.reads.is_some() {
+            crate::targets::unexpected("a read planned with no reading in the catalog");
+            return;
+        }
         // A step that opens a view is the action's last: the steps before
         // it change the view it's taken in, then it opens its own.
         if let Some(opening) = plan.opens.take() {

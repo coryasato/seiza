@@ -1252,7 +1252,13 @@ async fn read_again(
         });
         cx.notify();
     });
-    let started = Ingest::start(engine, file, open, stop.clone());
+    let started = Ingest::start(
+        engine,
+        file,
+        open,
+        stop.clone(),
+        crate::read::Corrections::default(),
+    );
     crate::targets::gate("open-file:sent");
     let mut ingest = started.await.map_err(|error| error.to_string())?;
     let mut chunks = Chunks::new(ingest.row_column());

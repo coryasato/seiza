@@ -199,6 +199,11 @@ pub struct SourceView {
     /// The file's name, as the visitor's device or the sample named it.
     pub name: String,
     pub rows: u64,
+    /// A CSV's corrections to how it's read, the visitor's alone, never
+    /// the sniffer's answer: a state with none, or written before there
+    /// were any, reads the file as the sniffer finds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<crate::read::Corrections>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1357,6 +1362,17 @@ impl Controller {
         self.source.rows
     }
 
+    /// What the rows come from.
+    pub fn source(&self) -> &SourceView {
+        &self.source
+    }
+
+    /// The corrections its file is read with, as a `read` step leaves
+    /// them: none stored where there are none.
+    pub fn set_read(&mut self, corrections: crate::read::Corrections) {
+        self.source.read = corrections.stored();
+    }
+
     /// The source holds `rows` rows now (a CSV loading).
     pub fn set_rows(&mut self, rows: u64) {
         self.source.rows = rows;
@@ -1455,6 +1471,7 @@ mod tests {
             kind: SourceKind::Csv,
             name: "launches.csv".into(),
             rows: 71_413,
+            read: None,
         }
     }
 
@@ -2087,6 +2104,7 @@ mod tests {
             lines: Default::default(),
             spans: Default::default(),
             building: None,
+            reading: None,
         };
         let plan = plan(&steps, &catalog).unwrap();
         let columns = !catalog.view.same_columns(&plan.view);

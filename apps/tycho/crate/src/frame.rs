@@ -1735,6 +1735,7 @@ mod tests {
                 kind: crate::view::SourceKind::Parquet,
                 name: "gcat.parquet".into(),
                 rows: 71_431,
+                read: None,
             },
             &[
                 ColumnInfo::new("mass_kg", "DOUBLE"),
@@ -1769,6 +1770,7 @@ mod tests {
             lines: Default::default(),
             spans: Default::default(),
             building: None,
+            reading: None,
         };
         plan(&steps, &catalog)
             .unwrap_or_else(|why| panic!("{line}: {why:?}"))

@@ -55,10 +55,12 @@ pub fn chunk_file(open: u64, index: u64) -> String {
 
 /// How the file is written, read with `sniff_csv` from its first chunk, and
 /// its columns. One row per column; the dialect repeats on every row.
-pub fn sniff_sql(file: &str) -> String {
+/// `options` are the visitor's corrections, each after a comma
+/// (`crate::read::Corrections::sniff_options`): none asks the sniffer alone.
+pub fn sniff_sql(file: &str, options: &str) -> String {
     format!(
         "SELECT Delimiter, Quote, Escape, NewLineDelimiter, Comment, SkipRows, HasHeader, \
-         DateFormat, TimestampFormat, unnest(Columns, recursive := true) FROM sniff_csv({})",
+         DateFormat, TimestampFormat, unnest(Columns, recursive := true) FROM sniff_csv({}{options})",
         string_literal(file)
     )
 }
@@ -67,13 +69,25 @@ pub fn sniff_sql(file: &str) -> String {
 /// With `numbered`, each row also gets its place in the chunk as
 /// [`NUMBER_COLUMN`] (see [`row_column`]).
 pub fn create_sql(table: &str, file: &str, options: &str, numbered: bool) -> String {
+    create_selecting_sql(table, file, options, numbered, "*")
+}
+
+/// [`create_sql`] with `star` for its columns: `*`, or the guard's `*
+/// REPLACE (…)` (`crate::read::Reading::create_sql`).
+pub fn create_selecting_sql(
+    table: &str,
+    file: &str,
+    options: &str,
+    numbered: bool,
+    star: &str,
+) -> String {
     let number = if numbered {
         format!("row_number() OVER () - 1 AS {NUMBER_COLUMN}, ")
     } else {
         String::new()
     };
     format!(
-        "CREATE TABLE {table} AS SELECT {number}* FROM read_csv({}, {options})",
+        "CREATE TABLE {table} AS SELECT {number}{star} FROM read_csv({}, {options})",
         string_literal(file)
     )
 }
@@ -113,6 +127,10 @@ pub struct Dialect {
     pub header: bool,
     pub date_format: Option<String>,
     pub timestamp_format: Option<String>,
+    /// The numbers' marks, where the visitor set them: never the sniffer's
+    /// (`crate::read::Reading::new`).
+    pub decimal_separator: Option<char>,
+    pub thousands: Option<char>,
 }
 
 impl Default for Dialect {
@@ -128,6 +146,8 @@ impl Default for Dialect {
             header: true,
             date_format: None,
             timestamp_format: None,
+            decimal_separator: None,
+            thousands: None,
         }
     }
 }
@@ -191,6 +211,8 @@ impl Dialect {
             header,
             date_format: optional("DateFormat")?,
             timestamp_format: optional("TimestampFormat")?,
+            decimal_separator: None,
+            thousands: None,
         };
         let (name, data_type) = (at("name")?, at("type")?);
         let columns = (0..result.num_rows())
@@ -239,6 +261,14 @@ impl Dialect {
         ] {
             if let Some(value) = value {
                 options.push_str(&format!(", {option} = {}", string_literal(value)));
+            }
+        }
+        for (option, mark) in [
+            ("decimal_separator", self.decimal_separator),
+            ("thousands", self.thousands),
+        ] {
+            if let Some(mark) = mark {
+                options.push_str(&format!(", {option} = '{mark}'"));
             }
         }
         let columns: Vec<String> = columns
@@ -649,6 +679,7 @@ mod web {
     use std::rc::Rc;
 
     use super::*;
+    use crate::read::{Corrections, Reading};
     use seiza::marks::now;
     use seiza_duckdb::{Engine, EngineError, FileSource, RequestId};
 
@@ -732,7 +763,9 @@ mod web {
         engine: Engine,
         file: web_sys::File,
         open: u64,
-        dialect: Dialect,
+        reading: Reading,
+        /// The columns as the next chunk reads them: the reading's, widened
+        /// since.
         columns: Vec<ColumnInfo>,
         /// Where the next chunk starts, and where it ends once found (the
         /// next chunk's end is found while DuckDB reads the current one).
@@ -748,15 +781,21 @@ mod web {
     }
 
     impl Ingest {
-        /// Finds the first chunk, reads the dialect and columns from it, and
-        /// sets up the tables' schema. [`Ingest::next`] then makes chunk 0.
+        /// Finds the first chunk, reads the dialect and columns from it as
+        /// `corrections` ask (the sniffer asked again with them, the dates'
+        /// order as each candidate format, then the type each column read
+        /// as numbers takes), and sets up the tables' schema.
+        /// [`Ingest::next`] then makes chunk 0.
         pub async fn start(
             engine: Engine,
             file: web_sys::File,
             open: u64,
             stop: Stop,
+            corrections: Corrections,
         ) -> Result<Self, EngineError> {
             let failed = |error: String| EngineError::Engine(error);
+            let unread =
+                |error: String| EngineError::Engine(format!("couldn't read it as CSV: {error}"));
             let rfc4180 = Dialect::default().records();
             let end = record_end(&file, 0.0, Sizer::FIRST as f64, rfc4180)
                 .await
@@ -765,16 +804,33 @@ mod web {
             engine
                 .register_file(&name, FileSource::File(slice(&file, 0.0, end, &name)?))
                 .await?;
-            let sniff = stop.send(&engine, &sniff_sql(&name))?.await;
-            let (dialect, columns) = Dialect::from_sniff(&sniff?).map_err(|error| {
-                EngineError::Engine(format!("couldn't read it as CSV: {error}"))
-            })?;
-            // Another quote, escape, or line end may end the first record
-            // elsewhere: cut the chunk again with the dialect it has.
-            let end = if dialect.records() == rfc4180 {
+            let sniff = stop
+                .send(&engine, &corrections.sniff_sql(&name, None))?
+                .await;
+            let (mut dialect, mut columns) = Dialect::from_sniff(&sniff?).map_err(unread)?;
+            if let Some(order) = corrections.dates {
+                let mut answers = Vec::new();
+                for formats in crate::read::date_candidates(&dialect, order) {
+                    let sniff = stop
+                        .send(&engine, &corrections.sniff_sql(&name, Some(&formats)))?
+                        .await;
+                    answers.push(Dialect::from_sniff(&sniff?).map_err(unread)?);
+                }
+                let columns_of: Vec<Vec<ColumnInfo>> =
+                    answers.iter().map(|(_, columns)| columns.clone()).collect();
+                let best = crate::read::best(&columns_of);
+                if let Some(answer) = answers.into_iter().nth(best) {
+                    (dialect, columns) = answer;
+                }
+            }
+            let mut reading = Reading::new(corrections, dialect, columns);
+            // Another quote, escape, delimiter, or line end may end the
+            // first record elsewhere: cut the chunk again with the dialect
+            // it has.
+            let end = if reading.dialect.records() == rfc4180 {
                 end
             } else {
-                let end = record_end(&file, 0.0, Sizer::FIRST as f64, dialect.records())
+                let end = record_end(&file, 0.0, Sizer::FIRST as f64, reading.dialect.records())
                     .await
                     .map_err(failed)?;
                 name = crate::engine::path(&format!("file-{open}-0b.csv"));
@@ -784,13 +840,18 @@ mod web {
                     .await?;
                 end
             };
+            if let Some(sql) = reading.numbers_sql(&name) {
+                let answer = stop.send(&engine, &sql)?.await?;
+                reading.take_numbers(&answer).map_err(failed)?;
+            }
             stop.send(&engine, &schema_sql(open))?.await?;
+            let columns = reading.columns();
             let row = row_column(&columns);
             Ok(Self {
                 engine,
                 file,
                 open,
-                dialect,
+                reading,
                 columns,
                 start: 0.0,
                 end: Some(end),
@@ -800,6 +861,12 @@ mod web {
                 row,
                 stop,
             })
+        }
+
+        /// How the file is read: the corrections asked, and the sniffer's
+        /// answer with them.
+        pub fn reading(&self) -> &Reading {
+            &self.reading
         }
 
         pub fn columns(&self) -> &[ColumnInfo] {
@@ -849,7 +916,7 @@ mod web {
             let mut widened = Vec::new();
             let numbered = self.row == NUMBER_COLUMN;
             loop {
-                let options = self.dialect.read_options(&self.columns, index == 0);
+                let options = self.reading.read_options(&self.columns, index == 0);
                 let sent = now();
                 let result = self
                     .stop
@@ -909,7 +976,7 @@ mod web {
 
         async fn find_end(&self, start: f64) -> Result<f64, String> {
             let target = start + self.sizer.next() as f64;
-            record_end(&self.file, start, target, self.dialect.records()).await
+            record_end(&self.file, start, target, self.reading.dialect.records()).await
         }
 
         /// Makes `name` VARCHAR from the next chunk on. `None` if it's
@@ -1312,6 +1379,10 @@ mod tests {
         assert_eq!(chunk_file(3, 12), "tycho/file-3-12.csv");
         assert_eq!(schema_sql(3), "CREATE SCHEMA IF NOT EXISTS tycho_csv.f3");
         assert_eq!(drop_sql(3), "DROP SCHEMA IF EXISTS tycho_csv.f3 CASCADE");
-        assert!(sniff_sql("file-3-0.csv").ends_with("FROM sniff_csv('file-3-0.csv')"));
+        assert!(sniff_sql("file-3-0.csv", "").ends_with("FROM sniff_csv('file-3-0.csv')"));
+        assert!(
+            sniff_sql("file-3-0.csv", ", delim = ';'")
+                .ends_with("FROM sniff_csv('file-3-0.csv', delim = ';')")
+        );
     }
 }

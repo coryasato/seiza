@@ -9,12 +9,14 @@ use std::fmt;
 use seiza_duckdb::sql::ColumnInfo;
 
 use super::{
-    Clear, Given, Name, RowValue, Step, cell_words, group_line, group_words, list, quote,
-    rows_words, value_written, values_written,
+    Clear, ColumnAs, Given, Name, ReadChange, RowValue, Step, cell_words, group_line, group_words,
+    list, quote, read_line, read_name, read_words, rows_words, value_written, values_written,
 };
 use crate::dataset::format_count;
 use crate::filter::{Arity, Filter, FilterRefused, Filters, Kind, Op, Values};
 use crate::group::{Across, Cell, Grouping, Key, Shown, Summary};
+use crate::read::Corrections;
+use crate::view::SourceKind;
 use crate::view::{Controller, HideRefused, Of, PinRefused};
 
 /// What an action is checked against: the open file's view, and whether
@@ -33,6 +35,20 @@ pub struct Catalog {
     /// grouping's groups, "Show all rows"), or never made (a grouping out
     /// of memory).
     pub building: Option<String>,
+    /// How the open CSV is read, for `read`: none for a file that isn't
+    /// one.
+    pub reading: Option<ReadFacts>,
+}
+
+/// What `read` is checked against, of the open CSV's reading
+/// (`crate::read::Reading`); its corrections are the view's source's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadFacts {
+    /// The sniffer's columns, before a column's type is written over them.
+    pub sniffed: Vec<ColumnInfo>,
+    /// The last read was stopped, or stopped itself, part way: the same
+    /// reading asked again reads the rest.
+    pub stopped: bool,
 }
 
 impl Catalog {
@@ -79,6 +95,9 @@ pub struct Plan {
     /// The view the action's last step opens: the workbench makes it once
     /// the steps before it have changed the view they're taken in.
     pub opens: Option<Opening>,
+    /// A `read` step's corrections, the whole reading after it: the file
+    /// is read again with them (the view's source holds them too).
+    pub reads: Option<Corrections>,
     pub steps: Vec<Checked>,
 }
 
@@ -149,6 +168,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
     let mut find = None;
     let mut ask = None;
     let mut opens = None;
+    let mut reads = None;
     let mut checked = Vec::with_capacity(steps.len());
     let several = steps.len() > 1;
     for (index, step) in steps.iter().enumerate() {
@@ -888,6 +908,47 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     count,
                 });
             }
+            Step::Read(_) if several => {
+                return Err(refuse(
+                    "read reads the whole file again, so it runs on its own, not in an action of several.".into(),
+                    true,
+                ));
+            }
+            Step::Read(changes) => {
+                let source = view.source();
+                if source.kind != SourceKind::Csv {
+                    return Err(refuse(
+                        format!(
+                            "read corrects how a CSV is read, and {} is a Parquet file: its columns' types are the file's own.",
+                            source.name
+                        ),
+                        false,
+                    ));
+                }
+                let Some(facts) = &catalog.reading else {
+                    return Err(refuse(
+                        format!("{} can't be read again yet.", source.name),
+                        false,
+                    ));
+                };
+                let before = source.read.clone().unwrap_or_default();
+                let (after, named) = read_changes(changes, &before, facts)
+                    .map_err(|(why, error)| refuse(why, error))?;
+                let written = |write: fn(&ReadChange, &str) -> String| {
+                    named
+                        .iter()
+                        .map(|(change, name)| write(change, name))
+                        .collect::<Vec<_>>()
+                };
+                checked.push(Checked {
+                    line: read_line(&written(ReadChange::written_as)),
+                    words: read_words(&written(ReadChange::words_as)),
+                    json: read_json(&named),
+                    pins: None,
+                });
+                view.set_read(after.clone());
+                reads = Some(after);
+            }
             Step::Undo if several => {
                 return Err(refuse(
                     "undo runs on its own, not in an action of several.".into(),
@@ -910,8 +971,168 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
         find,
         ask,
         opens,
+        reads,
         steps: checked,
     })
+}
+
+/// A `read`'s changes, each with the file's name for its column (none for a
+/// setting).
+type Named = Vec<(ReadChange, String)>;
+
+/// `read`'s changes checked against the file's reading: the corrections
+/// after them, and each change with the file's name in it. A column is
+/// named among the sniffer's columns, which are the file's in every view.
+fn read_changes(
+    changes: &[ReadChange],
+    before: &Corrections,
+    facts: &ReadFacts,
+) -> Result<(Corrections, Named), (String, bool)> {
+    let mut after = before.clone();
+    let mut named = Vec::with_capacity(changes.len());
+    let mut columns = Vec::new();
+    let anew = changes
+        .iter()
+        .any(|change| matches!(change, ReadChange::Delimiter(_) | ReadChange::FirstRow(_)));
+    for change in changes {
+        let name = match change {
+            ReadChange::Column { column, read } => {
+                if anew {
+                    return Err((
+                        "A new delimiter or first row makes new columns, so a column is read as text or numbers in a line after it.".into(),
+                        true,
+                    ));
+                }
+                let index = resolve(column, &facts.sniffed).map_err(|why| (why, true))?;
+                let info = &facts.sniffed[index];
+                let shown = read_name(&info.name);
+                if columns.contains(&index) {
+                    return Err((
+                        format!("read takes each column once, and {shown} is there twice."),
+                        true,
+                    ));
+                }
+                columns.push(index);
+                // Text is `VARCHAR` alone, as the reading takes it
+                // (`Reading::columns`): a time or a UUID is read as text
+                // like any other type, and never as numbers.
+                let varchar = info.data_type == "VARCHAR";
+                let kind = Kind::of(info);
+                let text = after.as_text.contains(&info.name);
+                let numbers = varchar && after.as_numbers.contains(&info.name);
+                match read {
+                    ColumnAs::Text if text => {
+                        return Err((format!("{shown} is read as text already."), false));
+                    }
+                    ColumnAs::Text if varchar && !numbers => {
+                        return Err((format!("{shown} is text already."), false));
+                    }
+                    // Text to the sniffer: back to its own.
+                    ColumnAs::Text if varchar => {
+                        after.found(&info.name);
+                    }
+                    ColumnAs::Text => after.read_as_text(&info.name),
+                    ColumnAs::Numbers if numbers => {
+                        return Err((format!("{shown} is read as numbers already."), false));
+                    }
+                    ColumnAs::Numbers if kind == Kind::Number && !text => {
+                        return Err((format!("{shown} holds numbers already."), false));
+                    }
+                    // Numbers to the sniffer: back to its own.
+                    ColumnAs::Numbers if kind == Kind::Number => {
+                        after.found(&info.name);
+                    }
+                    ColumnAs::Numbers if varchar => after.read_as_numbers(&info.name),
+                    ColumnAs::Numbers => {
+                        let holds = match kind {
+                            Kind::Time => "dates or times",
+                            Kind::Boolean => "true and false",
+                            _ => "values that aren't numbers",
+                        };
+                        return Err((
+                            if text {
+                                format!(
+                                    "Tycho found {holds} in {shown}, not numbers: read {shown} as found reads them again."
+                                )
+                            } else {
+                                format!(
+                                    "{shown} holds {holds}: as numbers is for a column kept as text."
+                                )
+                            },
+                            false,
+                        ));
+                    }
+                    ColumnAs::Found => {
+                        if !after.found(&info.name) {
+                            return Err((
+                                format!("{shown} is read as Tycho found it already."),
+                                false,
+                            ));
+                        }
+                    }
+                }
+                info.name.clone()
+            }
+            ReadChange::Dates(order) => {
+                after.dates = Some(*order);
+                String::new()
+            }
+            ReadChange::Numbers(numbers) => {
+                after.numbers = *numbers;
+                String::new()
+            }
+            ReadChange::Delimiter(delimiter) => {
+                after.delimiter = Some(*delimiter);
+                String::new()
+            }
+            ReadChange::FirstRow(row) => {
+                after.first_row = Some(*row);
+                String::new()
+            }
+            ReadChange::AsFound => {
+                after = Corrections::default();
+                String::new()
+            }
+        };
+        named.push((change.clone(), name));
+    }
+    if after == *before && !facts.stopped {
+        return Err(("The file is read that way already.".into(), false));
+    }
+    Ok((after, named))
+}
+
+/// A checked `read` as an agent writes it.
+fn read_json(named: &[(ReadChange, String)]) -> serde_json::Value {
+    if matches!(named, [(ReadChange::AsFound, _)]) {
+        return serde_json::json!({ "read": "as found" });
+    }
+    // Its columns first, then its settings in the order written.
+    let mut settings = serde_json::Map::new();
+    let mut columns = Vec::new();
+    for (change, name) in named {
+        let (key, value) = match change {
+            ReadChange::Column { read, .. } => {
+                columns.push(serde_json::json!({ "column": name, "as": read.word() }));
+                continue;
+            }
+            ReadChange::Dates(order) => ("dates", format!("{} first", order.word())),
+            ReadChange::Numbers(Some(numbers)) => {
+                ("numbers", format!("decimal {}", numbers.word()))
+            }
+            ReadChange::Numbers(None) => ("numbers", "as found".into()),
+            ReadChange::Delimiter(delimiter) => ("delimiter", delimiter.word().into()),
+            ReadChange::FirstRow(row) => ("first_row", row.word().into()),
+            ReadChange::AsFound => continue,
+        };
+        settings.insert(key.into(), value.into());
+    }
+    let mut parts = serde_json::Map::new();
+    if !columns.is_empty() {
+        parts.insert("columns".into(), columns.into());
+    }
+    parts.extend(settings);
+    serde_json::json!({ "read": parts })
 }
 
 /// Why `verb` isn't taken in a view not of the file's own rows.
@@ -1233,6 +1454,7 @@ mod tests {
                     kind: SourceKind::Csv,
                     name: "quakes.csv".into(),
                     rows: 25_000,
+                    read: None,
                 },
                 &file,
             ),
@@ -1240,6 +1462,7 @@ mod tests {
             lines: Default::default(),
             spans: Default::default(),
             building: None,
+            reading: None,
         }
     }
 
@@ -2038,6 +2261,7 @@ mod tests {
                     kind: SourceKind::Csv,
                     name: "launches.csv".into(),
                     rows: 10,
+                    read: None,
                 },
                 &file,
             ),
@@ -2045,6 +2269,7 @@ mod tests {
             lines: Default::default(),
             spans: Default::default(),
             building: None,
+            reading: None,
         };
         let refusal = run("top launch 2", &catalog).unwrap_err();
         assert_eq!(
@@ -2805,6 +3030,248 @@ mod tests {
         assert_eq!(
             plan.view.where_sql(),
             Ok(Some(r#"("magType" IS NULL OR "magType" IN ('mb'))"#.into()))
+        );
+    }
+
+    /// A CSV with a reading: `id` and `mag` numbers, `launch date` a date,
+    /// `magType`, `place`, and `zip` text to the sniffer.
+    fn csv(read: Option<Corrections>, stopped: bool) -> Catalog {
+        let mut catalog = catalog(false);
+        let mut sniffed = catalog.view.columns().to_vec();
+        sniffed.push(ColumnInfo::new("zip", "VARCHAR"));
+        sniffed.push(ColumnInfo::new("ok", "BOOLEAN"));
+        sniffed.push(ColumnInfo::new("numbers", "VARCHAR"));
+        sniffed.push(ColumnInfo::new("at", "TIME"));
+        sniffed.push(ColumnInfo::new("code", "VARCHAR"));
+        sniffed.push(ColumnInfo::new("Code", "VARCHAR"));
+        if let Some(read) = read {
+            catalog.view.set_read(read);
+        }
+        catalog.reading = Some(ReadFacts { sniffed, stopped });
+        catalog
+    }
+
+    fn why(text: &str, catalog: &Catalog) -> (String, bool) {
+        let refusal = run(text, catalog).unwrap_err();
+        (refusal.why, refusal.error)
+    }
+
+    #[test]
+    fn read_is_the_whole_reading_after_it_written_as_what_changed() {
+        let plain = csv(None, false);
+        let plan = run("read ID as text, ZIP as numbers, dates day first", &plain).unwrap();
+        let mut after = Corrections {
+            dates: Some(crate::read::DateOrder::Day),
+            ..Corrections::default()
+        };
+        after.read_as_text("id");
+        after.read_as_numbers("zip");
+        assert_eq!(plan.reads, Some(after.clone()));
+        // The view's source holds them: a link to the view reads the file
+        // the same way.
+        assert_eq!(plan.view.source().read, Some(after.clone()));
+        assert!(plan.changed);
+        let step = &plan.steps[0];
+        assert_eq!(
+            step.line,
+            "read id as text, zip as numbers, dates day first"
+        );
+        assert_eq!(
+            step.words,
+            "Read id as text, zip as numbers, and dates day first"
+        );
+        assert_eq!(
+            step.json.to_string(),
+            r#"{"read":{"columns":[{"column":"id","as":"text"},{"column":"zip","as":"numbers"}],"dates":"day first"}}"#
+        );
+        // Its JSON reads back to the same plan.
+        assert_eq!(run(&plan.json(), &plain).unwrap().reads, plan.reads);
+        // A later read keeps the others' corrections.
+        let corrected = csv(Some(after.clone()), false);
+        let next = run("read numbers decimal comma, mag as text", &corrected).unwrap();
+        let mut both = after.clone();
+        both.numbers = Some(crate::read::Numbers::DecimalComma);
+        both.read_as_text("mag");
+        assert_eq!(next.reads, Some(both));
+        assert_eq!(
+            next.steps[0].line,
+            "read numbers decimal comma, mag as text"
+        );
+        // A column returned to the sniffer's type, three ways.
+        let back = |line: &str| run(line, &corrected).unwrap().reads.unwrap();
+        assert!(back("read id as numbers").as_text.is_empty());
+        assert!(back("read id as found").as_text.is_empty());
+        assert!(back("read zip as text").as_numbers.is_empty());
+        assert!(back("read zip as found").as_numbers.is_empty());
+        assert_eq!(
+            back("read numbers as found, dates month first").numbers,
+            None
+        );
+        // `read as found`: none, and none is stored.
+        let found = run("read as found", &corrected).unwrap();
+        assert_eq!(found.reads, Some(Corrections::default()));
+        assert_eq!(found.view.source().read, None);
+        assert_eq!(found.steps[0].json.to_string(), r#"{"read":"as found"}"#);
+        assert_eq!(found.steps[0].words, "Read everything as Tycho found it");
+        // A date read as text, then as found: a date again.
+        let mut dated = Corrections::default();
+        dated.read_as_text("launch date");
+        let dated = csv(Some(dated), false);
+        let plan = run(r#"read "launch date" as found"#, &dated).unwrap();
+        assert_eq!(plan.reads, Some(Corrections::default()));
+        assert_eq!(plan.steps[0].line, r#"read "launch date" as found"#);
+        // A column named as a setting is written in quotes.
+        assert_eq!(
+            run(r#"read "numbers" as numbers"#, &plain).unwrap().steps[0].line,
+            r#"read "numbers" as numbers"#
+        );
+        // The delimiter and the first row, alone or with the other settings.
+        let anew = run(
+            "read delimiter semicolon, first row as data, dates day first",
+            &plain,
+        )
+        .unwrap();
+        assert_eq!(
+            anew.steps[0].json.to_string(),
+            r#"{"read":{"delimiter":"semicolon","first_row":"data","dates":"day first"}}"#
+        );
+        assert!(Corrections::default().opens_anew(anew.reads.as_ref().unwrap()));
+        // In a grouped view the file's columns are still the ones named,
+        // and a CSV still loading takes a read: it starts again with it.
+        let grouped = grouped(&plain, "group magType");
+        assert!(run("read id as text", &grouped).is_ok());
+        let mut loading = plain.clone();
+        loading.loading = true;
+        assert!(run("read id as text", &loading).is_ok());
+    }
+
+    #[test]
+    fn read_refusals() {
+        let plain = csv(None, false);
+        // A Parquet file, and the sample.
+        for kind in [SourceKind::Parquet, SourceKind::Sample] {
+            let mut parquet = plain.clone();
+            parquet.view = Controller::of_file(
+                SourceView {
+                    kind,
+                    name: "quakes.parquet".into(),
+                    rows: 1,
+                    read: None,
+                },
+                plain.view.columns(),
+            );
+            assert_eq!(
+                why("read id as text", &parquet),
+                (
+                    "read corrects how a CSV is read, and quakes.parquet is a Parquet file: its columns' types are the file's own.".into(),
+                    false
+                )
+            );
+        }
+        // A column the file doesn't have.
+        let (missing, error) = why("read nope as text", &plain);
+        assert!(error && missing.contains("nope"), "{missing}");
+        // A column read as numbers that isn't text.
+        assert_eq!(
+            why("read mag as numbers", &plain),
+            ("mag holds numbers already.".into(), false)
+        );
+        assert_eq!(
+            why(r#"read "launch date" as numbers"#, &plain),
+            (
+                "\"launch date\" holds dates or times: as numbers is for a column kept as text."
+                    .into(),
+                false
+            )
+        );
+        assert_eq!(
+            why("read ok as numbers", &plain).0,
+            "ok holds true and false: as numbers is for a column kept as text."
+        );
+        // A type that is neither text nor a number (a time of day) is read
+        // as text like any other, and never as numbers.
+        assert_eq!(
+            run("read at as text", &plain)
+                .unwrap()
+                .reads
+                .unwrap()
+                .as_text,
+            ["at"]
+        );
+        assert_eq!(
+            why("read at as numbers", &plain).0,
+            "at holds values that aren't numbers: as numbers is for a column kept as text."
+        );
+        // A column twice, by the file's column: `code` and `Code` are two.
+        assert_eq!(
+            why("read zip as numbers, zip as found", &plain),
+            (
+                "read takes each column once, and zip is there twice.".into(),
+                true
+            )
+        );
+        assert_eq!(
+            run("read code as numbers, Code as numbers", &plain)
+                .unwrap()
+                .reads
+                .unwrap()
+                .as_numbers,
+            ["code", "Code"]
+        );
+        // Each as it is already.
+        assert_eq!(why("read zip as text", &plain).0, "zip is text already.");
+        assert_eq!(
+            why("read id as found", &plain).0,
+            "id is read as Tycho found it already."
+        );
+        let mut corrections = Corrections {
+            dates: Some(crate::read::DateOrder::Day),
+            ..Corrections::default()
+        };
+        corrections.read_as_text("id");
+        corrections.read_as_text("launch date");
+        corrections.read_as_numbers("zip");
+        let corrected = csv(Some(corrections), false);
+        assert_eq!(
+            why("read id as text", &corrected).0,
+            "id is read as text already."
+        );
+        assert_eq!(
+            why("read zip as numbers", &corrected).0,
+            "zip is read as numbers already."
+        );
+        assert_eq!(
+            why(r#"read "launch date" as numbers"#, &corrected).0,
+            "Tycho found dates or times in \"launch date\", not numbers: read \"launch date\" as found reads them again."
+        );
+        // A reading that changes nothing.
+        let same = ("The file is read that way already.".to_owned(), false);
+        assert_eq!(why("read dates day first", &corrected), same);
+        assert_eq!(why("read numbers as found", &plain), same);
+        assert_eq!(why("read as found", &plain), same);
+        // But after a stopped read, the same reading reads the rest.
+        let stopped = csv(corrected.view.source().read.clone(), true);
+        let again = run("read dates day first", &stopped).unwrap();
+        assert_eq!(again.reads, stopped.view.source().read);
+        assert!(run("read as found", &csv(None, true)).is_ok());
+        // A column beside a change that makes new columns.
+        let (anew, error) = why("read delimiter tab, id as text", &plain);
+        assert!(error && anew.starts_with("A new delimiter or first row makes new columns"));
+        // On its own, never in an action of several.
+        let refusal = run(
+            r#"{"actions": [{"read": "as found"}, {"pin": {"column": "id"}}]}"#,
+            &corrected,
+        )
+        .unwrap_err();
+        assert!(
+            refusal.why.starts_with("read reads the whole file again"),
+            "{}",
+            refusal.why
+        );
+        // A CSV whose reading isn't in the catalog.
+        assert_eq!(
+            why("read id as text", &catalog(false)).0,
+            "quakes.csv can't be read again yet."
         );
     }
 }
