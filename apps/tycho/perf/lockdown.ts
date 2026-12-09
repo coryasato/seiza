@@ -13,8 +13,18 @@
 //    REFUSED fails; the sample, a dropped Parquet file, and a dropped CSV open
 //    through the app (`BROWSER_FILEREADER` handles); SUMMARIZE,
 //    `parquet_metadata`, a file registered again under a new name, and a file
-//    registered after the lock read. TRIED is recorded, not judged: what the
-//    goals that need it (open from a URL, export) start from.
+//    registered after the lock read. A file written (the bridge's
+//    `registerFile` with a handle of the origin's private file system,
+//    `dropFile`, and `readFile`): a handle registered under the directory is
+//    written in place, CSV and Parquet, and read back; one registered
+//    outside it is refused; a file written to DuckDB's own file system is
+//    read out; a write that fails, one canceled midway, and one under a
+//    stopped worker each leave the storage's file free to remove and
+//    nothing under the name in DuckDB. This run's browser has a profile on
+//    disk (a Playwright context is a private window, which in WebKit has no
+//    storage): a temp directory, said at the end and left there. TRIED is
+//    recorded, not judged: what the goals that need it (open from a URL)
+//    start from.
 // 2. Held: the wrapper fails `LOAD parquet` (2 s late, so a file is dropped
 //    while the engine is still loading). The dropped file waits, unregistered;
 //    the engine fails with Retry; Retry (with LOAD let through) locks it, and
@@ -69,7 +79,8 @@ const REFUSED = [
 
 interface Call {
   at: number;
-  kind: 'query' | 'register';
+  /** `file`: a `dropFile` or a `readFile`. */
+  kind: 'query' | 'register' | 'file';
   what: string;
 }
 
@@ -82,8 +93,12 @@ interface Outcome {
 type CheckGlobal = {
   __tychoBridge?: {
     query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array>;
-    registerFile(name: string, source: File | string): Promise<unknown>;
+    registerFile(name: string, source: File | string | FileSystemFileHandle): Promise<unknown>;
+    cancel(id: number): void;
+    dropFile(name: string): Promise<void>;
+    readFile(name: string): Promise<Uint8Array>;
   };
+  __tychoStopEngine?: () => void;
   __lockCalls?: Call[];
   __lockFailLoad?: boolean;
   __tychoWorkbench?: { state: string; rows: number | null; engine: string; message: string | null; ingest: string | null };
@@ -101,7 +116,7 @@ function wrapBridge(failLoad: boolean): void {
     configurable: true,
     get: () => bridge,
     set(given: NonNullable<CheckGlobal['__tychoBridge']>) {
-      const { query, registerFile } = given;
+      const { query, registerFile, dropFile, readFile } = given;
       given.query = async (...args) => {
         const [sql] = args;
         g.__lockCalls!.push({ at: performance.now(), kind: 'query', what: sql });
@@ -114,6 +129,14 @@ function wrapBridge(failLoad: boolean): void {
       given.registerFile = (name, source) => {
         g.__lockCalls!.push({ at: performance.now(), kind: 'register', what: name });
         return registerFile.call(given, name, source);
+      };
+      given.dropFile = (name) => {
+        g.__lockCalls!.push({ at: performance.now(), kind: 'file', what: `dropFile ${name}` });
+        return dropFile.call(given, name);
+      };
+      given.readFile = (name) => {
+        g.__lockCalls!.push({ at: performance.now(), kind: 'file', what: `readFile ${name}` });
+        return readFile.call(given, name);
       };
       bridge = given;
     },
@@ -185,6 +208,225 @@ function register(page: Page, name: string, source: { text: string } | { dropped
   );
 }
 
+interface Write {
+  /** The name the `COPY` writes to. */
+  name: string;
+  /** The storage's entry registered as `name`, or null: DuckDB's own file
+   *  system, read out with `readFile`. */
+  entry: string | null;
+  sql: string;
+  /** Once the storage's file has grown: cancel the query, or stop DuckDB. */
+  midway?: 'cancel' | 'stop';
+}
+
+interface Written {
+  register: string | null;
+  /** The `COPY`'s error, or null if it answered. */
+  copy: string | null;
+  /** Whether the file had grown when `midway` was done. */
+  grown: boolean | null;
+  drop: string | null;
+  read: string | null;
+  bytes: number | null;
+  head: string | null;
+  /** The storage's entry removed: its error, or null. */
+  removed: string | null;
+  /** `readFile(name)` after the drop: its error, or null if it still read. */
+  after: string | null;
+}
+
+/** One write through the app's bridge, start to end, as a host makes it:
+ *  staged and registered (with an `entry`), written, read out (without
+ *  one), dropped, and the storage's file read and removed. After a stop
+ *  nothing is dropped: the worker is gone. */
+function write(page: Page, given: Write): Promise<Written> {
+  return page.evaluate(async (given) => {
+    const g = globalThis as CheckGlobal;
+    const bridge = g.__tychoBridge!;
+    const said = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).split('\n')[0]!;
+    const out: Written = { register: null, copy: null, grown: null, drop: null, read: null, bytes: null, head: null, removed: null, after: null };
+    let root: FileSystemDirectoryHandle | null = null;
+    let handle: FileSystemFileHandle | null = null;
+    if (given.entry) {
+      try {
+        root = await navigator.storage.getDirectory();
+        handle = await root.getFileHandle(given.entry, { create: true });
+        await bridge.registerFile(given.name, handle);
+      } catch (error) {
+        out.register = said(error);
+        // Nothing of a case that never began is left for the next.
+        await bridge.dropFile(given.name).catch(() => {});
+        await root?.removeEntry(given.entry).catch(() => {});
+        return out;
+      }
+    }
+    const id = 900_000 + Math.floor(Math.random() * 99_999);
+    const copy = bridge.query(given.sql, id).then(
+      () => null,
+      (error: unknown) => said(error),
+    );
+    if (given.midway && handle) {
+      let settled = false;
+      void copy.then(() => (settled = true));
+      const until = performance.now() + 30_000;
+      out.grown = false;
+      while (!settled && performance.now() < until) {
+        if ((await handle.getFile()).size > 0) {
+          out.grown = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      if (given.midway === 'cancel') bridge.cancel(id);
+      else g.__tychoStopEngine!();
+    }
+    out.copy = await copy;
+    if (given.midway !== 'stop') {
+      if (!handle && !out.copy) {
+        try {
+          const bytes = await bridge.readFile(given.name);
+          out.bytes = bytes.byteLength;
+          out.head = new TextDecoder().decode(bytes.subarray(0, 64));
+        } catch (error) {
+          out.read = said(error);
+        }
+      }
+      await bridge.dropFile(given.name).catch((error: unknown) => (out.drop = said(error)));
+      out.after = await bridge.readFile(given.name).then(
+        () => null,
+        (error: unknown) => said(error),
+      );
+    }
+    if (handle && root) {
+      try {
+        const file = await handle.getFile();
+        out.bytes = file.size;
+        out.head = await file.slice(0, 64).text();
+      } catch (error) {
+        out.read = said(error);
+      }
+      // A stopped worker's handle is let go as it ends, not in the same turn.
+      for (let tries = 0; ; tries++) {
+        try {
+          await root.removeEntry(given.entry!);
+          out.removed = null;
+          break;
+        } catch (error) {
+          out.removed = said(error);
+          if (tries === 20) break;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+    }
+    return out;
+  }, given);
+}
+
+/** What `write` found, in a line. */
+const wrote = (w: Written) =>
+  w.register
+    ? `not registered: ${w.register}`
+    : `COPY ${w.copy ?? 'answered'}${w.grown === null ? '' : w.grown ? ', midway' : ', before the file grew'}; ${w.bytes ?? '?'} bytes${w.read ? ` (read: ${w.read})` : ''}; drop ${w.drop ?? 'ok'}; after it ${w.after === null ? 'STILL READ' : 'gone'}; the storage's file ${w.removed === null ? 'removed' : `not removed: ${w.removed}`}`;
+
+/** The cases of a file written, each judged. */
+async function writes(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  /** Dropped clean: the drop answered, the name is gone from DuckDB, and
+   *  the storage's file could be removed (the worker let go of it). */
+  const clean = (w: Written) => !w.register && !w.drop && w.after !== null && w.removed === null;
+  const direct = 'USE_TMP_FILE false';
+
+  const csv = await write(page, { name: 'tycho/w1.csv', entry: 'lockdown-w1.csv', sql: `COPY (SELECT 42 AS x) TO 'tycho/w1.csv' (FORMAT csv, ${direct})` });
+  outcomes.push({ what: 'a handle under the directory is written (CSV)', ok: clean(csv) && !csv.copy && csv.head === 'x\n42\n', detail: wrote(csv) });
+
+  // Parquet: read back through DuckDB, the written file registered as any
+  // dropped one is.
+  const parquet = await page.evaluate(async (direct) => {
+    const bridge = (globalThis as CheckGlobal).__tychoBridge!;
+    const root = await navigator.storage.getDirectory();
+    const handle = await root.getFileHandle('lockdown-w2.parquet', { create: true });
+    try {
+      await bridge.registerFile('tycho/w2.parquet', handle);
+      try {
+        await bridge.query(`COPY (SELECT i AS x FROM range(1000) r(i)) TO 'tycho/w2.parquet' (FORMAT parquet, COMPRESSION zstd, ${direct})`, 899_001);
+      } finally {
+        // However the write ended, so a failure here is this case's alone.
+        await bridge.dropFile('tycho/w2.parquet').catch(() => {});
+      }
+      const file = await handle.getFile();
+      await bridge.registerFile('tycho/w2-back.parquet', file);
+      return { bytes: file.size, error: null };
+    } catch (error) {
+      return { bytes: null, error: error instanceof Error ? error.message.split('\n')[0]! : String(error) };
+    }
+  }, direct);
+  const back = parquet.error ? null : await scalar(page, "SELECT sum(x) FROM read_parquet('tycho/w2-back.parquet')");
+  const removed = await page.evaluate(async () => {
+    const bridge = (globalThis as CheckGlobal).__tychoBridge!;
+    await bridge.dropFile('tycho/w2-back.parquet').catch(() => {});
+    const root = await navigator.storage.getDirectory();
+    return root.removeEntry('lockdown-w2.parquet').then(
+      () => null,
+      (error: unknown) => String(error),
+    );
+  });
+  outcomes.push({ what: 'a handle under the directory is written (Parquet), read back', ok: back?.value === '499500' && removed === null, detail: parquet.error ?? back?.error ?? `${parquet.bytes} bytes, sum ${back?.value}; the storage's file ${removed ?? 'removed'}` });
+
+  const outside = await write(page, { name: 'outside-w.csv', entry: 'lockdown-outside.csv', sql: `COPY (SELECT 42 AS x) TO 'outside-w.csv' (FORMAT csv, ${direct})` });
+  outcomes.push({ what: 'refused: COPY to a handle registered outside the directory', ok: clean(outside) && !!outside.copy && outside.bytes === 0, detail: wrote(outside) });
+
+  const own = await write(page, { name: 'tycho/w3.csv', entry: null, sql: "COPY (SELECT 42 AS x) TO 'tycho/w3.csv' (FORMAT csv)" });
+  outcomes.push({ what: "a file in DuckDB's own file system is read out, then dropped", ok: !own.copy && !own.read && own.head === 'x\n42\n' && !own.drop && own.after !== null, detail: wrote(own) });
+
+  // A name with a glob's characters: `readFile` finds what DuckDB holds by
+  // a pattern, and must still find this one (DuckDB-Wasm's file system
+  // reads `*` alone as one).
+  const odd = await write(page, { name: 'tycho/w[8]?*.csv', entry: null, sql: "COPY (SELECT 42 AS x) TO 'tycho/w[8]?*.csv' (FORMAT csv)" });
+  outcomes.push({ what: "a file whose name has a glob's characters is read out, then dropped", ok: !odd.copy && !odd.read && odd.head === 'x\n42\n' && !odd.drop && odd.after !== null, detail: wrote(odd) });
+
+  const unknown = await page.evaluate(() =>
+    (globalThis as CheckGlobal).__tychoBridge!.dropFile('tycho/never-registered.csv').then(
+      () => null,
+      (error: unknown) => String(error),
+    ),
+  );
+  outcomes.push({ what: "dropFile of a name DuckDB doesn't hold answers", ok: unknown === null, detail: unknown ?? 'answered' });
+
+  const failed = await write(page, {
+    name: 'tycho/w4.csv',
+    entry: 'lockdown-w4.csv',
+    sql: `COPY (SELECT CASE WHEN i = 3000000 THEN error('failed on purpose') ELSE i END AS x FROM range(4000000) r(i)) TO 'tycho/w4.csv' (FORMAT csv, ${direct})`,
+  });
+  outcomes.push({ what: 'a write that fails leaves nothing held', ok: clean(failed) && /on purpose/.test(failed.copy ?? ''), detail: wrote(failed) });
+
+  const long = (name: string) => `COPY (SELECT i, 'padding-padding-padding' AS t FROM range(10000000) r(i)) TO '${name}' (FORMAT csv, ${direct})`;
+  const canceled = await write(page, { name: 'tycho/w5.csv', entry: 'lockdown-w5.csv', sql: long('tycho/w5.csv'), midway: 'cancel' });
+  outcomes.push({ what: 'a write canceled midway leaves nothing held', ok: clean(canceled) && canceled.grown === true && /AbortError/.test(canceled.copy ?? ''), detail: wrote(canceled) });
+  const left = await scalar(page, "SELECT count(*) FROM glob('tycho/w*')");
+  outcomes.push({ what: "nothing of the writes left in DuckDB's file system", ok: left.value === '0', detail: left.error ?? `${left.value} files under tycho/w*` });
+  const answers = await scalar(page, 'SELECT 6 * 7');
+  outcomes.push({ what: 'the engine answers after the writes', ok: answers.value === '42', detail: answers.error ?? `read ${answers.value}` });
+  return outcomes;
+}
+
+/** A write under a stopped worker (`Engine::stop`, as Restart asks): the
+ *  write fails as stopped, and the storage's file is free to remove. The
+ *  run's last step: the engine is down after it. */
+async function stoppedWrite(page: Page): Promise<Outcome> {
+  const name = 'tycho/w6.csv';
+  const stopped = await write(page, {
+    name,
+    entry: 'lockdown-w6.csv',
+    sql: `COPY (SELECT i, 'padding-padding-padding' AS t FROM range(10000000) r(i)) TO '${name}' (FORMAT csv, USE_TMP_FILE false)`,
+    midway: 'stop',
+  });
+  return {
+    what: "a write under a stopped worker fails as stopped, the storage's file free",
+    ok: !stopped.register && stopped.grown === true && /EngineStopped/.test(stopped.copy ?? '') && stopped.removed === null,
+    detail: `COPY ${stopped.copy ?? 'answered'}${stopped.grown ? ', midway' : ', before the file grew'}; ${stopped.bytes ?? '?'} bytes; the storage's file ${stopped.removed === null ? 'removed' : `not removed: ${stopped.removed}`}`,
+  };
+}
+
 /** Drops the file at `file` (a disk path) on the page, as the OS does: set on
  *  a scratch input by path, so the browser reads it from disk like a
  *  visitor's file, then dragenter, dragover, and drop carrying it. */
@@ -237,7 +479,7 @@ const calls = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__
 async function beforeLock(page: Page): Promise<Outcome> {
   const locked = (await markTime(page, LOCKED_MARK))!;
   const early = (await calls(page)).filter((call) => call.at < locked);
-  const stray = early.filter((call) => call.kind === 'register' || !BEFORE_LOCK.includes(call.what));
+  const stray = early.filter((call) => call.kind !== 'query' || !BEFORE_LOCK.includes(call.what));
   return {
     what: 'nothing but the lockdown before the lock',
     ok: stray.length === 0 && early.some((call) => call.what === 'SET lock_configuration = true'),
@@ -299,8 +541,14 @@ async function lockedRun(page: Page, csv: string): Promise<{ outcomes: Outcome[]
   const still = await scalar(page, "SELECT current_setting('enable_external_access')");
   outcomes.push({ what: 'still locked after the refusals', ok: still.value === 'false', detail: still.error ?? `enable_external_access = ${still.value}` });
 
+  outcomes.push(...(await writes(page)));
+
   // Tried for later goals, not judged.
   const tried: Outcome[] = [];
+  // The engine's gotcha, kept in sight: without `USE_TMP_FILE false` the
+  // `COPY` answers and the storage's file stays empty.
+  const moved = await write(page, { name: 'tycho/w7.csv', entry: 'lockdown-w7.csv', sql: "COPY (SELECT 42 AS x) TO 'tycho/w7.csv' (FORMAT csv)" });
+  tried.push({ what: 'COPY to a registered handle without USE_TMP_FILE false', ok: !moved.copy && (moved.bytes ?? 0) > 0, detail: wrote(moved) });
   const sampleUrl = await page.evaluate(() => performance.getEntriesByType('resource').map((entry) => entry.name).find((name) => /gcat[\w-]*\.parquet/.test(name)) ?? null);
   if (sampleUrl) {
     const remote = await register(page, 'tycho/remote.parquet', { url: sampleUrl });
@@ -324,6 +572,7 @@ async function lockedRun(page: Page, csv: string): Promise<{ outcomes: Outcome[]
   const copy = await query(page, "COPY (SELECT 42 AS x) TO 'tycho/out.csv'");
   const copied = copy.ok ? await scalar(page, "SELECT sum(x) FROM read_csv('tycho/out.csv')") : null;
   tried.push({ what: 'COPY inside the directory, read back', ok: copy.ok && copied?.value === '42', detail: copy.error ?? copied?.error ?? `read back ${copied?.value}` });
+  outcomes.push(await stoppedWrite(page));
   return { outcomes, tried };
 }
 
@@ -367,17 +616,35 @@ const ENGINES: { name: string; type: BrowserType; launch: LaunchOptions }[] = [
   { name: 'webkit', type: webkit, launch: {} },
 ];
 
-async function inBrowser(type: BrowserType, launch: LaunchOptions, failLoad: boolean, run: (page: Page) => Promise<void>): Promise<string[]> {
-  const browser = await type.launch(launch);
+/** Each profile's directory (`inBrowser`'s `storage`): said at the end,
+ *  never deleted here. */
+const profiles: string[] = [];
+
+/** `storage`: on a profile on disk, so the origin has a private file system
+ *  in every browser. */
+async function inBrowser(type: BrowserType, launch: LaunchOptions, failLoad: boolean, storage: boolean, run: (page: Page) => Promise<void>): Promise<string[]> {
+  const viewport = { width: 1440, height: 900 };
+  let close: () => Promise<void>;
+  let page: Page;
+  if (storage) {
+    const profile = mkdtempSync(join(tmpdir(), 'tycho-lockdown-profile-'));
+    profiles.push(profile);
+    const context = await type.launchPersistentContext(profile, { ...launch, viewport });
+    close = () => context.close();
+    page = context.pages()[0] ?? (await context.newPage());
+  } else {
+    const browser = await type.launch(launch);
+    close = () => browser.close();
+    page = await (await browser.newContext({ viewport })).newPage();
+  }
   const errors: string[] = [];
   try {
-    const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
     page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript(wrapBridge, failLoad);
     await page.goto(url.href);
     await run(page);
   } finally {
-    await browser.close();
+    await close();
   }
   return errors;
 }
@@ -392,13 +659,13 @@ const print = (browser: string, part: string, outcome: Outcome) => {
 for (const { name, type, launch } of ENGINES) {
   try {
     let tried: Outcome[] = [];
-    const lockedErrors = await inBrowser(type, launch, false, async (page) => {
+    const lockedErrors = await inBrowser(type, launch, false, true, async (page) => {
       const result = await lockedRun(page, csv);
       result.outcomes.forEach((outcome) => print(name, 'locked', outcome));
       tried = result.tried;
     });
     for (const outcome of tried) console.log(`${name.padEnd(9)}tried   ${outcome.ok ? 'works' : 'no   '}  ${outcome.what}: ${outcome.detail}`);
-    const heldErrors = await inBrowser(type, launch, true, async (page) => {
+    const heldErrors = await inBrowser(type, launch, true, false, async (page) => {
       (await heldRun(page, csv)).forEach((outcome) => print(name, 'held', outcome));
     });
     for (const error of [...lockedErrors, ...heldErrors]) print(name, 'page', { what: 'no page error', ok: false, detail: error });
@@ -406,5 +673,6 @@ for (const { name, type, launch } of ENGINES) {
     print(name, 'run', { what: 'the run finished', ok: false, detail: error instanceof Error ? error.message.split('\n')[0]! : String(error) });
   }
 }
+if (profiles.length) console.log(`\nProfiles left on disk (${profiles.length}), each a directory this run made; remove them when done:\n${profiles.map((dir) => `  ${dir}`).join('\n')}`);
 console.log(failures ? `\nFAIL: ${failures} check(s)` : '\nPASS');
 process.exit(failures ? 1 : 0);

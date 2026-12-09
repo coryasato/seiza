@@ -1199,3 +1199,13 @@ No results note: Tycho records no measurements. Evidence under A1 to A8 in `PLAN
 - **The mark that read back was after a quote once the first column's name needed one.** The bench wrote the byte-order mark as the first column's alias and read it back on a column named `id`. A name with a space is quoted, and the mark then follows the quote. It is put before the file at the save instead.
 - **"Removed at the next start" was written for one tab.** Storage is the origin's: a second tab's start would have removed the first tab's export as it was written. Each tab holds a lock for its file.
 
+
+## M27 part B: the engine: files written and handed out (2026-12-09)
+
+No results note: Tycho records no measurements. Evidence under B1 to B3 in `PLAN.md` until the milestone closes; the calls as built are in the engine's `docs/DECISIONS.md`, "Engine and bridge", 2026-12-09.
+
+- **The check's own probe left a file behind.** To show a dropped name was gone, the lockdown check asked `readFile` for it, and it answered: DuckDB-Wasm's `copyFileToBuffer` makes a one-byte file under a name it doesn't hold and hands that byte back. Every "nothing left" line failed in three browsers on files the probe itself had made. `readFile` now asks what DuckDB holds first and refuses, and the check counts `glob('tycho/w*')`.
+- **A writable file wasn't a third kind of source.** Widening Rust's `FileSource` broke Tycho's build at the recovery's match on what a file is read from, where a file to write means nothing. It is a call of its own on the engine (`register_writable`), over the same bridge call.
+- **The bytes read out stay the page's.** `read_file` could have answered a `Vec<u8>`, as a query's result does; up to 100 MB copied into the app's wasm memory would have stayed there for the session. It answers the `Uint8Array`, to be handed to the save as it is.
+- **The review's one "important" finding was wrong, and so was the fix for it.** It held that a name with `[`, `]`, or `?` would be missed by the look-up, a glob. Escaping them as `?` made the new case fail in three browsers: DuckDB-Wasm's file system knows `*` alone, so those characters were themselves all along and `?` matched nothing. The first code was right; the case that shows it stays.
+- **The check needed a profile on disk, as the bench did.** Playwright's WebKit context has no storage, so the lockdown's first run a browser is on a persistent profile now and leaves a temp directory each.

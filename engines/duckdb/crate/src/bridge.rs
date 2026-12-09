@@ -1,9 +1,9 @@
 //! The Rust half of the bridge to DuckDB (`web/src/bridge.ts`).
 //!
-//! Only four calls cross it: `registerFile`, `query`, `cancel`, and `stop`
-//! (the engine's CLAUDE.md, rule 2). The JS side loads DuckDB on the first call,
-//! so the engine starts when [`start`] runs its warm-up query (the host calls
-//! it after first paint), and never earlier.
+//! Only six calls cross it: `registerFile`, `query`, `cancel`, `stop`,
+//! `dropFile`, and `readFile` (the engine's CLAUDE.md, rule 2). The JS side
+//! loads DuckDB on the first call, so the engine starts when [`start`] runs
+//! its warm-up query (the host calls it after first paint), and never earlier.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -33,6 +33,12 @@ extern "C" {
 
     #[wasm_bindgen(method, js_name = stop)]
     fn stop_worker(this: &Bridge) -> Promise;
+
+    #[wasm_bindgen(method, js_name = dropFile)]
+    fn drop_file(this: &Bridge, name: &str) -> Promise;
+
+    #[wasm_bindgen(method, js_name = readFile)]
+    fn read_file(this: &Bridge, name: &str) -> Promise;
 
     type JsFileInfo;
 
@@ -91,7 +97,8 @@ fn mark_time(name: &str) -> Option<f64> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId(u32);
 
-/// What to register: a dropped file, or a URL on our origin.
+/// What to register, to read: a dropped file, or a URL on our origin. A file
+/// to write is [`Engine::register_writable`]'s.
 #[derive(Clone)]
 pub enum FileSource {
     File(web_sys::File),
@@ -458,18 +465,9 @@ impl Engine {
             FileSource::File(file) => JsValue::from(file),
             FileSource::Url(url) => JsValue::from(url),
         };
-        let promise = if self.down.get() {
-            Promise::reject(&js_sys::Error::new(&Self::down_error().to_string()))
-        } else {
-            self.bridge.register_file(name, &source)
-        };
-        self.watch(&promise);
-        let sent = JsFuture::from(promise);
-        let (engine, generation) = (self.clone(), self.generation.get());
+        let sent = self.call(|bridge| bridge.register_file(name, &source));
         async move {
-            let info: JsFileInfo = engine
-                .check_stopped(generation, sent.await.map_err(engine_error))?
-                .unchecked_into();
+            let info: JsFileInfo = sent.await?.unchecked_into();
             Ok(FileInfo {
                 name: info.name(),
                 size: info.size().map(|size| size as u64),
@@ -478,6 +476,66 @@ impl Engine {
                     .map(|counter| ReadCounter { counter, base: 0 }),
             })
         }
+    }
+
+    /// Makes a file of the origin's private file system writable from SQL
+    /// as `name` (the bridge's `registerFile`, given its handle): a `COPY …
+    /// TO '<name>' (…, USE_TMP_FILE false)` then writes it in place, outside
+    /// DuckDB's memory; without the option the `COPY` answers and the file
+    /// stays empty. The file is the host's, to make and to remove, and it
+    /// keeps a handle of its own to read it by. DuckDB's worker holds the
+    /// file open, exclusively, from this call until [`Engine::drop_file`];
+    /// a file of any other file system (one the visitor picked) is refused.
+    pub fn register_writable(
+        &self,
+        name: &str,
+        file: &web_sys::FileSystemFileHandle,
+    ) -> impl Future<Output = Result<(), EngineError>> + 'static {
+        let sent = self.call(|bridge| bridge.register_file(name, file));
+        async move { sent.await.map(drop) }
+    }
+
+    /// Un-registers `name`: DuckDB's worker closes its handle to a file
+    /// registered as it, and a file a `COPY` wrote to DuckDB's own file
+    /// system under it is freed. A name DuckDB doesn't hold is no error. A
+    /// host drops every name it wrote to, however the write ended; while
+    /// the engine is down it fails as any call does, and there is nothing
+    /// to drop (the files went with the worker).
+    pub fn drop_file(&self, name: &str) -> impl Future<Output = Result<(), EngineError>> + 'static {
+        let sent = self.call(|bridge| bridge.drop_file(name));
+        async move { sent.await.map(drop) }
+    }
+
+    /// A file in DuckDB's own file system, whole: what a `COPY … TO` wrote
+    /// to a name nothing was registered as. The bytes stay the page's (a
+    /// `Uint8Array`, never copied into this wasm's memory, which wouldn't
+    /// give them back): a host hands them on as they are. It costs the
+    /// worker's heap several times the file (`web/src/bridge.ts`,
+    /// `readFile`), so a host caps what it writes this way, and drops the
+    /// name after ([`Engine::drop_file`]).
+    pub fn read_file(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Result<Uint8Array, EngineError>> + 'static {
+        let sent = self.call(|bridge| bridge.read_file(name));
+        async move { sent.await.map(JsValue::unchecked_into) }
+    }
+
+    /// One bridge call, refused here while the engine is down, and watched
+    /// for a stop as every call is.
+    fn call(
+        &self,
+        send: impl FnOnce(&Bridge) -> Promise,
+    ) -> impl Future<Output = Result<JsValue, EngineError>> + 'static {
+        let promise = if self.down.get() {
+            Promise::reject(&js_sys::Error::new(&Self::down_error().to_string()))
+        } else {
+            send(&self.bridge)
+        };
+        self.watch(&promise);
+        let sent = JsFuture::from(promise);
+        let (engine, generation) = (self.clone(), self.generation.get());
+        async move { engine.check_stopped(generation, sent.await.map_err(engine_error)) }
     }
 }
 
@@ -508,11 +566,12 @@ const LOAD_PARQUET_SQL: &str = "LOAD parquet";
 /// query has its own connection. On a 1 GB file with 1,378 row groups, each
 /// parse costs ~165 ms in the worker: a file's summary queries paid it once each,
 /// and every page read once more (`apps/tycho/perf/results/2026-09-27-m5.md`).
-/// The cache keeps a footer as long as its file stays registered, which is the
-/// rest of the session: each dropped file registers under a new name, and
-/// unregistering would be a fourth bridge call. So each opened file costs its
-/// parsed footer in the worker (a few MB at 1,378 row groups). Known cost,
-/// recorded in `apps/tycho/perf/results/2026-09-27-m5.md`; revisit if a session opens many big files.
+/// The cache keeps a footer for the rest of the session: each dropped file
+/// registers under a new name, and un-registering one ([`Engine::drop_file`])
+/// doesn't free its footer (the engine's CLAUDE.md, gotchas), so no host
+/// drops a file it has closed for it. So each opened file costs its parsed
+/// footer in the worker (a few MB at 1,378 row groups). Known cost, recorded
+/// in `apps/tycho/perf/results/2026-09-27-m5.md`; revisit if a session opens many big files.
 const PARQUET_METADATA_CACHE_SQL: &str = "SET GLOBAL parquet_metadata_cache = true";
 
 /// Installs the engine as a global, with [`EngineStatus::Loading`]. Loads

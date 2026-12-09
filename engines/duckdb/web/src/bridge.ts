@@ -1,30 +1,43 @@
 /**
- * The Rust ↔ JS bridge. Only four calls cross it (the engine's CLAUDE.md,
- * rule 2): `registerFile`, `query`, `cancel`, and `stop`. Rust's side is
- * `seiza-duckdb` (`engines/duckdb/crate/src/bridge.rs`).
+ * The Rust ↔ JS bridge. Only six calls cross it (the engine's CLAUDE.md,
+ * rule 2): `registerFile`, `query`, `cancel`, `stop`, `dropFile`, and
+ * `readFile`. Rust's side is `seiza-duckdb`
+ * (`engines/duckdb/crate/src/bridge.rs`).
  *
  * Creating the bridge loads nothing. DuckDB (its JS, worker, and wasm) loads
  * on the first call, which the host makes after first paint, so nothing
  * about the engine can delay it.
  */
 
-import type { Engine, EngineOptions, QueryOptions } from './engine.ts';
+import type { Engine, EngineOptions, FileSource, QueryOptions } from './engine.ts';
 
-export type { EngineOptions as BridgeOptions, QueryOptions } from './engine.ts';
+export type { EngineOptions as BridgeOptions, FileSource, QueryOptions } from './engine.ts';
 
 export interface FileInfo {
   name: string;
-  /** Bytes, or null when a URL's HEAD had no Content-Length. */
+  /** Bytes, or null when a URL's HEAD had no Content-Length. A file
+   *  handle's is its size as it's registered, before any write. */
   size: number | null;
   /** Bytes DuckDB has read from it so far, live: a shared counter its worker
    *  adds to (read with `Atomics.load`). Null for a `Blob` that isn't a
-   *  `File` (a CSV chunk), or without cross-origin isolation. */
+   *  `File` (a CSV chunk), for a file handle, or without cross-origin
+   *  isolation. */
   bytesRead: BigInt64Array | null;
 }
 
 export interface Bridge {
-  /** Makes a dropped `File` or a same-origin URL readable from SQL as `name`. */
-  registerFile(name: string, source: File | string): Promise<FileInfo>;
+  /** Makes a dropped `File` or a same-origin URL readable from SQL as
+   *  `name`, or a file of the origin's private file system (its
+   *  `FileSystemFileHandle`) writable as `name`: a `COPY … TO '<name>'
+   *  (…, USE_TMP_FILE false)` sent through `query` then writes it in place,
+   *  outside DuckDB's memory (without the option it answers as done and the
+   *  file stays empty). The worker opens the file as it's registered,
+   *  exclusively (a sync access handle), and holds it until
+   *  `dropFile(name)`: the host reads the whole file through its own handle
+   *  after that, and may read its size at any time. The file is the host's:
+   *  to make, to name, and to remove. A handle of any other file system
+   *  (one the visitor picked) has no such access and is refused here. */
+  registerFile(name: string, source: FileSource): Promise<FileInfo>;
   /** Runs `sql`; resolves to the whole result as Arrow IPC stream bytes.
    *  Rejects with an `AbortError` if `cancel(requestId)` is called first.
    *  `options.background` runs it only while no other query is in flight
@@ -41,6 +54,21 @@ export interface Bridge {
    *  any stopped one is: at this refusal, so its caller must be the one
    *  that tells Rust (Rust's `Engine::stop`), as any call's is. */
   stop(): Promise<void>;
+  /** Un-registers `name`: the worker closes its handle to a registered
+   *  file, and a file a `COPY` wrote to DuckDB's own file system is freed.
+   *  A name DuckDB doesn't hold resolves too. A host calls it for every
+   *  name it wrote to, however the write ended (answered, failed, or
+   *  canceled: a canceled query has let go by the time its rejection is
+   *  heard); after a stop there is nothing to drop. */
+  dropFile(name: string): Promise<void>;
+  /** A file in DuckDB's own file system, whole: what a `COPY … TO '<name>'`
+   *  wrote when nothing was registered as `name`. Such a file is a buffer
+   *  in the worker's heap, which DuckDB's memory doesn't count, and by the
+   *  time it's read out the heap has grown by several times its size, for
+   *  the worker's life: a host caps what it writes this way, and drops the
+   *  name after (`dropFile`). The bytes are a copy of the page's own. A
+   *  name DuckDB doesn't hold rejects. */
+  readFile(name: string): Promise<Uint8Array>;
 }
 
 /** The name of the error every call rejects with once DuckDB's worker has
@@ -107,6 +135,12 @@ export function createBridge(options: EngineOptions = {}): Bridge {
       } finally {
         inFlight.delete(requestId);
       }
+    },
+    dropFile(name) {
+      return call((loaded) => loaded.dropFile(name));
+    },
+    readFile(name) {
+      return call((loaded) => loaded.readFile(name));
     },
     cancel(requestId) {
       inFlight.get(requestId)?.abort(new DOMException('Query cancelled', 'AbortError'));

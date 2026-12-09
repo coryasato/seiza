@@ -42,14 +42,21 @@ export const ENGINE_READY_MARK = 'duckdb:engine-ready';
  */
 const RANGE_READS_ONLY = { reliableHeadRequests: true, allowFullHTTPReads: false, forceFullHTTPReads: false };
 
+/** What `registerFile` takes: a dropped `File` or a URL, each to read, or a
+ *  file of the origin's private file system, for a query to write
+ *  (bridge.ts, `Bridge`). */
+export type FileSource = File | string | FileSystemFileHandle;
+
 export interface Engine {
-  registerFile(name: string, source: File | string): Promise<FileInfo>;
+  registerFile(name: string, source: FileSource): Promise<FileInfo>;
   query(sql: string, signal: AbortSignal, options?: QueryOptions): Promise<Uint8Array>;
   /** Stops the worker as its `error` event does (every call in flight
    *  rejected with `ENGINE_STOPPED`, the worker terminated), and rejects
    *  with that stop's error: the first stop's, whether this one or an
    *  earlier one ended it. */
   stop(): Promise<never>;
+  dropFile(name: string): Promise<void>;
+  readFile(name: string): Promise<Uint8Array>;
 }
 
 export interface QueryOptions {
@@ -204,6 +211,16 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
             await db.registerFileURL(name, url, DuckDBDataProtocol.HTTP, false);
             return { name, size, bytesRead };
           }
+          if (isFileHandle(source)) {
+            // The worker opens it here (a sync access handle, which only a
+            // file of the origin's private file system gives: a picked
+            // file's is refused, and so is this call) and keeps it open
+            // until the name is dropped. Its size before that, since the
+            // open is exclusive.
+            const { size } = await source.getFile();
+            await db.registerFileHandle(name, source, DuckDBDataProtocol.BROWSER_FSACCESS, true);
+            return { name, size, bytesRead: null };
+          }
           // Read through FileReader as DuckDB asks for byte ranges; never copied whole.
           const bytesRead = source instanceof File ? countReads(fileKey(source)) : null;
           await db.registerFileHandle(name, source, DuckDBDataProtocol.BROWSER_FILEREADER, true);
@@ -215,7 +232,31 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
       stop(STOP_ASKED);
       return workerFailed;
     },
+    // Neither goes through `lanes`: no query, so nothing of a database's
+    // commit (lanes.ts). The worker takes messages in order, so each lands
+    // after everything a settled query posted, a canceled one's roll-back
+    // included (`runQuery`).
+    dropFile: (name) => guard(db.dropFile(name).then(() => {})),
+    readFile: (name) =>
+      guard(
+        (async () => {
+          // Asked of a name DuckDB doesn't hold, DuckDB-Wasm 1.32.0's
+          // `copyFileToBuffer` makes a one-byte file under it and answers
+          // that byte. `globFiles` reads its argument as a pattern, but
+          // DuckDB-Wasm's file system knows `*` alone (`?`, `[`, and `]`
+          // are themselves), and a name's own `*` matches itself: the name
+          // is always among the answer if it's held, and looked for there.
+          const held = await db.globFiles(name);
+          if (!held.some((file) => file.fileName === name)) throw new Error(`DuckDB holds no file named "${name}"`);
+          return db.copyFileToBuffer(name);
+        })(),
+      ),
   };
+}
+
+/** Whether `source` is a `FileSystemFileHandle`, where the browser has them. */
+function isFileHandle(source: FileSource): source is FileSystemFileHandle {
+  return typeof FileSystemFileHandle !== 'undefined' && source instanceof FileSystemFileHandle;
 }
 
 /**

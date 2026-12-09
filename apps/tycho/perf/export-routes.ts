@@ -1,10 +1,11 @@
 // How a written file leaves DuckDB, tried below the app, by hand: the
 // routes an export could take at the pinned DuckDB-Wasm, under the lockdown,
 // before any of it is built. Through `?bench`'s bridge for every query, in a
-// page that opened the file as a visitor's; what the bridge's four calls
-// can't do is sent to DuckDB's worker as DuckDB-Wasm's own messages by an
-// init script (`hookWorker`: the worker caught as the engine starts it, each
-// message answered by its id), since nothing of an export is built yet.
+// page that opened the file as a visitor's; what the bridge couldn't do when
+// this was written (its four calls then; `dropFile` and `readFile` came of
+// it) is sent to DuckDB's worker as DuckDB-Wasm's own messages by an init
+// script (`hookWorker`: the worker caught as the engine starts it, each
+// message answered by its id).
 //
 // The routes, each a `COPY (SELECT …) TO 'tycho/<name>' (FORMAT …)`:
 //
