@@ -13,9 +13,9 @@ Nothing here is decided or built. `PLAN.md`'s roadmap still holds each item, in 
 
 **Opening one** (after the last milestone closes; the `milestone` skill's steps apply as to any milestone, and these come before them):
 
-1. Read the file, and read every claim about code that changed since "Written against" once more (`git log <commit>..HEAD -- <the paths it names>`); fix the spec where one no longer holds.
+1. Read the file, and read every claim about code that changed since "Written against" once more (`git log <commit>..HEAD -- <the paths it names>`); fix the spec where one no longer holds. The log shows only what drifted: a claim wrong when it was written shows in no diff, so also look up every backticked symbol and path, and every quoted phrase of a doc or rule, in the tree as it stands.
 2. Paste the text under "Active milestone", give it the next number and the date, and add its row to "Status".
 3. Move the decisions to `docs/DECISIONS.md`, do the rest of "On open", and take the item and its pointer out of the roadmap.
-4. Delete the file (`git rm`); with the last one, this README too.
+4. Delete the file (`git rm`); with the last one, this README too. The other queued files may cite it by its path: grep the folder for its name and point each at the milestone (`PLAN.md` while it's active, `docs/milestones.md` once closed).
 
 The folder sits outside `docs/` on purpose: a queued spec is `PLAN.md`'s text waiting, so it names its parts and checks as `PLAN.md` does, which `check-terms` refuses in a reference doc. Nothing else may: no other file cites a queued spec's part or check, and this README, which is checked, names none.

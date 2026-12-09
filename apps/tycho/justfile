@@ -373,6 +373,20 @@ summary url="http://localhost:5173/" *args:
 read-options url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/read-options.ts {{url}} {{args}}
 
+# By hand, in Chromium unless --browsers names others, on the release build,
+# through ?bench's bridge and DuckDB-Wasm's own worker messages: the routes a
+# written file could leave DuckDB by, before export is built. --only routes
+# (the default: each route and format once on GCAT, where the bytes are, the
+# file read back), sizes (a fresh page a case: --files gcat,x3,x27,fixture,
+# x6csv, --formats, --routes buffer,opfs, --mb 10,50,…: seconds, DuckDB's
+# memory and the worker's heap, the file's size as it grows, how it ends),
+# stop (a write canceled midway), left (a page closed mid-write to the
+# origin's storage). --persistent for a profile on disk. Judges only that a
+# file read back holds its rows; header of perf/export-routes.ts. Against
+# the dev server by default.
+export-routes url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/export-routes.ts {{url}} {{args}}
+
 # How a CSV is read, and read again, through the page, in Chromium, Firefox,
 # and WebKit: the facts, the editor, a column's menu, the opening's lines,
 # each correction's cells, the views kept across a read, undo, Stop and
