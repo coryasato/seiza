@@ -99,6 +99,7 @@ interface Done {
   widened: { column: string; chunk: number; why: string }[];
   zeros: [string, string][];
   bothWays: [string, string, string][];
+  firstDate: string;
 }
 let lines = pass();
 for (const statement of (lines.find((line) => 'setup' in line)?.setup ?? []) as string[]) await connection.run(statement);
@@ -136,6 +137,9 @@ interface Expected {
   widened?: string[];
   zeros?: string[];
   bothWays?: string[];
+  /** The facts' "Dates" row: the first date column's first value as the
+   *  file writes it and the order it was read in, or `none`. */
+  firstDate?: string;
 }
 const EXPECTED: Record<string, Expected> = {
   // 02134 stays 02134; `-05` is a number; the later chunk's units, 05, is
@@ -194,6 +198,7 @@ const EXPECTED: Record<string, Expected> = {
     cells: { '0.issued': '2026-02-13', '1.issued': '2025-12-25', '2.issued': '2026-10-03', '0.paid_at': '2026-02-13 09:30:00', '3.paid_at': '2026-01-31 23:59:59' },
     widened: [],
     bothWays: [],
+    firstDate: '13/02/2026 day first',
   },
   // 02/13/2026: the sniffer finds the dates, and leaves the timestamps text.
   'dates month first': {
@@ -202,6 +207,7 @@ const EXPECTED: Record<string, Expected> = {
     types: { issued: 'DATE', paid_at: 'VARCHAR' },
     cells: { '0.issued': '2026-02-13', '2.issued': '2026-10-03', '0.paid_at': '02/13/2026 09:30:00' },
     bothWays: [],
+    firstDate: '02/13/2026 month first',
   },
   // Said: the timestamps read too.
   'dates month first, said': {
@@ -218,6 +224,8 @@ const EXPECTED: Record<string, Expected> = {
     types: { issued: 'VARCHAR', paid_at: 'VARCHAR' },
     cells: { '0.issued': '13/02/2026', '0.paid_at': '13/02/2026 09:30:00' },
     widened: [],
+    // No column reads as a date.
+    firstDate: 'none',
   },
   // 03/10/2026 reads both ways and is read day first, said. The later
   // chunk's 12/25/2026 doesn't fit: text from there, the earlier dates
@@ -229,6 +237,7 @@ const EXPECTED: Record<string, Expected> = {
     cells: { '0.issued': '2026-10-03', '1.issued': '2026-02-01', '4.issued': '12/25/2026', '5.issued': '07/08/2026', '4.total': '64.0' },
     widened: ['issued in chunk 1: value'],
     bothWays: ['issued 03/10/2026 day first'],
+    firstDate: '03/10/2026 day first',
   },
   // Read month first: the 10th of March, and the later chunk's Christmas.
   'dates both, read month first': {
@@ -238,6 +247,7 @@ const EXPECTED: Record<string, Expected> = {
     cells: { '0.issued': '2026-03-10', '1.issued': '2026-01-02', '4.issued': '2026-12-25', '5.issued': '2026-07-08' },
     widened: [],
     bothWays: [],
+    firstDate: '03/10/2026 month first',
   },
   // 12,5 is text until the visitor says the comma is the decimal's.
   'decimal comma, as found': { delimiter: ';', rows: 4, types: { menge: 'BIGINT', preis: 'VARCHAR', gewicht: 'VARCHAR' }, cells: { '0.preis': '12,5' } },
@@ -331,6 +341,7 @@ for (const [name, read] of done) {
     ['zeros', read.zeros.map((zeros) => zeros.join(' '))],
     ['bothWays', read.bothWays.map((dates) => dates.join(' '))],
   ];
+  if (expected.firstDate !== undefined) check(name, read.firstDate === expected.firstDate, `firstDate: ${JSON.stringify(read.firstDate)}, not ${JSON.stringify(expected.firstDate)}`);
   for (const [key, found] of lists) {
     const wanted = expected[key] as string[] | undefined;
     if (wanted) check(name, same(found, wanted), `${key}: ${JSON.stringify(found)}, not ${JSON.stringify(wanted)}`);

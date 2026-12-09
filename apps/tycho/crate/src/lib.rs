@@ -5,8 +5,7 @@ pub mod command;
 pub mod csv;
 pub mod dataset;
 pub mod engine;
-#[cfg(target_family = "wasm")]
-mod files;
+pub mod files;
 pub mod filter;
 pub mod find;
 pub mod frame;

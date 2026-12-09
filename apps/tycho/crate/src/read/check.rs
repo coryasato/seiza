@@ -369,6 +369,16 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
             .iter()
             .map(|dates| json!([dates.column, dates.example, order_word(dates.read)]))
             .collect::<Vec<_>>(),
+        // The facts' "Dates" row: the first date column's first value as
+        // the file writes it, and the order it was read in.
+        "firstDate": match &opening.first_date {
+            Some(date) => format!(
+                "{} {}",
+                date.example.as_deref().unwrap_or("no value"),
+                date.order.map_or("no order".to_owned(), order_word)
+            ),
+            None => "none".to_owned(),
+        },
     }))
 }
 

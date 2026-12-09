@@ -42,7 +42,9 @@ use std::rc::Rc;
 use gpui_kit::*;
 
 use crate::command::Catalog;
-use crate::dataset::{FileSummary, format_count};
+use crate::dataset::FileSummary;
+#[cfg(target_family = "wasm")]
+use crate::dataset::format_count;
 #[cfg(target_family = "wasm")]
 use crate::dataset::{format_bytes, sample};
 use crate::frame::{ActiveCell, Answer, ColumnFacts, EngineView, FileView, FrameView, Line};
@@ -331,9 +333,13 @@ struct CsvLoad {
     /// its last chunk was in.
     started_at: f64,
     finished_at: Option<f64>,
-    /// Columns a later chunk turned into text, with the type they had and
-    /// the rows before the chunk that did.
-    widened: Vec<(String, String, u64)>,
+    /// Columns a chunk turned into text, with the type they had and the
+    /// rows before the chunk that did.
+    widened: Vec<crate::read::Widened>,
+    /// How the file is read, and what its first chunk says of it: the
+    /// facts in the menu under its name (`crate::read::Reading::facts`).
+    reading: Box<crate::read::Reading>,
+    opening: Box<crate::read::Opening>,
     /// Which open it is: its tables are `tycho_csv.f<open>.*`.
     #[cfg(target_family = "wasm")]
     open: u64,
@@ -986,6 +992,9 @@ impl Workbench {
                     Ok(Kind::CompressedCsv) => Some(format!(
                         "{name} is compressed. Unzip it, then open the CSV inside."
                     )),
+                    Ok(Kind::Utf16Csv) => Some(crate::files::not_utf8_refusal(&name, true)),
+                    Ok(Kind::Utf32Csv) => Some(crate::files::utf32_refusal(&name)),
+                    Ok(Kind::Spreadsheet) => Some(crate::files::spreadsheet_refusal(&name)),
                     Ok(Kind::Empty) => Some(format!("{name} is empty.")),
                     Ok(Kind::Other) => Some(format!(
                         "{name} isn't a Parquet or CSV file (no PAR1 marker at its ends, not named .csv or .tsv). {format_hint}"
@@ -1342,9 +1351,23 @@ impl Workbench {
                                 cx.notify();
                                 return;
                             }
-                            this.notice = None;
                             marks.fail(started_at, cx);
                             seiza::perf::set_metric(cx, CSV_LOAD_METRIC, "failed");
+                            // DuckDB refused its first chunk as not UTF-8:
+                            // the first screen's refusal, with the way on,
+                            // and nothing kept of the file.
+                            if crate::csv::not_utf8(&error.to_string()) {
+                                this.forget_kept();
+                                this.notice = Some(Notice::new(
+                                    crate::files::not_utf8_refusal(&name, false).into(),
+                                    true,
+                                    About::File,
+                                ));
+                                this.load = Load::Idle;
+                                cx.notify();
+                                return;
+                            }
+                            this.notice = None;
                             this.load = Load::Failed {
                                 name,
                                 message: error.to_string().into(),
@@ -1429,15 +1452,35 @@ impl Workbench {
             columns: ingest.columns().to_vec(),
             credit: None,
         };
+        let reading = ingest.reading().clone();
         let view = Controller::of_file(
             SourceView {
                 kind: SourceKind::Csv,
                 name: summary.name.clone(),
                 rows: summary.rows,
-                read: None,
+                // The corrections alone: every view of the file opens
+                // from this one's source.
+                read: reading.corrections.clone().stored(),
             },
             &summary.columns,
         );
+        // The first chunk holds more rows than the sniffer read: a column
+        // it widened is text in every row.
+        let first = reading.columns();
+        let widened: Vec<crate::read::Widened> = chunk
+            .widened
+            .iter()
+            .map(|column| crate::read::Widened {
+                column: column.clone(),
+                was: first
+                    .iter()
+                    .find(|info| info.name == *column)
+                    .map(|info| info.data_type.clone())
+                    .unwrap_or_default(),
+                rows: 0,
+                zeros: chunk.zeros.contains(column),
+            })
+            .collect();
         let mut chunks = crate::csv::Chunks::new(ingest.row_column());
         chunks.push(chunk.table, chunk.rows);
         chunks.set_memory(chunk.memory);
@@ -1466,7 +1509,9 @@ impl Workbench {
             slowest_ms: chunk.ms,
             started_at,
             finished_at: None,
-            widened: Vec::new(),
+            widened: widened.clone(),
+            reading: Box::new(reading),
+            opening: Box::new(ingest.opening().clone()),
             open,
             stop,
         };
@@ -1488,8 +1533,28 @@ impl Workbench {
             ))),
         };
         self.start_log();
+        // What the opening says of how the file was read: its entry's
+        // lines, then an entry for each column the first chunk widened.
+        self.log.opening_says(ingest.opening().said());
+        for widened in &widened {
+            self.say_widened(widened);
+        }
         self.show_csv_stats(cx);
         cx.notify();
+    }
+
+    /// A chunk made a column text: the log says so, in an entry of
+    /// Tycho's own with no step and no way back.
+    #[cfg(target_family = "wasm")]
+    fn say_widened(&mut self, widened: &crate::read::Widened) {
+        let (words, why) = widened.said();
+        self.log.note(
+            None,
+            words,
+            crate::log::Reply::Answer(why),
+            Origin::Tycho,
+            crate::log::now(),
+        );
     }
 
     /// The load task's next step: another chunk, the end, or a failure.
@@ -1519,16 +1584,20 @@ impl Workbench {
         else {
             return;
         };
+        let mut said = Vec::new();
         match next {
             Some(Ok(chunk)) => {
                 for column in &chunk.widened {
                     if let Some(info) = summary.columns.iter_mut().find(|info| info.name == *column)
                     {
-                        load.widened.push((
-                            column.clone(),
-                            std::mem::replace(&mut info.data_type, "VARCHAR".into()),
-                            summary.rows,
-                        ));
+                        let widened = crate::read::Widened {
+                            column: column.clone(),
+                            was: std::mem::replace(&mut info.data_type, "VARCHAR".into()),
+                            rows: summary.rows,
+                            zeros: chunk.zeros.contains(column),
+                        };
+                        said.push(widened.clone());
+                        load.widened.push(widened);
                     }
                 }
                 if !chunk.widened.is_empty() {
@@ -1560,6 +1629,9 @@ impl Workbench {
                 load.state = IngestState::Stopped(error.to_string().into());
                 table.update(cx, |table, _| crate::table::finish(table));
             }
+        }
+        for widened in &said {
+            self.say_widened(widened);
         }
         self.show_csv_stats(cx);
         // A whole column's count grows with each chunk, and the load's end
@@ -2581,19 +2653,13 @@ impl Workbench {
                 notes: csv
                     .iter()
                     .flat_map(|load| {
-                        let widened = load.widened.iter().map(|(column, was, rows)| Line {
-                            text: format!(
-                                "{column} is shown as text: a value after row {} isn't a {was}.",
-                                format_count(*rows)
-                            ),
+                        let widened = load.widened.iter().map(|widened| Line {
+                            text: widened.note(),
                             error: false,
                         });
                         let stopped = match &load.state {
                             IngestState::Stopped(message) => Some(Line {
-                                text: format!(
-                                    "Stopped reading after row {}: {message}. The rows before it are shown.",
-                                    format_count(summary.rows)
-                                ),
+                                text: crate::csv::stopped_words(summary.rows, message),
                                 error: true,
                             }),
                             _ => None,
@@ -2601,6 +2667,13 @@ impl Workbench {
                         widened.chain(stopped)
                     })
                     .collect(),
+                read: csv.as_ref().map(|load| {
+                    load.reading.facts(
+                        &load.opening,
+                        &load.widened,
+                        matches!(load.state, IngestState::Stopped(_)).then_some(summary.rows),
+                    )
+                }),
             }),
             _ => None,
         };
@@ -2919,6 +2992,9 @@ impl Workbench {
             lines: self.profiling.lines(view.columns()),
             spans: self.profiling.spans(),
             building: self.rows_wait(),
+            // None until a read is carried out: with one, `read` would
+            // plan a read again that nothing runs (`Workbench::run`). The
+            // open CSV's is `CsvLoad::reading`.
             reading: None,
         })
     }

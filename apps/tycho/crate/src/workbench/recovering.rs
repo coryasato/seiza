@@ -301,6 +301,12 @@ impl Workbench {
         }
     }
 
+    /// A file refused once the engine had its first chunk (not UTF-8):
+    /// nothing of it is kept to open again.
+    pub(super) fn forget_kept(&mut self) {
+        self.recovering.kept = None;
+    }
+
     /// The visitor closes the file, or opens another in its place: what
     /// was open goes, what was kept of it is let go, and its recovery, if
     /// one was offered or under way, is given up.

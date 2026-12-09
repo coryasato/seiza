@@ -658,6 +658,9 @@ pub struct FileView {
     pub credit: Option<String>,
     /// What the file's menu adds: a column shown as text, a load stopped.
     pub notes: Vec<Line>,
+    /// How a CSV was read, the menu's "How it was read"
+    /// (`crate::read::Reading::facts`); none for any other file.
+    pub read: Option<crate::read::Facts>,
 }
 
 /// The notice over the table's foot (`web/src/frame/notice.tsx`, Review 14
@@ -1021,6 +1024,7 @@ mod web {
                     "notes",
                     file.notes.iter().map(line).collect::<Array>().into(),
                 ),
+                ("read", file.read.as_ref().map_or(JsValue::NULL, json)),
             ])
         });
         object(&[

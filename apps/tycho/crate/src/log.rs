@@ -193,6 +193,9 @@ pub struct Entry {
     /// For the step that opened its view, the view it came from: `undo`
     /// of it closes its view and goes back there.
     pub came_from: Option<ViewId>,
+    /// What a CSV's opening says of how it was read, a line each with its
+    /// button (`crate::read::Opening::said`); none for any other entry.
+    pub said: Vec<crate::read::Said>,
 }
 
 /// Where `undo` or the way back would go: an entry with a state. Nothing
@@ -238,6 +241,8 @@ pub struct EntryView {
     pub back: bool,
     /// The view its step was taken in.
     pub view: ViewId,
+    /// A CSV's opening's lines, each with its button.
+    pub said: Vec<crate::read::Said>,
 }
 
 /// The log as the page draws it, compared by its revision.
@@ -614,9 +619,20 @@ impl Log {
             kind: Kind::Step,
             view_id: self.showing,
             came_from: None,
+            said: Vec::new(),
         });
         self.next_id += 1;
         self.changed();
+    }
+
+    /// What the file's opening says of how it was read: its entry's lines.
+    pub fn opening_says(&mut self, said: Vec<crate::read::Said>) {
+        if let Some(opening) = self.entries.first_mut()
+            && opening.said != said
+        {
+            opening.said = said;
+            self.changed();
+        }
     }
 
     /// The table changed the view from `before` to `after` by itself (a
@@ -988,6 +1004,7 @@ impl Log {
                             at: entry.at,
                             back: entry.view.is_some() && !closed.contains(&entry.view_id),
                             view: entry.view_id,
+                            said: entry.said.clone(),
                         })
                         .collect(),
                 ),
@@ -1300,6 +1317,20 @@ mod tests {
         assert_eq!(entry.origin, Origin::Drop);
         assert!(entry.back);
         assert_eq!(view.current, Some(entry.id));
+        // A CSV's opening says how it was read, in its entry; the same
+        // lines said again change nothing.
+        assert!(entry.said.is_empty());
+        let said = vec![crate::read::Said {
+            column: "postal_code".into(),
+            text: "is read as text: its values start with zeros (02134).".into(),
+            button: "Read it as numbers…",
+            action: "numbers",
+        }];
+        log.opening_says(said.clone());
+        let revision = log.view().revision;
+        assert_eq!(log.view().entries[0].said, said);
+        log.opening_says(said);
+        assert_eq!(log.view().revision, revision);
         // Another file starts it again; ids go on.
         log.note(
             None,

@@ -2,12 +2,19 @@
 //! takes a drop or the file dialog's choice (`web/src/frame/core.ts`: GPUI
 //! can't deliver a browser drop, `.claude/rules/gpui-web.md`) and hands the
 //! `File`, a handle to the bytes on disk, to `crate::frame`; DuckDB then
-//! reads it by range (`registerFile`). [`sniff`] reads 8 bytes; a CSV's
-//! chunks are cut by `crate::csv`, which reads it through [`read`].
+//! reads it by range (`registerFile`). [`sniff`] reads 8 bytes, and
+//! [`kind_of`] says what they and the name make it; a CSV's chunks are cut
+//! by `crate::csv`, which reads it through [`read`]. What touches a `File`
+//! is the web build's; the kinds, the tells, and the refusals' words are
+//! natively tested.
 
+#[cfg(target_family = "wasm")]
 use js_sys::Uint8Array;
+#[cfg(target_family = "wasm")]
 use wasm_bindgen::JsCast as _;
+#[cfg(target_family = "wasm")]
 use wasm_bindgen::prelude::*;
+#[cfg(target_family = "wasm")]
 use wasm_bindgen_futures::JsFuture;
 
 /// What a file's first and last bytes, and its name, say it is.
@@ -23,34 +30,111 @@ pub enum Kind {
     /// A gzipped CSV. Chunks are cut at record boundaries in the raw bytes,
     /// which a compressed file doesn't have.
     CompressedCsv,
+    /// Named as a CSV, and its first bytes are UTF-16's byte-order mark:
+    /// DuckDB would refuse it as not UTF-8, so it's told before the engine
+    /// is asked.
+    Utf16Csv,
+    /// The same with UTF-32's mark, whose little-endian form starts as
+    /// UTF-16's does.
+    Utf32Csv,
+    /// A spreadsheet's file: named `.xlsx` or `.xls`, or named as a CSV
+    /// with a workbook's first bytes (a zip's, or an old workbook's).
+    Spreadsheet,
     /// Zero bytes.
     Empty,
     Other,
 }
 
-/// Reads the 4 bytes at each end of `file`: a Parquet file starts and ends
-/// with `PAR1`. Takes well under a millisecond on any size, and needs no
-/// engine, so a wrong file is answered at once, even while DuckDB loads.
+/// The way on for a file Tycho can't read as it is, naming no one app
+/// (`docs/DECISIONS.md`, "Scope", 2026-11-27).
+pub const SAVE_AS_UTF8: &str =
+    "Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here.";
+
+/// The first screen's refusal of a CSV that isn't UTF-8: `utf16` where its
+/// byte-order mark said so, else DuckDB's own refusal of its first chunk.
+pub fn not_utf8_refusal(name: &str, utf16: bool) -> String {
+    refusal_as(name, utf16.then_some("UTF-16"))
+}
+
+/// The same for a CSV whose mark is UTF-32's.
+pub fn utf32_refusal(name: &str) -> String {
+    refusal_as(name, Some("UTF-32"))
+}
+
+fn refusal_as(name: &str, encoding: Option<&str>) -> String {
+    let reads_as = encoding
+        .map(|encoding| format!(" It reads as {encoding}."))
+        .unwrap_or_default();
+    format!("{name} isn't UTF-8 text.{reads_as} {SAVE_AS_UTF8}")
+}
+
+/// The first screen's refusal of a spreadsheet's file (Start 3).
+pub fn spreadsheet_refusal(name: &str) -> String {
+    format!("{name} isn't a CSV or Parquet file. {SAVE_AS_UTF8}")
+}
+
+const PARQUET: &[u8] = b"PAR1";
+const ENCRYPTED: &[u8] = b"PARE";
+/// A zip's first bytes (`.xlsx` is one), and an old workbook's (`.xls`).
+const WORKBOOKS: [&[u8]; 2] = [b"PK\x03\x04", &[0xD0, 0xCF, 0x11, 0xE0]];
+/// UTF-16's byte-order mark, either order.
+const UTF16_MARKS: [&[u8]; 2] = [&[0xFF, 0xFE], &[0xFE, 0xFF]];
+/// UTF-32's, read before UTF-16's: its little-endian form starts with it.
+const UTF32_MARKS: [&[u8]; 2] = [&[0xFF, 0xFE, 0, 0], &[0, 0, 0xFE, 0xFF]];
+
+/// What a file is, from its name, its MIME type, its size, and its first
+/// and last 4 bytes (`head` and `tail`; fewer in a shorter file). The
+/// Parquet marker decides first, whatever the name; a UTF-8 file's own
+/// byte-order mark (EF BB BF) is a CSV's, which DuckDB reads.
+pub fn kind_of(name: &str, mime: &str, size: u64, head: &[u8], tail: &[u8]) -> Kind {
+    if size == 0 {
+        return Kind::Empty;
+    }
+    // Too short to hold a Parquet header and footer (12 bytes): not Parquet.
+    if size >= 12 {
+        match (head, tail) {
+            (PARQUET, PARQUET) => return Kind::Parquet,
+            (ENCRYPTED, ENCRYPTED) => return Kind::EncryptedParquet,
+            _ => {}
+        }
+    }
+    let lower = name.to_ascii_lowercase();
+    if [".xlsx", ".xls"].iter().any(|ext| lower.ends_with(ext)) {
+        return Kind::Spreadsheet;
+    }
+    match csv_kind(name, mime) {
+        Some(Kind::Csv) if WORKBOOKS.iter().any(|magic| head.starts_with(magic)) => {
+            Kind::Spreadsheet
+        }
+        Some(Kind::Csv) if UTF32_MARKS.iter().any(|mark| head.starts_with(mark)) => Kind::Utf32Csv,
+        Some(Kind::Csv) if UTF16_MARKS.iter().any(|mark| head.starts_with(mark)) => Kind::Utf16Csv,
+        Some(kind) => kind,
+        None => Kind::Other,
+    }
+}
+
+/// Reads the 4 bytes at each end of `file` ([`kind_of`]): a Parquet file
+/// starts and ends with `PAR1`. Takes well under a millisecond on any size,
+/// and needs no engine, so a wrong file is answered at once, even while
+/// DuckDB loads.
+#[cfg(target_family = "wasm")]
 pub async fn sniff(file: &web_sys::File) -> Result<Kind, String> {
-    const MAGIC: &[u8] = b"PAR1";
-    const ENCRYPTED: &[u8] = b"PARE";
     let size = file.size();
     if size == 0.0 {
         return Ok(Kind::Empty);
     }
-    // Too short to hold a Parquet header and footer (12 bytes): not Parquet.
-    if size >= 12.0 {
-        let head = read(file, 0.0, 4.0).await?;
-        let tail = read(file, size - 4.0, size).await?;
-        match (head.as_slice(), tail.as_slice()) {
-            (MAGIC, MAGIC) => return Ok(Kind::Parquet),
-            (ENCRYPTED, ENCRYPTED) => return Ok(Kind::EncryptedParquet),
-            _ => {}
-        }
-    }
-    Ok(csv_kind(&file.name(), &file.type_()).unwrap_or(Kind::Other))
+    let head = read(file, 0.0, size.min(4.0)).await?;
+    let tail = read(file, (size - 4.0).max(0.0), size).await?;
+    Ok(kind_of(
+        &file.name(),
+        &file.type_(),
+        size as u64,
+        &head,
+        &tail,
+    ))
 }
 
+#[cfg(target_family = "wasm")]
 pub(crate) async fn read(file: &web_sys::File, start: f64, end: f64) -> Result<Vec<u8>, String> {
     let error = |error: JsValue| {
         error
@@ -68,6 +152,7 @@ pub(crate) async fn read(file: &web_sys::File, start: f64, end: f64) -> Result<V
 /// memory, so it opens as a file from this device does: the sample is read
 /// from memory, never by range over the network (`docs/DECISIONS.md`,
 /// "Sample data", 2026-11-17).
+#[cfg(target_family = "wasm")]
 pub(crate) async fn download(url: &str, name: &str) -> Result<web_sys::File, String> {
     let error = |error: JsValue| {
         error
@@ -101,4 +186,100 @@ pub fn csv_kind(name: &str, mime: &str) -> Option<Kind> {
         || mime == "text/csv"
         || mime == "text/tab-separated-values";
     csv.then_some(Kind::Csv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UTF8_MARK: &[u8] = &[0xEF, 0xBB, 0xBF, b'i'];
+
+    #[test]
+    fn a_files_ends_and_its_name_say_what_it_is() {
+        let csv = |head: &[u8]| kind_of("contacts.csv", "text/csv", 4096, head, b"x\r\n\n");
+        assert_eq!(csv(b"id,n"), Kind::Csv);
+        // UTF-16's mark, either order, is told before the engine is asked.
+        assert_eq!(csv(&[0xFF, 0xFE, b'i', 0]), Kind::Utf16Csv);
+        assert_eq!(csv(&[0xFE, 0xFF, 0, b'i']), Kind::Utf16Csv);
+        // UTF-32's mark, whose little-endian form starts as UTF-16's does.
+        assert_eq!(csv(&[0xFF, 0xFE, 0, 0]), Kind::Utf32Csv);
+        assert_eq!(csv(&[0, 0, 0xFE, 0xFF]), Kind::Utf32Csv);
+        assert_eq!(
+            utf32_refusal("contacts.csv"),
+            "contacts.csv isn't UTF-8 text. It reads as UTF-32. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here."
+        );
+        // A UTF-8 file's own mark is read.
+        assert_eq!(csv(UTF8_MARK), Kind::Csv);
+        // A file of two bytes, the mark alone.
+        assert_eq!(
+            kind_of("a.csv", "", 2, &[0xFF, 0xFE], &[0xFF, 0xFE]),
+            Kind::Utf16Csv
+        );
+        // A spreadsheet's file by its name, whatever its bytes, and by its
+        // first bytes where it's named as a CSV.
+        assert_eq!(
+            kind_of("budget_2026.xlsx", "", 4096, b"PK\x03\x04", b"\0\0\0\0"),
+            Kind::Spreadsheet
+        );
+        assert_eq!(
+            kind_of("Budget.XLS", "", 4096, b"abcd", b"abcd"),
+            Kind::Spreadsheet
+        );
+        assert_eq!(csv(b"PK\x03\x04"), Kind::Spreadsheet);
+        assert_eq!(csv(&[0xD0, 0xCF, 0x11, 0xE0]), Kind::Spreadsheet);
+        // Any other zip is a file Tycho doesn't open, as before.
+        assert_eq!(
+            kind_of(
+                "photos.zip",
+                "application/zip",
+                4096,
+                b"PK\x03\x04",
+                b"abcd"
+            ),
+            Kind::Other
+        );
+        // UTF-16 in a file not named as a CSV is no CSV.
+        assert_eq!(
+            kind_of(
+                "notes.txt",
+                "text/plain",
+                4096,
+                &[0xFF, 0xFE, 0, 0],
+                b"abcd"
+            ),
+            Kind::Other
+        );
+        // The Parquet marker decides first, whatever the name.
+        assert_eq!(
+            kind_of("data.csv", "text/csv", 4096, b"PAR1", b"PAR1"),
+            Kind::Parquet
+        );
+        assert_eq!(
+            kind_of("data.xlsx", "", 4096, b"PARE", b"PARE"),
+            Kind::EncryptedParquet
+        );
+        // Too short for a Parquet file's two markers.
+        assert_eq!(kind_of("a.csv", "", 8, b"PAR1", b"PAR1"), Kind::Csv);
+        assert_eq!(kind_of("a.csv", "", 0, b"", b""), Kind::Empty);
+        assert_eq!(
+            kind_of("rows.csv.gz", "", 4096, &[0x1F, 0x8B, 8, 0], b"abcd"),
+            Kind::CompressedCsv
+        );
+    }
+
+    #[test]
+    fn a_refusal_says_what_to_do() {
+        assert_eq!(
+            not_utf8_refusal("contacts.csv", true),
+            "contacts.csv isn't UTF-8 text. It reads as UTF-16. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here."
+        );
+        assert_eq!(
+            not_utf8_refusal("contacts.csv", false),
+            "contacts.csv isn't UTF-8 text. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here."
+        );
+        assert_eq!(
+            spreadsheet_refusal("budget_2026.xlsx"),
+            "budget_2026.xlsx isn't a CSV or Parquet file. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here."
+        );
+    }
 }

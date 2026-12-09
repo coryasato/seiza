@@ -24,6 +24,27 @@ export interface FileState {
   credit: string | null;
   /** A column shown as text, a load stopped. */
   notes: Line[];
+  /** How a CSV was read, the menu's "How it was read"
+   *  (`crate/src/read.rs`, `Facts`); null for any other file. */
+  read: ReadFacts | null;
+}
+
+/** How a CSV was read: a row a fact ("Dates", "Day first (03/10/2026) · by
+ *  you"), and the foot under them. */
+export interface ReadFacts {
+  rows: { label: string; value: string }[];
+  foot: string;
+}
+
+/** A line of a CSV's opening's log entry (`crate/src/read.rs`, `Said`): a
+ *  column's name, what is said of how it was read, and its button. */
+export interface ReadSaid {
+  column: string;
+  text: string;
+  button: string;
+  /** What the button opens the editor with: the column added to "Read as
+   *  numbers", or the dates' field. */
+  action: 'numbers' | 'dates';
 }
 
 /** Where a log entry came from (`crate/src/log.rs`, `Origin`). */
@@ -49,6 +70,9 @@ export interface LogEntry {
   back: boolean;
   /** The view its step was taken in (`ViewFacts.id`). */
   view: number;
+  /** A CSV's opening's lines, each with its button; empty for any other
+   *  entry. */
+  said: ReadSaid[];
 }
 
 /** One of the open file's views (`crate/src/views.rs`, `ViewFacts`). */

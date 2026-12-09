@@ -297,6 +297,50 @@ pub fn conversion_column(message: &str) -> Option<&str> {
     Some(&message[start..start + end])
 }
 
+/// What a read says where DuckDB refuses a chunk as not UTF-8: the load's
+/// error from that chunk on, in place of DuckDB's words.
+pub const NOT_UTF8: &str = "the file isn't UTF-8 from there";
+
+/// Whether `message` is DuckDB's refusal of bytes that aren't UTF-8
+/// ("Invalid unicode (byte sequence mismatch) detected. This file is not
+/// utf-8 encoded."), or [`NOT_UTF8`] written from it. DuckDB writes no
+/// replacement character: the sniff or the chunk's `CREATE` fails.
+pub fn not_utf8(message: &str) -> bool {
+    message.contains("not utf-8 encoded") || message.contains(NOT_UTF8)
+}
+
+/// The file's note for a load that stopped after `rows` rows with
+/// `message`: a part that isn't UTF-8 says the way on, and any other why.
+pub fn stopped_words(rows: u64, message: &str) -> String {
+    let rows = crate::dataset::format_count(rows);
+    if not_utf8(message) {
+        format!(
+            "Stopped reading after row {rows}: {NOT_UTF8}. {}",
+            crate::files::SAVE_AS_UTF8
+        )
+    } else {
+        format!("Stopped reading after row {rows}: {message}. The rows before it are shown.")
+    }
+}
+
+/// Whether the sniffer's `columns` show a file that isn't UTF-8 though it
+/// answered: UTF-16 with no byte-order mark sniffs as columns whose names
+/// hold NUL bytes, which no UTF-8 CSV's header does.
+pub fn names_not_utf8(columns: &[ColumnInfo]) -> bool {
+    columns.iter().any(|column| column.name.contains('\0'))
+}
+
+/// How many bytes a UTF-8 file's own byte-order mark takes at its start
+/// (EF BB BF): DuckDB reads past it, and so must [`Records`], for which a
+/// quote opens a field only at the field's start.
+pub fn mark_len(bytes: &[u8]) -> usize {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        3
+    } else {
+        0
+    }
+}
+
 /// DuckDB's CSV error, cut to what a visitor can use. Its first line gives
 /// a line number within the chunk, which means nothing to them; the reason
 /// and the offending line follow it.
@@ -679,7 +723,7 @@ mod web {
     use std::rc::Rc;
 
     use super::*;
-    use crate::read::{Corrections, Reading};
+    use crate::read::{Corrections, Misfit, Opening, Reading};
     use seiza::marks::now;
     use seiza_duckdb::{Engine, EngineError, FileSource, RequestId};
 
@@ -754,6 +798,9 @@ mod web {
         pub ms: f64,
         /// Columns this chunk widened to VARCHAR.
         pub widened: Vec<String>,
+        /// Those of them the guard widened for a value that starts with
+        /// zeros (`crate::read::Misfit::Zeros`).
+        pub zeros: Vec<String>,
         /// DuckDB's memory once it's in, in bytes.
         pub memory: u64,
     }
@@ -764,6 +811,8 @@ mod web {
         file: web_sys::File,
         open: u64,
         reading: Reading,
+        /// What the first chunk says of the reading: the opening's lines.
+        opening: Opening,
         /// The columns as the next chunk reads them: the reading's, widened
         /// since.
         columns: Vec<ColumnInfo>,
@@ -784,8 +833,8 @@ mod web {
         /// Finds the first chunk, reads the dialect and columns from it as
         /// `corrections` ask (the sniffer asked again with them, the dates'
         /// order as each candidate format, then the type each column read
-        /// as numbers takes), and sets up the tables' schema.
-        /// [`Ingest::next`] then makes chunk 0.
+        /// as numbers takes), reads what the opening says of it, and sets
+        /// up the tables' schema. [`Ingest::next`] then makes chunk 0.
         pub async fn start(
             engine: Engine,
             file: web_sys::File,
@@ -808,6 +857,9 @@ mod web {
                 .send(&engine, &corrections.sniff_sql(&name, None))?
                 .await;
             let (mut dialect, mut columns) = Dialect::from_sniff(&sniff?).map_err(unread)?;
+            if names_not_utf8(&columns) {
+                return Err(EngineError::Engine(NOT_UTF8.into()));
+            }
             if let Some(order) = corrections.dates {
                 let mut answers = Vec::new();
                 for formats in crate::read::date_candidates(&dialect, order) {
@@ -844,6 +896,13 @@ mod web {
                 let answer = stop.send(&engine, &sql)?.await?;
                 reading.take_numbers(&answer).map_err(failed)?;
             }
+            let opening = match reading.opening_sql(&name) {
+                Some(sql) => {
+                    let answer = stop.send(&engine, &sql)?.await?;
+                    reading.opening(&answer).map_err(failed)?
+                }
+                None => Opening::default(),
+            };
             stop.send(&engine, &schema_sql(open))?.await?;
             let columns = reading.columns();
             let row = row_column(&columns);
@@ -852,6 +911,7 @@ mod web {
                 file,
                 open,
                 reading,
+                opening,
                 columns,
                 start: 0.0,
                 end: Some(end),
@@ -867,6 +927,11 @@ mod web {
         /// answer with them.
         pub fn reading(&self) -> &Reading {
             &self.reading
+        }
+
+        /// What the first chunk says of the reading.
+        pub fn opening(&self) -> &Opening {
+            &self.opening
         }
 
         pub fn columns(&self) -> &[ColumnInfo] {
@@ -913,14 +978,16 @@ mod web {
                 }
             };
             let table = table(self.open, index);
-            let mut widened = Vec::new();
+            let (mut widened, mut zeros) = (Vec::new(), Vec::new());
             let numbered = self.row == NUMBER_COLUMN;
             loop {
-                let options = self.reading.read_options(&self.columns, index == 0);
+                // Guarded: a number column's value that starts with zeros
+                // is a misfit, as one its type can't hold.
+                let sql =
+                    self.reading
+                        .create_sql(&table, &name, &self.columns, index == 0, numbered);
                 let sent = now();
-                let result = self
-                    .stop
-                    .send(&self.engine, &create_sql(&table, &name, &options, numbered))?;
+                let result = self.stop.send(&self.engine, &sql)?;
                 let created = async {
                     let result = result.await;
                     (result, now())
@@ -957,15 +1024,26 @@ mod web {
                             bytes_read: end,
                             ms,
                             widened,
+                            zeros,
                             memory,
                         });
                     }
                     Err(EngineError::Engine(message)) => {
-                        // A value the column's type can't hold: from here
-                        // on the column is text, and this chunk goes again
-                        // (a failed CREATE TABLE leaves nothing behind).
-                        match conversion_column(&message).and_then(|name| self.widen(name)) {
-                            Some(column) => widened.push(column),
+                        // A value the column's type can't hold, or one the
+                        // guard found starting with zeros: from here on the
+                        // column is text, and this chunk goes again (a
+                        // failed CREATE TABLE leaves nothing behind).
+                        match crate::read::widen(&mut self.columns, &message) {
+                            Some(misfit) => {
+                                let column = self.columns[misfit.column()].name.clone();
+                                if matches!(misfit, Misfit::Zeros(_)) {
+                                    zeros.push(column.clone());
+                                }
+                                widened.push(column);
+                            }
+                            None if not_utf8(&message) => {
+                                return Err(EngineError::Engine(NOT_UTF8.into()));
+                            }
                             None => return Err(EngineError::Engine(error_summary(&message))),
                         }
                     }
@@ -977,17 +1055,6 @@ mod web {
         async fn find_end(&self, start: f64) -> Result<f64, String> {
             let target = start + self.sizer.next() as f64;
             record_end(&self.file, start, target, self.reading.dialect.records()).await
-        }
-
-        /// Makes `name` VARCHAR from the next chunk on. `None` if it's
-        /// unknown or text already (widening can't help).
-        fn widen(&mut self, name: &str) -> Option<String> {
-            let column = self
-                .columns
-                .iter_mut()
-                .find(|column| column.name == name && column.data_type != "VARCHAR")?;
-            column.data_type = "VARCHAR".into();
-            Some(column.name.clone())
         }
     }
 
@@ -1008,8 +1075,10 @@ mod web {
             let limit = if position < target { target } else { size };
             let end = (position + WINDOW).min(limit);
             let bytes = crate::files::read(file, position, end).await?;
-            if let Some(offset) = records.scan(&bytes) {
-                last = Some(position + offset as f64);
+            // A UTF-8 file's own mark isn't its first field's.
+            let skip = if position == 0.0 { mark_len(&bytes) } else { 0 };
+            if let Some(offset) = records.scan(&bytes[skip..]) {
+                last = Some(position + (skip + offset) as f64);
             }
             position = end;
             if position >= target && last.is_some() {
@@ -1232,6 +1301,27 @@ mod tests {
                        Error when converting column \"pdes\". Could not convert string \"TEST-1\" to 'BIGINT'\n\n\
                        Column pdes is being converted as type BIGINT";
         assert_eq!(conversion_column(message), Some("pdes"));
+        // DuckDB's refusal of bytes that aren't UTF-8, at the pin, and the
+        // load's own words written from it.
+        assert!(not_utf8(
+            "Invalid Input Error: Invalid unicode (byte sequence mismatch) detected. This file is not utf-8 encoded."
+        ));
+        assert!(not_utf8(NOT_UTF8));
+        // UTF-16 with no mark, as the sniffer answers it.
+        assert!(names_not_utf8(&[ColumnInfo::new(
+            "i\0d\0,\0n\0",
+            "VARCHAR"
+        )]));
+        assert!(!names_not_utf8(&[ColumnInfo::new("id", "BIGINT")]));
+        assert_eq!(
+            stopped_words(812_400, NOT_UTF8),
+            "Stopped reading after row 812,400: the file isn't UTF-8 from there. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here."
+        );
+        assert_eq!(
+            stopped_words(12, "it's out of memory"),
+            "Stopped reading after row 12: it's out of memory. The rows before it are shown."
+        );
+        assert!(!not_utf8(message));
         assert_eq!(
             conversion_column("Invalid Input Error: something else"),
             None
@@ -1384,5 +1474,25 @@ mod tests {
             sniff_sql("file-3-0.csv", ", delim = ';'")
                 .ends_with("FROM sniff_csv('file-3-0.csv', delim = ';')")
         );
+    }
+
+    #[test]
+    fn a_utf8_files_own_mark_is_not_its_first_fields() {
+        assert_eq!(mark_len(&[0xEF, 0xBB, 0xBF, b'"']), 3);
+        assert_eq!(mark_len(b"id,name"), 0);
+        assert_eq!(mark_len(&[0xEF, 0xBB]), 0);
+        // Past the mark, a quoted first field opens as one: its newline
+        // ends no record.
+        let bytes = b"\xEF\xBB\xBF\"a\nb\",c\n1,2\n";
+        let mut records = Dialect::default().records();
+        let skip = mark_len(bytes);
+        assert_eq!(
+            records.scan(&bytes[skip..]).map(|end| end + skip),
+            Some(bytes.len())
+        );
+        // Read with the mark as the field's start, the quote would be
+        // literal and the first newline a record's end.
+        let mut records = Dialect::default().records();
+        assert_ne!(records.scan(&bytes[..8]), None);
     }
 }

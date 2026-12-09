@@ -107,6 +107,17 @@ function Entry({ entry, current }: { entry: LogEntry; current: boolean }) {
       </div>
       <div className={`text-xs leading-[17px] [overflow-wrap:anywhere] tabular-nums ${entry.replyKind === 'error' ? 'text-error' : 'text-foreground-muted'}`}>{entry.reply}</div>
       {entry.values.length > 0 && <TopValues values={entry.values} />}
+      {entry.said.map((said) => (
+        <div key={`${said.action} ${said.column}`} data-said={said.action} className="mt-1.5 flex flex-col items-start gap-2 rounded-md border border-border-strong bg-background px-2.5 py-2 text-xs leading-[17px] text-pretty [overflow-wrap:anywhere] text-foreground">
+          <span>
+            <span className="font-mono">{said.column}</span> {said.text}
+          </span>
+          {/* Opens the editor once it's built: disabled until then. */}
+          <button type="button" data-read={said.action} disabled className="h-[26px] rounded-md border border-border-strong px-2.5 text-[12.5px] whitespace-nowrap text-foreground select-none disabled:text-foreground-subtle">
+            {said.button}
+          </button>
+        </div>
+      ))}
       <div className="flex items-center gap-[5px] text-[10.5px] text-foreground-subtle">
         <Icon name={ORIGIN_ICONS[entry.origin]} size={11} />
         <span>

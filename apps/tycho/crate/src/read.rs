@@ -18,7 +18,9 @@
 //! What the opening says of the first chunk is one more read of it
 //! ([`Reading::opening_sql`]): each text column that is all digits with a
 //! leading zero, and each date column whose every value reads day first
-//! and month first.
+//! and month first. Its words are written here too: the opening's lines
+//! ([`Opening::said`]), a widened column's ([`Widened`]), and the facts in
+//! the menu under the file's name ([`Reading::facts`]).
 
 use seiza_duckdb::arrow::{QueryResult, Value};
 use seiza_duckdb::sql::{ColumnInfo, column, quote_identifier, string_literal};
@@ -530,12 +532,166 @@ pub struct BothWays {
     pub read: DateOrder,
 }
 
+/// The file's first date or timestamp column's first value, as the file
+/// writes it, for the facts' "Dates" row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FirstDate {
+    /// None where the column has no value in the first chunk.
+    pub example: Option<String>,
+    /// The order its format reads; none where the format has no day,
+    /// month, and year to order.
+    pub order: Option<DateOrder>,
+}
+
 /// What the opening says of the first chunk.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Opening {
     pub zeros: Vec<Zeros>,
     pub dates: Vec<BothWays>,
+    /// None in a file with no date column.
+    pub first_date: Option<FirstDate>,
 }
+
+/// A line of the opening's log entry, with its button: the column's name
+/// as the file has it, which the page sets in the commands' face before
+/// the words.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Said {
+    pub column: String,
+    pub text: String,
+    pub button: &'static str,
+    /// What the button opens the editor with: `numbers` (the column added
+    /// to "Read as numbers") or `dates`.
+    pub action: &'static str,
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// `example`, a date written day or month first, as its day and month in
+/// words: `03/10/2026` read day first is "3 October". None where its first
+/// two parts aren't a day and a month.
+fn day_and_month(example: &str, read: DateOrder) -> Option<String> {
+    let mut parts = example
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty());
+    let (first, second) = (parts.next()?, parts.next()?);
+    let (day, month) = match read {
+        DateOrder::Day => (first, second),
+        DateOrder::Month => (second, first),
+        DateOrder::Year => return None,
+    };
+    let day = day
+        .parse::<u32>()
+        .ok()
+        .filter(|day| (1..=31).contains(day))?;
+    let month = match month.parse::<usize>() {
+        Ok(month) => (*MONTHS.get(month.checked_sub(1)?)?).to_owned(),
+        Err(_) if month.chars().all(|c| c.is_ascii_alphabetic()) => month.to_owned(),
+        Err(_) => return None,
+    };
+    Some(format!("{day} {month}"))
+}
+
+impl Opening {
+    /// The opening's entry's lines: each column of leading zeros, then
+    /// each date column both orders read (Read 5 and "Dates, decided").
+    pub fn said(&self) -> Vec<Said> {
+        let zeros = self.zeros.iter().map(|zeros| Said {
+            column: zeros.column.clone(),
+            text: format!(
+                "is read as text: its values start with zeros ({}).",
+                zeros.example.trim()
+            ),
+            button: "Read it as numbers…",
+            action: "numbers",
+        });
+        let dates = self.dates.iter().map(|date| {
+            let (read, other) = match date.read {
+                DateOrder::Month => ("month", "day"),
+                _ => ("day", "month"),
+            };
+            let spoken = day_and_month(&date.example, date.read)
+                .map(|spoken| format!("{} is {spoken}", date.example))
+                .unwrap_or_else(|| format!("{} is its first value", date.example));
+            Said {
+                column: date.column.clone(),
+                text: format!(
+                    "was read {read} first: {spoken}. Every date in the first rows also reads {other} first."
+                ),
+                button: "Read it differently…",
+                action: "dates",
+            }
+        });
+        zeros.chain(dates).collect()
+    }
+}
+
+/// A column a chunk made text: its type didn't hold a value, or the guard
+/// found one that starts with zeros.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Widened {
+    pub column: String,
+    /// The type it had.
+    pub was: String,
+    /// The file's rows before the chunk that widened it.
+    pub rows: u64,
+    pub zeros: bool,
+}
+
+impl Widened {
+    /// What the log's entry says of it: its words and its reply.
+    pub fn said(&self) -> (String, String) {
+        let place = if self.rows == 0 {
+            "further down".to_owned()
+        } else {
+            format!("after row {}", crate::dataset::format_count(self.rows))
+        };
+        let why = if self.zeros {
+            format!("A value {place} starts with zeros.")
+        } else {
+            format!("A value {place} isn't a {}.", self.was)
+        };
+        (format!("{} is shown as text", self.column), why)
+    }
+
+    /// The file's note: the entry's words in one line.
+    pub fn note(&self) -> String {
+        let (head, why) = self.said();
+        let mut why = why.chars();
+        let first = why.next().map(|c| c.to_ascii_lowercase());
+        format!("{head}: {}{}", first.unwrap_or(' '), why.as_str())
+    }
+}
+
+/// A row of the facts of how a file was read, in the menu under its name.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Fact {
+    pub label: String,
+    pub value: String,
+}
+
+/// How a file was read, as the menu under its name says it (Read 1 and 7).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Facts {
+    pub rows: Vec<Fact>,
+    pub foot: String,
+}
+
+/// What follows a fact the visitor set.
+const BY_YOU: &str = " · by you";
 
 /// How a CSV is read: the visitor's corrections, and the sniffer's answer
 /// with them asked.
@@ -636,9 +792,21 @@ impl Reading {
                 "SELECT {} FROM read_csv({}, {})",
                 tests.join(", "),
                 string_literal(file),
-                self.read_options(&self.sniffed, true)
+                self.read_options(&self.all_text(), true)
             )
         })
+    }
+
+    /// The file's columns, every one text: how the reads of the first
+    /// chunk beside the sniff read it. The sniffer's types come from its
+    /// sample, and the first chunk holds more rows than that: read with
+    /// them, a value that doesn't fit further down would fail the open
+    /// before chunk 0's own `CREATE` could widen its column.
+    fn all_text(&self) -> Vec<ColumnInfo> {
+        self.sniffed
+            .iter()
+            .map(|column| ColumnInfo::new(column.name.clone(), "VARCHAR"))
+            .collect()
     }
 
     /// Reads [`Reading::numbers_sql`]'s answer: `BIGINT` where every value
@@ -702,15 +870,52 @@ impl Reading {
             .collect()
     }
 
+    /// The date or timestamp column the facts quote, with the order its
+    /// format reads (year first where the sniffer names no format, ISO
+    /// 8601): the first read in the order the visitor asked, else the
+    /// first.
+    fn first_date_column(&self) -> Option<(String, Option<DateOrder>)> {
+        let dates: Vec<(String, Option<DateOrder>)> = self
+            .columns()
+            .into_iter()
+            .filter_map(|column| {
+                let format = if column.data_type == "DATE" {
+                    &self.dialect.date_format
+                } else if column.data_type.starts_with("TIMESTAMP") {
+                    &self.dialect.timestamp_format
+                } else {
+                    return None;
+                };
+                let order = match format.as_deref() {
+                    Some(format) => order_of(format),
+                    None => Some(DateOrder::Year),
+                };
+                Some((column.name, order))
+            })
+            .collect();
+        let asked = self.corrections.dates;
+        dates
+            .iter()
+            .find(|(_, order)| asked.is_some() && *order == asked)
+            .or(dates.first())
+            .cloned()
+    }
+
     /// One read of the first chunk, `file`, for what the opening says:
     /// for each text column, whether its values are all digits (`z0_digits`)
     /// and its first that starts with zeros (`z0`); for each date column,
     /// whether every value also reads in the other order (`d0_both`) and
-    /// its first value as written (`d0`). None with no column to test.
+    /// its first value as written (`d0`); and the first date column's first
+    /// value as written (`e`), where it isn't one of those. None with no
+    /// column to test.
     pub fn opening_sql(&self, file: &str) -> Option<String> {
         let zeros = self.zero_columns();
         let dates = self.date_columns();
-        if zeros.is_empty() && dates.is_empty() {
+        let example = self
+            .first_date_column()
+            .map(|(name, _)| name)
+            .filter(|name| !dates.iter().any(|(tested, ..)| tested == name));
+        if zeros.is_empty() && dates.is_empty() && example.is_none() {
             return None;
         }
         let mut tests = Vec::with_capacity(2 * (zeros.len() + dates.len()));
@@ -733,23 +938,19 @@ impl Reading {
                 "first({column}) FILTER (WHERE {column} IS NOT NULL) AS d{index}"
             ));
         }
-        // The dates as the file writes them.
-        let columns: Vec<ColumnInfo> = self
-            .columns()
-            .into_iter()
-            .map(|column| {
-                if dates.iter().any(|(name, ..)| *name == column.name) {
-                    ColumnInfo::new(column.name, "VARCHAR")
-                } else {
-                    column
-                }
-            })
-            .collect();
+        if let Some(name) = &example {
+            let column = quote_identifier(name);
+            tests.push(format!(
+                "first({column}) FILTER (WHERE {column} IS NOT NULL) AS e"
+            ));
+        }
+        // Every column as the file writes it: the dates for their
+        // text, the rest so no value fails the read ([`Reading::all_text`]).
         Some(format!(
             "SELECT {} FROM read_csv({}, {})",
             tests.join(", "),
             string_literal(file),
-            self.read_options(&columns, true)
+            self.read_options(&self.all_text(), true)
         ))
     }
 
@@ -778,7 +979,18 @@ impl Reading {
                 });
             }
         }
-        for (index, (name, read, _)) in self.date_columns().into_iter().enumerate() {
+        let dates = self.date_columns();
+        if let Some((first, order)) = self.first_date_column() {
+            let asked = match dates.iter().position(|(name, ..)| *name == first) {
+                Some(index) => format!("d{index}"),
+                None => "e".to_owned(),
+            };
+            opening.first_date = Some(FirstDate {
+                example: example(asked)?,
+                order,
+            });
+        }
+        for (index, (name, read, _)) in dates.into_iter().enumerate() {
             if truth(format!("d{index}_both"))?
                 && let Some(example) = example(format!("d{index}"))?
             {
@@ -790,6 +1002,167 @@ impl Reading {
             }
         }
         Ok(opening)
+    }
+
+    /// How the file was read, for the menu under its name: what the
+    /// sniffer chose and what the visitor set ("by you"), the columns of
+    /// leading zeros the `opening` found, each column a later chunk
+    /// `widened` with its row, and how far a read that stopped got
+    /// (`stopped`, its rows).
+    pub fn facts(&self, opening: &Opening, widened: &[Widened], stopped: Option<u64>) -> Facts {
+        use crate::dataset::format_count;
+
+        let corrections = &self.corrections;
+        let by_you = |value: String, set: bool| {
+            if set {
+                format!("{value}{BY_YOU}")
+            } else {
+                value
+            }
+        };
+        let list = |names: Vec<&str>| {
+            if names.is_empty() {
+                "No column".to_owned()
+            } else {
+                names.join(", ")
+            }
+        };
+        let delimiter = match self.dialect.delimiter.as_str() {
+            "," => "Comma".to_owned(),
+            ";" => "Semicolon".to_owned(),
+            "\t" => "Tab".to_owned(),
+            "|" => "Pipe".to_owned(),
+            other => format!("\"{other}\""),
+        };
+        let first_row = if self.dialect.header {
+            "Column names"
+        } else {
+            "Data"
+        };
+        let order = |order: DateOrder| match order {
+            DateOrder::Day => "Day first",
+            DateOrder::Month => "Month first",
+            DateOrder::Year => "Year first",
+        };
+        // The order is the quoted column's own; where the visitor asked
+        // one that no column reads in, that is said.
+        let found = opening.first_date.as_ref().map(|date| {
+            let quoted = date
+                .example
+                .as_ref()
+                .map(|example| format!(" ({example})"))
+                .unwrap_or_default();
+            match (date.order, &date.example) {
+                (Some(read), _) => format!("{}{quoted}", order(read)),
+                (None, Some(example)) => example.clone(),
+                (None, None) => "As found".to_owned(),
+            }
+        });
+        let read_as_asked = opening
+            .first_date
+            .as_ref()
+            .is_some_and(|date| date.order == corrections.dates);
+        let dates = match (found, corrections.dates) {
+            (Some(found), None) => found,
+            (Some(found), Some(_)) if read_as_asked => found,
+            (Some(found), Some(asked)) => {
+                format!(
+                    "{} asked, and no column reads that way: {found}",
+                    order(asked)
+                )
+            }
+            (None, Some(asked)) => format!("{}, and no column reads as a date", order(asked)),
+            (None, None) => "No date column".to_owned(),
+        };
+        let numbers = match corrections.numbers {
+            None => "As found (1234.56)",
+            Some(Numbers::DecimalPoint) => "1,234.56",
+            Some(Numbers::DecimalComma) => "1.234,56",
+        };
+        let fact = |label: &str, value: String| Fact {
+            label: label.to_owned(),
+            value,
+        };
+        let mut rows = vec![
+            fact(
+                "Delimiter",
+                by_you(delimiter, corrections.delimiter.is_some()),
+            ),
+            fact(
+                "First row",
+                by_you(first_row.to_owned(), corrections.first_row.is_some()),
+            ),
+            fact("Dates", by_you(dates, corrections.dates.is_some())),
+            fact(
+                "Numbers",
+                by_you(numbers.to_owned(), corrections.numbers.is_some()),
+            ),
+        ];
+        if !opening.zeros.is_empty() {
+            rows.push(fact(
+                "Text, its values start with zeros",
+                list(
+                    opening
+                        .zeros
+                        .iter()
+                        .map(|zeros| zeros.column.as_str())
+                        .collect(),
+                ),
+            ));
+        }
+        // Only the corrections the file's columns take.
+        let named = |asked: &[String], honored: &dyn Fn(&ColumnInfo) -> bool| -> Vec<&str> {
+            self.sniffed
+                .iter()
+                .filter(|column| asked.contains(&column.name) && honored(column))
+                .map(|column| column.name.as_str())
+                .collect()
+        };
+        let as_text = named(&corrections.as_text, &|_| true);
+        let as_numbers = named(&corrections.as_numbers, &|column| {
+            self.asked_as_numbers(column)
+        });
+        let set_a_column = !as_text.is_empty() || !as_numbers.is_empty();
+        rows.push(fact("Read as text by you", list(as_text)));
+        if !as_numbers.is_empty() {
+            rows.push(fact("Read as numbers by you", list(as_numbers)));
+        }
+        // Columns a chunk widened, those of one chunk in one row.
+        let mut places: Vec<u64> = widened.iter().map(|widened| widened.rows).collect();
+        places.sort_unstable();
+        places.dedup();
+        for place in places {
+            rows.push(fact(
+                &format!("Text from row {} on", format_count(place + 1)),
+                list(
+                    widened
+                        .iter()
+                        .filter(|widened| widened.rows == place)
+                        .map(|widened| widened.column.as_str())
+                        .collect(),
+                ),
+            ));
+        }
+        if let Some(read) = stopped {
+            rows.push(fact(
+                "Read",
+                format!("The first {} rows · stopped", format_count(read)),
+            ));
+        }
+        let set = set_a_column
+            || corrections.delimiter.is_some()
+            || corrections.first_row.is_some()
+            || corrections.dates.is_some()
+            || corrections.numbers.is_some();
+        Facts {
+            rows,
+            foot: if set {
+                "Chosen from the file's first rows, but where it says by you. Each column's type is in the column list."
+            } else {
+                "Chosen from the file's first rows. Each column's type is in the column list."
+            }
+            .to_owned(),
+        }
     }
 
     /// The columns of `columns` (the file's, as a chunk reads them now)
@@ -1076,8 +1449,8 @@ mod tests {
             "SELECT bool_and(regexp_full_match(trim(\"postal_code\"), '[+-]?[0-9]+') AND \
              TRY_CAST(trim(\"postal_code\") AS BIGINT) IS NOT NULL) AS n0 FROM read_csv('f.csv', \
              auto_detect = false, header = true, skip = 0, delim = ',', quote = '\"', escape = '\"', \
-             new_line = '\\n', columns = {'order_id': 'BIGINT', 'postal_code': 'VARCHAR', \
-             'amount': 'DOUBLE', 'city': 'VARCHAR'})"
+             new_line = '\\n', columns = {'order_id': 'VARCHAR', 'postal_code': 'VARCHAR', \
+             'amount': 'VARCHAR', 'city': 'VARCHAR'})"
         );
         reading
             .take_numbers(&result(vec![("n0", booleans(&[Some(true)]))]))
@@ -1286,7 +1659,7 @@ mod tests {
              first(\"issued\") FILTER (WHERE \"issued\" IS NOT NULL) AS d0 \
              FROM read_csv('f.csv', auto_detect = false, header = true, skip = 0, delim = ',', \
              quote = '\"', escape = '\"', new_line = '\\n', dateformat = '%d/%m/%Y', \
-             columns = {'invoice': 'VARCHAR', 'issued': 'VARCHAR', 'total': 'DOUBLE', 'zip': 'VARCHAR'})"
+             columns = {'invoice': 'VARCHAR', 'issued': 'VARCHAR', 'total': 'VARCHAR', 'zip': 'VARCHAR'})"
         );
         let answer = |z0: (Option<bool>, Option<&str>),
                       z1: (Option<bool>, Option<&str>),
@@ -1318,6 +1691,10 @@ mod tests {
                     example: "03/10/2026".into(),
                     read: DateOrder::Day,
                 }],
+                first_date: Some(FirstDate {
+                    example: Some("03/10/2026".into()),
+                    order: Some(DateOrder::Day),
+                }),
             }
         );
         // All digits and none starting with a zero, a value that isn't
@@ -1331,7 +1708,8 @@ mod tests {
             ),
             answer((None, None), (None, None), (None, None)),
         ] {
-            assert_eq!(reading.opening(&quiet).unwrap(), Opening::default());
+            let said = reading.opening(&quiet).unwrap();
+            assert!(said.zeros.is_empty() && said.dates.is_empty(), "{said:?}");
         }
         // A column the visitor read as text isn't tested for zeros, and a
         // file whose dates' order they set isn't tested for both.
@@ -1362,8 +1740,51 @@ mod tests {
             ),
         )
         .unwrap();
-        // Year first reads one way only: with no text column left, no read.
-        assert_eq!(numbers.opening_sql("f.csv"), None);
+        // Year first reads one way only: with no text column left, the
+        // read asks the first date as written alone, for the facts.
+        let sql = numbers.opening_sql("f.csv").unwrap();
+        assert!(
+            sql.starts_with(
+                "SELECT first(\"issued\") FILTER (WHERE \"issued\" IS NOT NULL) AS e FROM"
+            ) && sql.contains("'issued': 'VARCHAR'"),
+            "{sql}"
+        );
+        assert_eq!(
+            numbers
+                .opening(&result(vec![("e", strings(&[Some("2026-10-01")]))]))
+                .unwrap()
+                .first_date,
+            Some(FirstDate {
+                example: Some("2026-10-01".into()),
+                order: Some(DateOrder::Year),
+            })
+        );
+        // A date column with no value in the first chunk is a date column
+        // still.
+        assert_eq!(
+            numbers
+                .opening(&result(vec![("e", strings(&[None]))]))
+                .unwrap()
+                .first_date,
+            Some(FirstDate {
+                example: None,
+                order: Some(DateOrder::Year),
+            })
+        );
+        // The numbers' test reads every column as text too: a value past
+        // the sniffer's sample that doesn't fit a type fails neither read.
+        let options = numbers.numbers_sql("f.csv").unwrap();
+        assert!(
+            options.contains("'issued': 'VARCHAR'") && !options.contains("'DATE'"),
+            "{options}"
+        );
+        // No text column and no date: nothing to read.
+        let plain = Reading::from_sniff(
+            Corrections::default(),
+            &sniffed(",", true, None, None, &[("id", "BIGINT")]),
+        )
+        .unwrap();
+        assert_eq!(plain.opening_sql("f.csv"), None);
         // A timestamp is tested by its own format.
         let stamps = Reading::from_sniff(
             Corrections::default(),
@@ -1383,6 +1804,269 @@ mod tests {
                 .contains("try_strptime(\"paid_at\", '%d/%m/%Y %H:%M:%S')")
         );
         assert_eq!(stamps.date_columns()[0].1, DateOrder::Month);
+    }
+
+    #[test]
+    fn the_opening_says_each_zeros_column_and_each_date_both_orders_read() {
+        let opening = Opening {
+            zeros: vec![Zeros {
+                column: "postal_code".into(),
+                example: " 02134".into(),
+            }],
+            dates: vec![
+                BothWays {
+                    column: "order_date".into(),
+                    example: "03/10/2026".into(),
+                    read: DateOrder::Day,
+                },
+                BothWays {
+                    column: "paid_at".into(),
+                    example: "03-10-2026 09:30:00".into(),
+                    read: DateOrder::Month,
+                },
+            ],
+            first_date: None,
+        };
+        let said = opening.said();
+        assert_eq!(
+            said[0],
+            Said {
+                column: "postal_code".into(),
+                text: "is read as text: its values start with zeros (02134).".into(),
+                button: "Read it as numbers…",
+                action: "numbers",
+            }
+        );
+        assert_eq!(
+            said[1],
+            Said {
+                column: "order_date".into(),
+                text: "was read day first: 03/10/2026 is 3 October. Every date in the first rows also reads month first.".into(),
+                button: "Read it differently…",
+                action: "dates",
+            }
+        );
+        assert_eq!(
+            said[2].text,
+            "was read month first: 03-10-2026 09:30:00 is 10 March. Every date in the first rows also reads day first."
+        );
+        assert!(Opening::default().said().is_empty());
+        // A month written as a name, and parts that aren't a day and a month.
+        assert_eq!(
+            day_and_month("03 Oct 2026", DateOrder::Day).as_deref(),
+            Some("3 Oct")
+        );
+        assert_eq!(day_and_month("2026", DateOrder::Day), None);
+        assert_eq!(day_and_month("40/10/2026", DateOrder::Day), None);
+        assert_eq!(day_and_month("03/13/2026", DateOrder::Day), None);
+    }
+
+    #[test]
+    fn a_widened_column_says_its_row_and_why() {
+        let late = Widened {
+            column: "units".into(),
+            was: "BIGINT".into(),
+            rows: 812_400,
+            zeros: true,
+        };
+        assert_eq!(
+            late.said(),
+            (
+                "units is shown as text".to_owned(),
+                "A value after row 812,400 starts with zeros.".to_owned()
+            )
+        );
+        assert_eq!(
+            late.note(),
+            "units is shown as text: a value after row 812,400 starts with zeros."
+        );
+        let first = Widened {
+            column: "pdes".into(),
+            was: "BIGINT".into(),
+            rows: 0,
+            zeros: false,
+        };
+        assert_eq!(
+            first.note(),
+            "pdes is shown as text: a value further down isn't a BIGINT."
+        );
+    }
+
+    #[test]
+    fn the_facts_say_what_was_chosen_and_what_the_visitor_set() {
+        let file = sniffed(
+            ",",
+            true,
+            None,
+            None,
+            &[
+                ("order_id", "BIGINT"),
+                ("postal_code", "VARCHAR"),
+                ("order_date", "DATE"),
+                ("serial", "VARCHAR"),
+            ],
+        );
+        let rows = |facts: &Facts| -> Vec<(String, String)> {
+            facts
+                .rows
+                .iter()
+                .map(|fact| (fact.label.clone(), fact.value.clone()))
+                .collect()
+        };
+        let pairs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(label, value)| ((*label).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        // Read 1: as the sniffer chose.
+        let found = Reading::from_sniff(Corrections::default(), &file).unwrap();
+        let opening = Opening {
+            zeros: vec![Zeros {
+                column: "postal_code".into(),
+                example: "02134".into(),
+            }],
+            dates: Vec::new(),
+            first_date: Some(FirstDate {
+                example: Some("2026-10-01".into()),
+                order: Some(DateOrder::Year),
+            }),
+        };
+        let facts = found.facts(&opening, &[], None);
+        assert_eq!(
+            rows(&facts),
+            pairs(&[
+                ("Delimiter", "Comma"),
+                ("First row", "Column names"),
+                ("Dates", "Year first (2026-10-01)"),
+                ("Numbers", "As found (1234.56)"),
+                ("Text, its values start with zeros", "postal_code"),
+                ("Read as text by you", "No column"),
+            ])
+        );
+        assert_eq!(
+            facts.foot,
+            "Chosen from the file's first rows. Each column's type is in the column list."
+        );
+        // Read 7: after corrections, a column a later chunk made text, and
+        // a stopped read.
+        let mut corrections = Corrections {
+            dates: Some(DateOrder::Day),
+            numbers: Some(Numbers::DecimalComma),
+            ..Corrections::default()
+        };
+        corrections.read_as_text("order_id");
+        corrections.read_as_numbers("serial");
+        // Neither names a column this file takes it for.
+        corrections.read_as_text("gone");
+        corrections.read_as_numbers("order_date");
+        let corrected = Reading::from_sniff(
+            corrections,
+            &sniffed(
+                ";",
+                false,
+                Some("%d/%m/%Y"),
+                None,
+                &[
+                    ("order_id", "BIGINT"),
+                    ("postal_code", "VARCHAR"),
+                    ("order_date", "DATE"),
+                    ("serial", "VARCHAR"),
+                ],
+            ),
+        )
+        .unwrap();
+        let opening = Opening {
+            first_date: Some(FirstDate {
+                example: Some("03/10/2026".into()),
+                order: Some(DateOrder::Day),
+            }),
+            ..Opening::default()
+        };
+        // The order asked, where the only date column is ISO's: the row
+        // never calls a year-first value day first. And a date column with
+        // no value in the first rows.
+        let dates_row = |first_date: FirstDate| {
+            corrected
+                .facts(
+                    &Opening {
+                        first_date: Some(first_date),
+                        ..Opening::default()
+                    },
+                    &[],
+                    None,
+                )
+                .rows[2]
+                .value
+                .clone()
+        };
+        assert_eq!(
+            dates_row(FirstDate {
+                example: Some("2026-10-01 09:30:00".into()),
+                order: Some(DateOrder::Year),
+            }),
+            "Day first asked, and no column reads that way: Year first (2026-10-01 09:30:00) · by you"
+        );
+        assert_eq!(
+            dates_row(FirstDate {
+                example: None,
+                order: Some(DateOrder::Day),
+            }),
+            "Day first · by you"
+        );
+        let widened = [
+            Widened {
+                column: "order_date".into(),
+                was: "DATE".into(),
+                rows: 812_399,
+                zeros: false,
+            },
+            Widened {
+                column: "units".into(),
+                was: "BIGINT".into(),
+                rows: 812_399,
+                zeros: true,
+            },
+            Widened {
+                column: "pdes".into(),
+                was: "BIGINT".into(),
+                rows: 0,
+                zeros: false,
+            },
+        ];
+        let facts = corrected.facts(&opening, &widened, Some(412_300));
+        assert_eq!(
+            rows(&facts),
+            pairs(&[
+                ("Delimiter", "Semicolon"),
+                ("First row", "Data"),
+                ("Dates", "Day first (03/10/2026) · by you"),
+                ("Numbers", "1.234,56 · by you"),
+                ("Read as text by you", "order_id"),
+                ("Read as numbers by you", "serial"),
+                ("Text from row 1 on", "pdes"),
+                ("Text from row 812,400 on", "order_date, units"),
+                ("Read", "The first 412,300 rows · stopped"),
+            ])
+        );
+        assert_eq!(
+            facts.foot,
+            "Chosen from the file's first rows, but where it says by you. Each column's type is in the column list."
+        );
+        // A file with no date column, and a delimiter Tycho has no name for.
+        let odd = Reading::from_sniff(
+            Corrections::default(),
+            &sniffed("~", true, None, None, &[("id", "BIGINT")]),
+        )
+        .unwrap();
+        assert_eq!(
+            rows(&odd.facts(&Opening::default(), &[], None))[..3],
+            pairs(&[
+                ("Delimiter", "\"~\""),
+                ("First row", "Column names"),
+                ("Dates", "No date column"),
+            ])[..]
+        );
     }
 
     #[test]
