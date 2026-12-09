@@ -1,0 +1,7 @@
+order_id,postal_code,amount,city,units,flag,ratio,delta,sci,serial
+1001,02134,19.99,Boston,3,0,0.5,-05,1e05,007
+1002,10001,5.00,New York,1,1,0.25,12,2e03,010
+1003,00501,120.50,Holtsville,12,0,0.75,-3,5e01,123
+1004,94105,7.25,San Francisco,2,1,1.5,4,1e02,045
+1005,60601,33.10,Chicago,5,0,0.05,-10,3e04,999
+1006,07302,48.00,Jersey City,7,0,2.0,8,7e00,000

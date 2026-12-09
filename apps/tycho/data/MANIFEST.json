@@ -228,5 +228,80 @@
     "source": "drop_files.ts: a key column for each level of groups (1 to 30 million) in three widths, and x and n to summarize",
     "rowGroups": 245,
     "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 122880"
+  },
+  "fixtures-src/read/dates-both-later.csv": {
+    "bytes": 41,
+    "sha256": "1a584aec9ae715d18c10c6bf64c0e1d160a5bb3c1bb817545e32019e96523e78",
+    "source": "written by hand: dates-both.csv's later chunk, no header: a 25th, month first"
+  },
+  "fixtures-src/read/dates-both.csv": {
+    "bytes": 105,
+    "sha256": "2bf21f19e6d4b4fa476f1bfb5e585b318389ab7a461e4aaa50e8767a18822433",
+    "source": "written by hand: dates both orders read"
+  },
+  "fixtures-src/read/dates-day-first.csv": {
+    "bytes": 193,
+    "sha256": "805d6ef3e526ee9d145fd524db4095dedd4283e483c2e85b95decfcd95abedda",
+    "source": "written by hand: dates and timestamps only day first reads"
+  },
+  "fixtures-src/read/dates-month-first.csv": {
+    "bytes": 193,
+    "sha256": "f6b432de4b30aef24c9640bc7763703c69450376d070bf039d0c140747eb4e06",
+    "source": "written by hand: dates and timestamps only month first reads"
+  },
+  "fixtures-src/read/decimal-comma-thousands.csv": {
+    "bytes": 135,
+    "sha256": "4b9b5f82e87f4ff801640e99e932cc3809854f59291744ffb2f2f741c415a2ef",
+    "source": "written by hand: semicolons, decimal commas, and points as thousands marks"
+  },
+  "fixtures-src/read/decimal-comma.csv": {
+    "bytes": 115,
+    "sha256": "95316fda41986173190620d0d8802ece8facc8cb288db25c0db6ce1b0890abd7",
+    "source": "written by hand: semicolons and decimal commas"
+  },
+  "fixtures-src/read/first-row-data.csv": {
+    "bytes": 93,
+    "sha256": "450d49ec67f5f25cb498104303e283d342f835a4cd1f543c6768a9414c16a702",
+    "source": "written by hand: no header, every column text: the sniffer takes the first row as names"
+  },
+  "fixtures-src/read/header.csv": {
+    "bytes": 78,
+    "sha256": "6f28253dd2be8f1c53234eed18c5fa2dbc5e3ea867d7b30d3bb611570f6a2c79",
+    "source": "written by hand: a header the sniffer finds"
+  },
+  "fixtures-src/read/pipe.csv": {
+    "bytes": 125,
+    "sha256": "a03083f832087a18d469a3519a8bf4ad512f247a779d2641ecf0a0306be7664b",
+    "source": "written by hand: pipes"
+  },
+  "fixtures-src/read/semicolon-missed.csv": {
+    "bytes": 125,
+    "sha256": "939785a2d0ad61b3e4f40d769b6c4e96618d3dcc5b0e2c7d3c448fe20944b9f9",
+    "source": "written by hand: semicolons the sniffer reads as commas"
+  },
+  "fixtures-src/read/tab.tsv": {
+    "bytes": 125,
+    "sha256": "edea4a3da9591691fd0585efc8c017e6766671c2284a3b2d417eaffb45c67b8d",
+    "source": "written by hand: tabs"
+  },
+  "fixtures-src/read/thousands.csv": {
+    "bytes": 102,
+    "sha256": "f6575cbbe27b7fd369b78ce2552eda1582728fe4b7081d90b6b7a84864777a19",
+    "source": "written by hand: commas as thousands marks, quoted"
+  },
+  "fixtures-src/read/zeros-edges-later.csv": {
+    "bytes": 66,
+    "sha256": "abfd00c9d2bb6489080b907984a7438417a46f7250e78940b0547087e79ae933",
+    "source": "written by hand: zeros-edges.csv's later chunk, no header: zeros in a column its first chunk read as a number"
+  },
+  "fixtures-src/read/zeros-edges.csv": {
+    "bytes": 252,
+    "sha256": "022693137275c2f9b23df5e097b00c52a7b29fbdaad49ba474a7ab67a9eaa5df",
+    "source": "written by hand: one edge of a value that starts with a zero in each column"
+  },
+  "fixtures-src/read/zeros.csv": {
+    "bytes": 353,
+    "sha256": "15563477186d335b1df172a05511f805a39b89a885a88b57f5afde19d06eff9c",
+    "source": "written by hand: a ZIP code and a serial among numbers: what the sniffer keeps as text"
   }
 }

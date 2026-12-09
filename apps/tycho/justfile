@@ -353,6 +353,17 @@ totals url="http://localhost:5173/" *args:
 summary url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/summary.ts {{url}} {{args}}
 
+# By hand, in Chromium, on the release build, through ?bench's bridge: how a
+# CSV is read, tried below the app. --only cases,encoding (the default: the
+# sniffer's answer and each correction as an option, on the test files in
+# data/fixtures-src/read/; files that aren't UTF-8), zeros and again (with
+# --files gcat-csv,fixture,x6csv; gcat-csv takes --gcat-csv <path>: the
+# zeros test beside the sniff's time, and the whole file read again beside
+# its first tables, with DuckDB's memory). Judges nothing; header of
+# perf/read-options.ts. Against the dev server by default.
+read-options url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/read-options.ts {{url}} {{args}}
+
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: what a build in
 # tycho_view leaves behind, each case in a fresh page through the bridge: a
 # copy's CREATE canceled at set points (with and without another connection

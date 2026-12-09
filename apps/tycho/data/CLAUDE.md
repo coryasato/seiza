@@ -3,12 +3,13 @@
 The sample's build, the test files, and their manifest. Claude Code loads this file when a file under `data/` is read. Tycho's rules and the map of its folders are in `apps/tycho/CLAUDE.md`, the repo's in the root `CLAUDE.md`; both apply here. Paths are relative to `apps/tycho/`.
 
 - **The test files are built from the observatory's asteroid sample,** `apps/observatory/data/raw/asteroids/sbdb.parquet`, which `drop_files.ts` checks against the SHA-256 the observatory's `data/MANIFEST.json` pins before reading it. The observatory owns the sample's fetch and prep (its `data/CLAUDE.md`); a repin there changes these files too. Why a second reader: the observatory's `docs/DECISIONS.md`, "Data", 2026-11-23.
+- **The test files for how a CSV is read are written by hand,** in `fixtures-src/read/` (committed): a few rows each, one case a file (a ZIP code among numbers, each edge of a value that starts with a zero, dates day first, month first, and both, a decimal comma with and without thousands marks, each delimiter, a first row that is data), and two files with no header that stand for a later chunk. `MANIFEST.json` records each one's bytes and SHA-256; `perf/read-options.ts` reads them (`perf/CLAUDE.md`). A file that isn't UTF-8 is written by that script as bytes, never kept here.
 - **The sample, `gcat.parquet`, is built here from GCAT** (`gcat.ts`; what it holds and how: `docs/data.md`; its spec: the root `docs/research/tycho-sample.md`). It's gitignored, and `web/vite.config.ts` refuses a build without it or with bytes `MANIFEST.json` doesn't record, so a change to the build is a rerun of `just tycho data`, whose new entry is committed with it. A code GCAT adds fails the build: give it a word in `gcat-codes.ts` from the GCAT page its table links. A new date form: `gcat-dates.ts`, with a test.
 
 ## Files
 
 ```
-data/             # gcat.ts (the sample's build) with gcat-dates.ts (+ .test.ts) and gcat-codes.ts; drop_files.ts (the test files); group-check.ts (a grouping's counts and a pivot's cells on native DuckDB, over the crate's SQL), summary-check.ts (the selection's summary on native DuckDB, the crate's SQL and read against figures by hand), fixtures-src/ (tricky_rows.csv, hand-written), MANIFEST.json (committed: each file's rows, bytes, SHA-256, source); gcat.parquet, raw/, fixtures/, and drop/ gitignored
+data/             # gcat.ts (the sample's build) with gcat-dates.ts (+ .test.ts) and gcat-codes.ts; drop_files.ts (the test files); group-check.ts (a grouping's counts and a pivot's cells on native DuckDB, over the crate's SQL), summary-check.ts (the selection's summary on native DuckDB, the crate's SQL and read against figures by hand), fixtures-src/ (tricky_rows.csv and read/, hand-written), MANIFEST.json (committed: each file's rows, bytes, SHA-256, source); gcat.parquet, raw/, fixtures/, and drop/ gitignored
 ```
 
 ## Commands
