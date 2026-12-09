@@ -1176,3 +1176,10 @@ No results note: Tycho records no measurements. The line and the fix are in the 
 - **The same kind of chain was in two more places, and one of them wasn't a chain problem.** Find's sum over the searched columns is a `+` chain, which failed at 77 to 126 terms below the app, and nesting fixed it. The profile's footer failed past about 105 columns either way, because every arm reads one `MATERIALIZED` CTE; it's a bug of its own now. A count that grows with the file is the thing to look for, not the CSV.
 - **A warmed page holds more stack than a fresh one.** The same footer query failed on one page and passed on another that had run other queries first, and a line found by bisecting in one page came out too generous. A line is found with a fresh page a trial.
 - **The check's hand had gone around the bug, and the fix broke it.** `perf/selection.ts` split the app's union on `UNION ALL` to sum it 16 parts at a time, so the nested form came apart into bad SQL. Its hand now reads the app's relation whole, which checks the union itself in WebKit.
+
+## The bug: the profile's footer on a wide Parquet file in WebKit (2026-12-09)
+
+No results note: Tycho records no measurements. The fix and its checks are in `docs/DECISIONS.md`, "Scope", 2026-12-09.
+
+- **The decided form would have dropped a row.** A `WHERE path_in_schema IN (…)` gives a nested column no row at all, where the per-column arms gave it one with nothing known; listing each arm's names and joining the metadata to them kept the answer row for row, which native DuckDB confirmed against the old query.
+- **At 1,000 columns the footer's cost is DuckDB's read of it, not the query.** `parquet_metadata` alone took about 1.7 s in WebKit (the arms added nothing), 40 ms at 200 columns: a wide file's first profile waits on it.

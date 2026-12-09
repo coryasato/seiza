@@ -203,8 +203,6 @@ None yet: the last list was M23 (`docs/milestones.md`).
 
 Found outside a milestone's diff and left for a session of their own: each is confirmed, fixed, and checked there, then leaves this list (its fix in `docs/LESSONS.md` if it surprised).
 
-- **The profile's footer stage runs out of stack in WebKit on a wide Parquet file.** Found by the code review of the WebKit CSV fix (2026-12-09). `profile::footer_sql` writes one arm per column, each reading one `MATERIALIZED` CTE of `parquet_metadata`; on a fresh WebKit page it fails with "Maximum call stack size exceeded" past 103 to 107 arms, chained or nested by `sql::union_all`, where the same arms without the CTE read 1,024 (the engine's `docs/DECISIONS.md`, "Engine and bridge", 2026-12-09). What the page shows when the stage fails isn't checked yet. **Decided (2026-12-09): one arm per column type, not per column:** each a `GROUP BY path_in_schema` over the CTE with `WHERE path_in_schema IN (…)`, so the arms grow with the file's types and the metadata is still read once. A column the footer has no row for (a nested one) then has no row at all, where today it has a row with nothing known: read `read_footer` and `footer_profile` for that before changing it. Check it below the app on a fresh WebKit page at 200 and 1,000 columns (a fresh page a trial: a warmed page holds more), then `just tycho profile` on the release build.
-
 ## Open questions
 
 Named, not numbered: a question leaves when it's answered, its answer in `docs/DECISIONS.md`.

@@ -221,21 +221,57 @@ fn mean(time: bool, finite: &str) -> String {
     }
 }
 
+/// A footer arm's row groups of one column: the metadata's rows the column
+/// joined, none for a column it has no row for.
+const ROW_GROUPS: &str = "count(m.path_in_schema)";
+
+/// The most types whose columns' ranges the footer reads, each an arm, so
+/// its arms stay well under the ~105 that ran WebKit out of stack.
+const RANGE_ARMS: usize = 32;
+
 /// Stage 1: every column's null count and, for a number or a time, its
 /// range, from `file`'s footer (one row a column: `name`, `nulls`,
 /// `nulls_known`, `lo`, `hi`, `range_known`). A row group that doesn't
 /// record a figure leaves it unknown (GCAT's `apogee_km` has no maximum
 /// where its values are infinite), and so does an infinite end, or a
 /// column the footer has no row for (a nested one, whose rows are its
-/// leaves').
+/// leaves'), which still answers a row.
+///
+/// One arm a type, not a column: a number's or a time's columns by their
+/// type, which its range is cast to, and every other column in one arm.
+/// Each arm reads the metadata's one `MATERIALIZED` copy, and in WebKit a
+/// fresh page ran out of stack past about 105 arms that read it (Tycho's
+/// `docs/DECISIONS.md`, "Scope", 2026-12-09), so the arms grow with the
+/// file's types, and at most [`RANGE_ARMS`] of them read a range: a column
+/// of a type past those (a file of many decimals' scales, say) has its null
+/// count alone, its range left to the next stage. An arm lists its names
+/// and joins the metadata to them, so a name with no row in it is a row of
+/// its own, with nothing known.
 pub fn footer_sql(file: &str, columns: &[ColumnInfo]) -> Option<String> {
-    let arms: Vec<String> = columns
-        .iter()
-        .map(|column| {
-            let name = string_literal(&column.name);
-            let (lo, hi, known) = match Read::of(column) {
-                Read::Numeric { time } => {
-                    let cast = |side: &str| format!("TRY_CAST({side} AS {})", column.data_type);
+    // The type a range is cast to, and whether it's a time; none for no range.
+    type Cast<'a> = Option<(&'a str, bool)>;
+    // The arms in the order their first column comes, each with its names.
+    let mut arms: Vec<(Cast, Vec<&str>)> = Vec::new();
+    for column in columns {
+        let cast = match Read::of(column) {
+            Read::Numeric { time } => Some((column.data_type.as_str(), time)),
+            Read::Values => None,
+        }
+        .filter(|cast| {
+            arms.iter().any(|(arm, _)| *arm == Some(*cast))
+                || arms.iter().filter(|(arm, _)| arm.is_some()).count() < RANGE_ARMS
+        });
+        match arms.iter_mut().find(|(arm, _)| *arm == cast) {
+            Some((_, names)) => names.push(&column.name),
+            None => arms.push((cast, vec![&column.name])),
+        }
+    }
+    let arms: Vec<String> = arms
+        .into_iter()
+        .map(|(cast, names)| {
+            let (lo, hi, known) = match cast {
+                Some((data_type, time)) => {
+                    let cast = |side: &str| format!("TRY_CAST({side} AS {data_type})");
                     // A writer records an infinite end as any other: such a
                     // range isn't the finite one the profile shows.
                     let finite = |end: &str| {
@@ -253,7 +289,7 @@ pub fn footer_sql(file: &str, columns: &[ColumnInfo]) -> Option<String> {
                         format!("CAST({lo} AS VARCHAR)"),
                         format!("CAST({hi} AS VARCHAR)"),
                         format!(
-                            "count(*) > 0 AND count(*) = count({}) AND count(*) = count({}) AND {} AND {}",
+                            "{ROW_GROUPS} > 0 AND {ROW_GROUPS} = count({}) AND {ROW_GROUPS} = count({}) AND {} AND {}",
                             cast("stats_min"),
                             cast("stats_max"),
                             finite(&lo),
@@ -261,16 +297,22 @@ pub fn footer_sql(file: &str, columns: &[ColumnInfo]) -> Option<String> {
                         ),
                     )
                 }
-                Read::Values => (
+                None => (
                     "CAST(NULL AS VARCHAR)".into(),
                     "CAST(NULL AS VARCHAR)".into(),
                     "false".into(),
                 ),
             };
+            let names = names
+                .iter()
+                .map(|name| format!("({})", string_literal(name)))
+                .collect::<Vec<_>>()
+                .join(", ");
             format!(
-                "SELECT {name} AS name, CAST(sum(stats_null_count) AS BIGINT) AS nulls, \
-                 count(*) > 0 AND count(*) = count(stats_null_count) AS nulls_known, {lo} AS lo, {hi} AS hi, \
-                 {known} AS range_known FROM m WHERE path_in_schema = {name}"
+                "SELECT c.name, CAST(sum(stats_null_count) AS BIGINT) AS nulls, \
+                 {ROW_GROUPS} > 0 AND {ROW_GROUPS} = count(stats_null_count) AS nulls_known, {lo} AS lo, {hi} AS hi, \
+                 {known} AS range_known FROM (VALUES {names}) AS c(name) \
+                 LEFT JOIN m ON m.path_in_schema = c.name GROUP BY c.name"
             )
         })
         .collect();
@@ -1782,6 +1824,41 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_footer_skips_its_stage_and_says_nothing() {
+        // The footer's query refused (WebKit's stack, say): no footer stage,
+        // no failure said of the column, the footer not sent again, and the
+        // column read on to exact.
+        let columns = [column("inclination_deg", "DOUBLE")];
+        let mut profiling = Profiling::default();
+        profiling.ask(vec!["inclination_deg".into()]);
+        let key = key(1, 71_431, None);
+        let (due, _) = profiling.due(Some(&key), Some("tycho/f.parquet"), &columns, false, 0.0);
+        let footer = due.iter().find(|due| due.column.is_none()).unwrap().clone();
+        let exact = due.iter().find(|due| due.column.is_some()).unwrap().clone();
+        profiling.answer(
+            &footer,
+            &columns,
+            Err("Maximum call stack size exceeded.".into()),
+        );
+        let facts = &profiling.facts(1.0)[0];
+        assert_eq!(
+            (facts.profile.clone(), facts.failed.clone(), facts.reading),
+            (None, None, true)
+        );
+        assert!(profiling.footer_nulls().is_empty());
+        assert!(
+            profiling
+                .due(Some(&key), Some("tycho/f.parquet"), &columns, false, 2.0)
+                .0
+                .is_empty()
+        );
+        profiling.answer(&exact, &columns, Ok(figures(71_431, 6_382, 0.0, 150.97)));
+        let facts = &profiling.facts(3.0)[0];
+        assert_eq!(facts.profile.as_ref().unwrap().stage, Stage::Exact);
+        assert_eq!(facts.failed, None);
+    }
+
+    #[test]
     fn a_large_file_is_sampled_first_and_a_filter_reads_again_after_a_pause() {
         let columns = [column("H", "DOUBLE")];
         let mut profiling = Profiling::default();
@@ -1912,10 +1989,17 @@ mod tests {
 
     #[test]
     fn a_column_the_footer_has_no_row_for_costs_the_others_nothing() {
-        // A nested column's arm finds no row: no count, known or not.
+        // A nested column's name finds no row: a row of its own, no count,
+        // known or not.
         let sql = footer_sql("tycho/f.parquet", &[column("tags", "VARCHAR[]")]).unwrap();
         assert!(
-            sql.contains("count(*) > 0 AND count(*) = count(stats_null_count)"),
+            sql.contains(
+                "count(m.path_in_schema) > 0 AND count(m.path_in_schema) = count(stats_null_count)"
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("FROM (VALUES ('tags')) AS c(name) LEFT JOIN m"),
             "{sql}"
         );
         let footer = read_footer(&result(vec![
@@ -1951,6 +2035,45 @@ mod tests {
             sql.contains("isfinite(min(TRY_CAST(stats_min AS DATE)))"),
             "{sql}"
         );
+    }
+
+    #[test]
+    fn the_footer_reads_one_arm_a_type_not_a_column() {
+        // Its arms grow with the file's types, never its columns: each reads
+        // the metadata's copy, and WebKit's stack ends a long list of them.
+        let mut columns: Vec<ColumnInfo> = (0..1_000)
+            .map(|i| {
+                let data_type = ["DOUBLE", "INTEGER", "DATE", "VARCHAR", "BOOLEAN"][i % 5];
+                column(&format!("c{i}"), data_type)
+            })
+            .collect();
+        columns.push(column("tags", "VARCHAR[]"));
+        let sql = footer_sql("tycho/f.parquet", &columns).unwrap();
+        // DOUBLE, INTEGER, DATE, and one arm for the rest.
+        assert_eq!(sql.matches("LEFT JOIN m").count(), 4, "{sql}");
+        assert_eq!(sql.matches("MATERIALIZED").count(), 1);
+        assert!(sql.contains("TRY_CAST(stats_min AS INTEGER)"), "{sql}");
+        // The rest's arm lists text, booleans, and the nested column alike.
+        assert!(
+            sql.contains("('c3'), ('c4'), ('c8'), ('c9')") && sql.contains("('tags')"),
+            "{sql}"
+        );
+        // A type a column, as many decimals' scales can be: past
+        // `RANGE_ARMS` types, a column's null count alone, in the rest's arm.
+        let columns: Vec<ColumnInfo> = (0..200)
+            .map(|i| column(&format!("d{i}"), &format!("DECIMAL(38,{})", i % 100)))
+            .chain([column("t", "VARCHAR")])
+            .collect();
+        let sql = footer_sql("tycho/f.parquet", &columns).unwrap();
+        assert_eq!(sql.matches("LEFT JOIN m").count(), RANGE_ARMS + 1);
+        assert!(sql.contains("AS DECIMAL(38,31))"), "{sql}");
+        assert!(!sql.contains("AS DECIMAL(38,32))"), "{sql}");
+        // d32 and d132 lead the rest's arm, the text column with them.
+        assert!(
+            sql.contains("(VALUES ('d32'), ('d33')") && sql.contains("('d132')"),
+            "{sql}"
+        );
+        assert!(sql.contains("('d31'), ('d131'))"), "{sql}");
     }
 
     #[test]
@@ -2261,10 +2384,7 @@ mod tests {
         assert!(sql.contains(r#""say ""hi""""#), "{sql}");
         assert!(sql.contains("read_parquet('tycho/it''s.parquet')"), "{sql}");
         let footer = footer_sql("tycho/it's.parquet", &[odd]).unwrap();
-        assert!(
-            footer.contains(r#"path_in_schema = 'say "hi"'"#),
-            "{footer}"
-        );
+        assert!(footer.contains(r#"(VALUES ('say "hi"'))"#), "{footer}");
         assert!(
             footer.contains("parquet_metadata('tycho/it''s.parquet')"),
             "{footer}"
