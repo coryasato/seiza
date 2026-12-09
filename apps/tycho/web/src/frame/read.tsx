@@ -71,6 +71,16 @@ export function openReadEditor(ask: ReadAsk = {}, back?: HTMLElement | null): vo
   setOpen({ ...ask, back: back !== undefined ? back : focused instanceof HTMLElement ? focused : null });
 }
 
+/** Where focus goes as the editor closes: none while find opens over
+ *  it; the table after Read again; else where it opened from while that
+ *  is still drawn (at a phone the file's name is in the page but hidden,
+ *  and the views list it opened from is gone), else the table. */
+function backFocus(current: Open, acted: boolean): HTMLElement | null | false {
+  if (getFind()) return false;
+  const back = current.back;
+  return !acted && back?.isConnected && back.getClientRects().length > 0 ? back : canvasKeys();
+}
+
 /** The id of the file's name in the top bar, which the wide editor hangs
  *  from. */
 export const FILE_MENU = 'file-menu';
@@ -343,7 +353,7 @@ function Wide({ current, editor }: { current: Open; editor: ReadEditor }) {
           <Popover.Popup
             data-read-popup
             initialFocus={() => firstFocus(current)}
-            finalFocus={() => (getFind() ? false : acted.current ? canvasKeys() : current.back?.isConnected ? current.back : canvasKeys())}
+            finalFocus={() => backFocus(current, acted.current)}
             className="w-[420px] max-w-[calc(100vw-16px)] overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)] outline-none select-none"
           >
             <Editor editor={editor} ask={current} big={false} title close={close} />
@@ -372,7 +382,7 @@ function Sheet({ current, editor }: { current: Open; editor: ReadEditor }) {
             data-read-popup
             aria-label="Read it differently"
             initialFocus={() => firstFocus(current)}
-            finalFocus={() => (getFind() ? false : acted.current ? canvasKeys() : current.back?.isConnected ? current.back : canvasKeys())}
+            finalFocus={() => backFocus(current, acted.current)}
             className="max-h-[calc(100dvh-24px)] w-full overflow-hidden rounded-t-[14px] border-t border-border-strong bg-surface pb-[env(safe-area-inset-bottom)] shadow-[0_-12px_32px_var(--shadow)] outline-none select-none [transform:translateY(var(--drawer-swipe-movement-y))] transition-transform duration-[300ms] ease-[cubic-bezier(0.32,0.72,0,1)] data-[ending-style]:[transform:translateY(calc(100%+2px))] data-[starting-style]:[transform:translateY(calc(100%+2px))] motion-reduce:transition-none"
           >
             <div aria-hidden="true" className="flex h-3.5 items-center justify-center">

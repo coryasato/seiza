@@ -175,7 +175,7 @@ export function Badge({ kind }: { kind: ColumnType }) {
       <Icon name={kind === 'number' ? 'hash' : kind === 'time' ? 'clock' : 'check'} size={10} />
     );
   return (
-    <span aria-hidden="true" className={`flex h-4 w-[18px] shrink-0 items-center justify-center rounded select-none ${look}`}>
+    <span aria-hidden="true" data-kind={kind} className={`flex h-4 w-[18px] shrink-0 items-center justify-center rounded select-none ${look}`}>
       {glyph}
     </span>
   );

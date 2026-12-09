@@ -20,7 +20,9 @@
 //    facts' "by you", the entry's line, and the live region's start and
 //    end; `read serial as numbers` from the bar, `read as found` back to
 //    the file's own (no `read` in the source), and `undo` of a read said
-//    as the read it makes.
+//    as the read it makes; the editor from a grouped view, each chip's
+//    badge the file column's, and an arrow in "Dates" with none pressed
+//    choosing the first.
 // 2. `later` (a file of several chunks, written here): zeros past the
 //    first chunk widen `units` from a later chunk, said in the log and the
 //    facts; postal_code's column menu, "Read as numbers…", reads it as
@@ -53,12 +55,13 @@
 //    reads from the start, a second during that read replaces it; under
 //    the haze, a view switch (the same haze) and a sort asked; Stop keeps
 //    the rows read so far, "Read the whole file" reads the rest; the live
-//    region's start, stop, and end.
+//    region's start, stop, and end; a read replacing `undo`'s, its haze
+//    naming what it changes from the reading on screen.
 // 9. `stops` (`zeros.csv`, quick, so a stop is recovered with no press):
 //    DuckDB stopped at rest after a correction, and during a correction's
 //    read (the gate's `read:sent`): the file back read as corrected; and
 //    stopped during a read and again as DuckDB starts again (the
-//    file closes): the live region says the close, the read's end.
+//    file closes): the live region's last word is the close.
 // 10. `changed`: a file rewritten on disk refuses the read, kept as it is.
 // 11. `refusals`: a UTF-16 file, a Latin-1 byte in the first rows, a
 //     spreadsheet by its name and a workbook named `.csv`, each refused on
@@ -66,7 +69,7 @@
 //     byte past the first chunk stopping the read there, the rows before
 //     it kept.
 // 12. `phone`: at 390 px, the facts in the views list's head, the editor
-//     as a sheet, and its Close changing nothing.
+//     as a sheet, and its Close changing nothing, focus on the table.
 // 13. `gcat`: GCAT as a CSV (written here from `data/gcat.parquet` with
 //     native DuckDB, `just tycho data-deps`, unless `--gcat-csv` names
 //     one): its facts, `satcat_no` read as text and back.
@@ -630,6 +633,25 @@ async function zeros(page: Page, check: Check): Promise<void> {
   check('undo reads the corrections back', (await readOf(page)) === '{"as_numbers":["postal_code","serial"]}' && (await column(page, 'postal_code', 1))[0] === '2134', `${await readOf(page)}, ${(await column(page, 'postal_code', 1))[0]}`);
   check("and the live region says what undo's read made", heard.at(-1) === 'Read again: postal_code is numbers, serial is numbers.', heard.join(' | '));
   await nothingHeld(page, check, 'after the reads');
+
+  // The editor from a grouped view: each column's badge is the file's
+  // (postal_code and serial are numbers now), not the shown grouping's.
+  await command(page, 'group city sum(amount)');
+  await idle(page);
+  await openEditor(page);
+  const kinds = await page.evaluate(() =>
+    [...document.querySelectorAll('[data-read-popup] [data-read-list="Read as numbers"] [data-read-column]')].map((chip) => `${chip.getAttribute('data-read-column')}:${chip.querySelector('[data-kind]')?.getAttribute('data-kind')}`),
+  );
+  check("from a grouped view, each chip's badge is the file column's", kinds.join(' ') === 'postal_code:number serial:number', kinds.join(' '));
+  // No date column, so no date order is pressed: an arrow forward chooses the first.
+  await page.locator('[data-read-popup] [role=radiogroup][aria-label="Dates"] [tabindex="0"]').focus();
+  await page.keyboard.press('ArrowRight');
+  const arrowed = await editor(page);
+  check('with none pressed, an arrow forward chooses the first', arrowed.dates === 'Year first' && arrowed.focus === 'year first', JSON.stringify(arrowed));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-read-popup]', { state: 'detached', timeout: STEP });
+  check('and Escape reads nothing', (await readOf(page)) === '{"as_numbers":["postal_code","serial"]}' && (await probe(page)).recovery === 'running', await readOf(page));
+  await nothingHeld(page, check, 'after the grouped view');
 }
 
 async function later(page: Page, check: Check): Promise<void> {
@@ -913,6 +935,27 @@ async function stop(page: Page, check: Check): Promise<void> {
   await showView(page, second!);
   check('the other view is back with the rest', (await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows)) === FIXTURE_ROWS, String(await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows)));
   await nothingHeld(page, check, 'after the whole file');
+
+  // A read that replaces `undo`'s says what it changes from the reading
+  // on screen (spkid and pdes as text), not from the one `undo` was
+  // going back to (pdes as text).
+  await reads(page, () => command(page, 'read spkid as text'));
+  check('spkid and pdes read as text', (await readOf(page)) === '{"as_text":["pdes","spkid"]}' || (await readOf(page)) === '{"as_text":["spkid","pdes"]}', await readOf(page));
+  await slow(page, 250);
+  await command(page, 'undo');
+  await waitProbe(page, "w.recovery === 'rereading'", STEP);
+  await underHaze(page, 'undo of a read');
+  await command(page, 'read pdes as found');
+  await waitProbe(page, "w.recovery === 'rereading'", STEP);
+  await underHaze(page, "a read replacing undo's");
+  const replacing = (await haze(page))?.text ?? '';
+  const changes = /· (.+?) The rows come back/.exec(replacing)?.[1] ?? '';
+  check("a read replacing undo's names its changes from the reading on screen", /spkid as (found|numbers)/.test(changes) && /pdes as (found|numbers)/.test(changes), replacing);
+  await slow(page, 0);
+  await waitProbe(page, "w.recovery === 'running'", TIMEOUT);
+  await idle(page);
+  check('and reads the file as found', (await readOf(page)) === 'null' && (await probe(page)).rows === FIXTURE_ROWS, `${await readOf(page)}, ${(await probe(page)).rows} rows`);
+  await nothingHeld(page, check, "after a read replacing undo's");
 }
 
 async function stops(page: Page, check: Check): Promise<void> {
@@ -935,16 +978,21 @@ async function stops(page: Page, check: Check): Promise<void> {
   check('the notice says what happened', (await probe(page)).notice === 'DuckDB stopped, and was started again.', String((await probe(page)).notice));
   await nothingHeld(page, check, 'after the stops');
 
-  // Stopped during a read, then again as DuckDB starts again: the
-  // file closes, and the live region says how, not only that it began.
+  // Stopped during a read (the corrections taken back), then again as
+  // DuckDB starts again: the file closes, and the live region's last
+  // word is the close, never the read's start. Both stops land before
+  // the page draws again, so the start itself may go unsaid: the page
+  // says the latest news it sees.
   const heard = (await news(page)).length;
   await page.evaluate(() => ((globalThis as CheckGlobal).__checkStopAt = ['read:sent', 'retry:sent']));
-  await command(page, 'read city as found');
+  await command(page, 'read as found');
   await waitProbe(page, "w.recovery === 'closed'", TIMEOUT);
+  const steps2 = await page.evaluate(() => (globalThis as CheckGlobal).__checkSteps!.join(' '));
+  check('a stop during a read and another as DuckDB starts close the file', /read:sent .*retry:sent .*close/.test(steps2), steps2);
   const line = (await probe(page)).status ?? '';
   await page.waitForFunction((line) => (globalThis as CheckGlobal).__checkNews!.at(-1) === line, line, { timeout: STEP }).catch(() => null);
   const said = (await news(page)).slice(heard);
-  check('a read ended by the file closing says the close', said.length >= 2 && /^Reading zeros\.csv again…/.test(said[0]!) && said.at(-1) === line && /^DuckDB stopped/.test(line), `${said.join(' | ')} (the first screen: ${line})`);
+  check('a read ended by the file closing says the close last', said.at(-1) === line && /^DuckDB stopped twice while zeros\.csv was open/.test(line), `${said.join(' | ')} (the first screen: ${line})`);
 }
 
 async function changed(page: Page, check: Check): Promise<void> {
@@ -1003,6 +1051,13 @@ async function phone(page: Page, check: Check): Promise<void> {
   await page.click('[data-read-popup] button[aria-label=Close]');
   await page.waitForSelector('[data-read-popup]', { state: 'detached', timeout: STEP });
   check('its Close changes nothing', (await readOf(page)) === 'null' && (await probe(page)).recovery === 'running', await readOf(page));
+  // The views list it opened from is gone: focus goes to the table.
+  await page.waitForFunction(() => document.activeElement?.matches('body > textarea'), null, { timeout: STEP }).catch(() => null);
+  const focused = await page.evaluate(() => {
+    const at = document.activeElement as HTMLElement | null;
+    return !at || at === document.body ? 'body' : at.matches('body > textarea') ? 'table' : (at.dataset.action ?? at.getAttribute('aria-label') ?? at.tagName);
+  });
+  check('its Close gives focus to the table', focused === 'table', focused);
   await nothingHeld(page, check, 'after Close');
 }
 
