@@ -17,6 +17,8 @@
 //    native DuckDB's over GCAT (`ORBIT_TOTALS`), each cell under its column
 //    and the row right under the canvas, as a column is hidden, one is
 //    pinned (moved first), and a pinned one hidden, then all shown again.
+//    The canvas's height read each frame: once the grouped view's empty
+//    table is shown, it never changes as the rows and totals come.
 // 3. "Show rows" from a cell's menu on the largest group: the view's rows
 //    are its group's count. `undo` closes that view, back to "by orbit".
 // 4. The NULL group (`filter orbit is null` in the grouped view), its
@@ -393,6 +395,36 @@ async function totalsPlaced(page: Page, what: string, check: Check): Promise<Awa
   return row;
 }
 
+/** Starts reading the canvas's height and the shown table's row count
+ *  (`__tychoTable.rows`) each frame, until `heightsRead`. */
+const watchHeights = (page: Page) =>
+  page.evaluate(() => {
+    const g = globalThis as { __checkHeights?: { h: number; rows: number | null }[]; __checkHeightsOn?: boolean; __tychoTable?: { rows: number } };
+    g.__checkHeights = [];
+    g.__checkHeightsOn = true;
+    const tick = () => {
+      if (!g.__checkHeightsOn) return;
+      const h = document.querySelector('#table-slot > canvas')?.getBoundingClientRect().height ?? -1;
+      g.__checkHeights!.push({ h, rows: g.__tychoTable?.rows ?? null });
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+
+/** The canvas's heights from the frame the new table's probe first says it
+ *  has no rows (the grouped view shown, before its rows are made) on: each
+ *  height once, in order; none if that frame never came. */
+async function heightsRead(page: Page): Promise<number[] | null> {
+  const read = await page.evaluate(() => {
+    const g = globalThis as { __checkHeights?: { h: number; rows: number | null }[]; __checkHeightsOn?: boolean };
+    g.__checkHeightsOn = false;
+    return g.__checkHeights ?? [];
+  });
+  const from = read.findIndex((frame) => frame.rows === 0);
+  if (from < 0) return null;
+  return read.slice(from).map((frame) => frame.h).filter((h, at, all) => at === 0 || h !== all[at - 1]);
+}
+
 const saidOf = (row: Awaited<ReturnType<typeof totalsRow>>) =>
   Object.entries(row.by)
     .map(([column, cell]) => `${column}: ${cell.text}${cell.title ? ` (${cell.title})` : ''}${cell.muted ? ' muted' : ''}`)
@@ -496,6 +528,7 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
 
   // 2. One key, every summary, typed.
   const SUMMARIES = ['count', 'sum(mass_kg)', 'avg(mass_kg)', 'min(launch_date)', 'max(mass_kg)', 'distinct(owner)', 'median(mass_kg)', 'count(apogee_km)'];
+  await watchHeights(page);
   await command(page, `group orbit ${SUMMARIES.join(' ')}`);
   await showing(page, 'by orbit');
   await idle(page);
@@ -517,6 +550,12 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   const orbitTotals = await totalsOnce(page, 'orbit', /^All 10 groups$/, (by) => !!by['median(mass_kg)']);
   const orbitWrong = totalsMatch(orbitTotals.by, { orbit: 'All 10 groups', ...ORBIT_TOTALS });
   check("a grouping's totals row: its groups, and every summary's total over every row", orbitWrong.length === 0 && !orbitTotals.by.orbit!.end && !orbitTotals.by['min(launch_date)']!.end, orbitWrong.join('; ') || saidOf(orbitTotals));
+  const heights = await heightsRead(page);
+  check(
+    "the canvas keeps the totals row's space from the moment the grouped view is shown: its height never changes once its empty table is",
+    heights !== null && heights.length === 1,
+    heights === null ? "the new table's probe never said it had no rows" : `heights ${heights.join(' → ')}`,
+  );
   await totalsPlaced(page, 'by orbit', check);
   await command(page, 'hide avg(mass_kg)');
   const hiddenOne = await until(page, totalsRow, (row) => !row.by['avg(mass_kg)'] && row.stray.length === 0);

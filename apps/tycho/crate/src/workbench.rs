@@ -2844,6 +2844,11 @@ impl Workbench {
             totals: self.totals_written(cx),
             #[cfg(not(target_family = "wasm"))]
             totals: None,
+            row_height: cx
+                .try_global::<crate::table::Density>()
+                .copied()
+                .unwrap_or_default()
+                .row_px(),
             #[cfg(target_family = "wasm")]
             readout: self.readout_view(),
             #[cfg(not(target_family = "wasm"))]

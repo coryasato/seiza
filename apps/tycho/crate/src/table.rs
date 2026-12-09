@@ -951,6 +951,11 @@ impl Density {
         }
     }
 
+    /// A row's height in px, as the table takes it.
+    pub fn row_px(self) -> f32 {
+        f32::from(self.table().row_height)
+    }
+
     /// The cells' text size in px: the base's 14 (`rems(0.875)` at the
     /// web's 16 px rem), or 12.
     pub fn text_px(self) -> f32 {

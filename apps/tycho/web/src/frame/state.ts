@@ -518,6 +518,9 @@ export interface FrameState {
    *  index (`crate/src/totals.rs`, `Written`), which `totals.tsx` draws
    *  under the canvas; null for a view of rows or before its totals are in. */
   totals: TotalCell[] | null;
+  /** A table row's height at the density in effect (`crate/src/table.rs`,
+   *  `Density`): the totals row's, from the moment a grouped view is shown. */
+  rowHeight: number;
   /** The shown view's selection readout, at the status bar's right end
    *  (`crate/src/summary/readout.rs`, `ReadoutView`); null with nothing
    *  selected. */
@@ -722,6 +725,7 @@ export const INITIAL: FrameState = {
   reopen: null,
   restart: null,
   totals: null,
+  rowHeight: 30,
   readout: null,
 };
 
@@ -739,6 +743,12 @@ const listeners = new Set<() => void>();
 
 export const getState = (): FrameState => state;
 
+/** Whether the totals row's space is kept under the canvas: from the moment
+ *  a grouped view is shown, not once its totals are in, so the table never
+ *  shrinks under rows it has drawn; not for one whose rows failed, whose
+ *  row would stay empty. */
+export const totalsKept = (state: FrameState): boolean => state.file !== null && state.tools.grouped !== null && !state.tools.failed;
+
 export function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -753,8 +763,10 @@ export const frameSink = {
     document.documentElement.toggleAttribute('data-file', next.file !== null);
     // The first screen's ghost of a table steps aside for the panel.
     document.documentElement.toggleAttribute('data-panel', next.panel);
-    // The canvas ends a row higher, over the totals row (`totals.tsx`).
-    document.documentElement.toggleAttribute('data-totals', next.totals !== null);
+    // The canvas ends a row higher, over the totals row (`totals.tsx`),
+    // a row of the density's height.
+    document.documentElement.toggleAttribute('data-totals', totalsKept(next));
+    document.documentElement.style.setProperty('--totals-height', `${next.rowHeight}px`);
     for (const listener of listeners) listener();
   },
   press(press: TablePress): void {
@@ -762,7 +774,6 @@ export const frameSink = {
   },
   footing(next: Footing | null): void {
     footing = next;
-    if (next) document.documentElement.style.setProperty('--totals-height', `${next.rowHeight}px`);
     for (const listener of footingListeners) listener();
   },
   scrolled(x: number): void {

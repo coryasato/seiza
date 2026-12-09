@@ -92,6 +92,11 @@ pub struct FrameView {
     /// by index (`crate::totals::written`), which the page draws under the
     /// canvas; none for a view of rows, or before its totals are in.
     pub totals: Option<std::rc::Rc<[crate::totals::Written]>>,
+    /// A table row's height at the density in effect
+    /// (`crate::table::Density`): the totals row's, kept from the moment a
+    /// grouped view is shown, before its table reports where its columns
+    /// are ([`Footing`]).
+    pub row_height: f32,
     /// The shown view's selection readout, at the status bar's right end
     /// (`crate::summary::readout`): its count at once, its figures once
     /// read; none with nothing selected.
@@ -1098,6 +1103,7 @@ mod web {
                     .as_ref()
                     .map_or(JsValue::NULL, |totals| json(&totals.as_ref())),
             ),
+            ("rowHeight", JsValue::from_f64(f64::from(view.row_height))),
             ("readout", view.readout.as_ref().map_or(JsValue::NULL, json)),
         ])
     }
