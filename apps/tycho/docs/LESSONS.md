@@ -1183,3 +1183,19 @@ No results note: Tycho records no measurements. The fix and its checks are in `d
 
 - **The decided form would have dropped a row.** A `WHERE path_in_schema IN (…)` gives a nested column no row at all, where the per-column arms gave it one with nothing known; listing each arm's names and joining the metadata to them kept the answer row for row, which native DuckDB confirmed against the old query.
 - **At 1,000 columns the footer's cost is DuckDB's read of it, not the query.** `parquet_metadata` alone took about 1.7 s in WebKit (the arms added nothing), 40 ms at 200 columns: a wide file's first profile waits on it.
+
+## M27 part A: how a file leaves DuckDB, and what was left open (2026-12-09)
+
+No results note: Tycho records no measurements. Evidence under A1 to A8 in `PLAN.md` until the milestone closes. No app code, so the wasm is unchanged.
+
+- **The stand-in cap had nothing under it.** 200 MB was drawn on four boards as the limit of a browser tab. Written to the browser's own storage, 1 GB left DuckDB's memory where it was in three browsers; the limit that exists is a private window's, where there is no storage at all, and it is 100 MB for a different reason.
+- **A `COPY` to a registered file answered as done and wrote nothing.** DuckDB writes to a temp file and moves it over the name; DuckDB-Wasm answers the move by renaming its own entry, so the storage's file stays empty and no error says so. `USE_TMP_FILE false` writes it. Only reading the file back, not the query's answer, showed it.
+- **The file can't be removed when it's saved, because a page never learns that it was.** Removing the stored copy as the download started failed the download in Chrome and Safari; Firefox by hand saved it whole, where Playwright's Firefox never got it. The copy that must outlive the save became the log's "Save again", which is also the answer to a download the browser blocks without a word.
+- **Playwright's WebKit refused storage where Safari doesn't, and that was a real case after all.** Its default context is close to a private window; Safari on a profile has 76.8 GiB. But a private window of Safari, and of Firefox, refuses the same way, which a run on profiles alone would never have met. The odd failure of the harness was the product's own.
+- **The save dialog's press lasts about five seconds.** It opened at 4.5 s and was refused at 6, so it can't follow the write; it opens first and the write follows, which is also what "nothing is written until a place is picked" asked.
+- **The footer's bytes say nothing of a CSV's size.** A Parquet file's uncompressed bytes came to 0.23 to 1.13 of the CSV written from the same columns (dictionaries, and numbers that are longer as text). The text of 2,048 rows, one query of a few milliseconds, came within a third.
+- **A `LIMIT` held 201 MiB that the write itself never does.** The bench cut each file to a size with `LIMIT`, and at about 0.8 M rows DuckDB's counted memory rose to 201 MiB in every browser; whole files, and larger limits, added almost nothing. An export sends no `LIMIT`; the figure is the bench's.
+- **A fresh reader found the route nobody had drawn a bar for.** The bar reads the page's own handle, and the memory route has no handle; the bench had read that size through DuckDB-Wasm's own message, which no bridge call is. The plan asked for a stop at the cap mid-write with nothing to count by. It is the ring there now, and the cap is the estimate's.
+- **The mark that read back was after a quote once the first column's name needed one.** The bench wrote the byte-order mark as the first column's alias and read it back on a column named `id`. A name with a space is quoted, and the mark then follows the quote. It is put before the file at the save instead.
+- **"Removed at the next start" was written for one tab.** Storage is the origin's: a second tab's start would have removed the first tab's export as it was written. Each tab holds a lock for its file.
+

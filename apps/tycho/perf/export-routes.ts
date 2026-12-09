@@ -42,6 +42,9 @@
 //   memory, the storage's entry.
 // - `left`: a page closed mid-write to the origin's storage, and what the
 //   next page finds there.
+// - `written`: each format written from the odd values (`ODD`), the sample,
+//   a header that starts with a byte-order mark, and a view with no rows,
+//   and saved to `--out-dir`, to be opened on native DuckDB.
 //
 // It judges nothing but that a file read back holds the rows asked. Each
 // line goes to `results/raw/` too (gitignored). Chromium by default;
@@ -51,13 +54,13 @@
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
-// Usage: node apps/tycho/perf/export-routes.ts [url] [--only routes,sizes,stop,left]
+// Usage: node apps/tycho/perf/export-routes.ts [url] [--only routes,sizes,stop,left,written] [--out-dir <directory>]
 //   [--browsers …] [--files gcat,x3,x27,fixture,x6csv] [--formats csv,parquet]
 //   [--routes buffer,opfs,opfs-name,rows] [--mb 10,50,100,…] [--every ms]
 //   [--parquet "<COPY options>"] [--options "<COPY options, both formats>"] [--tmp-file] [--persistent]
 // (through `just`, an option's value with a space in it is split: call node)
 
-import { appendFileSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page, type Worker } from '@playwright/test';
@@ -100,7 +103,7 @@ for (const [what, given, known] of [
   ['--files', files, Object.keys(FILES)],
   ['--formats', formats, ['csv', 'parquet']],
   ['--routes', routes, ['buffer', 'opfs', 'opfs-name', 'rows']],
-  ['--only', passes, ['routes', 'sizes', 'stop', 'left']],
+  ['--only', passes, ['routes', 'sizes', 'stop', 'left', 'written']],
 ] as const) {
   const bad = given.filter((name) => !(known as readonly string[]).includes(name));
   if (bad.length) {
@@ -866,6 +869,69 @@ async function leftPass(name: string, type: BrowserType): Promise<void> {
   }
 }
 
+/** The odd values read back on native DuckDB: one row a case (a NULL beside an empty
+ *  string, a quote, a line break, infinite dates, a zoned timestamp, an id
+ *  of 18 digits, a decimal's zeros, NaN, and cells a spreadsheet takes for
+ *  formulas). */
+const ODD = `SELECT * FROM (VALUES
+ (1, 'plain', NULL::VARCHAR, DATE '2024-03-05', TIMESTAMP '2024-03-05 12:34:56.789', TIMESTAMPTZ '2024-03-05 12:34:56+02', 123456789012345678::BIGINT, 1.50::DECIMAL(10,2), 0.1::DOUBLE, true, '=1+1'),
+ (2, '', 'a,b', DATE 'infinity', TIMESTAMP 'infinity', NULL, NULL, NULL, 'nan'::DOUBLE, false, '+1'),
+ (3, 'say "hi"', E'line\\nbreak', DATE '-infinity', NULL, NULL, -1, 10.00, 'inf'::DOUBLE, NULL, '@x'),
+ (4, ' lead', E'tab\\there', NULL, NULL, NULL, 0, 0.05, 1e300, NULL, '-5')
+) v(id, s, s2, d, ts, tstz, big, dec, dbl, b, formula)`;
+
+/** `written`: each format written by DuckDB-Wasm and saved to `--out-dir`,
+ *  to be opened on native DuckDB: the odd values, the sample whole, a
+ *  header that starts with a byte-order mark, and a view with no rows. */
+async function writtenPass(name: string, type: BrowserType): Promise<void> {
+  const dir = flag('out-dir');
+  if (!dir) throw new Error('`written` needs --out-dir <directory>');
+  mkdirSync(dir, { recursive: true });
+  const opened = await open(type, FILES.gcat!);
+  try {
+    const { page } = opened;
+    const cases: [string, string, Format][] = [
+      ['odd', `(${ODD})`, 'csv'],
+      ['odd', `(${ODD})`, 'parquet'],
+      ['gcat', opened.rows, 'csv'],
+      ['gcat', opened.rows, 'parquet'],
+      ['bom', `(SELECT id AS "﻿id", s FROM (${ODD}))`, 'csv'],
+      ['none', `(SELECT * FROM (${ODD}) WHERE false)`, 'csv'],
+      ['none', `(SELECT * FROM (${ODD}) WHERE false)`, 'parquet'],
+    ];
+    for (const [label, rows, format] of cases) {
+      const target = `tycho/written-${++fileNumber}.${format}`;
+      const wrote = await send(page, copySql(rows, null, target, format));
+      if (wrote.error) {
+        failures++;
+        say(name, `${label}.${format}: the write failed: ${line1(wrote.error)}`);
+        continue;
+      }
+      const buffer = await raw(page, 'COPY_FILE_TO_BUFFER', target);
+      await raw(page, 'DROP_FILE', target);
+      if (buffer.error) {
+        failures++;
+        say(name, `${label}.${format}: the hand-over failed: ${line1(buffer.error)}`);
+        continue;
+      }
+      const base64 = await page.evaluate(() => {
+        const g = globalThis as CheckGlobal;
+        const bytes = g.__exportHeld!;
+        g.__exportHeld = null;
+        let text = '';
+        for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+        return btoa(text);
+      });
+      const path = join(dir, `${name}-${label}.${format}`);
+      writeFileSync(path, Buffer.from(base64, 'base64'));
+      record({ pass: 'written', browser: name, label, format, bytes: buffer.bytes, path: basename(path) });
+      say(name, `${label}.${format}: ${buffer.bytes} bytes → ${basename(path)}`);
+    }
+  } finally {
+    await opened.close();
+  }
+}
+
 console.log(`Results: ${out}\n`);
 for (const name of browsers) {
   const type = BROWSERS[name]!;
@@ -875,6 +941,7 @@ for (const name of browsers) {
       if (pass === 'sizes') await sizesPass(name, type);
       if (pass === 'stop') await stopPass(name, type);
       if (pass === 'left') await leftPass(name, type);
+      if (pass === 'written') await writtenPass(name, type);
     } catch (error) {
       failures++;
       say(name, `FAIL ${pass}: ${error instanceof Error ? line1(error.message) : String(error)}`);
