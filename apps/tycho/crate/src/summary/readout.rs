@@ -48,6 +48,9 @@ pub const NOT_READ: &str = "the figures couldn't be read";
 /// to, at the automatic digits, as the table fits a float to its cell.
 pub const FIGURE_CHARS: usize = 10;
 
+/// 2^53: below it, a double holds every integer exactly.
+const EXACT_IN_DOUBLE: f64 = 9_007_199_254_740_992.0;
+
 /// What's selected: its cells and its kind of range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shape {
@@ -99,6 +102,25 @@ impl Shape {
             }
         };
         Some(Self { selected, kind })
+    }
+
+    /// Whether `a` and `b` cover the same cells as the same kind of range,
+    /// in any order: a column moved inside a range reads nothing
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-08, "How the selection's
+    /// summary is read, and when").
+    fn same_cells(a: Option<&Self>, b: Option<&Self>) -> bool {
+        let sorted = |shape: &Self| {
+            let mut columns = shape.selected.columns.clone();
+            columns.sort_unstable();
+            columns
+        };
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.kind == b.kind && a.selected.rows == b.selected.rows && sorted(a) == sorted(b)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -212,7 +234,8 @@ impl Readout {
     pub fn event(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Selected(shape) => {
-                if shape == self.shape {
+                if Shape::same_cells(shape.as_ref(), self.shape.as_ref()) {
+                    self.shape = shape;
                     return Vec::new();
                 }
                 self.ask_for(shape)
@@ -280,9 +303,10 @@ impl Readout {
             }
             Event::Shown(shape) => {
                 self.parked = false;
-                if self.stale || shape != self.shape {
+                if self.stale || !Shape::same_cells(shape.as_ref(), self.shape.as_ref()) {
                     return self.ask_for(shape);
                 }
+                self.shape = shape;
                 Vec::new()
             }
         }
@@ -450,12 +474,23 @@ fn figures<'a>(
             .map_or(ColumnKind::Text, |column| column.tall_table_column().kind())
     };
     let extreme = |name: &'static str, extreme: &super::Extreme| {
-        FigureView::of(
-            name,
-            cell(extreme.value),
-            kind(extreme.column),
-            format(extreme.column),
-        )
+        let kind = kind(extreme.column);
+        let value = match (extreme.value, kind) {
+            // A UHUGEINT's least and greatest are read as doubles
+            // (`Part::Wide`): one that holds its integer exactly is
+            // written as the column's cells are, any larger as a double.
+            (Value::Float(float), ColumnKind::Integer { .. })
+                if float.fract() == 0.0 && float.abs() < EXACT_IN_DOUBLE =>
+            {
+                CellValue::Text(format!("{float:.0}").into())
+            }
+            (value, _) => cell(value),
+        };
+        let kind = match value {
+            CellValue::Float(_) | CellValue::Float32(_) => ColumnKind::Float,
+            _ => kind,
+        };
+        FigureView::of(name, value, kind, format(extreme.column))
     };
     match &summary.figures {
         Figures::Count => Vec::new(),

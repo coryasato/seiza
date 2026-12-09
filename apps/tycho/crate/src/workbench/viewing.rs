@@ -547,6 +547,10 @@ impl Workbench {
                 drawn: Vec::new(),
                 laid_out: false,
             });
+            // Made parked: its readout reads nothing until it's shown.
+            slot.payload
+                .readout
+                .event(crate::summary::readout::Event::Parked);
         }
         Ok(id)
     }

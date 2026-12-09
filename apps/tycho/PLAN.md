@@ -46,7 +46,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M22 | Pivot: a grouping with one key spread across the top, `not in`, and a period drawn as its period | Done 2026-12-07 |
 | M23 | What reviews found outside their diffs: the observatory's contract's clipboard read, and the pivot's values chip | Done 2026-12-07 |
 | M24 | The totals row: a grouped or pivoted view's totals, kept in view under its rows, drawn by the page | Done 2026-12-08 |
-| M25 | The selection's summary: the selected cells' count, sum, average, minimum, and maximum in the status bar, and the table's density | Done 2026-12-08; its addendum, what its code review found, active |
+| M25 | The selection's summary: the selected cells' count, sum, average, minimum, and maximum in the status bar, and the table's density | Done 2026-12-08, with its addendum, what its code review found |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -63,17 +63,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-### M25 addendum: what its code review found
-
-M25 closed 2026-12-08 (`docs/milestones.md`); the code review of its close (`/code-review high`) found five nits in the summary's crate code from its parts C and D, M25's own code. One session: each is read against the code first, fixed if real with a native test that fails without the fix, or answered here if not. When all five are answered, this addendum's checks and evidence move to the end of M25 in `docs/milestones.md`, a `docs/LESSONS.md` entry is written if one surprised, and the next is the roadmap's head, how a CSV was read and reading it again.
-
-**Done when** each check is answered, `cargo test -p tycho` and `just tycho lint` pass, and `just tycho selection` passes on the release build in Chromium and Firefox (WebKit's one CSV case is the Bugs list's).
-
-- [ ] **R1. A column moved inside the range reads the figures again** (`crate/src/summary/readout.rs`, about line 214). `Shape` compares `Selected.columns` as an ordered list, so a move that keeps the range's cells makes a new shape, and `ask_for` cancels the query and sends it again: on every cell of `drop/asteroids-x27.parquet`, 44 s read twice. As A3 decided, a move that keeps the range reads nothing (`docs/DECISIONS.md`, "Scope", 2026-12-08). The fix the review proposes: compare the columns as a set.
-- [ ] **R2. "reading…" left up when a view's parts aren't found** (`crate/src/workbench/summing.rs`, about line 135). `read_summary` returns without an event when `view_parts(view)` is `None`, but the machine is already in `State::Out(ask)`, which only that ask's answer leaves: the ring stays until the selection changes. The fix the review proposes: answer with `Event::Failed(ask)` or `Event::Unready(ask)`, as the `range_rows` `None` path does.
-- [ ] **R3. A view made parked has a readout that thinks it's shown** (`crate/src/summary/readout.rs`, about line 138). A readout starts with `parked: false`, but `add_view` makes views parked. The workbench holds one query out (`self.summing`), so a parked view's read, started as its rows land (`TableTakes` → `readout_rows_changed`) with a selection on its table, replaces the shown view's query, whose readout is never told and keeps its ring. The fix the review proposes: `Event::Parked` when a slot is made parked, or `read_summary` refusing a view that isn't shown.
-- [ ] **R4. A `UHUGEINT` column's Min and Max aren't fitted** (`crate/src/summary/readout.rs`, about line 589). `Part::Wide` reads its least and greatest as `DOUBLE`, `FigureView::of` fits them, but `written` is given the column's own kind (`Integer`), and a `CellValue::Float` of another kind falls through to its plain text, dropping the fit: "Max 3.402823669209385e38" where 10 characters were decided, which can push the head off the bar. The fix the review proposes: `ColumnKind::Float` for a float value, as Sum and Avg already pass.
-- [ ] **R5. A stop under a view with no rows leaves its readout reading** (`crate/src/workbench/summing.rs`, about line 191). A read failed by DuckDB's stop returns bare from `summary_answered`, trusting `forget_tables` → `readout_down` to clear `State::Out`; but `rows::Machine::lost` returns early for an `unmade` view without `Effect::Forgotten`, so that view's readout never hears `Event::Down`. The fix the review proposes: send `Event::Down` (or `Event::Failed`) to the view on this path.
+None open. The next is the roadmap's head, how a CSV was read and reading it again, opened with the `milestone` skill.
 
 ---
 

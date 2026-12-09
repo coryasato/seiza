@@ -117,6 +117,23 @@ fn the_same_selection_again_asks_nothing() {
 }
 
 #[test]
+fn a_column_moved_inside_the_range_asks_nothing() {
+    // The same cells in another order: its figures stand.
+    let mut readout = read(block(0..4, &[0, 1, 2]));
+    assert_eq!(readout.event(Event::Selected(block(0..4, &[2, 0, 1]))), []);
+    assert!(readout.summary().is_some());
+    // Shown again after the move, parked: nothing read either.
+    readout.event(Event::Parked);
+    assert_eq!(readout.event(Event::Shown(block(0..4, &[1, 2, 0]))), []);
+    assert!(readout.summary().is_some());
+    // A move that changes the range's columns reads it again.
+    assert_eq!(
+        readout.event(Event::Selected(block(0..4, &[1, 2, 3]))),
+        [Effect::Settle(2)]
+    );
+}
+
+#[test]
 fn one_cell_and_nothing_ask_nothing() {
     let mut readout = Readout::default();
     let cell = Some(Shape {
@@ -506,4 +523,54 @@ fn a_float_too_wide_goes_scientific_with_its_exact_text() {
         max.exact.as_deref(),
         Some(CellValue::Float32(1.234_567_9e30).to_string().as_str())
     );
+}
+
+#[test]
+fn an_unsigned_128_bit_columns_least_and_greatest_are_written_as_its_cells() {
+    // A UHUGEINT's least and greatest are read as doubles (`Part::Wide`):
+    // one that holds its integer exactly is written as the column's cells
+    // are, in its format; a larger one is fitted as a double's.
+    let columns = [ColumnInfo::new("u", "UHUGEINT")];
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(block(0..2, &[0])));
+    readout.event(Event::Settled(1));
+    readout.event(Event::Read {
+        ask: 1,
+        summary: Summary {
+            rows: 2,
+            cells: 2,
+            nulls: 0,
+            nonfinite: 0,
+            numbers: 2,
+            times: 0,
+            figures: Figures::Numbers(Numbers {
+                sum: Sum::Float(3.402_823_669_209_385e38),
+                avg: 1.701_411_834_604_692_5e38,
+                min: Extreme {
+                    column: 0,
+                    value: Value::Float(12_345.0),
+                },
+                max: Extreme {
+                    column: 0,
+                    value: Value::Float(3.402_823_669_209_385e38),
+                },
+                columns: vec![0],
+            }),
+        },
+    });
+    let grouped = Format {
+        grouping: true,
+        ..Format::default()
+    };
+    let view = readout.view(&columns, |_| Some(&grouped)).unwrap();
+    assert_eq!(view.figures[2].text, "12,345");
+    assert_eq!(view.figures[2].exact, None);
+    let max = &view.figures[3];
+    assert!(max.text.contains('e'), "{}", max.text);
+    assert!(
+        max.text.chars().count() <= super::FIGURE_CHARS,
+        "{}",
+        max.text
+    );
+    assert!(max.exact.is_some());
 }

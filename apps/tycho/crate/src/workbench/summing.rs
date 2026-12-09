@@ -132,8 +132,9 @@ impl Workbench {
     /// then its rows), in the engine's background; the query a range's
     /// exact sum overflowed sent again in doubles.
     fn read_summary(&mut self, view: ViewId, ask: u32, selected: Selected, cx: &mut Context<Self>) {
+        // Every read asked is answered, or the readout keeps its ring.
         let Some((table, controller)) = self.view_parts(view) else {
-            return;
+            return self.readout_event(view, Event::Unready(ask), cx);
         };
         // The names its rows are read by: a pivot's stored columns (`c0`,
         // …), not their labels.
@@ -186,9 +187,9 @@ impl Workbench {
         }
         let event = match read {
             Ok(summary) => Event::Read { ask, summary },
-            // The stop is the recovery's: the view's figures go with its
-            // rows (`readout_down`).
-            Err(Unread) if self.engine_went_down(cx) => return,
+            // The stop's: the figures go here too, as a view whose rows
+            // have nothing to lose hears no `readout_down`.
+            Err(Unread) if self.engine_went_down(cx) => Event::Down,
             Err(Unread) => Event::Failed(ask),
         };
         self.readout_event(view, event, cx);

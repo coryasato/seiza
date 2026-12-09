@@ -1090,3 +1090,10 @@ No results note: Tycho records no measurements. Evidence in `PLAN.md`'s M25, E1 
 - **A check's "while it loads" needs a file that loads longer than its presses.** The 178 MB CSV finished in 3 s in Firefox, before two Shift-presses and a header press had read the readout; the 1 GB CSV (15 s) leaves room in every browser. A CSV's selection is also cleared mid-load by a column a later chunk widens (`set_columns`, as decided), so a reading while it loads is taken while the selection holds, and pressed again if a widening cleared it.
 - **A press that doesn't take leaves the last range, which reads like a pass.** In WebKit a header press after the CSV's load was dropped, the block before it stayed selected, and the check compared the block's figures with the block's hand figures: both right, and the column never tested. Every press that should select a column now confirms the table's selection kind and place before reading.
 - **A table's selection probe can lag the drawn readout.** WebKit's drag reported the range of the drag's far end while the readout showed its last; the check reads the selection after the readout settles, and again after the hand's reads, before comparing.
+
+## M25 addendum: what its code review found (2026-12-08)
+
+No results note: Tycho records no measurements. Evidence at the end of M25 in `docs/milestones.md`.
+
+- **Three of the review's five findings couldn't happen, and one happened for a different reason than it gave.** R2, R3, and R5 each needed a state that the workbench never reaches: a view not shown yet still unparked, or a read out under a view with no rows. R4's claim (a huge value isn't fitted) was wrong, but its test found a real gap at the other end: a `UHUGEINT`'s small least was written "12345.0". Writing the failing test before the fix is what showed both.
+
