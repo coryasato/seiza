@@ -1074,6 +1074,8 @@ impl Workbench {
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         self.held = None;
         self.summing = None;
+        // A read again of this file has no end to say from here.
+        self.recovering.forget_news_begun();
         self.stop_reopening(&engine);
         match std::mem::replace(&mut self.load, Load::Idle) {
             Load::Opening { sent, csv, .. } => {
@@ -2704,12 +2706,22 @@ impl Workbench {
                     })
                     .collect(),
                 editor: csv.as_ref().map(|load| {
-                    load.reading.editor(
+                    let mut editor = load.reading.editor(
                         &load.opening,
                         &summary.name,
                         summary.bytes,
                         self.views().map_or(1, |views| views.list().len()),
-                    )
+                    );
+                    // Each column's badge is the file's, never the shown
+                    // view's (a grouping's columns are its own).
+                    for column in &mut editor.columns {
+                        if let Some(info) =
+                            summary.columns.iter().find(|info| info.name == column.name)
+                        {
+                            column.kind = crate::table::type_name(info);
+                        }
+                    }
+                    editor
                 }),
                 read: csv.as_ref().map(|load| {
                     load.reading.facts(
@@ -2736,6 +2748,10 @@ impl Workbench {
             recovery: self.recovery_view(),
             #[cfg(not(target_family = "wasm"))]
             recovery: None,
+            #[cfg(target_family = "wasm")]
+            read_news: self.recovering.news(),
+            #[cfg(not(target_family = "wasm"))]
+            read_news: None,
             #[cfg(target_family = "wasm")]
             reopen: self.reopen_offer(),
             #[cfg(not(target_family = "wasm"))]

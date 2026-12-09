@@ -131,6 +131,10 @@ struct Correcting {
     columns: Vec<seiza_duckdb::sql::ColumnInfo>,
     /// What it reads differently, in words: the haze's line (Read 4).
     said: String,
+    /// The reading it started from, the one on screen: what a read that
+    /// replaces it, with no step of its own to ask (`undo`'s), says it
+    /// changes from.
+    from: Corrections,
 }
 
 /// What every view kept of a read again: what each dropped, and each
@@ -180,6 +184,11 @@ pub(super) struct Recovering {
     reading: Option<Reading>,
     /// The correction whose read is under way, or was when DuckDB stopped.
     correcting: Option<Correcting>,
+    /// What a screen reader is told of a read again, numbered: its start,
+    /// then its end (`crate::frame::ReadNews`).
+    news: Option<crate::frame::ReadNews>,
+    /// The last news was a read's start, its end not said yet.
+    news_begun: bool,
     /// Counts the file's reopenings: each registers under a new name.
     reopens: u64,
     closed: Option<Closed>,
@@ -194,6 +203,25 @@ pub(super) struct Recovering {
 impl Recovering {
     pub(super) fn state(&self) -> &State {
         self.machine.state()
+    }
+
+    /// A read again's news, a new number each time, the same words or not:
+    /// `begun` for its start.
+    fn say(&mut self, text: String, begun: bool) {
+        let id = self.news.as_ref().map_or(1, |news| news.id + 1);
+        self.news = Some(crate::frame::ReadNews { id, text });
+        self.news_begun = begun;
+    }
+
+    /// The file closes: a read of it begun has no end to say but the
+    /// close's own.
+    pub(super) fn forget_news_begun(&mut self) {
+        self.news_begun = false;
+    }
+
+    /// What a screen reader was last told of a read again.
+    pub(super) fn news(&self) -> Option<crate::frame::ReadNews> {
+        self.news.clone()
     }
 
     /// The file's recovery is offered or under way: nothing reads the
@@ -786,6 +814,8 @@ impl Workbench {
     /// The file closes with the engine, the first screen saying why. Its
     /// handle is kept: a file found changed is offered as it is now.
     fn close_stopped(&mut self, why: &Why, cx: &mut Context<Self>) {
+        // A read again under way, read before the close forgets it.
+        let reading = self.recovering.news_begun;
         let name = match &self.load {
             Load::Open { summary, .. } => Some(SharedString::from(summary.name.clone())),
             Load::Opening { name, .. } => Some(name.clone()),
@@ -815,6 +845,11 @@ impl Workbench {
             partial,
             halted,
         });
+        // A read again that ends in the close (it made no rows, or DuckDB
+        // stopped twice) is said ended in the first screen's words.
+        if reading && let Some(line) = self.closed_line() {
+            self.recovering.say(line.text, false);
+        }
     }
 
     /// Running again: the notice says what happened.
@@ -1104,6 +1139,11 @@ impl Workbench {
             .take()
             .filter(|_| matches!(self.recovering.state(), State::Rereading(_)));
         let mut before = self.recovering.corrections();
+        // A read this one replaces started from the reading on screen:
+        // `kept_reads` already holds the replaced one's corrections.
+        if let Some(replaced) = &replaced {
+            before.clone_from(&replaced.from);
+        }
         if let Some(entry) = replaced.as_ref().and_then(|replaced| replaced.entry) {
             if let Some(earlier) = self.log.replaced(entry) {
                 before = earlier;
@@ -1144,6 +1184,7 @@ impl Workbench {
             undo: asked.undo,
             columns,
             said,
+            from: before,
         });
         self.kept_reads(asked.corrections);
         let file = self.file_now();
@@ -1219,6 +1260,14 @@ impl Workbench {
             load.started_at = seiza::marks::now();
             load.finished_at = None;
         }
+        let begun = self.stop_words(|stop| {
+            format!(
+                "{} {}",
+                crate::read::reading_again(stop.file),
+                words::READING_NOTE
+            )
+        });
+        self.recovering.say(begun, true);
         let open = self.recovering.next_open();
         self.recovering.reopening = Some(cx.spawn(async move |this, cx| {
             let read = read_again(&this, engine, file, open, kept.corrections, cx).await;
@@ -1391,11 +1440,19 @@ impl Workbench {
             .collect();
         let rows = read.chunks.rows();
         let stopped = (read.halted || read.failed.is_some()).then_some(rows);
+        let lines = crate::read::read_lines(&retyped, &lost, stopped);
+        // Its end, `undo`'s read's too: what this read made, or the
+        // visitor's Stop as the notice says it.
+        let end = if read.halted {
+            crate::read::stopped_notice(rows, &retyped)
+        } else {
+            lines.join(" ")
+        };
+        self.recovering.say(end, false);
         if let Some(entry) = correcting.entry {
             let state = self
                 .view_parts(correcting.view)
                 .map(|(_, controller)| controller.view());
-            let lines = crate::read::read_lines(&retyped, &lost, stopped);
             let rows = state.as_ref().map(crate::rows::Rows::of);
             self.log.reread(entry, lines, state);
             // Its view's rows hear of the step now, the file back: it is

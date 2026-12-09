@@ -955,7 +955,13 @@ pub struct Settings {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EditorColumn {
     pub name: String,
+    /// The sniffer read it as text: offered by "Read as numbers", never
+    /// "Read as text".
     pub text: bool,
+    /// Its badge, the file's column as it is now (`crate::table::type_name`):
+    /// `number`, `text`, `time`, or `boolean`. The holder fills it in;
+    /// `text` until then.
+    pub kind: &'static str,
 }
 
 /// What "Read it differently…" draws (Read 2, 3, and 8, "Every column,
@@ -1545,6 +1551,7 @@ impl Reading {
                 .map(|column| EditorColumn {
                     name: column.name.clone(),
                     text: column.data_type == "VARCHAR",
+                    kind: "text",
                 })
                 .collect(),
             dates_hint,

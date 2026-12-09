@@ -77,6 +77,9 @@ pub struct FrameView {
     /// DuckDB stopped under the open file and isn't back: what the shown
     /// view's haze says (`crate::recovery::words`). None while it runs.
     pub recovery: Option<RecoveryView>,
+    /// What a screen reader was last told of a read again: its start, then
+    /// its end, `undo`'s read's too; the page says each new number once.
+    pub read_news: Option<ReadNews>,
     /// The file closed as changed on disk, and the first screen offers it
     /// as it is now: `pick` (the file dialog: a held file whose bytes
     /// changed can't be read again in Chromium or WebKit) or `fetch` (a
@@ -666,6 +669,19 @@ pub struct FileView {
     pub editor: Option<crate::read::Editor>,
 }
 
+/// A read again's news, as the page's live region says it
+/// (`web/src/frame/read.tsx`, `ReadNews`): its start ("Reading zeros.csv
+/// again… The rows come back when it ends. Stop keeps the rows read so
+/// far."), then its end, the read's lines or the visitor's Stop, set by the
+/// workbench as each happens, so a read that begins and ends between two
+/// renders is still said.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReadNews {
+    /// A new number each time, the same words or not.
+    pub id: u32,
+    pub text: String,
+}
+
 /// The notice over the table's foot (`web/src/frame/notice.tsx`, Review 14
 /// and 15): a refused step's answer, apart from a line of progress.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1069,6 +1085,10 @@ mod web {
             (
                 "recovery",
                 view.recovery.as_ref().map_or(JsValue::NULL, json),
+            ),
+            (
+                "readNews",
+                view.read_news.as_ref().map_or(JsValue::NULL, json),
             ),
             ("reopen", text(view.reopen)),
             ("restart", view.restart.as_ref().map_or(JsValue::NULL, json)),

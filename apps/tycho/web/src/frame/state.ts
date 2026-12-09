@@ -59,7 +59,8 @@ export interface ReadSettings {
 export interface ReadEditor {
   title: string;
   settings: ReadSettings;
-  columns: { name: string; text: boolean }[];
+  /** `text`: the sniffer read it as text; `kind`, its badge, the file's column as it is now. */
+  columns: { name: string; text: boolean; kind: ColumnType }[];
   dates_hint: string;
   numbers_hint: string;
   text_hint: string;
@@ -505,6 +506,9 @@ export interface FrameState {
   /** DuckDB stopped under the open file and isn't back: what the shown
    *  view's haze says (`crate/src/frame.rs`, `RecoveryView`). */
   recovery: Recovery | null;
+  /** What a screen reader was last told of a read again, numbered: its
+   *  start, then its end (`crate/src/frame.rs`, `ReadNews`). */
+  readNews: { id: number; text: string } | null;
   /** The file closed as changed on disk, offered as it is now: `pick`
    *  opens the file dialog, `fetch` fetches a URL again (`App.open_now`). */
   reopen: 'pick' | 'fetch' | null;
@@ -714,6 +718,7 @@ export const INITIAL: FrameState = {
   tasks: [],
   tasksHead: '',
   recovery: null,
+  readNews: null,
   reopen: null,
   restart: null,
   totals: null,

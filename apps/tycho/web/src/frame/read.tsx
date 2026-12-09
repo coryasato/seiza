@@ -36,7 +36,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState, useSyn
 import { act, appNow, canvasKeys, getFind, subscribeFind } from './core.ts';
 import { Badge, Icon } from './icons.tsx';
 import { usePhone } from './log.tsx';
-import type { FrameState, ReadEditor, ReadSettings } from './state.ts';
+import { type FrameState, getState, type ReadEditor, type ReadSettings } from './state.ts';
 import { QUIET } from './toolbar.tsx';
 
 /** What opens it: a column added to a list, or the dates' field to focus;
@@ -80,12 +80,15 @@ export const FILE_MENU = 'file-menu';
  *  meets one: one stop for Tab (the choice in effect, else the first), the
  *  arrows choosing the next or the one before, round the ends. */
 function Choices<T extends string>({ label, value, items, big, onChange }: { label: string; value: T | null; items: { value: T; label: string }[]; big: boolean; onChange: (value: T) => void }) {
-  const at = Math.max(0, items.findIndex((item) => item.value === value));
+  // With none pressed, the first takes Tab, and an arrow chooses the
+  // first (forward) or the last (back), as from before the first.
+  const pressed = items.findIndex((item) => item.value === value);
+  const at = Math.max(0, pressed);
   const step = (event: KeyboardEvent<HTMLDivElement>) => {
     const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
     if (!by) return;
     event.preventDefault();
-    const next = (at + by + items.length) % items.length;
+    const next = pressed < 0 ? (by > 0 ? 0 : items.length - 1) : (at + by + items.length) % items.length;
     const to = items[next];
     if (to) onChange(to.value);
     (event.currentTarget.children[next] as HTMLElement | undefined)?.focus();
@@ -218,7 +221,7 @@ function startFrom(from: ReadSettings, ask: ReadAsk): ReadSettings {
   return fields;
 }
 
-function Editor({ editor, state, ask, big, title, close }: { editor: ReadEditor; state: FrameState; ask: ReadAsk; big: boolean; title: boolean; close: (byAction: boolean) => void }) {
+function Editor({ editor, ask, big, title, close }: { editor: ReadEditor; ask: ReadAsk; big: boolean; title: boolean; close: (byAction: boolean) => void }) {
   // The reading it opened on: the line is what the fields change from it,
   // so a read that ends meanwhile (asked from the bar) is never written
   // back by Read again; the plan applies the line to the reading then.
@@ -232,7 +235,8 @@ function Editor({ editor, state, ask, big, title, close }: { editor: ReadEditor;
   const ready = preview?.kind === 'command';
   const fault = line && !ready && preview?.text ? { text: preview.text, error: preview.error } : null;
   const foot = fields.delimiter !== from.delimiter ? editor.anew_delimiter : fields.first_row !== from.first_row ? editor.anew_first_row : editor.cost;
-  const typeOf = (name: string) => state.columns.find((column) => column.name === name)?.type ?? 'text';
+  // The file's columns, never the shown view's: a grouping's are its own.
+  const typeOf = (name: string) => editor.columns.find((column) => column.name === name)?.kind ?? 'text';
   const set = (change: Partial<ReadSettings>) => setFields((was) => ({ ...was, ...change }));
   const on = (name: string) => shown.as_text.includes(name) || shown.as_numbers.includes(name);
   const run = () => {
@@ -324,7 +328,7 @@ function firstFocus(current: Open): HTMLElement | boolean {
 
 /** At a wide page: a popover under the file's name (Read 2). Keeps
  *  drawing as its closing plays, then clears the store. */
-function Wide({ current, editor, state }: { current: Open; editor: ReadEditor; state: FrameState }) {
+function Wide({ current, editor }: { current: Open; editor: ReadEditor }) {
   const [shownNow, setShown] = useState(true);
   const acted = useRef(false);
   const close = (byAction: boolean) => {
@@ -342,7 +346,7 @@ function Wide({ current, editor, state }: { current: Open; editor: ReadEditor; s
             finalFocus={() => (getFind() ? false : acted.current ? canvasKeys() : current.back?.isConnected ? current.back : canvasKeys())}
             className="w-[420px] max-w-[calc(100vw-16px)] overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)] outline-none select-none"
           >
-            <Editor editor={editor} state={state} ask={current} big={false} title close={close} />
+            <Editor editor={editor} ask={current} big={false} title close={close} />
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -352,7 +356,7 @@ function Wide({ current, editor, state }: { current: Open; editor: ReadEditor; s
 
 /** At a phone: a sheet from the bottom over a scrim, headed "Read it
  *  differently" with its Close (Read 8). */
-function Sheet({ current, editor, state }: { current: Open; editor: ReadEditor; state: FrameState }) {
+function Sheet({ current, editor }: { current: Open; editor: ReadEditor }) {
   const [shownNow, setShown] = useState(true);
   const acted = useRef(false);
   const close = (byAction: boolean) => {
@@ -368,7 +372,7 @@ function Sheet({ current, editor, state }: { current: Open; editor: ReadEditor; 
             data-read-popup
             aria-label="Read it differently"
             initialFocus={() => firstFocus(current)}
-            finalFocus={() => (getFind() ? false : acted.current ? canvasKeys() : true)}
+            finalFocus={() => (getFind() ? false : acted.current ? canvasKeys() : current.back?.isConnected ? current.back : canvasKeys())}
             className="max-h-[calc(100dvh-24px)] w-full overflow-hidden rounded-t-[14px] border-t border-border-strong bg-surface pb-[env(safe-area-inset-bottom)] shadow-[0_-12px_32px_var(--shadow)] outline-none select-none [transform:translateY(var(--drawer-swipe-movement-y))] transition-transform duration-[300ms] ease-[cubic-bezier(0.32,0.72,0,1)] data-[ending-style]:[transform:translateY(calc(100%+2px))] data-[starting-style]:[transform:translateY(calc(100%+2px))] motion-reduce:transition-none"
           >
             <div aria-hidden="true" className="flex h-3.5 items-center justify-center">
@@ -381,7 +385,7 @@ function Sheet({ current, editor, state }: { current: Open; editor: ReadEditor; 
                   <Icon name="x" size={14} />
                 </button>
               </div>
-              <Editor editor={editor} state={state} ask={current} big title={false} close={close} />
+              <Editor editor={editor} ask={current} big title={false} close={close} />
             </Drawer.Content>
           </Drawer.Popup>
         </Drawer.Viewport>
@@ -400,40 +404,25 @@ export function ReadEditorView({ state }: { state: FrameState }) {
   useEffect(() => subscribeFind(() => getFind() && getOpen() && setOpen(null)), []);
   const editor = state.file?.editor;
   if (!current || !editor) return null;
-  return phone ? <Sheet key={current.seq} current={current} editor={editor} state={state} /> : <Wide key={current.seq} current={current} editor={editor} state={state} />;
+  return phone ? <Sheet key={current.seq} current={current} editor={editor} /> : <Wide key={current.seq} current={current} editor={editor} />;
 }
 
 /** What a screen reader hears of a read again (`docs/DECISIONS.md`,
- *  "Scope", 2026-12-08, "A read again's edges"): its start, the haze's
- *  line; its end, the read's lines in its log entry; a stop or a failure,
- *  the notice said as it ended. Every word the app's. One polite region,
- *  each news a new node, so the same words twice are heard twice. */
+ *  "Scope", 2026-12-08, "A read again's edges"): its start, then its end
+ *  (the read's lines, `undo`'s read's too, or the visitor's Stop), each the
+ *  app's news as it was set (`state.readNews`), so a read that begins and
+ *  ends between two renders is still said. One polite region, each news a
+ *  new node, so the same words twice are heard twice. */
 export function ReadNews({ state }: { state: FrameState }) {
-  const reading = state.recovery?.state === 'correcting';
-  // As the read began: whether one was under way, the notice then, and the
-  // newest entry (the read's own step is written just before it begins).
-  const was = useRef<{ reading: boolean; notice: number | null; entry: number }>({ reading: false, notice: null, entry: Infinity });
-  const [news, setNews] = useState({ text: '', seq: 0 });
-  const notice = state.notice?.id ?? null;
-  useEffect(() => {
-    const before = was.current;
-    const newest = state.log.entries.reduce((most, each) => Math.max(most, each.id), -1);
-    was.current = reading && before.reading ? before : { reading, notice, entry: newest };
-    if (reading === before.reading) return;
-    let text = '';
-    if (reading && state.recovery) text = `${state.recovery.label} ${state.recovery.note}`;
-    else if (!reading && state.notice && notice !== before.notice) text = state.notice.text;
-    else if (!reading) {
-      // This read's lines alone: an earlier read's entry is never said
-      // again (a stop of DuckDB mid-read, a read with no lines of its own).
-      const entry = [...state.log.entries].reverse().find((each) => each.id >= before.entry && each.read.length > 0);
-      text = entry ? entry.read.join(' ') : '';
-    }
-    if (text) setNews((last) => ({ text, seq: last.seq + 1 }));
-  });
+  const news = state.readNews;
+  // Said only once the page has seen it change: a news already set as
+  // React's chunk loads is old. Read from the live store, not the render's
+  // state, which is the prerendered one (no news) while hydrating.
+  const [seen] = useState(() => getState().readNews?.id ?? 0);
+  const fresh = news && news.id !== seen ? news : null;
   return (
     <div role="status" data-read-news className="sr-only">
-      <span key={news.seq}>{news.text}</span>
+      {fresh && <span key={fresh.id}>{fresh.text}</span>}
     </div>
   );
 }

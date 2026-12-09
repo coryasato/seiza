@@ -373,6 +373,18 @@ summary url="http://localhost:5173/" *args:
 read-options url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/read-options.ts {{url}} {{args}}
 
+# How a CSV is read, and read again, through the page, in Chromium, Firefox,
+# and WebKit: the facts, the editor, a column's menu, the opening's lines,
+# each correction's cells, the views kept across a read, undo, Stop and
+# "Read the whole file", DuckDB stopped around a read, the refusals, a
+# phone's sheet, and the live region; nothing left held after each.
+# --only <scenarios>, --browsers <names>, --gcat-csv <path> (else written
+# from the sample with data/'s native DuckDB); `stop` needs the fixture
+# (`just tycho drop-files fixtures/asteroids.csv`). Steps in perf/read.ts's
+# header. Against the dev server by default.
+read url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/read.ts {{url}} {{args}}
+
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: what a build in
 # tycho_view leaves behind, each case in a fresh page through the bridge: a
 # copy's CREATE canceled at set points (with and without another connection

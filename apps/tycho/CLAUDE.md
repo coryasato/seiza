@@ -54,6 +54,7 @@ Each feature's crate, page, and checks are one rule in `.claude/rules/tycho/`, w
 | `tasks.md` | The task queue, each build's admission, the task component |
 | `build-checks.md` | The checks by hand of builds: peaks, sorts in several views, interplay, what a build leaves behind |
 | `selection.md` | The selection's summary and density; their checks |
+| `read.md` | How a CSV is read: the sniffer's choices, the corrections, the opening's lines, the guard against zeros, the refusals; their checks |
 
 A new folder whose detail only its own work needs gets its own `CLAUDE.md` and a row here; a new feature, a rule here, its `paths:` naming its module, its component, and its check.
 
@@ -89,7 +90,7 @@ One line each; each recipe's line is in its folder's `CLAUDE.md` (in brackets), 
 just tycho data | data-deps | drop-files | group-check | summary-check | read-check   # the sample, data/'s native DuckDB, the test files, a grouping's counts, the selection's summary, and how a CSV is read on native DuckDB (data)
 just tycho extensions                                   # the DuckDB extensions the engine pins, into web/public/duckdb-ext/ (web)
 just tycho worker-check | deploy | pause | resume       # the Worker's checks, the deploy, production's pause switch (worker)
-just tycho smoke [url] | lockdown [url] | engine [url] | recovery [url] | heap [url] | view [url] | command [url] | table [url] | filter [url] | profile [url] | views [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | groupings [url] | pivots [url] | totals [url] | summary [url] | read-options [url] | selection [url] | sorts [url] | builds [url] | interplay [url] | home-paths   # checks (perf; each feature's check in its rule, .claude/rules/tycho/)
+just tycho smoke [url] | lockdown [url] | engine [url] | recovery [url] | heap [url] | view [url] | command [url] | table [url] | filter [url] | profile [url] | views [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | groupings [url] | pivots [url] | totals [url] | summary [url] | read-options [url] | read [url] | selection [url] | sorts [url] | builds [url] | interplay [url] | home-paths   # checks (perf; each feature's check in its rule, .claude/rules/tycho/)
 ```
 
 ```
