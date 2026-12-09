@@ -1,0 +1,30 @@
+---
+paths:
+  - "apps/tycho/crate/src/summary.rs"
+  - "apps/tycho/crate/src/summary/**"
+  - "apps/tycho/crate/src/workbench/summing.rs"
+  - "apps/tycho/web/src/frame/summary.tsx"
+  - "apps/tycho/data/summary-check.ts"
+  - "apps/tycho/perf/summary.ts"
+  - "apps/tycho/perf/selection.ts"
+---
+
+# The selection's summary and density (Tycho)
+
+The readout at the status bar's right end (the selected cells' count, sum, average, least, and greatest), the density menu beside it, and their checks. Tycho's rules and map: `apps/tycho/CLAUDE.md`. Paths are relative to `apps/tycho/`.
+
+## In the crate
+
+- **`crate/src/summary.rs` is the summary's SQL and its read** (natively tested; `docs/DECISIONS.md`, "Scope", 2026-12-08, "How the selection's summary is read, and when"): `Selected` (the range's rows and its shown columns, a hidden one skipped as a copy skips it), its query over the range's rows as the engine's view addresses them (`seiza_duckdb::view::ViewRows::range_rows`), and `Summary`. **Under a filter the range is the index's slice bounds, then the filter's `CASE` again over the rows between them, never the page read's join,** whose hash is the range's size (1.5 GiB on the 1 GB file). A sum of integers and decimals is exact, the columns' sums added at the widest scale; an exact sum past 38 digits fails DuckDB's query, so `overflowed` reads its words and `sql_in_doubles` is sent in its place.
+- **What's read when is one pure type, `crate/src/summary/readout.rs`** (natively tested), held in the view's slot as a view's rows' and totals' machines are; `crate/src/workbench/summing.rs` sends it events and carries out its effects. **The query runs in the engine's background with no task and no admission,** one out at a time, 150 ms after the selection settles (`SETTLE`), the latest canceling the one before, canceled as it's dropped (a park, the view or file closed, a stop). A pivot's query names the stored table's columns (`Controller::sql_columns`), never their labels. **A CSV's figures wait for `IngestState::Loading` alone,** never `busy()`, which a grouping's build also sets. Its words (`ReadoutView`: the head, `steady`, the counts, the figures, the wait) are the crate's; every figure is written as its column's cells are (`totals::written`), a float fitted to `FIGURE_CHARS` (10) by the table's rule, its exact text the tooltip.
+- **Density is `table::Density`,** a GPUI global, one for the page until a reload: every table takes it as it's made (`table::new`), and `Workbench::set_density` sets it on every view's table, shown and parked. Compact is 22 px rows and 12 px text (`docs/DECISIONS.md`, "Scope", 2026-12-08). **The totals row follows its padding** (`Density::cell_padding`, the table's crate-private `Sizes::pad` ported: a change there is made here too).
+
+## On the page (`web/src/frame/summary.tsx`)
+
+- `Readout` draws the frame's `readout`, the ring and "reading…" once a read has taken 0.4 s; `view.tsx`'s `StatusBar` draws the workbench's line in its place while it's up. **`SpokenReadout` is the one live region,** set 150 ms after `steady` changes, never on a whole column's count growing with a CSV's chunks; it keeps the readout while the workbench's line is up. `DensityMenu` sets `core.ts`'s density, which sends Comfortable while the page is under 40rem (`max-sm`, where the status bar is hidden) and the setting again over it.
+
+## Its checks
+
+- **A change to the summary's SQL or read runs `just tycho summary-check`** (`data/summary-check.ts` with `crate/src/summary/check.rs`): each kind of range over each source on native DuckDB, the crate's figures against figures by hand.
+- **The readout and density through the page** (`just tycho selection [url] [--only <browsers>] [--csv <path>]`, `perf/selection.ts`; steps in its header): in three browsers, each readout against figures by hand through `?bench`'s bridge, and Compact across views, a phone's width, the next file, and a reload. It needs `data/drop/asteroids-x6.csv` (`just tycho drop-files x6.csv`): a smaller CSV is loaded before Firefox's presses. **In WebKit its CSV's whole column fails** on a bug older than the summary (`PLAN.md`'s Bugs, "A union of a large CSV's chunk tables"). Run it on the release build after a change to the readout, density, or what the workbench sends.
+- **The summary's SQL, timed, by hand** (`just tycho summary`, `perf/summary.ts`; `perf/CLAUDE.md`): before changing how a range's rows are read.

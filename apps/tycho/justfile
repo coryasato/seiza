@@ -271,6 +271,20 @@ views url="http://localhost:5173/" *args:
 group url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/group.ts {{url}} {{args}}
 
+# The selection's summary and the table's density through the page, in
+# Chromium, Firefox, and WebKit: the status bar's readout over each kind of
+# range (one cell, numbers, text, dates, nulls, a whole column, across
+# columns, every cell, a drag's last range; under a sort and a filter; a
+# grouped view and a pivot), against figures by hand through ?bench's
+# bridge; Compact from the menu (its rows, its text, the top row and the
+# selection kept, every open view), a phone's width and back, the next
+# file opened, a reload; a 1 GB CSV while it loads and after (`just tycho
+# drop-files x6.csv`; --csv names another). Against the dev server by
+# default; pass the preview's URL for the release build; --only names
+# browsers.
+selection url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/selection.ts {{url}} {{args}}
+
 # By hand, in Chromium, on the ~1 GB Parquet file (`just tycho drop-files
 # x27.parquet`): 20 views each scrolled, and what each holds of its table's
 # pages while it's shown and once another is (at most its viewport's), a
