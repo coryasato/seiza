@@ -70,6 +70,11 @@ impl Bench {
                         view.send(Event::Lost { blamed });
                     }
                 }
+                recovery::Effect::GiveUp => {
+                    for view in &mut self.views {
+                        view.send(Event::Lost { blamed: None });
+                    }
+                }
                 recovery::Effect::Restore => {
                     for view in &mut self.views {
                         view.send(Event::Restored);
@@ -1071,12 +1076,16 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
         blamed: None,
         by_visitor: false,
         file: opened(15_000),
+        corrected: false,
     };
     let stopped = recovery::Event::Stopped {
         blamed: None,
         file: File::Open(opened(400)),
     };
     use recovery::Event as E;
+    let correct = E::Correct {
+        file: File::Open(opened(400)),
+    };
     let cells: Vec<(State, Vec<E>)> = vec![
         (
             State::Running,
@@ -1089,11 +1098,24 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::Settled,
                 E::Replaced,
                 E::Retry,
+                E::Correct { file: File::None },
+            ],
+        ),
+        (
+            State::Rereading(Some(opened(400))),
+            vec![
+                E::ReadAgain,
+                E::Ready,
+                E::Unstarted,
+                E::Changed,
+                E::Settled,
+                E::Retry,
             ],
         ),
         (
             State::Stopped(stop.clone()),
             vec![
+                correct.clone(),
                 stopped.clone(),
                 E::Ready,
                 E::Unstarted,
@@ -1107,6 +1129,7 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
         (
             State::Starting(stop.clone()),
             vec![
+                correct.clone(),
                 E::ReadAgain,
                 E::Opened(shape(100)),
                 E::Changed,
@@ -1117,11 +1140,19 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
         ),
         (
             State::Opening(stop.clone()),
-            vec![E::ReadAgain, E::Ready, E::Unstarted, E::Settled, E::Retry],
+            vec![
+                correct.clone(),
+                E::ReadAgain,
+                E::Ready,
+                E::Unstarted,
+                E::Settled,
+                E::Retry,
+            ],
         ),
         (
             State::Restoring(stop),
             vec![
+                correct.clone(),
                 E::ReadAgain,
                 E::Ready,
                 E::Unstarted,
@@ -1134,6 +1165,7 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
         (
             State::Restarting { reopen: true },
             vec![
+                correct.clone(),
                 E::ReadAgain,
                 E::Opened(shape(100)),
                 E::Changed,
@@ -1145,6 +1177,7 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
         (
             State::Closed(Why::Twice),
             vec![
+                correct.clone(),
                 E::ReadAgain,
                 E::Unstarted,
                 E::Opened(shape(100)),
@@ -1156,7 +1189,7 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
         ),
         (
             State::Closed(Why::Changed),
-            vec![E::ReadAgain, E::Ready, E::Settled, E::Retry],
+            vec![correct, E::ReadAgain, E::Ready, E::Settled, E::Retry],
         ),
     ];
     for (state, events) in cells {
@@ -1169,6 +1202,292 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
             assert_eq!(*recovery.state(), state, "{event:?} in {state:?}");
         }
     }
+}
+
+// A correction to how the CSV is read (`docs/DECISIONS.md`, "Scope",
+// 2026-12-08, "A read again's edges").
+
+impl Bench {
+    /// The visitor corrects how the open file is read.
+    fn correct(&mut self) -> Vec<recovery::Effect> {
+        self.send(recovery::Event::Correct {
+            file: File::Open(self.file.clone()),
+        })
+    }
+
+    /// The correction's read ended with these columns' filters gone: each
+    /// view hears the file was read again, then that it is back.
+    fn reread(&mut self, dropped: &[&str]) {
+        let dropped: Vec<Filter> = dropped.iter().map(|column| filter(column)).collect();
+        for view in &mut self.views {
+            // The controller dropped them itself (`Controller::retype`).
+            view.controller
+                .filters
+                .retain(|filter| !dropped.contains(filter));
+            // The read's entry, the view's current, is written with what
+            // the view kept (`Log::reread`).
+            if let Some(state) = view
+                .current
+                .and_then(|entry| view.log[entry as usize].state.as_mut())
+            {
+                state.filters.retain(|filter| !dropped.contains(filter));
+            }
+            view.send(Event::Reread {
+                dropped: dropped.clone(),
+            });
+        }
+        assert_eq!(
+            self.send(recovery::Event::Opened(shape(77))),
+            [recovery::Effect::Restore]
+        );
+        assert_eq!(*self.recovery.state(), State::Running);
+    }
+}
+
+#[test]
+fn a_correction_gives_the_rows_up_and_reads_the_file_again() {
+    let mut duplicate = filtered_and_sorted();
+    duplicate.send(Event::Parked);
+    let mut grouping = grouping();
+    grouping.send(Event::Parked);
+    let mut bench = Bench::new(vec![filtered(), duplicate, grouping]);
+    let logs: Vec<Vec<Logged>> = bench.views.iter().map(|view| view.log.clone()).collect();
+
+    // Nothing blamed, the log unmarked, the engine never started again.
+    assert_eq!(
+        bench.correct(),
+        [recovery::Effect::GiveUp, recovery::Effect::Read]
+    );
+    assert_eq!(*bench.recovery.state(), State::Rereading(Some(opened(400))));
+    assert!(bench.recovery.down());
+    for view in &bench.views {
+        assert!(view.machine.down() && !view.drawn);
+    }
+
+    // Read with other rows and columns: the file's, never a changed file.
+    bench.reread(&[]);
+    for (view, log) in bench.views.iter().zip(&logs) {
+        assert!(!view.machine.down());
+        assert_eq!(view.log, *log);
+    }
+    // The shown view's rows are built again over the new tables.
+    let shown = &mut bench.views[0];
+    assert_eq!(shown.building(), Some(vec![filter("A")]));
+    shown.index_in(8);
+    assert!(shown.drawn && shown.table == rows(&["A"], None));
+    // Each other view when it is shown, a grouping made again.
+    let grouping = &mut bench.views[2];
+    grouping.send(Event::Shown);
+    assert!(grouping.machine.making && grouping.started.is_empty());
+    grouping.send(Event::Made { count: Some(9) });
+    assert_eq!(grouping.machine.stage(), Stage::AtRest);
+    assert_eq!(grouping.machine.count, Some(9));
+}
+
+#[test]
+fn a_filter_the_new_types_cant_write_leaves_the_rows() {
+    let mut view = World::two_filters_landed();
+    let sorted = view.step(rows(&["A", "B"], Some("s")));
+    view.copy_in();
+    let mut bench = Bench::new(vec![view]);
+    bench.correct();
+    // `B` compared numbers, and its column is text now: the controller
+    // dropped it, and the rows are `A`'s, their sort kept.
+    bench.reread(&["B"]);
+    let view = &mut bench.views[0];
+    assert_eq!(view.building(), Some(vec![filter("A")]));
+    view.index_in(6);
+    view.copy_in();
+    assert_eq!(view.table, rows(&["A"], Some("s")));
+    assert_eq!(view.machine.stage(), Stage::AtRest);
+    // The step is its entry still: what it asked is kept for the way back.
+    assert_eq!(view.current, Some(sorted));
+}
+
+#[test]
+fn a_view_whose_task_failed_is_made_again_by_a_read() {
+    // A grouping by a period of a column read as text: its task fails.
+    let mut failed = World::view(false, true, Rows::default());
+    failed.send(Event::Unmade);
+    assert!(failed.machine.is_unmade());
+    let mut bench = Bench::new(vec![failed]);
+    // The column is read as found again: the new reading may write it.
+    bench.correct();
+    assert!(bench.views[0].machine.is_unmade() && !bench.views[0].machine.down());
+    bench.reread(&[]);
+    let view = &mut bench.views[0];
+    assert!(!view.machine.is_unmade() && view.machine.making && !view.machine.down());
+    view.send(Event::Made { count: Some(7) });
+    assert!(!view.machine.making);
+    assert_eq!(view.machine.stage(), Stage::AtRest);
+    assert_eq!(view.machine.count, Some(7));
+}
+
+#[test]
+fn a_reread_heard_with_no_read_under_way_changes_nothing() {
+    let mut view = filtered();
+    let before = view.machine.clone();
+    assert!(
+        view.send(Event::Reread {
+            dropped: vec![filter("A")]
+        })
+        .is_empty()
+    );
+    assert_eq!(view.machine, before);
+}
+
+#[test]
+fn a_second_correction_replaces_the_read() {
+    let mut bench = Bench::new(vec![World::file()]);
+    bench.correct();
+    assert_eq!(bench.correct(), [recovery::Effect::Read]);
+    assert_eq!(*bench.recovery.state(), State::Rereading(Some(opened(400))));
+}
+
+#[test]
+fn a_correction_of_a_file_in_its_first_read_reads_it_from_its_start() {
+    let mut bench = Bench::new(vec![World::file()]);
+    assert_eq!(
+        bench.send(recovery::Event::Correct {
+            file: File::Reading
+        }),
+        [recovery::Effect::GiveUp, recovery::Effect::Read]
+    );
+    assert_eq!(*bench.recovery.state(), State::Rereading(None));
+    // It was never read whole: a stop of DuckDB closes it, as a first
+    // read's does.
+    assert_eq!(
+        bench.stop(None),
+        [recovery::Effect::Close {
+            why: Why::FirstRead
+        }]
+    );
+}
+
+#[test]
+fn a_correction_with_no_file_open_does_nothing() {
+    let mut recovery = Recovery::new();
+    assert!(
+        recovery
+            .handle(recovery::Event::Correct { file: File::None })
+            .is_empty()
+    );
+    assert_eq!(*recovery.state(), State::Running);
+}
+
+#[test]
+fn a_stop_during_a_corrections_read_recovers_with_the_correction() {
+    for slow in [false, true] {
+        let mut bench = if slow {
+            Bench::slow(vec![filtered()])
+        } else {
+            Bench::new(vec![filtered()])
+        };
+        bench.correct();
+        // The views lost their tables when the read began: marked, then
+        // begun or offered by the file's last whole read.
+        let effects = bench.stop(None);
+        if slow {
+            assert_eq!(effects, [recovery::Effect::Mark { by_visitor: false }]);
+            assert!(matches!(bench.recovery.state(), State::Stopped(_)));
+            bench.send(recovery::Event::ReadAgain);
+        } else {
+            assert_eq!(
+                effects,
+                [
+                    recovery::Effect::Mark { by_visitor: false },
+                    recovery::Effect::Retry
+                ]
+            );
+        }
+        assert!(matches!(bench.recovery.state(), State::Starting(stop) if stop.corrected));
+        assert_eq!(
+            bench.send(recovery::Event::Ready),
+            [recovery::Effect::OpenFile]
+        );
+        // Whatever columns the correction makes are the file's.
+        for view in &mut bench.views {
+            view.send(Event::Reread {
+                dropped: Vec::new(),
+            });
+        }
+        assert_eq!(
+            bench.send(recovery::Event::Opened(shape(77))),
+            [recovery::Effect::Restore]
+        );
+        assert!(matches!(bench.recovery.state(), State::Restoring(_)));
+        bench.views[0].index_in(8);
+        assert_eq!(
+            bench.send(recovery::Event::Settled),
+            [recovery::Effect::Recovered {
+                blamed: None,
+                by_visitor: false
+            }]
+        );
+    }
+}
+
+#[test]
+fn a_second_stop_after_a_corrections_read_stopped_closes_the_file() {
+    let mut bench = Bench::new(vec![filtered()]);
+    bench.correct();
+    bench.stop(None);
+    assert_eq!(
+        bench.stop(None),
+        [recovery::Effect::Close { why: Why::Twice }]
+    );
+}
+
+#[test]
+fn restart_during_a_corrections_read_reads_with_the_correction() {
+    // A file read whole once: recovered unasked, however slow.
+    let mut bench = Bench::slow(vec![filtered()]);
+    bench.correct();
+    assert_eq!(
+        bench.send(recovery::Event::Restart),
+        [recovery::Effect::StopEngine]
+    );
+    assert_eq!(
+        bench.stop(None),
+        [
+            recovery::Effect::Mark { by_visitor: true },
+            recovery::Effect::Retry
+        ]
+    );
+    assert!(matches!(bench.recovery.state(), State::Starting(stop) if stop.corrected));
+
+    // One never read whole: opened afresh, never closed.
+    let mut recovery = Recovery::in_state(State::Rereading(None));
+    assert_eq!(
+        recovery.handle(recovery::Event::Restart),
+        [recovery::Effect::StopEngine]
+    );
+    let stopped = recovery::Event::Stopped {
+        blamed: None,
+        file: File::Reading,
+    };
+    assert_eq!(recovery.handle(stopped), [recovery::Effect::Retry]);
+    assert_eq!(*recovery.state(), State::Restarting { reopen: true });
+}
+
+#[test]
+fn a_corrections_read_that_makes_no_rows_closes_the_file() {
+    let mut bench = Bench::new(vec![filtered()]);
+    bench.correct();
+    assert_eq!(
+        bench.send(recovery::Event::Unopened(FULL.into())),
+        [recovery::Effect::Close {
+            why: Why::Unopened(FULL.into())
+        }]
+    );
+}
+
+#[test]
+fn another_file_opened_gives_a_corrections_read_up() {
+    let mut bench = Bench::new(vec![filtered()]);
+    bench.correct();
+    assert!(bench.send(recovery::Event::Replaced).is_empty());
+    assert_eq!(*bench.recovery.state(), State::Running);
 }
 
 // What the model test found (`rows/model/recovering.rs`), each shortened

@@ -23,6 +23,11 @@ export interface App {
   try_again(): void;
   /** "Open it as it is now" for a file from a URL that changed. */
   open_now(): void;
+  /** A CSV read again with a correction (`crate/src/read.rs`): Stop on
+   *  its haze, which keeps the rows read so far, and the notice's "Read
+   *  the whole file" after it. */
+  stop_read(): void;
+  read_whole(): void;
   set_theme(dark: boolean): void;
   /** The table's density for every view's table, until a reload
    *  (`crate/src/table.rs`, `Density`). */
@@ -265,6 +270,8 @@ const ACTIONS: Record<string, () => void> = {
   'restart-engine': () => call((app) => app.restart_engine()),
   'try-again': () => call((app) => app.try_again()),
   'open-now': () => call((app) => app.open_now()),
+  'stop-read': () => call((app) => app.stop_read()),
+  'read-whole': () => call((app) => app.read_whole()),
   log: () => setLogOpen(!logOpen),
   columns: () => setColumnsOpen(!columnsOpen),
   theme: () => {

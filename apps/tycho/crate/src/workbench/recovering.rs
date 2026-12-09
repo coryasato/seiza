@@ -16,6 +16,14 @@
 //! answers does: every task is forgotten when the stop is heard, after
 //! the running one is read from the queue.
 //!
+//! **A correction to how a CSV is read** comes through here too
+//! ([`Workbench::read_file_again`]): the file's bytes are checked, the
+//! machine hears [`recovery::Event::Correct`], and its effects give the
+//! views' rows up on an engine that is up and read the file again. What
+//! the read's end means for each view ([`Workbench::take_reread`]) and
+//! what its entry says ([`Workbench::read_ended`]) are carried out here;
+//! what a view keeps is its controller's and its machine's.
+//!
 //! The model test's holder is this file's twin
 //! (`rows/model/recovering.rs`, `Model::holds`, `Model::refused_down`):
 //! a change to when a task is queued again, when the shown view's rows are
@@ -27,6 +35,7 @@ use gpui_kit::*;
 use seiza_duckdb::{Engine, EngineStatus, FileSource};
 
 use super::{About, IngestState, Load, Notice, Workbench};
+use crate::read::Corrections;
 use crate::recovery::{self, Opened, Recovery, Shape, State, Why, words};
 use crate::task::TaskId;
 use crate::views::ViewId;
@@ -66,6 +75,9 @@ pub(super) struct Kept {
     /// long that took once it finished: the offer's estimate.
     began: f64,
     took_ms: Option<u32>,
+    /// The corrections a CSV was last asked to be read with: what any
+    /// read of it from here reads with.
+    corrections: Corrections,
 }
 
 #[derive(Clone)]
@@ -97,11 +109,47 @@ struct Stopped {
 /// with, and how far it is.
 struct Reading {
     stop: crate::csv::Stop,
+    /// The visitor's Stop of a correction's read: it ends after the chunk
+    /// it is on, its rows kept.
+    halt: std::rc::Rc<std::cell::Cell<bool>>,
     open: u64,
     read: f64,
     bytes: f64,
     /// Its rows so far.
     rows: u64,
+}
+
+/// A correction's read, asked: what its end writes and gives back.
+struct Correcting {
+    /// Its step in the log; none for `undo`'s read.
+    entry: Option<u32>,
+    /// The view it was asked in.
+    view: ViewId,
+    /// `undo`'s: the state given back once the file is read.
+    undo: Option<crate::log::Target>,
+    /// The file's columns before it, for its entry's words.
+    columns: Vec<seiza_duckdb::sql::ColumnInfo>,
+}
+
+/// What every view kept of a read again: what each dropped, and each
+/// grouping the new types can't write, with why.
+#[derive(Default)]
+struct Taken {
+    lost: Vec<(ViewId, crate::view::Retyped)>,
+    unwritable: Vec<(ViewId, String)>,
+}
+
+/// A read of the file again, asked by `read`, by `undo` of one, or by
+/// "Read the whole file".
+pub(super) struct ReadAsked {
+    pub(super) corrections: Corrections,
+    /// Its step: its command line, its words, and where it came from.
+    /// None for `undo`'s read, which adds no entry.
+    pub(super) step: Option<(Option<String>, String, crate::log::Origin, f64)>,
+    pub(super) undo: Option<crate::log::Target>,
+    /// The command it answers in the bar (`Workbench::asking`; 0: none),
+    /// once the file's bytes are checked.
+    pub(super) ask: u32,
 }
 
 /// The file that closed with the engine, for the first screen's line.
@@ -112,6 +160,8 @@ struct Closed {
     /// Its read had stopped there before the engine did: too large to
     /// read whole.
     partial: bool,
+    /// That stop was the visitor's own, of a correction's read.
+    halted: bool,
 }
 
 #[derive(Default)]
@@ -126,6 +176,8 @@ pub(super) struct Recovering {
     stopped: Option<Stopped>,
     reopening: Option<Task<()>>,
     reading: Option<Reading>,
+    /// The correction whose read is under way, or was when DuckDB stopped.
+    correcting: Option<Correcting>,
     /// Counts the file's reopenings: each registers under a new name.
     reopens: u64,
     closed: Option<Closed>,
@@ -157,16 +209,35 @@ impl Recovering {
             State::Opening(_) => "opening",
             State::Restoring(_) => "restoring",
             State::Restarting { .. } => "restarting",
+            State::Rereading(_) => "rereading",
             State::Closed(_) => "closed",
         }
     }
 
-    /// The rows the file had at its first open, while it is opened again.
+    /// What a step refused on a view that is down says.
+    pub(super) fn refused_words(&self) -> &'static str {
+        match self.state() {
+            State::Rereading(_) => words::REFUSED_READING,
+            State::Stopped(_) => words::refused(true),
+            _ => words::refused(false),
+        }
+    }
+
+    /// The rows the file had when last read whole, while it is read again.
     fn rows_then(&self) -> Option<u64> {
         match self.state() {
             State::Opening(stop) => Some(stop.file.shape.rows).filter(|&rows| rows > 0),
+            State::Rereading(Some(file)) => Some(file.shape.rows).filter(|&rows| rows > 0),
             _ => None,
         }
+    }
+
+    /// The corrections the kept CSV is read with.
+    pub(super) fn corrections(&self) -> Corrections {
+        self.kept
+            .as_ref()
+            .map(|kept| kept.corrections.clone())
+            .unwrap_or_default()
     }
 
     /// How far a CSV read again is, 0 to 1: by its rows against its rows
@@ -250,9 +321,18 @@ impl Workbench {
         &mut self,
         name: SharedString,
         file: web_sys::File,
+        corrections: Corrections,
         cx: &mut Context<Self>,
     ) {
         self.keep(name, Handle::Csv(file), cx);
+        self.kept_reads(corrections);
+    }
+
+    /// The kept CSV is read with `corrections` from here.
+    pub(super) fn kept_reads(&mut self, corrections: Corrections) {
+        if let Some(kept) = &mut self.recovering.kept {
+            kept.corrections = corrections;
+        }
     }
 
     fn keep(&mut self, name: SharedString, handle: Handle, cx: &mut Context<Self>) {
@@ -264,6 +344,7 @@ impl Workbench {
             fingerprint: None,
             began,
             took_ms: None,
+            corrections: Corrections::default(),
         };
         if let Some(file) = kept.file().cloned() {
             cx.spawn(async move |this, cx| {
@@ -315,6 +396,7 @@ impl Workbench {
         self.recovering.kept = None;
         self.recovering.closed = None;
         self.recovering.stopped = None;
+        self.recovering.correcting = None;
         self.recover(recovery::Event::Replaced, cx);
     }
 
@@ -544,6 +626,14 @@ impl Workbench {
                 self.restore_views(cx);
                 crate::targets::gate("restore:sent");
             }
+            Effect::GiveUp => {
+                crate::targets::gate("give-up");
+                self.give_up(cx);
+            }
+            Effect::Read => {
+                crate::targets::gate("read");
+                self.read_corrected(cx);
+            }
             Effect::Mark { by_visitor } => {
                 crate::targets::gate("mark");
                 self.mark_stop(by_visitor);
@@ -677,7 +767,7 @@ impl Workbench {
             | State::Starting(stop)
             | State::Opening(stop)
             | State::Restoring(stop) => stop.by_visitor,
-            State::Running | State::Restarting { .. } | State::Closed(_) => {
+            State::Running | State::Restarting { .. } | State::Rereading(_) | State::Closed(_) => {
                 stopped.is_some_and(|stopped| stopped.by_visitor)
             }
         };
@@ -712,6 +802,8 @@ impl Workbench {
             &self.load,
             Load::Open { csv: Some(load), .. } if matches!(load.state, IngestState::Stopped(_))
         );
+        let halted = matches!(&self.load, Load::Open { csv: Some(load), .. } if load.halted);
+        self.recovering.correcting = None;
         self.close_current(cx);
         self.notice = None;
         self.recovering.stopped = None;
@@ -719,6 +811,7 @@ impl Workbench {
             name,
             read,
             partial,
+            halted,
         });
     }
 
@@ -776,7 +869,7 @@ impl Workbench {
                     });
                 }
                 Handle::Csv(file) => {
-                    let read = read_again(&this, engine, file, open, cx).await;
+                    let read = read_again(&this, engine, file, open, kept.corrections, cx).await;
                     let _ = this.update(cx, |this, cx| this.csv_reread(open, read, cx));
                 }
             }
@@ -837,12 +930,22 @@ impl Workbench {
                     // What it read is dropped with it.
                     let engine = cx.global::<Engine>();
                     drop(engine.query(&crate::csv::drop_sql(open)).1);
+                    self.recovering.correcting = None;
                     self.recover(recovery::Event::Unopened(why), cx);
                 }
                 return;
             }
             Ok(_) => unreachable!("a read that failed has its reason"),
         };
+        // A correction's read the stop interrupted: the file comes back
+        // as the correction reads it, each view keeping what it can.
+        if matches!(self.recovering.state(), State::Opening(stop) if stop.corrected) {
+            let taken = self.take_reread(open, &read, cx);
+            let opened = shape(read.chunks.rows(), &read.columns);
+            self.recover(recovery::Event::Opened(opened), cx);
+            self.read_ended(&read, taken, cx);
+            return;
+        }
         for table in self.tables() {
             table.update(cx, |table, _| {
                 if let source @ crate::table::Source::Csv(_) = table.delegate_mut().query_mut() {
@@ -859,6 +962,499 @@ impl Workbench {
         }
         let opened = shape(read.chunks.rows(), &read.columns);
         self.recover(recovery::Event::Opened(opened), cx);
+    }
+
+    // A correction to how the CSV is read.
+
+    /// Reads the open CSV again with `asked`'s corrections: `read`'s
+    /// step, `undo` of one, or "Read the whole file". Refused while the
+    /// file is down, as a step is; a new delimiter or first row opens the
+    /// file anew; else the file's two ends are hashed first, where its
+    /// first hash is known, and a changed file refuses the read with the
+    /// file kept as it is.
+    pub(super) fn read_file_again(
+        &mut self,
+        asked: ReadAsked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            self.recovering.state(),
+            State::Running | State::Rereading(_)
+        ) || cx.global::<Engine>().is_down()
+        {
+            let refused = self.recovering.refused_words().to_owned();
+            return self.say("refused", refused, Vec::new(), false, cx);
+        }
+        let Some(kept) = self.recovering.kept.clone() else {
+            return;
+        };
+        let Handle::Csv(file) = kept.handle.clone() else {
+            return;
+        };
+        let reading = crate::read::reading_again(&kept.name);
+        let ask = asked.ask;
+        let anew = asked.undo.is_none() && kept.corrections.opens_anew(&asked.corrections);
+        let began = kept.began;
+        let (name, fingerprinted) = (kept.name.clone(), kept.fingerprint);
+        let hashed = kept.file().cloned();
+        let _ = window;
+        let checked = move |this: &mut Self, cx: &mut Context<Self>| {
+            // Still this open's, and still up.
+            if this.recovering.kept.as_ref().map(|kept| kept.began) != Some(began) {
+                return;
+            }
+            // DuckDB stopped while the bytes were read: refused, as a step.
+            if !matches!(
+                this.recovering.state(),
+                State::Running | State::Rereading(_)
+            ) || this.engine_went_down(cx)
+            {
+                let refused = this.recovering.refused_words().to_owned();
+                return this.say_for(ask, "refused", refused, false, cx);
+            }
+            // Said once the read begins, never before a refusal.
+            this.say_for(ask, "done", reading, false, cx);
+            if anew {
+                // As a new open: with the window, as every open is.
+                let open = this.recovering.next_open();
+                let (window, weak) = (this.window, cx.entity().downgrade());
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            let at = seiza::marks::now();
+                            let corrections = asked.corrections;
+                            this.open_csv(name, file, open, at, corrections, window, cx);
+                        });
+                    });
+                });
+            } else {
+                this.correct(asked, cx);
+            }
+        };
+        let Some(before) = fingerprinted else {
+            // Its first hash isn't read yet: skipped, as the recovery
+            // skips it.
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, checked);
+            });
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let same = match &hashed {
+                Some(file) => fingerprint(file).await.is_ok_and(|now| now == before),
+                None => true,
+            };
+            let _ = this.update(cx, |this, cx| {
+                if same {
+                    checked(this, cx);
+                } else {
+                    this.read_refused_changed(began, ask, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The file isn't the one opened: the read is refused, the file kept
+    /// as it is.
+    fn read_refused_changed(&mut self, began: f64, ask: u32, cx: &mut Context<Self>) {
+        let Some(kept) = self
+            .recovering
+            .kept
+            .as_ref()
+            .filter(|kept| kept.began == began)
+        else {
+            return;
+        };
+        let refusal = crate::read::changed_refusal(&kept.name);
+        self.log.note(
+            None,
+            "Read again".into(),
+            crate::log::Reply::Error(refusal.clone()),
+            crate::log::Origin::Tycho,
+            crate::log::now(),
+        );
+        self.say_for(ask, "refused", refusal.clone(), true, cx);
+        self.notice = Some(Notice::new(refusal.into(), true, About::File));
+        cx.notify();
+    }
+
+    /// The file's bytes are those opened: the read's step is logged in
+    /// the view it was asked in, and the recovery hears the correction.
+    fn correct(&mut self, asked: ReadAsked, cx: &mut Context<Self>) {
+        if !matches!(
+            self.recovering.state(),
+            State::Running | State::Rereading(_)
+        ) || self.engine_went_down(cx)
+        {
+            return;
+        }
+        // A stopped read's notice is of the read this one replaces.
+        self.clear_notice_about(&[About::ReadStopped]);
+        // A read this one replaces never ends: its entry says so and is no
+        // step any more, and this read starts from the reading before it,
+        // so one `undo` sets back both.
+        let replaced = self
+            .recovering
+            .correcting
+            .take()
+            .filter(|_| matches!(self.recovering.state(), State::Rereading(_)));
+        let mut before = self.recovering.corrections();
+        if let Some(entry) = replaced.as_ref().and_then(|replaced| replaced.entry) {
+            if let Some(earlier) = self.log.replaced(entry) {
+                before = earlier;
+            }
+            let reply = crate::log::Reply::Answer(crate::read::REPLACED.into());
+            self.log.settle(entry, reply);
+        }
+        let Load::Open {
+            summary,
+            view,
+            views,
+            ..
+        } = &self.load
+        else {
+            return;
+        };
+        let shown = views.current();
+        let columns = summary.columns.clone();
+        let mut after = (**view).clone();
+        let name = summary.name.clone();
+        let entry = asked.step.map(|(lines, words, origin, at)| {
+            // The view's state with the reading asked: the rest of it is
+            // written once the file is read (`Log::reread`), and its rows
+            // hear of the step then, counted as they are read now.
+            after.set_read(asked.corrections.clone());
+            let reply = crate::log::Reply::Asking(crate::read::reading_again(&name));
+            let entry = self.log.step(lines, words, reply, origin, at, after.view());
+            self.log
+                .reads(entry, before.clone(), asked.corrections.clone());
+            entry
+        });
+        // A read this one replaces keeps the columns it started from.
+        let columns = replaced.map_or(columns, |replaced| replaced.columns);
+        self.recovering.correcting = Some(Correcting {
+            entry,
+            view: shown,
+            undo: asked.undo,
+            columns,
+        });
+        self.kept_reads(asked.corrections);
+        let file = self.file_now();
+        self.recover(recovery::Event::Correct { file }, cx);
+    }
+
+    /// A correction gives every view's rows up on an engine that is up:
+    /// each task stopped, each table a view built dropped, then each
+    /// view's machine told its rows are gone, nothing blamed. Every drop
+    /// comes before any view forgets: a copy two views read is dropped
+    /// with its last reader, and forgotten it would be left behind.
+    fn give_up(&mut self, cx: &mut Context<Self>) {
+        let before = self.notice.clone();
+        self.cancel_question();
+        self.spread_ask = None;
+        self.summing = None;
+        self.stop_tasks();
+        for table in self.tables() {
+            table.update(cx, |table, _| {
+                table.delegate().forget_all();
+                table.delegate_mut().view_mut().close();
+            });
+        }
+        let ids: Vec<ViewId> = self
+            .views()
+            .map(|views| views.list().iter().map(|view| view.id).collect())
+            .unwrap_or_default();
+        if let Some(views) = self.views() {
+            for view in views.list() {
+                if let Some(stored) = &view.payload.stored {
+                    stored.drop_now();
+                }
+            }
+        }
+        for view in ids {
+            self.rows_event(view, crate::rows::Event::Lost { blamed: None }, cx);
+        }
+        self.copies.forget();
+        self.rowing.forget_jobs();
+        self.holding = Default::default();
+        self.notice = before;
+    }
+
+    /// The kept CSV is read again from its start with the corrections
+    /// asked, into a new open's number: a read of it still running is
+    /// stopped first, and the rows there were are dropped.
+    fn read_corrected(&mut self, cx: &mut Context<Self>) {
+        let engine = cx.global::<Engine>().clone();
+        self.stop_reopening(&engine);
+        let Some(kept) = self.recovering.kept.clone() else {
+            let why = "its handle wasn't kept".to_owned();
+            return self.recover(recovery::Event::Unopened(why), cx);
+        };
+        let Handle::Csv(file) = kept.handle else {
+            return self.recover(recovery::Event::Unopened("it isn't a CSV".into()), cx);
+        };
+        if let Load::Open {
+            csv: Some(load), ..
+        } = &mut self.load
+        {
+            match load.state {
+                // Its load's task drops its tables once its query answers.
+                IngestState::Loading if !load.rereading => load.stop.stop(&engine),
+                // Dropped already, with the read this one replaces.
+                IngestState::Loading => {}
+                _ => drop(engine.query(&crate::csv::drop_sql(load.open)).1),
+            }
+            load.state = IngestState::Loading;
+            load.rereading = true;
+            load.halted = false;
+            load.read = 0;
+            load.chunks = 0;
+            load.started_at = seiza::marks::now();
+            load.finished_at = None;
+        }
+        let open = self.recovering.next_open();
+        self.recovering.reopening = Some(cx.spawn(async move |this, cx| {
+            let read = read_again(&this, engine, file, open, kept.corrections, cx).await;
+            let _ = this.update(cx, |this, cx| this.csv_corrected(open, read, cx));
+        }));
+        crate::targets::gate("read:sent");
+    }
+
+    /// The correction's read ended, whole or part way with rows to keep,
+    /// or made none.
+    fn csv_corrected(&mut self, open: u64, read: Result<Reread, String>, cx: &mut Context<Self>) {
+        self.recovering.reading = None;
+        self.recovering.reopening = None;
+        let read = match read {
+            Ok(read) => read,
+            Err(why) => {
+                if !self.engine_went_down(cx) {
+                    let engine = cx.global::<Engine>();
+                    drop(engine.query(&crate::csv::drop_sql(open)).1);
+                    self.recovering.correcting = None;
+                    self.recover(recovery::Event::Unopened(why), cx);
+                }
+                return;
+            }
+        };
+        let taken = self.take_reread(open, &read, cx);
+        let opened = shape(read.chunks.rows(), &read.columns);
+        self.recover(recovery::Event::Opened(opened), cx);
+        self.read_ended(&read, taken, cx);
+    }
+
+    /// The file's rows and columns are `read`'s from here, in tables
+    /// named with `open`: the file's facts, every view's source and its
+    /// table's, and each view of the file's rows retyped, by the rule a
+    /// widened column has. What each view dropped. A grouping holds its
+    /// own columns and is made again, never retyped; a view whose task
+    /// had failed is made again too.
+    fn take_reread(&mut self, open: u64, read: &Reread, cx: &mut Context<Self>) -> Taken {
+        use crate::view::Of;
+
+        let corrections = read.reading.corrections.clone();
+        let rows = read.chunks.rows();
+        let whole = read.failed.is_none() && !read.halted;
+        let Load::Open {
+            summary,
+            csv: Some(load),
+            views,
+            ..
+        } = &mut self.load
+        else {
+            return Taken::default();
+        };
+        summary.rows = rows;
+        summary.columns.clone_from(&read.columns);
+        load.state = match &read.failed {
+            Some(why) => IngestState::Stopped(why.clone().into()),
+            None if read.halted => IngestState::Stopped("stopped".into()),
+            None => IngestState::Done,
+        };
+        load.rereading = false;
+        load.halted = read.halted;
+        load.read = read.read as u64;
+        load.chunks = read.made;
+        load.slowest_ms = read.slowest_ms;
+        load.started_at = read.began;
+        load.finished_at = Some(seiza::marks::now());
+        load.widened.clone_from(&read.widened);
+        *load.reading = read.reading.clone();
+        *load.opening = read.opening.clone();
+        load.open = open;
+        let ids: Vec<ViewId> = views.list().iter().map(|view| view.id).collect();
+        for id in &ids {
+            self.made_again_by_read(*id, cx);
+        }
+        let mut lost = Vec::new();
+        for id in ids.clone() {
+            let Some((table, controller)) = self.view_parts_mut(id) else {
+                continue;
+            };
+            let grouped = matches!(controller.of(), Some(Of::Grouping(_)));
+            controller.set_read(corrections.clone());
+            let dropped = if grouped {
+                crate::view::Retyped::default()
+            } else {
+                let dropped = controller.retype(&read.columns);
+                if controller.of().is_none() {
+                    controller.set_rows(rows);
+                }
+                dropped
+            };
+            let calls = controller.calls();
+            let chunks = read.chunks.clone();
+            table.update(cx, |table, cx| {
+                if let source @ crate::table::Source::Csv(_) = table.delegate_mut().query_mut() {
+                    *source = crate::table::Source::Csv(chunks);
+                }
+                // The columns' types changed, which resets the table's
+                // order: the controller gives it the view back.
+                if !grouped {
+                    calls.apply(table, cx);
+                }
+            });
+            let event = crate::rows::Event::Reread {
+                dropped: dropped.filters.clone(),
+            };
+            self.rows_event(id, event, cx);
+            if !dropped.is_empty() {
+                lost.push((id, dropped));
+            }
+        }
+        self.log.set_rows(rows);
+        // Nothing read of the columns as they were speaks for them now.
+        self.profiling.reread();
+        // The line between quick and slow is the last whole read's time.
+        if whole && let Some(kept) = &mut self.recovering.kept {
+            kept.took_ms = Some((seiza::marks::now() - read.began).max(0.0) as u32);
+        }
+        // Read once every table has the file's new rows.
+        let unwritable = ids
+            .into_iter()
+            .filter_map(|id| Some((id, self.unwritable(id, cx)?)))
+            .collect();
+        Taken { lost, unwritable }
+    }
+
+    /// After the views heard the file is back: the read's entry says what
+    /// changed and what each view lost, a column a chunk made text is
+    /// said as a load says it, a stopped read leaves its notice, and
+    /// `undo`'s read gives back the state it came from.
+    fn read_ended(&mut self, read: &Reread, taken: Taken, cx: &mut Context<Self>) {
+        let Taken { lost, unwritable } = taken;
+        let Some(correcting) = self.recovering.correcting.take() else {
+            return;
+        };
+        let retyped = crate::read::retyped(&correcting.columns, &read.columns);
+        let was = |column: &str| {
+            correcting
+                .columns
+                .iter()
+                .find(|info| info.name == column)
+                .map(|info| info.data_type.clone())
+                .unwrap_or_default()
+        };
+        let named = |view: ViewId| {
+            (view != correcting.view)
+                .then(|| self.views()?.get(view).map(|view| view.name.text()))
+                .flatten()
+        };
+        let kept = unwritable
+            .into_iter()
+            .map(|(view, why)| (named(view), vec![crate::read::Lost::View { why }]));
+        let lost: Vec<(Option<String>, Vec<crate::read::Lost>)> = lost
+            .into_iter()
+            .map(|(view, dropped)| {
+                let name = named(view);
+                let filters = dropped
+                    .filters
+                    .iter()
+                    .map(|filter| crate::read::Lost::Filter {
+                        written: crate::command::filter_written(filter),
+                        was: was(&filter.column),
+                    });
+                let formats = dropped
+                    .formats
+                    .into_iter()
+                    .map(|column| crate::read::Lost::Format { column });
+                (name, filters.chain(formats).collect())
+            })
+            .chain(kept)
+            .collect();
+        let rows = read.chunks.rows();
+        let stopped = (read.halted || read.failed.is_some()).then_some(rows);
+        if let Some(entry) = correcting.entry {
+            let state = self
+                .view_parts(correcting.view)
+                .map(|(_, controller)| controller.view());
+            let lines = crate::read::read_lines(&retyped, &lost, stopped);
+            let rows = state.as_ref().map(crate::rows::Rows::of);
+            self.log.reread(entry, lines, state);
+            // Its view's rows hear of the step now, the file back: it is
+            // counted as the rows land.
+            if let Some(rows) = rows {
+                self.log.settle(entry, crate::log::Reply::Counting);
+                let step = crate::rows::Event::Step { entry, rows };
+                self.rows_event(correcting.view, step, cx);
+            }
+        }
+        for widened in &read.widened {
+            self.say_widened(widened);
+        }
+        if read.halted {
+            let text = crate::read::stopped_notice(rows, &retyped);
+            self.notice = Some(Notice::new(text.into(), false, About::ReadStopped));
+        }
+        if let Some(target) = correcting.undo {
+            let (window, this) = (self.window, cx.entity().downgrade());
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.undo_read_ended(&target, window, cx));
+                });
+            });
+        }
+        self.publish_view();
+        cx.notify();
+    }
+
+    /// The visitor's Stop of a correction's read: it ends after the chunk
+    /// it is on, the rows read so far kept, read the new way.
+    pub(crate) fn stop_reading(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.recovering.state(), State::Rereading(_))
+            && let Some(reading) = &self.recovering.reading
+        {
+            reading.halt.set(true);
+            cx.notify();
+        }
+    }
+
+    /// "Read the whole file", after a read the visitor stopped: the same
+    /// reading, from the file's start, a step of the view it's pressed in.
+    pub(crate) fn read_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stopped = matches!(
+            &self.load,
+            Load::Open { csv: Some(load), .. } if matches!(load.state, IngestState::Stopped(_))
+        );
+        if !stopped || self.refused_down(cx) {
+            return;
+        }
+        self.clear_notice_about(&[About::ReadStopped]);
+        let asked = ReadAsked {
+            corrections: self.recovering.corrections(),
+            step: Some((
+                None,
+                crate::read::READ_WHOLE.to_owned(),
+                crate::log::Origin::Click,
+                crate::log::now(),
+            )),
+            undo: None,
+            ask: 0,
+        };
+        self.read_file_again(asked, window, cx);
     }
 
     /// Every view's table, shown or parked.
@@ -896,7 +1492,9 @@ impl Workbench {
                                 this.kept_is_sample();
                             }
                         }
-                        Handle::Csv(file) => this.open_csv(kept.name, file, open, at, window, cx),
+                        Handle::Csv(file) => {
+                            this.open_csv(kept.name, file, open, at, kept.corrections, window, cx);
+                        }
                     }
                 });
             });
@@ -1081,9 +1679,8 @@ impl Workbench {
         if !views.shown().payload.machine.down() {
             return false;
         }
-        let offered = matches!(self.recovering.state(), State::Stopped(_));
-        self.notice =
-            Some(Notice::new(words::refused(offered).into(), false, About::Down).of(Some(shown)));
+        let refused = self.recovering.refused_words();
+        self.notice = Some(Notice::new(refused.into(), false, About::Down).of(Some(shown)));
         cx.notify();
         true
     }
@@ -1144,7 +1741,9 @@ impl Workbench {
                 EngineView::starting(words::reading_status(&name, self.recovering.read_percent()))
             }
             State::Opening(_) => EngineView::starting(words::STARTING.into()),
-            State::Restoring(_) | State::Running | State::Closed(_) => EngineView::of(status),
+            State::Restoring(_) | State::Running | State::Rereading(_) | State::Closed(_) => {
+                EngineView::of(status)
+            }
         }
     }
 
@@ -1160,6 +1759,12 @@ impl Workbench {
             }
             State::Starting(_) | State::Opening(_) => {
                 ("starting", self.stop_words(|stop| stop.starting()))
+            }
+            // A correction's read, DuckDB up: its line, over Stop.
+            State::Rereading(_) => {
+                let label = self.stop_words(|stop| crate::read::reading_again(stop.file));
+                let note = words::READING_NOTE.to_owned();
+                ("correcting", words::Said { label, note })
             }
             State::Running | State::Restoring(_) | State::Restarting { .. } | State::Closed(_) => {
                 return None;
@@ -1179,7 +1784,9 @@ impl Workbench {
             return None;
         };
         let closed = self.recovering.closed.as_ref()?;
-        let text = if closed.partial && *why == Why::FirstRead {
+        let text = if closed.halted && *why == Why::FirstRead {
+            words::closed_stopped(&closed.name)
+        } else if closed.partial && *why == Why::FirstRead {
             words::closed_partial(&closed.name, closed.read)
         } else {
             words::closed(why, &closed.name, closed.read)?
@@ -1232,6 +1839,19 @@ pub(super) struct Reread {
     chunks: crate::csv::Chunks,
     columns: Vec<seiza_duckdb::sql::ColumnInfo>,
     failed: Option<String>,
+    /// The visitor stopped it: the rows read so far are kept.
+    halted: bool,
+    /// How it was read, and what its first chunk says of it.
+    reading: crate::read::Reading,
+    opening: crate::read::Opening,
+    /// The columns its chunks made text.
+    widened: Vec<crate::read::Widened>,
+    /// The file's bytes read, its chunks made, and the slowest, in ms.
+    read: f64,
+    made: u64,
+    slowest_ms: f64,
+    /// When it began, ms from `timeOrigin`.
+    began: f64,
 }
 
 /// Reads `file` again whole, as its first read did (`crate::csv`), into
@@ -1242,15 +1862,19 @@ async fn read_again(
     engine: Engine,
     file: web_sys::File,
     open: u64,
+    corrections: Corrections,
     cx: &mut AsyncApp,
 ) -> Result<Reread, String> {
     use crate::csv::{Chunks, Ingest};
 
     let stop = crate::csv::Stop::default();
+    let halt = std::rc::Rc::new(std::cell::Cell::new(false));
     let bytes = file.size();
+    let began = seiza::marks::now();
     let _ = this.update(cx, |this, cx| {
         this.recovering.reading = Some(Reading {
             stop: stop.clone(),
+            halt: halt.clone(),
             open,
             read: 0.0,
             bytes,
@@ -1258,32 +1882,34 @@ async fn read_again(
         });
         cx.notify();
     });
-    let started = Ingest::start(
-        engine,
-        file,
-        open,
-        stop.clone(),
-        crate::read::Corrections::default(),
-    );
+    let started = Ingest::start(engine, file, open, stop.clone(), corrections);
     crate::targets::gate("open-file:sent");
     let mut ingest = started.await.map_err(|error| error.to_string())?;
     let mut chunks = Chunks::new(ingest.row_column());
     let mut columns = ingest.columns().to_vec();
     let mut failed = None;
+    let mut widened = Vec::new();
+    let (mut read, mut made, mut slowest_ms) = (0.0, 0, 0.0_f64);
     loop {
         match ingest.next().await {
             Some(Ok(chunk)) => {
-                for widened in &chunk.widened {
-                    chunks.widen(widened);
-                    if let Some(column) = columns.iter_mut().find(|column| column.name == *widened)
-                    {
-                        column.data_type = "VARCHAR".into();
+                for name in &chunk.widened {
+                    chunks.widen(name);
+                    if let Some(column) = columns.iter_mut().find(|column| column.name == *name) {
+                        widened.push(crate::read::Widened {
+                            column: name.clone(),
+                            was: std::mem::replace(&mut column.data_type, "VARCHAR".into()),
+                            rows: chunks.rows(),
+                            zeros: chunk.zeros.contains(name),
+                        });
                     }
                 }
                 let rows = chunk.rows;
                 chunks.push(chunk.table, chunk.rows);
                 chunks.set_memory(chunk.memory);
-                let read = chunk.bytes_read;
+                read = chunk.bytes_read;
+                made += 1;
+                slowest_ms = slowest_ms.max(chunk.ms);
                 let _ = this.update(cx, |this, cx| this.reading_at(read, rows, cx));
             }
             Some(Err(error)) => {
@@ -1295,14 +1921,29 @@ async fn read_again(
         if stop.stopped() {
             return Err("it was stopped".into());
         }
+        // The visitor's Stop, once a chunk is in: what was read is kept.
+        if halt.get() {
+            break;
+        }
     }
     if chunks.is_empty() {
         return Err(failed.unwrap_or_else(|| "it has no rows".into()));
     }
     chunks.finish();
+    // A chunk that failed is the read's end, whatever was pressed
+    // meanwhile: its own line, and no way on that would fail again.
+    let halted = failed.is_none() && halt.get() && read < bytes;
     Ok(Reread {
         chunks,
         columns,
         failed,
+        halted,
+        reading: ingest.reading().clone(),
+        opening: ingest.opening().clone(),
+        widened,
+        read,
+        made,
+        slowest_ms,
+        began,
     })
 }

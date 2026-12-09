@@ -155,6 +155,12 @@ enum Do {
     Unopened,
     /// The first screen's Retry.
     Retry,
+    /// The visitor corrects how the file is read: it is read again.
+    Correct,
+    /// The correction's read ends, the file's rows its own.
+    Reread,
+    /// The correction's read made no rows.
+    Unread,
     /// "Try again" on a view whose rows couldn't be built again.
     TryAgain(usize),
     /// [`Model::recovered`]'s stop, which it leaves out to compare; and
@@ -214,6 +220,9 @@ impl Do {
             Do::Reshaped => "reshaped",
             Do::Unopened => "unopened",
             Do::Retry => "retry",
+            Do::Correct => "correct",
+            Do::Reread => "reread",
+            Do::Unread => "unread",
             Do::TryAgain(..) => "try_again",
             Do::Blamed(..) => "blamed",
             Do::Note => "note",
@@ -237,6 +246,9 @@ impl Do {
                 | Do::Reshaped
                 | Do::Unopened
                 | Do::Retry
+                | Do::Correct
+                | Do::Reread
+                | Do::Unread
                 | Do::TryAgain(_)
         )
     }
@@ -382,7 +394,7 @@ struct Tally {
     reached: Reached,
 }
 
-const KINDS: [&str; 22] = [
+const KINDS: [&str; 23] = [
     "opened",
     "a step",
     "an arrow",
@@ -405,6 +417,7 @@ const KINDS: [&str; 22] = [
     "lost, blamed",
     "restored",
     "try again",
+    "reread",
 ];
 
 impl Tally {
@@ -1088,6 +1101,9 @@ impl Model {
             Do::Unstarted => self.started(false),
             Do::Reopened | Do::Changed | Do::Reshaped | Do::Unopened => self.reopened(action),
             Do::Retry => self.retry(),
+            Do::Correct => self.correct(),
+            Do::Reread => self.reread(true),
+            Do::Unread => self.reread(false),
             Do::TryAgain(view) => {
                 // The shown view's own button.
                 if self.open(view) && !self.views[view].machine.parked && !self.refused_down(view) {
@@ -1787,6 +1803,7 @@ impl Model {
             Event::Lost { blamed: Some(_) } => 19,
             Event::Restored => 20,
             Event::TryAgain => 21,
+            Event::Reread { .. } => 22,
         };
         self.tally.events += 1;
         if !machine.is_closed() {
@@ -2547,7 +2564,9 @@ impl Rng {
     /// Something of the engine's stopping or its recovery, any at all.
     fn engine(&mut self) -> Do {
         let view = self.view();
-        match self.below(32) {
+        match self.below(36) {
+            32..=34 => Do::Correct,
+            35 => Do::Reread,
             0..=4 => Do::Stop(Some(view)),
             5..=7 => Do::Stop(None),
             8..=10 => Do::Restart,
@@ -2642,6 +2661,12 @@ impl Rng {
                 1 => Do::Reshaped,
                 2 => Do::Unopened,
                 _ => Do::Reopened,
+            })
+        } else if engine.rereading {
+            Some(match self.below(12) {
+                0 => Do::Unread,
+                1 => Do::Correct,
+                _ => Do::Reread,
             })
         } else if engine.up == Up::Down {
             Some(Do::Retry)
@@ -3079,6 +3104,17 @@ fn found_open_sort_stop_filter_late() {
     ], 1, 17);
 }"#
     );
+}
+
+/// A view whose task failed, opened with a sort, is made again by a read
+/// as a view just made: its table draws no sort until its copy lands.
+#[test]
+fn found_open_unmade_correct() {
+    Model::always(&[
+        Do::Open(true, true, None, Some("s")),
+        Do::Unmade(1),
+        Do::Correct,
+    ]);
 }
 
 #[test]

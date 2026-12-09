@@ -41,7 +41,10 @@ export function Notice({ state }: { state: FrameState }) {
           <button
             type="button"
             data-notice-button
-            onClick={openEngine}
+            // A stopped read's way on is the page's action (`core.ts`);
+            // any other button opens the Engine tab.
+            data-action={notice.button === 'Read the whole file' ? 'read-whole' : undefined}
+            onClick={notice.button === 'Read the whole file' ? undefined : openEngine}
             className="flex h-[26px] shrink-0 cursor-pointer items-center rounded-md border border-border-strong bg-surface px-2.5 text-[12.5px] text-foreground outline-none hover:bg-surface-active focus-visible:border-accent"
           >
             {notice.button}

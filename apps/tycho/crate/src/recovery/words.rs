@@ -22,6 +22,24 @@ pub const REFUSED: &str = "DuckDB is starting again. Try that when this view's r
 pub const REFUSED_OFFERED: &str =
     "DuckDB stopped. Read the file again first; this view takes no step until its rows are back.";
 
+/// The same while a correction's read is under way: DuckDB is up, and the
+/// file's rows aren't back.
+pub const REFUSED_READING: &str =
+    "The file is being read again. Try that when this view's rows are back.";
+
+/// What the haze says under a correction's read, over Stop.
+pub const READING_NOTE: &str = "Stop keeps the rows read so far.";
+
+/// The first screen's line for a file whose last read the visitor
+/// stopped part way, closed by a stop of DuckDB: it was never read whole
+/// that way, so there is nothing to read again as it was.
+pub fn closed_stopped(file: &str) -> String {
+    format!(
+        "DuckDB stopped, and {file} closed with it. Its last read was stopped part way, so it \
+         can't be read again as it was. Retry starts DuckDB again."
+    )
+}
+
 /// What a step refused on a view that is down says: `offered`, the
 /// visitor is asked and nothing starts yet.
 pub fn refused(offered: bool) -> &'static str {

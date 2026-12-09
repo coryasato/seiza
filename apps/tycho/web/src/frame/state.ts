@@ -73,6 +73,10 @@ export interface LogEntry {
   /** A CSV's opening's lines, each with its button; empty for any other
    *  entry. */
   said: ReadSaid[];
+  /** A read again's lines, beside its rows: the columns read as another
+   *  type, what each view lost, where it stopped (`crate/src/read.rs`,
+   *  `read_lines`); empty for any other entry. */
+  read: string[];
 }
 
 /** One of the open file's views (`crate/src/views.rs`, `ViewFacts`). */
@@ -554,7 +558,7 @@ export interface Restart {
  *  "Close the file". `reading`: a file slow to open is read again, with
  *  "Close the file", its bar where how far it is is known. */
 export interface Recovery {
-  state: 'starting' | 'asked' | 'reading';
+  state: 'starting' | 'asked' | 'reading' | 'correcting';
   label: string;
   note: string;
   progress: { share: number; read: string } | null;

@@ -1651,6 +1651,21 @@ mod web {
         }));
     }
 
+    /// Stop, on the haze of a correction's read: the rows read so far
+    /// are kept.
+    #[wasm_bindgen]
+    pub fn stop_read() {
+        send(on_workbench(|workbench, _, cx| workbench.stop_reading(cx)));
+    }
+
+    /// "Read the whole file", the notice's button after a stopped read.
+    #[wasm_bindgen]
+    pub fn read_whole() {
+        send(on_workbench(|workbench, window, cx| {
+            workbench.read_whole(window, cx)
+        }));
+    }
+
     /// "Close the file": the offer's, and a slow file's while it's read
     /// again.
     #[wasm_bindgen]

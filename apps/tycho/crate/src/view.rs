@@ -1127,6 +1127,9 @@ impl Controller {
     pub fn restore(&mut self, view: &ViewState) -> Result<(), Refused> {
         let mut restored = Self::new(view, &self.file)?;
         restored.source.rows = self.source.rows;
+        // How the file is read is the file's, as its rows are: never
+        // taken from a state, so a way back reads nothing.
+        restored.source.read.clone_from(&self.source.read);
         restored.unsortable.clone_from(&self.unsortable);
         // What a view is made of is its own: a state of it is the same.
         restored.of.clone_from(&self.of);
@@ -1328,6 +1331,13 @@ impl Controller {
         self.unsortable = Some(why);
     }
 
+    /// Its rows are made again (a CSV read again, over a view whose rows
+    /// couldn't be made): its headers draw their arrows once its columns
+    /// are given again.
+    pub fn set_sortable(&mut self) {
+        self.unsortable = None;
+    }
+
     /// The sort as the table's keys.
     pub fn sort_keys(&self) -> Vec<seiza_tall_table::Sort> {
         self.sort
@@ -1382,23 +1392,47 @@ impl Controller {
     /// a format a column can no longer hold is dropped. Its calls then give
     /// the table the new types with the rest of the view kept.
     /// Columns added or gone aren't a retype: the view starts again from
-    /// the file's own.
-    pub fn retype(&mut self, file: &[ColumnInfo]) {
+    /// the file's own. What it dropped, for whoever says it (a CSV read
+    /// again; a load's widened column drops nothing a visitor set).
+    pub fn retype(&mut self, file: &[ColumnInfo]) -> Retyped {
+        let mut dropped = Retyped::default();
         if file.len() != self.file.len() {
             *self = Self::of_file(self.source.clone(), file);
-            return;
+            return dropped;
         }
         for (index, info) in file.iter().enumerate() {
-            if !holds_numbers(info) {
-                self.formats[index] = None;
+            if !holds_numbers(info) && self.formats[index].take().is_some() {
+                dropped.formats.push(info.name.clone());
             }
         }
         self.filters.retain(|filter| {
-            file.iter()
+            let kept = file
+                .iter()
                 .find(|info| info.name == filter.column)
-                .is_some_and(|info| filter.sql(info).is_ok())
+                .is_some_and(|info| filter.sql(info).is_ok());
+            if !kept {
+                dropped.filters.push(filter.clone());
+            }
+            kept
         });
         self.file = file.to_vec();
+        dropped
+    }
+}
+
+/// What a view dropped as its file's columns changed type
+/// ([`Controller::retype`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Retyped {
+    /// Filters that no longer write as SQL over their column.
+    pub filters: Vec<Filter>,
+    /// Columns whose number format their type can't hold, by name.
+    pub formats: Vec<String>,
+}
+
+impl Retyped {
+    pub fn is_empty(&self) -> bool {
+        self.filters.is_empty() && self.formats.is_empty()
     }
 }
 

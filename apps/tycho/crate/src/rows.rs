@@ -154,6 +154,20 @@
 //!   during a build does, `undo` to every row of it too: nothing lands
 //!   until `Made`, which lands what's asked then (`docs/DECISIONS.md`,
 //!   "Scope", 2026-12-06).
+//! - **The file was read again with a correction** (`Reread`, between the
+//!   `Lost` its read began with and `Restored`; `crate::recovery`'s
+//!   Rereading): the rows are over the file's columns as they are read
+//!   now. The filters the new types can't write (`dropped`, the
+//!   controller's own answer) leave the rows on screen and the rows
+//!   asked, their sort kept; the steps waiting wait on, counted or not as
+//!   what lands settles them, and a step taken before they land waits for
+//!   their count, which is the old read's until then (the read's own
+//!   step, which the holder sends once the file is back). A view whose task had failed is made again
+//!   (`making`, down until `Restored`): the new reading may write what the
+//!   old couldn't, and a reading set back writes what it did: it starts
+//!   over as a view just made, its current entry waiting for its rows as
+//!   its opening did. Heard with
+//!   no `Lost` before it by any other view, it changes nothing.
 //! - **Rows that can't be built again** (the build of the rows that were
 //!   on screen failed or was refused, or a Stop of the build met it):
 //!   whatever waited is answered as that failure or Stop answers it, and
@@ -462,6 +476,9 @@ pub enum Event {
     /// build (its job, or the task making its rows) was the one running,
     /// and fails in these words.
     Lost { blamed: Option<String> },
+    /// The file was read again with a correction, its columns' types as
+    /// they are now: `dropped` are the filters they can't write.
+    Reread { dropped: Vec<Filter> },
     /// The engine and the file are back.
     Restored,
     /// "Try again", on rows that couldn't be built again.
@@ -687,6 +704,9 @@ pub struct Machine {
     /// The rows on screen lost their table with the engine and haven't
     /// landed since: `unbuilt`, but chosen.
     forgot: bool,
+    /// The file was read again since the rows on screen were counted:
+    /// their count is the old read's until they land.
+    recount: bool,
     /// They couldn't be built again: nothing is asked until the visitor
     /// does.
     rest: Option<Rest>,
@@ -745,6 +765,7 @@ impl Machine {
             made: false,
             down: false,
             forgot: false,
+            recount: false,
             rest: None,
             old: 0,
         }
@@ -1171,6 +1192,7 @@ impl Machine {
                 self.close(&mut out);
             }
             Event::Lost { blamed } => self.lost(blamed, &mut out),
+            Event::Reread { dropped } => self.reread(&dropped, &mut out),
             Event::Restored => {
                 if std::mem::take(&mut self.down) {
                     self.plan(&mut out);
@@ -1233,7 +1255,8 @@ impl Machine {
         // Nothing waits and it changed nothing: answered at once.
         // So is one over rows being built again: their count is kept.
         // Never while a task makes the rows: it waits for their count.
-        let rebuilt = self.forgot && self.asked == self.shown && self.pending.is_empty();
+        let rebuilt =
+            self.forgot && !self.recount && self.asked == self.shown && self.pending.is_empty();
         if came == Came::Later && !self.making && (self.stage() == Stage::AtRest || rebuilt) {
             out.push(Effect::Says {
                 entry,
@@ -1476,6 +1499,49 @@ impl Machine {
         }
     }
 
+    /// The file was read again: the filters its columns can't write now
+    /// are gone from the rows, and a view whose task failed is made again.
+    fn reread(&mut self, dropped: &[Filter], out: &mut Vec<Effect>) {
+        let again = std::mem::take(&mut self.unmade);
+        if again {
+            self.making = true;
+            self.down = true;
+            // As a view just made: its table draws nothing built, and
+            // what's asked is built once its task's rows are in.
+            self.shown = Rows::default();
+            self.count = None;
+            self.unbuilt = self.conditioned;
+            out.push(Effect::Forgotten);
+        }
+        if !self.down {
+            return;
+        }
+        self.recount = true;
+        for rows in [&mut self.shown, &mut self.asked, &mut self.logged] {
+            rows.filters.retain(|filter| !dropped.contains(filter));
+        }
+        // Its current entry waits for those rows, as its opening did: it
+        // is counted when they land, and a failure of theirs is its own.
+        if again
+            && let Some(entry) = self.current
+            && (self.asked != self.shown || self.unbuilt)
+            && !self.pending.iter().any(|pending| pending.id == entry)
+        {
+            self.pending.push(Pending {
+                id: entry,
+                rows: self.asked.clone(),
+                came: Came::Opened,
+                from: None,
+                before: self.shown.clone(),
+                added: Filters::new(),
+                removes: false,
+                sorts: false,
+                said: None,
+                quiet: true,
+            });
+        }
+    }
+
     /// The build that was running when the engine stopped fails, in the
     /// stop's words. `again`: the rows on screen were already to be built
     /// again.
@@ -1635,6 +1701,7 @@ impl Machine {
         self.count = count;
         self.unbuilt = false;
         self.forgot = false;
+        self.recount = false;
         self.rest = None;
         // At once, parked or not: a table not drawn changes nothing a
         // visitor sees, and the tables these rows replace go now.

@@ -25,6 +25,11 @@
 //! - **Restarting:** the visitor's own restart with no file to recover: a
 //!   new engine loads, and a file that was still in its first read is
 //!   opened afresh once it's ready.
+//! - **Rereading:** a correction to how the CSV is read
+//!   ([`Event::Correct`]): the engine is up, the views' tables given up,
+//!   and the file read again whole with the correction. It holds the
+//!   file's last whole read, if it had one: what a stop of DuckDB
+//!   recovers from.
 //! - **Closed:** the file is closed, the first screen saying why.
 //!
 //! What the page says while it isn't Running is read from the state
@@ -47,10 +52,15 @@
 //!   *Starting, Opening, Restoring, Restarting:* a second stop, one rule:
 //!   the file closes ([`Why::Twice`]); from Restoring the views, back on
 //!   the engine that stopped, lose its tables first ([`Effect::Lose`]),
-//!   so their closing names none of them. *Stopped:* nothing. *Closed:* the
-//!   reason becomes the stop's ([`Why::Stopped`]), nothing else. In every
-//!   state, the stop the visitor's own Restart made is none of these
-//!   (below).
+//!   so their closing names none of them. *Rereading:* the views lost
+//!   their tables when the read began, so the log is marked and recovery
+//!   begins, or is offered, by the file's last whole read, the file read
+//!   with the correction asked and taken with whatever columns it makes
+//!   ([`Stop::corrected`]); a file that was never read whole (corrected in
+//!   its first load, or after a read that stopped part way) closes
+//!   ([`Why::FirstRead`]). *Stopped:* nothing. *Closed:* the reason
+//!   becomes the stop's ([`Why::Stopped`]), nothing else. In every state,
+//!   the stop the visitor's own Restart made is none of these (below).
 //! - **"Restart DuckDB"** ([`Event::Restart`]; the page asks once in place
 //!   before it sends it, so recovery asks nothing more) always restarts,
 //!   and always says so: a query that never answers can happen in any
@@ -62,9 +72,10 @@
 //!   visitor's, begun unasked however slow the file; from Starting,
 //!   Opening, or Restoring that is recovery started over, never the file
 //!   closed, and the shown view's rows in before that stop is reported
-//!   say nothing. With no file to recover (none open, the file closed, or
-//!   one still in its first read, which the visitor's own restart never
-//!   closes): Restarting. *Stopped:* the offer's answer: it begins.
+//!   say nothing; from Rereading the same, the file read with the
+//!   correction. With no file to recover (none open, the file closed, or
+//!   one still in its first read or never read whole under a correction,
+//!   which the visitor's own restart never closes): Restarting. *Stopped:* the offer's answer: it begins.
 //!   *Closed* on an engine that is down: Restarting, with no stop to wait
 //!   for. Each ends in [`Effect::Recovered`], the notice's "DuckDB started
 //!   again", or in the file closed.
@@ -84,21 +95,37 @@
 //!   same with nothing to close, a file held for the engine still held,
 //!   so Retry and Restart have an engine that is down to start.
 //! - **The file is open again** ([`Event::Opened`], its rows and columns).
-//!   *Opening:* as they were, Restoring, [`Effect::Restore`] to every view;
-//!   other rows or columns, Closed ([`Why::Changed`]).
+//!   *Opening:* as they were, or whatever they are after a correction's
+//!   read the stop interrupted, Restoring, [`Effect::Restore`] to every
+//!   view; other rows or columns, Closed ([`Why::Changed`]). *Rereading:*
+//!   the correction's read ended, whole or part way with its rows kept
+//!   (the visitor's Stop, a chunk that failed, the budget): Running,
+//!   [`Effect::Restore`] to every view, whatever its rows and columns:
+//!   never [`Why::Changed`].
+//! - **A correction to how the CSV is read** ([`Event::Correct`]; the
+//!   holder has checked the file's bytes first, and refuses one while the
+//!   file is down as it refuses a step). *Running,* a file open or still
+//!   in its first read: every view's tables are dropped on the engine,
+//!   which is up, and its rows hear they're gone, nothing blamed and the
+//!   log unmarked ([`Effect::GiveUp`]); then the file is read again from
+//!   its start with the correction ([`Effect::Read`], which stops a first
+//!   load still running and drops the rows there were): Rereading. With
+//!   no file, nothing. *Rereading:* the read under way is replaced
+//!   ([`Effect::Read`]). Every other state: nothing.
 //! - **The file changed on disk** ([`Event::Changed`]: its first and last
 //!   bytes no longer hash as at its open, or it can't be read), found
 //!   before it's registered. *Opening:* Closed ([`Why::Changed`]).
 //! - **The file couldn't be opened** ([`Event::Unopened`]). *Opening:*
-//!   Closed ([`Why::Unopened`]).
+//!   Closed ([`Why::Unopened`]). *Rereading:* the same: its old rows were
+//!   given up, and the correction's read made none.
 //! - **The shown view's rows are in, or ended** ([`Event::Settled`]:
 //!   landed, refused, unmade, stopped). *Restoring:* Running, and the
 //!   notice says what happened ([`Effect::Recovered`]).
 //! - **Another file is opened, or this one closed by the visitor**
 //!   ([`Event::Replaced`]; the offer's "Close the file" is one). *Stopped:*
 //!   recovery is given up and the engine still started ([`Effect::Retry`]).
-//!   *Starting, Opening, Restoring, Restarting:* given up; the engine is
-//!   starting or up already. *Closed* on an engine that is up: Running. On one that is
+//!   *Starting, Opening, Restoring, Restarting, Rereading:* given up; the
+//!   engine is starting or up already. *Closed* on an engine that is up: Running. On one that is
 //!   down, nothing: the open is held until Retry's engine is ready.
 //! - **Retry** ([`Event::Retry`], the first screen's). *Closed* on an
 //!   engine that is down: [`Effect::Retry`]; the file is not opened again.
@@ -158,6 +185,9 @@ pub struct Stop {
     /// The visitor's own Restart made it.
     pub by_visitor: bool,
     pub file: Opened,
+    /// A correction's read was under way: the file comes back with
+    /// whatever rows and columns the correction makes.
+    pub corrected: bool,
 }
 
 /// What was open when the engine stopped.
@@ -212,6 +242,9 @@ pub enum State {
     Restarting {
         reopen: bool,
     },
+    /// A correction's read, the engine up. The file's last whole read,
+    /// none where it was never read whole.
+    Rereading(Option<Opened>),
     Closed(Why),
 }
 
@@ -239,6 +272,9 @@ pub enum Event {
     Replaced,
     /// The first screen's Retry.
     Retry,
+    /// A correction to how the open CSV is read, its bytes checked.
+    /// `file`: what is open, as a stop is told with.
+    Correct { file: File },
 }
 
 /// What the holder carries out, in order. A closed list.
@@ -256,6 +292,15 @@ pub enum Effect {
     Lose { blamed: Option<TaskId> },
     /// Every view's machine hears `rows::Event::Restored`.
     Restore,
+    /// A correction's: every view's tables are dropped on the engine,
+    /// which is up, every task stopped, and every view's machine hears
+    /// `rows::Event::Lost`, nothing blamed.
+    GiveUp,
+    /// The kept CSV is read again from its start with the corrections
+    /// asked, into a new open's number: a read of it still running (its
+    /// first load, an earlier correction's) is stopped first, and the
+    /// rows there were dropped.
+    Read,
     /// The log's entry for the stop: "DuckDB stopped and was started
     /// again", or "Restarted DuckDB".
     Mark { by_visitor: bool },
@@ -312,7 +357,11 @@ impl Recovery {
     pub fn down(&self) -> bool {
         matches!(
             self.state,
-            State::Stopped(_) | State::Starting(_) | State::Opening(_) | State::Restarting { .. }
+            State::Stopped(_)
+                | State::Starting(_)
+                | State::Opening(_)
+                | State::Restarting { .. }
+                | State::Rereading(_)
         )
     }
 
@@ -338,6 +387,10 @@ impl Recovery {
             (State::Restarting { reopen }, Event::Stopped { .. }) if restarted => {
                 restart(reopen, &mut out)
             }
+            (State::Rereading(file), Event::Stopped { .. }) if restarted => match file {
+                Some(file) => marked(None, true, file, true, &mut out),
+                None => restart(true, &mut out),
+            },
             (State::Closed(_), Event::Stopped { .. }) if restarted => restart(false, &mut out),
 
             (State::Running, Event::Stopped { blamed, file }) => match file {
@@ -355,7 +408,34 @@ impl Recovery {
                 State::Starting(_) | State::Opening(_) | State::Restarting { .. },
                 Event::Stopped { .. },
             ) => close(Why::Twice, &mut out),
+            // The views lost their tables when the read began.
+            (State::Rereading(file), Event::Stopped { .. }) => match file {
+                Some(file) => marked(None, false, file, true, &mut out),
+                None => close(Why::FirstRead, &mut out),
+            },
             (State::Closed(_), Event::Stopped { .. }) => State::Closed(Why::Stopped),
+
+            // A correction: the old rows given up, the file read again.
+            (State::Running, Event::Correct { file }) => match file {
+                File::None => State::Running,
+                file => {
+                    out.push(Effect::GiveUp);
+                    out.push(Effect::Read);
+                    State::Rereading(match file {
+                        File::Open(file) => Some(file),
+                        _ => None,
+                    })
+                }
+            },
+            (State::Rereading(file), Event::Correct { .. }) => {
+                out.push(Effect::Read);
+                State::Rereading(file)
+            }
+            (State::Rereading(_), Event::Opened(_)) => {
+                out.push(Effect::Restore);
+                State::Running
+            }
+            (State::Rereading(_), Event::Unopened(why)) => close(Why::Unopened(why), &mut out),
 
             // Restart DuckDB: always, from anywhere.
             (State::Stopped(stop), Event::Restart | Event::ReadAgain) => begin(stop, &mut out),
@@ -390,7 +470,7 @@ impl Recovery {
             (State::Running, Event::Unstarted) => State::Closed(Why::Unstarted),
 
             (State::Opening(stop), Event::Opened(shape)) => {
-                if shape == stop.file.shape {
+                if stop.corrected || shape == stop.file.shape {
                     out.push(Effect::Restore);
                     State::Restoring(stop)
                 } else {
@@ -419,7 +499,8 @@ impl Recovery {
                 State::Starting(_)
                 | State::Opening(_)
                 | State::Restoring(_)
-                | State::Restarting { .. },
+                | State::Restarting { .. }
+                | State::Rereading(_),
                 Event::Replaced,
             ) => State::Running,
             (State::Closed(why), Event::Replaced) if !why.engine_down() => State::Running,
@@ -441,12 +522,25 @@ impl Recovery {
 /// wasn't asked.
 fn lose(blamed: Option<TaskId>, by_visitor: bool, file: Opened, out: &mut Vec<Effect>) -> State {
     out.push(Effect::Lose { blamed });
+    marked(blamed, by_visitor, file, false, out)
+}
+
+/// The log is marked; then recovery begins, or is offered. `corrected`: a
+/// correction's read was under way, the views' tables gone already.
+fn marked(
+    blamed: Option<TaskId>,
+    by_visitor: bool,
+    file: Opened,
+    corrected: bool,
+    out: &mut Vec<Effect>,
+) -> State {
     out.push(Effect::Mark { by_visitor });
     let offered = file.slow() && !by_visitor;
     let stop = Stop {
         blamed,
         by_visitor,
         file,
+        corrected,
     };
     if offered {
         State::Stopped(stop)

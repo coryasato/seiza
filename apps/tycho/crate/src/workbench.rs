@@ -256,6 +256,8 @@ enum Held {
         file: web_sys::File,
         open: u64,
         started_at: f64,
+        /// The corrections it is read with (a file opened anew by one).
+        corrections: crate::read::Corrections,
     },
 }
 
@@ -282,7 +284,8 @@ impl Held {
                 file,
                 open,
                 started_at,
-            } => workbench.open_csv(name, file, open, started_at, window, cx),
+                corrections,
+            } => workbench.open_csv(name, file, open, started_at, corrections, window, cx),
         }
         if let Load::Opening { sample: shown, .. } = &mut workbench.load {
             *shown = sample;
@@ -340,6 +343,11 @@ struct CsvLoad {
     /// facts in the menu under its name (`crate::read::Reading::facts`).
     reading: Box<crate::read::Reading>,
     opening: Box<crate::read::Opening>,
+    /// A correction's read of it is under way: the rows it had are
+    /// dropped, and the read's own task holds the new ones.
+    rereading: bool,
+    /// Its last read was stopped by the visitor, the rows before it kept.
+    halted: bool,
     /// Which open it is: its tables are `tycho_csv.f<open>.*`.
     #[cfg(target_family = "wasm")]
     open: u64,
@@ -469,7 +477,11 @@ impl Notice {
             } else {
                 "plain"
             },
-            button: full.then_some("What it holds"),
+            button: if self.about == About::ReadStopped {
+                Some(crate::read::READ_WHOLE)
+            } else {
+                full.then_some("What it holds")
+            },
         }
     }
 }
@@ -518,6 +530,9 @@ enum About {
     /// DuckDB stopped and was started again: cleared by the visitor's next
     /// action on the rows.
     Recovered,
+    /// A read of the file again the visitor stopped, with "Read the whole
+    /// file": cleared by that press, or the next read.
+    ReadStopped,
 }
 
 /// The group editor's read of a spread's values, out (`Workbench::spread_values`).
@@ -1016,7 +1031,7 @@ impl Workbench {
                     .into(), false, About::File));
                 this.origin = from;
                 if kind == Ok(Kind::Csv) {
-                    this.open_csv(name, file, open, at, window, cx);
+                    this.open_csv(name, file, open, at, Default::default(), window, cx);
                     return;
                 }
                 let sql_name = crate::engine::path(&format!("file-{open}.parquet"));
@@ -1285,12 +1300,17 @@ impl Workbench {
     /// scrolls. One task does it all, detached, so a stop still drops the
     /// tables (see [`CsvStop`]).
     #[cfg(target_family = "wasm")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an open's every part, and the corrections it is read with"
+    )]
     fn open_csv(
         &mut self,
         name: SharedString,
         file: web_sys::File,
         open: u64,
         started_at: f64,
+        corrections: crate::read::Corrections,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1303,14 +1323,15 @@ impl Workbench {
                 file: file.clone(),
                 open,
                 started_at,
+                corrections: corrections.clone(),
             };
             self.hold(held, cx);
-            self.keep_csv(name, file, cx);
+            self.keep_csv(name, file, corrections, cx);
             return;
         }
         self.replace_current(cx);
         // Kept from here, to be read again if the engine stops.
-        self.keep_csv(name.clone(), file.clone(), cx);
+        self.keep_csv(name.clone(), file.clone(), corrections.clone(), cx);
         let marks = FILE_MARKS;
         self.opened_at = started_at;
         seiza::marks::mark_at(marks.start, started_at);
@@ -1323,14 +1344,9 @@ impl Workbench {
             let (stop, name) = (stop.clone(), name.clone());
             cx.spawn_in(window, async move |this, cx| {
                 let first = async {
-                    let mut ingest = Ingest::start(
-                        engine.clone(),
-                        file,
-                        open,
-                        stop.clone(),
-                        crate::read::Corrections::default(),
-                    )
-                    .await?;
+                    let mut ingest =
+                        Ingest::start(engine.clone(), file, open, stop.clone(), corrections)
+                            .await?;
                     if stop.stopped() {
                         return Err(EngineError::Cancelled);
                     }
@@ -1452,7 +1468,12 @@ impl Workbench {
             columns: ingest.columns().to_vec(),
             credit: None,
         };
-        let reading = ingest.reading().clone();
+        // A file opened anew by a correction keeps a column's correction
+        // where a column of its name is still there.
+        let mut reading = ingest.reading().clone();
+        let (kept, gone) = reading.corrections.carried(&reading.sniffed);
+        reading.corrections = kept.clone();
+        self.kept_reads(kept);
         let view = Controller::of_file(
             SourceView {
                 kind: SourceKind::Csv,
@@ -1512,6 +1533,8 @@ impl Workbench {
             widened: widened.clone(),
             reading: Box::new(reading),
             opening: Box::new(ingest.opening().clone()),
+            rereading: false,
+            halted: false,
             open,
             stop,
         };
@@ -1536,6 +1559,18 @@ impl Workbench {
         // What the opening says of how the file was read: its entry's
         // lines, then an entry for each column the first chunk widened.
         self.log.opening_says(ingest.opening().said());
+        for column in gone {
+            self.log.note(
+                None,
+                format!("{column} is read as Tycho finds it"),
+                crate::log::Reply::Answer(
+                    "The file has no column of that name now, so its correction was dropped."
+                        .into(),
+                ),
+                Origin::Tycho,
+                crate::log::now(),
+            );
+        }
         for widened in &widened {
             self.say_widened(widened);
         }
@@ -2658,7 +2693,8 @@ impl Workbench {
                             error: false,
                         });
                         let stopped = match &load.state {
-                            IngestState::Stopped(message) => Some(Line {
+                            // The visitor's own Stop is the notice's.
+                            IngestState::Stopped(message) if !load.halted => Some(Line {
                                 text: crate::csv::stopped_words(summary.rows, message),
                                 error: true,
                             }),
@@ -2984,18 +3020,29 @@ impl Workbench {
         let Load::Open { view, csv, .. } = &self.load else {
             return None;
         };
+        #[cfg_attr(not(target_family = "wasm"), expect(unused_mut))]
+        let mut checked = (**view).clone();
+        // Under a correction's read the reading is the one asked: a second
+        // `read` changes that, never the reading the first replaced.
+        #[cfg(target_family = "wasm")]
+        if matches!(
+            self.recovering.state(),
+            crate::recovery::State::Rereading(_)
+        ) {
+            checked.set_read(self.recovering.corrections());
+        }
         Some(Catalog {
-            view: (**view).clone(),
+            view: checked,
             loading: csv
                 .as_ref()
                 .is_some_and(|load| load.state == IngestState::Loading),
             lines: self.profiling.lines(view.columns()),
             spans: self.profiling.spans(),
             building: self.rows_wait(),
-            // None until a read is carried out: with one, `read` would
-            // plan a read again that nothing runs (`Workbench::run`). The
-            // open CSV's is `CsvLoad::reading`.
-            reading: None,
+            reading: csv.as_ref().map(|load| crate::command::plan::ReadFacts {
+                sniffed: load.reading.sniffed.clone(),
+                stopped: matches!(load.state, IngestState::Stopped(_)),
+            }),
         })
     }
 
@@ -3005,13 +3052,35 @@ impl Workbench {
         let lines = self.profiling.revision();
         let same = match (&self.shown_catalog, &self.load) {
             (Some(Some(shown)), Load::Open { view, csv, .. }) => {
+                // Under a read the catalog's view holds the corrections
+                // asked (`catalog`): compared the same way.
+                #[cfg(target_family = "wasm")]
+                let asked = matches!(
+                    self.recovering.state(),
+                    crate::recovery::State::Rereading(_)
+                )
+                .then(|| {
+                    let mut asked = (**view).clone();
+                    asked.set_read(self.recovering.corrections());
+                    asked
+                });
+                #[cfg(not(target_family = "wasm"))]
+                let asked: Option<Controller> = None;
                 self.catalog_lines == lines
                     && shown.building == self.rows_wait()
-                    && shown.view.drawn_alike(view)
+                    && shown.view.drawn_alike(asked.as_ref().unwrap_or(view))
                     && shown.loading
                         == csv
                             .as_ref()
                             .is_some_and(|load| load.state == IngestState::Loading)
+                    && match (&shown.reading, csv) {
+                        (Some(shown), Some(load)) => {
+                            shown.sniffed == load.reading.sniffed
+                                && shown.stopped == matches!(load.state, IngestState::Stopped(_))
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    }
             }
             (Some(None), Load::Open { .. }) | (None, _) | (Some(Some(_)), _) => false,
             (Some(None), _) => true,
@@ -3079,11 +3148,20 @@ impl Workbench {
         }
         // Every answer the command gives is given before it returns.
         self.asking = ask;
+        // A second correction during one's read replaces it: the one step
+        // a view under a read takes.
+        let replaces = matches!(
+            self.recovering.state(),
+            crate::recovery::State::Rereading(_)
+        ) && matches!(
+            crate::command::parse(text),
+            crate::command::Parsed::Action { ref steps, .. }
+                if matches!(steps.as_slice(), [crate::command::Step::Read(_)])
+        );
         // A view whose rows aren't back takes no step: refused whole, in
         // the notice's line, and the bar told.
-        if self.refused_down(cx) {
-            let offered = matches!(self.recovering.state(), crate::recovery::State::Stopped(_));
-            let refused = crate::recovery::words::refused(offered).to_owned();
+        if !replaces && self.refused_down(cx) {
+            let refused = self.recovering.refused_words().to_owned();
             self.say("refused", refused, Vec::new(), false, cx);
             self.asking = 0;
             return;
@@ -3197,10 +3275,21 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A `read` is checked only against a reading the catalog gives,
-        // and the workbench gives none until it carries a read out.
-        if plan.reads.is_some() {
-            crate::targets::unexpected("a read planned with no reading in the catalog");
+        // A `read` runs on its own: the file is read again with the whole
+        // reading after it, its step logged once the file's bytes are
+        // checked (`Workbench::read_file_again`).
+        if let Some(corrections) = plan.reads.take() {
+            let Some(step) = plan.steps.pop() else {
+                return;
+            };
+            self.clear_notice_about(&[About::ReadStopped]);
+            let asked = recovering::ReadAsked {
+                corrections,
+                step: Some((Some(step.line), step.words, origin, at)),
+                undo: None,
+                ask: self.asking,
+            };
+            self.read_file_again(asked, window, cx);
             return;
         }
         // A step that opens a view is the action's last: the steps before

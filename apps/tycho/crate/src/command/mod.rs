@@ -616,6 +616,27 @@ pub fn filter_line(
     ))
 }
 
+/// A filter as its command writes it after `filter`: `order_id > 48220`.
+pub fn filter_written(filter: &crate::filter::Filter) -> String {
+    use crate::filter::Values;
+
+    let values: Vec<String> = match &filter.value {
+        Values::None => Vec::new(),
+        Values::One(value) => vec![value_written(value)],
+        Values::Many(values) => values.iter().map(value_written).collect(),
+    };
+    let by = filter
+        .period
+        .map(|period| format!(" by {period}"))
+        .unwrap_or_default();
+    format!(
+        "{}{by} {}{}",
+        quote(&filter.column),
+        filter.op,
+        values_written(filter.op, &values)
+    )
+}
+
 /// The command a group editor's fields make (Grouping 4): its keys, each
 /// column `columns`' index and its period as the grammar spells it, and its
 /// values beside the count, each a function and its column's index. The

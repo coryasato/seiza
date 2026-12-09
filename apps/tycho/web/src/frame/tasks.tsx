@@ -223,9 +223,16 @@ function useHazeContent(state: FrameState, current: ViewFacts | undefined, readi
           />
         ),
       };
+    // A correction's read, DuckDB up: Stop keeps the rows read so far.
+    const stop = (
+      <button type="button" data-action="stop-read" className={`${HAZE_BUTTON} border-border-strong`}>
+        Stop
+      </button>
+    );
+    const button = recovery.state === 'reading' ? close : recovery.state === 'correcting' ? stop : undefined;
     return {
       key: recovery.state,
-      body: <HazeLine icon="ring" label={recovery.label} note={recovery.note} progress={recovery.progress} button={recovery.state === 'reading' ? close : undefined} />,
+      body: <HazeLine icon="ring" label={recovery.label} note={recovery.note} progress={recovery.progress} button={button} />,
     };
   }
   if (tools.rest)

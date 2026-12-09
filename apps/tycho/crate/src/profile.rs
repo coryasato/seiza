@@ -917,6 +917,14 @@ impl Profiling {
         self.revision += 1;
     }
 
+    /// The file was read again, its columns' types as they are now: the
+    /// columns asked stay asked, and nothing read of them as they were
+    /// speaks for them.
+    pub fn reread(&mut self) {
+        self.key = None;
+        self.revision += 1;
+    }
+
     pub fn asked(&self) -> &[String] {
         &self.asked
     }

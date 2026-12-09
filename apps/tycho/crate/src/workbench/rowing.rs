@@ -825,6 +825,36 @@ impl Workbench {
                 Ok(false) => {}
                 Err(text) => self.say("refused", text, Vec::new(), true, cx),
             },
+            // A read of the file: what it changed of the reading is set
+            // back, another whole read, then the state it came from is
+            // given back. Nothing of it left to set back (a later read
+            // changed the same again): as any `undo`.
+            Some(Undo::Read {
+                target,
+                before,
+                after,
+            }) => {
+                let current = self.recovering.corrections();
+                let back = current.set_back(&before, &after);
+                if back == current {
+                    return match self.restore(&target.view, window, cx) {
+                        Ok(true) => {
+                            self.went_back(&target, cx);
+                            let text = format!("Back to: {}", target.words);
+                            self.say("undone", text, Vec::new(), false, cx);
+                        }
+                        Ok(false) => {}
+                        Err(text) => self.say("refused", text, Vec::new(), true, cx),
+                    };
+                }
+                let asked = super::recovering::ReadAsked {
+                    corrections: back,
+                    step: None,
+                    undo: Some(*target),
+                    ask: self.asking,
+                };
+                self.read_file_again(asked, window, cx);
+            }
             // The step that opened the view: it closes, back to the view
             // it came from.
             Some(Undo::Close { view, to, words }) => {
@@ -869,6 +899,29 @@ impl Workbench {
             // Pressed in the log, not the bar, so it's said in the frame's
             // line (the status bar's; a phone's under the top bar), as a
             // file refused is.
+            Err(text) => {
+                self.notice = Some(Notice::new(text.into(), true, About::Back));
+            }
+        }
+        cx.notify();
+    }
+
+    /// `undo`'s read of the file ended: the state the read's step was
+    /// taken from is given back in its view, what the read dropped there
+    /// with it. A state the columns can't hold as they are now is refused
+    /// as a way back is.
+    pub(super) fn undo_read_ended(
+        &mut self,
+        target: &crate::log::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.switch_view(target.view_id, window, cx) {
+            return;
+        }
+        match self.restore(&target.view, window, cx) {
+            Ok(true) => self.went_back(target, cx),
+            Ok(false) => {}
             Err(text) => {
                 self.notice = Some(Notice::new(text.into(), true, About::Back));
             }

@@ -117,6 +117,23 @@ pub(super) struct Stored {
 }
 
 #[cfg(target_family = "wasm")]
+impl Stored {
+    /// Dropped in DuckDB now, on an engine that is up (a CSV read again):
+    /// the views that read it share it still, and the one made again in
+    /// its place is given to each.
+    pub(super) fn drop_now(&self) {
+        if self.gone.replace(true) {
+            return;
+        }
+        drop(
+            self.engine
+                .query(&format!("DROP TABLE IF EXISTS {}", self.name))
+                .1,
+        );
+    }
+}
+
+#[cfg(target_family = "wasm")]
 impl Drop for Stored {
     fn drop(&mut self) {
         if self.gone.get() {

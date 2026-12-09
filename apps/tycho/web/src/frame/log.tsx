@@ -107,6 +107,11 @@ function Entry({ entry, current }: { entry: LogEntry; current: boolean }) {
       </div>
       <div className={`text-xs leading-[17px] [overflow-wrap:anywhere] tabular-nums ${entry.replyKind === 'error' ? 'text-error' : 'text-foreground-muted'}`}>{entry.reply}</div>
       {entry.values.length > 0 && <TopValues values={entry.values} />}
+      {entry.read.map((line) => (
+        <div key={line} data-read-line className="text-xs leading-[17px] text-pretty [overflow-wrap:anywhere] text-foreground-muted">
+          {line}
+        </div>
+      ))}
       {entry.said.map((said) => (
         <div key={`${said.action} ${said.column}`} data-said={said.action} className="mt-1.5 flex flex-col items-start gap-2 rounded-md border border-border-strong bg-background px-2.5 py-2 text-xs leading-[17px] text-pretty [overflow-wrap:anywhere] text-foreground">
           <span>

@@ -240,6 +240,66 @@ impl Corrections {
         before != self.as_text.len() + self.as_numbers.len()
     }
 
+    /// These, with what one read changed (from `before` to `after`) as
+    /// it was before it: `undo` of that read, where a later read's other
+    /// corrections stay.
+    pub fn set_back(&self, before: &Self, after: &Self) -> Self {
+        let mut back = self.clone();
+        if before.delimiter != after.delimiter {
+            back.delimiter = before.delimiter;
+        }
+        if before.first_row != after.first_row {
+            back.first_row = before.first_row;
+        }
+        if before.dates != after.dates {
+            back.dates = before.dates;
+        }
+        if before.numbers != after.numbers {
+            back.numbers = before.numbers;
+        }
+        let read =
+            |of: &Self, name: &String| (of.as_text.contains(name), of.as_numbers.contains(name));
+        let named = before
+            .as_text
+            .iter()
+            .chain(&before.as_numbers)
+            .chain(&after.as_text)
+            .chain(&after.as_numbers);
+        for name in named {
+            let was = read(before, name);
+            if was == read(after, name) || was == read(&back, name) {
+                continue;
+            }
+            match was {
+                (true, _) => back.read_as_text(name),
+                (_, true) => back.read_as_numbers(name),
+                _ => {
+                    back.found(name);
+                }
+            }
+        }
+        back
+    }
+
+    /// These over a file opened anew with `columns` (a new delimiter, or
+    /// the first row read otherwise): a column's correction is kept where
+    /// a column of its name is still there, and the names of those that
+    /// aren't.
+    pub fn carried(&self, columns: &[ColumnInfo]) -> (Self, Vec<String>) {
+        let mut kept = self.clone();
+        let mut gone = Vec::new();
+        for names in [&mut kept.as_text, &mut kept.as_numbers] {
+            names.retain(|name| {
+                let there = columns.iter().any(|column| column.name == *name);
+                if !there {
+                    gone.push(name.clone());
+                }
+                there
+            });
+        }
+        (kept, gone)
+    }
+
     /// The options asked of the sniffer, each after a comma, with the
     /// dates' `formats` where an order is asked.
     pub fn sniff_options(&self, formats: Option<&Formats>) -> String {
@@ -674,6 +734,129 @@ impl Widened {
         let first = why.next().map(|c| c.to_ascii_lowercase());
         format!("{head}: {}{}", first.unwrap_or(' '), why.as_str())
     }
+}
+
+/// What a column's values are read as, in a read's words: "text",
+/// "numbers", "dates".
+fn holds(data_type: &str) -> String {
+    if data_type == "VARCHAR" {
+        "text".into()
+    } else if number(data_type).is_some() {
+        "numbers".into()
+    } else if is_time(data_type) {
+        "dates".into()
+    } else {
+        data_type.to_lowercase()
+    }
+}
+
+/// Each column a read again read as another type: "order_id is text".
+pub fn retyped(before: &[ColumnInfo], after: &[ColumnInfo]) -> Vec<String> {
+    after
+        .iter()
+        .filter_map(|column| {
+            let was = before.iter().find(|was| was.name == column.name)?;
+            (holds(&was.data_type) != holds(&column.data_type))
+                .then(|| format!("{} is {}", column.name, holds(&column.data_type)))
+        })
+        .collect()
+}
+
+/// What a view lost to a read again, as its entry says it: a filter that
+/// no longer writes over its column, a number format its type can't hold.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Lost {
+    /// The filter as its command writes it (`order_id > 48220`), and the
+    /// type its column had.
+    Filter {
+        written: String,
+        was: String,
+    },
+    Format {
+        column: String,
+    },
+    /// A grouping, a pivot, or a group's rows the new types can't write:
+    /// the view is kept, showing this error.
+    View {
+        why: String,
+    },
+}
+
+/// A read again's lines in its log entry, beside its rows: the columns
+/// read as another type, what each view lost (`None`: the view it was
+/// asked in), and how far a stopped read got.
+pub fn read_lines(
+    retyped: &[String],
+    lost: &[(Option<String>, Vec<Lost>)],
+    stopped: Option<u64>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(if retyped.is_empty() {
+        "Read again: every column is the type it was.".to_owned()
+    } else {
+        format!("Read again: {}.", retyped.join(", "))
+    });
+    for (view, lost) in lost {
+        let place = match view {
+            Some(view) => format!("Dropped in {view}"),
+            None => "Dropped".to_owned(),
+        };
+        for lost in lost {
+            lines.push(match lost {
+                Lost::View { why } => format!(
+                    "{} is kept, showing its error: {}.",
+                    view.as_deref().unwrap_or("This view"),
+                    why.trim_end_matches('.')
+                ),
+                Lost::Filter { written, was } => format!(
+                    "{place}: the filter {written}, which compared {}.",
+                    holds(was)
+                ),
+                Lost::Format { column } => format!("{place}: the number format of {column}."),
+            });
+        }
+    }
+    if let Some(rows) = stopped {
+        lines.push(format!(
+            "Stopped after row {}.",
+            crate::dataset::format_count(rows)
+        ));
+    }
+    lines
+}
+
+/// The notice after the visitor's Stop of a read again: "Stopped reading
+/// after row 412,300. The rows before it are shown, order_id as text."
+pub fn stopped_notice(rows: u64, retyped: &[String]) -> String {
+    let rows = crate::dataset::format_count(rows);
+    let shown = match retyped {
+        [] => String::new(),
+        retyped => format!(
+            ", {}",
+            retyped
+                .iter()
+                .map(|column| column.replacen(" is ", " as ", 1))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    format!("Stopped reading after row {rows}. The rows before it are shown{shown}.")
+}
+
+/// The stopped read's button: the same reading, from the start.
+pub const READ_WHOLE: &str = "Read the whole file";
+
+/// The reply of a read's step whose read another correction replaced.
+pub const REPLACED: &str = "Not read: the next read took its place.";
+
+/// The bar's answer as a read again begins, and the haze's line.
+pub fn reading_again(file: &str) -> String {
+    format!("Reading {file} again…")
+}
+
+/// A read refused because the file isn't the one opened.
+pub fn changed_refusal(file: &str) -> String {
+    format!("{file} changed since it was opened, so it isn't read again: open it as it is now.")
 }
 
 /// A row of the facts of how a file was read, in the menu under its name.
@@ -2192,6 +2375,132 @@ mod tests {
                 && point.contains("TRY_CAST(replace(\"umsatz\", ',', '') AS DOUBLE)")
                 && !point.contains("contains("),
             "{point}"
+        );
+    }
+
+    #[test]
+    fn a_read_is_set_back_and_a_later_reads_corrections_stay() {
+        let none = Corrections::default();
+        let mut first = none.clone();
+        first.read_as_text("order_id");
+        let second = Corrections {
+            dates: Some(DateOrder::Month),
+            ..first.clone()
+        };
+        // The first read undone after the second: the dates stay.
+        assert_eq!(
+            second.set_back(&none, &first),
+            Corrections {
+                dates: Some(DateOrder::Month),
+                ..none.clone()
+            }
+        );
+        // The second undone: the column stays.
+        assert_eq!(second.set_back(&first, &second), first);
+        // A column read as numbers, then as text by a later read: the
+        // first read's undo finds nothing of its own left to set back.
+        let mut numbers = none.clone();
+        numbers.read_as_numbers("zip");
+        let mut text = numbers.clone();
+        text.read_as_text("zip");
+        assert_eq!(none.set_back(&none, &numbers), none);
+        assert_eq!(text.set_back(&numbers, &text), numbers);
+        assert_eq!(text.set_back(&none, &numbers).as_numbers, [""; 0]);
+        // `read as found` undone gives every correction back.
+        assert_eq!(none.set_back(&second, &none), second);
+        // A setting.
+        let comma = Corrections {
+            numbers: Some(Numbers::DecimalComma),
+            ..none.clone()
+        };
+        assert_eq!(comma.set_back(&none, &comma), none);
+    }
+
+    #[test]
+    fn a_file_opened_anew_keeps_a_columns_correction_where_its_name_is() {
+        let mut corrections = Corrections {
+            delimiter: Some(Delimiter::Semicolon),
+            dates: Some(DateOrder::Day),
+            ..Corrections::default()
+        };
+        corrections.read_as_text("id");
+        corrections.read_as_numbers("zip");
+        corrections.read_as_text("name;note");
+        let columns = [
+            ColumnInfo::new("id", "BIGINT"),
+            ColumnInfo::new("zip", "VARCHAR"),
+            ColumnInfo::new("name", "VARCHAR"),
+        ];
+        let (kept, gone) = corrections.carried(&columns);
+        assert_eq!(kept.as_text, ["id"]);
+        assert_eq!(kept.as_numbers, ["zip"]);
+        assert_eq!(gone, ["name;note"]);
+        assert_eq!(kept.dates, Some(DateOrder::Day));
+        assert_eq!(kept.delimiter, Some(Delimiter::Semicolon));
+    }
+
+    #[test]
+    fn a_read_again_says_what_changed_what_each_view_lost_and_where_it_stopped() {
+        let before = [
+            ColumnInfo::new("order_id", "BIGINT"),
+            ColumnInfo::new("zip", "VARCHAR"),
+            ColumnInfo::new("issued", "VARCHAR"),
+            ColumnInfo::new("total", "DOUBLE"),
+        ];
+        let after = [
+            ColumnInfo::new("order_id", "VARCHAR"),
+            ColumnInfo::new("zip", "BIGINT"),
+            ColumnInfo::new("issued", "DATE"),
+            // A number still, whatever its width.
+            ColumnInfo::new("total", "BIGINT"),
+        ];
+        let changed = retyped(&before, &after);
+        assert_eq!(
+            changed,
+            ["order_id is text", "zip is numbers", "issued is dates"]
+        );
+        let lost = vec![
+            (
+                None,
+                vec![Lost::Filter {
+                    written: "order_id > 48220".into(),
+                    was: "BIGINT".into(),
+                }],
+            ),
+            (
+                Some("Big orders".to_owned()),
+                vec![Lost::Format {
+                    column: "order_id".into(),
+                }],
+            ),
+            (
+                Some("by order_id (year)".to_owned()),
+                vec![Lost::View {
+                    why: "Year applies to a date or a time, and order_id holds text.".into(),
+                }],
+            ),
+        ];
+        assert_eq!(
+            read_lines(&changed, &lost, Some(412_300)),
+            [
+                "Read again: order_id is text, zip is numbers, issued is dates.",
+                "Dropped: the filter order_id > 48220, which compared numbers.",
+                "Dropped in Big orders: the number format of order_id.",
+                "by order_id (year) is kept, showing its error: Year applies to a date or a time, and order_id holds text.",
+                "Stopped after row 412,300.",
+            ]
+        );
+        assert_eq!(
+            read_lines(&[], &[], None),
+            ["Read again: every column is the type it was."]
+        );
+        assert_eq!(
+            stopped_notice(412_300, &changed[..1]),
+            "Stopped reading after row 412,300. The rows before it are shown, order_id as text."
+        );
+        assert_eq!(
+            stopped_notice(5, &[]),
+            "Stopped reading after row 5. The rows before it are shown."
         );
     }
 

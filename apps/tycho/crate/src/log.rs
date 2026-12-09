@@ -196,6 +196,19 @@ pub struct Entry {
     /// What a CSV's opening says of how it was read, a line each with its
     /// button (`crate::read::Opening::said`); none for any other entry.
     pub said: Vec<crate::read::Said>,
+    /// A step that read the file again (`read`): what it changed of the
+    /// reading, and what it says beside its rows.
+    pub read: Option<ReadStep>,
+}
+
+/// A `read` step: the corrections before and after it, for `undo` to set
+/// back what it changed, and its lines
+/// (`crate::read::read_lines`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadStep {
+    pub before: crate::read::Corrections,
+    pub after: crate::read::Corrections,
+    pub lines: Vec<String>,
 }
 
 /// Where `undo` or the way back would go: an entry with a state. Nothing
@@ -214,6 +227,14 @@ pub struct Target {
 pub enum Undo {
     /// Gives an entry's state back.
     To(Box<Target>),
+    /// The current entry read the file again: what it changed of the
+    /// reading (from `before` to `after`) is set back, another whole
+    /// read, then `target`'s state is given back.
+    Read {
+        target: Box<Target>,
+        before: crate::read::Corrections,
+        after: crate::read::Corrections,
+    },
     /// The shown view's first step opened it: it closes, and `to`, the
     /// view it came from, is shown. `words` are the step's.
     Close {
@@ -243,6 +264,9 @@ pub struct EntryView {
     pub view: ViewId,
     /// A CSV's opening's lines, each with its button.
     pub said: Vec<crate::read::Said>,
+    /// A read again's lines: what changed, what each view lost, where it
+    /// stopped.
+    pub read: Vec<String>,
 }
 
 /// The log as the page draws it, compared by its revision.
@@ -620,9 +644,63 @@ impl Log {
             view_id: self.showing,
             came_from: None,
             said: Vec::new(),
+            read: None,
         });
         self.next_id += 1;
         self.changed();
+    }
+
+    /// Entry `id` is a step that reads the file again, the reading going
+    /// from `before` to `after`.
+    pub fn reads(
+        &mut self,
+        id: u32,
+        before: crate::read::Corrections,
+        after: crate::read::Corrections,
+    ) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
+            entry.read = Some(ReadStep {
+                before,
+                after,
+                lines: Vec::new(),
+            });
+            self.changed();
+        }
+    }
+
+    /// The read of entry `id` never ended: another correction took its
+    /// place. It is no step any more, with no way back and nothing for
+    /// `undo` to set back: the entry it was taken from is its view's
+    /// current again, so the read that replaced it is taken from there.
+    /// The corrections before it, which that read starts from.
+    pub fn replaced(&mut self, id: u32) -> Option<crate::read::Corrections> {
+        let index = self.entries.iter().position(|entry| entry.id == id)?;
+        let entry = &mut self.entries[index];
+        let read = entry.read.take()?;
+        entry.view = None;
+        let (view, from) = (entry.view_id, entry.from.take());
+        if let Some(from) = from
+            && self.currents.contains(&(view, index))
+        {
+            self.set_current(view, from);
+        }
+        self.changed();
+        Some(read.before)
+    }
+
+    /// The read of entry `id` ended: its lines, and the view as the read
+    /// left it (what its columns can no longer hold dropped), which is
+    /// what the way back to it gives.
+    pub fn reread(&mut self, id: u32, lines: Vec<String>, view: Option<ViewState>) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
+            if let Some(read) = &mut entry.read {
+                read.lines = lines;
+            }
+            if let Some(view) = view {
+                entry.view = Some(view);
+            }
+            self.changed();
+        }
     }
 
     /// What the file's opening says of how it was read: its entry's lines.
@@ -733,7 +811,7 @@ impl Log {
     /// view's first step, which [`Log::undo`] closes).
     pub fn undo_target(&self) -> Option<Target> {
         match self.undo()? {
-            Undo::To(target) => Some(*target),
+            Undo::To(target) | Undo::Read { target, .. } => Some(*target),
             Undo::Close { .. } => None,
         }
     }
@@ -744,7 +822,17 @@ impl Log {
     pub fn undo(&self) -> Option<Undo> {
         let current = &self.entries[self.current_index()?];
         match (current.from, current.came_from) {
-            (Some(from), _) => self.target(from).map(|target| Undo::To(Box::new(target))),
+            (Some(from), _) => {
+                let target = Box::new(self.target(from)?);
+                Some(match &current.read {
+                    Some(read) => Undo::Read {
+                        target,
+                        before: read.before.clone(),
+                        after: read.after.clone(),
+                    },
+                    None => Undo::To(target),
+                })
+            }
             (None, Some(to)) => Some(Undo::Close {
                 view: current.view_id,
                 to,
@@ -1005,6 +1093,11 @@ impl Log {
                             back: entry.view.is_some() && !closed.contains(&entry.view_id),
                             view: entry.view_id,
                             said: entry.said.clone(),
+                            read: entry
+                                .read
+                                .as_ref()
+                                .map(|read| read.lines.clone())
+                                .unwrap_or_default(),
                         })
                         .collect(),
                 ),
@@ -2217,5 +2310,205 @@ mod tests {
         let target = log.undo_target().unwrap();
         log.go(&target);
         assert_eq!(log.undo(), None);
+    }
+
+    #[test]
+    fn undo_reaches_a_read_in_the_view_it_was_asked_in_and_sets_back_what_it_changed() {
+        use crate::filter::{Filter, Op, Value, Values};
+        use crate::read::{Corrections, DateOrder};
+
+        let mut log = Log::default();
+        let open = file();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        let opening = log.current_id().unwrap();
+        let mut filtered = open.clone();
+        filtered
+            .add_filter(Filter {
+                period: None,
+                column: "mag".into(),
+                op: Op::Gt,
+                value: Values::One(Value::Number(5.into())),
+            })
+            .unwrap();
+        let filter = log.step(
+            Some("filter mag > 5".into()),
+            "Keep rows where mag is over 5".into(),
+            Reply::Counting,
+            Origin::Typed,
+            1.0,
+            filtered.view(),
+        );
+
+        // `read mag as text`, asked in All rows: a step there.
+        let none = Corrections::default();
+        let mut text = none.clone();
+        text.read_as_text("mag");
+        let mut read = filtered.clone();
+        read.set_read(text.clone());
+        let first = log.step(
+            Some("read mag as text".into()),
+            "Read mag as text".into(),
+            Reply::Counting,
+            Origin::Typed,
+            2.0,
+            read.view(),
+        );
+        log.reads(first, none.clone(), text.clone());
+        // The read ended: the view is retyped, its filter dropped, and
+        // the entry is written with what the view kept.
+        let numbers = open.columns().to_vec();
+        let mut as_text = numbers.clone();
+        as_text[1] = ColumnInfo::new("mag", "VARCHAR");
+        let dropped = read.retype(&as_text);
+        assert_eq!(dropped.filters.len(), 1);
+        let lines = vec![
+            "Read again: mag is text.".to_owned(),
+            "Dropped: the filter mag > 5, which compared numbers.".to_owned(),
+        ];
+        log.reread(first, lines.clone(), Some(read.view()));
+        assert_eq!(log.current().unwrap().view, Some(read.view()));
+        let drawn = log.view();
+        assert_eq!(drawn.entries.last().unwrap().read, lines);
+        assert!(drawn.entries[0].read.is_empty());
+
+        // Another view, and a read asked there.
+        let mut other = Controller::of_file(read.source().clone(), &as_text);
+        let opened = log.opened(
+            1,
+            ALL_ROWS,
+            None,
+            "New view of all rows".into(),
+            Reply::of(&other),
+            Origin::Click,
+            3.0,
+            other.view(),
+        );
+        let both = Corrections {
+            dates: Some(DateOrder::Month),
+            ..text.clone()
+        };
+        other.set_read(both.clone());
+        let second = log.step(
+            Some("read dates month first".into()),
+            "Read dates month first".into(),
+            Reply::Counting,
+            Origin::Typed,
+            4.0,
+            other.view(),
+        );
+        log.reads(second, text.clone(), both.clone());
+
+        // `undo` there reaches its own read, and never the first.
+        let Some(Undo::Read {
+            target,
+            before,
+            after,
+        }) = log.undo()
+        else {
+            panic!("undo of a read");
+        };
+        assert_eq!((&before, &after), (&text, &both));
+        assert_eq!(target.view_id, 1);
+        assert_eq!(log.entries()[target.index].id, opened);
+        // What it changed is set back, the first read's correction kept.
+        assert_eq!(both.set_back(&before, &after), text);
+
+        // A way back across a read: a state the columns can't hold as
+        // they are now is refused; one they can takes nothing of how the
+        // file is read from the state.
+        let mut now = read.clone();
+        now.set_read(both.clone());
+        let across = log.back_target(filter).unwrap();
+        assert!(now.restore(&across.view).is_err());
+        let to_opening = log.back_target(opening).unwrap();
+        assert_eq!(to_opening.view.source.read, None);
+        now.restore(&to_opening.view).unwrap();
+        assert_eq!(now.source().read, Some(both.clone()));
+
+        // In All rows, `undo` reaches the first read: its corrections set
+        // back with the second's kept, then the state it came from, the
+        // filter it dropped with it once the column holds numbers again.
+        log.show(ALL_ROWS);
+        let Some(Undo::Read {
+            target,
+            before,
+            after,
+        }) = log.undo()
+        else {
+            panic!("undo of the first read");
+        };
+        assert_eq!((&before, &after), (&none, &text));
+        let back = both.set_back(&before, &after);
+        assert_eq!(
+            back,
+            Corrections {
+                dates: Some(DateOrder::Month),
+                ..none.clone()
+            }
+        );
+        assert_eq!(target.view, filtered.view());
+        // Over the columns as the first read left them: refused.
+        assert!(now.restore(&target.view).is_err());
+        // Read back: given back whole.
+        now.retype(&numbers);
+        now.set_read(back.clone());
+        now.restore(&target.view).unwrap();
+        assert_eq!(now.filters().len(), 1);
+        assert_eq!(now.source().read, Some(back));
+        log.go(&target);
+        // From there `undo` is any other: back to the opening.
+        assert!(matches!(log.undo(), Some(Undo::To(target)) if target.index == 0));
+    }
+
+    #[test]
+    fn a_read_another_replaced_is_no_step_and_undo_goes_past_it() {
+        use crate::read::Corrections;
+
+        let mut log = Log::default();
+        let open = file();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        let none = Corrections::default();
+        let mut a = none.clone();
+        a.read_as_text("mag");
+        let mut b = a.clone();
+        b.read_as_text("depth");
+        let mut asked = open.clone();
+        asked.set_read(a.clone());
+        let first = log.step(
+            Some("read mag as text".into()),
+            "Read mag as text".into(),
+            Reply::Asking("Reading quakes.csv again…".into()),
+            Origin::Typed,
+            1.0,
+            asked.view(),
+        );
+        log.reads(first, none.clone(), a.clone());
+        // A second correction while it reads: the first is no step.
+        assert_eq!(log.replaced(first), Some(none.clone()));
+        assert_eq!(log.current_id(), Some(log.entries()[0].id));
+        assert!(log.back_target(first).is_none());
+        asked.set_read(b.clone());
+        let second = log.step(
+            Some("read depth as text".into()),
+            "Read depth as text".into(),
+            Reply::Counting,
+            Origin::Typed,
+            2.0,
+            asked.view(),
+        );
+        log.reads(second, none.clone(), b.clone());
+        // One `undo` sets back both, to the opening.
+        let Some(Undo::Read {
+            target,
+            before,
+            after,
+        }) = log.undo()
+        else {
+            panic!("undo of the read");
+        };
+        assert_eq!(target.index, 0);
+        assert_eq!(b.set_back(&before, &after), none);
+        // Replaced twice changes nothing more.
+        assert_eq!(log.replaced(first), None);
     }
 }

@@ -50,14 +50,19 @@
 //    and totals row and no second read of its values; and a grouping by a
 //    median, its totals read from the rows again after a stop),
 //    `silence` (a task long unanswered, the line lowered by
-//    `?unanswered_ms`), `firstread` (a CSV stopped in its first read), and
-//    `changed` (a file rewritten on disk, chosen again in the dialog).
+//    `?unanswered_ms`), `firstread` (a CSV stopped in its first read),
+//    `changed` (a file rewritten on disk, chosen again in the dialog), and
+//    `reading` (a correction to how a CSV is read, `read spkid as text`:
+//    a stop landed during its read, at the gate's `read:sent`, recovers
+//    with the correction asked; a stop at rest after it reads the file as
+//    corrected; and a stop after a read the visitor stopped part way
+//    closes the file, which was never read whole that way).
 //
 // `--time file,…` times instead, in Chromium: each file's first open and
 // how long it is back after a stop (from the offer's press where it asks),
 // for the line between quick and slow. Printed, never judged.
 //
-// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,starting,opening,restoring,drawn,slow,close,rests,restart,restarted,wedge,refused,typing,pivot,silence,firstread,changed] [--browsers chromium,firefox,webkit] [--time file,…]
+// Usage: node apps/tycho/perf/recovery.ts [url] [--only rest,build,starting,opening,restoring,drawn,slow,close,rests,restart,restarted,wedge,refused,typing,pivot,silence,firstread,changed,reading] [--browsers chromium,firefox,webkit] [--time file,…]
 
 import { copyFileSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -71,7 +76,7 @@ const DATA = join(import.meta.dirname, '../data');
  *  that needs it slow opens it with `openSlow`. Gitignored: `just tycho
  *  drop-files fixtures/asteroids.csv` builds it. */
 const SLOW_CSV = join(DATA, 'fixtures/asteroids.csv');
-const NEEDS_SLOW_CSV = ['slow', 'close', 'rests', 'silence', 'firstread'];
+const NEEDS_SLOW_CSV = ['slow', 'close', 'rests', 'silence', 'firstread', 'reading'];
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -130,7 +135,7 @@ interface Probe {
 
 type CheckGlobal = {
   __tychoWorkbench?: Probe;
-  __tychoView?: { source: { name: string }; filters?: unknown[]; sort?: unknown } | null;
+  __tychoView?: { source: { name: string; read?: { as_text?: string[] } }; filters?: unknown[]; sort?: unknown } | null;
   __tychoViews?: { views: { id: number; name: string; waiting: boolean }[]; tasks: unknown[]; current: number };
   __tychoTable?: { rows: number; loaded: number; pending: number; failed: number };
   __tychoStopEngine?: () => void;
@@ -837,6 +842,63 @@ async function changed(page: Page, check: Check): Promise<void> {
   check('choosing it opens it as it is now', (await probe(page))?.name === 'changing.parquet', String((await probe(page))?.name));
 }
 
+/** A correction to how a CSV is read, and DuckDB stopping around it. */
+async function reading(page: Page, check: Check): Promise<void> {
+  await openSlow(page);
+  await command(page, 'filter diameter > 10');
+  await idle(page);
+  if (!(await page.$('#log li[data-entry]'))) await page.click('[data-action=log]');
+  const before = await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows);
+  const view = () => page.evaluate(() => (globalThis as CheckGlobal).__tychoView ?? null);
+
+  // The stop lands as the correction's read is sent.
+  await stopAt(page, 'read:sent');
+  await command(page, 'read spkid as text');
+  await waitProbe(page, "w.recovery === 'stopped'", STEP);
+  check('the read was under way when DuckDB stopped', (await steps(page)).join(' ').includes('give-up read read:sent'), (await steps(page)).join(' '));
+  check('a slow file is offered, as after any stop', (await haze(page))?.kind === 'asked', JSON.stringify(await haze(page)));
+  await page.click('[data-action=read-again]');
+  await waitProbe(page, "w.recovery === 'running'", 4 * TIMEOUT);
+  await idle(page);
+  let state = await view();
+  let table = await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable ?? null);
+  check('the file came back read with the correction', JSON.stringify(state?.source.read) === '{"as_text":["spkid"]}', JSON.stringify(state?.source));
+  check("the view's filter is kept, its rows as many", state?.filters?.length === 1 && table?.rows === before && table.failed === 0, `${state?.filters?.length} filter(s), ${table?.rows} of ${before} rows`);
+  check('the notice says what happened', (await probe(page))?.notice === 'DuckDB stopped, and was started again.', String((await probe(page))?.notice));
+  const log = await entries(page);
+  check("the log has the read's step and the stop's entry", log.some((entry) => /^read spkid as text/.test(entry)) && log.some((entry) => /DuckDB stopped/.test(entry)), log.slice(-3).join(' | '));
+
+  // A stop at rest after it: the file is read as corrected.
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery === 'stopped'", STEP);
+  await page.click('[data-action=read-again]');
+  await waitProbe(page, "w.recovery === 'running'", 4 * TIMEOUT);
+  await idle(page);
+  state = await view();
+  table = await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable ?? null);
+  check('a stop after a correction reads the file as corrected', JSON.stringify(state?.source.read) === '{"as_text":["spkid"]}' && table?.rows === before, `${JSON.stringify(state?.source.read)}, ${table?.rows} rows`);
+
+  // A read the visitor stops keeps the rows read so far; never read whole
+  // that way, the file closes on a stop of DuckDB.
+  await command(page, 'read spkid as found');
+  await waitProbe(page, "w.recovery === 'rereading'", STEP);
+  await page.waitForFunction(() => /of [\d,]+ rows/.test(document.querySelector('[data-task-haze]')?.textContent ?? ''), null, { timeout: STEP });
+  const correcting = await haze(page);
+  check('the read says how far', correcting?.kind === 'correcting' && /^Reading asteroids\.csv again… Stop [\d,]+ of 1,567,531 rows Stop keeps the rows read so far\.$/.test(correcting.text), JSON.stringify(correcting));
+  await page.click('[data-task-haze] [data-action=stop-read]');
+  await waitProbe(page, "w.recovery === 'running'", TIMEOUT);
+  await idle(page);
+  const stopped = await probe(page);
+  const all = await page.evaluate(() => (globalThis as CheckGlobal).__tychoWorkbench as unknown as { rows: number; ingest: string });
+  check('Stop keeps the rows read so far', all.ingest === 'stopped' && all.rows > 0 && all.rows < 1_567_531, `${all.ingest}, ${all.rows} rows`);
+  check('the notice offers the whole file', (await page.locator('[data-notice-button]').getAttribute('data-action')) === 'read-whole' && (await page.locator('[data-notice-button]').innerText()) === 'Read the whole file', await page.locator('[data-notice-button]').innerText());
+  check('and says so, with the way to the rest', /^Stopped reading after row [\d,]+\. The rows before it are shown, spkid as numbers(, \w+ as numbers)*\.$/.test(stopped?.notice ?? ''), String(stopped?.notice));
+  await stopWorker(page);
+  await waitProbe(page, "w.recovery === 'closed'", STEP);
+  const line = (await probe(page))?.status ?? '';
+  check('a stop of DuckDB then closes the file, saying why', line === "DuckDB stopped, and asteroids.csv closed with it. Its last read was stopped part way, so it can't be read again as it was. Retry starts DuckDB again.", line);
+}
+
 /** The line between quick and slow, measured: each file's first open and
  *  its reload after a stop, the offer pressed where it asks. Printed,
  *  never judged (`--time file,…`). */
@@ -875,6 +937,7 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'silence', run: silence, params: { unanswered_ms: '1000' } },
   { name: 'firstread', run: firstRead },
   { name: 'changed', run: changed },
+  { name: 'reading', run: reading },
 ];
 const unknown = (only ?? []).filter((name) => !SCENARIOS.some((scenario) => scenario.name === name));
 if (unknown.length) {

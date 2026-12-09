@@ -16,6 +16,13 @@
 //! - **Opens the file again** as it was ([`Do::Reopened`]), with other
 //!   bytes ([`Do::Changed`]), with other rows ([`Do::Reshaped`]), or not
 //!   at all ([`Do::Unopened`]).
+//! - **Reads the file again with a correction** ([`Do::Correct`], with
+//!   the file open and the recovery Running, or replacing a correction's
+//!   read): every view's tables are dropped on the engine, which is up,
+//!   and nothing of them answers late; the read ends ([`Do::Reread`]) or
+//!   makes no rows ([`Do::Unread`]), and it can stop meanwhile. A
+//!   correction of a file still in its first read is the cases' alone
+//!   (`rows/tests/recovering.rs`): the file that reads here has no views.
 //! - **Refuses a rebuild at its admission,** by kind: an index or a copy
 //!   ([`Do::Fail`]), a task ([`Do::Unmade`]).
 //! - **Answers late** ([`Do::Late`]): an old generation's answer, in or
@@ -108,6 +115,8 @@ pub(super) struct Engine {
     pub(super) file_in: Option<u64>,
     /// The file is being opened again.
     pub(super) opening: bool,
+    /// A correction's read of the file is under way.
+    pub(super) rereading: bool,
     /// Jobs with an id under this were an engine's that's gone.
     pub(super) old: u64,
 }
@@ -121,6 +130,7 @@ impl Engine {
             wedged: false,
             file_in: Some(0),
             opening: false,
+            rereading: false,
             old: 0,
         }
     }
@@ -144,7 +154,7 @@ pub(super) struct Blamed {
     asked_again: bool,
 }
 
-const EVENTS: [&str; 11] = [
+const EVENTS: [&str; 12] = [
     "stopped",
     "restart",
     "read again",
@@ -156,9 +166,10 @@ const EVENTS: [&str; 11] = [
     "settled",
     "replaced",
     "retry",
+    "correct",
 ];
 
-const STATES: [&str; 7] = [
+const STATES: [&str; 8] = [
     "running",
     "stopped",
     "starting",
@@ -166,6 +177,7 @@ const STATES: [&str; 7] = [
     "restoring",
     "restarting",
     "closed",
+    "rereading",
 ];
 
 const WHYS: [&str; 6] = [
@@ -186,6 +198,7 @@ fn state_index(state: &State) -> usize {
         State::Restoring(_) => 4,
         State::Restarting { .. } => 5,
         State::Closed(_) => 6,
+        State::Rereading(_) => 7,
     }
 }
 
@@ -193,7 +206,7 @@ fn state_index(state: &State) -> usize {
 #[derive(Debug, Default, Clone)]
 pub(super) struct Reached {
     /// The recovery's events ([`EVENTS`]) by the state they met.
-    cells: [[u64; 7]; 11],
+    cells: [[u64; 8]; 12],
     stops: u64,
     blamed: u64,
     /// A stop while it mended, not the visitor's own.
@@ -382,6 +395,7 @@ impl Model {
         self.engine.stopping = false;
         self.engine.wedged = false;
         self.engine.opening = false;
+        self.engine.rereading = false;
         self.engine.file_in = None;
         self.engine.old = self.ids.job;
         for (id, job) in &mut self.jobs {
@@ -425,6 +439,7 @@ impl Model {
             recovery::Event::Settled => 8,
             recovery::Event::Replaced => 9,
             recovery::Event::Retry => 10,
+            recovery::Event::Correct { .. } => 11,
         };
         self.tally.reached.cells[kind][state_index(&before)] += 1;
         let effects = self.recovery.handle(event.clone());
@@ -510,6 +525,40 @@ impl Model {
                     }
                 }
             }
+            recovery::Effect::GiveUp => {
+                assert!(
+                    self.engine.takes() && self.file == FileIs::Open,
+                    "the views' tables are dropped with no engine up, or no file open"
+                );
+                // Dropped on an engine that is up: none answers late.
+                self.engine.old = self.ids.job;
+                for job in self.jobs.values_mut() {
+                    if job.ran == Ran::Running {
+                        job.ran = Ran::GivenUp;
+                    }
+                }
+                self.indexes.clear();
+                self.copies.clear();
+                for view in 0..self.views.len() {
+                    self.views[view].task = false;
+                    if !self.open(view) {
+                        continue;
+                    }
+                    let effects = self.send(view, Event::Lost { blamed: None });
+                    assert!(
+                        effects.iter().all(|effect| *effect == Effect::Forgotten),
+                        "a correction did more to view {view} than drop its tables: {effects:?}"
+                    );
+                }
+            }
+            recovery::Effect::Read => {
+                assert!(
+                    self.engine.up == Up::Ready && self.file == FileIs::Open,
+                    "the file is read again with no engine ready, or no file open"
+                );
+                self.engine.file_in = None;
+                self.engine.rereading = true;
+            }
             recovery::Effect::Mark { .. } => {
                 assert!(
                     self.file == FileIs::Open,
@@ -555,6 +604,7 @@ impl Model {
         }
         self.gone = true;
         self.file = after;
+        self.engine.rereading = false;
         self.engine.opening = false;
         self.engine.file_in = None;
     }
@@ -573,16 +623,69 @@ impl Model {
         if !std::mem::take(&mut self.engine.opening) || self.engine.up != Up::Ready {
             return;
         }
+        // A correction's read the stop interrupted makes its own columns.
+        let corrected = matches!(self.recovery.state(), State::Opening(stop) if stop.corrected);
         let event = match how {
             Do::Reopened => {
                 self.engine.file_in = Some(self.engine.generation);
                 recovery::Event::Opened(shape(1000))
             }
-            Do::Reshaped => recovery::Event::Opened(shape(999)),
+            Do::Reshaped => {
+                if corrected {
+                    self.engine.file_in = Some(self.engine.generation);
+                }
+                recovery::Event::Opened(shape(999))
+            }
             Do::Changed => recovery::Event::Changed,
             _ => recovery::Event::Unopened("it can't be read".into()),
         };
         self.recover(event, false);
+    }
+
+    /// The visitor corrects how the file is read: refused, as a step is,
+    /// unless the file is open and up, or a correction's read is under way.
+    pub(super) fn correct(&mut self) {
+        let takes = self.file == FileIs::Open
+            && matches!(self.recovery.state(), State::Running | State::Rereading(_))
+            && self.engine.up == Up::Ready
+            && !self.engine.wedged;
+        if !takes {
+            return;
+        }
+        let file = self.file_now();
+        self.recover(recovery::Event::Correct { file }, false);
+        assert!(
+            matches!(self.recovery.state(), State::Rereading(_)) && self.engine.rereading,
+            "a correction read nothing"
+        );
+    }
+
+    /// The correction's read ends: its rows are the file's, or it made
+    /// none. Each view hears the file was read again, then that it's back.
+    pub(super) fn reread(&mut self, read: bool) {
+        if !self.engine.rereading || !self.engine.answers() {
+            return;
+        }
+        self.engine.rereading = false;
+        if !read {
+            return self.recover(recovery::Event::Unopened("it has no rows".into()), false);
+        }
+        self.engine.file_in = Some(self.engine.generation);
+        for view in 0..self.views.len() {
+            if self.open(view) {
+                self.send(
+                    view,
+                    Event::Reread {
+                        dropped: Vec::new(),
+                    },
+                );
+            }
+        }
+        self.recover(recovery::Event::Opened(shape(1000)), false);
+        assert!(
+            *self.recovery.state() == State::Running,
+            "a correction's read ended, and the file isn't back"
+        );
     }
 
     /// The new engine is loaded and locked, or failed to.
@@ -725,8 +828,11 @@ impl Model {
             recovery::Event::Changed | recovery::Event::Opened(_)
                 if matches!(before, State::Opening(_)) =>
             {
-                let same =
-                    matches!(event, recovery::Event::Opened(opened) if *opened == shape(1000));
+                let same = matches!(event, recovery::Event::Opened(opened) if *opened == shape(1000))
+                    || matches!(
+                        (before, event),
+                        (State::Opening(stop), recovery::Event::Opened(_)) if stop.corrected
+                    );
                 assert!(
                     same || (*after == State::Closed(Why::Changed) && !views_open),
                     "a changed file is rebuilt over: {after:?}"
@@ -878,6 +984,8 @@ impl Model {
             Do::Ready
         } else if self.engine.opening {
             Do::Reopened
+        } else if self.engine.rereading {
+            Do::Reread
         } else {
             return false;
         };

@@ -1669,6 +1669,54 @@ impl Workbench {
         }
     }
 
+    /// The file was read again: view `view`, if its rows couldn't be
+    /// made, has them made again once it is shown, since the new reading
+    /// may write what the old couldn't. Its headers draw their arrows
+    /// again, and its opening's entry asks again, for the task to answer.
+    pub(super) fn made_again_by_read(&mut self, view: ViewId, cx: &mut Context<Self>) {
+        let Load::Open { views, .. } = &mut self.load else {
+            return;
+        };
+        let Some(slot) = views.get_mut(view) else {
+            return;
+        };
+        if slot.payload.failed.take().is_none() {
+            return;
+        }
+        let remake = slot.payload.remake.clone();
+        if let Some((table, controller)) = self.view_parts_mut(view) {
+            controller.set_sortable();
+            let calls = controller.calls();
+            let pinned = table.update(cx, |table, cx| {
+                calls.arrange(true, table, cx);
+                table.pinned()
+            });
+            controller.set_pinned(pinned);
+        }
+        if let Some(remake) = remake
+            && let Some((entry, _)) = remake.entry
+        {
+            self.log
+                .settle(entry, Reply::Asking(format!("{}…", remake.label)));
+        }
+    }
+
+    /// Why view `view`'s rows can't be written over the file's columns as
+    /// they are now, if so: a grouping's, a pivot's, or a group's rows'.
+    /// None for a view of the file's rows.
+    pub(super) fn unwritable(&self, view: ViewId, cx: &App) -> Option<String> {
+        let (source, file) = self.file_parts(cx)?;
+        let scan = scan_of(&source);
+        let (_, controller) = self.view_parts(view)?;
+        match controller.of()? {
+            Of::Grouping(grouping) => grouping.sql(scan, file.columns()).err(),
+            Of::AllRows { grouping, filters } => {
+                grouping.all_rows_sql(scan, file.columns(), filters).err()
+            }
+        }
+        .map(|refused| refused.to_string())
+    }
+
     fn remake_of(&self, view: ViewId) -> Option<Remake> {
         self.views()?.get(view)?.payload.remake.clone()
     }
@@ -1828,7 +1876,7 @@ impl Workbench {
 
     /// The bar's answer under command `ask`'s number, as a question's
     /// answer comes after its command.
-    fn say_for(
+    pub(super) fn say_for(
         &mut self,
         ask: u32,
         kind: &'static str,
