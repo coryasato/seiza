@@ -884,7 +884,7 @@ async function reading(page: Page, check: Check): Promise<void> {
   await waitProbe(page, "w.recovery === 'rereading'", STEP);
   await page.waitForFunction(() => /of [\d,]+ rows/.test(document.querySelector('[data-task-haze]')?.textContent ?? ''), null, { timeout: STEP });
   const correcting = await haze(page);
-  check('the read says how far', correcting?.kind === 'correcting' && /^Reading asteroids\.csv again… Stop [\d,]+ of 1,567,531 rows Stop keeps the rows read so far\.$/.test(correcting.text), JSON.stringify(correcting));
+  check('the read says how far', correcting?.kind === 'correcting' && /^Reading asteroids\.csv again… Stop [\d,]+ of 1,567,531 rows · spkid as found The rows come back when it ends\. Stop keeps the rows read so far\.$/.test(correcting.text), JSON.stringify(correcting));
   await page.click('[data-task-haze] [data-action=stop-read]');
   await waitProbe(page, "w.recovery === 'running'", TIMEOUT);
   await idle(page);

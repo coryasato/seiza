@@ -16,16 +16,17 @@
  */
 
 import { Popover } from '@base-ui/react/popover';
-import { useSyncExternalStore } from 'react';
+import { useRef, useState, useSyncExternalStore } from 'react';
 import { CommandBox, TopBarCommand } from './bar.tsx';
 import { ColumnsButton, ColumnsPanel, useColumnsOpen } from './columns.tsx';
 import { Icon, Logo } from './icons.tsx';
 import { LogButton, LogPanel } from './log.tsx';
 import { Menus } from './menus.tsx';
 import { Notice } from './notice.tsx';
+import { FILE_MENU, openReadEditor, ReadEditorView, ReadNews } from './read.tsx';
 import { GroupEditor } from './group.tsx';
 import { Toolbar } from './toolbar.tsx';
-import { getState, INITIAL, subscribe, type FrameState, type Line } from './state.ts';
+import { getState, INITIAL, subscribe, type FrameState, type Line, type ReadFacts } from './state.ts';
 import { TaskHaze, TaskNews, TasksButton, useShownTasks } from './tasks.tsx';
 import { DensityMenu, Readout, SpokenReadout } from './summary.tsx';
 import { TotalsRow } from './totals.tsx';
@@ -69,7 +70,7 @@ const engineDown = (state: FrameState) => state.engine.state === 'failed' || sta
 /** At a phone, the views list's head (Views at a phone): the file's name
  *  and facts, the engine's state, and the sample's credit, which the
  *  file's menu holds at a wide page. */
-function PhoneFileHead({ state }: { state: FrameState }) {
+function PhoneFileHead({ state, close }: { state: FrameState; close: () => void }) {
   const file = state.file!;
   return (
     <div data-file-head className="flex shrink-0 flex-col gap-1 border-b border-border px-3.5 py-2.5 text-xs text-foreground-muted">
@@ -99,23 +100,67 @@ function PhoneFileHead({ state }: { state: FrameState }) {
           <Credit text={file.credit} />
         </span>
       )}
+      {file.read && <HowRead read={file.read} done={close} />}
     </div>
   );
 }
 
-/** The file's name, and under it what's known about the file. */
+/** How a CSV was read (Read 1 and 7): "How it was read", a row a fact,
+ *  the foot, and "Read it differently…", which closes the menu (`done`)
+ *  and opens the editor. */
+function HowRead({ read, done }: { read: ReadFacts; done: () => void }) {
+  return (
+    <div data-read-facts className="flex flex-col gap-1.5">
+      <span className="h-px bg-border" />
+      <span className="pt-0.5 text-[11.5px] font-medium text-foreground-muted">How it was read</span>
+      <dl className="m-0 flex flex-col gap-1.5">
+        {read.rows.map((row) => (
+          <div key={row.label} data-fact={row.label} className="flex items-baseline justify-between gap-3">
+            <dt className="shrink-0 text-foreground-muted">{row.label}</dt>
+            <dd className="m-0 min-w-0 text-right text-foreground [overflow-wrap:anywhere]">{row.value}</dd>
+          </div>
+        ))}
+      </dl>
+      <span className="text-[11.5px] leading-4 text-pretty text-foreground-subtle">{read.foot}</span>
+      <button
+        type="button"
+        data-read-open
+        onClick={() => {
+          done();
+          openReadEditor({}, document.getElementById(FILE_MENU));
+        }}
+        className="mt-1 h-[26px] self-start cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] text-foreground hover:bg-surface-raised"
+      >
+        Read it differently…
+      </button>
+    </div>
+  );
+}
+
+/** The file's name, and under it what's known about the file: a CSV's
+ *  how it was read with them. */
 function FileMenu({ state }: { state: FrameState }) {
   const file = state.file!;
+  const [open, setOpen] = useState(false);
+  // "Read it differently…" closes it and the editor takes focus: its
+  // closing gives none back to the file's name.
+  const toEditor = useRef(false);
   return (
-    <Popover.Root>
-      <Popover.Trigger className="flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[13px] font-medium text-foreground hover:bg-surface-raised data-[popup-open]:bg-surface-raised">
+    <Popover.Root
+      open={open}
+      onOpenChange={(now) => {
+        if (now) toEditor.current = false;
+        setOpen(now);
+      }}
+    >
+      <Popover.Trigger id={FILE_MENU} className="flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[13px] font-medium text-foreground hover:bg-surface-raised data-[popup-open]:bg-surface-raised">
         <Icon name="file" className="text-foreground-muted" />
         <span className="min-w-0 truncate">{file.name}</span>
         <Icon name="chevd" size={12} className="text-foreground-subtle" />
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="bottom" align="start" sideOffset={6} className="z-20">
-          <Popover.Popup className="flex w-[380px] max-w-[calc(100vw-16px)] flex-col gap-2 rounded-[10px] border border-border-strong bg-surface px-3.5 py-3 text-xs text-foreground-muted shadow-[0_16px_40px_var(--shadow)] outline-none">
+          <Popover.Popup finalFocus={() => !toEditor.current} className="flex w-[380px] max-w-[calc(100vw-16px)] flex-col gap-2 rounded-[10px] border border-border-strong bg-surface px-3.5 py-3 text-xs text-foreground-muted shadow-[0_16px_40px_var(--shadow)] outline-none">
             <Popover.Title className="m-0 text-[13px] font-medium text-foreground">{file.name}</Popover.Title>
             <span className="tabular-nums">
               {file.facts}
@@ -127,6 +172,15 @@ function FileMenu({ state }: { state: FrameState }) {
                 {note.text}
               </span>
             ))}
+            {file.read && (
+              <HowRead
+                read={file.read}
+                done={() => {
+                  toEditor.current = true;
+                  setOpen(false);
+                }}
+              />
+            )}
             {file.credit && (
               <>
                 <span className="h-px bg-border" />
@@ -168,7 +222,7 @@ function TopBar({ state }: { state: FrameState }) {
               <Icon name="chevr" size={12} className="text-foreground-subtle" />
               <TopBarViews state={state} menu={!columnsOpen} />
             </span>
-            <TopBarViews state={state} menu head={<PhoneFileHead state={state} />} className="flex-1 sm:hidden" />
+            <TopBarViews state={state} menu head={(close) => <PhoneFileHead state={state} close={close} />} className="flex-1 sm:hidden" />
           </>
         )}
       </div>
@@ -327,8 +381,10 @@ export function Frame() {
       <LogPanel state={state} />
       <Menus state={state} />
       <GroupEditor state={state} />
+      <ReadEditorView state={state} />
       <StatusBar state={state} />
       <TaskNews state={state} />
+      <ReadNews state={state} />
       <Haze />
     </>
   );

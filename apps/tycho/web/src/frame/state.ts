@@ -27,6 +27,9 @@ export interface FileState {
   /** How a CSV was read, the menu's "How it was read"
    *  (`crate/src/read.rs`, `Facts`); null for any other file. */
   read: ReadFacts | null;
+  /** What "Read it differently…" draws (`crate/src/read.rs`, `Editor`);
+   *  null for any other file. */
+  editor: ReadEditor | null;
 }
 
 /** How a CSV was read: a row a fact ("Dates", "Day first (03/10/2026) · by
@@ -34,6 +37,37 @@ export interface FileState {
 export interface ReadFacts {
   rows: { label: string; value: string }[];
   foot: string;
+}
+
+/** How a CSV is read now, as the editor holds it (`crate/src/read.rs`,
+ *  `Settings`): sent back changed to `App.read_line`. */
+export interface ReadSettings {
+  /** null: one the editor can't name, the sniffer's. */
+  delimiter: 'comma' | 'semicolon' | 'tab' | 'pipe' | null;
+  first_row: 'names' | 'data';
+  /** null: no column reads as a date. */
+  dates: 'day first' | 'month first' | 'year first' | null;
+  /** null: as found. */
+  numbers: 'decimal point' | 'decimal comma' | null;
+  as_text: string[];
+  as_numbers: string[];
+}
+
+/** "Read it differently…" (Read 2): the reading now, the sniffer's
+ *  columns (`text`: it kept the column as text, so "Read as numbers"
+ *  takes it, else "Read as text"), and its words. */
+export interface ReadEditor {
+  title: string;
+  settings: ReadSettings;
+  columns: { name: string; text: boolean }[];
+  dates_hint: string;
+  numbers_hint: string;
+  text_hint: string;
+  as_numbers_hint: string;
+  anew_columns: string;
+  cost: string;
+  anew_delimiter: string;
+  anew_first_row: string;
 }
 
 /** A line of a CSV's opening's log entry (`crate/src/read.rs`, `Said`): a

@@ -1145,3 +1145,12 @@ No results note: Tycho records no measurements. Evidence under D1 to D4 in `PLAN
 - **A fact the page didn't draw couldn't be checked as a visitor reads it.** The read's lines were in the frame and nowhere on screen, so the check passed on words it never saw until they were drawn, plainly, ahead of the page's part.
 - **Half a seam is a wrong button.** The crate published "Read the whole file" as the notice's button a part before the page was to wire it, and the page's one handler for any notice button opens the Engine tab. A fresh reviewer pressed it in its head; the check had pressed the action, not the button. What the crate publishes for a press is drawn and pressed in the same part.
 - **A replaced step stayed a step.** The read a second correction replaced kept its place in the log's chain, so `undo` went back to a reading no one had seen applied, at the price of a whole read. Saying "Not read" in its reply changed its words and nothing else.
+
+## M26 part E: the page (2026-12-08)
+
+No results note: Tycho records no measurements. Evidence under E1 and E2 in `PLAN.md` until the milestone closes. The wasm 3,199.7 KiB brotli, under the gate's 3,283.0 (`just tycho check`).
+
+- **The haze's line written from the reading said nothing where it mattered.** Read 4's "· order_id as text" read like the corrections in effect, and that is what was built first; `recovery`'s own scenario reads `read spkid as found`, which leaves none, so the line was bare. The board's words are the change this read makes, so the line is written from the reading before it and after.
+- **A board drawn empty was a rule the plan already had.** "Every column, decided" shows no chips once Semicolon is chosen, which read as decoration; the plan refuses a column beside a new delimiter. The editor had to hold its columns still and say why, or drop the visitor's chips without a word.
+- **"The recovery's live region" was a line added with its words.** The decision named a region that exists only while the haze is up, inserted already holding its text, which a screen reader may not announce. A read's start, end, and stop got a region of their own that is always there.
+- **Read 4 was drawn before the read became the recovery's path.** Its MiB count and its new types under the haze were the first design's; the build had taken the recovery's rows and old columns in Part D, and the board was the last place that still said otherwise. Read against the build, the board was redrawn rather than the build changed.

@@ -27,8 +27,8 @@ pub const REFUSED_OFFERED: &str =
 pub const REFUSED_READING: &str =
     "The file is being read again. Try that when this view's rows are back.";
 
-/// What the haze says under a correction's read, over Stop.
-pub const READING_NOTE: &str = "Stop keeps the rows read so far.";
+/// What the haze says under a correction's read, over Stop (Read 4).
+pub const READING_NOTE: &str = "The rows come back when it ends. Stop keeps the rows read so far.";
 
 /// The first screen's line for a file whose last read the visitor
 /// stopped part way, closed by a stop of DuckDB: it was never read whole

@@ -661,6 +661,9 @@ pub struct FileView {
     /// How a CSV was read, the menu's "How it was read"
     /// (`crate::read::Reading::facts`); none for any other file.
     pub read: Option<crate::read::Facts>,
+    /// What "Read it differently…" draws (`crate::read::Reading::editor`);
+    /// none for any other file.
+    pub editor: Option<crate::read::Editor>,
 }
 
 /// The notice over the table's foot (`web/src/frame/notice.tsx`, Review 14
@@ -1025,6 +1028,7 @@ mod web {
                     file.notes.iter().map(line).collect::<Array>().into(),
                 ),
                 ("read", file.read.as_ref().map_or(JsValue::NULL, json)),
+                ("editor", file.editor.as_ref().map_or(JsValue::NULL, json)),
             ])
         });
         object(&[
@@ -1199,6 +1203,18 @@ mod web {
             });
             crate::command::group_editor_line(view.columns(), &keys, across, &values)
         })
+    }
+
+    /// "Read it differently…"'s command
+    /// (`crate::command::read_editor_line`): what changed from `from`, the
+    /// reading the editor opened on, to `to`, its fields, each the JSON of
+    /// a `crate::read::Settings`; null where nothing changed or either
+    /// doesn't read. At once, and pure: it reads no file.
+    #[wasm_bindgen]
+    pub fn read_line(from: String, to: String) -> Option<String> {
+        let from: crate::read::Settings = serde_json::from_str(&from).ok()?;
+        let to: crate::read::Settings = serde_json::from_str(&to).ok()?;
+        crate::command::read_editor_line(&from, &to)
     }
 
     /// The group editor's duplicates form's command

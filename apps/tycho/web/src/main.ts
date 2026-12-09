@@ -15,6 +15,7 @@ import init, {
   spread_cancel,
   pivot,
   duplicates_line,
+  read_line,
   group_periods,
   group_words,
   line_preview,
@@ -161,6 +162,7 @@ const hydrate = () => {
     spread_cancel,
     pivot,
     duplicates_line: (keys) => duplicates_line(keys) ?? null,
+    read_line: (from, to) => read_line(from, to) ?? null,
     // Typed by the crate (`group_editor::PeriodWords`, `EditorWords`).
     line_preview: (text) => line_preview(text) as Completion['preview'],
     group_periods: (column) => group_periods(column) as PeriodWords[] | null,

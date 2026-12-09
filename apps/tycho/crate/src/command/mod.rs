@@ -709,6 +709,68 @@ pub fn duplicates_editor_line(
     Some(format!("duplicates {}", listed(&names)))
 }
 
+/// The command "Read it differently…" makes (Read 2): what changed from
+/// `from`, the reading the editor opened on, to `to`, its fields now, each
+/// as `read` writes it: the delimiter, the first row, the dates, the
+/// numbers, then each column put on "Read as text" or "Read as numbers"
+/// and each taken off either (`as found`). A new delimiter or first row
+/// opens the file anew, so no column is named beside it (the plan refuses
+/// one): the page keeps the columns' fields still while either is changed.
+/// None where nothing changed.
+pub fn read_editor_line(
+    from: &crate::read::Settings,
+    to: &crate::read::Settings,
+) -> Option<String> {
+    let mut changes: Vec<ReadChange> = Vec::new();
+    if to.delimiter != from.delimiter
+        && let Some(delimiter) = to.delimiter
+    {
+        changes.push(ReadChange::Delimiter(delimiter));
+    }
+    if to.first_row != from.first_row {
+        changes.push(ReadChange::FirstRow(to.first_row));
+    }
+    let anew = !changes.is_empty();
+    if to.dates != from.dates
+        && let Some(order) = to.dates
+    {
+        changes.push(ReadChange::Dates(order));
+    }
+    if to.numbers != from.numbers {
+        changes.push(ReadChange::Numbers(to.numbers));
+    }
+    if !anew {
+        let column = |name: &String, read| ReadChange::Column {
+            column: Name::bare(name.clone()),
+            read,
+        };
+        let on = |name: &String| to.as_text.contains(name) || to.as_numbers.contains(name);
+        for name in &to.as_text {
+            if !from.as_text.contains(name) {
+                changes.push(column(name, ColumnAs::Text));
+            }
+        }
+        for name in &to.as_numbers {
+            if !from.as_numbers.contains(name) {
+                changes.push(column(name, ColumnAs::Numbers));
+            }
+        }
+        for name in from.as_text.iter().chain(&from.as_numbers) {
+            if !on(name) {
+                changes.push(column(name, ColumnAs::Found));
+            }
+        }
+    }
+    if changes.is_empty() {
+        return None;
+    }
+    let written: Vec<String> = changes
+        .iter()
+        .map(|change| change.written_as(change.name()))
+        .collect();
+    Some(read_line(&written))
+}
+
 /// A value as a command writes it: text quoted where it needs to be
 /// ([`quote`]), a number or a boolean as JSON writes it.
 pub fn value_written(value: &Value) -> String {
@@ -2452,6 +2514,93 @@ pub(crate) fn distance(a: &str, b: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_read_editor_writes_what_changed() {
+        use crate::read::Settings;
+        let from = Settings {
+            delimiter: Some(Delimiter::Comma),
+            first_row: FirstRow::Names,
+            dates: Some(DateOrder::Year),
+            numbers: None,
+            as_text: vec!["order_id".into()],
+            as_numbers: Vec::new(),
+        };
+        let line = |to: &Settings| read_editor_line(&from, to);
+        // Nothing changed.
+        assert_eq!(line(&from), None);
+        // Read 2: a column put on "Read as text".
+        let mut to = from.clone();
+        to.as_text.push("region".into());
+        assert_eq!(line(&to).as_deref(), Some("read region as text"));
+        // Taken off either list: as found; a name the grammar needs quoted,
+        // and one named as a setting, in quotes.
+        let mut to = from.clone();
+        to.as_text.clear();
+        to.as_numbers = vec!["postal code".into(), "dates".into()];
+        assert_eq!(
+            line(&to).as_deref(),
+            Some(r#"read "postal code" as numbers, "dates" as numbers, order_id as found"#)
+        );
+        // The settings, in the field's order, then the columns.
+        let to = Settings {
+            dates: Some(DateOrder::Day),
+            numbers: Some(Numbers::DecimalComma),
+            as_text: vec!["order_id".into(), "amount".into()],
+            ..from.clone()
+        };
+        assert_eq!(
+            line(&to).as_deref(),
+            Some("read dates day first, numbers decimal comma, amount as text")
+        );
+        let back = Settings {
+            numbers: None,
+            ..to.clone()
+        };
+        assert_eq!(
+            read_editor_line(&to, &back).as_deref(),
+            Some("read numbers as found")
+        );
+        // "Every column, decided": a new delimiter or first row names no
+        // column beside it, the dates and numbers kept beside it.
+        let to = Settings {
+            delimiter: Some(Delimiter::Semicolon),
+            first_row: FirstRow::Data,
+            numbers: Some(Numbers::DecimalPoint),
+            as_text: Vec::new(),
+            ..from.clone()
+        };
+        assert_eq!(
+            line(&to).as_deref(),
+            Some("read delimiter semicolon, first row as data, numbers decimal point")
+        );
+        // A delimiter the editor can't name stays the sniffer's.
+        let colon = Settings {
+            delimiter: None,
+            ..from.clone()
+        };
+        assert_eq!(read_editor_line(&colon, &colon), None);
+        // Each line it writes is one `read` parses.
+        for to in [
+            Settings {
+                as_numbers: vec!["postal code".into()],
+                as_text: Vec::new(),
+                dates: Some(DateOrder::Month),
+                ..from.clone()
+            },
+            Settings {
+                first_row: FirstRow::Data,
+                ..from.clone()
+            },
+        ] {
+            let written = line(&to).unwrap();
+            assert!(
+                matches!(parse(&written), Parsed::Action { ref steps, .. } if matches!(steps.as_slice(), [Step::Read(_)])),
+                "{written}: {:?}",
+                parse(&written)
+            );
+        }
+    }
 
     fn pin(name: &str) -> Parsed {
         action(Step::Pin(Name::bare(name)))

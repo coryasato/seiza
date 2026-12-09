@@ -2703,6 +2703,14 @@ impl Workbench {
                         widened.chain(stopped)
                     })
                     .collect(),
+                editor: csv.as_ref().map(|load| {
+                    load.reading.editor(
+                        &load.opening,
+                        &summary.name,
+                        summary.bytes,
+                        self.views().map_or(1, |views| views.list().len()),
+                    )
+                }),
                 read: csv.as_ref().map(|load| {
                     load.reading.facts(
                         &load.opening,

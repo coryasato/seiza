@@ -507,14 +507,17 @@ export function ViewsSection({ state }: { state: FrameState }) {
 /** The current view's name in the top bar, and with `menu` the button that
  *  opens the list under it (Views 2, and at a phone in the file's place,
  *  `head` the file's facts at the list's head: `data-phone-views` in place
- *  of `data-current-view`, so each place has its own marker). */
-export function TopBarViews({ state, menu, head, className }: { state: FrameState; menu: boolean; head?: ReactNode; className?: string }) {
+ *  of `data-current-view`, so each place has its own marker). `head` is
+ *  given the list's close, for a control there that opens what takes
+ *  focus itself (the CSV's "Read it differently…"). */
+export function TopBarViews({ state, menu, head, className }: { state: FrameState; menu: boolean; head?: (close: () => void) => ReactNode; className?: string }) {
   const [open, setOpen] = useState(false);
   // Where focus goes as it closes after a choice: the bar it opened (which
-  // closes when focus leaves it), the table, or with none back to the
-  // button (Escape, a press outside).
-  const after = useRef<'bar' | 'table' | null>(null);
-  const chose = (focus: 'bar' | 'table') => {
+  // closes when focus leaves it), the table, nowhere (`away`: what the
+  // head opened takes it), or with none back to the button (Escape, a
+  // press outside).
+  const after = useRef<'bar' | 'table' | 'away' | null>(null);
+  const chose = (focus: 'bar' | 'table' | 'away') => {
     after.current = focus;
     setOpen(false);
   };
@@ -555,11 +558,11 @@ export function TopBarViews({ state, menu, head, className }: { state: FrameStat
         <Popover.Positioner side="bottom" align="start" sideOffset={4} collisionPadding={8} className="z-20">
           <Popover.Popup
             id="views-dropdown"
-            finalFocus={() => (after.current === 'bar' ? false : after.current === 'table' ? canvasKeys() : true)}
+            finalFocus={() => (after.current === 'bar' || after.current === 'away' ? false : after.current === 'table' ? canvasKeys() : true)}
             aria-label="Views"
             className="flex max-h-[min(640px,calc(100dvh-60px))] w-[400px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)] outline-none"
           >
-            {head}
+            {head?.(() => chose('away'))}
             <ul aria-label="Views" className="m-0 flex min-h-0 list-none flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5">
               {state.views.map((view) => (
                 <ViewRow key={view.id} view={view} views={state.views} wide lands={landing(view, state.views)} reading={reading.get(view.id) ?? null} building={building.has(view.id)} chosen={() => chose('table')} />

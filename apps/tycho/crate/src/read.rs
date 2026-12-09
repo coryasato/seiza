@@ -72,10 +72,11 @@ impl Delimiter {
 }
 
 /// What the file's first row is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FirstRow {
     /// The columns' names.
+    #[default]
     Names,
     /// A row of data: the columns are `column0`, `column1`, ….
     Data,
@@ -298,6 +299,60 @@ impl Corrections {
             });
         }
         (kept, gone)
+    }
+
+    /// What these read differently from `before`, in words, the haze's
+    /// line after how far a read is (Read 4): "order_id as text, dates day
+    /// first", a column or a setting given back "as found"; empty where
+    /// nothing changed.
+    pub fn said_since(&self, before: &Self) -> String {
+        let mut said: Vec<String> = Vec::new();
+        for name in self
+            .as_text
+            .iter()
+            .filter(|name| !before.as_text.contains(name))
+        {
+            said.push(format!("{name} as text"));
+        }
+        for name in self
+            .as_numbers
+            .iter()
+            .filter(|name| !before.as_numbers.contains(name))
+        {
+            said.push(format!("{name} as numbers"));
+        }
+        for name in before.as_text.iter().chain(&before.as_numbers) {
+            if !self.as_text.contains(name) && !self.as_numbers.contains(name) {
+                said.push(format!("{name} as found"));
+            }
+        }
+        if self.delimiter != before.delimiter {
+            said.push(match self.delimiter {
+                Some(delimiter) => format!("split at each {}", delimiter.word()),
+                None => "the delimiter as found".into(),
+            });
+        }
+        if self.first_row != before.first_row {
+            said.push(match self.first_row {
+                Some(FirstRow::Data) => "the first row as data".into(),
+                Some(FirstRow::Names) => "the first row as names".into(),
+                None => "the first row as found".into(),
+            });
+        }
+        if self.dates != before.dates {
+            said.push(match self.dates {
+                Some(order) => format!("dates {} first", order.word()),
+                None => "dates as found".into(),
+            });
+        }
+        if self.numbers != before.numbers {
+            said.push(match self.numbers {
+                Some(Numbers::DecimalPoint) => "numbers as 1,234.56".into(),
+                Some(Numbers::DecimalComma) => "numbers as 1.234,56".into(),
+                None => "numbers as found".into(),
+            });
+        }
+        said.join(", ")
     }
 
     /// The options asked of the sniffer, each after a comma, with the
@@ -876,6 +931,63 @@ pub struct Facts {
 /// What follows a fact the visitor set.
 const BY_YOU: &str = " · by you";
 
+/// How a CSV is read now, as "Read it differently…" holds it (Read 2):
+/// each setting the sniffer's or the visitor's, and the columns the
+/// visitor read as text or as numbers. The page sends it back, changed, to
+/// `crate::command::read_editor_line`, which writes what changed.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Settings {
+    /// None: one the editor can't name, the sniffer's.
+    pub delimiter: Option<Delimiter>,
+    pub first_row: FirstRow,
+    /// None: no column reads as a date, and none was asked.
+    pub dates: Option<DateOrder>,
+    /// None: as found.
+    pub numbers: Option<Numbers>,
+    #[serde(default)]
+    pub as_text: Vec<String>,
+    #[serde(default)]
+    pub as_numbers: Vec<String>,
+}
+
+/// A column the editor can put on a list: the sniffer kept it as text
+/// ("Read as numbers"), or read it as another type ("Read as text").
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EditorColumn {
+    pub name: String,
+    pub text: bool,
+}
+
+/// What "Read it differently…" draws (Read 2, 3, and 8, "Every column,
+/// decided"): the reading now, the columns, and its words.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Editor {
+    /// "Read orders-october.csv with".
+    pub title: String,
+    pub settings: Settings,
+    pub columns: Vec<EditorColumn>,
+    /// Under each field.
+    pub dates_hint: String,
+    pub numbers_hint: String,
+    pub text_hint: String,
+    pub as_numbers_hint: String,
+    /// Under the columns' fields while a new delimiter or first row is
+    /// chosen, which keeps them still.
+    pub anew_columns: String,
+    /// The foot: what reading again costs, and when a new delimiter or
+    /// first row is chosen, what opening the file anew closes.
+    pub cost: String,
+    pub anew_delimiter: String,
+    pub anew_first_row: String,
+}
+
+/// `example`, read month first, as a month and its day: "March 10".
+fn month_and_day(example: &str) -> Option<String> {
+    let spoken = day_and_month(example, DateOrder::Month)?;
+    let (day, month) = spoken.split_once(' ')?;
+    Some(format!("{month} {day}"))
+}
+
 /// How a CSV is read: the visitor's corrections, and the sniffer's answer
 /// with them asked.
 #[derive(Debug, Clone, PartialEq)]
@@ -1293,18 +1405,7 @@ impl Reading {
                 ),
             ));
         }
-        // Only the corrections the file's columns take.
-        let named = |asked: &[String], honored: &dyn Fn(&ColumnInfo) -> bool| -> Vec<&str> {
-            self.sniffed
-                .iter()
-                .filter(|column| asked.contains(&column.name) && honored(column))
-                .map(|column| column.name.as_str())
-                .collect()
-        };
-        let as_text = named(&corrections.as_text, &|_| true);
-        let as_numbers = named(&corrections.as_numbers, &|column| {
-            self.asked_as_numbers(column)
-        });
+        let (as_text, as_numbers) = self.honored();
         let set_a_column = !as_text.is_empty() || !as_numbers.is_empty();
         rows.push(fact("Read as text by you", list(as_text)));
         if !as_numbers.is_empty() {
@@ -1345,6 +1446,115 @@ impl Reading {
                 "Chosen from the file's first rows. Each column's type is in the column list."
             }
             .to_owned(),
+        }
+    }
+
+    /// The columns read as text and as numbers by the visitor, in the
+    /// file's order: only the corrections the file's columns take.
+    fn honored(&self) -> (Vec<&str>, Vec<&str>) {
+        let named = |asked: &[String], honored: &dyn Fn(&ColumnInfo) -> bool| -> Vec<&str> {
+            self.sniffed
+                .iter()
+                .filter(|column| asked.contains(&column.name) && honored(column))
+                .map(|column| column.name.as_str())
+                .collect()
+        };
+        (
+            named(&self.corrections.as_text, &|_| true),
+            named(&self.corrections.as_numbers, &|column| {
+                self.asked_as_numbers(column)
+            }),
+        )
+    }
+
+    /// What "Read it differently…" draws for `file`, of `bytes`, with
+    /// `views` open over it: the reading now (the order of the dates the
+    /// one asked, else the first date column's), the sniffer's columns,
+    /// and the words under each field and in the foot (Read 2, "Every
+    /// column, decided").
+    pub fn editor(
+        &self,
+        opening: &Opening,
+        file: &str,
+        bytes: Option<u64>,
+        views: usize,
+    ) -> Editor {
+        let (as_text, as_numbers) = self.honored();
+        let settings = Settings {
+            delimiter: Delimiter::ALL
+                .into_iter()
+                .find(|delimiter| delimiter.text() == self.dialect.delimiter),
+            first_row: if self.dialect.header {
+                FirstRow::Names
+            } else {
+                FirstRow::Data
+            },
+            dates: self
+                .corrections
+                .dates
+                .or_else(|| opening.first_date.as_ref().and_then(|date| date.order)),
+            numbers: self.corrections.numbers,
+            as_text: as_text.into_iter().map(str::to_owned).collect(),
+            as_numbers: as_numbers.into_iter().map(str::to_owned).collect(),
+        };
+        // The file's own date where it reads both ways, else the boards'.
+        let example = opening
+            .first_date
+            .as_ref()
+            .and_then(|date| date.example.as_deref())
+            .and_then(|example| {
+                Some((
+                    example,
+                    day_and_month(example, DateOrder::Day)?,
+                    month_and_day(example)?,
+                ))
+            });
+        let dates_hint = match example {
+            Some((example, day, month)) => {
+                format!("Day first reads {example} as {day}; month first, as {month}.")
+            }
+            None => "Day first reads 03/10/2026 as 3 October; month first, as March 10.".into(),
+        };
+        let as_numbers_hint = match opening.zeros.first() {
+            Some(zeros) => {
+                let example = zeros.example.trim();
+                let number = example.trim_start_matches('0');
+                format!(
+                    "{} is text: its values start with zeros ({example}). As numbers, {example} is {}.",
+                    zeros.column,
+                    if number.is_empty() { "0" } else { number }
+                )
+            }
+            None => "For a column of numbers Tycho kept as text.".into(),
+        };
+        let all = match bytes {
+            Some(bytes) => format!("Reads all {} again", crate::dataset::format_bytes(bytes)),
+            None => "Reads the whole file again".into(),
+        };
+        let closes = if views > 1 {
+            format!("so the file opens anew: its {views} views close and the log starts again.")
+        } else {
+            "so the file opens anew and the log starts again.".into()
+        };
+        Editor {
+            title: format!("Read {file} with"),
+            settings,
+            columns: self
+                .sniffed
+                .iter()
+                .map(|column| EditorColumn {
+                    name: column.name.clone(),
+                    text: column.data_type == "VARCHAR",
+                })
+                .collect(),
+            dates_hint,
+            numbers_hint: "As found reads 12,5 and 1,234.56 as text. 1.234,56 is common where the delimiter is a semicolon.".into(),
+            text_hint: "Text keeps a value as it was written.".into(),
+            as_numbers_hint,
+            anew_columns: "A new delimiter or first row makes new columns: read a column as text or numbers after it.".into(),
+            cost: format!("{all}, about as long as it took to open. The rows come back when it ends."),
+            anew_delimiter: format!("{all}. A new delimiter makes new columns, {closes}"),
+            anew_first_row: format!("{all}. The first row read another way makes new columns, {closes}"),
         }
     }
 
@@ -2072,6 +2282,181 @@ mod tests {
         assert_eq!(
             first.note(),
             "pdes is shown as text: a value further down isn't a BIGINT."
+        );
+    }
+
+    #[test]
+    fn the_haze_says_what_a_read_reads_differently() {
+        let none = Corrections::default();
+        assert_eq!(none.said_since(&none), "");
+        let mut asked = Corrections {
+            delimiter: Some(Delimiter::Semicolon),
+            first_row: Some(FirstRow::Data),
+            dates: Some(DateOrder::Day),
+            numbers: Some(Numbers::DecimalComma),
+            ..Corrections::default()
+        };
+        asked.read_as_text("order_id");
+        asked.read_as_numbers("postal_code");
+        assert_eq!(
+            asked.said_since(&none),
+            "order_id as text, postal_code as numbers, split at each semicolon, the first row as data, dates day first, numbers as 1.234,56"
+        );
+        // Only what this read changes; what it gives back is "as found".
+        assert_eq!(
+            none.said_since(&asked),
+            "order_id as found, postal_code as found, the delimiter as found, the first row as found, dates as found, numbers as found"
+        );
+        let mut more = asked.clone();
+        more.read_as_text("amount");
+        assert_eq!(more.said_since(&asked), "amount as text");
+        // The same reading again (the whole file after a Stop): nothing.
+        assert_eq!(asked.said_since(&asked), "");
+    }
+
+    #[test]
+    fn the_editor_holds_the_reading_now_and_its_words() {
+        let columns = [
+            ("order_id", "BIGINT"),
+            ("postal_code", "VARCHAR"),
+            ("order_date", "DATE"),
+            ("serial", "VARCHAR"),
+        ];
+        // Read 2: as the sniffer chose, a zeros column, ISO's dates.
+        let found = Reading::from_sniff(
+            Corrections::default(),
+            &sniffed(",", true, None, None, &columns),
+        )
+        .unwrap();
+        let opening = Opening {
+            zeros: vec![Zeros {
+                column: "postal_code".into(),
+                example: "02134".into(),
+            }],
+            dates: Vec::new(),
+            first_date: Some(FirstDate {
+                example: Some("2026-10-01".into()),
+                order: Some(DateOrder::Year),
+            }),
+        };
+        let editor = found.editor(&opening, "orders-october.csv", Some(64_172_851), 3);
+        assert_eq!(editor.title, "Read orders-october.csv with");
+        assert_eq!(
+            editor.settings,
+            Settings {
+                delimiter: Some(Delimiter::Comma),
+                first_row: FirstRow::Names,
+                dates: Some(DateOrder::Year),
+                numbers: None,
+                as_text: Vec::new(),
+                as_numbers: Vec::new(),
+            }
+        );
+        assert_eq!(
+            editor
+                .columns
+                .iter()
+                .map(|column| (column.name.as_str(), column.text))
+                .collect::<Vec<_>>(),
+            [
+                ("order_id", false),
+                ("postal_code", true),
+                ("order_date", false),
+                ("serial", true),
+            ]
+        );
+        // An ISO date reads one way: the boards' example.
+        assert_eq!(
+            editor.dates_hint,
+            "Day first reads 03/10/2026 as 3 October; month first, as March 10."
+        );
+        assert_eq!(
+            editor.as_numbers_hint,
+            "postal_code is text: its values start with zeros (02134). As numbers, 02134 is 2134."
+        );
+        assert_eq!(
+            editor.cost,
+            "Reads all 61.2 MiB again, about as long as it took to open. The rows come back when it ends."
+        );
+        assert_eq!(
+            editor.anew_delimiter,
+            "Reads all 61.2 MiB again. A new delimiter makes new columns, so the file opens anew: its 3 views close and the log starts again."
+        );
+        // One view: no count to say.
+        assert_eq!(
+            found
+                .editor(&opening, "orders-october.csv", None, 1)
+                .anew_first_row,
+            "Reads the whole file again. The first row read another way makes new columns, so the file opens anew and the log starts again."
+        );
+        // After corrections: the order asked, the marks, the columns the
+        // file takes (a stale one left out), and the file's own date.
+        let mut corrections = Corrections {
+            dates: Some(DateOrder::Month),
+            numbers: Some(Numbers::DecimalComma),
+            ..Corrections::default()
+        };
+        corrections.read_as_text("order_id");
+        corrections.read_as_numbers("serial");
+        corrections.read_as_text("gone");
+        let corrected = Reading::from_sniff(
+            corrections,
+            &sniffed(";", true, Some("%d/%m/%Y"), None, &columns),
+        )
+        .unwrap();
+        let editor = corrected.editor(
+            &Opening {
+                first_date: Some(FirstDate {
+                    example: Some("03/10/2026".into()),
+                    order: Some(DateOrder::Day),
+                }),
+                ..Opening::default()
+            },
+            "orders.csv",
+            Some(2_048),
+            1,
+        );
+        assert_eq!(
+            editor.settings,
+            Settings {
+                delimiter: Some(Delimiter::Semicolon),
+                first_row: FirstRow::Names,
+                dates: Some(DateOrder::Month),
+                numbers: Some(Numbers::DecimalComma),
+                as_text: vec!["order_id".into()],
+                as_numbers: vec!["serial".into()],
+            }
+        );
+        assert_eq!(
+            editor.dates_hint,
+            "Day first reads 03/10/2026 as 3 October; month first, as March 10."
+        );
+        assert_eq!(
+            editor.as_numbers_hint,
+            "For a column of numbers Tycho kept as text."
+        );
+        // The page sends it back as JSON.
+        let json = serde_json::to_string(&editor.settings).unwrap();
+        assert_eq!(
+            json,
+            r#"{"delimiter":"semicolon","first_row":"names","dates":"month first","numbers":"decimal comma","as_text":["order_id"],"as_numbers":["serial"]}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Settings>(&json).unwrap(),
+            editor.settings
+        );
+        // A delimiter the editor can't name.
+        let colon = Reading::from_sniff(
+            Corrections::default(),
+            &sniffed(":", true, None, None, &columns),
+        )
+        .unwrap();
+        assert_eq!(
+            colon
+                .editor(&Opening::default(), "x.csv", None, 1)
+                .settings
+                .delimiter,
+            None
         );
     }
 

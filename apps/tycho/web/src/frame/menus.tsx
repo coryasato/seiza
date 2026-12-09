@@ -43,8 +43,9 @@ import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } fro
 import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, groupRows, openRow, rowValues, showProfile, subscribeFind } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
-import { type CellRows, type ColumnFacts, type FrameState, subscribePress, type TablePress } from './state.ts';
+import { type CellRows, type ColumnFacts, type FrameState, type ReadEditor, subscribePress, type TablePress } from './state.ts';
 import { openGroupEditor } from './group.tsx';
+import { openReadEditor } from './read.tsx';
 import { openFilterEditor } from './toolbar.tsx';
 
 /** What a menu is anchored to: an element (a row of the column list), or a
@@ -198,13 +199,23 @@ function sortItems(column: ColumnFacts, sortable: boolean): Item[] {
  *  it, focus on its row); a hidden column's only Show and its profile (it
  *  can't be pinned, and has no width to fit). The two that group are
  *  offered where they run (`groupable`: a view of the file's own rows;
- *  a grouping's column, a pivot's spread column among them, has neither). */
-function columnItems(column: ColumnFacts, sortable: boolean, groupable: boolean, anchor: Anchor, file: number, phone: boolean): Item[][] {
+ *  a grouping's column, a pivot's spread column among them, has neither).
+ *  On a CSV, a column of the file's ends with Read 3's "Read as text…",
+ *  or "Read as numbers…" on one the sniffer kept as text: the editor with
+ *  the column added (`read`, the frame's `file.editor`). */
+function columnItems(column: ColumnFacts, sortable: boolean, groupable: boolean, anchor: Anchor, file: number, phone: boolean, read: ReadEditor | null): Item[][] {
   // Where the editor's Escape goes: the column list's row the menu came
   // from, or the table.
   const back = () => (anchor instanceof HTMLElement ? anchor : canvasKeys());
   const profile: Item[] = [{ icon: 'info', label: 'Show its profile', focuses: true, run: () => showProfile(column.name, file, phone) }];
-  if (column.hidden) return [[{ icon: 'eye', label: 'Show', run: () => act(`show ${column.typed}`) }], profile];
+  // A view of the file's rows alone (`read` is none in a grouping's): a
+  // grouping's column named as one of the file's (its count, a spread
+  // value) is no column of the file.
+  const sniffed = read ? read.columns.find((each) => each.name === column.name) : undefined;
+  const reads: Item[][] = sniffed
+    ? [[{ icon: 'edit', label: sniffed.text ? 'Read as numbers…' : 'Read as text…', hint: 'CSV', focuses: true, run: () => openReadEditor({ add: { column: column.name, as: sniffed.text ? 'numbers' : 'text' } }, back()) }]]
+    : [];
+  if (column.hidden) return [[{ icon: 'eye', label: 'Show', run: () => act(`show ${column.typed}`) }], profile, ...reads];
   const sorts = sortItems(column, sortable);
   return [
     ...(sorts.length ? [sorts] : []),
@@ -225,6 +236,7 @@ function columnItems(column: ColumnFacts, sortable: boolean, groupable: boolean,
       { icon: 'columns', label: 'Fit to its values', run: () => fitColumn(column.index) },
     ],
     profile,
+    ...reads,
   ];
 }
 
@@ -502,7 +514,7 @@ export function Menus({ state }: { state: FrameState }) {
   // (an item run, its closing) never carries over.
   const key = current.seq;
   if (current.kind === 'column') {
-    const items = columnItems(column, state.tools.unsortable === null, state.tools.groupable, current.anchor, opening ?? 0, phone);
+    const items = columnItems(column, state.tools.unsortable === null, state.tools.groupable, current.anchor, opening ?? 0, phone, state.tools.grouped === null ? state.file.editor : null);
     if (phone) return <SheetMenu key={key} label={`${column.name}'s menu`} head={<ColumnHead column={column} phone />} items={items} done={done} />;
     return <PopupMenu key={key} head={<ColumnHead column={column} phone={false} />} items={items} anchor={current.anchor} width={236} side={current.fromTable ? 'bottom' : 'right'} done={done} />;
   }

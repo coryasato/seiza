@@ -69,6 +69,9 @@ export interface App {
   /** At once: the duplicates form's command, `duplicates` of the columns
    *  `keys` (their indices); null with no file open or no column. */
   duplicates_line(keys: Uint32Array): string | null;
+  /** "Read it differently…"'s command: what changed from `from` to `to`,
+   *  each `ReadSettings` as JSON; null where nothing did. */
+  read_line(from: string, to: string): string | null;
   /** At once: what Enter would do with `text` read whole (an editor's
    *  line), its refusal said where the bar would hold it back. */
   line_preview(text: string): Completion['preview'];

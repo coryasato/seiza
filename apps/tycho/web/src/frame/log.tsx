@@ -21,6 +21,7 @@ import { ColumnList } from './columns.tsx';
 import { EngineTab } from './engine.tsx';
 import { backTo, canvasKeys, getPanelTab, getSheetTab, isLogOpen, type PanelTab, setLogOpen, setPanelTab, setSheetTab, type SheetTab, subscribeLog, subscribePanelTab, subscribeSheetTab } from './core.ts';
 import { Icon, type IconName } from './icons.tsx';
+import { openReadEditor } from './read.tsx';
 import { RowView } from './rowview.tsx';
 import type { FrameState, LogEntry, Origin, TopValue } from './state.ts';
 
@@ -117,8 +118,14 @@ function Entry({ entry, current }: { entry: LogEntry; current: boolean }) {
           <span>
             <span className="font-mono">{said.column}</span> {said.text}
           </span>
-          {/* Opens the editor once it's built: disabled until then. */}
-          <button type="button" data-read={said.action} disabled className="h-[26px] rounded-md border border-border-strong px-2.5 text-[12.5px] whitespace-nowrap text-foreground select-none disabled:text-foreground-subtle">
+          {/* The editor, the column added to "Read as numbers", or the
+              dates' field focused. */}
+          <button
+            type="button"
+            data-read={said.action}
+            onClick={(event) => openReadEditor(said.action === 'numbers' ? { add: { column: said.column, as: 'numbers' } } : { focus: 'dates' }, event.currentTarget)}
+            className="h-[26px] cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] whitespace-nowrap text-foreground select-none hover:bg-surface-raised"
+          >
             {said.button}
           </button>
         </div>

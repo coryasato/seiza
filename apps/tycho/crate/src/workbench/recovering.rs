@@ -129,6 +129,8 @@ struct Correcting {
     undo: Option<crate::log::Target>,
     /// The file's columns before it, for its entry's words.
     columns: Vec<seiza_duckdb::sql::ColumnInfo>,
+    /// What it reads differently, in words: the haze's line (Read 4).
+    said: String,
 }
 
 /// What every view kept of a read again: what each dropped, and each
@@ -1135,11 +1137,13 @@ impl Workbench {
         });
         // A read this one replaces keeps the columns it started from.
         let columns = replaced.map_or(columns, |replaced| replaced.columns);
+        let said = asked.corrections.said_since(&before);
         self.recovering.correcting = Some(Correcting {
             entry,
             view: shown,
             undo: asked.undo,
             columns,
+            said,
         });
         self.kept_reads(asked.corrections);
         let file = self.file_now();
@@ -1770,11 +1774,25 @@ impl Workbench {
                 return None;
             }
         };
+        let mut progress = self.recovering.progress();
+        // A correction's line says what it reads differently (Read 4).
+        if state == "correcting"
+            && let Some(progress) = &mut progress
+        {
+            let said = self
+                .recovering
+                .correcting
+                .as_ref()
+                .map(|asked| asked.said.as_str());
+            if let Some(said) = said.filter(|said| !said.is_empty()) {
+                progress.read = format!("{} · {said}", progress.read);
+            }
+        }
         Some(crate::frame::RecoveryView {
             state,
             label: said.label,
             note: said.note,
-            progress: self.recovering.progress(),
+            progress,
         })
     }
 
