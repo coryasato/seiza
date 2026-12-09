@@ -77,6 +77,7 @@ apps/tycho/
   README.md         # for visitors: the rebuild's note, canvas tradeoffs, file size limits, how to run it
   CLAUDE.md         # this file: context and rules
   PLAN.md           # what's next: status, the active milestone, the roadmap, open questions
+  queue/            # temporary: roadmap items' specs written ahead, one file each, pasted into PLAN.md when opened (queue/README.md)
   justfile          # loaded from the root as the `tycho` module
 ```
 

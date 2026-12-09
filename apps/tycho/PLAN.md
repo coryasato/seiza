@@ -143,7 +143,7 @@ Built locally; production stays as deployed until its last item. The order is de
 
 None yet: the last list was M23 (`docs/milestones.md`).
 
-1. **Export,** and the view copied as SQL. Its progress is a task in the top bar's list (Export 4). Its size plan is a cap (`docs/DECISIONS.md`, "Scope", 2026-11-21); the cap is measured and the storage route tested first ("Export's cap", below). *("The table's own tools".)*
+1. **Export,** and the view copied as SQL. Its progress is a task in the top bar's list (Export 4). Its size plan is a cap (`docs/DECISIONS.md`, "Scope", 2026-11-21); the cap is measured and the storage route tested first ("Export's cap", below). *("The table's own tools".)* Its spec is written ahead, to paste when it opens: [`queue/export.md`](queue/export.md).
 2. **Open from a URL:** Parquet only, read by range, on a route of its own. It changes what the first screen's input takes: a Parquet file's URL alone ("Paste a Parquet file's URL", as the Start boards draw it), anything else answered with an error, the command answers there now a stand-in it replaces; a URL pasted before React loads opens too (`docs/DECISIONS.md`, "Scope", 2026-11-24). It comes before the connection policy, which has to know how this route loosens it. *("Opening a file".)*
 3. **The instructions, and the clipboard and agent routes:** the Share menu's "Copy context", and the instructions an agent reads. *("How an LLM reaches it".)*
 4. **Trust: the connection policy, offline, and the panel.** The panel is a section of the right panel's Engine tab, which is built in sections for it (`docs/DECISIONS.md`, "Scope", 2026-11-29). The policy is built against the URL route and the agent route as they stand, since it exists because the input is drivable. *("Trust".)*
