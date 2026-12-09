@@ -1157,7 +1157,7 @@ No results note: Tycho records no measurements. Evidence under E1 and E2 in `PLA
 
 ## M26 part F: the check through the page, and the close (2026-12-08)
 
-No results note: Tycho records no measurements. Evidence under F1 to F3 in `docs/milestones.md`, M26. The wasm 3,201.3 KiB brotli, under the gate's 3,283.0 (`just tycho check`).
+No results note: Tycho records no measurements. Evidence under F1 to F3 in `docs/milestones.md`, M26. The wasm 3,202.2 KiB brotli on the reviewed build, under the gate's 3,283.0 (`just tycho check`, 2026-12-09).
 
 - **A live region fed by the page's reading of state changes misses what happens between two renders.** A read of a 135 B file began and ended before React saw the recovery's state turn, so it was never said; three parts of the build and a code review passed it, since every file they read was slow enough. The news is now set by the crate as it happens, numbered, and the page only says each new one.
 - **The undo of a read writes no entry, so "the newest entry's lines" were the undone read's.** The live region said "Read again: postal_code is numbers." as postal_code became text again. Only a check that listened to every news, in order, through a read and its undo, heard it.
@@ -1165,4 +1165,5 @@ No results note: Tycho records no measurements. Evidence under F1 to F3 in `docs
 - **A correction during the first load has no row count to show.** The first load never ended, so the haze says a percent where every other read says "N of M rows"; the check took the board's form for both until it met it.
 - **A format can't be pressed on a file's column yet.** F1 named one kept across a read, but no control sets a number format on a file's column (a grouping's columns are formatted by the grouping); `Controller::retype` drops one natively, and the page will check it once a control sets one.
 - **The review's fixes needed their own pass through the page, and two failed it.** The phone sheet's way back was the file's name in the top bar, which at a phone is in the page but hidden: `isConnected` passed it and focus fell to the body. A way back is now one that is drawn (`getClientRects`). And the double stop's check had timed out on a `read city as found` that read nothing (`city` had no correction), not on the app: the steps the gate saw showed no read had begun.
+- **`engine`'s self-test is the one check that times something, and it fails under load.** Its cancel limit failed once in F1.a and once in F2 (214.8 ms), each time run in a batch of checks, and passed when run again alone. A failure there is read as the machine's load before the app's code.
 - **Two stops a few GPUI turns apart land between two renders,** so the page sees only the last news: the close, never the read's start (Firefox heard both). The page says the latest news, as decided; what matters is that the last word is the close.
