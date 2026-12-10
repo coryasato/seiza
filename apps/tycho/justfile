@@ -397,6 +397,18 @@ read-options url="http://localhost:5173/" *args:
 export-routes url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/export-routes.ts {{url}} {{args}}
 
+# Export and the view as SQL through the page, in Chromium, Firefox, and
+# WebKit, each saved file read on native DuckDB against the view's copied
+# SQL: Share's items and panel, the command and a paste, each shape of view,
+# the save dialog stubbed, the kept copy and the sweep, the odd values, and
+# on data/drop/asteroids-x3.parquet the bar, Stop, the waits, the questions,
+# DuckDB stopped, and a window with no storage; at 390×760 the sheet.
+# --only shapes,odd,long,nostore,phone; --browsers. Header of
+# perf/export.ts. Against the dev server by default; pass the preview's URL
+# for the release build.
+export url="http://localhost:5173/" *args: data-deps
+    node {{app_dir}}/perf/export.ts {{url}} {{args}}
+
 # How a CSV is read, and read again, through the page, in Chromium, Firefox,
 # and WebKit: the facts, the editor, a column's menu, the opening's lines,
 # each correction's cells, the views kept across a read, undo, Stop and
