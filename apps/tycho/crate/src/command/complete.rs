@@ -299,6 +299,29 @@ fn part_at(
         word if let Some(entry) = crate::catalog::entry(word) => {
             ask_part(text, entry, rest, caret, catalog)
         }
+        // `export`'s format, each said as the file it saves.
+        "export" => {
+            let at = rest
+                .iter()
+                .position(|token| token.start <= caret && caret <= token.end);
+            if at.map_or(!rest.is_empty(), |at| at > 0) {
+                return (Part::None, caret..caret, Vec::new());
+            }
+            let span = at.map_or(caret..caret, |at| rest[at].start..rest[at].end);
+            let typed = text[span.start..caret].to_lowercase();
+            let items = [crate::export::Format::Csv, crate::export::Format::Parquet]
+                .into_iter()
+                .filter(|format| format.as_str().starts_with(&typed))
+                .map(|format| {
+                    let detail = catalog.map_or_else(
+                        || super::export_words(format),
+                        |catalog| catalog.export.saves(&catalog.view, format),
+                    );
+                    Item::word(format.as_str(), detail, false)
+                })
+                .collect();
+            (Part::Value, span, items)
+        }
         "jump" => {
             let start = tokens.get(1).map_or(caret, |token| token.start);
             (
@@ -1058,7 +1081,8 @@ fn verbs(typed: &str) -> Vec<Item> {
             detail: (*hint).into(),
             later: false,
             kind: None,
-            space: *verb != "undo",
+            // `undo` and `sql` take nothing after them.
+            space: !matches!(*verb, "undo" | "sql"),
         });
     let asks = crate::catalog::ENTRIES
         .iter()
@@ -1242,7 +1266,8 @@ fn slots(text: &str, part: Part, preview: &Preview) -> Vec<Slot> {
         "hide" | "show" => (&["columns"], vec![all]),
         "jump" => (&["row"], vec![all]),
         "find" => (&["text"], vec![all]),
-        "undo" => (&[], Vec::new()),
+        "undo" | "sql" => (&[], Vec::new()),
+        "export" => (&["format"], vec![all]),
         "rows" => (&["values"], vec![all]),
         "read" => (&["changes"], vec![all]),
         "group" => {
@@ -1313,7 +1338,7 @@ fn slots(text: &str, part: Part, preview: &Preview) -> Vec<Slot> {
         Part::Column | Part::Value if names == ["changes"] => Some(0),
         Part::Column => names.iter().position(|name| name.starts_with("column")),
         Part::Row | Part::Clear | Part::Text | Part::Period => Some(0),
-        Part::Value if names == ["values"] => Some(0),
+        Part::Value if names == ["values"] || names == ["format"] => Some(0),
         Part::Summary => Some(1),
         Part::Operator | Part::Direction | Part::Count => Some(1),
         Part::Value => Some(2),
@@ -1407,6 +1432,7 @@ mod tests {
             spans: Default::default(),
             building: None,
             reading: None,
+            export: Default::default(),
         }
     }
 
@@ -1583,6 +1609,8 @@ mod tests {
                 "group",
                 "rows",
                 "read",
+                "export",
+                "sql",
                 "undo",
                 "top",
                 "nulls",
@@ -1595,18 +1623,17 @@ mod tests {
             empty
                 .items
                 .iter()
-                .all(|item| item.space == (item.label != "undo"))
+                .all(|item| item.space == !matches!(item.label.as_str(), "undo" | "sql"))
         );
         assert_eq!(empty.preview.kind, "empty");
         let u = at_end("u");
         assert_eq!(labels(&u), ["unpin", "undo"]);
         assert_eq!((u.from, u.to), (0, 1));
         assert_eq!(u.preview.kind, "typing");
-        // A later verb is listed with its goal once typed.
         let s = at_end("s");
         assert_eq!(labels(&s), ["sort", "show", "sql"]);
-        assert!(!s.items[1].later && s.items[2].later);
-        assert_eq!(s.items[2].detail, "Comes with export");
+        assert!(s.items.iter().all(|item| !item.later));
+        assert_eq!(s.items[2].detail, "The view as SQL, to copy");
     }
 
     #[test]
@@ -1790,6 +1817,7 @@ mod tests {
             spans: Default::default(),
             building: None,
             reading: None,
+            export: Default::default(),
         };
         let at = |text: &str| complete(text, text.encode_utf16().count(), Some(&catalog));
         assert_eq!(
@@ -1828,6 +1856,7 @@ mod tests {
             spans: Default::default(),
             building: None,
             reading: None,
+            export: Default::default(),
         };
         let refused = complete("sort ", 5, Some(&large));
         assert!(refused.items.is_empty());
@@ -1989,7 +2018,7 @@ mod tests {
         assert_eq!(action.preview.kind, "action");
         assert_eq!(action.preview.steps, ["Pin mag", "Jump to row 3"]);
         assert_eq!(at_end("which rows are big").preview.kind, "sentence");
-        assert_eq!(at_end("export csv").preview.kind, "later");
+        assert_eq!(at_end("export csv").preview.kind, "command");
         assert_eq!(at_end("jump 12").part, Part::Row);
         assert_eq!(at_end("jump 12").preview.steps, ["Jump to row 12"]);
         assert_eq!(complete("pin mag", 7, None).preview.kind, "nofile");
@@ -2012,6 +2041,42 @@ mod tests {
             Some(r#"{"undo":{}}"#)
         );
         assert_eq!(at_end("pin nope").preview.json, None);
+    }
+
+    #[test]
+    fn export_completes_its_formats_as_the_files_they_save() {
+        let mut catalog = catalog();
+        catalog.export.view = "All rows".into();
+        catalog.export.rows = Some(12);
+        let formats = complete("export ", 7, Some(&catalog));
+        assert_eq!(formats.part, Part::Value);
+        assert_eq!(labels(&formats), ["csv", "parquet"]);
+        assert_eq!(
+            formats.items[0].detail,
+            "Saves quakes-all-rows.csv · 12 rows"
+        );
+        assert!(formats.items.iter().all(|item| !item.space));
+        assert_eq!(
+            labels(&complete("export p", 8, Some(&catalog))),
+            ["parquet"]
+        );
+        // Nothing past the format; nothing after `sql`.
+        assert!(complete("export csv ", 11, Some(&catalog)).items.is_empty());
+        assert!(complete("sql ", 4, Some(&catalog)).items.is_empty());
+        // The preview: what it saves, and `sql`'s words.
+        let preview = complete("export csv", 10, Some(&catalog)).preview;
+        assert_eq!(preview.kind, "command");
+        assert_eq!(preview.steps, ["Saves quakes-all-rows.csv · 12 rows"]);
+        assert_eq!(preview.json.as_deref(), Some(r#"{"export":"csv"}"#));
+        assert_eq!(
+            complete("sql", 3, Some(&catalog)).preview.steps,
+            [super::super::SQL_WORDS]
+        );
+        // With no file: the format's words.
+        assert_eq!(
+            complete("export ", 7, None).items[1].detail,
+            "Save the view as a Parquet file"
+        );
     }
 
     #[test]
@@ -2052,7 +2117,11 @@ mod tests {
                 ("sum(id)".into(), "done")
             ]
         );
-        assert!(slots("export csv").is_empty());
+        assert_eq!(
+            slots("export cs"),
+            [("export".into(), "done"), ("format".into(), "now")]
+        );
+        assert_eq!(slots("sql"), [("sql".into(), "done")]);
         assert!(slots("how many").is_empty());
         let kinds: Vec<_> = at_end("pin ")
             .items

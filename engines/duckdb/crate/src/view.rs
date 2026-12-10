@@ -785,6 +785,33 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         })
     }
 
+    /// Every row in view as one relation, in the view's order, for one
+    /// query over all of them that keeps that order (a host's export, a
+    /// `COPY` of it): what the view already built, read as a page reads
+    /// it. The source in its own order; a filter's rows, the source's that
+    /// its `CASE` keeps (the index keeps the source's order, so this is
+    /// its rows, with no join); a sort's copy as stored. Its columns are
+    /// the source's row number as [`ROW`], then the table's. Written with
+    /// no `ORDER BY`, which would hold every row to sort them: DuckDB keeps
+    /// a scan's order while `preserve_insertion_order` is on, its default.
+    /// `None` while its sort's copy isn't built, as
+    /// [`ViewRows::range_rows`].
+    pub fn whole_sql(&self) -> Option<String> {
+        if self
+            .order
+            .as_ref()
+            .is_some_and(|order| !order.copy.gate.is_built())
+        {
+            return None;
+        }
+        let numbered = || self.query.numbered_sql(None);
+        Some(match (self.kind(), &self.filter) {
+            (Kind::Copy(table), _) => format!("SELECT * FROM {table}"),
+            (Kind::Index(_), Some(filter)) => kept_sql(&numbered(), &filter.where_sql),
+            _ => numbered(),
+        })
+    }
+
     fn read_with(&self, rows: Range<u64>, request: Rc<Request<R::Id>>) -> PageLoad<QueryResult> {
         let kind = self.kind();
         let gate = self.order.as_ref().map(|order| order.copy.gate.clone());
@@ -2339,10 +2366,14 @@ mod tests {
         let mut view = view(&fake);
         // No filter: the source's rows by number.
         assert_eq!(ready(view.range_rows(10..20)), "NUMBERED 10..20");
+        // The whole view: the source in its order.
+        assert_eq!(view.whole_sql().as_deref(), Some("NUMBERED"));
         // A filter's: its slice's bounds, then the rows its `CASE` keeps
         // between them, no join.
         let filtered = filtered(&fake, &view, 40);
         view.set_filter(Some(filtered));
+        // The whole view: every row the `CASE` keeps, no join, no order.
+        assert_eq!(view.whole_sql().as_deref(), Some(KEPT));
         let Some(RangeRows::Filtered(range)) = view.range_rows(10..20) else {
             panic!("a filter's range reads its bounds first");
         };
@@ -2379,12 +2410,14 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert!(view.range_rows(0..5).is_none());
+        assert!(view.whole_sql().is_none());
         fake.release("CREATE TABLE", count(40));
         cx.run_until_parked();
         assert_eq!(
             ready(view.range_rows(0..5)),
             "SELECT * FROM view.v1 WHERE rowid >= 0 AND rowid < 5"
         );
+        assert_eq!(view.whole_sql().as_deref(), Some("SELECT * FROM view.v1"));
         // Each read gives the same SQL as the forms built apart.
         assert_eq!(
             ready(Some(RangeRows::table("view.v1", 0..5))),

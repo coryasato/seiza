@@ -52,11 +52,13 @@ pub const VERBS: &[(&str, &str)] = &[
     ("group", "Group the rows by columns"),
     ("rows", "Open a group's rows"),
     ("read", "Read a CSV differently"),
+    ("export", "Save the view as a file"),
+    ("sql", "The view as SQL, to copy"),
     ("undo", "Go back one step"),
 ];
 
 /// The grammar's other verbs, each with the goal that builds it (`PLAN.md`).
-pub const LATER: &[(&str, &str)] = &[("sql", "export"), ("export", "export")];
+pub const LATER: &[(&str, &str)] = &[];
 
 /// The grammar's own words besides its verbs: a column named one is
 /// written in quotes (`sort "desc"`).
@@ -117,6 +119,11 @@ pub enum Step {
     /// `read`: what changes of how the CSV is read, in the order written.
     /// The rest of its reading stays.
     Read(Vec<ReadChange>),
+    /// `export csv`, `export parquet`: the view saved as a file. On a line
+    /// of its own, never a step of an action of several.
+    Export(crate::export::Format),
+    /// `sql`: the view's SQL in the log, to copy.
+    Sql,
     Undo,
 }
 
@@ -431,6 +438,8 @@ impl Step {
                     .map(|change| change.words_as(change.name()))
                     .collect::<Vec<_>>(),
             ),
+            Self::Export(format) => export_words(*format),
+            Self::Sql => SQL_WORDS.into(),
             Self::Undo => "Undo".into(),
         }
     }
@@ -514,10 +523,29 @@ impl Step {
                     .map(|change| change.written_as(change.name()))
                     .collect::<Vec<_>>(),
             ),
+            Self::Export(format) => format!("export {}", format.as_str()),
+            Self::Sql => "sql".into(),
             Self::Undo => "undo".into(),
         }
     }
 }
+
+/// `sql`'s words.
+pub const SQL_WORDS: &str = "Write the view as SQL, to copy";
+
+/// `export`'s words, before the view's file is known.
+pub fn export_words(format: crate::export::Format) -> String {
+    format!(
+        "Save the view as a {} file",
+        match format {
+            crate::export::Format::Csv => "CSV",
+            crate::export::Format::Parquet => "Parquet",
+        }
+    )
+}
+
+/// `export`'s refusal of anything but a format after it.
+pub const EXPORT_FORM: &str = "export takes a format: export csv or export parquet.";
 
 /// `rows all`'s words.
 pub const ROWS_ALL_WORDS: &str = "Show every row of the groups in view";
@@ -1010,6 +1038,20 @@ fn parse_line(text: &str) -> Parsed {
         Some("group") => group_step(text, rest).map_or_else(Parsed::Error, action),
         Some("rows") => rows_step(rest).map_or_else(Parsed::Error, action),
         Some("read") => read_step(rest).map_or_else(Parsed::Error, action),
+        Some("export") => match rest {
+            [format] if !format.quoted => crate::export::Format::read(&format.text).map_or_else(
+                || Parsed::Error(EXPORT_FORM.into()),
+                |format| action(Step::Export(format)),
+            ),
+            _ => Parsed::Error(EXPORT_FORM.into()),
+        },
+        Some("sql") => {
+            if rest.is_empty() {
+                action(Step::Sql)
+            } else {
+                Parsed::Error("sql takes nothing after it.".into())
+            }
+        }
         Some(_) => {
             if rest.is_empty() {
                 action(Step::Undo)
@@ -2318,6 +2360,21 @@ fn json_step(
             }
             Ok(Ok(Step::Read(changes)))
         }
+        Some("export") => match parts {
+            Value::String(format) => crate::export::Format::read(format)
+                .map(|format| Ok(Step::Export(format)))
+                .ok_or_else(|| {
+                    r#"export takes a format: {"export": "csv"} or {"export": "parquet"}."#.into()
+                }),
+            _ => {
+                Err(r#"export takes a format: {"export": "csv"} or {"export": "parquet"}."#.into())
+            }
+        },
+        Some("sql") => match parts {
+            Value::Null | Value::Bool(true) => Ok(Ok(Step::Sql)),
+            Value::Object(fields) if fields.is_empty() => Ok(Ok(Step::Sql)),
+            _ => Err("sql takes nothing: {\"sql\": {}}.".into()),
+        },
         Some(_) => match parts {
             Value::Null | Value::Bool(true) => Ok(Ok(Step::Undo)),
             Value::Object(fields) if fields.is_empty() => Ok(Ok(Step::Undo)),
@@ -2660,7 +2717,7 @@ mod tests {
         );
         assert_eq!(
             error("42"),
-            "Tycho has no command 42. It runs filter, sort, find, pin, unpin, hide, show, jump, clear, group, rows, read, undo, top, nulls, distinct, and duplicates."
+            "Tycho has no command 42. It runs filter, sort, find, pin, unpin, hide, show, jump, clear, group, rows, read, export, sql, undo, top, nulls, distinct, and duplicates."
         );
         assert_eq!(
             error("hide"),
@@ -2677,11 +2734,56 @@ mod tests {
     }
 
     #[test]
-    fn later_verbs_meet_their_goal() {
-        assert!(matches!(
-            parse("export csv"),
-            Parsed::Later { verb: "export", .. }
-        ));
+    fn export_and_sql_are_verbs() {
+        use crate::export::Format;
+
+        let steps = |text: &str, want: Form| match parse(text) {
+            Parsed::Action { steps, form } if form == want => steps,
+            other => panic!("{text:?} read as {other:?}"),
+        };
+        let json = |text: &str| steps(text, Form::Json);
+        let typed = |text: &str| steps(text, Form::Typed);
+
+        assert!(LATER.is_empty());
+        assert_eq!(parse("export csv"), action(Step::Export(Format::Csv)));
+        assert_eq!(
+            parse("EXPORT Parquet"),
+            action(Step::Export(Format::Parquet))
+        );
+        assert_eq!(parse("sql"), action(Step::Sql));
+        assert_eq!(parse("export"), Parsed::Error(EXPORT_FORM.into()));
+        assert_eq!(parse("export xlsx"), Parsed::Error(EXPORT_FORM.into()));
+        assert_eq!(parse("export csv now"), Parsed::Error(EXPORT_FORM.into()));
+        // A format in quotes is a name, not the word.
+        assert_eq!(parse("export \"csv\""), Parsed::Error(EXPORT_FORM.into()));
+        assert_eq!(
+            parse("sql mag"),
+            Parsed::Error("sql takes nothing after it.".into())
+        );
+        // JSON: `{"export": "csv"}`, and `sql` as `undo` is written.
+        assert_eq!(json(r#"{"export": "csv"}"#), typed("export csv"));
+        assert_eq!(json(r#"{"export": "PARQUET"}"#), typed("export parquet"));
+        assert_eq!(json(r#"{"sql": {}}"#), typed("sql"));
+        let form = r#"export takes a format: {"export": "csv"} or {"export": "parquet"}."#;
+        assert_eq!(
+            parse(r#"{"export": {"as": "csv"}}"#),
+            Parsed::Error(form.into())
+        );
+        assert_eq!(parse(r#"{"export": "xlsx"}"#), Parsed::Error(form.into()));
+        assert_eq!(
+            parse(r#"{"sql": {"view": 1}}"#),
+            Parsed::Error("sql takes nothing: {\"sql\": {}}.".into())
+        );
+        // Their words and lines.
+        assert_eq!(Step::Export(Format::Csv).written(), "export csv");
+        assert_eq!(
+            Step::Export(Format::Parquet).words(),
+            "Save the view as a Parquet file"
+        );
+        assert_eq!(Step::Sql.written(), "sql");
+        // A column named for a verb is written in quotes.
+        assert_eq!(quote("export"), "\"export\"");
+        assert_eq!(quote("sql"), "\"sql\"");
         assert_eq!(parse("open other.csv"), Parsed::Open);
     }
 
@@ -2977,14 +3079,11 @@ mod tests {
             error(r#"{"pin": {"column": "a"}, "unpin": {"column": "b"}}"#),
             "a step is an object with one verb."
         );
-        assert_eq!(
-            parse(r#"{"actions": [{"pin": {"column": "a"}}, {"export": {"as": "csv"}}]}"#),
-            Parsed::Later {
-                verb: "export",
-                goal: "export",
-                step: Some(1)
-            }
-        );
+        // An export among other steps reads; the plan refuses it.
+        assert!(matches!(
+            parse(r#"{"actions": [{"pin": {"column": "a"}}, {"export": "csv"}]}"#),
+            Parsed::Action { ref steps, .. } if steps.len() == 2
+        ));
     }
 
     fn typed(text: &str) -> Step {

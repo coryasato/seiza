@@ -5,6 +5,7 @@ pub mod command;
 pub mod csv;
 pub mod dataset;
 pub mod engine;
+pub mod export;
 pub mod files;
 pub mod filter;
 pub mod find;

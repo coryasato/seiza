@@ -3072,6 +3072,9 @@ impl Workbench {
                 sniffed: load.reading.sniffed.clone(),
                 stopped: matches!(load.state, IngestState::Stopped(_)),
             }),
+            // The view's name, its rows, and the estimates come with the
+            // export's task.
+            export: Default::default(),
         })
     }
 
@@ -3350,6 +3353,44 @@ impl Workbench {
     ) -> bool {
         use crate::log::Reply;
 
+        // `export` and `sql` run on a line of their own and change nothing
+        // of the view: `sql` answers with the view's SQL in the log.
+        if let Some(export) = plan.export {
+            use crate::command::plan::Exporting;
+            use crate::log::Reply;
+
+            let step = &plan.steps[0];
+            let (line, words) = (step.line.clone(), step.words.clone());
+            match export {
+                Exporting::Sql => match self.view_sql(cx) {
+                    Ok(sql) => {
+                        self.log
+                            .note(Some(line), words, Reply::Answer(sql.clone()), origin, at);
+                        self.say("answer", sql, Vec::new(), false, cx);
+                    }
+                    Err(why) => {
+                        let refusal = crate::command::Refusal {
+                            step: None,
+                            written: line.clone(),
+                            why: format!(
+                                "Couldn't write the view as SQL. {}",
+                                crate::command::plan::sentence(&why)
+                            ),
+                            error: false,
+                        };
+                        self.refused(line, words, &refusal, origin, at, cx);
+                    }
+                },
+                // The file's write is the export's task, built with it.
+                Exporting::File(_) => {
+                    let answer = crate::command::plan::later("export", "export's task", None);
+                    self.log
+                        .note(Some(line), words, Reply::Answer(answer.clone()), origin, at);
+                    self.say("later", answer, Vec::new(), false, cx);
+                }
+            }
+            return true;
+        }
         if let Some(ask) = plan.ask.clone() {
             let step = &plan.steps[0];
             self.ask(ask, step.line.clone(), step.words.clone(), origin, at, cx);

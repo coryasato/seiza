@@ -103,6 +103,14 @@ summary-check: data-deps
 read-check: data-deps
     cd {{root}} && node {{app_dir}}/data/read-check.ts
 
+# An export on native DuckDB: each view the crate writes (its `COPY` and its
+# SQL text, `crate/src/export/check.rs`, run by data/export-check.ts) over
+# the sample and the test files, each file read back against the view's rows,
+# the copied SQL against the same rows, and the estimates against the sizes
+# written. Needs data/gcat.parquet (`just tycho data`).
+export-check: data-deps
+    cd {{root}} && node {{app_dir}}/data/export-check.ts
+
 # Install drop-files' dependencies (native DuckDB, tens of MB).
 data-deps:
     npm install --prefix {{app_dir}}/data --no-audit --no-fund --silent

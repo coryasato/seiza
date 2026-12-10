@@ -337,6 +337,34 @@ impl Workbench {
         Some((parked.table.clone(), &mut parked.view))
     }
 
+    /// The shown view as SQL text over the file by its name
+    /// (`crate::export::as_sql`): a CSV read with its options and the
+    /// types Tycho ended with. Why not, as a sentence. Refused for a CSV
+    /// whose read stopped part way: SQL over the whole file would read
+    /// rows the view doesn't hold, or the bytes that stopped it.
+    pub(super) fn view_sql(&self, cx: &App) -> Result<String, String> {
+        use crate::export::{FileRead, as_sql};
+
+        const NO_FILE: &str = "No file is open.";
+        let Load::Open { view, csv, .. } = &self.load else {
+            return Err(NO_FILE.into());
+        };
+        let (_, own) = self.file_parts(cx).ok_or(NO_FILE)?;
+        let read = match csv {
+            Some(load) if matches!(load.state, super::IngestState::Stopped(_)) => {
+                return Err(
+                    "Tycho read only part of this CSV, so SQL over the whole file wouldn't give the view's rows."
+                        .into(),
+                );
+            }
+            Some(load) => FileRead::Csv {
+                options: load.reading.read_options(own.columns(), true),
+            },
+            None => FileRead::Parquet,
+        };
+        as_sql(view, own.columns(), &read).map_err(|why| why.0)
+    }
+
     /// The file's source and its own view (All rows', its filters and sort
     /// aside): what a new view of the file's rows starts from.
     pub(super) fn file_parts(&self, cx: &App) -> Option<(crate::table::Source, Controller)> {

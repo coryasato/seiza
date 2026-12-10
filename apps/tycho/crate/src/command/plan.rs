@@ -38,6 +38,54 @@ pub struct Catalog {
     /// How the open CSV is read, for `read`: none for a file that isn't
     /// one.
     pub reading: Option<ReadFacts>,
+    /// What `export` says of the file it saves.
+    pub export: ExportFacts,
+}
+
+/// What `export` is checked against and says, of the view in front: its
+/// name, its rows, and each format's estimate where they're known yet
+/// (`crate::export`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExportFacts {
+    /// The view's name, the file's after its stem; empty for none known.
+    pub view: String,
+    /// The rows in view; none while they're counted.
+    pub rows: Option<u64>,
+    pub csv: Option<crate::export::Estimate>,
+    pub parquet: Option<crate::export::Estimate>,
+    /// Why it can't be saved now, if so (DuckDB restarting).
+    pub refused: Option<String>,
+}
+
+impl ExportFacts {
+    /// The file `format` saves, as the bar's preview says it: "Saves
+    /// gcat-all-rows.csv · 29,118 rows · about 8 MB", each part said once
+    /// it's known.
+    pub fn saves(&self, view: &Controller, format: crate::export::Format) -> String {
+        let name = crate::export::file_name(&view.source().name, &self.view, format);
+        let mut words = format!("Saves {name}");
+        if let Some(rows) = self.rows {
+            let s = if rows == 1 { "" } else { "s" };
+            words.push_str(&format!(" · {} row{s}", format_count(rows)));
+        }
+        let estimate = match format {
+            crate::export::Format::Csv => self.csv,
+            crate::export::Format::Parquet => self.parquet,
+        };
+        if let Some(about) = estimate.and_then(crate::export::Estimate::words) {
+            words.push_str(&format!(" · {about}"));
+        }
+        words
+    }
+}
+
+/// What an action's export does, once checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exporting {
+    /// The view saved as a file of the format.
+    File(crate::export::Format),
+    /// The view's SQL, answered in the log.
+    Sql,
 }
 
 /// What `read` is checked against, of the open CSV's reading
@@ -98,6 +146,9 @@ pub struct Plan {
     /// A `read` step's corrections, the whole reading after it: the file
     /// is read again with them (the view's source holds them too).
     pub reads: Option<Corrections>,
+    /// An `export` or `sql` step: on a line of its own, so the action's
+    /// one step, changing nothing of the view.
+    pub export: Option<Exporting>,
     pub steps: Vec<Checked>,
 }
 
@@ -169,6 +220,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
     let mut ask = None;
     let mut opens = None;
     let mut reads = None;
+    let mut export = None;
     let mut checked = Vec::with_capacity(steps.len());
     let several = steps.len() > 1;
     for (index, step) in steps.iter().enumerate() {
@@ -949,6 +1001,43 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 view.set_read(after.clone());
                 reads = Some(after);
             }
+            Step::Export(_) if several => {
+                return Err(refuse(EXPORT_ALONE.into(), true));
+            }
+            Step::Sql if several => {
+                return Err(refuse(
+                    "sql runs on its own, not in an action of several: its answer goes in the log."
+                        .into(),
+                    true,
+                ));
+            }
+            Step::Export(format) => {
+                if let Some(why) = &catalog.export.refused {
+                    return Err(refuse(why.clone(), false));
+                }
+                if let Some(why) = catalog.waiting() {
+                    return Err(refuse(why, false));
+                }
+                checked.push(Checked {
+                    line: step.written(),
+                    words: catalog.export.saves(&view, *format),
+                    json: serde_json::json!({ "export": format.as_str() }),
+                    pins: None,
+                });
+                export = Some(Exporting::File(*format));
+            }
+            Step::Sql => {
+                if let Some(why) = catalog.waiting() {
+                    return Err(refuse(why, false));
+                }
+                checked.push(Checked {
+                    line: "sql".into(),
+                    words: super::SQL_WORDS.into(),
+                    json: serde_json::json!({ "sql": {} }),
+                    pins: None,
+                });
+                export = Some(Exporting::Sql);
+            }
             Step::Undo if several => {
                 return Err(refuse(
                     "undo runs on its own, not in an action of several.".into(),
@@ -972,9 +1061,15 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
         ask,
         opens,
         reads,
+        export,
         steps: checked,
     })
 }
+
+/// Why an action of several doesn't save a file (`docs/DECISIONS.md`,
+/// "Scope", 2026-11-21 and 2026-12-09): an export never rides along.
+pub const EXPORT_ALONE: &str =
+    "export runs on a line of its own: send it alone, and the rest before it.";
 
 /// A `read`'s changes, each with the file's name for its column (none for a
 /// setting).
@@ -1153,7 +1248,7 @@ fn loading() -> String {
 }
 
 /// `text` as a sentence: its first letter capital, a period after it.
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     let text = text.trim_end_matches('.');
     let mut chars = text.chars();
     match chars.next() {
@@ -1463,6 +1558,7 @@ mod tests {
             spans: Default::default(),
             building: None,
             reading: None,
+            export: Default::default(),
         }
     }
 
@@ -1471,6 +1567,88 @@ mod tests {
             Parsed::Action { steps, .. } => plan(&steps, catalog),
             other => panic!("{text:?} read as {other:?}"),
         }
+    }
+
+    #[test]
+    fn export_and_sql_run_on_a_line_of_their_own() {
+        use crate::export::{Estimate, Format};
+
+        let mut catalog = catalog(false);
+        // What it says grows as the facts come in.
+        let plan = run("export csv", &catalog).unwrap();
+        assert_eq!(plan.export, Some(Exporting::File(Format::Csv)));
+        assert!(!plan.changed);
+        assert_eq!(plan.steps[0].words, "Saves quakes.csv");
+        assert_eq!(plan.steps[0].line, "export csv");
+        assert_eq!(plan.steps[0].json, serde_json::json!({ "export": "csv" }));
+        catalog.export = ExportFacts {
+            view: "All rows".into(),
+            rows: Some(29_118),
+            csv: Some(Estimate::Bytes(8_100_000)),
+            parquet: Some(Estimate::Unknown { csv: 8_100_000 }),
+            refused: None,
+        };
+        let csv = run("export csv", &catalog).unwrap();
+        assert_eq!(
+            csv.steps[0].words,
+            "Saves quakes-all-rows.csv · 29,118 rows · about 8.1 MB"
+        );
+        // No size for a Parquet file with nothing to go by.
+        let parquet = run(r#"{"export": "parquet"}"#, &catalog).unwrap();
+        assert_eq!(
+            parquet.steps[0].words,
+            "Saves quakes-all-rows.parquet · 29,118 rows"
+        );
+        assert_eq!(parquet.export, Some(Exporting::File(Format::Parquet)));
+        // One row.
+        catalog.export.rows = Some(1);
+        assert!(
+            run("export csv", &catalog).unwrap().steps[0]
+                .words
+                .contains(" · 1 row ·")
+        );
+        // `sql` answers in the log.
+        let sql = run("sql", &catalog).unwrap();
+        assert_eq!(sql.export, Some(Exporting::Sql));
+        assert_eq!(sql.steps[0].json, serde_json::json!({ "sql": {} }));
+        // Never a step of an action of several.
+        let refused = run(
+            r#"{"actions": [{"pin": {"column": "mag"}}, {"export": "csv"}]}"#,
+            &catalog,
+        )
+        .unwrap_err();
+        assert_eq!(refused.step, Some((1, 2)));
+        assert_eq!(refused.why, EXPORT_ALONE);
+        assert_eq!(
+            refused.to_string(),
+            format!("Step 2 of 2, export csv: {EXPORT_ALONE} Nothing ran.")
+        );
+        assert!(
+            run(
+                r#"{"actions": [{"sql": {}}, {"pin": {"column": "mag"}}]}"#,
+                &catalog
+            )
+            .is_err()
+        );
+        // A CSV loading, a view whose rows aren't made, DuckDB restarting.
+        assert_eq!(
+            run("export csv", &super::tests::catalog(true))
+                .unwrap_err()
+                .why,
+            loading()
+        );
+        assert!(run("sql", &super::tests::catalog(true)).is_err());
+        let mut building = catalog.clone();
+        building.building = Some("The groups are still being read.".into());
+        assert_eq!(
+            run("export parquet", &building).unwrap_err().why,
+            "The groups are still being read."
+        );
+        let mut down = catalog.clone();
+        down.export.refused = Some("DuckDB is restarting: export once it's back.".into());
+        let why = run("export csv", &down).unwrap_err();
+        assert!(!why.error);
+        assert_eq!(why.why, "DuckDB is restarting: export once it's back.");
     }
 
     /// A grouped view of `catalog`'s file by `group`.
@@ -2270,6 +2448,7 @@ mod tests {
             spans: Default::default(),
             building: None,
             reading: None,
+            export: Default::default(),
         };
         let refusal = run("top launch 2", &catalog).unwrap_err();
         assert_eq!(

@@ -1832,6 +1832,7 @@ mod tests {
             spans: Default::default(),
             building: None,
             reading: None,
+            export: Default::default(),
         };
         plan(&steps, &catalog)
             .unwrap_or_else(|why| panic!("{line}: {why:?}"))

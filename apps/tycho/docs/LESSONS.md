@@ -1209,3 +1209,13 @@ No results note: Tycho records no measurements. Evidence under B1 to B3 in `PLAN
 - **The bytes read out stay the page's.** `read_file` could have answered a `Vec<u8>`, as a query's result does; up to 100 MB copied into the app's wasm memory would have stayed there for the session. It answers the `Uint8Array`, to be handed to the save as it is.
 - **The review's one "important" finding was wrong, and so was the fix for it.** It held that a name with `[`, `]`, or `?` would be missed by the look-up, a glob. Escaping them as `?` made the new case fail in three browsers: DuckDB-Wasm's file system knows `*` alone, so those characters were themselves all along and `?` matched nothing. The first code was right; the case that shows it stays.
 - **The check needed a profile on disk, as the bench did.** Playwright's WebKit context has no storage, so the lockdown's first run a browser is on a persistent profile now and leaves a temp directory each.
+
+## M27 part C: the export in the crate (2026-12-09)
+
+No results note: Tycho records no measurements. Evidence under C1 to C4 in `PLAN.md` until the milestone closes; what it settled, in `docs/DECISIONS.md`, "Scope", 2026-12-09.
+
+- **The export's SQL was mostly SQL already written.** The view's rows in order were the engine's (a call of four lines over what a page reads), a grouping's aggregates `group.rs`'s, a filter's condition the controller's, a CSV's options the reading's. What `export.rs` writes of its own is the projection, the `COPY`'s options, and the order of a grouped view's ties.
+- **Two decisions that read as a conflict were one behavior.** "A pasted action shows the export step marked as left out" (2026-11-21) and "a line with another step is refused" (2026-12-09): the plan's refusal names the step and why, so the preview marks it and nothing runs.
+- **The term check read a spreadsheet's cell as a milestone.** `=SUM(A1:A2)` in the check's odd values failed `check-terms`. Test data can trip the repo's own rules about words.
+- **The check passed on its first run, so it was shown failing.** The `COPY` with its columns reversed failed 62 of its assertions; then it was trusted.
+

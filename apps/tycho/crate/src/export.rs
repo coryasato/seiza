@@ -1,0 +1,645 @@
+//! An export: the view in front written as a file, CSV or Parquet, and the
+//! same view as SQL text to run in another tool (`docs/DECISIONS.md`,
+//! "Scope", 2026-12-09). Pure: no GPUI, no engine; the workbench runs what
+//! it writes.
+//!
+//! - **The file** is one `COPY` of what the view already built
+//!   ([`copy_sql`]), its rows read as a page reads them
+//!   (`seiza_duckdb::view::ViewRows::whole_sql`: the source, a filter's
+//!   rows, a sort's copy, or a grouping's stored table) and its columns
+//!   those drawn, in the order drawn, under the names the table heads
+//!   them ([`columns`]): hidden ones left out, the row number never, a
+//!   pivot's spread columns by their headers. A grouping's stored table
+//!   holds a period key as its date and `share` as a number, and no
+//!   totals row, so the file does too. The CSV is DuckDB's own form (its
+//!   byte-order mark is the save's, never the `COPY`'s); Parquet is zstd.
+//!   Written to a file of the browser's storage registered under its
+//!   name, it needs `USE_TMP_FILE false` (the engine's gotchas).
+//! - **Its name** ([`file_name`]): the file's stem and the view's name.
+//! - **Its size, estimated** before the write, reading no more than a page
+//!   of rows ([`Estimate`]): a CSV's from the text of the view's first
+//!   [`SAMPLE_ROWS`] rows, read as a page reads them ([`csv_sample_sql`]), a Parquet file's from the
+//!   source's footer ([`footer_sql`]), and none for a Parquet file from
+//!   anything else; said "about", to two figures ([`about`]).
+//! - **Whether it fits** ([`room`]): the estimate against the storage's
+//!   free room, or, in a window with no storage, against [`MEMORY_CAP`].
+//! - **The view as SQL** ([`as_sql`]): one `SELECT` over the file by its
+//!   name, in DuckDB's dialect.
+
+use seiza_duckdb::sql::{ColumnInfo, added, quote_identifier, string_literal};
+use serde::{Deserialize, Serialize};
+
+use crate::filter::Direction;
+use crate::profile::Scan;
+use crate::view::{Controller, Of};
+
+/// A file's format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Csv,
+    Parquet,
+}
+
+impl Format {
+    /// As a command writes it, and the file's extension.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Format::Csv => "csv",
+            Format::Parquet => "parquet",
+        }
+    }
+
+    pub fn read(word: &str) -> Option<Self> {
+        match word.to_ascii_lowercase().as_str() {
+            "csv" => Some(Format::Csv),
+            "parquet" => Some(Format::Parquet),
+            _ => None,
+        }
+    }
+
+    /// `COPY`'s options for it: DuckDB's defaults for a CSV (a comma, a
+    /// header, quotes where needed, `\n`), zstd with DuckDB's row groups
+    /// for Parquet.
+    fn options(self) -> &'static str {
+        match self {
+            Format::Csv => "FORMAT csv",
+            Format::Parquet => "FORMAT parquet, COMPRESSION zstd",
+        }
+    }
+}
+
+/// Where a `COPY` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// A file of the browser's storage the page made and registered under
+    /// the name: `USE_TMP_FILE false`, or the `COPY` writes a buffer in
+    /// the heap and leaves the file empty.
+    Storage,
+    /// DuckDB's own file system, read out whole after (a window with no
+    /// storage).
+    Memory,
+}
+
+/// The view's columns as the file holds them, in the order drawn, hidden
+/// ones left out: each its table's SQL name and the name the table heads
+/// it with (a pivot's spread columns, `c0`, `c1`, …, by their labels).
+pub fn columns(view: &Controller) -> Vec<(String, String)> {
+    let sql = view.sql_columns();
+    view.order()
+        .iter()
+        .filter(|&&index| !view.is_hidden(index))
+        .map(|&index| (sql[index].name.clone(), view.columns()[index].name.clone()))
+        .collect()
+}
+
+/// `columns` read from `rows`, each under its header: the select list
+/// every export writes.
+fn select_list(columns: &[(String, String)]) -> String {
+    if columns.is_empty() {
+        // DuckDB refuses a `SELECT` of nothing; a view always shows a
+        // column (the controller hides no last one), so this is a guard.
+        return "*".into();
+    }
+    columns
+        .iter()
+        .map(|(sql, label)| {
+            if sql == label {
+                quote_identifier(sql)
+            } else {
+                format!("{} AS {}", quote_identifier(sql), quote_identifier(label))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The `SELECT` of the view's rows as the file holds them: `whole`, the
+/// view's rows in its order (`ViewRows::whole_sql`), its `columns`
+/// ([`columns`]). No `ORDER BY`: DuckDB keeps `whole`'s order.
+pub fn rows_sql(whole: &str, columns: &[(String, String)]) -> String {
+    format!("SELECT {} FROM ({whole})", select_list(columns))
+}
+
+/// The `COPY` that writes the view: [`rows_sql`] to `path` as `format`.
+pub fn copy_sql(
+    whole: &str,
+    columns: &[(String, String)],
+    format: Format,
+    path: &str,
+    target: Target,
+) -> String {
+    let tmp = match target {
+        Target::Storage => ", USE_TMP_FILE false",
+        Target::Memory => "",
+    };
+    format!(
+        "COPY ({}) TO {} ({}{tmp})",
+        rows_sql(whole, columns),
+        string_literal(path),
+        format.options()
+    )
+}
+
+/// The most characters of a file's name, its extension included.
+pub const NAME_MOST: usize = 120;
+
+/// The file's name: the stem of the file's name and the view's name, in
+/// lower case, what a file name can't hold (a path's separators, a
+/// reserved character, a control, a space) made `-`, runs of `-`
+/// collapsed and none at either end, cut at [`NAME_MOST`] characters with
+/// the extension. `gcat.parquet`'s "All rows" as CSV is
+/// `gcat-all-rows.csv`.
+pub fn file_name(file: &str, view: &str, format: Format) -> String {
+    let stem = match file.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => file,
+    };
+    let mut name = String::new();
+    for c in format!("{stem} {view}")
+        .chars()
+        .flat_map(char::to_lowercase)
+    {
+        let kept = !(c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '-'
+            ));
+        if kept {
+            name.push(c);
+        } else if !name.is_empty() && !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    // A name of dots alone is no name to a file system.
+    let mut name = name.trim_matches(['-', '.']).to_owned();
+    if name.is_empty() {
+        name = "export".into();
+    }
+    let extension = format!(".{}", format.as_str());
+    let room = NAME_MOST - extension.chars().count();
+    if name.chars().count() > room {
+        name = name.chars().take(room).collect::<String>();
+        name = name.trim_end_matches(['-', '.']).to_owned();
+    }
+    name + &extension
+}
+
+/// The rows a CSV's estimate reads the text of: two DuckDB vectors.
+pub const SAMPLE_ROWS: u64 = 2048;
+
+/// The text of the view's first [`SAMPLE_ROWS`] rows, as a CSV writes
+/// them: their count (`n`) and their bytes (`bytes`), each field's text,
+/// two quotes where one is needed (a delimiter, a quote, a line end, an
+/// empty string), a quote inside doubled, a comma between, and a line
+/// end. Read by [`Sample::read`].
+///
+/// `first` is those rows as a page reads them
+/// (`ViewRows::range_rows(0..SAMPLE_ROWS)`, a filter's through its
+/// index's bounds), so the sample reads a page's worth, a few
+/// milliseconds. Never `whole_sql`: under a filter that keeps fewer rows
+/// than the sample, its `CASE` runs over every row of the file before the
+/// `LIMIT` is met. The `LIMIT` here is a guard. Any relation of the
+/// view's rows in its order gives the same answer, which is how the
+/// native check runs it.
+pub fn csv_sample_sql(first: &str, columns: &[(String, String)]) -> String {
+    let fields: Vec<String> = columns
+        .iter()
+        .map(|(sql, _)| {
+            let text = format!("CAST({} AS VARCHAR)", quote_identifier(sql));
+            format!(
+                "coalesce(strlen({text}) + CASE WHEN {text} = '' OR regexp_matches({text}, '[,\"\\n\\r]') \
+                 THEN 2 + strlen({text}) - strlen(replace({text}, '\"', '')) ELSE 0 END, 0)"
+            )
+        })
+        .collect();
+    let row = if fields.is_empty() {
+        "0".to_owned()
+    } else {
+        added(&fields)
+    };
+    let separators = columns.len().max(1);
+    format!(
+        "SELECT count(*)::BIGINT AS n, coalesce(sum({row} + {separators}), 0)::BIGINT AS bytes \
+         FROM (SELECT * FROM ({first}) LIMIT {SAMPLE_ROWS})"
+    )
+}
+
+/// A CSV header's bytes: the names, each quoted where DuckDB would, a
+/// comma between, and a line end.
+pub fn header_bytes(columns: &[(String, String)]) -> u64 {
+    let names: u64 = columns
+        .iter()
+        .map(|(_, label)| {
+            let quoted = label.is_empty() || label.contains([',', '"', '\n', '\r']);
+            let quotes = label.matches('"').count();
+            (label.len() + quotes + if quoted { 2 } else { 0 }) as u64
+        })
+        .sum();
+    names + columns.len().max(1) as u64
+}
+
+/// What [`csv_sample_sql`] answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sample {
+    pub rows: u64,
+    pub bytes: u64,
+}
+
+impl Sample {
+    pub fn read(result: &seiza_duckdb::arrow::QueryResult) -> Result<Self, String> {
+        use seiza_duckdb::arrow::Value;
+        use seiza_duckdb::sql::column;
+
+        let read = |name: &str| -> Result<u64, String> {
+            match result.value(0, column(result, name)?) {
+                Some(Value::Int(n)) => u64::try_from(n).map_err(|_| format!("{name} below 0")),
+                Some(Value::UInt(n)) => Ok(n),
+                _ => Err(format!("no {name}")),
+            }
+        };
+        Ok(Self {
+            rows: read("n")?,
+            bytes: read("bytes")?,
+        })
+    }
+
+    /// The CSV of `rows` rows with a header of `header` bytes: the
+    /// sample's bytes a row for every row, the header alone for none.
+    pub fn csv_bytes(self, header: u64, rows: u64) -> u64 {
+        if self.rows == 0 {
+            return header;
+        }
+        header + (self.bytes as f64 / self.rows as f64 * rows as f64).round() as u64
+    }
+}
+
+/// The footer of Parquet file `name`, grouped by column in one read (never
+/// an arm a column: `docs/DECISIONS.md`, "Engine and bridge",
+/// 2026-12-09): each column's path (`name`) and its compressed bytes in
+/// every row group (`bytes`). Read by [`Footer::read`].
+pub fn footer_sql(name: &str) -> String {
+    format!(
+        "SELECT path_in_schema AS name, sum(total_compressed_size)::BIGINT AS bytes \
+         FROM parquet_metadata({}) GROUP BY path_in_schema",
+        string_literal(name)
+    )
+}
+
+/// What [`footer_sql`] answered: each column's compressed bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Footer(pub Vec<(String, u64)>);
+
+impl Footer {
+    pub fn read(result: &seiza_duckdb::arrow::QueryResult) -> Result<Self, String> {
+        use seiza_duckdb::arrow::Value;
+        use seiza_duckdb::sql::column;
+
+        let (name, bytes) = (column(result, "name")?, column(result, "bytes")?);
+        (0..result.num_rows())
+            .map(|row| {
+                let path = match result.value(row, name) {
+                    Some(Value::Str(path)) => path.to_owned(),
+                    _ => return Err("a column with no path".to_owned()),
+                };
+                let size = match result.value(row, bytes) {
+                    Some(Value::Int(n)) => u64::try_from(n).unwrap_or(0),
+                    Some(Value::UInt(n)) => n,
+                    _ => 0,
+                };
+                Ok((path, size))
+            })
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    /// The Parquet file of `rows` of the source's `source_rows`, its
+    /// columns `kept` of the file's `names` (its top-level columns): the
+    /// kept columns' compressed bytes by the share of rows. A nested
+    /// column is the sum of its leaves, each path its names joined by
+    /// `, ` (`a, b` under `a`). A path that is itself a column's name is
+    /// that column's, and a leaf is the longest name it starts with, so a
+    /// column named `a, b` or `a.b` is never counted under `a`.
+    pub fn parquet_bytes(&self, kept: &[&str], names: &[&str], rows: u64, source_rows: u64) -> u64 {
+        fn owner<'a>(path: &'a str, names: &[&'a str]) -> Option<&'a str> {
+            if names.contains(&path) {
+                return Some(path);
+            }
+            names
+                .iter()
+                .copied()
+                .filter(|name| {
+                    path.strip_prefix(name)
+                        .is_some_and(|rest| rest.starts_with(", "))
+                })
+                .max_by_key(|name| name.len())
+        }
+        let bytes: u64 = self
+            .0
+            .iter()
+            .filter(|(path, _)| owner(path, names).is_some_and(|name| kept.contains(&name)))
+            .map(|(_, bytes)| bytes)
+            .sum();
+        if source_rows == 0 {
+            return 0;
+        }
+        (bytes as f64 * rows as f64 / source_rows as f64).round() as u64
+    }
+}
+
+/// An export's estimated size, before its write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Estimate {
+    /// Its bytes, about.
+    Bytes(u64),
+    /// None to go by: a Parquet file from a CSV, or from a grouped view's
+    /// table (`docs/DECISIONS.md`, "Scope", 2026-12-09). The CSV's
+    /// estimate of the same view is what it's judged on, and its bar's
+    /// whole is that over [`UNKNOWN_SHARE`].
+    Unknown { csv: u64 },
+}
+
+/// A Parquet file's bar, where its size isn't known: its whole the CSV's
+/// estimate over this.
+pub const UNKNOWN_SHARE: u64 = 5;
+
+impl Estimate {
+    /// The bytes it's judged on for room and the cap: the CSV's where a
+    /// Parquet file's isn't known (always the larger).
+    pub fn judged(self) -> u64 {
+        match self {
+            Estimate::Bytes(bytes) | Estimate::Unknown { csv: bytes } => bytes,
+        }
+    }
+
+    /// The bar's whole.
+    pub fn bar(self) -> u64 {
+        match self {
+            Estimate::Bytes(bytes) => bytes,
+            Estimate::Unknown { csv } => csv / UNKNOWN_SHARE,
+        }
+    }
+
+    /// Its size in words, "about 8.1 MB"; none where it isn't known.
+    pub fn words(self) -> Option<String> {
+        match self {
+            Estimate::Bytes(bytes) => Some(about(bytes)),
+            Estimate::Unknown { .. } => None,
+        }
+    }
+}
+
+/// `bytes` in decimal units to two figures: `8.1 MB`, `480 MB`, `1.2 GB`,
+/// a size under a kilobyte in bytes.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["kB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    value /= 1000.0;
+    // Two figures, rounded: a value that rounds to 1,000 moves up.
+    while round_two(value) >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    let value = round_two(value);
+    if value < 10.0 {
+        let text = format!("{value:.1}");
+        format!("{} {}", text.trim_end_matches(".0"), UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
+}
+
+/// `value` (at least 1) to two significant figures.
+fn round_two(value: f64) -> f64 {
+    if value <= 0.0 {
+        return 0.0;
+    }
+    let scale = 10f64.powi(1 - value.log10().floor() as i32);
+    (value * scale).round() / scale
+}
+
+/// An estimate's size: "about 8.1 MB".
+pub fn about(bytes: u64) -> String {
+    format!("about {}", size(bytes))
+}
+
+/// The most rows a spreadsheet opens (Excel's and others' sheet).
+pub const SPREADSHEET_ROWS: u64 = 1_048_576;
+
+/// A CSV's line on a spreadsheet: whether one opens all `rows` rows (the
+/// header is a row too).
+pub fn spreadsheet_line(rows: u64) -> &'static str {
+    if rows < SPREADSHEET_ROWS {
+        "A spreadsheet opens it"
+    } else {
+        "More rows than a spreadsheet opens"
+    }
+}
+
+/// The largest file built in DuckDB's memory, in a window with no
+/// storage: 95 MB of CSV took the worker's heap from 120 to 805 MiB
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-09).
+pub const MEMORY_CAP: u64 = 100_000_000;
+
+/// Where the browser keeps an export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Storage {
+    /// The origin's storage, with `free` bytes left (`navigator.storage
+    /// .estimate()`: quota less usage) and a kept copy of `kept` bytes,
+    /// which the export removes first.
+    Room { free: u64, kept: u64 },
+    /// A private window of Firefox or Safari: none.
+    None,
+}
+
+/// Whether an export fits, judged on its estimate before the write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    Fits,
+    /// Not in the storage's room: what it needs and what's free.
+    NoRoom {
+        needs: u64,
+        free: u64,
+    },
+    /// Over [`MEMORY_CAP`], in a window with no storage.
+    OverCap {
+        needs: u64,
+    },
+}
+
+/// Whether `estimate` fits `storage`: the bytes it's judged on against the
+/// room free, a kept copy counted as free; with no storage, against
+/// [`MEMORY_CAP`]. The copy to a picked file needs no more room.
+pub fn room(estimate: Estimate, storage: Storage) -> Room {
+    let needs = estimate.judged();
+    match storage {
+        Storage::Room { free, kept } => {
+            let free = free.saturating_add(kept);
+            if needs > free {
+                Room::NoRoom { needs, free }
+            } else {
+                Room::Fits
+            }
+        }
+        Storage::None if needs > MEMORY_CAP => Room::OverCap { needs },
+        Storage::None => Room::Fits,
+    }
+}
+
+impl Room {
+    /// Why it's refused, in the item's line and the panel; none if it
+    /// fits.
+    pub fn refusal(self) -> Option<String> {
+        match self {
+            Room::Fits => None,
+            Room::NoRoom { needs, free } => Some(format!(
+                "Needs {} and the browser's storage has {} free",
+                about(needs),
+                size(free)
+            )),
+            Room::OverCap { needs } => Some(format!(
+                "A private window keeps no files, and a file built in memory is kept under {}: this one is {}",
+                size(MEMORY_CAP),
+                about(needs)
+            )),
+        }
+    }
+}
+
+/// How the file a view is of is read, by its name, in [`as_sql`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum FileRead {
+    /// A Parquet file.
+    Parquet,
+    /// A CSV, with `read_csv`'s options as Tycho ended with them: its
+    /// dialect, the visitor's corrections, and each column's type
+    /// (`crate::read::Reading::read_options` over the file's columns now).
+    Csv { options: String },
+}
+
+/// The relation's name in [`as_sql`]'s text, where an `ORDER BY` term
+/// must read through it.
+const VIEW: &str = "v";
+
+/// Why a view isn't written as SQL text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unwritten(pub String);
+
+impl std::fmt::Display for Unwritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The view as one `SELECT` in DuckDB's dialect, over the file by its own
+/// name (`view.source().name`), read as `read`; `file` the file's columns
+/// (what a grouping reads). The columns as drawn, under their headers;
+/// the filters as the view's own SQL writes them; a grouping as the
+/// aggregates Tycho runs (a pivot's spread columns one `FILTER` each, cap
+/// and "Other" included), then its view's filters; the sort, NULLs last.
+/// Ties under a sort of a file's rows come in no promised order. Refused,
+/// with the reason, for a view it can't express.
+pub fn as_sql(
+    view: &Controller,
+    file: &[ColumnInfo],
+    read: &FileRead,
+) -> Result<String, Unwritten> {
+    let name = &view.source().name;
+    let from = match read {
+        FileRead::Parquet => format!("read_parquet({})", string_literal(name)),
+        FileRead::Csv { options } => format!("read_csv({}, {options})", string_literal(name)),
+    };
+    let rows = view.source().rows;
+    let scan = || match read {
+        FileRead::Parquet => Scan::parquet(name, rows),
+        FileRead::Csv { .. } => Scan::relation(&format!("SELECT * FROM {from}"), rows),
+    };
+    let refused = |why: String| Unwritten(why);
+    let own = view.where_sql().map_err(|why| refused(why.to_string()))?;
+    let (relation, condition, stored_order) = match view.of() {
+        None => (from.clone(), own, None),
+        Some(Of::AllRows { grouping, filters }) => {
+            let groups = grouping
+                .all_rows_sql(scan(), view.columns(), filters)
+                .map_err(|why| refused(why.to_string()))?;
+            let condition = match own {
+                Some(own) => format!("({own}) AND {groups}"),
+                None => groups,
+            };
+            (from.clone(), Some(condition), None)
+        }
+        Some(Of::Grouping(grouping)) => {
+            let sql = grouping
+                .sql(scan(), file)
+                .map_err(|why| refused(why.to_string()))?;
+            // The stored table's own order, which a sort's copy keeps for
+            // its ties: the count most first, then the keys, NULLs last.
+            let sql_columns = view.sql_columns();
+            let keys = grouping.keys.len();
+            let order = std::iter::once((sql_columns[keys].name.clone(), "DESC"))
+                .chain(
+                    sql_columns[..keys]
+                        .iter()
+                        .map(|column| (column.name.clone(), "NULLS LAST")),
+                )
+                .collect::<Vec<_>>();
+            (format!("({sql})"), own, Some(order))
+        }
+    };
+    let columns = columns(view);
+    // Each term its column's SQL name and the rest.
+    let mut order: Vec<(String, &str)> = Vec::new();
+    if let Some((index, direction)) = view.sort() {
+        let column = view.sql_columns()[index].name.clone();
+        let direction = match direction {
+            Direction::Asc => "ASC NULLS LAST",
+            Direction::Desc => "DESC NULLS LAST",
+        };
+        order.push((column, direction));
+    }
+    if let Some(stored) = stored_order {
+        // The stored order breaks the sort's ties; with the sort its own
+        // first term, it's the order alone.
+        for (column, rest) in stored {
+            if !order.iter().any(|(written, _)| *written == column) {
+                order.push((column, rest));
+            }
+        }
+    }
+    // DuckDB binds an `ORDER BY` name to the select list's aliases before
+    // the relation's columns: where a term's name is another column's
+    // header (a pivot's spread value `c1`, or `count`), the relation is
+    // named and the terms read through it.
+    let shadowed = order.iter().any(|(name, _)| {
+        columns
+            .iter()
+            .any(|(sql, label)| label == name && sql != name)
+    });
+    let (relation, through) = if shadowed {
+        (format!("{relation} AS {VIEW}"), format!("{VIEW}."))
+    } else {
+        (relation, String::new())
+    };
+    let mut sql = format!("SELECT {} FROM {relation}", select_list(&columns));
+    if let Some(condition) = condition {
+        sql.push_str(&format!(" WHERE {condition}"));
+    }
+    if !order.is_empty() {
+        let terms: Vec<String> = order
+            .iter()
+            .map(|(column, rest)| format!("{through}{} {rest}", quote_identifier(column)))
+            .collect();
+        sql.push_str(&format!(" ORDER BY {}", terms.join(", ")));
+    }
+    Ok(sql)
+}
+
+#[cfg(test)]
+pub(crate) mod check;
+#[cfg(test)]
+mod tests;

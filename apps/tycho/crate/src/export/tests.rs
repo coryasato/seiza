@@ -1,0 +1,529 @@
+use seiza_duckdb::sql::ColumnInfo;
+
+use super::*;
+use crate::filter::{Filter, Op, Value, Values};
+use crate::group::{Across, Grouping, Key, Period};
+use crate::view::{SourceKind, SourceView};
+
+fn file() -> Vec<ColumnInfo> {
+    vec![
+        ColumnInfo::new("name", "VARCHAR"),
+        ColumnInfo::new("launch_date", "DATE"),
+        ColumnInfo::new("mass_kg", "DOUBLE"),
+        ColumnInfo::new("orbit", "VARCHAR"),
+    ]
+}
+
+fn source(kind: SourceKind, name: &str) -> SourceView {
+    SourceView {
+        kind,
+        name: name.into(),
+        rows: 100,
+        read: None,
+    }
+}
+
+fn eq(column: &str, value: &str) -> Filter {
+    Filter {
+        column: column.into(),
+        period: None,
+        op: Op::Eq,
+        value: Values::One(Value::Text(value.into())),
+    }
+}
+
+fn gt(column: &str, value: i64) -> Filter {
+    Filter {
+        column: column.into(),
+        period: None,
+        op: Op::Gt,
+        value: Values::One(Value::Number(value.into())),
+    }
+}
+
+fn rows_view() -> Controller {
+    Controller::of_file(source(SourceKind::Parquet, "gcat.parquet"), &file())
+}
+
+fn grouped(grouping: Grouping) -> Controller {
+    let columns = grouping.columns(&file()).unwrap();
+    let labels = grouping.labels(&file()).unwrap();
+    Controller::made_of(
+        source(SourceKind::Parquet, "gcat.parquet"),
+        &columns,
+        Of::Grouping(grouping),
+    )
+    .labeled(labels)
+}
+
+fn pivot() -> Grouping {
+    Grouping {
+        across: Some(
+            Across::carried(
+                "orbit",
+                None,
+                vec![
+                    Value::Text("LEO".into()),
+                    Value::Text(String::new()),
+                    Value::Text("name".into()),
+                ],
+            )
+            .unwrap(),
+        ),
+        ..Grouping::new(vec![Key::column("name")], Vec::new(), Vec::<Filter>::new())
+    }
+}
+
+#[test]
+fn the_columns_are_those_drawn_in_their_order_under_their_headers() {
+    let view = rows_view();
+    let mut state = view.view();
+    state.columns[1].hidden = true;
+    let moved = state.columns.remove(3);
+    state.columns.insert(0, moved);
+    let view = Controller::new(&state, &file()).unwrap();
+    let names: Vec<(String, String)> = columns(&view);
+    assert_eq!(
+        names,
+        [("orbit", "orbit"), ("name", "name"), ("mass_kg", "mass_kg")]
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+    );
+    // A pivot's spread columns by their headers: an empty value `""`, a
+    // key's name in quotes, NULL's and "Other"'s by theirs.
+    let pivot = grouped(pivot());
+    let labels: Vec<String> = columns(&pivot)
+        .into_iter()
+        .map(|(_, label)| label)
+        .collect();
+    assert_eq!(
+        labels,
+        ["name", "count", "LEO", "\"\"", "\"name\"", "NULL", "Other"]
+    );
+    let sql: Vec<String> = columns(&pivot).into_iter().map(|(sql, _)| sql).collect();
+    assert_eq!(&sql[2..], ["c0", "c1", "c2", "c3", "c4"]);
+}
+
+#[test]
+fn the_copy_writes_what_the_view_built_and_never_the_row_number() {
+    let columns = vec![
+        ("name".to_owned(), "name".to_owned()),
+        ("c0".to_owned(), "LEO".to_owned()),
+    ];
+    assert_eq!(
+        copy_sql(
+            "SELECT * FROM tycho_view.f1_v2",
+            &columns,
+            Format::Csv,
+            "tycho/w1.csv",
+            Target::Storage
+        ),
+        "COPY (SELECT \"name\", \"c0\" AS \"LEO\" FROM (SELECT * FROM tycho_view.f1_v2)) \
+         TO 'tycho/w1.csv' (FORMAT csv, USE_TMP_FILE false)"
+    );
+    assert_eq!(
+        copy_sql(
+            "W",
+            &columns,
+            Format::Parquet,
+            "tycho/w1.parquet",
+            Target::Memory
+        ),
+        "COPY (SELECT \"name\", \"c0\" AS \"LEO\" FROM (W)) TO 'tycho/w1.parquet' \
+         (FORMAT parquet, COMPRESSION zstd)"
+    );
+    // A name with a quote is quoted, the path a literal.
+    let odd = vec![("it\"s".to_owned(), "it\"s".to_owned())];
+    assert_eq!(
+        copy_sql("W", &odd, Format::Csv, "tycho/it's.csv", Target::Memory),
+        "COPY (SELECT \"it\"\"s\" FROM (W)) TO 'tycho/it''s.csv' (FORMAT csv)"
+    );
+}
+
+#[test]
+fn the_name_is_the_files_stem_and_the_views_name() {
+    assert_eq!(
+        file_name("gcat.parquet", "All rows", Format::Csv),
+        "gcat-all-rows.csv"
+    );
+    assert_eq!(
+        file_name("Support Replies.csv", "owner by year", Format::Parquet),
+        "support-replies-owner-by-year.parquet"
+    );
+    // What a file name can't hold is `-`, runs collapsed, none at the ends.
+    assert_eq!(
+        file_name("a/b\\c.csv", "x: \"y\" <z>|?*", Format::Csv),
+        "a-b-c-x-y-z.csv"
+    );
+    assert_eq!(file_name("--x--.csv", " -- ", Format::Csv), "x.csv");
+    // No stem but an extension, and a dot file.
+    assert_eq!(
+        file_name(".csv", "All rows", Format::Csv),
+        "csv-all-rows.csv"
+    );
+    assert_eq!(file_name("...", "..", Format::Csv), "export.csv");
+    // Letters beyond ASCII kept, in lower case.
+    assert_eq!(
+        file_name("Éclair.csv", "Ünits", Format::Csv),
+        "éclair-ünits.csv"
+    );
+    // Cut at 120 characters, the extension among them, no `-` left at the cut.
+    let long = file_name(&"a".repeat(200), "b", Format::Parquet);
+    assert_eq!(long.chars().count(), NAME_MOST);
+    assert!(long.ends_with("a.parquet"));
+    let cut = file_name(&format!("{}-b", "a".repeat(115)), "c", Format::Csv);
+    assert_eq!(cut, format!("{}.csv", "a".repeat(115)));
+}
+
+#[test]
+fn sizes_are_about_to_two_figures() {
+    assert_eq!(size(0), "0 B");
+    assert_eq!(size(999), "999 B");
+    assert_eq!(size(1_000), "1 kB");
+    assert_eq!(size(8_049_000), "8 MB");
+    assert_eq!(size(8_150_000), "8.2 MB");
+    assert_eq!(size(20_600_000), "21 MB");
+    assert_eq!(size(479_000_000), "480 MB");
+    assert_eq!(size(999_600_000), "1 GB");
+    assert_eq!(size(1_234_000_000), "1.2 GB");
+    assert_eq!(about(8_100_000), "about 8.1 MB");
+}
+
+#[test]
+fn the_spreadsheet_line_turns_at_its_rows() {
+    // The header is a row of the sheet.
+    assert_eq!(
+        spreadsheet_line(SPREADSHEET_ROWS - 1),
+        "A spreadsheet opens it"
+    );
+    assert_eq!(
+        spreadsheet_line(SPREADSHEET_ROWS),
+        "More rows than a spreadsheet opens"
+    );
+}
+
+#[test]
+fn a_csvs_estimate_is_its_samples_bytes_a_row() {
+    let sample = Sample {
+        rows: 2048,
+        bytes: 204_800,
+    };
+    assert_eq!(sample.csv_bytes(40, 29_118), 40 + 2_911_800);
+    // A view with no rows: its header alone.
+    assert_eq!(Sample { rows: 0, bytes: 0 }.csv_bytes(40, 0), 40);
+    // Fewer rows than the sample: those rows.
+    assert_eq!(
+        Sample {
+            rows: 10,
+            bytes: 300
+        }
+        .csv_bytes(5, 10),
+        305
+    );
+}
+
+#[test]
+fn the_sample_reads_two_vectors_of_the_view_as_text() {
+    let columns = vec![
+        ("a".to_owned(), "a".to_owned()),
+        ("b".to_owned(), "B".to_owned()),
+    ];
+    let sql = csv_sample_sql("W", &columns);
+    assert!(
+        sql.ends_with("FROM (SELECT * FROM (W) LIMIT 2048)"),
+        "{sql}"
+    );
+    assert!(sql.contains("CAST(\"a\" AS VARCHAR)") && sql.contains("CAST(\"b\" AS VARCHAR)"));
+    assert!(sql.contains("+ 2), 0)::BIGINT AS bytes"), "{sql}");
+    // The header: names, quotes where DuckDB would, commas, a line end.
+    assert_eq!(header_bytes(&columns), 1 + 1 + 2);
+    let quoted = vec![("x".to_owned(), "a,\"b\"".to_owned())];
+    assert_eq!(header_bytes(&quoted), 5 + 2 + 2 + 1);
+}
+
+#[test]
+fn a_parquet_files_estimate_is_its_kept_columns_by_the_share_of_rows() {
+    assert_eq!(
+        footer_sql("tycho/file-1.parquet"),
+        "SELECT path_in_schema AS name, sum(total_compressed_size)::BIGINT AS bytes \
+         FROM parquet_metadata('tycho/file-1.parquet') GROUP BY path_in_schema"
+    );
+    let footer = Footer(vec![
+        ("name".into(), 600),
+        ("mass_kg".into(), 400),
+        ("orbit".into(), 1000),
+        ("pos, x".into(), 50),
+        ("pos, y".into(), 50),
+        ("position".into(), 7),
+        ("name.first".into(), 30),
+        ("pos, z".into(), 3),
+    ]);
+    // `pos, z` is a column of its own, named so, beside `pos`'s leaves.
+    let names = [
+        "name",
+        "mass_kg",
+        "orbit",
+        "pos",
+        "position",
+        "name.first",
+        "pos, z",
+    ];
+    assert_eq!(
+        footer.parquet_bytes(&["name", "mass_kg"], &names, 50, 100),
+        500
+    );
+    // A nested column is its leaves, and never a column that starts alike.
+    assert_eq!(footer.parquet_bytes(&["pos"], &names, 100, 100), 100);
+    assert_eq!(footer.parquet_bytes(&["pos, z"], &names, 100, 100), 3);
+    assert_eq!(footer.parquet_bytes(&["name.first"], &names, 100, 100), 30);
+    assert_eq!(footer.parquet_bytes(&["name"], &names, 0, 0), 0);
+}
+
+#[test]
+fn room_is_the_estimate_against_whats_free_or_the_cap() {
+    let free = |free, kept| Storage::Room { free, kept };
+    assert_eq!(room(Estimate::Bytes(10), free(10, 0)), Room::Fits);
+    assert_eq!(
+        room(Estimate::Bytes(11), free(10, 0)),
+        Room::NoRoom {
+            needs: 11,
+            free: 10
+        }
+    );
+    // A kept copy counts as free: the export removes it first.
+    assert_eq!(room(Estimate::Bytes(11), free(10, 5)), Room::Fits);
+    // A Parquet file from a CSV is judged on the CSV's estimate.
+    assert_eq!(
+        room(Estimate::Unknown { csv: 20 }, free(15, 0)),
+        Room::NoRoom {
+            needs: 20,
+            free: 15
+        }
+    );
+    // No storage: the cap, on the estimate.
+    assert_eq!(room(Estimate::Bytes(MEMORY_CAP), Storage::None), Room::Fits);
+    assert_eq!(
+        room(Estimate::Bytes(MEMORY_CAP + 1), Storage::None),
+        Room::OverCap {
+            needs: MEMORY_CAP + 1
+        }
+    );
+    assert_eq!(
+        room(
+            Estimate::Unknown {
+                csv: MEMORY_CAP + 1
+            },
+            Storage::None
+        ),
+        Room::OverCap {
+            needs: MEMORY_CAP + 1
+        }
+    );
+    assert_eq!(
+        Room::NoRoom {
+            needs: 8_100_000,
+            free: 2_000_000
+        }
+        .refusal()
+        .unwrap(),
+        "Needs about 8.1 MB and the browser's storage has 2 MB free"
+    );
+    assert_eq!(
+        Room::OverCap { needs: 180_000_000 }.refusal().unwrap(),
+        "A private window keeps no files, and a file built in memory is kept under 100 MB: this one is about 180 MB"
+    );
+    assert!(Room::Fits.refusal().is_none());
+    // The bar's whole where a size isn't known, and the words.
+    assert_eq!(Estimate::Unknown { csv: 50 }.bar(), 10);
+    assert_eq!(Estimate::Unknown { csv: 50 }.words(), None);
+    assert_eq!(
+        Estimate::Bytes(8_100_000).words().as_deref(),
+        Some("about 8.1 MB")
+    );
+}
+
+#[test]
+fn the_view_as_sql_reads_the_file_by_its_name() {
+    // The file's rows, filtered and sorted, a column hidden.
+    let mut view = rows_view();
+    view.add_filter(eq("orbit", "LEO")).unwrap();
+    view.set_sort(Some((2, crate::filter::Direction::Desc)));
+    view.hide(1).unwrap();
+    assert_eq!(
+        as_sql(&view, &file(), &FileRead::Parquet).unwrap(),
+        format!(
+            "SELECT \"name\", \"mass_kg\", \"orbit\" FROM read_parquet('gcat.parquet') WHERE {} \
+             ORDER BY \"mass_kg\" DESC NULLS LAST",
+            view.where_sql().unwrap().unwrap()
+        )
+    );
+    // A CSV with its options as Tycho ended with them.
+    let csv = Controller::of_file(source(SourceKind::Csv, "it's.csv"), &file());
+    assert_eq!(
+        as_sql(
+            &csv,
+            &file(),
+            &FileRead::Csv {
+                options: "OPTIONS".into()
+            }
+        )
+        .unwrap(),
+        "SELECT \"name\", \"launch_date\", \"mass_kg\", \"orbit\" FROM read_csv('it''s.csv', OPTIONS)"
+    );
+}
+
+#[test]
+fn a_grouped_view_as_sql_is_its_grouping_then_its_filters_and_order() {
+    let grouping = Grouping::new(
+        vec![Key::by("launch_date", Period::Year)],
+        Vec::new(),
+        vec![eq("orbit", "LEO")],
+    );
+    let scan = crate::profile::Scan::parquet("gcat.parquet", 100);
+    let inner = grouping.sql(scan, &file()).unwrap();
+    let mut view = grouped(grouping);
+    // Opened sorted by its count: the stored order alone.
+    assert_eq!(
+        as_sql(&view, &file(), &FileRead::Parquet).unwrap(),
+        format!(
+            "SELECT \"launch_date (year)\", \"count\", \"share\" FROM ({inner}) \
+             ORDER BY \"count\" DESC NULLS LAST, \"launch_date (year)\" NULLS LAST"
+        )
+    );
+    // Filtered and sorted by its key: the stored order breaks the ties.
+    view.add_filter(gt("count", 10)).unwrap();
+    view.set_sort(Some((0, crate::filter::Direction::Asc)));
+    let sql = as_sql(&view, &file(), &FileRead::Parquet).unwrap();
+    assert!(
+        sql.ends_with(&format!(
+            "FROM ({inner}) WHERE {} ORDER BY \"launch_date (year)\" ASC NULLS LAST, \"count\" DESC",
+            view.where_sql().unwrap().unwrap()
+        )),
+        "{sql}"
+    );
+}
+
+#[test]
+fn a_pivot_as_sql_names_its_cells_by_their_headers() {
+    let grouping = pivot();
+    let scan = crate::profile::Scan::parquet("gcat.parquet", 100);
+    let inner = grouping.sql(scan, &file()).unwrap();
+    let view = grouped(grouping);
+    let sql = as_sql(&view, &file(), &FileRead::Parquet).unwrap();
+    assert_eq!(
+        sql,
+        format!(
+            "SELECT \"name\", \"count\", \"c0\" AS \"LEO\", \"c1\" AS \"\"\"\"\"\", \
+             \"c2\" AS \"\"\"name\"\"\", \"c3\" AS \"NULL\", \"c4\" AS \"Other\" FROM ({inner}) \
+             ORDER BY \"count\" DESC NULLS LAST, \"name\" NULLS LAST"
+        )
+    );
+    assert!(
+        inner.contains("FILTER"),
+        "a cell an aggregate with FILTER: {inner}"
+    );
+}
+
+#[test]
+fn a_sort_by_a_name_another_column_is_headed_reads_through_the_relation() {
+    // Spread values `c1` and `c0`: `c0` is headed "c1", so a bare
+    // `ORDER BY "c1"` would bind to that alias and sort by `c0`.
+    let grouping = Grouping {
+        across: Some(
+            Across::carried(
+                "orbit",
+                None,
+                vec![Value::Text("c1".into()), Value::Text("c0".into())],
+            )
+            .unwrap(),
+        ),
+        ..Grouping::new(vec![Key::column("name")], Vec::new(), Vec::<Filter>::new())
+    };
+    let scan = crate::profile::Scan::parquet("gcat.parquet", 100);
+    let inner = grouping.sql(scan, &file()).unwrap();
+    let mut view = grouped(grouping);
+    let headed: Vec<(String, String)> = columns(&view);
+    assert_eq!(headed[2], ("c0".to_owned(), "c1".to_owned()));
+    assert_eq!(headed[3], ("c1".to_owned(), "c0".to_owned()));
+    view.set_sort(Some((3, crate::filter::Direction::Desc)));
+    let sql = as_sql(&view, &file(), &FileRead::Parquet).unwrap();
+    assert!(
+        sql.ends_with(&format!(
+            "FROM ({inner}) AS v ORDER BY v.\"c1\" DESC NULLS LAST, v.\"count\" DESC, v.\"name\" NULLS LAST"
+        )),
+        "{sql}"
+    );
+    // A view whose names shadow nothing reads bare.
+    let plain = as_sql(&grouped(pivot()), &file(), &FileRead::Parquet).unwrap();
+    assert!(!plain.contains(" AS v "), "{plain}");
+}
+
+#[test]
+fn every_rows_view_as_sql_keeps_its_groups_rows() {
+    let grouping = Grouping::new(vec![Key::column("orbit")], Vec::new(), Vec::<Filter>::new());
+    let grouped: crate::filter::Filters = vec![gt("count", 5)].into();
+    let condition = grouping
+        .all_rows_sql(
+            crate::profile::Scan::parquet("gcat.parquet", 100),
+            &file(),
+            &grouped,
+        )
+        .unwrap();
+    let mut view = Controller::made_of(
+        source(SourceKind::Parquet, "gcat.parquet"),
+        &file(),
+        Of::AllRows {
+            grouping,
+            filters: grouped,
+        },
+    );
+    assert_eq!(
+        as_sql(&view, &file(), &FileRead::Parquet).unwrap(),
+        format!(
+            "SELECT \"name\", \"launch_date\", \"mass_kg\", \"orbit\" FROM read_parquet('gcat.parquet') \
+             WHERE {condition}"
+        )
+    );
+    view.add_filter(eq("name", "x")).unwrap();
+    let own = view.where_sql().unwrap().unwrap();
+    assert!(
+        as_sql(&view, &file(), &FileRead::Parquet)
+            .unwrap()
+            .ends_with(&format!("WHERE ({own}) AND {condition}"))
+    );
+}
+
+#[test]
+fn duplicates_as_sql_keeps_its_repeated_groups() {
+    let (grouping, repeated) =
+        crate::group::duplicates(&["name".into()], crate::filter::Filters::new(), &file()).unwrap();
+    let scan = crate::profile::Scan::parquet("gcat.parquet", 100);
+    let inner = grouping.sql(scan, &file()).unwrap();
+    let mut view = grouped(grouping);
+    view.add_filter(repeated).unwrap();
+    let sql = as_sql(&view, &file(), &FileRead::Parquet).unwrap();
+    assert_eq!(
+        sql,
+        format!(
+            "SELECT \"name\", \"count\" FROM ({inner}) WHERE {} \
+             ORDER BY \"count\" DESC NULLS LAST, \"name\" NULLS LAST",
+            view.where_sql().unwrap().unwrap()
+        )
+    );
+}
+
+#[test]
+fn a_view_it_cant_express_is_refused_with_the_reason() {
+    // A pivot whose values aren't read: nothing to write its columns of.
+    let grouping = Grouping {
+        across: Some(Across::new("orbit", None)),
+        ..Grouping::new(vec![Key::column("name")], Vec::new(), Vec::<Filter>::new())
+    };
+    let columns = grouping.columns(&file()).unwrap();
+    let view = Controller::made_of(
+        source(SourceKind::Parquet, "gcat.parquet"),
+        &columns,
+        Of::Grouping(grouping),
+    );
+    let refused = as_sql(&view, &file(), &FileRead::Parquet).unwrap_err();
+    assert!(!refused.0.is_empty());
+}

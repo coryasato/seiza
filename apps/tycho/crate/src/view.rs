@@ -2139,6 +2139,7 @@ mod tests {
             spans: Default::default(),
             building: None,
             reading: None,
+            export: Default::default(),
         };
         let plan = plan(&steps, &catalog).unwrap();
         let columns = !catalog.view.same_columns(&plan.view);
