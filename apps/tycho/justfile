@@ -397,6 +397,21 @@ read-options url="http://localhost:5173/" *args:
 export-routes url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/export-routes.ts {{url}} {{args}}
 
+# By hand, in Chromium, Firefox, and WebKit (--browsers), on the release
+# build, through ?bench's bridge: a Parquet file on another origin registered
+# and read, the host the script's own (a second local server, each way it can
+# answer a switch, every request counted there). --only hosts (each case:
+# what registerFile and the first reads answer, DuckDB's worker past the
+# page's probe, a no-cors probe where the fetch threw), cached (the file
+# fetched whole by the page first: Chromium's 416, and its cure), lockdown (a remote file
+# under tycho/, a query that names a host, a redirect, a second address),
+# real (--real url,…: hosts of someone else's, asked once, by hand). --case
+# takes a regex; --port the second origin's (4291, the third's one above).
+# It judges nothing; header of perf/remote-hosts.ts. Against the dev server
+# by default.
+remote-hosts url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/remote-hosts.ts {{url}} {{args}}
+
 # Export and the view as SQL through the page, in Chromium, Firefox, and
 # WebKit, each saved file read on native DuckDB against the view's copied
 # SQL: Share's items and panel, the command and a paste, each shape of view,

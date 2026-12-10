@@ -1259,3 +1259,16 @@ No results note: Tycho records no measurements. Evidence under G1 to G5 in `docs
 - **"Page crashed" says nothing; the system's crash report says where.** Playwright's WebKit crashed 1 run in 9 of the export check's `long`; a scratch copy logging the WebContent process's memory each step put it at DuckDB stopped mid-write with ~2 GB still held, and `~/Library/Logs/DiagnosticReports` named the fault: SIGBUS in JavaScriptCore as DuckDB's wasm was made again in its new worker. Real Safari, five times through the same steps by hand, never crashed; the check loads the page again before that step.
 - **A poll misses what ends between two polls.** The recovery check's median step looked for the totals' task every 20 ms and missed a read quicker than that in full runs; it now hears every publish of `__tychoViews` through an accessor its init script sets, as it already wrapped `__tychoBridge`.
 - **The owner's hand check found what no check reads:** an export's log entry stays where it was asked while a sort's moves to the end as it ends (PLAN's Bugs), and Safari numbers only a second download of one name, replacing the copies after it without asking (the README's limits; PLAN's Open questions).
+
+
+## M28 part A, its first session: what a host must answer, and the lockdown (2026-12-10)
+
+No results note: Tycho records no measurements. Evidence under A1 and A2 in `PLAN.md` until the milestone closes.
+
+- **`curl` said Hugging Face answers ranges; DuckDB-Wasm in a browser couldn't open its file.** The research's check was a ranged `GET`. The worker sizes a file with a ranged `HEAD`, which Hugging Face answers 200, and the page's probe, a `GET`, passed it: the file registered and the first query failed in words that name nothing. A probe has to ask what the reader will ask.
+- **The 416's cause was a cached compressed body, not the range.** "A URL the page had downloaded whole" failed in Chromium because the preview server had gzipped the whole body, and Chromium's cache answers ranges from the encoded bytes. The same file kept as it lies reads from the cache with nothing wrong.
+- **No browser preflights a simple `Range`,** so the spec's question of what a preflight must allow has no answer to build: a host that refuses `OPTIONS` reads.
+- **The page can't learn why a cross-origin `fetch` threw, and the one other probe tried doesn't help.** Under COEP `require-corp` a `no-cors` request to a host with no `Cross-Origin-Resource-Policy` throws too, so "refuses other sites" and "isn't there" get one line.
+- **A famous public Parquet host refuses other sites:** the New York taxi files' CloudFront address has no `Access-Control-Allow-Origin`. Of five real hosts tried, two refused that way and one failed at the `HEAD`, so the refusal's line is no rare case.
+- **A spec written two days before was stale on the engine's calls:** it said nothing unregisters a file, and `dropFile` (Export's) does, for a URL too.
+
