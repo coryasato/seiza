@@ -6,6 +6,9 @@ import type { ColumnType } from './state.ts';
 const PATHS = {
   file: <path d="M4 2h5l3 3v9H4zM9 2v3h3" />,
   rows: <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />,
+  share: <path d="M8 10V2.5M8 2.5L5 5.5M8 2.5l3 3M3.5 9v3.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V9" />,
+  code: <path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" />,
+  download: <path d="M8 2.5v8M8 10.5l-3-3M8 10.5l3-3M3 13.5h10" />,
   group: <path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3" />,
   pivot: (
     <>

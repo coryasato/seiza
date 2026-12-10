@@ -218,6 +218,10 @@ impl Workbench {
         };
         let name = self.export_name(view, format, cx);
         let known = self.exports.storage;
+        // The file pressed on: another opened during the awaits below has
+        // a view of the same id (All rows is always 0), and its rows aren't
+        // this name's.
+        let file = self.file_open;
         cx.spawn(async move |this, cx| {
             let storage = match known {
                 Some(storage) => storage,
@@ -255,6 +259,9 @@ impl Workbench {
                     .await;
             }
             let _ = this.update(cx, |this, cx| {
+                if this.file_open != file || !matches!(this.load, Load::Open { .. }) {
+                    return;
+                }
                 this.exports.storage.get_or_insert(storage);
                 let estimate = this.estimate_of(view, format);
                 if this.queue_export(
@@ -666,8 +673,25 @@ impl Workbench {
         ended: Ended,
         cx: &mut Context<Self>,
     ) {
-        // One the engine's stop forgot has said so already.
+        // One the engine's stop forgot has said so already, but one whose
+        // file was saved before the stop was heard: its entry says so
+        // after all, and its stored copy, which the forgetting no longer
+        // held, goes.
         if !self.task_ended(id, cx) {
+            if let Ended::Saved { to, bytes, kept } = ended {
+                if let Some(stored) = kept {
+                    page::remove(&stored);
+                }
+                let said = Said::Saved {
+                    name,
+                    to,
+                    bytes,
+                    copy: Copy::None,
+                };
+                self.log.settle(entry, Reply::Answer(said.words()));
+                self.say_export(said.news());
+                cx.notify();
+            }
             return;
         }
         if !self.exports_running() {
@@ -819,7 +843,12 @@ impl Workbench {
     /// changed: looked for cheaply each render ([`Gate`]), then by the
     /// relation and columns themselves ([`Key`]).
     pub(super) fn sync_export(&mut self, cx: &mut Context<Self>) {
-        // The question goes with its notice, and once no export is left.
+        // The question goes with its notice, and once no export is left,
+        // its notice with it.
+        if !self.exporting() {
+            self.notice
+                .take_if(|notice| notice.about == super::About::StopExport);
+        }
         if self.exports.held.is_some()
             && (!self.exporting()
                 || self
@@ -1015,20 +1044,47 @@ impl Workbench {
     pub(super) fn export_view(&self, cx: &App) -> Rc<ExportView> {
         let view = if matches!(self.load, Load::Open { .. }) {
             let facts = self.export_facts(cx);
+            let shown = self.views().map(crate::views::Views::current);
+            let shape = shown
+                .and_then(|view| self.view_parts(view))
+                .map(|(_, view)| export::Shape {
+                    shown: export::columns(view).len(),
+                    total: view.columns().len(),
+                    sorted: view.sort().is_some(),
+                })
+                .unwrap_or_default();
+            let estimate_of = |format: Format| match format {
+                Format::Csv => facts.csv,
+                Format::Parquet => facts.parquet,
+            };
+            let room_of = |format: Format| {
+                facts
+                    .storage
+                    .zip(estimate_of(format))
+                    .map(|(storage, estimate)| export::room(estimate, storage))
+            };
             let item = |format: Format| {
-                let name = match self.views().map(crate::views::Views::current) {
+                let name = match shown {
                     Some(view) => self.export_name(view, format, cx),
                     None => String::new(),
                 };
-                let estimate = match format {
-                    Format::Csv => facts.csv,
-                    Format::Parquet => facts.parquet,
+                // The other format, a way around a refusal where it fits.
+                let other = match format {
+                    Format::Csv => Format::Parquet,
+                    Format::Parquet => Format::Csv,
                 };
-                let room = facts
-                    .storage
-                    .zip(estimate)
-                    .map(|(storage, estimate)| export::room(estimate, storage));
-                export::item(name, format, facts.rows, estimate, room)
+                let switch = (room_of(other) == Some(export::Room::Fits))
+                    .then(|| estimate_of(other).map(|estimate| (other, estimate)))
+                    .flatten();
+                export::item(
+                    name,
+                    format,
+                    facts.rows,
+                    estimate_of(format),
+                    room_of(format),
+                    shape,
+                    switch,
+                )
             };
             ExportView {
                 csv: Some(item(Format::Csv)),

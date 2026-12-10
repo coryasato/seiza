@@ -268,8 +268,9 @@ pub struct EntryView {
     /// stopped.
     pub read: Vec<String>,
     /// An export's entry whose stored copy is kept: its "Save again"
-    /// saves it from there (`Log::keep`).
-    pub save_again: bool,
+    /// saves it from there (`Log::keep`), and this note says for how long
+    /// (`crate::export::COPY_KEPT`).
+    pub save_again: Option<&'static str>,
 }
 
 /// The log as the page draws it, compared by its revision.
@@ -1120,7 +1121,8 @@ impl Log {
                                 .as_ref()
                                 .map(|read| read.lines.clone())
                                 .unwrap_or_default(),
-                            save_again: kept == Some(entry.id),
+                            save_again: (kept == Some(entry.id))
+                                .then_some(crate::export::COPY_KEPT),
                         })
                         .collect(),
                 ),

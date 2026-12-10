@@ -342,7 +342,7 @@ impl Workbench {
     /// types Tycho ended with. Why not, as a sentence. Refused for a CSV
     /// whose read stopped part way: SQL over the whole file would read
     /// rows the view doesn't hold, or the bytes that stopped it.
-    pub(super) fn view_sql(&self, cx: &App) -> Result<String, String> {
+    pub(crate) fn view_sql(&self, cx: &App) -> Result<String, String> {
         use crate::export::{FileRead, as_sql};
 
         const NO_FILE: &str = "No file is open.";

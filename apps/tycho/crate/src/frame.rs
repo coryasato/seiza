@@ -1551,6 +1551,42 @@ mod web {
         }));
     }
 
+    /// Share's "Copy as SQL", at once, so the page writes the clipboard in
+    /// the press's own task: the shown view as SQL text
+    /// (`Workbench::view_sql`), `{ sql }`, or `{ refused }` with the
+    /// reason; null before the first frame.
+    #[wasm_bindgen]
+    pub fn view_sql() -> JsValue {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        enum Answer {
+            Sql(String),
+            Refused(String),
+        }
+        LINK.with_borrow(|link| {
+            let Some(Link {
+                workbench,
+                window,
+                cx,
+            }) = link
+            else {
+                return JsValue::NULL;
+            };
+            let mut app = cx.clone();
+            window
+                .update(&mut app, |_, _, cx| {
+                    let workbench = workbench.upgrade()?;
+                    Some(match workbench.read(cx).view_sql(cx) {
+                        Ok(sql) => Answer::Sql(sql),
+                        Err(why) => Answer::Refused(why),
+                    })
+                })
+                .ok()
+                .flatten()
+                .map_or(JsValue::NULL, |answer| json(&answer))
+        })
+    }
+
     /// A column's menu's "Fit to its values": column `column` (its index)
     /// fitted as a double-click on its header's edge fits it. Its width
     /// comes back as the table's own change, an entry in the log.

@@ -112,6 +112,15 @@ export interface Progress {
   read: string;
 }
 
+/** An export's bar (Export 4 and 6): its bytes written of its estimate,
+ *  in the app's words ("3.4 of about 8 MB", its `reads`); none for every
+ *  other task, and for a file built in memory, which draws the ring. */
+export function progressOf(task: TaskFacts): Progress | undefined {
+  if (!task.progress) return undefined;
+  const { done, whole } = task.progress;
+  return { share: whole > 0 ? Math.min(done / whole, 1) : 0, read: task.reads };
+}
+
 /** One task (Task 4's forms). `big` on a view's haze; else the list's. `progress` gives the bar; `stoppable` false
  *  draws no Stop where pressing it would do nothing. */
 export function TaskLine({ task, big = false, progress, stoppable = task.stoppable, stopped }: { task: TaskFacts; big?: boolean; progress?: Progress; stoppable?: boolean; stopped?: () => void }) {
@@ -417,7 +426,7 @@ export function TasksButton({ state }: { state: FrameState }) {
               {shown.map((task) => (
                 <li key={task.id} className="p-3">
                   {/* Its row goes with it: focus stays in the list. */}
-                  <TaskLine task={task} stopped={() => document.getElementById('tasks')?.focus({ preventScroll: true })} />
+                  <TaskLine task={task} progress={progressOf(task)} stopped={() => document.getElementById('tasks')?.focus({ preventScroll: true })} />
                 </li>
               ))}
             </ul>

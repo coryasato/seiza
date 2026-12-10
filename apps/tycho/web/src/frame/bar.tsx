@@ -16,9 +16,10 @@
 import { Autocomplete } from '@base-ui/react/autocomplete';
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import sample from 'virtual:tycho-sample';
-import { appNow, closeBar, isBarOpen, modKey, openBar, subscribeBar, subscribeBarSeed, takeBarSeed } from './core.ts';
+import { appNow, closeBar, getOpenAsked, isBarOpen, modKey, openBar, subscribeBar, subscribeBarSeed, subscribeOpenAsked, takeBarSeed } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { TopValues } from './log.tsx';
+import { STOP_IT } from './stop-ask.ts';
 import { type Completion, type CompletionItem, type FrameState, takeBarFrom } from './state.ts';
 
 type Place = 'first' | 'bar';
@@ -155,6 +156,19 @@ function FirstRow({ entry, busy }: { entry: Extract<Entry, { kind: 'open' }>; bu
 /** A row of the open bar's list: a finger tall at a phone. */
 function BarRow({ entry, typed, onComplete }: { entry: Entry; typed: string; onComplete: (item: CompletionItem) => void }) {
   const row = 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left outline-none hover:bg-surface-raised data-[highlighted]:bg-surface-active max-sm:h-11 max-sm:rounded-none max-sm:px-3';
+  const asked = useSyncExternalStore(subscribeOpenAsked, getOpenAsked, () => null);
+  if (entry.kind === 'open' && asked === entry.action) {
+    // Asked while an export is written: a second press opens, and stops it.
+    return (
+      <Autocomplete.Item value={entry} data-action={entry.action} data-export-ask="" className={`${row} h-auto min-h-8 py-1.5 max-sm:h-auto`}>
+        <Icon name="info" className="text-error" />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-[13px] text-foreground max-sm:text-sm">{STOP_IT}</span>
+          <span className="text-xs text-error">{entry.action === 'pick' ? 'Press again to stop it and choose a file' : 'Press again to stop it and open the sample'}</span>
+        </span>
+      </Autocomplete.Item>
+    );
+  }
   if (entry.kind === 'open') {
     return (
       <Autocomplete.Item value={entry} data-action={entry.action} className={row}>

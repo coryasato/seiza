@@ -30,6 +30,7 @@ import { useEffect, useRef, useState } from 'react';
 import { canvasKeys, readHolds, viewCalls } from './core.ts';
 import { Icon, kindIcon } from './icons.tsx';
 import type { FrameState, Restart } from './state.ts';
+import { CLOSING_STOPS, STOP_IT, useWritingViews } from './stop-ask.ts';
 import { Ring } from './tasks.tsx';
 
 const BUTTON = 'flex h-[26px] shrink-0 cursor-pointer items-center rounded-md border border-border-strong px-2.5 text-xs text-foreground outline-none hover:bg-surface-active focus-visible:border-accent';
@@ -38,7 +39,7 @@ const NOTE = 'm-0 text-[11.5px] leading-4 text-foreground-subtle';
 
 /** Close all, over the column of Close buttons: it asks once in its own
  *  place, since a closed view has no undo. */
-function CloseAll({ count }: { count: number }) {
+function CloseAll({ count, stops }: { count: number; stops: boolean }) {
   const [asking, setAsking] = useState(false);
   // Keep puts focus back on the button it answered.
   const [kept, setKept] = useState(false);
@@ -58,9 +59,9 @@ function CloseAll({ count }: { count: number }) {
       </button>
     );
   return (
-    <span data-close-all-ask role="group" aria-label={`Close all ${count} views? A closed view has no undo.`} className="flex shrink-0 items-center gap-1.5">
+    <span data-close-all-ask role="group" aria-label={`Close all ${count} views? A closed view has no undo.${stops ? ` ${CLOSING_STOPS}` : ''}`} title={stops ? CLOSING_STOPS : undefined} className="flex shrink-0 items-center gap-1.5">
       <button type="button" autoFocus className={`${BUTTON} border-error text-error`} onClick={() => viewCalls.closeAll()}>
-        Close {count === 1 ? 'it' : `all ${count}`}
+        {stops ? 'Stop the export, close' : 'Close'} {count === 1 ? 'it' : `all ${count}`}
       </button>
       <button
         type="button"
@@ -73,6 +74,43 @@ function CloseAll({ count }: { count: number }) {
         Keep
       </button>
     </span>
+  );
+}
+
+/** A view as the tab lists it, with Close; a view an export is being
+ *  written of asks first, in its row. */
+function BuiltRow({ view, writing }: { view: FrameState['holds']['built'][number]; writing: boolean }) {
+  const [asking, setAsking] = useState(false);
+  // Its export ended meanwhile: nothing left to ask.
+  useEffect(() => {
+    if (!writing) setAsking(false);
+  }, [writing]);
+  return (
+    <li data-engine-view={view.id} className="flex items-center gap-2.5 py-1.5">
+      <Icon name={kindIcon(view)} className="text-foreground-muted" />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate font-medium text-foreground">{view.name}</span>
+        <span className={`text-[11.5px] leading-4 ${asking ? 'text-foreground-muted' : 'text-foreground-subtle'}`}>{asking ? STOP_IT : view.what}</span>
+      </span>
+      {view.size && !asking && <span className="shrink-0 text-xs text-foreground-muted tabular-nums">{view.size}</span>}
+      {view.fixed ? (
+        // The Close column's place, so the sizes line up.
+        <span aria-hidden="true" className="w-[52px] shrink-0" />
+      ) : asking ? (
+        <span data-export-ask role="group" aria-label={STOP_IT} className="flex shrink-0 items-center gap-1.5">
+          <button type="button" autoFocus className={`${BUTTON} border-error text-error`} onClick={() => viewCalls.close(view.id)}>
+            Stop it
+          </button>
+          <button type="button" className={BUTTON} onClick={() => setAsking(false)}>
+            Keep
+          </button>
+        </span>
+      ) : (
+        <button type="button" aria-label={`Close ${view.name}`} className={`${BUTTON} w-[52px] justify-center px-0`} onClick={() => (writing ? setAsking(true) : viewCalls.close(view.id))}>
+          Close
+        </button>
+      )}
+    </li>
   );
 }
 
@@ -151,6 +189,8 @@ export function EngineTab({ state, shown }: { state: FrameState; shown: boolean 
   }, [shown, file]);
   const { memory } = holds;
   const closable = holds.built.filter((view) => !view.fixed).length;
+  const writing = useWritingViews();
+  const stops = holds.built.some((view) => !view.fixed && writing.includes(view.id));
   return (
     <div id="engine" data-select-all className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain text-[12.5px]">
       <section aria-label="DuckDB's memory" className="flex flex-col gap-2 border-b border-border px-3 py-3">
@@ -180,27 +220,12 @@ export function EngineTab({ state, shown }: { state: FrameState; shown: boolean 
               {holds.builtTotal}
             </span>
           )}
-          {closable > 0 && <CloseAll count={closable} />}
+          {closable > 0 && <CloseAll count={closable} stops={stops} />}
         </div>
         {holds.built.length > 0 && (
           <ul className="m-0 flex list-none flex-col p-0">
             {holds.built.map((view) => (
-              <li key={view.id} data-engine-view={view.id} className="flex items-center gap-2.5 py-1.5">
-                <Icon name={kindIcon(view)} className="text-foreground-muted" />
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-medium text-foreground">{view.name}</span>
-                  <span className="text-[11.5px] leading-4 text-foreground-subtle">{view.what}</span>
-                </span>
-                {view.size && <span className="shrink-0 text-xs text-foreground-muted tabular-nums">{view.size}</span>}
-                {view.fixed ? (
-                  // The Close column's place, so the sizes line up.
-                  <span aria-hidden="true" className="w-[52px] shrink-0" />
-                ) : (
-                  <button type="button" aria-label={`Close ${view.name}`} className={`${BUTTON} w-[52px] justify-center px-0`} onClick={() => viewCalls.close(view.id)}>
-                    Close
-                  </button>
-                )}
-              </li>
+              <BuiltRow key={view.id} view={view} writing={writing.includes(view.id)} />
             ))}
           </ul>
         )}

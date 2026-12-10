@@ -8,14 +8,20 @@
  *
  * It stays until the app takes it back (the next step of its kind) or its
  * × is pressed. The app numbers each one it says, so the same refusal said
- * again after a dismiss shows again. Its button, where it has one ("What
- * it holds"), opens the Engine tab.
+ * again after a dismiss shows again. Its button, where it has one, opens
+ * the Engine tab ("What it holds"), reads a stopped CSV whole, or answers
+ * "An export is being written. Stop it?" ("Stop it"; its × drops the step
+ * it held: an `undo`, a dropped file).
  */
 
 import { useState } from 'react';
-import { openEngine } from './core.ts';
+import { exportCalls, openEngine } from './core.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState } from './state.ts';
+
+/** The button of the question before a step that would stop an export
+ *  (`crate/src/workbench.rs`, `STOP_EXPORT`). */
+const STOP_IT = 'Stop it';
 
 const TONE = { error: 'text-error', accent: 'text-accent', plain: 'text-foreground-muted' } as const;
 
@@ -42,9 +48,10 @@ export function Notice({ state }: { state: FrameState }) {
             type="button"
             data-notice-button
             // A stopped read's way on is the page's action (`core.ts`);
-            // any other button opens the Engine tab.
+            // "Stop it" answers the question held before a step that
+            // would stop an export; any other button opens the Engine tab.
             data-action={notice.button === 'Read the whole file' ? 'read-whole' : undefined}
-            onClick={notice.button === 'Read the whole file' ? undefined : openEngine}
+            onClick={notice.button === 'Read the whole file' ? undefined : notice.button === STOP_IT ? () => exportCalls.stopAnswer(true) : openEngine}
             className="flex h-[26px] shrink-0 cursor-pointer items-center rounded-md border border-border-strong bg-surface px-2.5 text-[12.5px] text-foreground outline-none hover:bg-surface-active focus-visible:border-accent"
           >
             {notice.button}
@@ -54,7 +61,11 @@ export function Notice({ state }: { state: FrameState }) {
           type="button"
           aria-label="Dismiss"
           title="Dismiss"
-          onClick={() => setDismissed(notice.id)}
+          onClick={() => {
+            setDismissed(notice.id);
+            // The export's question dismissed: the step it held is dropped.
+            if (notice.button === STOP_IT) exportCalls.stopAnswer(false);
+          }}
           className="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-subtle outline-none hover:bg-surface-active hover:text-foreground focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
         >
           <Icon name="x" />

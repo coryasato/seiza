@@ -877,7 +877,7 @@ mod tests {
             tasks.add(
                 Kind::Export,
                 0,
-                "Exporting gcat-all-rows.csv".into(),
+                "Writing gcat-all-rows.csv".into(),
                 "the export of gcat-all-rows.csv".into(),
                 Some(10),
                 0,

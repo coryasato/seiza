@@ -29,6 +29,7 @@ import { Toolbar } from './toolbar.tsx';
 import { getState, INITIAL, subscribe, type FrameState, type Line, type ReadFacts } from './state.ts';
 import { TaskHaze, TaskNews, TasksButton, useShownTasks } from './tasks.tsx';
 import { DensityMenu, Readout, SpokenReadout } from './summary.tsx';
+import { ExportNews, ShareButton } from './share.tsx';
 import { TotalsRow } from './totals.tsx';
 import { TopBarViews } from './views.tsx';
 
@@ -228,6 +229,7 @@ function TopBar({ state }: { state: FrameState }) {
       </div>
       {state.file && <TopBarCommand state={state} />}
       <div className="flex min-w-0 items-center justify-end gap-1.5 sm:flex-1">
+        {state.file && <ShareButton state={state} />}
         {state.file && <TasksButton state={state} />}
         <button
           type="button"
@@ -385,6 +387,7 @@ export function Frame() {
       <StatusBar state={state} />
       <TaskNews state={state} />
       <ReadNews state={state} />
+      <ExportNews state={state} />
       <Haze />
     </>
   );

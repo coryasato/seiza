@@ -103,6 +103,10 @@ export interface App {
   export_save_again(entry: number): void;
   export_stop_answer(stop: boolean): void;
   export_room(): void;
+  /** At once, in the press's task: Share's "Copy as SQL", the shown view
+   *  as SQL text, or why it can't be written so; null before the first
+   *  frame. */
+  view_sql(): { sql: string } | { refused: string } | null;
   /** A waiting chip's ×: `sort` or `filter`. */
   stop_chip(chip: string): void;
   stop_filter(line: string): void;
@@ -258,15 +262,42 @@ function chosen(files: FileList, from: 'drop' | 'pick'): void {
   if (file) call((app) => app.open_file(file, at, more, from));
 }
 
+/** While an export is being written, the bar's "Choose a file" and the
+ *  sample ask first, in their own row ("An export is being written. Stop
+ *  it?", `bar.tsx`): the first press asks, a second opens, and the file
+ *  that opens stops the export. A file dropped on the page is asked about
+ *  in the crate. */
+let openAsked: 'pick' | 'sample' | null = null;
+const openAskListeners = new Set<() => void>();
+export const getOpenAsked = (): 'pick' | 'sample' | null => openAsked;
+export function subscribeOpenAsked(listener: () => void): () => void {
+  openAskListeners.add(listener);
+  return () => openAskListeners.delete(listener);
+}
+function setOpenAsked(action: 'pick' | 'sample' | null): void {
+  if (openAsked === action) return;
+  openAsked = action;
+  for (const listener of openAskListeners) listener();
+}
+/** Whether `action`'s press only asks: an export is written, and this row
+ *  hasn't asked yet. */
+function asksFirst(action: 'pick' | 'sample'): boolean {
+  const asks = getState().export.writing.length > 0 && openAsked !== action;
+  setOpenAsked(asks ? action : null);
+  return asks;
+}
+
 const ACTIONS: Record<string, () => void> = {
   // A row pressed in the bar closes it and gives the table the keys: the
   // table's input stays across files, so they're there when the next one
   // opens (or the dialog is canceled).
   pick: () => {
+    if (asksFirst('pick')) return;
     closeBar('table');
     (input ??= fileInput()).click();
   },
   sample: () => {
+    if (asksFirst('sample')) return;
     closeBar('table');
     const at = performance.now();
     call((app) => app.open_sample(at));
@@ -392,6 +423,7 @@ export function openBar(): void {
  *  press outside, a Tab away). */
 export function closeBar(to: 'back' | 'table' | 'none'): void {
   barSeed = '';
+  setOpenAsked(null);
   if (!barOpen) return;
   barOpen = false;
   for (const listener of barListeners) listener();
@@ -807,6 +839,10 @@ function commandKey(): void {
 
 /** Binds the page's controls, keys, and drops: once, from the entry. */
 export function bindFrame(): void {
+  // A row's question goes once no export is left to stop.
+  subscribe(() => {
+    if (openAsked && getState().export.writing.length === 0) setOpenAsked(null);
+  });
   document.addEventListener('click', (event) => {
     const control = (event.target as Element).closest<HTMLElement>('[data-action]');
     const run = control && !control.hasAttribute('aria-disabled') && ACTIONS[control.dataset.action!];

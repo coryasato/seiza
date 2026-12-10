@@ -34,6 +34,7 @@ import init, {
   export_save_again,
   export_stop_answer,
   export_room,
+  view_sql,
   stop_chip,
   stop_filter,
   profile,
@@ -198,6 +199,7 @@ const hydrate = () => {
     export_save_again,
     export_stop_answer,
     export_room,
+    view_sql,
     stop_chip,
     stop_filter,
   });

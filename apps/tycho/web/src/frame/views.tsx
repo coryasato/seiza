@@ -34,6 +34,7 @@ import { canvasKeys, openEngine, stopTask, viewCalls } from './core.ts';
 import { openGroupEditor } from './group.tsx';
 import { Icon, kindIcon, type IconName } from './icons.tsx';
 import type { FrameState, ViewFacts } from './state.ts';
+import { CLOSING_STOPS, STOP_IT, useWritingViews } from './stop-ask.ts';
 import { Ring, useBuildingViews, useReadingViews } from './tasks.tsx';
 
 /** The most characters a name has (`views::NAME_MOST`). */
@@ -130,8 +131,26 @@ function RowMenu({ view, views, shown, wide, lands, rename, menuRef }: { view: V
   // Rename's field takes focus itself, and a closed row has none to give
   // back: the others give it back to the row's button.
   const keeps = useRef(true);
+  // Closing a view an export is being written of asks first, in the menu.
+  const writing = useWritingViews().includes(view.id);
+  const [asking, setAsking] = useState(false);
+  // Its export ended meanwhile: nothing left to ask.
+  useEffect(() => {
+    if (!writing) setAsking(false);
+  }, [writing]);
+  const close = () => {
+    keeps.current = false;
+    focusAsk = { to: lands, closing: view.id, wide };
+    viewCalls.close(view.id);
+  };
   return (
-    <Menu.Root onOpenChange={(open) => open && (keeps.current = true)}>
+    <Menu.Root
+      onOpenChange={(open) => {
+        if (!open) return;
+        keeps.current = true;
+        setAsking(false);
+      }}
+    >
       <Menu.Trigger
         ref={menuRef}
         data-view-menu
@@ -144,6 +163,22 @@ function RowMenu({ view, views, shown, wide, lands, rename, menuRef }: { view: V
       <Menu.Portal>
         <Menu.Positioner side="bottom" align="end" sideOffset={4} collisionPadding={8} className="z-30 outline-none">
           <Menu.Popup data-row-menu finalFocus={() => keeps.current} className={`${MENU} w-[230px]`}>
+            {asking ? (
+              <>
+                <p data-export-ask className="m-0 px-2.5 pt-1.5 pb-2 text-[12.5px] leading-[18px] text-foreground-muted">
+                  {STOP_IT}
+                </p>
+                <Menu.Item className={MENU_ITEM} onClick={close}>
+                  <Icon name="x" className="text-error" />
+                  <span className="flex-1">Stop it and close</span>
+                </Menu.Item>
+                <Menu.Item className={MENU_ITEM}>
+                  <span className="size-3.5" />
+                  Keep writing
+                </Menu.Item>
+              </>
+            ) : (
+              <>
             <Menu.Item
               className={MENU_ITEM}
               onClick={() => {
@@ -170,17 +205,12 @@ function RowMenu({ view, views, shown, wide, lands, rename, menuRef }: { view: V
               {last && <span className="text-[11.5px]">the last view</span>}
             </Menu.Item>
             <div role="separator" className={MENU_RULE} />
-            <Menu.Item
-              className={MENU_ITEM}
-              onClick={() => {
-                keeps.current = false;
-                focusAsk = { to: lands, closing: view.id, wide };
-                viewCalls.close(view.id);
-              }}
-            >
+            <Menu.Item className={MENU_ITEM} closeOnClick={!writing} onClick={writing ? () => setAsking(true) : close}>
               <Icon name="x" className="text-foreground-muted" />
               Close
             </Menu.Item>
+              </>
+            )}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
@@ -398,9 +428,13 @@ function Info() {
  *  a view can be closed. */
 function ListMenu({ views }: { views: ViewFacts[] }) {
   const [asking, setAsking] = useState(false);
+  // Close all leaves All rows: an export of any other view is asked about
+  // within its own question.
+  const writing = useWritingViews();
   const others = views.length - 1;
   if (others < 1) return null;
   const words = others === 1 ? 'Close the 1 other view' : `Close all ${others} views`;
+  const stops = views.some((view) => !view.fixed && writing.includes(view.id));
   return (
     <Menu.Root onOpenChange={(open) => open && setAsking(false)}>
       <Menu.Trigger data-views-menu aria-label="Views menu" title="Close all" className={`${HEAD_BUTTON} text-foreground-muted hover:text-foreground`}>
@@ -413,6 +447,7 @@ function ListMenu({ views }: { views: ViewFacts[] }) {
               <>
                 <p data-close-all-ask className="m-0 px-2.5 pt-1.5 pb-2 text-[12.5px] leading-[18px] text-foreground-muted">
                   {words}? A closed view has no undo.
+                  {stops && ` ${CLOSING_STOPS}`}
                 </p>
                 <Menu.Item className={MENU_ITEM} onClick={() => viewCalls.closeAll()}>
                   <Icon name="x" className="text-error" />

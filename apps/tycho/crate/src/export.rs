@@ -674,9 +674,10 @@ pub fn progress_words(done: u64, estimate: Estimate) -> String {
     }
 }
 
-/// An export's task's name in the list: "Exporting gcat-all-rows.csv".
+/// An export's task's name in the list: "Writing gcat-all-rows.csv"
+/// (Export 4).
 pub fn task_label(name: &str) -> String {
-    format!("Exporting {name}")
+    format!("Writing {name}")
 }
 
 /// It as the next task's wait says it: "the export of gcat-all-rows.csv".
@@ -684,13 +685,15 @@ pub fn task_noun(name: &str) -> String {
     format!("the export of {name}")
 }
 
-/// What its task says under its name as it writes: "Writes
-/// gcat-all-rows.csv · 3.4 of about 8 MB"; in DuckDB's memory, where
+/// What its task says under its name as it writes: under its bar, "3.4
+/// of about 8 MB"; in DuckDB's memory, where
 /// nothing is counted, "Writes gcat-all-rows.csv in memory · about 8 MB".
 pub fn task_reads(name: &str, done: Option<u64>, estimate: Option<Estimate>) -> String {
     match (done, estimate) {
         (Some(done), Some(estimate)) => {
-            format!("Writes {name} · {}", progress_words(done, estimate))
+            // Under its bar, beside the name the task's label gives
+            // (Export 4 and 6).
+            progress_words(done, estimate)
         }
         (Some(done), None) => format!("Writes {name} · {} so far", size(done)),
         (None, Some(estimate)) => match estimate.words() {
@@ -747,6 +750,10 @@ pub enum Copy {
     /// start).
     Gone,
 }
+
+/// What a kept copy's entry says beside its "Save again" (Export 7).
+pub const COPY_KEPT: &str =
+    "A copy stays in this browser until the next export, or until the file is closed.";
 
 /// What a kept copy's entry says once it's removed.
 pub const COPY_GONE: &str = "The copy for Save again is no longer kept.";
@@ -808,7 +815,8 @@ impl Said {
 }
 
 /// An item of the Share menu, as its line says it: the file it saves, its
-/// rows and its size, and why it can't be saved now.
+/// rows and its size, and why it can't be saved now; and the panel a
+/// refused one opens (Export 3 and 8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
@@ -816,19 +824,69 @@ pub struct Item {
     /// "29,118 rows · about 8 MB · A spreadsheet opens it"; a Parquet
     /// file from a CSV, "29,118 rows · smaller than the CSV".
     pub line: String,
-    /// Why it can't be saved now: no room, or over a private window's cap.
+    /// Why it can't be saved now: no room, or over a private window's cap,
+    /// as the bar refuses it.
     pub refused: Option<String>,
+    /// The panel's facts: the rows, the columns, the values, the size.
+    pub facts: Vec<String>,
+    /// The panel's refusal and the menu's line in the item's, where it's
+    /// refused for its size.
+    pub refusal: Option<Refusal>,
+}
+
+/// What a refused item says: in the menu, in place of its line, and in
+/// the panel it opens, with the ways around it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refusal {
+    /// "About 480 MB, over the 100 MB a private window can save. See the
+    /// ways around it."
+    pub line: String,
+    /// "Too large to save from a private window".
+    pub title: String,
+    pub body: String,
+}
+
+/// What the panel says of the view an item saves: its columns drawn of
+/// all it has, and whether it's sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Shape {
+    pub shown: usize,
+    pub total: usize,
+    pub sorted: bool,
+}
+
+impl Format {
+    /// As the menu and the panel name it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Format::Csv => "CSV",
+            Format::Parquet => "Parquet",
+        }
+    }
+}
+
+/// `text` with its first letter in upper case.
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// Format `format`'s item: `rows` in view (none while they're counted),
-/// its `estimate` (none before it's read), and `room` once the storage's
-/// is known.
+/// its `estimate` (none before it's read), `room` once the storage's is
+/// known, the view's `shape`, and `switch`, the other format with its
+/// estimate where it fits, a way around a refusal.
 pub fn item(
     name: String,
     format: Format,
     rows: Option<u64>,
     estimate: Option<Estimate>,
     room: Option<Room>,
+    shape: Shape,
+    switch: Option<(Format, Estimate)>,
 ) -> Item {
     let mut parts = Vec::new();
     if let Some(rows) = rows {
@@ -847,6 +905,115 @@ pub fn item(
         name,
         line: parts.join(" · "),
         refused: room.and_then(Room::refusal),
+        facts: facts(format, rows, estimate, shape),
+        refusal: room.and_then(|room| refusal(format, estimate?, room, switch)),
+    }
+}
+
+/// The panel's facts (Export 3): "1,204,566 rows, in the order they're
+/// sorted here", "All 6 columns", "Values in full, not as rounded here",
+/// "About 480 MB · more rows than a spreadsheet opens".
+fn facts(
+    format: Format,
+    rows: Option<u64>,
+    estimate: Option<Estimate>,
+    shape: Shape,
+) -> Vec<String> {
+    let order = if shape.sorted {
+        "in the order they're sorted here"
+    } else {
+        "in the order shown here"
+    };
+    let rows_line = match rows {
+        Some(1) => format!("1 row, {order}"),
+        Some(rows) => format!("{} rows, {order}", crate::dataset::format_count(rows)),
+        None => format!("The rows in view, {order}"),
+    };
+    let columns = match (shape.shown, shape.total) {
+        (1, 1) => "The 1 column".to_owned(),
+        (shown, total) if shown == total => format!("All {total} columns"),
+        (shown, total) => format!("{shown} of {total} columns"),
+    };
+    let mut size = match estimate {
+        Some(Estimate::Bytes(bytes)) => capital(&about(bytes)),
+        Some(Estimate::Unknown { .. }) => "Smaller than the CSV".to_owned(),
+        None => "Its size is being estimated".to_owned(),
+    };
+    if let (Format::Csv, Some(rows)) = (format, rows) {
+        size = format!("{size} · {}", spreadsheet_line(rows).to_lowercase());
+    }
+    vec![
+        rows_line,
+        columns,
+        "Values in full, not as rounded here".to_owned(),
+        size,
+    ]
+}
+
+/// What a refused item says (Export 2, 3, and 8), the other format
+/// offered where it fits.
+fn refusal(
+    format: Format,
+    estimate: Estimate,
+    room: Room,
+    switch: Option<(Format, Estimate)>,
+) -> Option<Refusal> {
+    // The menu's line: "about 480 MB", or for a size not known, the
+    // CSV's it's judged on.
+    let sized = |needs: u64| match estimate {
+        Estimate::Bytes(_) => about(needs),
+        Estimate::Unknown { .. } => format!("judged on the CSV's size, {}", about(needs)),
+    };
+    let around = |first: &str| {
+        let switch = switch.map(|(other, estimate)| match estimate.words() {
+            Some(size) => format!("switch to {} ({size})", other.label()),
+            None => format!("switch to {}", other.label()),
+        });
+        match switch {
+            Some(switch) => format!("{first}, hide columns, or {switch}"),
+            None => format!("{first} or hide columns"),
+        }
+    };
+    let sql = format!(
+        "To take all of it as {}, copy the view as SQL and run it in your own tool.",
+        format.label()
+    );
+    let see = "See the ways around it.";
+    match room {
+        Room::Fits => None,
+        Room::NoRoom { needs, free } => Some(Refusal {
+            line: format!(
+                "{}, more than the {} free in this browser's storage. {see}",
+                capital(&sized(needs)),
+                size(free)
+            ),
+            title: "Not enough room in this browser's storage".into(),
+            body: format!(
+                "{}, and this browser has {} free for Tycho. {}. {sql}",
+                match estimate {
+                    Estimate::Bytes(_) => format!("The file is {}", about(needs)),
+                    Estimate::Unknown { .. } => format!(
+                        "Its size isn't known until it's written, so it's judged on the CSV's, {}",
+                        about(needs)
+                    ),
+                },
+                size(free),
+                capital(&around("filter the view"))
+            ),
+        }),
+        Room::OverCap { needs } => Some(Refusal {
+            line: format!(
+                "{}, over the {} a private window can save. {see}",
+                capital(&sized(needs)),
+                size(MEMORY_CAP)
+            ),
+            title: "Too large to save from a private window".into(),
+            body: format!(
+                "A private window gives Tycho nowhere to write a file, so it is built in memory, up to {}. Open Tycho in a regular window to save all of it, or {}. {sql}",
+                size(MEMORY_CAP),
+                around("filter the view")
+            ),
+        }),
     }
 }
 

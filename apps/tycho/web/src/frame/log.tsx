@@ -19,7 +19,7 @@ import { Tabs } from '@base-ui/react/tabs';
 import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { ColumnList } from './columns.tsx';
 import { EngineTab } from './engine.tsx';
-import { backTo, canvasKeys, getPanelTab, getSheetTab, isLogOpen, type PanelTab, setLogOpen, setPanelTab, setSheetTab, type SheetTab, subscribeLog, subscribePanelTab, subscribeSheetTab } from './core.ts';
+import { backTo, canvasKeys, exportCalls, getPanelTab, getSheetTab, isLogOpen, type PanelTab, setLogOpen, setPanelTab, setSheetTab, type SheetTab, subscribeLog, subscribePanelTab, subscribeSheetTab } from './core.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { openReadEditor } from './read.tsx';
 import { RowView } from './rowview.tsx';
@@ -108,6 +108,20 @@ function Entry({ entry, current }: { entry: LogEntry; current: boolean }) {
       </div>
       <div className={`text-xs leading-[17px] [overflow-wrap:anywhere] tabular-nums ${entry.replyKind === 'error' ? 'text-error' : 'text-foreground-muted'}`}>{entry.reply}</div>
       {entry.values.length > 0 && <TopValues values={entry.values} />}
+      {/* A downloaded export's copy kept in the browser (Export 7): saved
+          again from there, while it's kept. */}
+      {entry.saveAgain && (
+        <div data-save-again className="mt-1 flex items-start gap-2.5">
+          <button
+            type="button"
+            onClick={() => exportCalls.saveAgain(entry.id)}
+            className="h-[26px] shrink-0 cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] whitespace-nowrap text-foreground select-none hover:bg-surface-raised"
+          >
+            Save again
+          </button>
+          <span className="text-[11.5px] leading-4 text-pretty text-foreground-subtle">{entry.saveAgain}</span>
+        </div>
+      )}
       {entry.read.map((line) => (
         <div key={line} data-read-line className="text-xs leading-[17px] text-pretty [overflow-wrap:anywhere] text-foreground-muted">
           {line}

@@ -115,8 +115,9 @@ export interface LogEntry {
    *  `read_lines`); empty for any other entry. */
   read: string[];
   /** An export's entry whose stored copy is kept: its "Save again" saves
-   *  it from there (`App.export_save_again`). */
-  saveAgain: boolean;
+   *  it from there (`App.export_save_again`), and this note says for how
+   *  long. */
+  saveAgain: string | null;
 }
 
 /** One of the open file's views (`crate/src/views.rs`, `ViewFacts`). */
@@ -545,8 +546,21 @@ export interface ExportItem {
   name: string;
   /** "29,118 rows · about 8 MB · A spreadsheet opens it". */
   line: string;
-  /** Why it can't be saved now: no room, or over a private window's cap. */
+  /** Why it can't be saved now: no room, or over a private window's cap,
+   *  as the bar refuses it. */
   refused: string | null;
+  /** The panel's facts: the rows, the columns, the values, the size. */
+  facts: string[];
+  /** Where it's refused for its size: the menu's line in its line's
+   *  place, and the panel it opens. */
+  refusal: ExportRefusal | null;
+}
+
+/** A refused item's words (`crate/src/export.rs`, `Refusal`). */
+export interface ExportRefusal {
+  line: string;
+  title: string;
+  body: string;
 }
 
 /** What Share's export items say, and an export's question and news. */

@@ -546,11 +546,11 @@ fn a_writes_words_go_in_its_wholes_unit() {
         progress_words(512, Estimate::Bytes(900)),
         "512 of about 900 B"
     );
-    assert_eq!(task_label("a.csv"), "Exporting a.csv");
+    assert_eq!(task_label("a.csv"), "Writing a.csv");
     assert_eq!(task_noun("a.csv"), "the export of a.csv");
     assert_eq!(
         task_reads("a.csv", Some(3_400_000), Some(whole)),
-        "Writes a.csv · 3.4 of about 8 MB"
+        "3.4 of about 8 MB"
     );
     assert_eq!(
         task_reads("a.csv", None, Some(whole)),
@@ -623,6 +623,8 @@ fn a_menu_item_says_its_rows_size_and_refusal() {
         Some(29_118),
         Some(Estimate::Bytes(8_000_000)),
         Some(Room::Fits),
+        Shape::default(),
+        None,
     );
     assert_eq!(
         csv.line,
@@ -640,6 +642,8 @@ fn a_menu_item_says_its_rows_size_and_refusal() {
             },
             Storage::None,
         )),
+        Shape::default(),
+        None,
     );
     assert_eq!(parquet.line, "1,048,576 rows · smaller than the CSV");
     assert!(
@@ -653,9 +657,138 @@ fn a_menu_item_says_its_rows_size_and_refusal() {
         Some(SPREADSHEET_ROWS),
         None,
         None,
+        Shape::default(),
+        None,
     );
     assert_eq!(
         big.line,
         "1,048,576 rows · More rows than a spreadsheet opens"
+    );
+}
+
+#[test]
+fn a_refused_item_opens_a_panel_with_its_facts_and_the_ways_around_it() {
+    let shape = Shape {
+        shown: 6,
+        total: 6,
+        sorted: true,
+    };
+    // Over a private window's cap, both formats over it (Export 2 and 3).
+    let csv = item(
+        "support-replies-all-rows.csv".into(),
+        Format::Csv,
+        Some(1_204_566),
+        Some(Estimate::Bytes(480_000_000)),
+        Some(room(Estimate::Bytes(480_000_000), Storage::None)),
+        shape,
+        None,
+    );
+    assert_eq!(
+        csv.facts,
+        [
+            "1,204,566 rows, in the order they're sorted here",
+            "All 6 columns",
+            "Values in full, not as rounded here",
+            "About 480 MB · more rows than a spreadsheet opens",
+        ]
+    );
+    let refusal = csv.refusal.unwrap();
+    assert_eq!(
+        refusal.line,
+        "About 480 MB, over the 100 MB a private window can save. See the ways around it."
+    );
+    assert_eq!(refusal.title, "Too large to save from a private window");
+    assert_eq!(
+        refusal.body,
+        "A private window gives Tycho nowhere to write a file, so it is built in memory, up to 100 MB. Open Tycho in a regular window to save all of it, or filter the view or hide columns. To take all of it as CSV, copy the view as SQL and run it in your own tool."
+    );
+    // No room, Parquet offered where it fits (Export 8).
+    let csv = item(
+        "x.csv".into(),
+        Format::Csv,
+        Some(1_204_566),
+        Some(Estimate::Bytes(480_000_000)),
+        Some(room(
+            Estimate::Bytes(480_000_000),
+            Storage::Room {
+                free: 310_000_000,
+                kept: 0,
+            },
+        )),
+        Shape {
+            shown: 5,
+            total: 6,
+            sorted: false,
+        },
+        Some((Format::Parquet, Estimate::Bytes(160_000_000))),
+    );
+    assert_eq!(csv.facts[0], "1,204,566 rows, in the order shown here");
+    assert_eq!(csv.facts[1], "5 of 6 columns");
+    let refusal = csv.refusal.unwrap();
+    assert_eq!(refusal.title, "Not enough room in this browser's storage");
+    assert_eq!(
+        refusal.body,
+        "The file is about 480 MB, and this browser has 310 MB free for Tycho. Filter the view, hide columns, or switch to Parquet (about 160 MB). To take all of it as CSV, copy the view as SQL and run it in your own tool."
+    );
+    assert_eq!(
+        refusal.line,
+        "About 480 MB, more than the 310 MB free in this browser's storage. See the ways around it."
+    );
+    // A Parquet file from a CSV, judged on the CSV's size.
+    let parquet = item(
+        "x.parquet".into(),
+        Format::Parquet,
+        Some(10),
+        Some(Estimate::Unknown {
+            csv: 2 * MEMORY_CAP,
+        }),
+        Some(room(
+            Estimate::Unknown {
+                csv: 2 * MEMORY_CAP,
+            },
+            Storage::None,
+        )),
+        shape,
+        None,
+    );
+    assert_eq!(parquet.facts[3], "Smaller than the CSV");
+    let no_room = item(
+        "x.parquet".into(),
+        Format::Parquet,
+        Some(10),
+        Some(Estimate::Unknown { csv: 200_000_000 }),
+        Some(room(
+            Estimate::Unknown { csv: 200_000_000 },
+            Storage::Room {
+                free: 150_000_000,
+                kept: 0,
+            },
+        )),
+        shape,
+        None,
+    );
+    assert!(no_room.refusal.unwrap().body.starts_with(
+        "Its size isn't known until it's written, so it's judged on the CSV's, about 200 MB, and this browser has 150 MB free for Tycho. Filter the view or hide columns."
+    ));
+    assert!(
+        parquet
+            .refusal
+            .unwrap()
+            .line
+            .starts_with("Judged on the CSV's size, about 200 MB, over")
+    );
+    // One that fits has no refusal.
+    assert_eq!(
+        item(
+            "a.csv".into(),
+            Format::Csv,
+            Some(1),
+            Some(Estimate::Bytes(10)),
+            Some(Room::Fits),
+            shape,
+            None
+        )
+        .refusal,
+        None
     );
 }

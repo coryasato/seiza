@@ -1227,3 +1227,12 @@ No results note: Tycho records no measurements. Evidence under D1 to D4 in `PLAN
 - **"Show all rows" exported cost every row once more.** Part A had measured a whole file's `COPY` at a few MiB over what was held, so the first estimate gave a condition an index's share of it (328 MiB on ×3). The measured peak was 789: the `EXISTS` over the grouping holds each row it reads, as a sort's copy through it does. The sort's own rule for a condition was the right one.
 - **A file the stopped worker still held couldn't be removed at once.** After DuckDB's stop the export's stored file stayed (85 MB, still growing as it was looked at): the remove ran before the dying worker let go. Part A's "a stopped worker lets go of its handle" was true, a moment later.
 - **Every piece the save touches is a page API.** The dialog, the storage's files, the locks, a download's link, and the leave prompt are each JS-only (or `web-sys` behind unstable features); written in the page as one small module, the crate kept only what to do and when, and calls it through the frame's sink as it calls the rest of the page.
+
+
+## M27 part E: the page (2026-12-09)
+
+No results note: Tycho records no measurements. Evidence under E1 and E2 in `PLAN.md` until the milestone closes; what it settled, in `docs/DECISIONS.md`, "Scope", 2026-12-09 ("What the page's export settled…").
+
+- **Headless Chromium's save dialog never answers.** With `showSaveFilePicker` present, Share's press opened a dialog no script can see, and nothing downloaded or logged; removed, the press downloaded. F1's stubs are what a check of the save needs, not a nicety.
+- **Playwright's WebKit has no storage, so it tries the other route.** A storage estimate stubbed to 5 MB refused GCAT's CSV in Chromium and Firefox; in WebKit the same press exported, since with no storage the file is built in memory and 20 MB is under the 100 MB cap. A check of the room's refusal runs where storage exists; WebKit's needs a profile on disk, as Part B found.
+- **A hook added under an early return passed every typecheck.** The views list's menu returned before its new hook while one view was open, so a second view changed the hooks' order and React stopped drawing the frame; only a run through the page showed it, by its console error.
