@@ -1248,3 +1248,14 @@ No results note: Tycho records no measurements. Evidence under F1 to F3 in `docs
 - **A failed read says the browser's words, and each browser has its own.** A Parquet file rewritten on disk failed the export in all three, as it should, but the entry carried Chromium's `NotReadableError`, a Firefox `nsresult` dump, or, in WebKit, which reads the new bytes, "ZSTD Decompression failure" (PLAN's Bugs).
 - **The command bar holds one line:** a pasted newline is dropped, so "a line with another step" is only ever a JSON action of several, which the plan refuses naming the step.
 - **The table's layout probe lists hidden columns too, at width 0,** in the view's order: a press aimed by a column's place in the probe lands on a drawn column only once the hidden ones are skipped. A bare `sort H` sorts a number largest first, the type's first direction.
+
+
+## M27 part G: Safari's export, the storage's file opened in DuckDB's worker, and the close (2026-12-10)
+
+No results note: Tycho records no measurements. Evidence under G1 to G5 in `docs/milestones.md` (M27). The wasm 3,227.4 KiB brotli, under the gate's 3,283 (`just tycho check`, G3).
+
+- **Playwright's WebKit isn't Safari.** Its newer build cloned a `FileSystemFileHandle` into a worker, where Safari 26.6 refuses; three browsers' checks passed over a path one real browser couldn't take. G1's scratch page tried the route in Safari by hand before any app code, with the old route as its control, and that's the order for anything a worker is handed.
+- **A check's own run found an app bug outside what it checked:** the top bar's task list, closing as its last task ended, took the focus from the command bar opened meanwhile (`tasks.tsx`'s `finalFocus`). Only a run whose timing put the bar's open between the two showed it.
+- **"Page crashed" says nothing; the system's crash report says where.** Playwright's WebKit crashed 1 run in 9 of the export check's `long`; a scratch copy logging the WebContent process's memory each step put it at DuckDB stopped mid-write with ~2 GB still held, and `~/Library/Logs/DiagnosticReports` named the fault: SIGBUS in JavaScriptCore as DuckDB's wasm was made again in its new worker. Real Safari, five times through the same steps by hand, never crashed; the check loads the page again before that step.
+- **A poll misses what ends between two polls.** The recovery check's median step looked for the totals' task every 20 ms and missed a read quicker than that in full runs; it now hears every publish of `__tychoViews` through an accessor its init script sets, as it already wrapped `__tychoBridge`.
+- **The owner's hand check found what no check reads:** an export's log entry stays where it was asked while a sort's moves to the end as it ends (PLAN's Bugs), and Safari numbers only a second download of one name, replacing the copies after it without asking (the README's limits; PLAN's Open questions).

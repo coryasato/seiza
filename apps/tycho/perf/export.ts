@@ -65,8 +65,9 @@
 //     "Stop it and close"; Stop mid-write, with the log closed, saying
 //     nothing in the notice; a second export waiting on the
 //     first; an export waiting on a sort's copy, its file in the sort's
-//     order; DuckDB stopped mid-write (the log closed, its failure said
-//     in the notice after the recovery's words) and an export asked while it
+//     order; in a page loaded again (WebKit's crash, `PLAN.md`'s Bugs),
+//     DuckDB stopped mid-write (the log closed, its failure said in the
+//     notice after the recovery's words) and an export asked while it
 //     restarts; a view under a haze and a failed grouping refused; the
 //     prompt off after each. Nothing left held after each.
 // nostore (getDirectory refused): GCAT's CSV built in memory and saved, no
@@ -1022,7 +1023,14 @@ async function long(ctx: Ctx): Promise<void> {
   await noTasks(page);
   await nothingHeld(page, check, 'after the sorted export', 1);
 
-  // DuckDB stopped mid-write; an export asked while it restarts.
+  // DuckDB stopped mid-write; an export asked while it restarts. In a page
+  // loaded again first: WebKit's page crashed now and then as DuckDB's
+  // wasm was made again in its new worker with the sorted export's ~2 GB
+  // still held (a fault in JavaScriptCore; `PLAN.md`'s Bugs).
+  await page.reload();
+  await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+  await open(page, X3);
+  await ensureLog(page);
   const before = (await exportEntries(page)).length + 1;
   await command(page, 'export csv');
   await writing(page, 5_000_000);

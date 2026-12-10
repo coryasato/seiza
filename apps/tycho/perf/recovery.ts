@@ -149,6 +149,10 @@ type CheckGlobal = {
   __checkPressAt?: string | null;
   /** Set by `openSlow`: the next file registration is held back. */
   __checkHoldRegister?: boolean;
+  /** The kinds of task every publish of `__tychoViews` held since the
+   *  check last cleared it: a task that comes and goes between two polls
+   *  is still caught. */
+  __checkTaskKinds?: string[];
   __tychoBridge?: { registerFile: (name: string, source: File | string) => Promise<unknown> };
 };
 
@@ -183,6 +187,18 @@ function instrument() {
         return registerFile.call(given, name, source);
       };
       bridge = given;
+    },
+  });
+  // Every publish of the views and tasks, heard as it's set (the crate sets
+  // the global whole each time), so a task shorter than a poll is seen.
+  g.__checkTaskKinds = [];
+  let views: CheckGlobal['__tychoViews'];
+  Object.defineProperty(globalThis, '__tychoViews', {
+    configurable: true,
+    get: () => views,
+    set(given: CheckGlobal['__tychoViews']) {
+      for (const task of (given?.tasks ?? []) as { kind: string }[]) g.__checkTaskKinds!.push(task.kind);
+      views = given;
     },
   });
   g.__tychoGate = (step) => {
@@ -756,11 +772,13 @@ async function pivot(page: Page, check: Check): Promise<void> {
   await idle(page);
   const median = await read();
   if (median.name !== 'by orbit' || !/^All 10 groups \| 29,118 \| [\d.%]+ \| [\d.]+$/.test(median.totals)) throw new Error(`the median's totals didn't land: ${JSON.stringify(median)}`);
+  await page.evaluate(() => void ((globalThis as CheckGlobal).__checkTaskKinds = []));
   await stopWorker(page);
   // Its totals' task, queued again once its rows are built again: nothing
-  // of them is kept across a stop.
+  // of them is kept across a stop. Read from every publish, not polled: on
+  // GCAT the read can start and end between two polls.
   const readAgain = page
-    .waitForFunction(() => ((globalThis as CheckGlobal).__tychoViews!.tasks as { kind: string }[]).some((task) => task.kind === 'totals'), null, { timeout: TIMEOUT, polling: 20 })
+    .waitForFunction(() => (globalThis as CheckGlobal).__checkTaskKinds!.includes('totals'), null, { timeout: TIMEOUT })
     .then(() => true)
     .catch(() => false);
   await waitProbe(page, "w.recovery !== 'running'", STEP).catch(() => null);
