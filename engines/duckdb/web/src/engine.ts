@@ -42,10 +42,17 @@ export const ENGINE_READY_MARK = 'duckdb:engine-ready';
  */
 const RANGE_READS_ONLY = { reliableHeadRequests: true, allowFullHTTPReads: false, forceFullHTTPReads: false };
 
-/** What `registerFile` takes: a dropped `File` or a URL, each to read, or a
- *  file of the origin's private file system, for a query to write
- *  (bridge.ts, `Bridge`). */
-export type FileSource = File | string | FileSystemFileHandle;
+/** What `registerFile` takes: a dropped `File` or a URL, each to read, or
+ *  the path of a file of the origin's private file system, for a query to
+ *  write (bridge.ts, `Bridge`). */
+export type FileSource = File | string | StoragePath;
+
+/** A file of the origin's private file system, by its path from the root
+ *  (`<dir>/<file>`): DuckDB's worker opens it there itself, since Safari
+ *  won't post a `FileSystemFileHandle` to a worker. */
+export interface StoragePath {
+  storage: string;
+}
 
 export interface Engine {
   registerFile(name: string, source: FileSource): Promise<FileInfo>;
@@ -150,6 +157,9 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
   // pending forever, and so would a wedged worker's.
   let ready = false;
   let ended = false;
+  // Each storage open still waiting for the wrapper's answer, ended by a
+  // stop (`openInWorker`).
+  const opens = new Set<() => void>();
   let stop: (message: string) => void = () => {};
   const workerFailed = new Promise<never>((_, reject) => {
     // The `error` listener's body after loading, and a stop asked for at
@@ -159,6 +169,7 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
       ended = true;
       reject(stopError(message));
       worker.terminate();
+      for (const end of opens) end();
       // After the call that stopped it returns: `stop` may be Rust's,
       // inside an app update, and a host's `stopped` calls into Rust.
       if (ready) queueMicrotask(() => options.stopped?.(message));
@@ -211,14 +222,21 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
             await db.registerFileURL(name, url, DuckDBDataProtocol.HTTP, false);
             return { name, size, bytesRead };
           }
-          if (isFileHandle(source)) {
-            // The worker opens it here (a sync access handle, which only a
-            // file of the origin's private file system gives: a picked
-            // file's is refused, and so is this call) and keeps it open
-            // until the name is dropped. Its size before that, since the
-            // open is exclusive.
-            const { size } = await source.getFile();
-            await db.registerFileHandle(name, source, DuckDBDataProtocol.BROWSER_FSACCESS, true);
+          if (typeof source === 'object' && 'storage' in source) {
+            // The worker's wrapper opens it (a sync access handle, held
+            // until the name is dropped), then DuckDB registers that handle
+            // in place of the token (`STORAGE_SOURCE`).
+            const { token, size } = await openInWorker(worker, source.storage, opens);
+            try {
+              await db.registerFileHandle(name, { [STORAGE_TOKEN]: token }, DuckDBDataProtocol.BROWSER_FSACCESS, true);
+            } catch (error) {
+              // Refused: the handle isn't DuckDB's, so the wrapper closes
+              // it, and the host can still remove its file.
+              worker.postMessage({ [STORAGE_CLOSE]: { token, refused: true } });
+              throw error;
+            }
+            // DuckDB holds it now: the wrapper only forgets the token.
+            worker.postMessage({ [STORAGE_CLOSE]: { token, refused: false } });
             return { name, size, bytesRead: null };
           }
           // Read through FileReader as DuckDB asks for byte ranges; never copied whole.
@@ -254,10 +272,6 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
   };
 }
 
-/** Whether `source` is a `FileSystemFileHandle`, where the browser has them. */
-function isFileHandle(source: FileSource): source is FileSystemFileHandle {
-  return typeof FileSystemFileHandle !== 'undefined' && source instanceof FileSystemFileHandle;
-}
 
 /**
  * Points DuckDB's extension loading at our origin. Parquet isn't built into
@@ -551,6 +565,111 @@ self.addEventListener('message', (event) => {
 }
 `;
 
+/** The messages `openInWorker` and a refused register send the worker's
+ *  wrapper (`STORAGE_SOURCE`), which keeps them from DuckDB; and the key of
+ *  the token DuckDB's register message carries in place of a handle. */
+const STORAGE_OPEN = '__seizaStorageOpen';
+const STORAGE_CLOSE = '__seizaStorageClose';
+const STORAGE_TOKEN = '__seizaStorageToken';
+
+/**
+ * The worker's side of a file registered to write, run before DuckDB's
+ * script. Safari 26.6 won't post a `FileSystemFileHandle` to a worker
+ * ("The object can not be cloned"), so the worker opens the file itself,
+ * by its path in the origin's private file system (`docs/DECISIONS.md`,
+ * "Engine and bridge", 2026-12-10):
+ *
+ * - **The open** (`STORAGE_OPEN`, with a path, a token, and a port): walks
+ *   `navigator.storage.getDirectory()` to the file, creating nothing, takes
+ *   a sync access handle, keeps it under the token, and answers its size or
+ *   the error's words.
+ * - **The swap:** DuckDB-Wasm's own `REGISTER_FILE_HANDLE` message then
+ *   arrives with `{ [STORAGE_TOKEN]: token }` as its handle; this listener,
+ *   added before DuckDB's `onmessage`, puts the handle in its place, which
+ *   DuckDB takes as it is (a `FileSystemSyncAccessHandle`). Synchronous, so
+ *   DuckDB's messages keep their order. A token with no handle becomes
+ *   null, which DuckDB refuses.
+ * - **The close** (`STORAGE_CLOSE`), once the register has settled: the
+ *   token is forgotten, and the handle closed if DuckDB refused it, as the
+ *   bridge says (DuckDB's own record of what it holds is private).
+ */
+const STORAGE_SOURCE = `{
+const opened = new Map();
+const words = (error) => (error && error.name ? error.name + ': ' + error.message : String(error));
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  const open = data && data[${JSON.stringify(STORAGE_OPEN)}];
+  if (open) {
+    event.stopImmediatePropagation();
+    (async () => {
+      const parts = open.path.split('/');
+      if (parts.some((part) => part === '' || part === '.' || part === '..')) throw new Error('not a path in the storage: "' + open.path + '"');
+      let directory = await navigator.storage.getDirectory();
+      for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part);
+      const file = await directory.getFileHandle(parts[parts.length - 1]);
+      const handle = await file.createSyncAccessHandle();
+      let size;
+      try {
+        size = handle.getSize();
+      } catch (error) {
+        // Nothing would close it after a failed open.
+        handle.close();
+        throw error;
+      }
+      opened.set(open.token, handle);
+      return size;
+    })().then(
+      (size) => open.port.postMessage({ size }),
+      (error) => open.port.postMessage({ error: words(error) }),
+    );
+    return;
+  }
+  const close = data && data[${JSON.stringify(STORAGE_CLOSE)}];
+  if (close) {
+    event.stopImmediatePropagation();
+    const handle = opened.get(close.token);
+    opened.delete(close.token);
+    if (handle && close.refused) handle.close();
+    return;
+  }
+  if (data && data.type === 'REGISTER_FILE_HANDLE' && Array.isArray(data.data)) {
+    const given = data.data[1];
+    const token = given && typeof given === 'object' ? given[${JSON.stringify(STORAGE_TOKEN)}] : undefined;
+    if (token === undefined) return;
+    data.data[1] = opened.get(token) ?? null;
+  }
+});
+}
+`;
+
+/** Each open asked of the worker's wrapper, for its token. */
+let storageOpens = 0;
+
+/** Asks the worker's wrapper to open `path` (`STORAGE_SOURCE`): its token
+ *  and the file's size, or a rejection in the browser's words. Waiting, it
+ *  sits in `opens`, which a stop runs to end it (the worker never answers
+ *  then). */
+function openInWorker(worker: Worker, path: string, opens: Set<() => void>): Promise<{ token: number; size: number }> {
+  const token = ++storageOpens;
+  const { port1, port2 } = new MessageChannel();
+  const answer = new Promise<{ token: number; size: number }>((resolve, reject) => {
+    const end = () => {
+      opens.delete(end);
+      port1.close();
+      reject(stopError(STOP_ASKED));
+    };
+    opens.add(end);
+    port1.onmessage = ({ data }: MessageEvent<{ size: number } | { error: string }>) => {
+      opens.delete(end);
+      port1.close();
+      if ('error' in data) reject(new Error(`Couldn't open ${path} in the browser's storage: ${data.error}`));
+      else resolve({ token, size: data.size });
+    };
+  });
+  worker.postMessage({ [STORAGE_OPEN]: { path, token, port: port2 } }, [port2]);
+  return answer;
+}
+
 /** How long `checkOpens` waits for the worker's answer. */
 const OPEN_CHECK_MS = 10_000;
 
@@ -579,8 +698,9 @@ function checkOpens(worker: Worker): Promise<void> {
 /**
  * Starts DuckDB's worker script inside a small classic worker that reports
  * unhandled promise rejections as errors, counts the bytes DuckDB reads
- * (`readCounter`), and keeps a file opened past 2 GiB of heap whole
- * (`OPEN_FILE_SOURCE`).
+ * (`readCounter`), keeps a file opened past 2 GiB of heap whole
+ * (`OPEN_FILE_SOURCE`), and opens a file to write by its path
+ * (`STORAGE_SOURCE`).
  *
  * DuckDB-Wasm 1.32.0 doesn't reject `instantiate` when its worker fails: a
  * worker script that doesn't load, or a wasm fetch that fails (DuckDB fetches
@@ -595,6 +715,7 @@ function startWorker(scriptUrl: string): Worker {
     `self.addEventListener('unhandledrejection', (event) => self.reportError(event.reason));\n` +
     COUNT_READS_SOURCE +
     OPEN_FILE_SOURCE +
+    STORAGE_SOURCE +
     `importScripts(${JSON.stringify(script)});\n`;
   // Not revoked: that could race the worker's own fetch of it; it's one small blob.
   return new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));

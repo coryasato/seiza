@@ -52,7 +52,9 @@
 //     names (an empty value, one that reads as the key's name), a CSV read
 //     with a correction (its column text in the Parquet file) whose Parquet
 //     item has no size ("smaller than the CSV"), a CSV still loading refused,
-//     and a source changed on disk failing the export.
+//     and a source changed on disk failing the export; with the log closed,
+//     a save said in the notice (plain) and that failure (the error's tone),
+//     each with the file's name.
 // long (`data/drop/asteroids-x3.parquet`, 4.7 M rows, its CSV ~630 MB):
 //     "More rows than a spreadsheet opens"; a CSV written with its bar in
 //     bytes, the leaving prompt armed (a `beforeunload` read, not pressed);
@@ -60,9 +62,11 @@
 //     exporting view or open another file asked first and kept (the row
 //     menu, the list's Close all, the Engine tab's Close and Close all, the
 //     bar's "Choose a file" and the sample, `undo`, a drop held), then
-//     "Stop it and close"; Stop mid-write; a second export waiting on the
+//     "Stop it and close"; Stop mid-write, with the log closed, saying
+//     nothing in the notice; a second export waiting on the
 //     first; an export waiting on a sort's copy, its file in the sort's
-//     order; DuckDB stopped mid-write and an export asked while it
+//     order; DuckDB stopped mid-write (the log closed, its failure said
+//     in the notice after the recovery's words) and an export asked while it
 //     restarts; a view under a haze and a failed grouping refused; the
 //     prompt off after each. Nothing left held after each.
 // nostore (getDirectory refused): GCAT's CSV built in memory and saved, no
@@ -249,6 +253,20 @@ async function ensureLog(page: Page): Promise<void> {
   const tab = page.locator('[role=tab]', { hasText: /^Log$/ });
   if (await tab.count()) await tab.first().click();
 }
+
+async function closeLog(page: Page): Promise<void> {
+  if (await page.$('#log')) await page.click('header [data-action=log]');
+  await page.waitForSelector('#log', { state: 'detached', timeout: STEP });
+}
+
+/** The notice over the table's foot: its tone and words, or null. */
+const noticeNow = (page: Page) =>
+  page.evaluate(() => {
+    const el = document.querySelector('[data-notice]');
+    return el ? { tone: el.getAttribute('data-notice') ?? '', text: el.querySelector('[data-notice-text]')?.textContent ?? '' } : null;
+  });
+/** An export's end as the notice says it. */
+const EXPORT_NOTICE = /^(Saved |Couldn't write )/;
 
 async function openBar(page: Page): Promise<void> {
   for (let tries = 0; ; tries++) {
@@ -840,11 +858,25 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   const changing = join(dir, 'changing.parquet');
   copyFileSync(GCAT, changing);
   await open(page, changing);
+  // Its end in the notice, the log closed: a save, then a failure.
+  const before = (await exportEntries(page)).length;
+  await closeLog(page);
+  await download(page, dir, () => command(page, 'export csv'));
+  const saveNotice = await until('the save in the notice', () => noticeNow(page), (n) => /^Saved /.test(n?.text ?? '')).catch(() => noticeNow(page));
+  check('a save said in the notice, the log closed', saveNotice?.tone === 'plain' && /^Saved changing-[\w-]+\.csv to Downloads · [\d.]+ MB$/.test(saveNotice.text), `${saveNotice?.tone}: "${saveNotice?.text}"`);
+  await ensureLog(page);
+  await ended(page, before + 1);
   writeFileSync(changing, readFileSync(pivotFile));
   // DuckDB's worker says so as it fails the read.
-  ctx.allow(/NotReadableError|could not be read|FileReaderSync|NS_ERROR_FAILURE/);
+  // WebKit's: a missing blob, once the file was read whole by an export
+  // before the change.
+  ctx.allow(/NotReadableError|could not be read|FileReaderSync|NS_ERROR_FAILURE|NotFoundError|WebKitBlobResource/);
   const count = (await exportEntries(page)).length + 1;
+  await closeLog(page);
   await command(page, 'export csv');
+  const failNotice = await until('the failure in the notice', () => noticeNow(page), (n) => /^Couldn't write /.test(n?.text ?? ''), LONG).catch(() => noticeNow(page));
+  check('a failure said in the notice, the log closed', failNotice?.tone === 'error' && /^Couldn't write changing-[\w-]+\.csv: .+ Nothing was saved\.$/.test(failNotice.text), `${failNotice?.tone}: "${(failNotice?.text ?? '').slice(0, 160)}"`);
+  await ensureLog(page);
   const failed = await ended(page, count).catch((error: Error) => ({ reply: error.message }) as Entry);
   check('a source changed on disk fails the export', /^Couldn't write the file: .+ Nothing was saved\.$/.test(failed.reply), failed.reply.slice(0, 160));
   await nothingHeld(page, check, 'after a failed write');
@@ -940,7 +972,11 @@ async function long(ctx: Ctx): Promise<void> {
   await nothingHeld(page, check, 'after "Stop it and close"');
   check('the prompt off after it', !(await prompts(page)), '');
 
-  // Stop mid-write; a second waiting on the first.
+  // Stop mid-write; a second waiting on the first. Pressed once the CSV's
+  // estimate is read, so the first has its bar (`writing` reads it): without
+  // one it says only its bytes so far, and the wait matched the second.
+  await until("the CSV's estimate", () => shareLines(page), (l) => /about [\d.]+ MB/.test(l.csv), LONG);
+  await shareClose(page);
   await command(page, 'export csv');
   await command(page, 'export parquet');
   const first = await writing(page, 5_000_000);
@@ -948,10 +984,19 @@ async function long(ctx: Ctx): Promise<void> {
   const waitEntry = (await exportEntries(page)).at(-1);
   check('a second export waits on the first', !waiting!.running && /^Waiting its turn to write /.test(waitEntry?.reply ?? ''), `${waiting!.waiting}; "${waitEntry?.reply}"`);
   const n = (await exportEntries(page)).length;
+  await closeLog(page);
+  const priorNotice = await noticeNow(page);
   await stopTask(page, first.id);
   await stopTask(page, waiting!.id).catch(async () => stopTask(page, (await writing(page)).id));
+  await noTasks(page, TIMEOUT);
+  // Read once both entries say they stopped: the notice is published in
+  // the same frame as their replies.
+  await ensureLog(page);
   const a = await ended(page, n - 1, TIMEOUT);
   const b = await ended(page, n, TIMEOUT);
+  const stopNotice = await noticeNow(page);
+  const unchanged = stopNotice?.text === priorNotice?.text && stopNotice?.tone === priorNotice?.tone;
+  check('a Stop says nothing in the notice, the log closed', unchanged && !EXPORT_NOTICE.test(stopNotice?.text ?? ''), `before "${priorNotice?.text ?? 'none'}", after "${stopNotice?.text ?? 'none'}"`);
   check('Stop mid-write: nothing saved', a.reply === 'Stopped. Nothing was saved.' && b.reply === 'Stopped. Nothing was saved.', `"${a.reply}"; "${b.reply}"`);
   await noTasks(page, TIMEOUT);
   await page.keyboard.press('Escape');
@@ -981,8 +1026,14 @@ async function long(ctx: Ctx): Promise<void> {
   const before = (await exportEntries(page)).length + 1;
   await command(page, 'export csv');
   await writing(page, 5_000_000);
+  await closeLog(page);
   await page.evaluate(() => (globalThis as unknown as G).__tychoStopEngine!());
   const restarting = await command(page, 'export csv');
+  // With the log closed, the failure stays in the notice through the
+  // recovery's, which says it after its own words.
+  const downNotice = await until('the recovery\'s notice with the failure', () => noticeNow(page), (n) => /started again\. Couldn't write [^:]+\.csv: DuckDB stopped\. Nothing was saved\.$/.test(n?.text ?? ''), LONG).catch(() => noticeNow(page));
+  check('DuckDB stopped mid-write: the failure in the notice, through the recovery', /started again\. Couldn't write [^:]+\.csv: DuckDB stopped\. Nothing was saved\.$/.test(downNotice?.text ?? ''), `${downNotice?.tone}: "${downNotice?.text}"`);
+  await ensureLog(page);
   const down = await ended(page, before, TIMEOUT);
   check('DuckDB stopped mid-write: the export fails', down.reply === "Couldn't write the file: DuckDB stopped. Nothing was saved.", down.reply);
   check('an export asked while DuckDB restarts refused', /DuckDB is starting again/.test(restarting), restarting.trim().slice(0, 120));

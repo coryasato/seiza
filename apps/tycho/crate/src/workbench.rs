@@ -545,6 +545,9 @@ enum About {
     /// A step that would stop an export, asked first ("Stop it"): cleared
     /// by its answer (`Workbench::export_stop_answer`).
     StopExport,
+    /// How an export ended, saved or failed (`export::Said::notice`):
+    /// cleared by the next export pressed.
+    Export,
 }
 
 /// The group editor's read of a spread's values, out (`Workbench::spread_values`).

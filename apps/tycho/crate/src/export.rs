@@ -804,6 +804,36 @@ impl Said {
         }
     }
 
+    /// What the notice over the table's foot says of its end, `name` the
+    /// file's (`docs/DECISIONS.md`, "Scope", 2026-12-09, "An export's end
+    /// is said in the notice"): a save as its entry says it, a failure
+    /// with the file's name; nothing for a Stop, whose press was the
+    /// answer, or while it goes.
+    pub fn notice(&self, name: &str) -> Option<String> {
+        match self {
+            Said::Saved { .. } => Some(self.words()),
+            Said::Failed(why) => Some(format!(
+                "Couldn't write {name}: {}. Nothing was saved.",
+                why.trim_end_matches('.')
+            )),
+            Said::Waiting { .. } | Said::Writing { .. } | Said::Stopped => None,
+        }
+    }
+
+    /// What the notice says of the exports DuckDB's stop failed, `names`
+    /// the running one first: none for none; the first by its name and
+    /// the rest counted.
+    pub fn stopped_notice(names: &[String]) -> Option<String> {
+        let (first, rest) = names.split_first()?;
+        let more = match rest.len() {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        Some(format!(
+            "Couldn't write {first}{more}: DuckDB stopped. Nothing was saved."
+        ))
+    }
+
     /// What the live region says of it, once: its start, then its end.
     pub fn news(&self) -> Option<String> {
         match self {

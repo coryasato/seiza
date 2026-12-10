@@ -839,6 +839,8 @@ impl Workbench {
         self.recovering.correcting = None;
         self.close_current(cx);
         self.notice = None;
+        // Its exports went with the file; the first screen says it closed.
+        let _ = self.exports_stopped_words();
         self.recovering.stopped = None;
         self.recovering.closed = name.map(|name| Closed {
             name,
@@ -865,7 +867,11 @@ impl Workbench {
                 mark: None,
             });
         }
-        let text = self.stop_words(|stop| stop.after());
+        let mut text = self.stop_words(|stop| stop.after());
+        // The exports the stop failed, which the notice said until now.
+        if let Some(exports) = self.exports_stopped_words() {
+            text = format!("{text} {exports}");
+        }
         self.notice = Some(Notice::new(text.into(), false, About::Recovered));
         self.recovering.stopped = None;
     }

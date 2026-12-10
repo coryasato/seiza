@@ -14,10 +14,12 @@
 //    through the app (`BROWSER_FILEREADER` handles); SUMMARIZE,
 //    `parquet_metadata`, a file registered again under a new name, and a file
 //    registered after the lock read. A file written (the bridge's
-//    `registerFile` with a handle of the origin's private file system,
-//    `dropFile`, and `readFile`): a handle registered under the directory is
-//    written in place, CSV and Parquet, and read back; one registered
-//    outside it is refused; a file written to DuckDB's own file system is
+//    `registerFile` with the path of a file of the origin's private file
+//    system, which DuckDB's worker opens there; `dropFile`; and `readFile`):
+//    a file registered under the directory is written in place, CSV and
+//    Parquet, and read back; one registered outside it is refused by the
+//    `COPY`; a path with `..`, an empty part, or no file there is refused as
+//    it's registered, creating nothing; a file written to DuckDB's own file system is
 //    read out; a write that fails, one canceled midway, and one under a
 //    stopped worker each leave the storage's file free to remove and
 //    nothing under the name in DuckDB. This run's browser has a profile on
@@ -93,7 +95,7 @@ interface Outcome {
 type CheckGlobal = {
   __tychoBridge?: {
     query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array>;
-    registerFile(name: string, source: File | string | FileSystemFileHandle): Promise<unknown>;
+    registerFile(name: string, source: File | string | { storage: string }): Promise<unknown>;
     cancel(id: number): void;
     dropFile(name: string): Promise<void>;
     readFile(name: string): Promise<Uint8Array>;
@@ -211,8 +213,8 @@ function register(page: Page, name: string, source: { text: string } | { dropped
 interface Write {
   /** The name the `COPY` writes to. */
   name: string;
-  /** The storage's entry registered as `name`, or null: DuckDB's own file
-   *  system, read out with `readFile`. */
+  /** The storage's entry (at its root) registered as `name` by its path,
+   *  or null: DuckDB's own file system, read out with `readFile`. */
   entry: string | null;
   sql: string;
   /** Once the storage's file has grown: cancel the query, or stop DuckDB. */
@@ -251,7 +253,7 @@ function write(page: Page, given: Write): Promise<Written> {
       try {
         root = await navigator.storage.getDirectory();
         handle = await root.getFileHandle(given.entry, { create: true });
-        await bridge.registerFile(given.name, handle);
+        await bridge.registerFile(given.name, { storage: given.entry });
       } catch (error) {
         out.register = said(error);
         // Nothing of a case that never began is left for the next.
@@ -337,7 +339,7 @@ async function writes(page: Page): Promise<Outcome[]> {
   const direct = 'USE_TMP_FILE false';
 
   const csv = await write(page, { name: 'tycho/w1.csv', entry: 'lockdown-w1.csv', sql: `COPY (SELECT 42 AS x) TO 'tycho/w1.csv' (FORMAT csv, ${direct})` });
-  outcomes.push({ what: 'a handle under the directory is written (CSV)', ok: clean(csv) && !csv.copy && csv.head === 'x\n42\n', detail: wrote(csv) });
+  outcomes.push({ what: 'a file under the directory is written (CSV)', ok: clean(csv) && !csv.copy && csv.head === 'x\n42\n', detail: wrote(csv) });
 
   // Parquet: read back through DuckDB, the written file registered as any
   // dropped one is.
@@ -346,7 +348,7 @@ async function writes(page: Page): Promise<Outcome[]> {
     const root = await navigator.storage.getDirectory();
     const handle = await root.getFileHandle('lockdown-w2.parquet', { create: true });
     try {
-      await bridge.registerFile('tycho/w2.parquet', handle);
+      await bridge.registerFile('tycho/w2.parquet', { storage: 'lockdown-w2.parquet' });
       try {
         await bridge.query(`COPY (SELECT i AS x FROM range(1000) r(i)) TO 'tycho/w2.parquet' (FORMAT parquet, COMPRESSION zstd, ${direct})`, 899_001);
       } finally {
@@ -370,10 +372,47 @@ async function writes(page: Page): Promise<Outcome[]> {
       (error: unknown) => String(error),
     );
   });
-  outcomes.push({ what: 'a handle under the directory is written (Parquet), read back', ok: back?.value === '499500' && removed === null, detail: parquet.error ?? back?.error ?? `${parquet.bytes} bytes, sum ${back?.value}; the storage's file ${removed ?? 'removed'}` });
+  outcomes.push({ what: 'a file under the directory is written (Parquet), read back', ok: back?.value === '499500' && removed === null, detail: parquet.error ?? back?.error ?? `${parquet.bytes} bytes, sum ${back?.value}; the storage's file ${removed ?? 'removed'}` });
 
   const outside = await write(page, { name: 'outside-w.csv', entry: 'lockdown-outside.csv', sql: `COPY (SELECT 42 AS x) TO 'outside-w.csv' (FORMAT csv, ${direct})` });
-  outcomes.push({ what: 'refused: COPY to a handle registered outside the directory', ok: clean(outside) && !!outside.copy && outside.bytes === 0, detail: wrote(outside) });
+  outcomes.push({ what: 'refused: COPY to a file registered outside the directory', ok: clean(outside) && !!outside.copy && outside.bytes === 0, detail: wrote(outside) });
+
+  // Paths the engine refuses as they're registered: nothing is created,
+  // and nothing is held under the name.
+  const paths = await page.evaluate(async () => {
+    const bridge = (globalThis as CheckGlobal).__tychoBridge!;
+    const root = await navigator.storage.getDirectory();
+    await root.getDirectoryHandle('lockdown-dir', { create: true });
+    await (await root.getDirectoryHandle('lockdown-dir')).getFileHandle('in.csv', { create: true });
+    const tries: Record<string, string> = {};
+    for (const path of ['lockdown-dir/../lockdown-w7.csv', 'lockdown-dir//in.csv', 'lockdown-dir/./in.csv', 'lockdown-nowhere/w7.csv', 'lockdown-dir/missing.csv']) {
+      tries[path] = await bridge.registerFile('tycho/w7.csv', { storage: path }).then(
+        () => 'REGISTERED',
+        (error: unknown) => (error instanceof Error ? error.message : String(error)).split('\n')[0]!,
+      );
+      await bridge.dropFile('tycho/w7.csv').catch(() => {});
+    }
+    // A file in a directory, as Tycho's are, is opened and let go.
+    tries['lockdown-dir/in.csv'] = await bridge.registerFile('tycho/w7.csv', { storage: 'lockdown-dir/in.csv' }).then(
+      () => 'REGISTERED',
+      (error: unknown) => String(error),
+    );
+    await bridge.dropFile('tycho/w7.csv').catch(() => {});
+    const made: string[] = [];
+    for await (const name of (root as unknown as { keys(): AsyncIterable<string> }).keys()) if (name.includes('nowhere') || name === 'lockdown-w7.csv') made.push(name);
+    for await (const name of ((await root.getDirectoryHandle('lockdown-dir')) as unknown as { keys(): AsyncIterable<string> }).keys()) if (name !== 'in.csv') made.push(`lockdown-dir/${name}`);
+    const removed = await root.removeEntry('lockdown-dir', { recursive: true }).then(
+      () => null,
+      (error: unknown) => String(error),
+    );
+    return { tries, made, removed };
+  });
+  const refusedAll = Object.entries(paths.tries).every(([path, said]) => (path === 'lockdown-dir/in.csv' ? said === 'REGISTERED' : said !== 'REGISTERED'));
+  outcomes.push({
+    what: "refused as registered: a path with '..', an empty or '.' part, or no file there; nothing made",
+    ok: refusedAll && paths.made.length === 0 && paths.removed === null,
+    detail: `${Object.entries(paths.tries).map(([path, said]) => `${path}: ${said}`).join('; ')}; made ${paths.made.join(', ') || 'nothing'}; the directory ${paths.removed ?? 'removed'}`,
+  });
 
   const own = await write(page, { name: 'tycho/w3.csv', entry: null, sql: "COPY (SELECT 42 AS x) TO 'tycho/w3.csv' (FORMAT csv)" });
   outcomes.push({ what: "a file in DuckDB's own file system is read out, then dropped", ok: !own.copy && !own.read && own.head === 'x\n42\n' && !own.drop && own.after !== null, detail: wrote(own) });
@@ -548,7 +587,7 @@ async function lockedRun(page: Page, csv: string): Promise<{ outcomes: Outcome[]
   // The engine's gotcha, kept in sight: without `USE_TMP_FILE false` the
   // `COPY` answers and the storage's file stays empty.
   const moved = await write(page, { name: 'tycho/w7.csv', entry: 'lockdown-w7.csv', sql: "COPY (SELECT 42 AS x) TO 'tycho/w7.csv' (FORMAT csv)" });
-  tried.push({ what: 'COPY to a registered handle without USE_TMP_FILE false', ok: !moved.copy && (moved.bytes ?? 0) > 0, detail: wrote(moved) });
+  tried.push({ what: 'COPY to a registered file without USE_TMP_FILE false', ok: !moved.copy && (moved.bytes ?? 0) > 0, detail: wrote(moved) });
   const sampleUrl = await page.evaluate(() => performance.getEntriesByType('resource').map((entry) => entry.name).find((name) => /gcat[\w-]*\.parquet/.test(name)) ?? null);
   if (sampleUrl) {
     const remote = await register(page, 'tycho/remote.parquet', { url: sampleUrl });

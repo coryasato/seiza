@@ -1918,22 +1918,25 @@ impl Workbench {
             self.tasks.remove(task);
         }
         // An export, waiting or running, fails: DuckDB stopped under it.
+        // The running one first: the notice names it.
         let mut failed = Vec::new();
-        for (_, work) in self.works.pending.drain(..) {
-            if let Work::Export(exporting) = &work {
-                failed.push(exporting.entry);
-            }
-            work.drop_waiting();
-        }
         if let Some(running) = self.works.running.take() {
             if let Cancel::Export { written, .. } = &running.cancel {
-                failed.push(written.entry);
+                failed.push((written.entry, written.name.clone()));
             }
             running.forget();
         }
-        for entry in failed {
-            self.export_forgotten(entry);
+        for (_, work) in self.works.pending.drain(..) {
+            if let Work::Export(exporting) = &work {
+                failed.push((exporting.entry, exporting.name().to_owned()));
+            }
+            work.drop_waiting();
         }
+        for (entry, _) in &failed {
+            self.export_forgotten(*entry);
+        }
+        let names: Vec<String> = failed.into_iter().map(|(_, name)| name).collect();
+        self.exports_stopped(&names);
     }
 
     /// The bar's answer under command `ask`'s number, as a question's

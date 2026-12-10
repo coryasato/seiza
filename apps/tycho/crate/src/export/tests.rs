@@ -792,3 +792,56 @@ fn a_refused_item_opens_a_panel_with_its_facts_and_the_ways_around_it() {
         None
     );
 }
+
+#[test]
+fn an_exports_end_is_said_in_the_notice_but_for_a_stop() {
+    let saved = Said::Saved {
+        name: "gcat-all-rows.csv".into(),
+        to: Saved::Downloaded,
+        bytes: 20_606_496,
+        copy: Copy::Kept,
+    };
+    assert_eq!(
+        saved.notice("gcat-all-rows.csv").as_deref(),
+        Some("Saved gcat-all-rows.csv to Downloads · 21 MB")
+    );
+    let picked = Said::Saved {
+        name: "gcat-all-rows.csv".into(),
+        to: Saved::Picked("launches.csv".into()),
+        bytes: 1_200,
+        copy: Copy::None,
+    };
+    assert_eq!(
+        picked.notice("gcat-all-rows.csv").as_deref(),
+        Some("Saved launches.csv · 1.2 kB")
+    );
+    assert_eq!(
+        Said::Failed("DuckDB stopped.".into())
+            .notice("gcat-all-rows.csv")
+            .as_deref(),
+        Some("Couldn't write gcat-all-rows.csv: DuckDB stopped. Nothing was saved.")
+    );
+    assert_eq!(Said::Stopped.notice("gcat-all-rows.csv"), None);
+    assert_eq!(
+        Said::Writing {
+            name: "gcat-all-rows.csv".into(),
+            done: Some(0),
+            estimate: None
+        }
+        .notice("gcat-all-rows.csv"),
+        None
+    );
+}
+
+#[test]
+fn exports_failed_by_a_stop_are_one_notice() {
+    assert_eq!(Said::stopped_notice(&[]), None);
+    assert_eq!(
+        Said::stopped_notice(&["a.csv".into()]).as_deref(),
+        Some("Couldn't write a.csv: DuckDB stopped. Nothing was saved.")
+    );
+    assert_eq!(
+        Said::stopped_notice(&["a.csv".into(), "a.parquet".into()]).as_deref(),
+        Some("Couldn't write a.csv and 1 more: DuckDB stopped. Nothing was saved.")
+    );
+}

@@ -479,19 +479,24 @@ impl Engine {
     }
 
     /// Makes a file of the origin's private file system writable from SQL
-    /// as `name` (the bridge's `registerFile`, given its handle): a `COPY …
-    /// TO '<name>' (…, USE_TMP_FILE false)` then writes it in place, outside
-    /// DuckDB's memory; without the option the `COPY` answers and the file
-    /// stays empty. The file is the host's, to make and to remove, and it
-    /// keeps a handle of its own to read it by. DuckDB's worker holds the
-    /// file open, exclusively, from this call until [`Engine::drop_file`];
-    /// a file of any other file system (one the visitor picked) is refused.
+    /// as `name` (the bridge's `registerFile`, given `{ storage: path }`):
+    /// `path` is the file's from the storage's root (`<dir>/<file>`), one
+    /// the host has made, and DuckDB's worker opens it there itself, since
+    /// Safari won't post a handle to a worker. A `COPY … TO '<name>' (…,
+    /// USE_TMP_FILE false)` then writes it in place, outside DuckDB's
+    /// memory; without the option the `COPY` answers and the file stays
+    /// empty. The file is the host's, to make and to remove, and it keeps a
+    /// handle of its own to read it by. DuckDB's worker holds the file
+    /// open, exclusively, from this call until [`Engine::drop_file`]; a path
+    /// with an empty, `.`, or `..` part, or with no file there, is refused.
     pub fn register_writable(
         &self,
         name: &str,
-        file: &web_sys::FileSystemFileHandle,
+        path: &str,
     ) -> impl Future<Output = Result<(), EngineError>> + 'static {
-        let sent = self.call(|bridge| bridge.register_file(name, file));
+        let source = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&source, &"storage".into(), &path.into());
+        let sent = self.call(|bridge| bridge.register_file(name, &source));
         async move { sent.await.map(drop) }
     }
 

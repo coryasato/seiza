@@ -2,8 +2,8 @@
  * The page's half of an export (`crate/src/workbench/exporting.rs` decides
  * when and what; `docs/DECISIONS.md`, "Scope", 2026-12-09): what only the
  * page can touch. The browser's own storage (the origin's private file
- * system), where DuckDB writes the file through a handle the page makes
- * here; a lock (`navigator.locks`) named for each file while this tab
+ * system), where DuckDB's worker writes the file the page makes here,
+ * opening it by its path (Safari won't post a handle to a worker); a lock (`navigator.locks`) named for each file while this tab
  * writes or keeps it, so another tab's start leaves it alone; the save
  * dialog, opened on the press; the copy to the place picked, or the
  * download; the byte-order mark before a CSV, put on at the save; and the
@@ -82,8 +82,9 @@ export async function exportPick(name: string, format: 'csv' | 'parquet'): Promi
 }
 
 /** A new file in the storage for DuckDB to write, held under this tab's
- *  lock until `exportRemove`: its name and its handle. */
-export async function exportMake(format: 'csv' | 'parquet'): Promise<{ name: string; handle: FileSystemFileHandle }> {
+ *  lock until `exportRemove`: its name, and its path from the storage's
+ *  root, which the engine opens it by (`registerFile`'s `storage`). */
+export async function exportMake(format: 'csv' | 'parquet'): Promise<{ name: string; path: string }> {
   if (!tab) tab = Math.random().toString(36).slice(2, 10);
   count += 1;
   const name = `${tab}-${count}.${format}`;
@@ -95,7 +96,7 @@ export async function exportMake(format: 'csv' | 'parquet'): Promise<{ name: str
   try {
     const handle = await (await directory()).getFileHandle(name, { create: true });
     held.set(name, { handle, release, url: null, kept: false });
-    return { name, handle };
+    return { name, path: `${DIR}/${name}` };
   } catch (error) {
     release();
     throw error;

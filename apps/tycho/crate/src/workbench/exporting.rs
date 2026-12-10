@@ -72,6 +72,9 @@ pub(super) struct Exports {
     /// `undo` that closes its view, a file dropped on the page), held
     /// until it's answered.
     held: Option<Held>,
+    /// What the notice said of the exports DuckDB's last stop failed,
+    /// said again with the recovery's notice, which replaces it.
+    stopped: Option<String>,
 }
 
 /// What would stop an export, held for its question's answer.
@@ -144,8 +147,17 @@ pub(super) struct Exporting {
 /// the engine's stop included (its future is then dropped).
 pub(super) struct Written {
     pub(super) entry: u32,
+    /// The file's name, for the notice if it fails.
+    pub(super) name: String,
     /// The stored file's name, the page's, once it's made.
     stored: RefCell<Option<String>>,
+}
+
+impl Exporting {
+    /// The file's name.
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl Written {
@@ -218,6 +230,9 @@ impl Workbench {
         };
         let name = self.export_name(view, format, cx);
         let known = self.exports.storage;
+        // The last export's end goes as the next is pressed.
+        self.notice
+            .take_if(|notice| notice.about == super::About::Export);
         // The file pressed on: another opened during the awaits below has
         // a view of the same id (All rows is always 0), and its rows aren't
         // this name's.
@@ -415,6 +430,7 @@ impl Workbench {
         let estimate = self.tasks.get(id).map_or(0, |task| task.estimate);
         let written = Rc::new(Written {
             entry: work.entry,
+            name: work.name.clone(),
             stored: RefCell::new(None),
         });
         let held = written.clone();
@@ -468,14 +484,14 @@ impl Workbench {
                 if storage {
                     // A kept copy goes first: the room counted it as free.
                     let _ = this.update(cx, |this, _| this.drop_kept());
-                    let (stored, handle) = page::make(format).await.map_err(Ended::Failed)?;
+                    let (stored, path) = page::make(format).await.map_err(Ended::Failed)?;
                     held.stored.replace(Some(stored.clone()));
                     let db = crate::engine::path(&format!("export-{stored}"));
                     if !still(&this, cx) {
                         return Err(Ended::Stopped);
                     }
                     engine
-                        .register_writable(&db, &handle)
+                        .register_writable(&db, &path)
                         .await
                         .map_err(|error| Ended::Failed(error.to_string()))?;
                     let watching = Workbench::watch_bytes(
@@ -683,13 +699,16 @@ impl Workbench {
                     page::remove(&stored);
                 }
                 let said = Said::Saved {
-                    name,
+                    name: name.clone(),
                     to,
                     bytes,
                     copy: Copy::None,
                 };
                 self.log.settle(entry, Reply::Answer(said.words()));
                 self.say_export(said.news());
+                if self.is_open(file) {
+                    self.notice_export(&name, &said);
+                }
                 cx.notify();
             }
             return;
@@ -735,7 +754,7 @@ impl Workbench {
                     self.drop_kept();
                     self.exports.kept = Some(Kept {
                         stored,
-                        save_as: name,
+                        save_as: name.clone(),
                         mark: format == Format::Csv,
                         entry,
                         said: said.clone(),
@@ -757,6 +776,10 @@ impl Workbench {
             },
         );
         self.say_export(said.news());
+        // Said over the file it was written from, not another opened since.
+        if self.is_open(file) {
+            self.notice_export(&name, &said);
+        }
         // The room is read again: the file took some, a kept copy holds it.
         self.read_room(cx);
         cx.notify();
@@ -778,13 +801,65 @@ impl Workbench {
         self.say_export(Said::Stopped.news());
     }
 
-    /// DuckDB stopped under an export, waiting or running: it fails.
+    /// DuckDB stopped under export `entry`, waiting or running: it fails.
+    /// The notice is the caller's, one for them all
+    /// ([`Workbench::exports_stopped`]).
     pub(super) fn export_forgotten(&mut self, entry: u32) {
         let said = Said::Failed("DuckDB stopped".into());
         self.log.settle(entry, Reply::Error(said.words()));
         self.say_export(said.news());
         if !self.exports_running() {
             page::writing(false);
+        }
+    }
+
+    /// Whether `file` is still the file open.
+    fn is_open(&self, file: u64) -> bool {
+        file == self.file_open && matches!(self.load, Load::Open { .. })
+    }
+
+    /// An export's end in the notice, with the log closed or open: a save
+    /// plain, a failure in the error's tone, a Stop nothing.
+    fn notice_export(&mut self, name: &str, said: &Said) {
+        if let Some(text) = said.notice(name) {
+            self.notice_export_text(text, matches!(said, Said::Failed(_)));
+        }
+    }
+
+    /// The exports DuckDB's stop failed (`names`, the running one first),
+    /// one notice for them all, said again with the recovery's notice
+    /// ([`Workbench::exports_stopped_words`]).
+    pub(super) fn exports_stopped(&mut self, names: &[String]) {
+        self.exports.stopped = Said::stopped_notice(names);
+        if let Some(text) = self.exports.stopped.clone() {
+            self.notice_export_text(text, true);
+        }
+    }
+
+    /// What the notice said of the exports DuckDB's last stop failed,
+    /// once: the recovery's notice says it after its own words.
+    pub(super) fn exports_stopped_words(&mut self) -> Option<String> {
+        self.exports.stopped.take()
+    }
+
+    /// Sets an export's end as the notice, unless the notice shown is one
+    /// it mustn't replace: a "Stop it" question about another export still
+    /// running, or one with a way on (its button: "Read the whole file",
+    /// "What it holds") or the recovery's (the accent's tone).
+    fn notice_export_text(&mut self, text: String, error: bool) {
+        let keeps = self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| match notice.about {
+                super::About::StopExport => self.exporting(),
+                super::About::Export => false,
+                _ => {
+                    let shown = notice.view();
+                    shown.button.is_some() || shown.tone == "accent"
+                }
+            });
+        if !keeps {
+            self.notice = Some(super::Notice::new(text.into(), error, super::About::Export));
         }
     }
 
@@ -1285,20 +1360,18 @@ mod page {
         }
     }
 
-    /// A new file in the storage, under this tab's lock: its name and
-    /// handle.
-    pub(super) async fn make(
-        format: Format,
-    ) -> Result<(String, web_sys::FileSystemFileHandle), String> {
+    /// A new file in the storage, under this tab's lock: its name, and its
+    /// path from the storage's root, which DuckDB's worker opens it by.
+    pub(super) async fn make(format: Format) -> Result<(String, String), String> {
         let made = settle(sink(|frame| frame.export_make(format.as_str()))).await?;
         let get = |key: &str| js_sys::Reflect::get(&made, &JsValue::from_str(key)).ok();
         let name = get("name")
             .and_then(|name| name.as_string())
             .ok_or("no name")?;
-        let handle = get("handle")
-            .and_then(|handle| handle.dyn_into().ok())
-            .ok_or("no handle")?;
-        Ok((name, handle))
+        let path = get("path")
+            .and_then(|path| path.as_string())
+            .ok_or("no path")?;
+        Ok((name, path))
     }
 
     pub(super) async fn size(stored: &str) -> u64 {

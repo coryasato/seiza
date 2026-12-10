@@ -11,32 +11,33 @@
 
 import type { Engine, EngineOptions, FileSource, QueryOptions } from './engine.ts';
 
-export type { EngineOptions as BridgeOptions, FileSource, QueryOptions } from './engine.ts';
+export type { EngineOptions as BridgeOptions, FileSource, QueryOptions, StoragePath } from './engine.ts';
 
 export interface FileInfo {
   name: string;
-  /** Bytes, or null when a URL's HEAD had no Content-Length. A file
-   *  handle's is its size as it's registered, before any write. */
+  /** Bytes, or null when a URL's HEAD had no Content-Length. A storage's
+   *  file's is its size as it's registered, before any write. */
   size: number | null;
   /** Bytes DuckDB has read from it so far, live: a shared counter its worker
    *  adds to (read with `Atomics.load`). Null for a `Blob` that isn't a
-   *  `File` (a CSV chunk), for a file handle, or without cross-origin
+   *  `File` (a CSV chunk), for a storage's file, or without cross-origin
    *  isolation. */
   bytesRead: BigInt64Array | null;
 }
 
 export interface Bridge {
   /** Makes a dropped `File` or a same-origin URL readable from SQL as
-   *  `name`, or a file of the origin's private file system (its
-   *  `FileSystemFileHandle`) writable as `name`: a `COPY … TO '<name>'
-   *  (…, USE_TMP_FILE false)` sent through `query` then writes it in place,
-   *  outside DuckDB's memory (without the option it answers as done and the
-   *  file stays empty). The worker opens the file as it's registered,
-   *  exclusively (a sync access handle), and holds it until
-   *  `dropFile(name)`: the host reads the whole file through its own handle
-   *  after that, and may read its size at any time. The file is the host's:
-   *  to make, to name, and to remove. A handle of any other file system
-   *  (one the visitor picked) has no such access and is refused here. */
+   *  `name`, or a file of the origin's private file system, given by its
+   *  path there (`{ storage: '<dir>/<file>' }`), writable as `name`: a
+   *  `COPY … TO '<name>' (…, USE_TMP_FILE false)` sent through `query` then
+   *  writes it in place, outside DuckDB's memory (without the option it
+   *  answers as done and the file stays empty). DuckDB's worker opens the
+   *  file by its path as it's registered, exclusively (a sync access
+   *  handle): no handle is posted to it, which Safari refuses. It holds the
+   *  file until `dropFile(name)`: the host reads the whole file through its
+   *  own handle after that, and may read its size at any time. The file is
+   *  the host's: to make, to name, and to remove; a path with an empty,
+   *  `.`, or `..` part, or with no file there, is refused here. */
   registerFile(name: string, source: FileSource): Promise<FileInfo>;
   /** Runs `sql`; resolves to the whole result as Arrow IPC stream bytes.
    *  Rejects with an `AbortError` if `cancel(requestId)` is called first.

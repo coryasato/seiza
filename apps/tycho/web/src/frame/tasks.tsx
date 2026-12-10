@@ -415,7 +415,15 @@ export function TasksButton({ state }: { state: FrameState }) {
           <Popover.Popup
             id="tasks"
             tabIndex={-1}
-            finalFocus={() => (none ? canvasKeys() : true)}
+            // Focus goes back only from the list (or from nowhere): the list
+            // closing once its last task ends never takes it from where the
+            // visitor has gone since, the command bar opened meanwhile.
+            finalFocus={() => {
+              const at = document.activeElement;
+              const fromList = !at || at === document.body || !!document.getElementById('tasks')?.contains(at);
+              if (!fromList) return false;
+              return none ? canvasKeys() : true;
+            }}
             className="w-[360px] max-w-[calc(100vw-16px)] overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)] outline-none select-none"
           >
             <div className="flex h-[34px] items-center gap-1.5 border-b border-border px-3">
