@@ -96,6 +96,13 @@ export interface App {
   holds_read(): void;
   view_move(id: number, up: boolean): void;
   task_stop(id: number): void;
+  /** An export (`crate/src/workbench/exporting.rs`): the log's "Save
+   *  again", run in the press's task; the answer to "An export is being
+   *  written. Stop it?"; and the storage's room read again as Share's menu
+   *  opens. */
+  export_save_again(entry: number): void;
+  export_stop_answer(stop: boolean): void;
+  export_room(): void;
   /** A waiting chip's ×: `sort` or `filter`. */
   stop_chip(chip: string): void;
   stop_filter(line: string): void;
@@ -649,6 +656,14 @@ export const viewCalls = {
 export function stopTask(id: number): void {
   call((app) => app.task_stop(id));
 }
+
+/** An export's calls (`crate/src/frame.rs`): "Save again" on a log
+ *  entry, the question's answer, and the room read again. */
+export const exportCalls = {
+  saveAgain: (entry: number) => call((app) => app.export_save_again(entry)),
+  stopAnswer: (stop: boolean) => call((app) => app.export_stop_answer(stop)),
+  room: () => call((app) => app.export_room()),
+};
 
 /** The sort chip's × while it waits (`crate/src/frame.rs`, `stop_chip`):
  *  its build stopped, the view given back the order its rows show. At rest

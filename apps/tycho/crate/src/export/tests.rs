@@ -527,3 +527,135 @@ fn a_view_it_cant_express_is_refused_with_the_reason() {
     let refused = as_sql(&view, &file(), &FileRead::Parquet).unwrap_err();
     assert!(!refused.0.is_empty());
 }
+
+#[test]
+fn a_writes_words_go_in_its_wholes_unit() {
+    let whole = Estimate::Bytes(8_000_000);
+    assert_eq!(progress_words(3_400_000, whole), "3.4 of about 8 MB");
+    assert_eq!(progress_words(0, whole), "0 of about 8 MB");
+    assert_eq!(progress_words(12_345_678, whole), "12 of about 8 MB");
+    assert_eq!(
+        progress_words(480_000, Estimate::Bytes(1_200_000_000)),
+        "0 of about 1.2 GB"
+    );
+    assert_eq!(
+        progress_words(3_400_000, Estimate::Unknown { csv: 10 }),
+        "3.4 MB so far"
+    );
+    assert_eq!(
+        progress_words(512, Estimate::Bytes(900)),
+        "512 of about 900 B"
+    );
+    assert_eq!(task_label("a.csv"), "Exporting a.csv");
+    assert_eq!(task_noun("a.csv"), "the export of a.csv");
+    assert_eq!(
+        task_reads("a.csv", Some(3_400_000), Some(whole)),
+        "Writes a.csv · 3.4 of about 8 MB"
+    );
+    assert_eq!(
+        task_reads("a.csv", None, Some(whole)),
+        "Writes a.csv in memory · about 8 MB"
+    );
+}
+
+#[test]
+fn an_exports_entry_says_each_turn() {
+    let name = "gcat-all-rows.csv".to_owned();
+    let writing = Said::Writing {
+        name: name.clone(),
+        done: Some(3_400_000),
+        estimate: Some(Estimate::Bytes(8_000_000)),
+    };
+    assert_eq!(
+        writing.words(),
+        "Writing gcat-all-rows.csv · 3.4 of about 8 MB"
+    );
+    assert_eq!(
+        writing.news().as_deref(),
+        Some("Writing gcat-all-rows.csv.")
+    );
+    let downloaded = Said::Saved {
+        name: name.clone(),
+        to: Saved::Downloaded,
+        bytes: 8_100_000,
+        copy: Copy::Kept,
+    };
+    assert_eq!(
+        downloaded.words(),
+        "Saved gcat-all-rows.csv to Downloads · 8.1 MB"
+    );
+    let gone = Said::Saved {
+        name: name.clone(),
+        to: Saved::Downloaded,
+        bytes: 8_100_000,
+        copy: Copy::Gone,
+    };
+    assert_eq!(
+        gone.words(),
+        "Saved gcat-all-rows.csv to Downloads · 8.1 MB. The copy for Save again is no longer kept."
+    );
+    let picked = Said::Saved {
+        name,
+        to: Saved::Picked("launches.csv".into()),
+        bytes: 8_100_000,
+        copy: Copy::None,
+    };
+    assert_eq!(picked.words(), "Saved launches.csv · 8.1 MB");
+    assert_eq!(Said::Stopped.words(), "Stopped. Nothing was saved.");
+    assert_eq!(
+        Said::Failed("DuckDB stopped.".into()).words(),
+        "Couldn't write the file: DuckDB stopped. Nothing was saved."
+    );
+    assert_eq!(
+        Said::Waiting {
+            name: "a.csv".into()
+        }
+        .news(),
+        None
+    );
+}
+
+#[test]
+fn a_menu_item_says_its_rows_size_and_refusal() {
+    let csv = item(
+        "gcat-all-rows.csv".into(),
+        Format::Csv,
+        Some(29_118),
+        Some(Estimate::Bytes(8_000_000)),
+        Some(Room::Fits),
+    );
+    assert_eq!(
+        csv.line,
+        "29,118 rows · about 8 MB · A spreadsheet opens it"
+    );
+    assert_eq!(csv.refused, None);
+    let parquet = item(
+        "x.parquet".into(),
+        Format::Parquet,
+        Some(SPREADSHEET_ROWS),
+        Some(Estimate::Unknown { csv: 10 }),
+        Some(room(
+            Estimate::Unknown {
+                csv: 2 * MEMORY_CAP,
+            },
+            Storage::None,
+        )),
+    );
+    assert_eq!(parquet.line, "1,048,576 rows · smaller than the CSV");
+    assert!(
+        parquet
+            .refused
+            .is_some_and(|why| why.starts_with("A private window"))
+    );
+    let big = item(
+        "x.csv".into(),
+        Format::Csv,
+        Some(SPREADSHEET_ROWS),
+        None,
+        None,
+    );
+    assert_eq!(
+        big.line,
+        "1,048,576 rows · More rows than a spreadsheet opens"
+    );
+}

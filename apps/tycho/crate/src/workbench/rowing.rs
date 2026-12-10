@@ -857,6 +857,10 @@ impl Workbench {
             }
             // The step that opened the view: it closes, back to the view
             // it came from.
+            // An export of it being written asks first.
+            Some(Undo::Close { view, .. }) if self.exports_of(view) => {
+                self.hold_for_export(super::exporting::Held::Undo { view }, cx);
+            }
             Some(Undo::Close { view, to, words }) => {
                 self.close_view(view, window, cx);
                 // The view it came from, or, closed since, the one closing

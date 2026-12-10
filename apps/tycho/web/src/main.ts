@@ -31,6 +31,9 @@ import init, {
   holds_read,
   view_move,
   task_stop,
+  export_save_again,
+  export_stop_answer,
+  export_room,
   stop_chip,
   stop_filter,
   profile,
@@ -65,6 +68,7 @@ import { createBridge } from '@seiza/duckdb/bridge';
 // asset; vite.config.ts checks it against data/MANIFEST.json. Fetched only
 // when its row is pressed.
 import sampleUrl from '../../data/gcat.parquet?url';
+import { bindExports } from './frame/export.ts';
 import { askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, slotCanvas } from './frame/core.ts';
 import { type CellRows, type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues, type SpreadLine } from './frame/state.ts';
 // The page's other weights (the canvas draws Regular alone), the same
@@ -191,12 +195,19 @@ const hydrate = () => {
     holds_read,
     view_move,
     task_stop,
+    export_save_again,
+    export_stop_answer,
+    export_room,
     stop_chip,
     stop_filter,
   });
   // GPUI took focus for its own input as its window opened.
   focusFirstScreen();
   loadWeights();
+  // An export's prompt on leaving, and the files an earlier visit left in
+  // the storage removed: after the first frame, as nothing else may come
+  // before it.
+  bindExports();
   void import('./frame/hydrate.tsx').then(({ hydrate }) => hydrate(document.getElementById('root')!));
 };
 // Looked for each animation frame: a PerformanceObserver's callback came

@@ -1,3 +1,5 @@
+import { exportMake, exportPick, exportPickable, exportRemove, exportRoom, exportSave, exportSaveAgain, exportSaveBytes, exportSize, exportWriting } from './export.ts';
+
 /**
  * The frame's state, as the app publishes it (`crate/src/frame.rs`,
  * `FrameView`, spells the same fields), and the store React reads it from.
@@ -112,6 +114,9 @@ export interface LogEntry {
    *  type, what each view lost, where it stopped (`crate/src/read.rs`,
    *  `read_lines`); empty for any other entry. */
   read: string[];
+  /** An export's entry whose stored copy is kept: its "Save again" saves
+   *  it from there (`App.export_save_again`). */
+  saveAgain: boolean;
 }
 
 /** One of the open file's views (`crate/src/views.rs`, `ViewFacts`). */
@@ -175,7 +180,7 @@ export interface Holds {
 /** A slow task (`crate/src/task.rs`, `TaskFacts`). */
 export interface TaskFacts {
   id: number;
-  kind: 'group' | 'allRows' | 'duplicates' | 'sort' | 'filter' | 'totals';
+  kind: 'group' | 'allRows' | 'duplicates' | 'sort' | 'filter' | 'totals' | 'export';
   view: number;
   label: string;
   /** The rows it reads, where they're known. */
@@ -199,6 +204,10 @@ export interface TaskFacts {
   /** Stopped while DuckDB builds it: listed, running, until DuckDB answers
    *  its cancel, with no Stop and no view's ring (its view may be gone). */
   stopping: boolean;
+  /** An export's bytes written of its bar's whole (the estimate): the bar
+   *  in place of the ring. Null for every other task, and for an export
+   *  built in DuckDB's memory. */
+  progress: { done: number; whole: number } | null;
 }
 
 /** One of `top`'s values, its count and its share of the rows in view
@@ -525,6 +534,36 @@ export interface FrameState {
    *  (`crate/src/summary/readout.rs`, `ReadoutView`); null with nothing
    *  selected. */
   readout: Readout | null;
+  /** Share's export items and what an export's write asks and says
+   *  (`crate/src/workbench/exporting.rs`, `ExportView`). */
+  export: ExportView;
+}
+
+/** One of Share's export items (`crate/src/export.rs`, `Item`). */
+export interface ExportItem {
+  /** The file it saves. */
+  name: string;
+  /** "29,118 rows · about 8 MB · A spreadsheet opens it". */
+  line: string;
+  /** Why it can't be saved now: no room, or over a private window's cap. */
+  refused: string | null;
+}
+
+/** What Share's export items say, and an export's question and news. */
+export interface ExportView {
+  /** Null with no file open. */
+  csv: ExportItem | null;
+  parquet: ExportItem | null;
+  /** Why nothing can be saved now (DuckDB restarting). */
+  refused: string | null;
+  /** The views an export is being written of: closing one asks first. */
+  writing: number[];
+  /** "An export is being written. Stop it?", held for its answer
+   *  (`App.export_stop_answer`): an `undo` of its view's opening, or a
+   *  file dropped on the page. */
+  asking: string | null;
+  /** What the live region says once, a new number each time. */
+  news: [number, string] | null;
 }
 
 /** The selection's readout: its count at once, its figures once read. */
@@ -727,6 +766,7 @@ export const INITIAL: FrameState = {
   totals: null,
   rowHeight: 30,
   readout: null,
+  export: { csv: null, parquet: null, refused: null, writing: [], asking: null, news: null },
 };
 
 let state = INITIAL;
@@ -754,8 +794,19 @@ export function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** What the app calls (`crate/src/frame.rs`, `Frame`). */
+/** What the app calls (`crate/src/frame.rs`, `Frame`). An export's storage,
+ *  locks, save, and download are the page's (`export.ts`). */
 export const frameSink = {
+  exportRoom,
+  exportPickable,
+  exportPick,
+  exportMake,
+  exportSize,
+  exportSave,
+  exportSaveBytes,
+  exportSaveAgain,
+  exportRemove,
+  exportWriting,
   update(next: FrameState): void {
     if (next.file && !state.file) barFrom = document.querySelector('#first [data-bar-box]')?.getBoundingClientRect() ?? null;
     state = next;

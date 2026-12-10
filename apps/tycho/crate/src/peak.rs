@@ -127,6 +127,20 @@ const TOTALS_DISTINCT_CSV_VALUE: u64 = 256;
 
 /// The words a refusal for memory ends with, which the notice's "What it
 /// holds" goes with.
+/// An export's reserve: what a `COPY` of a view's rows took beside its
+/// writer (`perf/peaks.ts`' `export-` cases: a CSV's 3 to 13 MiB over
+/// what was held, from 4.7 M to 42 M rows; a Parquet file's 4 to 23).
+const EXPORT_FIXED: u64 = 32 * MIB;
+
+/// The rows of a row group DuckDB's Parquet writer holds before it writes
+/// it out (its `ROW_GROUP_SIZE`'s default).
+const PARQUET_ROW_GROUP: u64 = 122_880;
+
+/// How many row groups' worth a Parquet export holds at its peak: the one
+/// filling and the one compressing (×3's 23 MiB measured against 75
+/// estimated).
+const EXPORT_ROW_GROUPS: u64 = 2;
+
 pub const FREE_SOME: &str = "Close a view to free some memory.";
 
 /// What a build is, for its estimate.
@@ -161,6 +175,18 @@ pub enum Build {
         values: u64,
         csv: bool,
         medians: u64,
+    },
+    /// An export (`crate::export::copy_sql`): the `COPY` of the view's
+    /// rows as they're read, a Parquet file's writer holding a row group
+    /// of rows `parquet_row` bytes wide ([`row_bytes`] of the kept
+    /// columns; none for a CSV), read through a grouping's condition
+    /// where its view has one ("Show all rows"), which holds each row it
+    /// reads, `row_bytes` wide, once more, as a sort's copy through it does
+    /// (778 MiB over 4.7 M rows of ×3's).
+    Export {
+        parquet_row: Option<u64>,
+        row_bytes: u64,
+        condition: Option<Condition>,
     },
 }
 
@@ -232,6 +258,16 @@ impl Build {
                     .saturating_add(values.saturating_mul(value))
                     .saturating_add(medians.saturating_mul(rows.saturating_mul(TOTALS_MEDIAN_ROW)))
             }
+            Build::Export {
+                parquet_row,
+                row_bytes,
+                condition,
+            } => EXPORT_FIXED
+                .saturating_add(parquet_row.map_or(0, |row| {
+                    row.saturating_mul(PARQUET_ROW_GROUP)
+                        .saturating_mul(EXPORT_ROW_GROUPS)
+                }))
+                .saturating_add(condition.map_or(0, |condition| condition.sort(row_bytes))),
         }
     }
 }
@@ -367,6 +403,35 @@ mod tests {
         assert_eq!(type_bytes("VARCHAR[]"), 16);
         // ×3: 113,067,110 bytes over 4,702,569 rows.
         assert_eq!(row_bytes(&asteroids(), 24), 182);
+    }
+
+    #[test]
+    fn an_exports_estimate_is_over_its_measured_peak() {
+        let peak = |build: Build| build.estimate() / MIB;
+        let x3 = row_bytes(&asteroids(), 24);
+        // A CSV: measured 3 MiB over ×3's 4.7 M rows, 13 over ×27's 42 M.
+        let csv = Build::Export {
+            parquet_row: None,
+            row_bytes: x3,
+            condition: None,
+        };
+        assert_eq!(peak(csv), 32);
+        // Parquet: measured 23 over ×3's rows, filtered, or sorted.
+        let parquet = Build::Export {
+            parquet_row: Some(x3),
+            row_bytes: x3,
+            condition: None,
+        };
+        assert_eq!(peak(parquet), 74);
+        // "Show all rows" of ×3: measured 789, every row held once more.
+        assert_eq!(
+            peak(Build::Export {
+                parquet_row: Some(x3),
+                row_bytes: x3,
+                condition: Some(Condition { rows: 4_702_569 }),
+            }),
+            890
+        );
     }
 
     #[test]

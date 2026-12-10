@@ -101,6 +101,11 @@ pub struct FrameView {
     /// (`crate::summary::readout`): its count at once, its figures once
     /// read; none with nothing selected.
     pub readout: Option<crate::summary::readout::ReadoutView>,
+    /// Share's export items and what an export's write asks and says
+    /// (`crate::workbench::exporting`). Shared, compared by pointer while
+    /// it's unchanged.
+    #[cfg(target_family = "wasm")]
+    pub export: std::rc::Rc<crate::workbench::ExportView>,
 }
 
 /// Where the shown table's columns are, for the totals row the page draws
@@ -775,7 +780,7 @@ pub fn facts(summary: &FileSummary, shown: Option<u64>) -> String {
 }
 
 #[cfg(target_family = "wasm")]
-pub use web::{Frame, connect, copy_outcome, footing, press, publish, scrolled};
+pub use web::{Frame, connect, copy_outcome, footing, press, publish, scrolled, with_sink};
 
 #[cfg(target_family = "wasm")]
 mod web {
@@ -807,6 +812,49 @@ mod web {
         /// Takes the shown table's sideways scroll.
         #[wasm_bindgen(method)]
         fn scrolled(this: &Frame, x: f64);
+        // An export's storage, locks, save, and download
+        // (`web/src/frame/export.ts`; `crate::workbench::exporting`).
+        #[wasm_bindgen(method, js_name = exportRoom)]
+        pub fn export_room(this: &Frame) -> js_sys::Promise;
+        #[wasm_bindgen(method, js_name = exportPickable)]
+        pub fn export_pickable(this: &Frame) -> bool;
+        #[wasm_bindgen(method, js_name = exportPick)]
+        pub fn export_pick(this: &Frame, name: &str, format: &str) -> js_sys::Promise;
+        #[wasm_bindgen(method, js_name = exportMake)]
+        pub fn export_make(this: &Frame, format: &str) -> js_sys::Promise;
+        #[wasm_bindgen(method, js_name = exportSize)]
+        pub fn export_size(this: &Frame, name: &str) -> js_sys::Promise;
+        #[wasm_bindgen(method, js_name = exportSave)]
+        pub fn export_save(
+            this: &Frame,
+            name: &str,
+            picked: &JsValue,
+            save_as: &str,
+            mark: bool,
+        ) -> js_sys::Promise;
+        #[wasm_bindgen(method, js_name = exportSaveBytes)]
+        pub fn export_save_bytes(
+            this: &Frame,
+            bytes: &js_sys::Uint8Array,
+            save_as: &str,
+            mark: bool,
+        ) -> f64;
+        #[wasm_bindgen(method, js_name = exportSaveAgain)]
+        pub fn export_save_again(
+            this: &Frame,
+            name: &str,
+            save_as: &str,
+            mark: bool,
+        ) -> js_sys::Promise;
+        #[wasm_bindgen(method, js_name = exportRemove)]
+        pub fn export_remove(this: &Frame, name: &str) -> js_sys::Promise;
+        #[wasm_bindgen(method, js_name = exportWriting)]
+        pub fn export_writing(this: &Frame, on: bool);
+    }
+
+    /// `call` with the page's frame, once `start` has given it.
+    pub fn with_sink<R>(call: impl FnOnce(&Frame) -> R) -> Option<R> {
+        SINK.with_borrow(|sink| sink.as_ref().map(call))
     }
 
     /// One of the page's calls, run with the window and the app: never
@@ -1105,6 +1153,7 @@ mod web {
             ),
             ("rowHeight", JsValue::from_f64(f64::from(view.row_height))),
             ("readout", view.readout.as_ref().map_or(JsValue::NULL, json)),
+            ("export", json(&*view.export)),
         ])
     }
 
@@ -1656,6 +1705,33 @@ mod web {
     pub fn task_stop(id: u32) {
         send(on_workbench(move |workbench, window, cx| {
             workbench.stop_task(id, window, cx)
+        }));
+    }
+
+    /// The log's "Save again" on export entry `entry`: its kept copy
+    /// downloaded once more. Run at once, in the press's task.
+    #[wasm_bindgen]
+    pub fn export_save_again(entry: u32) {
+        send_now(on_workbench(move |workbench, _, _| {
+            workbench.export_save_again(entry)
+        }));
+    }
+
+    /// The answer to "An export is being written. Stop it?", asked before
+    /// a step that would stop it (`undo` of its view's opening, a drop):
+    /// `stop` stops it and takes the step; else the step is dropped.
+    #[wasm_bindgen]
+    pub fn export_stop_answer(stop: bool) {
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.export_stop_answer(stop, window, cx)
+        }));
+    }
+
+    /// Share's menu opened: the storage's room read again for its lines.
+    #[wasm_bindgen]
+    pub fn export_room() {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.read_room(cx)
         }));
     }
 

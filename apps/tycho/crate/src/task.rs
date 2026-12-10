@@ -3,7 +3,11 @@
 //! DuckDB, each reading every row in view: a grouping, "Show all rows"
 //! (`rows all`), and `duplicates`, which make a view's rows, and a sort's
 //! copy and a filter's index, which the engine builds when the queue gives
-//! them their turn (`seiza_duckdb::view::Turn`).
+//! them their turn (`seiza_duckdb::view::Turn`); and an export, the first
+//! that is no build in `tycho_view`: the view written as a file, which
+//! takes its turn because it reads every row in view, and the first whose
+//! progress is known (its bytes written, the bar; every other draws the
+//! ring).
 //!
 //! - **One runs across views,** the next waiting its turn and saying what
 //!   it waits for: DuckDB-Wasm runs on one thread, so two at once would
@@ -11,7 +15,8 @@
 //!   keeps. A view's rows are sent in the engine's background lane, so
 //!   page reads go ahead of them.
 //! - **Within a view the latest step wins:** a task asked for a view that
-//!   has one already replaces it.
+//!   has one already replaces it; but an export, which is no step: a second
+//!   export of a view waits for the first.
 //! - **Stop, closing its view, or closing the file** cancels it, waiting or
 //!   running; the workbench cancels a running one in DuckDB.
 //!
@@ -49,6 +54,11 @@ pub enum Kind {
     /// A grouped view's totals read from the rows (`crate::totals`): it
     /// makes no rows, and its Stop leaves the folded totals.
     Totals,
+    /// The view written as a file (`crate::export`): no build in
+    /// `tycho_view`, nothing kept in DuckDB, and the first task whose
+    /// progress is known (its bytes written). Never replaced by a later
+    /// export of its view: an export is no step.
+    Export,
 }
 
 impl Kind {
@@ -70,14 +80,31 @@ impl Kind {
     /// DuckDB answers its cancel: an engine's build, and the totals' read,
     /// which stores nothing to drop after.
     pub fn holds_turn(self) -> bool {
-        self.engine_built() || self == Kind::Totals
+        self.engine_built() || matches!(self, Kind::Totals | Kind::Export)
     }
     /// Whether it keeps a table in DuckDB: all but the totals' read,
     /// which "What DuckDB holds" counts nothing for, not even what it
     /// takes while it runs (`docs/DECISIONS.md`, "Scope", 2026-12-07).
     pub fn stores(self) -> bool {
-        self != Kind::Totals
+        !matches!(self, Kind::Totals | Kind::Export)
     }
+
+    /// Whether a later one of its kind for its view replaces it: every
+    /// kind but an export, which is no step (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-09: a second export of a view waits for the first).
+    fn replaced_by_latest(self) -> bool {
+        self != Kind::Export
+    }
+}
+
+/// How far an export has written (`Kind::Export`): its bytes so far and
+/// the bar's whole, the estimate (`crate::export::Estimate::bar`); none
+/// while its file is built in DuckDB's memory, which draws the ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub done: u64,
+    pub whole: u64,
 }
 
 /// A task in the queue.
@@ -107,6 +134,12 @@ pub struct Task {
     /// `seiza_duckdb::view::Copies`): its task is the first view's in the
     /// list reading it, handed on as that changes ([`Tasks::hand_over`]).
     pub table: Option<String>,
+    /// An export's bytes written of its bar's whole, once it writes to the
+    /// browser's storage ([`Tasks::set_progress`]); none for every other.
+    pub progress: Option<Progress>,
+    /// What it reads, where its kind's own words don't say it (an export's
+    /// file and size: `crate::export::task_reads`).
+    pub reads: Option<String>,
 }
 
 /// The queue: the running task first, then the waiting, in the order
@@ -149,7 +182,12 @@ impl Tasks {
         let replaced = self
             .list
             .iter()
-            .position(|task| task.view == view && task.kind == kind && !task.stopping)
+            .position(|task| {
+                task.view == view
+                    && task.kind == kind
+                    && kind.replaced_by_latest()
+                    && !task.stopping
+            })
             .and_then(|at| {
                 if self.list[at].kind.holds_turn() && self.list[at].started.is_some() {
                     self.list[at].stopping = true;
@@ -171,9 +209,23 @@ impl Tasks {
             started: None,
             stopping: false,
             table: None,
+            progress: None,
+            reads: None,
         });
         self.revision += 1;
         (id, replaced)
+    }
+
+    /// Task `id`'s progress and its line under its name, as it writes
+    /// (an export's, `Kind::Export`).
+    pub fn set_progress(&mut self, id: TaskId, progress: Option<Progress>, reads: String) {
+        if let Some(task) = self.list.iter_mut().find(|task| task.id == id)
+            && (task.progress != progress || task.reads.as_deref() != Some(reads.as_str()))
+        {
+            task.progress = progress;
+            task.reads = Some(reads);
+            self.revision += 1;
+        }
     }
 
     /// Task `id` builds `table`, which other views may read too.
@@ -204,6 +256,17 @@ impl Tasks {
         first.started = Some(now);
         self.revision += 1;
         Some(first.id)
+    }
+
+    /// Task `id`, just started, waits again at the back: an export whose
+    /// view has a build asked after it, whose rows it writes.
+    pub fn to_back(&mut self, id: TaskId) {
+        if let Some(at) = self.list.iter().position(|task| task.id == id) {
+            let mut task = self.list.remove(at);
+            task.started = None;
+            self.list.push(task);
+            self.revision += 1;
+        }
     }
 
     /// The task running.
@@ -340,11 +403,12 @@ impl Tasks {
                     (Some(noun), None) => Some(format!("Waiting for {noun}.")),
                     (None, None) => Some("Waiting its turn.".into()),
                 },
-                reads: if task.stopping {
-                    STOPPING.into()
-                } else {
-                    reads(task.kind, task.rows)
+                reads: match (&task.reads, task.stopping) {
+                    (_, true) => STOPPING.into(),
+                    (Some(reads), false) => reads.clone(),
+                    (None, false) => reads(task.kind, task.rows),
                 },
+                progress: task.progress.filter(|_| !task.stopping),
                 making: task.kind.makes_rows() && !task.stopping,
                 stoppable: !task.stopping,
                 stopping: task.stopping,
@@ -415,6 +479,9 @@ fn reads(kind: Kind, rows: Option<u64>) -> String {
             )
         }
         (Kind::Totals, None) => "Reads every row in view; the totals row fills here.".into(),
+        // Its own line is set as it's asked (`Tasks::set_progress`).
+        (Kind::Export, Some(rows)) => format!("Writes the {} in view.", count(rows)),
+        (Kind::Export, None) => "Writes every row in view.".into(),
     }
 }
 
@@ -448,6 +515,10 @@ pub struct TaskFacts {
     /// Stopped while the engine builds it: it holds the queue until
     /// DuckDB answers its cancel, with no Stop and no view of its own.
     pub stopping: bool,
+    /// An export's bytes written of its bar's whole: the bar in place of
+    /// the ring. None for every other task, and for an export built in
+    /// DuckDB's memory.
+    pub progress: Option<Progress>,
 }
 
 #[cfg(test)]
@@ -797,5 +868,83 @@ mod tests {
         tasks.stop(a);
         assert!(tasks.get(a).is_some_and(|task| task.stopping));
         assert!(tasks.get(b).is_some_and(|task| !task.stopping));
+    }
+
+    #[test]
+    fn an_export_is_never_replaced_and_shows_its_bytes() {
+        let mut tasks = Tasks::default();
+        let export = |tasks: &mut Tasks| {
+            tasks.add(
+                Kind::Export,
+                0,
+                "Exporting gcat-all-rows.csv".into(),
+                "the export of gcat-all-rows.csv".into(),
+                Some(10),
+                0,
+            )
+        };
+        let (first, _) = export(&mut tasks);
+        let (second, replaced) = export(&mut tasks);
+        assert_eq!(replaced, None, "a second export of a view waits");
+        assert_eq!(tasks.start_next(0.0), Some(first));
+        assert!(tasks.making(0).is_none(), "its view's rows stay in use");
+        assert!(Kind::Export.holds_turn() && !Kind::Export.stores());
+        let revision = tasks.revision();
+        tasks.set_progress(
+            first,
+            Some(Progress {
+                done: 3_400_000,
+                whole: 8_000_000,
+            }),
+            "Writes gcat-all-rows.csv · 3.4 of about 8 MB".into(),
+        );
+        assert!(tasks.revision() > revision);
+        let facts = tasks.facts();
+        assert_eq!(
+            facts[0].reads,
+            "Writes gcat-all-rows.csv · 3.4 of about 8 MB"
+        );
+        assert_eq!(facts[0].progress.map(|bar| bar.done), Some(3_400_000));
+        assert_eq!(facts[1].progress, None);
+        assert_eq!(facts[1].reads, "Writes the 10 rows in view.");
+        assert_eq!(
+            facts[1].waiting.as_deref(),
+            Some("Waiting for the export of gcat-all-rows.csv.")
+        );
+        // The same progress again moves nothing.
+        let revision = tasks.revision();
+        tasks.set_progress(
+            first,
+            Some(Progress {
+                done: 3_400_000,
+                whole: 8_000_000,
+            }),
+            "Writes gcat-all-rows.csv · 3.4 of about 8 MB".into(),
+        );
+        assert_eq!(tasks.revision(), revision);
+        // Stopped, it holds the queue until DuckDB answers, its bar gone.
+        tasks.stop(first);
+        assert_eq!(tasks.facts()[0].progress, None);
+        assert_eq!(tasks.start_next(1.0), None);
+        tasks.remove(first);
+        assert_eq!(tasks.start_next(2.0), Some(second));
+        let json = serde_json::to_value(tasks.facts()).unwrap();
+        assert_eq!(json[0]["kind"], "export");
+        // A build of its view asked after it: it waits behind it.
+        tasks.remove(second);
+        let (export, _) = export(&mut tasks);
+        let (sort, _) = tasks.add(
+            Kind::Sort,
+            0,
+            "Sorting by H".into(),
+            "the sort by H".into(),
+            Some(10),
+            0,
+        );
+        assert_eq!(tasks.start_next(3.0), Some(export));
+        tasks.to_back(export);
+        assert_eq!(tasks.start_next(4.0), Some(sort));
+        assert_eq!(tasks.list()[1].id, export);
+        assert_eq!(tasks.list()[1].started, None);
     }
 }

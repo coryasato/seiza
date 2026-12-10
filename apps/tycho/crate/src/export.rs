@@ -393,24 +393,10 @@ impl Estimate {
 /// `bytes` in decimal units to two figures: `8.1 MB`, `480 MB`, `1.2 GB`,
 /// a size under a kilobyte in bytes.
 pub fn size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["kB", "MB", "GB", "TB"];
-    if bytes < 1000 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    value /= 1000.0;
     // Two figures, rounded: a value that rounds to 1,000 moves up.
-    while round_two(value) >= 1000.0 && unit < UNITS.len() - 1 {
-        value /= 1000.0;
-        unit += 1;
-    }
-    let value = round_two(value);
-    if value < 10.0 {
-        let text = format!("{value:.1}");
-        format!("{} {}", text.trim_end_matches(".0"), UNITS[unit])
-    } else {
-        format!("{value:.0} {}", UNITS[unit])
+    match scaled(bytes) {
+        (_, None) => format!("{bytes} B"),
+        (value, Some(unit)) => format!("{} {}", figures(value), UNITS[unit]),
     }
 }
 
@@ -637,6 +623,231 @@ pub fn as_sql(
         sql.push_str(&format!(" ORDER BY {}", terms.join(", ")));
     }
     Ok(sql)
+}
+
+/// `bytes` scaled to a decimal unit, two figures: its value and the unit's
+/// index in `size`'s units (none under a kilobyte).
+fn scaled(bytes: u64) -> (f64, Option<usize>) {
+    if bytes < 1000 {
+        return (bytes as f64, None);
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while round_two(value) >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    (round_two(value), Some(unit))
+}
+
+/// A value to two figures as `size` writes it: `3.4`, `48`.
+fn figures(value: f64) -> String {
+    if value < 10.0 {
+        let text = format!("{value:.1}");
+        text.trim_end_matches(".0").to_owned()
+    } else {
+        format!("{value:.0}")
+    }
+}
+
+/// The units `size` says.
+const UNITS: [&str; 4] = ["kB", "MB", "GB", "TB"];
+
+/// How far a write has come, in its whole's unit: "3.4 of about 8 MB";
+/// where the size isn't known (a Parquet file from a CSV), the bytes so
+/// far, "3.4 MB so far".
+pub fn progress_words(done: u64, estimate: Estimate) -> String {
+    match estimate {
+        Estimate::Bytes(whole) => {
+            let (_, unit) = scaled(whole);
+            let done = match unit {
+                // The bytes so far in the whole's unit, two figures.
+                Some(unit) => {
+                    let value = done as f64 / 1000f64.powi(unit as i32 + 1);
+                    figures(if value > 0.0 { round_two(value) } else { 0.0 })
+                }
+                None => done.to_string(),
+            };
+            format!("{done} of {}", about(whole))
+        }
+        Estimate::Unknown { .. } => format!("{} so far", size(done)),
+    }
+}
+
+/// An export's task's name in the list: "Exporting gcat-all-rows.csv".
+pub fn task_label(name: &str) -> String {
+    format!("Exporting {name}")
+}
+
+/// It as the next task's wait says it: "the export of gcat-all-rows.csv".
+pub fn task_noun(name: &str) -> String {
+    format!("the export of {name}")
+}
+
+/// What its task says under its name as it writes: "Writes
+/// gcat-all-rows.csv · 3.4 of about 8 MB"; in DuckDB's memory, where
+/// nothing is counted, "Writes gcat-all-rows.csv in memory · about 8 MB".
+pub fn task_reads(name: &str, done: Option<u64>, estimate: Option<Estimate>) -> String {
+    match (done, estimate) {
+        (Some(done), Some(estimate)) => {
+            format!("Writes {name} · {}", progress_words(done, estimate))
+        }
+        (Some(done), None) => format!("Writes {name} · {} so far", size(done)),
+        (None, Some(estimate)) => match estimate.words() {
+            Some(about) => format!("Writes {name} in memory · {about}"),
+            None => format!("Writes {name} in memory"),
+        },
+        (None, None) => format!("Writes {name} in memory"),
+    }
+}
+
+/// Where a saved file went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Saved {
+    /// To the place picked in the save dialog, under the name picked.
+    Picked(String),
+    /// Downloaded by itself, under its name.
+    Downloaded,
+}
+
+/// An export's log entry, as it goes (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-09, "An export's commands, name, and words").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    /// Waiting its turn behind another task.
+    Waiting {
+        name: String,
+    },
+    /// Writing: its bytes so far where they're counted (none in memory).
+    Writing {
+        name: String,
+        done: Option<u64>,
+        estimate: Option<Estimate>,
+    },
+    /// Saved, `bytes` in all, `kept` while its stored copy is kept for
+    /// "Save again" and `gone` once it was removed.
+    Saved {
+        name: String,
+        to: Saved,
+        bytes: u64,
+        copy: Copy,
+    },
+    Stopped,
+    Failed(String),
+}
+
+/// A downloaded export's stored copy, which "Save again" saves from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copy {
+    /// None was kept: the file was copied to the place picked, or built
+    /// in memory.
+    None,
+    Kept,
+    /// Kept, then removed (the next export, the file's close, the next
+    /// start).
+    Gone,
+}
+
+/// What a kept copy's entry says once it's removed.
+pub const COPY_GONE: &str = "The copy for Save again is no longer kept.";
+
+impl Said {
+    /// The entry's reply.
+    pub fn words(&self) -> String {
+        match self {
+            Said::Waiting { name } => format!("Waiting its turn to write {name}"),
+            Said::Writing {
+                name,
+                done: Some(done),
+                estimate: Some(estimate),
+            } => format!("Writing {name} · {}", progress_words(*done, *estimate)),
+            Said::Writing {
+                name,
+                done: Some(done),
+                estimate: None,
+            } => format!("Writing {name} · {} so far", size(*done)),
+            Said::Writing {
+                name,
+                done: None,
+                estimate,
+            } => match estimate.and_then(Estimate::words) {
+                Some(about) => format!("Writing {name} in memory · {about}"),
+                None => format!("Writing {name} in memory"),
+            },
+            Said::Saved {
+                name,
+                to,
+                bytes,
+                copy,
+            } => {
+                let saved = match to {
+                    Saved::Downloaded => format!("Saved {name} to Downloads · {}", size(*bytes)),
+                    Saved::Picked(picked) => format!("Saved {picked} · {}", size(*bytes)),
+                };
+                match copy {
+                    Copy::Gone => format!("{saved}. {COPY_GONE}"),
+                    Copy::None | Copy::Kept => saved,
+                }
+            }
+            Said::Stopped => "Stopped. Nothing was saved.".into(),
+            Said::Failed(why) => format!(
+                "Couldn't write the file: {}. Nothing was saved.",
+                why.trim_end_matches('.')
+            ),
+        }
+    }
+
+    /// What the live region says of it, once: its start, then its end.
+    pub fn news(&self) -> Option<String> {
+        match self {
+            Said::Waiting { .. } => None,
+            Said::Writing { name, .. } => Some(format!("Writing {name}.")),
+            Said::Saved { .. } | Said::Stopped | Said::Failed(_) => Some(self.words()),
+        }
+    }
+}
+
+/// An item of the Share menu, as its line says it: the file it saves, its
+/// rows and its size, and why it can't be saved now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    pub name: String,
+    /// "29,118 rows · about 8 MB · A spreadsheet opens it"; a Parquet
+    /// file from a CSV, "29,118 rows · smaller than the CSV".
+    pub line: String,
+    /// Why it can't be saved now: no room, or over a private window's cap.
+    pub refused: Option<String>,
+}
+
+/// Format `format`'s item: `rows` in view (none while they're counted),
+/// its `estimate` (none before it's read), and `room` once the storage's
+/// is known.
+pub fn item(
+    name: String,
+    format: Format,
+    rows: Option<u64>,
+    estimate: Option<Estimate>,
+    room: Option<Room>,
+) -> Item {
+    let mut parts = Vec::new();
+    if let Some(rows) = rows {
+        let s = if rows == 1 { "" } else { "s" };
+        parts.push(format!("{} row{s}", crate::dataset::format_count(rows)));
+    }
+    match estimate {
+        Some(Estimate::Bytes(bytes)) => parts.push(about(bytes)),
+        Some(Estimate::Unknown { .. }) => parts.push("smaller than the CSV".into()),
+        None => {}
+    }
+    if let (Format::Csv, Some(rows)) = (format, rows) {
+        parts.push(spreadsheet_line(rows).into());
+    }
+    Item {
+        name,
+        line: parts.join(" · "),
+        refused: room.and_then(Room::refusal),
+    }
 }
 
 #[cfg(test)]

@@ -24,6 +24,10 @@
 //! the Row tab (`Workbench::row_values`).
 
 #[cfg(target_family = "wasm")]
+mod exporting;
+#[cfg(target_family = "wasm")]
+pub use exporting::ExportView;
+#[cfg(target_family = "wasm")]
 mod holding;
 #[cfg(target_family = "wasm")]
 mod recovering;
@@ -479,12 +483,17 @@ impl Notice {
             },
             button: if self.about == About::ReadStopped {
                 Some(crate::read::READ_WHOLE)
+            } else if self.about == About::StopExport {
+                Some(STOP_EXPORT)
             } else {
                 full.then_some("What it holds")
             },
         }
     }
 }
+
+/// The button of the notice that asks before a step stops an export.
+const STOP_EXPORT: &str = "Stop it";
 
 /// What a step refused for DuckDB's memory says after its "Couldn't …:",
 /// in place of the engine's own words (Review 12).
@@ -533,6 +542,9 @@ enum About {
     /// A read of the file again the visitor stopped, with "Read the whole
     /// file": cleared by that press, or the next read.
     ReadStopped,
+    /// A step that would stop an export, asked first ("Stop it"): cleared
+    /// by its answer (`Workbench::export_stop_answer`).
+    StopExport,
 }
 
 /// The group editor's read of a spread's values, out (`Workbench::spread_values`).
@@ -715,6 +727,10 @@ pub struct Workbench {
     tasks: crate::task::Tasks,
     #[cfg(target_family = "wasm")]
     works: tasks::Works,
+    /// The exports' estimates, room, kept copy, and question
+    /// (`workbench/exporting.rs`).
+    #[cfg(target_family = "wasm")]
+    exports: exporting::Exports,
     /// The views and tasks last published to `globalThis.__tychoViews`.
     #[cfg(target_family = "wasm")]
     shown_views: Option<String>,
@@ -867,6 +883,8 @@ impl Workbench {
             tasks: Default::default(),
             #[cfg(target_family = "wasm")]
             works: Default::default(),
+            #[cfg(target_family = "wasm")]
+            exports: Default::default(),
             #[cfg(target_family = "wasm")]
             shown_views: None,
             file_open: 0,
@@ -1024,6 +1042,22 @@ impl Workbench {
                     cx.notify();
                     return;
                 }
+                // A drop on the page that would open, while an export is
+                // written, is held until the notice's question is answered
+                // (a file it refuses stops nothing); the file dialog and the
+                // sample ask before they open (the page's, `web/src/frame/`).
+                if from == Origin::Drop && this.exporting() {
+                    this.hold_for_export(
+                        exporting::Held::Open {
+                            file,
+                            at,
+                            more,
+                            from,
+                        },
+                        cx,
+                    );
+                    return;
+                }
                 this.notice = (more > 0).then(|| Notice::new(format!(
                         "Opened {name}, the first of {} files. Tycho shows one file at a time.",
                         more + 1
@@ -1095,6 +1129,10 @@ impl Workbench {
                 // next opens is kept).
                 self.profiling.forget();
                 self.stop_tasks();
+                // A kept export's copy goes with its file, and a question
+                // held for its export with it.
+                self.drop_kept();
+                self.forget_export_question();
                 table.update(cx, |table, cx| {
                     table.delegate().forget_all();
                     table.delegate_mut().view_mut().close();
@@ -2323,7 +2361,7 @@ impl Workbench {
                 crate::group::CellRows::of(&values, &grouping, column, across.as_deref())
             });
             if let Some(rows) = &mut rows {
-                let _ = this.update(cx, |this, _| this.say_opens(rows));
+                let _ = this.update(cx, |this, cx| this.say_opens(rows, cx));
             }
             let _ = answer.send(rows);
         })
@@ -2853,6 +2891,8 @@ impl Workbench {
             readout: self.readout_view(),
             #[cfg(not(target_family = "wasm"))]
             readout: None,
+            #[cfg(target_family = "wasm")]
+            export: self.export_view(cx),
         }
     }
 
@@ -3045,7 +3085,9 @@ impl Workbench {
     }
 
     /// The open file's view, for completion and for checking an action.
-    fn catalog(&self) -> Option<Catalog> {
+    fn catalog(&self, cx: &App) -> Option<Catalog> {
+        #[cfg(not(target_family = "wasm"))]
+        let _ = cx;
         let Load::Open { view, csv, .. } = &self.load else {
             return None;
         };
@@ -3072,15 +3114,16 @@ impl Workbench {
                 sniffed: load.reading.sniffed.clone(),
                 stopped: matches!(load.state, IngestState::Stopped(_)),
             }),
-            // The view's name, its rows, and the estimates come with the
-            // export's task.
+            #[cfg(target_family = "wasm")]
+            export: self.export_facts(cx),
+            #[cfg(not(target_family = "wasm"))]
             export: Default::default(),
         })
     }
 
     /// Gives completion the open file's view when it changed: compared in
     /// place, since this runs every render.
-    fn publish_catalog(&mut self) {
+    fn publish_catalog(&mut self, cx: &App) {
         let lines = self.profiling.revision();
         let same = match (&self.shown_catalog, &self.load) {
             (Some(Some(shown)), Load::Open { view, csv, .. }) => {
@@ -3098,7 +3141,12 @@ impl Workbench {
                 });
                 #[cfg(not(target_family = "wasm"))]
                 let asked: Option<Controller> = None;
-                self.catalog_lines == lines
+                #[cfg(target_family = "wasm")]
+                let export = shown.export == self.export_facts(cx);
+                #[cfg(not(target_family = "wasm"))]
+                let export = true;
+                export
+                    && self.catalog_lines == lines
                     && shown.building == self.rows_wait()
                     && shown.view.drawn_alike(asked.as_ref().unwrap_or(view))
                     && shown.loading
@@ -3120,7 +3168,7 @@ impl Workbench {
         if same {
             return;
         }
-        let catalog = self.catalog();
+        let catalog = self.catalog(cx);
         #[cfg(target_family = "wasm")]
         {
             crate::frame::set_catalog(catalog.clone());
@@ -3239,7 +3287,7 @@ impl Workbench {
         if parsed == Parsed::Empty {
             return;
         }
-        let catalog = self.catalog();
+        let catalog = self.catalog(cx);
         let open = catalog.is_some();
         let at = crate::log::now();
         let written = shorten(text.trim());
@@ -3381,12 +3429,10 @@ impl Workbench {
                         self.refused(line, words, &refusal, origin, at, cx);
                     }
                 },
-                // The file's write is the export's task, built with it.
-                Exporting::File(_) => {
-                    let answer = crate::command::plan::later("export", "export's task", None);
-                    self.log
-                        .note(Some(line), words, Reply::Answer(answer.clone()), origin, at);
-                    self.say("later", answer, Vec::new(), false, cx);
+                // The file's write is a task (`workbench/exporting.rs`);
+                // the bar says what it saves.
+                Exporting::File(format) => {
+                    self.export(format, line, words, origin, at, self.asking, cx);
                 }
             }
             return true;
@@ -4259,12 +4305,13 @@ impl Render for Workbench {
             }
             self.sync_holds(cx);
             self.write_holds(cx);
+            self.sync_export(cx);
             self.publish_built(cx);
             self.publish_views();
         }
         // After the profiles' sync: the bar's column lines are of the rows
         // it has just read for.
-        self.publish_catalog();
+        self.publish_catalog(cx);
         self.publish_frame(cx);
 
         div()

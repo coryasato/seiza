@@ -53,11 +53,24 @@ pub struct ExportFacts {
     pub rows: Option<u64>,
     pub csv: Option<crate::export::Estimate>,
     pub parquet: Option<crate::export::Estimate>,
+    /// The browser's storage as last read, none before it's read: what a
+    /// format's estimate is judged on (`crate::export::room`).
+    pub storage: Option<crate::export::Storage>,
     /// Why it can't be saved now, if so (DuckDB restarting).
     pub refused: Option<String>,
 }
 
 impl ExportFacts {
+    /// Why `format` can't be saved for its size, where its estimate and
+    /// the storage are known: no room, or over a private window's cap.
+    pub fn room_refusal(&self, format: crate::export::Format) -> Option<String> {
+        let estimate = match format {
+            crate::export::Format::Csv => self.csv,
+            crate::export::Format::Parquet => self.parquet,
+        }?;
+        crate::export::room(estimate, self.storage?).refusal()
+    }
+
     /// The file `format` saves, as the bar's preview says it: "Saves
     /// gcat-all-rows.csv · 29,118 rows · about 8 MB", each part said once
     /// it's known.
@@ -1015,6 +1028,9 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 if let Some(why) = &catalog.export.refused {
                     return Err(refuse(why.clone(), false));
                 }
+                if let Some(why) = catalog.export.room_refusal(*format) {
+                    return Err(refuse(format!("Can't export: {why}."), false));
+                }
                 if let Some(why) = catalog.waiting() {
                     return Err(refuse(why, false));
                 }
@@ -1586,6 +1602,10 @@ mod tests {
             rows: Some(29_118),
             csv: Some(Estimate::Bytes(8_100_000)),
             parquet: Some(Estimate::Unknown { csv: 8_100_000 }),
+            storage: Some(crate::export::Storage::Room {
+                free: 1 << 30,
+                kept: 0,
+            }),
             refused: None,
         };
         let csv = run("export csv", &catalog).unwrap();
@@ -1600,6 +1620,35 @@ mod tests {
             "Saves quakes-all-rows.parquet · 29,118 rows"
         );
         assert_eq!(parquet.export, Some(Exporting::File(Format::Parquet)));
+        // No room: refused in the bar, before the press does anything; a
+        // kept copy counts as free.
+        catalog.export.storage = Some(crate::export::Storage::Room {
+            free: 2_000_000,
+            kept: 0,
+        });
+        let refused = run("export csv", &catalog).unwrap_err();
+        assert_eq!(
+            refused.why,
+            "Can't export: Needs about 8.1 MB and the browser's storage has 2 MB free."
+        );
+        catalog.export.storage = Some(crate::export::Storage::Room {
+            free: 2_000_000,
+            kept: 7_000_000,
+        });
+        assert!(run("export csv", &catalog).is_ok());
+        // A private window: judged against its cap on the CSV's estimate.
+        catalog.export.storage = Some(crate::export::Storage::None);
+        assert!(run("export parquet", &catalog).is_ok());
+        catalog.export.csv = Some(Estimate::Bytes(200_000_000));
+        catalog.export.parquet = Some(Estimate::Unknown { csv: 200_000_000 });
+        assert!(
+            run("export parquet", &catalog)
+                .unwrap_err()
+                .why
+                .starts_with("Can't export: A private window keeps no files")
+        );
+        catalog.export.csv = Some(Estimate::Bytes(8_100_000));
+        catalog.export.storage = None;
         // One row.
         catalog.export.rows = Some(1);
         assert!(

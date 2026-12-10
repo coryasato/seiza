@@ -30,6 +30,9 @@
 // memory freed before may be reused). Not where its SQL reads a stored
 // table (a filter in the view's semi join), whose keys DuckDB counts.
 //
+// An `export-` case measures an export's `COPY` (its task, `Build::Export`),
+// saved by the download: the save dialog is taken away by an init script.
+//
 // Usage: node apps/tycho/perf/peaks.ts [url] [--only cases] [--every ms] [--estimate]
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -150,6 +153,20 @@ const CASES: Case[] = [
   { name: 'totals-g-distinct-30m-text', file: 'groupings.parquet', setup: [], build: 'group g1m_int count distinct(g30m_t64)', totals: true },
   { name: 'totals-csv-median', file: 'asteroids-x6.csv', setup: [], build: 'group class count median(H)', totals: true },
   { name: 'totals-csv-distinct', file: 'asteroids-x6.csv', setup: [], build: 'group class count distinct(pdes)', totals: true },
+  // An export (`peak.rs`, `Build::Export`): the `COPY` of the view's rows,
+  // a Parquet writer's row groups by the width of the columns it writes,
+  // over the file's rows, a filter's, a sort's copy, a grouping's table,
+  // "Show all rows"' condition, and a CSV's chunk tables. Saved by the
+  // download (the save dialog taken away), which the context accepts.
+  { name: 'export-x3-csv', file: 'asteroids-x3.parquet', setup: [], build: 'export csv' },
+  { name: 'export-x3-parquet', file: 'asteroids-x3.parquet', setup: [], build: 'export parquet' },
+  { name: 'export-x3-filtered', file: 'asteroids-x3.parquet', setup: ['filter class = MBA'], build: 'export parquet' },
+  { name: 'export-x3-sorted', file: 'asteroids-x3.parquet', setup: ['sort H'], build: 'export parquet' },
+  { name: 'export-x3-rows-all', file: 'asteroids-x3.parquet', setup: ['duplicates class', 'rows all'], build: 'export parquet' },
+  { name: 'export-x3-grouped', file: 'asteroids-x3.parquet', setup: ['group pdes count avg(H)'], build: 'export parquet' },
+  { name: 'export-x27-csv', file: 'asteroids-x27.parquet', setup: [], build: 'export csv' },
+  { name: 'export-x27-parquet', file: 'asteroids-x27.parquet', setup: [], build: 'export parquet' },
+  { name: 'export-csv-parquet', file: 'asteroids-x6.csv', setup: [], build: 'export parquet' },
 ];
 
 let nextId = 700_000;
@@ -277,8 +294,12 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     console.log(`${test.name.padEnd(20)} skip: ${test.file} isn't built (just tycho drop-files ${test.file.replace('asteroids-', '')})`);
     return null;
   }
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
   if (test.totals) await context.addInitScript(logTotalsSql);
+  // An export saves by the download, with no dialog to press.
+  await context.addInitScript(() => {
+    delete (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+  });
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));

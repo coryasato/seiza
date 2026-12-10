@@ -267,6 +267,9 @@ pub struct EntryView {
     /// A read again's lines: what changed, what each view lost, where it
     /// stopped.
     pub read: Vec<String>,
+    /// An export's entry whose stored copy is kept: its "Save again"
+    /// saves it from there (`Log::keep`).
+    pub save_again: bool,
 }
 
 /// The log as the page draws it, compared by its revision.
@@ -329,11 +332,14 @@ pub struct Log {
     next_id: u32,
     revision: u64,
     shown: RefCell<Option<LogView>>,
+    /// The export's entry whose stored copy is kept, for "Save again".
+    kept: Option<u32>,
 }
 
 impl Log {
     /// Starts again with a file's opening: `open <name>`, as a record.
     pub fn open(&mut self, name: &str, view: &Controller, origin: Origin, at: f64) {
+        self.kept = None;
         self.entries.clear();
         self.currents.clear();
         self.closed.clear();
@@ -374,6 +380,7 @@ impl Log {
 
     /// No file: no log.
     pub fn clear(&mut self) {
+        self.kept = None;
         if !self.entries.is_empty() {
             self.entries.clear();
             self.currents.clear();
@@ -601,6 +608,20 @@ impl Log {
         if changed {
             self.changed();
         }
+    }
+
+    /// Entry `id` is an export's whose stored copy is kept ("Save again"),
+    /// or none is: one copy is kept at a time.
+    pub fn keep(&mut self, id: Option<u32>) {
+        if self.kept != id {
+            self.kept = id;
+            self.changed();
+        }
+    }
+
+    /// The export's entry whose stored copy is kept.
+    pub fn kept(&self) -> Option<u32> {
+        self.kept
     }
 
     /// An entry with no way back (a refusal, an answer): the current entry
@@ -1066,6 +1087,7 @@ impl Log {
         let current = self.current_index().map(|index| self.entries[index].id);
         let entries = &self.entries;
         let closed = &self.closed;
+        let kept = self.kept;
         self.shown
             .borrow_mut()
             .get_or_insert_with(|| LogView {
@@ -1098,6 +1120,7 @@ impl Log {
                                 .as_ref()
                                 .map(|read| read.lines.clone())
                                 .unwrap_or_default(),
+                            save_again: kept == Some(entry.id),
                         })
                         .collect(),
                 ),

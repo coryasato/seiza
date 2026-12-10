@@ -1,0 +1,238 @@
+/**
+ * The page's half of an export (`crate/src/workbench/exporting.rs` decides
+ * when and what; `docs/DECISIONS.md`, "Scope", 2026-12-09): what only the
+ * page can touch. The browser's own storage (the origin's private file
+ * system), where DuckDB writes the file through a handle the page makes
+ * here; a lock (`navigator.locks`) named for each file while this tab
+ * writes or keeps it, so another tab's start leaves it alone; the save
+ * dialog, opened on the press; the copy to the place picked, or the
+ * download; the byte-order mark before a CSV, put on at the save; and the
+ * browser's prompt on leaving while a file is written.
+ *
+ * The app calls these through `frameSink` (`state.ts`). Nothing here runs
+ * as the module loads: the prerender imports it where there's no page.
+ */
+
+/** The storage's directory every tab's exports are written in. */
+const DIR = 'tycho-export';
+
+/** UTF-8's byte-order mark: what lets a spreadsheet on Windows read the
+ *  CSV as UTF-8, put before it at the save, never in the `COPY`. */
+const MARK = new Uint8Array([0xef, 0xbb, 0xbf]);
+
+/** This tab's files' names start with it, so two tabs never write one. */
+let tab = '';
+let count = 0;
+
+/** Each file this tab writes or keeps: its handle, the lock's release, its
+ *  download's URL, and whether it's the copy kept for "Save again" (which
+ *  the next export frees first) rather than one being written. */
+const held = new Map<string, { handle: FileSystemFileHandle; release: () => void; url: string | null; kept: boolean }>();
+
+/** Whether a file is being written: the prompt on leaving. */
+let writing = false;
+
+const lockOf = (name: string): string => `${DIR}/${name}`;
+
+async function directory(): Promise<FileSystemDirectoryHandle> {
+  const root = await navigator.storage.getDirectory();
+  return root.getDirectoryHandle(DIR, { create: true });
+}
+
+/** The storage's room: its free bytes and the bytes this tab keeps (which
+ *  the next export removes first); null where the browser gives none (a
+ *  private window of Firefox or Safari refuses the directory). */
+export async function exportRoom(): Promise<{ free: number; kept: number } | null> {
+  try {
+    if (!navigator.storage?.getDirectory) return null;
+    await directory();
+    const { quota = 0, usage = 0 } = await navigator.storage.estimate();
+    let kept = 0;
+    for (const file of held.values()) if (file.kept) kept += (await file.handle.getFile()).size;
+    return { free: Math.max(0, quota - usage), kept };
+  } catch {
+    return null;
+  }
+}
+
+type Picker = (options: { suggestedName: string; types?: { description: string; accept: Record<string, string[]> }[] }) => Promise<FileSystemFileHandle>;
+
+const picker = (): Picker | undefined => (globalThis as { showSaveFilePicker?: Picker }).showSaveFilePicker;
+
+/** Whether the browser has a save dialog (Chrome, Edge). */
+export const exportPickable = (): boolean => typeof picker() === 'function';
+
+/** The save dialog, `name` filled in: the place picked, null for a cancel,
+ *  or `'refused'` where the browser wouldn't open it (no press it still
+ *  counts, an agent's command), for the download instead. Called within
+ *  the few seconds the browser counts a press for. */
+export async function exportPick(name: string, format: 'csv' | 'parquet'): Promise<FileSystemFileHandle | null | 'refused'> {
+  const pick = picker();
+  if (!pick) return 'refused';
+  const types =
+    format === 'csv'
+      ? [{ description: 'CSV', accept: { 'text/csv': ['.csv'] } }]
+      : [{ description: 'Parquet', accept: { 'application/vnd.apache.parquet': ['.parquet'] } }];
+  try {
+    return await pick({ suggestedName: name, types });
+  } catch (error) {
+    // A cancel is an `AbortError`; anything else is the browser's refusal.
+    return (error as DOMException)?.name === 'AbortError' ? null : 'refused';
+  }
+}
+
+/** A new file in the storage for DuckDB to write, held under this tab's
+ *  lock until `exportRemove`: its name and its handle. */
+export async function exportMake(format: 'csv' | 'parquet'): Promise<{ name: string; handle: FileSystemFileHandle }> {
+  if (!tab) tab = Math.random().toString(36).slice(2, 10);
+  count += 1;
+  const name = `${tab}-${count}.${format}`;
+  const release = await new Promise<() => void>((resolve, reject) => {
+    navigator.locks
+      .request(lockOf(name), () => new Promise<void>((done) => resolve(done)))
+      .catch(reject);
+  });
+  try {
+    const handle = await (await directory()).getFileHandle(name, { create: true });
+    held.set(name, { handle, release, url: null, kept: false });
+    return { name, handle };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+/** The bytes written to `name` so far, read through the page's own handle
+ *  while DuckDB's worker writes it. */
+export async function exportSize(name: string): Promise<number> {
+  const file = held.get(name);
+  if (!file) return 0;
+  return (await file.handle.getFile()).size;
+}
+
+/** Stored file `name`, saved: copied to `picked` through a stream, then
+ *  removed; or, with nothing picked, downloaded as `as`, and kept for
+ *  "Save again". A CSV gets the mark first. Its size as saved. */
+export async function exportSave(name: string, picked: FileSystemFileHandle | null, as: string, mark: boolean): Promise<number> {
+  const file = held.get(name);
+  if (!file) throw new Error('the stored file is gone');
+  const stored = await file.handle.getFile();
+  const size = stored.size + (mark ? MARK.length : 0);
+  if (picked) {
+    const writable = await picked.createWritable();
+    try {
+      if (mark) await writable.write(MARK);
+      // `pipeTo` closes the writable once the file is through.
+      await stored.stream().pipeTo(writable);
+    } catch (error) {
+      await writable.abort().catch(() => {});
+      throw error;
+    }
+    await exportRemove(name);
+    return size;
+  }
+  file.kept = true;
+  download(name, new Blob(mark ? [MARK, stored] : [stored]), as);
+  return size;
+}
+
+/** A file built in DuckDB's memory (a window with no storage), saved:
+ *  downloaded as `as`, a CSV with the mark first. Its size as saved. */
+export function exportSaveBytes(bytes: Uint8Array, as: string, mark: boolean): number {
+  download(null, new Blob(mark ? [MARK, bytes as BlobPart] : [bytes as BlobPart]), as);
+  return bytes.length + (mark ? MARK.length : 0);
+}
+
+/** "Save again": stored file `name`, downloaded once more. */
+export async function exportSaveAgain(name: string, as: string, mark: boolean): Promise<boolean> {
+  const file = held.get(name);
+  if (!file) return false;
+  const stored = await file.handle.getFile();
+  download(name, new Blob(mark ? [MARK, stored] : [stored]), as);
+  return true;
+}
+
+/** A download of `blob` as `as`, by itself; its URL kept while the stored
+ *  file `name` is (a page can't tell when a download ends). */
+function download(name: string | null, blob: Blob, as: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = as;
+  link.style.display = 'none';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  const file = name === null ? undefined : held.get(name);
+  if (file) {
+    if (file.url) URL.revokeObjectURL(file.url);
+    file.url = url;
+  } else {
+    // Bytes from memory: the blob holds them; let it go once the browser
+    // has surely taken them.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+}
+
+/** Stored file `name` removed and its lock let go: after a Stop, a
+ *  failure, the copy to a picked file, or when a kept copy goes. A file
+ *  DuckDB's worker still holds open (a worker stopping as its engine is
+ *  stopped lets go a moment later) is tried again for a few seconds. */
+export async function exportRemove(name: string): Promise<void> {
+  const file = held.get(name);
+  held.delete(name);
+  if (file?.url) URL.revokeObjectURL(file.url);
+  try {
+    const dir = await directory();
+    for (let tries = 0; ; tries++) {
+      try {
+        await dir.removeEntry(name);
+        return;
+      } catch (error) {
+        // Gone already: nothing to remove.
+        if ((error as DOMException)?.name === 'NotFoundError' || tries === 20) return;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+  } catch {
+    // No storage: nothing to remove.
+  } finally {
+    file?.release();
+  }
+}
+
+/** A file is being written, or none is: the prompt on leaving. */
+export function exportWriting(on: boolean): void {
+  writing = on;
+}
+
+/** What the page does for exports from its start: the browser's prompt on
+ *  leaving mid-write, and the files an earlier visit left in the storage
+ *  removed, each only if no other tab holds its lock. */
+export function bindExports(): void {
+  addEventListener('beforeunload', (event) => {
+    if (!writing) return;
+    event.preventDefault();
+    // Older browsers ask for it set.
+    event.returnValue = '';
+  });
+  void sweep();
+}
+
+async function sweep(): Promise<void> {
+  if (!navigator.storage?.getDirectory || !navigator.locks) return;
+  let dir: FileSystemDirectoryHandle;
+  try {
+    dir = await directory();
+  } catch {
+    return;
+  }
+  const names: string[] = [];
+  for await (const name of (dir as unknown as { keys(): AsyncIterable<string> }).keys()) names.push(name);
+  for (const name of names) {
+    if (held.has(name)) continue;
+    await navigator.locks.request(lockOf(name), { ifAvailable: true }, async (lock) => {
+      if (lock) await dir.removeEntry(name).catch(() => {});
+    });
+  }
+}

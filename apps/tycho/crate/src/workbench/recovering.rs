@@ -570,8 +570,9 @@ impl Workbench {
         let views = match task.kind {
             Kind::Group | Kind::AllRows | Kind::Duplicates => vec![task.view],
             // It makes no view's rows: a stop under it rebuilds them, and
-            // they read their totals again.
-            Kind::Totals => Vec::new(),
+            // they read their totals again. An export makes none either:
+            // the stop fails it.
+            Kind::Totals | Kind::Export => Vec::new(),
             Kind::Filter => self
                 .rowing
                 .job_of(task.id)

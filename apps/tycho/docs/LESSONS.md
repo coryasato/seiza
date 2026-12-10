@@ -1219,3 +1219,11 @@ No results note: Tycho records no measurements. Evidence under C1 to C4 in `PLAN
 - **The term check read a spreadsheet's cell as a milestone.** `=SUM(A1:A2)` in the check's odd values failed `check-terms`. Test data can trip the repo's own rules about words.
 - **The check passed on its first run, so it was shown failing.** The `COPY` with its columns reversed failed 62 of its assertions; then it was trusted.
 
+
+## M27 part D: the export in the workbench (2026-12-09)
+
+No results note: Tycho records no measurements. Evidence under D1 to D4 in `PLAN.md` until the milestone closes; what it settled, in `docs/DECISIONS.md`, "Scope", 2026-12-09 ("What the workbench's export settled…").
+
+- **"Show all rows" exported cost every row once more.** Part A had measured a whole file's `COPY` at a few MiB over what was held, so the first estimate gave a condition an index's share of it (328 MiB on ×3). The measured peak was 789: the `EXISTS` over the grouping holds each row it reads, as a sort's copy through it does. The sort's own rule for a condition was the right one.
+- **A file the stopped worker still held couldn't be removed at once.** After DuckDB's stop the export's stored file stayed (85 MB, still growing as it was looked at): the remove ran before the dying worker let go. Part A's "a stopped worker lets go of its handle" was true, a moment later.
+- **Every piece the save touches is a page API.** The dialog, the storage's files, the locks, a download's link, and the leave prompt are each JS-only (or `web-sys` behind unstable features); written in the page as one small module, the crate kept only what to do and when, and calls it through the frame's sink as it calls the rest of the page.
