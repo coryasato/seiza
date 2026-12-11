@@ -28,8 +28,8 @@ use arrow::DecodeError;
 
 #[cfg(target_family = "wasm")]
 pub use bridge::{
-    Bridge, ENGINE_READY_MARK, ENGINE_START_MARK, Engine, FileInfo, FileSource, ReadCounter,
-    RequestId, WARM_UP_SQL, init, retry, start, start_locked,
+    Bridge, ENGINE_READY_MARK, ENGINE_START_MARK, Engine, FileInfo, FileSource, GiveUp,
+    ReadCounter, Remote, RemoteFacts, RequestId, WARM_UP_SQL, init, retry, start, start_locked,
 };
 
 /// A host's lockdown of the engine: once it's on, no query reads or writes
@@ -171,6 +171,67 @@ pub enum EngineError {
     /// DuckDB's worker stopped after it had loaded. Sets
     /// [`EngineStatus::Stopped`].
     Stopped(String),
+    /// A URL's host can't be read by range: `register_file`'s answer for a
+    /// URL, before anything is registered. The host of the engine words it.
+    Remote(Refusal),
+}
+
+/// Why a URL was refused as it was registered, as far as a page can tell
+/// (`web/src/engine.ts`, `RemoteRefusalKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A request threw, and the browser gives a page no reason: a host that
+    /// isn't there, a network that's down, and a host that allows no other
+    /// origin all read alike.
+    Network,
+    /// The host answered with this status where a byte range (a 206) was
+    /// asked: a 403, a 404, a 416, a 200 that ignored the range.
+    Status(u16),
+    /// The same, its answer an HTML page where a file was asked.
+    Page(u16),
+    /// The host answers ranges but gives the file's size neither way (its
+    /// ranged `HEAD` isn't a 206, its `Content-Range` isn't exposed).
+    Unsized,
+    /// The host didn't answer within the wait.
+    TimedOut,
+}
+
+impl Refusal {
+    /// From the bridge's error: its `kind`, and its `status` where it has
+    /// one. None for a kind this crate doesn't know (a newer JS side),
+    /// which then reads as an [`EngineError::Engine`] with its message.
+    pub fn parse(kind: &str, status: Option<u16>) -> Option<Self> {
+        match (kind, status) {
+            ("network", _) => Some(Self::Network),
+            ("status", Some(status)) => Some(Self::Status(status)),
+            ("page", Some(status)) => Some(Self::Page(status)),
+            ("unsized", _) => Some(Self::Unsized),
+            ("timeout", _) => Some(Self::TimedOut),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Network => f.write_str(
+                "the request failed: the file's host can't be reached, or doesn't allow other sites to read it",
+            ),
+            Self::Status(status) => write!(
+                f,
+                "the file's host answered {status} where a byte range (206) was asked"
+            ),
+            Self::Page(status) => write!(
+                f,
+                "the file's host answered {status} with an HTML page where a file was asked"
+            ),
+            Self::Unsized => f.write_str(
+                "the file's host gives no size: its ranged HEAD isn't a 206 and its Content-Range isn't exposed",
+            ),
+            Self::TimedOut => f.write_str("the file's host didn't answer in time"),
+        }
+    }
 }
 
 impl fmt::Display for EngineError {
@@ -180,6 +241,7 @@ impl fmt::Display for EngineError {
             Self::Engine(message) => f.write_str(message),
             Self::Decode(error) => write!(f, "{error}"),
             Self::Stopped(message) => write!(f, "the engine stopped ({message})"),
+            Self::Remote(refusal) => write!(f, "{refusal}"),
         }
     }
 }
@@ -216,6 +278,27 @@ mod tests {
         assert!(!engine("Binder Error: column \"x\" not found").is_read_failure());
         assert!(!EngineError::Stopped("Range request for".into()).is_read_failure());
         assert!(!EngineError::Cancelled.is_read_failure());
+        assert!(!EngineError::Remote(Refusal::Network).is_read_failure());
+    }
+
+    #[test]
+    fn a_urls_refusal_is_read_by_its_kind() {
+        assert_eq!(Refusal::parse("network", None), Some(Refusal::Network));
+        assert_eq!(
+            Refusal::parse("status", Some(403)),
+            Some(Refusal::Status(403))
+        );
+        assert_eq!(Refusal::parse("page", Some(200)), Some(Refusal::Page(200)));
+        assert_eq!(Refusal::parse("unsized", None), Some(Refusal::Unsized));
+        assert_eq!(Refusal::parse("timeout", None), Some(Refusal::TimedOut));
+        // A status with none given, and a kind of a newer JS side.
+        assert_eq!(Refusal::parse("status", None), None);
+        assert_eq!(Refusal::parse("redirected", None), None);
+        // Its words never hold an address.
+        assert_eq!(
+            EngineError::Remote(Refusal::Status(404)).to_string(),
+            "the file's host answered 404 where a byte range (206) was asked"
+        );
     }
 
     #[test]

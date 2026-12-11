@@ -17,15 +17,17 @@
 // - `hosts`: each case in a fresh context: what `registerFile` answers and
 //   in what words, then a count (the footer alone) and a page of rows from
 //   the file's middle; where the page's probe refused, the same again with
-//   the probe answered for the host (`fetch` stubbed for `bytes=0-0`), which
-//   shows what DuckDB's own worker does with such a host; and where the
-//   probe's `fetch` threw, a `no-cors` probe, which shows whether the page
-//   can tell a host that refuses other sites from one that isn't there.
+//   the probe answered for the host (`fetch` stubbed for every ranged
+//   request the page sends), which shows what DuckDB's own worker does with
+//   such a host; and where the probe's `fetch` threw, a `no-cors` probe,
+//   which shows whether the page can tell a host that refuses other sites
+//   from one that isn't there. A host that never answers is asked twice
+//   more: with a two-second wait, and given up half a second in.
 // - `cached`: Chromium's 416 on "a URL the page had downloaded whole": the
 //   file fetched whole by the page first, then registered and read, under
 //   each way a host lets a browser cache it, a host that compresses the
-//   whole file, and on the page's own origin (the sample's built address);
-//   then once more with the probe sent as `cache: 'reload'`, a cure tried.
+//   whole file, and on the page's own origin (the sample's built address).
+//   The engine's probe is sent with `cache: 'reload'`, the cure: each reads.
 // - `lockdown`: after the lock, a remote file registered under `tycho/` and
 //   read by that name; a query that names the host; a file whose host
 //   redirects; a second address beside the first, and the first's name
@@ -122,6 +124,9 @@ const CASES: Record<string, Host> = {
   redirect: { redirect: true },
   'head-403': { head: 403 },
   'head-200': { head: 200 },
+  // The size given neither way: refused as it's registered.
+  'head-403-no-expose': { head: 403, noExpose: true },
+  'head-200-no-expose': { head: 200, noExpose: true },
   stall: { stall: true },
   'cache-max-age': { cache: 'public, max-age=3600' },
   'cache-no-store': { cache: 'no-store' },
@@ -222,25 +227,29 @@ await Promise.all(servers.map((server, at) => new Promise<void>((resolve) => ser
 type CheckGlobal = {
   __tychoBridge?: {
     query(sql: string, id: number): Promise<Uint8Array>;
-    registerFile(name: string, source: string): Promise<{ name: string; size: number | null }>;
+    registerFile(
+      name: string,
+      source: string | { url: string; waitMs?: number; signal?: AbortSignal },
+    ): Promise<{ name: string; size: number; remote: { lastModified: string | null; head: Uint8Array; tail: Uint8Array } | null }>;
     dropFile(name: string): Promise<void>;
   };
   __stubProbe?: number | null;
-  __probeCache?: RequestCache;
 };
-/** An init script: while `__stubProbe` holds a size, the page's probe (a
- *  `fetch` with `Range: bytes=0-0`) is answered here as a host that does
- *  everything would, and never sent. */
+/** An init script: while `__stubProbe` holds a size, the page's probe (its
+ *  ranged `HEAD` and its two ranged `GET`s) is answered here as a host that
+ *  does everything would, and never sent. */
 function stubProbe(): void {
   const g = globalThis as CheckGlobal;
   const real = globalThis.fetch;
   globalThis.fetch = (input, init) => {
-    const range = new Headers(init?.headers).get('Range');
-    if (g.__stubProbe != null && range === 'bytes=0-0') {
-      return Promise.resolve(new Response('x', { status: 206, headers: { 'Content-Range': `bytes 0-0/${g.__stubProbe}` } }));
+    const range = /^bytes=(\d+)-(\d*)$/.exec(new Headers(init?.headers).get('Range') ?? '');
+    if (g.__stubProbe != null && range) {
+      const size = g.__stubProbe;
+      const first = Number(range[1]);
+      const last = range[2] === '' ? size - 1 : Number(range[2]);
+      const headers = { 'Content-Range': `bytes ${first}-${last}/${size}`, 'Content-Length': String(last - first + 1) };
+      return Promise.resolve(new Response(init?.method === 'HEAD' ? null : new Uint8Array(last - first + 1), { status: 206, headers }));
     }
-    // A cure tried: the probe sent with another cache mode.
-    if (g.__probeCache && range === 'bytes=0-0') return real(input, { ...init, cache: g.__probeCache });
     return real(input, init);
   };
 }
@@ -262,15 +271,27 @@ async function held(run: () => Promise<Omit<Step, 'ms'>>): Promise<Step> {
 }
 const words = (error: unknown) => (error instanceof Error ? error.message : String(error)).split('\n').slice(0, 2).join(' / ').slice(0, 400);
 let nextId = 970_000;
-const register = (page: Page, name: string, source: string) =>
+/** `wait`: the host's wait, in ms; `giveUp`: the open given up that many ms in. */
+const register = (page: Page, name: string, source: string, wait?: number, giveUp?: number) =>
   held(() =>
     page.evaluate(
-      ([name, source]) =>
-        (globalThis as CheckGlobal).__tychoBridge!.registerFile(name!, source!).then(
-          (info) => ({ ok: true, said: info.size === null ? 'registered, no size' : `registered, ${info.size} B` }),
-          (error: unknown) => ({ ok: false, said: error instanceof Error ? error.message : String(error) }),
-        ),
-      [name, source] as const,
+      ([name, source, wait, giveUp]) => {
+        const controller = new AbortController();
+        if (giveUp !== undefined) setTimeout(() => controller.abort(), giveUp);
+        const text = (bytes: Uint8Array) => JSON.stringify(String.fromCharCode(...bytes));
+        return (globalThis as CheckGlobal).__tychoBridge!.registerFile(name, wait === undefined && giveUp === undefined ? source : { url: source, waitMs: wait, signal: controller.signal }).then(
+          (info) => ({
+            ok: true,
+            said: `registered, ${info.size} B${info.remote ? `, modified ${info.remote.lastModified}, ends ${text(info.remote.head.subarray(0, 4))} ${text(info.remote.tail.subarray(-4))}` : ''}`,
+          }),
+          // A refusal's kind and status are what the engine's host words.
+          (error: unknown) => {
+            const refused = error as { name?: string; kind?: string; status?: number | null; message?: string };
+            return { ok: false, said: `${refused.name}${refused.kind ? ` (${refused.kind}${refused.status == null ? '' : ` ${refused.status}`})` : ''}: ${refused.message ?? String(error)}` };
+          },
+        );
+      },
+      [name, source, wait, giveUp] as const,
     ),
   );
 /** One value, as text, read from the Arrow bytes between `<<` and `>>`. */
@@ -350,6 +371,10 @@ async function hosts(browser: Browser, name: string): Promise<void> {
         ),
       );
       print(name, 'hosts', what, 'no-cors probe', opaque);
+      if (what !== 'stall') return;
+      print(name, 'hosts', what, 'a 2 s wait', await register(page, 'tycho/remote.parquet', address, 2000));
+      print(name, 'hosts', what, 'given up at 0.5 s', await register(page, 'tycho/remote.parquet', address, undefined, 500));
+      print(name, 'hosts', what, 'the name, after', await scalar(page, COUNT('tycho/remote.parquet')));
     });
     if (what === 'dead' || what === 'stall') continue;
     // Past the probe: what DuckDB's own worker does with such a host.
@@ -384,10 +409,8 @@ async function cached(browser: Browser, name: string): Promise<void> {
   ];
   for (const [what, address] of addresses) {
     if (only && !only.test(what)) continue;
-    for (const whole of [false, true, 'reload'] as const) {
+    for (const whole of [false, true]) {
       await fresh(browser, async (page) => {
-        // The third run: fetched whole, then the probe sent with `cache: 'reload'`.
-        if (whole === 'reload') await page.evaluate(() => void ((globalThis as CheckGlobal).__probeCache = 'reload'));
         if (whole) {
           const fetched = await held(() =>
             page.evaluate(
@@ -401,7 +424,7 @@ async function cached(browser: Browser, name: string): Promise<void> {
           );
           print(name, 'cached', what, 'fetch whole', fetched);
         }
-        await readThrough(page, name, 'cached', what, 'tycho/remote.parquet', address, whole === 'reload' ? 'cured: ' : whole ? 'after: ' : 'never: ');
+        await readThrough(page, name, 'cached', what, 'tycho/remote.parquet', address, whole ? 'after: ' : 'never: ');
       });
     }
   }

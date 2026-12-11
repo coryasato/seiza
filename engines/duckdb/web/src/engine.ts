@@ -14,7 +14,7 @@ import ehWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
 import mvpWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?url';
 import ehModule from '@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url';
 import mvpModule from '@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url';
-import type { FileInfo } from './bridge.ts';
+import type { FileInfo, RemoteFacts } from './bridge.ts';
 import { extensionDir } from './extensions.ts';
 import { Lanes } from './lanes.ts';
 
@@ -36,16 +36,86 @@ export const ENGINE_READY_MARK = 'duckdb:engine-ready';
  * misreads (it looks for the total in Content-Length, not Content-Range), so
  * it falls back to downloading the entire file: all 34 MB of the asteroid
  * sample to show its schema. With these settings it sizes the file with a
- * ranged HEAD (the Worker answers 206) and reads only what queries need; a
- * server without range support fails instead of silently downloading
- * everything. See docs/DECISIONS.md, "Engine and bridge".
+ * ranged HEAD (a 206, its `Content-Length` the size) and reads only what
+ * queries need; a server without range support fails instead of silently
+ * downloading everything. A host whose HEAD isn't a 206 is sized by the
+ * worker's wrapper instead (`REMOTE_SIZE_SOURCE`). See docs/DECISIONS.md,
+ * "Engine and bridge".
  */
 const RANGE_READS_ONLY = { reliableHeadRequests: true, allowFullHTTPReads: false, forceFullHTTPReads: false };
 
-/** What `registerFile` takes: a dropped `File` or a URL, each to read, or
- *  the path of a file of the origin's private file system, for a query to
- *  write (bridge.ts, `Bridge`). */
-export type FileSource = File | string | StoragePath;
+/** What `registerFile` takes: a dropped `File` or a URL (on any origin, as
+ *  its address alone or a `RemoteSource`), each to read, or the path of a
+ *  file of the origin's private file system, for a query to write
+ *  (bridge.ts, `Bridge`). */
+export type FileSource = File | string | RemoteSource | StoragePath;
+
+/** A URL to read by range, with how long to wait for its host and a way to
+ *  give the open up. The address alone is the same with neither. */
+export interface RemoteSource {
+  url: string;
+  /** How long the host may take to answer what `registerFile` asks of it
+   *  before the open is refused (`timeout`), in milliseconds, all of its
+   *  requests together; `REMOTE_WAIT_MS` by default. */
+  waitMs?: number;
+  /** Aborted, gives the open up: `registerFile` rejects with an
+   *  `AbortError` and the name is left unregistered, whenever it lands. */
+  signal?: AbortSignal;
+}
+
+/** How long a URL's host may take to answer `registerFile`, by default. */
+export const REMOTE_WAIT_MS = 30_000;
+
+/** How many of a URL's first bytes `registerFile` hands back
+ *  (`RemoteFacts.head`), and how many of its last (`tail`: a Parquet file's
+ *  footer length and its magic). */
+export const REMOTE_HEAD_BYTES = 16;
+export const REMOTE_TAIL_BYTES = 8;
+
+/**
+ * Why `registerFile` refused a URL, as far as a page can tell:
+ * - `network`: a request threw. The browser gives a page no reason: a host
+ *   that isn't there, a network that's down, and a host that allows no
+ *   other origin (no `Access-Control-Allow-Origin`, on its own answer or a
+ *   redirect's) all read alike, and so does Chromium's refusal of a body
+ *   compressed against the range it asked for.
+ * - `status`: the host answered, with something other than a byte range
+ *   (`status`: a 403, a 404, a 416, a 200 that ignored the range).
+ * - `page`: the same, and the answer says it's an HTML page (a hub's page
+ *   for a file, a sign-in wall) where a file was asked.
+ * - `unsized`: the host answers ranges but gives the file's size neither
+ *   way: its ranged `HEAD` isn't a 206, and its `GET`'s `Content-Range`
+ *   isn't exposed to other origins.
+ * - `timeout`: the host didn't answer within the wait.
+ */
+export type RemoteRefusalKind = 'network' | 'status' | 'page' | 'unsized' | 'timeout';
+
+/** The name of the error `registerFile` rejects with when a URL's host
+ *  can't be read by range (Rust: `EngineError::Remote`). Its `kind` and
+ *  `status` are for the host to word; its message is the engine's own
+ *  plain one, and never holds the address (a signed link's query is a
+ *  secret). */
+export const REMOTE_REFUSED = 'RemoteRefused';
+
+export class RemoteRefused extends Error {
+  override name = REMOTE_REFUSED;
+  kind: RemoteRefusalKind;
+  /** The host's status, for `status` and `page`; else null. */
+  status: number | null;
+  constructor(kind: RemoteRefusalKind, status: number | null = null) {
+    super(REFUSAL_WORDS[kind](status));
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+const REFUSAL_WORDS: Record<RemoteRefusalKind, (status: number | null) => string> = {
+  network: () => "the request failed: the file's host can't be reached, or doesn't allow other sites to read it",
+  status: (status) => `the file's host answered ${status} where a byte range (206) was asked`,
+  page: (status) => `the file's host answered ${status} with an HTML page where a file was asked`,
+  unsized: () => "the file's host gives no size: its ranged HEAD isn't a 206 and its Content-Range isn't exposed",
+  timeout: () => "the file's host didn't answer in time",
+};
 
 /** A file of the origin's private file system, by its path from the root
  *  (`<dir>/<file>`): DuckDB's worker opens it there itself, since Safari
@@ -79,13 +149,6 @@ export interface QueryOptions {
 }
 
 export interface EngineOptions {
-  /**
-   * The message `registerFile` rejects with when a URL's server answers its
-   * range probe with `response` (anything but a 206), or undefined for the
-   * generic one. A host whose server can refuse on purpose (a pause switch,
-   * say) says so to its users here.
-   */
-  refusal?: (response: Response) => string | undefined;
   /**
    * The directory under the host's Vite `base` DuckDB loads extensions from,
    * one name with no slashes; `duckdb-ext` by default. Give `duckdb()` and
@@ -215,14 +278,20 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
     registerFile: (name, source) =>
       guard(
         (async () => {
-          if (typeof source === 'string') {
-            const url = new URL(source, location.href).href;
-            const size = await remoteSize(url, options.refusal);
+          if (typeof source === 'string' || 'url' in source) {
+            const remote = typeof source === 'string' ? { url: source } : source;
+            const url = new URL(remote.url, location.href).href;
+            const { size, facts } = await probeRemote(url, remote.waitMs ?? REMOTE_WAIT_MS, remote.signal);
             const bytesRead = countReads(url);
             await db.registerFileURL(name, url, DuckDBDataProtocol.HTTP, false);
-            return { name, size, bytesRead };
+            if (remote.signal?.aborted) {
+              // Given up while DuckDB registered it: nothing is left held.
+              await db.dropFile(name);
+              throw abortError();
+            }
+            return { name, size, bytesRead, remote: facts };
           }
-          if (typeof source === 'object' && 'storage' in source) {
+          if ('storage' in source) {
             // The worker's wrapper opens it (a sync access handle, held
             // until the name is dropped), then DuckDB registers that handle
             // in place of the token (`STORAGE_SOURCE`).
@@ -237,12 +306,12 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
             }
             // DuckDB holds it now: the wrapper only forgets the token.
             worker.postMessage({ [STORAGE_CLOSE]: { token, refused: false } });
-            return { name, size, bytesRead: null };
+            return { name, size, bytesRead: null, remote: null };
           }
           // Read through FileReader as DuckDB asks for byte ranges; never copied whole.
           const bytesRead = source instanceof File ? countReads(fileKey(source)) : null;
           await db.registerFileHandle(name, source, DuckDBDataProtocol.BROWSER_FILEREADER, true);
-          return { name, size: source.size, bytesRead };
+          return { name, size: source.size, bytesRead, remote: null };
         })(),
       ),
     query: (sql, signal, options) => guard(lanes.run(options?.background ?? false, sql, signal, (between) => runQuery(db, sql, signal, between))),
@@ -302,30 +371,91 @@ async function useSelfHostedExtensions(db: AsyncDuckDB, path: string): Promise<v
   }
 }
 
+const abortError = () => new DOMException('The open was given up', 'AbortError');
+
 /**
- * Checks that a remote file exists and can be read by byte range (DuckDB reads
- * remote files only that way), and returns its size from `Content-Range`.
- * Anything but a `206` fails here rather than at the first query: a missing
- * file, a server without range support, or an SPA fallback that answers every
- * path with `index.html` (Vite's dev and preview servers do).
+ * Asks a URL's host what DuckDB's worker will ask of it, so a host that
+ * can't be read fails here, told apart (`RemoteRefused`), and never at the
+ * first query; and reads the file's two ends for the host of the engine,
+ * which tells what the file is. Three requests, each sent with
+ * `cache: 'reload'`:
+ *
+ * - **A ranged `HEAD`** (`Range: bytes=0-`), the worker's own sizing
+ *   (`RANGE_READS_ONLY`): a 206's `Content-Length` is the file's size, as
+ *   it lies, and is readable from any origin. An unranged HEAD isn't asked:
+ *   its length may be a compressed body's.
+ * - **A `GET` of the first bytes,** beside it: the file's head, and, where
+ *   the HEAD wasn't a 206 (a host that answers it 200, or refuses HEAD: a
+ *   link signed for GET), the size from its `Content-Range`, which the host
+ *   must then expose. The worker's wrapper sizes such a host the same way
+ *   (`REMOTE_SIZE_SOURCE`), so what registers here opens there. It must be
+ *   a 206 either way: anything else is a missing file, a host without range
+ *   support, or a page in the file's place (an SPA fallback's `index.html`
+ *   among them).
+ * - **A `GET` of the last bytes,** once the size is known.
+ *
+ * `cache: 'reload'` because Chromium answers a range from a whole
+ * compressed body it has cached (one the page fetched whole from a host
+ * that sent `Content-Encoding`), against the encoded length: the size reads
+ * short and a read past it is a 416, the host asked nothing. A `GET` sent
+ * this way replaces the entry (`docs/DECISIONS.md`, "Engine and bridge",
+ * 2026-12-10).
+ *
+ * `waitMs` covers the three together; `signal` gives the open up
+ * (an `AbortError`).
  */
-async function remoteSize(url: string, refusal: EngineOptions['refusal']): Promise<number | null> {
-  let response: Response;
+async function probeRemote(url: string, waitMs: number, signal: AbortSignal | undefined): Promise<{ size: number; facts: RemoteFacts }> {
+  if (signal?.aborted) throw abortError();
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, waitMs);
+  const giveUp = () => controller.abort();
+  signal?.addEventListener('abort', giveUp, { once: true });
+  const ask = async (method: 'HEAD' | 'GET', range: string): Promise<Response> => {
+    try {
+      return await fetch(url, { method, headers: { Range: range }, cache: 'reload', signal: controller.signal });
+    } catch {
+      // Cut off, by the host of the engine or the wait; else a TypeError
+      // that says only "Failed to fetch" (or "Load failed").
+      if (signal?.aborted) throw abortError();
+      throw new RemoteRefused(timedOut ? 'timeout' : 'network');
+    }
+  };
+  /** A 206's body, at most `most` bytes of it; any other answer refused. */
+  const bytes = async (response: Response, most: number): Promise<Uint8Array> => {
+    if (response.status !== 206) {
+      void response.body?.cancel();
+      const page = response.ok && /^\s*(text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('Content-Type') ?? '');
+      throw new RemoteRefused(page ? 'page' : 'status', response.status);
+    }
+    try {
+      return new Uint8Array(await response.arrayBuffer()).subarray(0, most);
+    } catch {
+      if (signal?.aborted) throw abortError();
+      throw new RemoteRefused(timedOut ? 'timeout' : 'network');
+    }
+  };
   try {
-    response = await fetch(url, { headers: { Range: 'bytes=0-0' } });
-  } catch {
-    // A TypeError that says only "Failed to fetch" (or "Load failed").
-    throw new Error("the network request failed. Check the connection, then try again");
+    // The HEAD's failure is the GET's to tell: a host may refuse HEAD
+    // alone, and the GET then sizes the file.
+    const [headed, first] = await Promise.all([ask('HEAD', 'bytes=0-').catch((error: unknown) => (error instanceof RemoteRefused ? null : Promise.reject(error))), ask('GET', `bytes=0-${REMOTE_HEAD_BYTES - 1}`)]);
+    const head = await bytes(first, REMOTE_HEAD_BYTES);
+    const length = headed?.status === 206 ? headed.headers.get('Content-Length') : null;
+    const total = length ?? first.headers.get('Content-Range')?.match(/\/(\d+)$/)?.[1];
+    if (total == null || !/^\d+$/.test(total)) throw new RemoteRefused('unsized');
+    const size = Number(total);
+    const tail = size <= REMOTE_HEAD_BYTES ? head.subarray(Math.max(0, head.length - REMOTE_TAIL_BYTES)) : await bytes(await ask('GET', `bytes=${Math.max(0, size - REMOTE_TAIL_BYTES)}-${size - 1}`), REMOTE_TAIL_BYTES);
+    const lastModified = (headed?.status === 206 ? headed : first).headers.get('Last-Modified');
+    return { size, facts: { lastModified, head, tail } };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', giveUp);
+    // Whatever is still in flight (a HEAD beside a GET that refused).
+    controller.abort();
   }
-  // Only the headers are needed; a server that ignored the range would send it all.
-  void response.body?.cancel();
-  if (response.status !== 206) {
-    const message = refusal?.(response);
-    if (message !== undefined) throw new Error(message);
-    throw new Error(`Can't read ${url}: expected a byte-range (206) response, got ${response.status} ${response.statusText}`);
-  }
-  const total = response.headers.get('Content-Range')?.match(/\/(\d+)$/)?.[1];
-  return total === undefined ? null : Number(total);
 }
 
 /** The message `readCounter` sends the worker; the worker's wrapper keeps it
@@ -399,6 +529,66 @@ FileReaderSync.prototype.readAsArrayBuffer = function (blob) {
   const root = roots.get(blob) ?? blob;
   if (root instanceof File) add(fileKey(root), bytes.byteLength);
   return bytes;
+};
+}
+`;
+
+/**
+ * The worker's side of a URL's size, run before DuckDB's script, after
+ * `COUNT_READS_SOURCE` (whose wrappers it calls). DuckDB-Wasm 1.32.0 sizes a
+ * URL's file as it opens it with a synchronous ranged `HEAD` (`Range:
+ * bytes=0-`), wants a 206 with `Content-Length`, and, with range-only reads
+ * (`RANGE_READS_ONLY`), has no other way: a host that answers that HEAD 200
+ * (Hugging Face's `resolve` addresses) or refuses HEAD (a link signed for
+ * GET alone) fails every query, "Failed to open file". Where such a HEAD
+ * isn't a 206 with a length, or throws, this asks a `GET` of the first byte
+ * and, if that is a 206 whose `Content-Range` is readable, answers DuckDB
+ * as the HEAD would have: a 206, the range's total as `Content-Length`, the
+ * GET's `Last-Modified`. Otherwise the HEAD's own answer stands (or its
+ * throw), and the open fails in DuckDB's words. `probeRemote` asks the
+ * same of a host before a URL is registered, so one that registers opens.
+ */
+const REMOTE_SIZE_SOURCE = `{
+const open = XMLHttpRequest.prototype.open;
+const setRequestHeader = XMLHttpRequest.prototype.setRequestHeader;
+const send = XMLHttpRequest.prototype.send;
+XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+  // Synchronous HEADs alone: DuckDB's.
+  this.__seizaHead = String(method).toUpperCase() === 'HEAD' && rest[0] === false ? { url: String(url), ranged: false } : null;
+  return open.call(this, method, url, ...rest);
+};
+XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+  if (this.__seizaHead && String(name).toLowerCase() === 'range') this.__seizaHead.ranged = true;
+  return setRequestHeader.call(this, name, value);
+};
+XMLHttpRequest.prototype.send = function (...args) {
+  const head = this.__seizaHead;
+  if (!head || !head.ranged) return send.apply(this, args);
+  let threw = null;
+  try {
+    send.apply(this, args);
+    if (this.status === 206 && this.getResponseHeader('Content-Length') !== null) return;
+  } catch (error) {
+    threw = error;
+  }
+  let total = null;
+  const get = new XMLHttpRequest();
+  try {
+    get.open('GET', head.url, false);
+    get.setRequestHeader('Range', 'bytes=0-0');
+    get.send(null);
+    const range = get.status === 206 ? get.getResponseHeader('Content-Range') : null;
+    total = range && /\\/(\\d+)$/.exec(range);
+  } catch (error) {
+    total = null;
+  }
+  if (!total) {
+    if (threw) throw threw;
+    return;
+  }
+  const answers = { 'content-length': total[1], 'last-modified': get.getResponseHeader('Last-Modified') };
+  Object.defineProperty(this, 'status', { configurable: true, value: 206 });
+  Object.defineProperty(this, 'getResponseHeader', { configurable: true, value: (name) => answers[String(name).toLowerCase()] ?? null });
 };
 }
 `;
@@ -698,7 +888,8 @@ function checkOpens(worker: Worker): Promise<void> {
 /**
  * Starts DuckDB's worker script inside a small classic worker that reports
  * unhandled promise rejections as errors, counts the bytes DuckDB reads
- * (`readCounter`), keeps a file opened past 2 GiB of heap whole
+ * (`readCounter`), sizes a URL's file whose host answers no ranged HEAD
+ * (`REMOTE_SIZE_SOURCE`), keeps a file opened past 2 GiB of heap whole
  * (`OPEN_FILE_SOURCE`), and opens a file to write by its path
  * (`STORAGE_SOURCE`).
  *
@@ -714,6 +905,7 @@ function startWorker(scriptUrl: string): Worker {
   const source =
     `self.addEventListener('unhandledrejection', (event) => self.reportError(event.reason));\n` +
     COUNT_READS_SOURCE +
+    REMOTE_SIZE_SOURCE +
     OPEN_FILE_SOURCE +
     STORAGE_SOURCE +
     `importScripts(${JSON.stringify(script)});\n`;

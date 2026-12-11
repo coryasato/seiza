@@ -14,7 +14,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::arrow::{self, QueryResult, Value};
-use crate::{EngineError, EngineEvent, EngineStatus, Lockdown};
+use crate::{EngineError, EngineEvent, EngineStatus, Lockdown, Refusal};
 
 #[wasm_bindgen]
 extern "C" {
@@ -51,6 +51,20 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name = bytesRead)]
     fn bytes_read(this: &JsFileInfo) -> Option<js_sys::BigInt64Array>;
 
+    #[wasm_bindgen(method, getter)]
+    fn remote(this: &JsFileInfo) -> Option<JsRemoteFacts>;
+
+    type JsRemoteFacts;
+
+    #[wasm_bindgen(method, getter, js_name = lastModified)]
+    fn last_modified(this: &JsRemoteFacts) -> Option<String>;
+
+    #[wasm_bindgen(method, getter)]
+    fn head(this: &JsRemoteFacts) -> Uint8Array;
+
+    #[wasm_bindgen(method, getter)]
+    fn tail(this: &JsRemoteFacts) -> Uint8Array;
+
     /// `Atomics.load` with a number index. js-sys's `load_bigint` passes the
     /// index as a BigInt, which `Atomics.load` rejects.
     #[wasm_bindgen(js_namespace = Atomics, js_name = load)]
@@ -68,6 +82,10 @@ pub const ENGINE_READY_MARK: &str = "duckdb:engine-ready";
 /// The name of the error every bridge call rejects with once DuckDB's worker
 /// has stopped. Must match `ENGINE_STOPPED` in `web/src/engine.ts`.
 const ENGINE_STOPPED: &str = "EngineStopped";
+
+/// The name of the error `registerFile` rejects a URL with when its host
+/// can't be read by range (`REMOTE_REFUSED` in `web/src/engine.ts`).
+const REMOTE_REFUSED: &str = "RemoteRefused";
 
 /// The warm-up query. It starts the engine load, and its answer proves a query
 /// makes the whole round trip: bridge, worker, Arrow IPC, decoder.
@@ -97,22 +115,69 @@ fn mark_time(name: &str) -> Option<f64> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId(u32);
 
-/// What to register, to read: a dropped file, or a URL on our origin. A file
-/// to write is [`Engine::register_writable`]'s.
+/// What to register, to read: a dropped file, or a URL, on any origin
+/// (alone, or as a [`Remote`] with a wait and a way to give the open up).
+/// A file to write is [`Engine::register_writable`]'s.
 #[derive(Clone)]
 pub enum FileSource {
     File(web_sys::File),
     Url(String),
+    Remote(Remote),
+}
+
+/// A URL to read by range (`web/src/engine.ts`, `RemoteSource`).
+#[derive(Clone)]
+pub struct Remote {
+    pub url: String,
+    /// How long the host may take to answer what registering asks of it,
+    /// in milliseconds, before [`Refusal::TimedOut`]; the engine's own
+    /// (30 s) when None.
+    pub wait_ms: Option<u32>,
+    /// Gives the open up ([`GiveUp::now`]).
+    pub give_up: Option<GiveUp>,
+}
+
+/// The way to give a URL's open up: `register_file` then answers
+/// [`EngineError::Cancelled`] and the name is left unregistered, whenever
+/// it lands. For an open replaced by another, or a visitor's Cancel.
+#[derive(Clone)]
+pub struct GiveUp(web_sys::AbortController);
+
+impl GiveUp {
+    /// None only where the browser has no `AbortController` (none Tycho
+    /// supports).
+    pub fn new() -> Option<Self> {
+        web_sys::AbortController::new().ok().map(Self)
+    }
+
+    pub fn now(&self) {
+        self.0.abort();
+    }
 }
 
 /// What `registerFile` reports back.
 #[derive(Debug, Clone)]
 pub struct FileInfo {
     pub name: String,
-    /// Bytes, when known (a `File`, or a URL whose HEAD had `Content-Length`).
+    /// Bytes. Always given by the bridge as it stands: a `File`'s own, or a
+    /// URL's as its host answered (a host that gives none is refused).
     pub size: Option<u64>,
     /// How much of it DuckDB has read, live. None for a CSV chunk.
     pub bytes_read: Option<ReadCounter>,
+    /// A URL's facts; None for any other source.
+    pub remote: Option<RemoteFacts>,
+}
+
+/// What registering a URL read of its file as it asked its host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteFacts {
+    /// The host's `Last-Modified`, as sent; None where it sends none. With
+    /// the size, how a host notices a file replaced.
+    pub modified: Option<String>,
+    /// The file's first bytes (16, or all of a shorter file) and its last
+    /// eight: enough to tell what the file is before DuckDB is asked.
+    pub head: Vec<u8>,
+    pub tail: Vec<u8>,
 }
 
 /// The bytes DuckDB has read from one registered file, counted inside its
@@ -464,6 +529,20 @@ impl Engine {
         let source = match source {
             FileSource::File(file) => JsValue::from(file),
             FileSource::Url(url) => JsValue::from(url),
+            FileSource::Remote(remote) => {
+                let source = js_sys::Object::new();
+                let set = |key: &str, value: JsValue| {
+                    let _ = js_sys::Reflect::set(&source, &JsValue::from_str(key), &value);
+                };
+                set("url", JsValue::from(remote.url));
+                if let Some(wait) = remote.wait_ms {
+                    set("waitMs", JsValue::from(wait));
+                }
+                if let Some(give_up) = remote.give_up {
+                    set("signal", give_up.0.signal().into());
+                }
+                source.into()
+            }
         };
         let sent = self.call(|bridge| bridge.register_file(name, &source));
         async move {
@@ -474,6 +553,11 @@ impl Engine {
                 bytes_read: info
                     .bytes_read()
                     .map(|counter| ReadCounter { counter, base: 0 }),
+                remote: info.remote().map(|facts| RemoteFacts {
+                    modified: facts.last_modified(),
+                    head: facts.head().to_vec(),
+                    tail: facts.tail().to_vec(),
+                }),
             })
         }
     }
@@ -550,6 +634,17 @@ fn engine_error(error: JsValue) -> EngineError {
         Some(error) if error.name() == "AbortError" => EngineError::Cancelled,
         Some(error) if error.name() == ENGINE_STOPPED => {
             EngineError::Stopped(error.message().into())
+        }
+        Some(error) if error.name() == REMOTE_REFUSED => {
+            let field = |key: &str| js_sys::Reflect::get(error, &JsValue::from_str(key)).ok();
+            let kind = field("kind").and_then(|kind| kind.as_string());
+            let status = field("status")
+                .and_then(|status| status.as_f64())
+                .map(|status| status as u16);
+            match Refusal::parse(kind.as_deref().unwrap_or_default(), status) {
+                Some(refusal) => EngineError::Remote(refusal),
+                None => EngineError::Engine(error.message().into()),
+            }
         }
         Some(error) => EngineError::Engine(error.message().into()),
         None => EngineError::Engine(

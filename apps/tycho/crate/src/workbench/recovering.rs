@@ -90,7 +90,7 @@ impl Kept {
     fn file(&self) -> Option<&web_sys::File> {
         match &self.handle {
             Handle::Parquet(FileSource::File(file)) | Handle::Csv(file) => Some(file),
-            Handle::Parquet(FileSource::Url(_)) => None,
+            Handle::Parquet(FileSource::Url(_) | FileSource::Remote(_)) => None,
         }
     }
 }

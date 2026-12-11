@@ -826,8 +826,9 @@ pub fn page_rows() -> u64 {
     paging().page_rows
 }
 
-/// The table's paging: the defaults, with `?page=`, `?prefetch=`, and
-/// `?budget_mib=` from the URL applied (the page-size sweep sets them).
+/// The table's paging: the defaults, with `?page=`, `?prefetch=`,
+/// `?budget_mib=`, and `?drag_settle_ms=` from the URL applied (the
+/// page-size sweep and `perf/remote-cost.ts` set them).
 #[cfg(target_family = "wasm")]
 fn paging() -> seiza_tall_table::Paging {
     let number = |key: &str| {
@@ -848,6 +849,9 @@ fn paging() -> seiza_tall_table::Paging {
         .and_then(|mib| mib.checked_mul(1 << 20))
     {
         paging.budget_bytes = bytes;
+    }
+    if let Some(ms) = number("drag_settle_ms") {
+        paging.drag_settle = std::time::Duration::from_millis(ms);
     }
     paging
 }

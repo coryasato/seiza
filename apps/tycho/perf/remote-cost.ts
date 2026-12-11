@@ -41,6 +41,19 @@
 //   haze, a sort's copy stopped from the top bar's list, a jump while find
 //   reads, and find cleared: how long until DuckDB answers, what was asked
 //   of the host after the press, and a page read after.
+// - `holds` (not in the default): what a remote read leaves in the worker
+//   and what a drop gives back, through `?bench`'s bridge alone, no file
+//   opened, once whatever `--files` says: `x3` registered by its address and
+//   read whole, twice; dropped; registered again under the same name and
+//   under a new one, each read whole; then `rg`'s (a second file) number
+//   column, and `x3` once more. After each: the requests and bytes at the
+//   host, DuckDB's memory by tag, and the worker's heap.
+//
+// `--drag-settle ms` opens the page with `?drag_settle_ms=`: the table's
+// wait before a dragged thumb's rows load, for the `fling` pass's drag;
+// `--drag-pause ms` rests the thumb that long at each third of the drag, as
+// a hand does (a rest longer than the settle starts a read that can't be
+// taken back).
 //
 // Each line is printed and appended to a JSON Lines file in the gitignored
 // `perf/results/raw/` (`--out` names another).
@@ -59,6 +72,7 @@ import { startThrottlingProxy } from '../../../shared-web/perf/serve.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
+if (process.argv.includes('--drag-settle')) url.searchParams.set('drag_settle_ms', process.argv[process.argv.indexOf('--drag-settle') + 1]!);
 const flag = (name: string) => {
   const at = process.argv.indexOf(`--${name}`);
   return at < 0 ? undefined : process.argv[at + 1];
@@ -79,6 +93,7 @@ const only = flag('step') ? new RegExp(flag('step')!) : null;
 const stopAfter = Number(flag('stop-after') ?? 3000);
 /** A wheel event's pixels, one every 16 ms or so. */
 const wheel = Number(flag('wheel') ?? 4000);
+const dragPause = Number(flag('drag-pause') ?? 0);
 const port = Number(flag('port') ?? 4295);
 const out = flag('out') ?? join(import.meta.dirname, 'results/raw', `remote-cost-${new Date().toISOString().replaceAll(':', '-').slice(0, 19)}.jsonl`);
 mkdirSync(join(import.meta.dirname, 'results/raw'), { recursive: true });
@@ -494,6 +509,7 @@ async function fling(page: Page, target: Target): Promise<void> {
       for (let at = 1; at <= 90; at++) {
         await page.mouse.move(grab.x, grab.y + (reach * at) / 90);
         await page.waitForTimeout(33);
+        if (dragPause && (at === 30 || at === 60)) await page.waitForTimeout(dragPause);
       }
       await page.mouse.up();
       released = Date.now();
@@ -687,7 +703,109 @@ const STOPS: Record<string, (page: Page, target: Target) => Promise<void>> = {
   },
 };
 
+/** What a remote read leaves in the worker, and what a drop gives back:
+ *  through the bridge alone, in one fresh page. */
+async function holds(net: string): Promise<void> {
+  // `file`, the control: the same files as `File`s, nothing asked of a host.
+  const origin = ORIGINS[net] ?? '';
+  if (!existsSync(TARGETS.x3!.path)) return void console.log('holds: skipped, no file (x3)');
+  context = { net, file: 'x3', size: statSync(TARGETS.x3!.path).size };
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  try {
+    await page.addInitScript(wrapBridge);
+    await page.goto(url.href);
+    await waitMark(page, 'tycho:engine-locked', 0, 60_000);
+    duckdb = await catchModule(page);
+    if (!origin) {
+      const input = await page.evaluateHandle(() => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.multiple = true;
+        input.hidden = true;
+        document.body.append(input);
+        return input;
+      });
+      await input.asElement()!.setInputFiles([TARGETS.x3!.path, ...(existsSync(TARGETS.rg!.path) ? [TARGETS.rg!.path] : [])]);
+      await page.evaluate((input) => {
+        const [x3, rg] = [...(input as HTMLInputElement).files!];
+        (globalThis as unknown as { __heldFiles: Record<string, File | undefined> }).__heldFiles = { 'x3.parquet': x3, 'rg.parquet': rg };
+      }, input);
+    }
+    const call = (what: 'register' | 'drop' | 'query', name: string, arg: string) =>
+      page.evaluate(
+        async ([what, name, arg, id]) => {
+          const bridge = (globalThis as unknown as { __tychoBridge: { registerFile(name: string, source: string | File): Promise<unknown>; dropFile(name: string): Promise<void>; query(sql: string, id: number): Promise<Uint8Array> } }).__tychoBridge;
+          try {
+            if (what === 'register') await bridge.registerFile(name, (globalThis as unknown as { __heldFiles?: Record<string, File | undefined> }).__heldFiles?.[arg] ?? arg);
+            else if (what === 'drop') await bridge.dropFile(name);
+            else return /<<(.*?)>>/.exec(new TextDecoder().decode(await bridge.query(`SELECT '<<' || (${arg})::VARCHAR || '>>' AS v`, id)))?.[1] ?? 'no value';
+            return 'ok';
+          } catch (error) {
+            return `FAILED: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200);
+          }
+        },
+        [what, name, arg, nextId++] as const,
+      );
+    const did = async (what: string, run: () => Promise<string>) => {
+      const since = asked.length;
+      const start = Date.now();
+      const said = await run();
+      const seen = asked.slice(since);
+      const bytes = seen.reduce((sum, a) => sum + a.bytes, 0);
+      const line = `${String(Date.now() - start).padStart(7)} ms ${String(seen.length).padStart(5)} requests ${MB(bytes).padStart(9)} MB  → ${said}`;
+      const memory = `${await held(page)}; the worker's heap ${await heap()} MB`;
+      console.log(`${net.padEnd(6)}${'holds'.padEnd(9)}${what.padEnd(44)}${line}\n${''.padEnd(59)}DuckDB holds (MB): ${memory}`);
+      record({ net, pass: 'holds', what, ms: Date.now() - start, requests: seen.length, bytes, said, memory });
+    };
+    const whole = (name: string) => `SELECT bit_xor(hash(t)) FROM read_parquet('${name}') t`;
+    const x3 = `${origin}x3.parquet`;
+    const rg = `${origin}rg.parquet`;
+    const A = 'tycho/held-a.parquet';
+    await did('x3 registered', () => call('register', A, x3));
+    await did('its count (the footer)', () => call('query', A, `SELECT count(*) FROM read_parquet('${A}')`));
+    await did('read whole', () => call('query', A, whole(A)));
+    await did('read whole again', () => call('query', A, whole(A)));
+    await did('dropped', () => call('drop', A, ''));
+    await did('registered again, the same name', () => call('register', A, x3));
+    await did('read whole', () => call('query', A, whole(A)));
+    await did('dropped', () => call('drop', A, ''));
+    const B = 'tycho/held-b.parquet';
+    await did('registered under a new name', () => call('register', B, x3));
+    await did('read whole', () => call('query', B, whole(B)));
+    if (existsSync(TARGETS.rg!.path)) {
+      const C = 'tycho/held-c.parquet';
+      await did('a second file (rg) registered, x3 held', () => call('register', C, rg));
+      await did("rg's number column", () => call('query', C, `SELECT sum(H) FROM read_parquet('${C}')`));
+      await did("rg's number column again", () => call('query', C, `SELECT sum(H) FROM read_parquet('${C}')`));
+      await did('x3 read whole again, rg held', () => call('query', B, whole(B)));
+      await did('rg dropped', () => call('drop', C, ''));
+      await did('x3 dropped', () => call('drop', B, ''));
+      await did('rg registered again', () => call('register', C, rg));
+      await did("rg's text column", () => call('query', C, `SELECT bit_xor(hash(full_name)) FROM read_parquet('${C}')`));
+      await did('rg dropped', () => call('drop', C, ''));
+    }
+    // Does the heap level off? Each replaced file dropped, then each left.
+    for (let n = 1; n <= 6; n++) {
+      const name = `tycho/held-d${n}.parquet`;
+      await call('register', name, x3);
+      await did(`cycle ${n}: x3 under a new name, read whole`, () => call('query', name, whole(name)));
+      await call('drop', name, '');
+    }
+    for (let n = 1; n <= 6; n++) {
+      const name = `tycho/held-e${n}.parquet`;
+      await call('register', name, x3);
+      await did(`kept ${n}: x3 under a new name, none dropped`, () => call('query', name, whole(name)));
+    }
+  } catch (error) {
+    console.log(`${net} holds: the run stopped: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}`);
+  } finally {
+    await browser.close();
+  }
+}
+
 for (const net of nets) {
+  if (passes.includes('holds')) await holds(net);
   for (const which of files) {
     if (!TARGETS[which] || !existsSync(TARGETS[which].path)) {
       console.log(`${which}: skipped, no file`);
