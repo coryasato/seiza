@@ -412,6 +412,23 @@ export-routes url="http://localhost:5173/" *args:
 remote-hosts url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/remote-hosts.ts {{url}} {{args}}
 
+# By hand, in Chromium, on the release build: what a remote Parquet file
+# costs the app as it stands. The file is dropped and an init script gives
+# registerFile its address on the script's own second origin, so the app's
+# own queries, pages, and tasks run on a file read by range; every request
+# counted at that server, every query logged in the page, DuckDB's memory
+# by tag and its worker's heap after each step. --files gcat,x3,rg,x27,big
+# (data/drop's, skipped where not built); --net file (the control: the
+# dropped file as it is), local, 4g (the harness's throttling proxy at the
+# protocol's "Fast 4G"); --only open,pages,fling,features,stop; --step
+# takes a regex over a feature's or a stop's name; --stop-after ms; --wheel
+# px. It judges nothing; header of perf/remote-cost.ts. A 1 GB file's
+# passes run about 10 minutes on the local origin; a whole-file feature
+# under 4g runs the file's size at 1 MB/s. Against the dev server by
+# default.
+remote-cost url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/remote-cost.ts {{url}} {{args}}
+
 # Export and the view as SQL through the page, in Chromium, Firefox, and
 # WebKit, each saved file read on native DuckDB against the view's copied
 # SQL: Share's items and panel, the command and a paste, each shape of view,

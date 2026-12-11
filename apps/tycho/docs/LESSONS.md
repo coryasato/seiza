@@ -1272,3 +1272,16 @@ No results note: Tycho records no measurements. Evidence under A1 and A2 in `PLA
 - **A famous public Parquet host refuses other sites:** the New York taxi files' CloudFront address has no `Access-Control-Allow-Origin`. Of five real hosts tried, two refused that way and one failed at the `HEAD`, so the refusal's line is no rare case.
 - **A spec written two days before was stale on the engine's calls:** it said nothing unregisters a file, and `dropFile` (Export's) does, for a URL too.
 
+## M28 part A, its second session: what a remote read costs (2026-12-10)
+
+No results note: Tycho records no measurements. Evidence under A3 in `PLAN.md` until the milestone closes.
+
+- **The app could already be run on a remote file, with no app code:** drop the file and give `registerFile` its address in the `File`'s place, from an init script. The first plan was SQL written by hand below the app, as the other by-hand scripts do; the swap measured the app's own queries, and found two of them nobody had asked about (below).
+- **What's fetched is kept, and nothing counts it.** The spec said nothing of a remote file is kept but DuckDB's small file cache. A second run of every feature fetched nothing on a 113 MB file, and the worker's heap stood 150 to 230 MB over a dropped file's with `duckdb_memory()` unchanged. A build's admission adds up DuckDB's count, so it is short by that much on a remote file.
+- **A first try said every later feature was free,** because the features ran in one page, each reading what the one before had fetched. One page a feature, or the numbers are the order's.
+- **Requests cost as much as bytes.** A whole-column read asks once or twice a row group: 2,743 requests for 117 MB on a file of 1,378 groups, 1,028 on the same rows in 345. At 165 ms an answer the first is 7.5 minutes of waiting before a byte's time is counted.
+- **Find is the heaviest read in the app and the one with no Stop:** every column of every row in one foreground query, which `clear all` doesn't cancel. On a dropped file that is seconds nobody noticed.
+- **A Stop waits on the read in flight, and a whole-file read's is 16.8 MB:** 17.9 s at "Fast 4G" for a sort's copy, 1.1 s for a grouping (whose reads are a column chunk each).
+- **Chromium's network emulation doesn't reach DuckDB's worker,** so the throttle is the harness's proxy in front of the file's host; the measured times came out as requests × its latency plus bytes at its rate, to within a tenth.
+- **A step's "at rest" has to be counted from the press,** not from the last query: the app hadn't sent its first query when the first version looked, and a sort's cost landed in the next step's row.
+
