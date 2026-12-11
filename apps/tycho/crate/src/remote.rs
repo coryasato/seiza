@@ -812,10 +812,15 @@ pub fn enter_opens(address: &Address) -> String {
     format!("Enter opens {} from {}.", address.name(), address.host())
 }
 
-/// The bar's answer to an address on the strict page, as it's typed and
-/// at Enter, until the page draws the ask with its buttons: the ask is
-/// published (`crate::frame::AskView`), and nothing yet answers it.
-pub const ASK_LATER: &str = "This page asks before it reads from another site, and that ask isn't in Tycho yet: it comes with Open from a URL.";
+/// What Enter does with an address on the strict page, as it's typed:
+/// the ask (`crate::frame::AskView`) is drawn at Enter.
+pub fn enter_asks(address: &Address) -> String {
+    format!(
+        "Enter asks before this page reads {} from {}.",
+        address.name(),
+        address.host()
+    )
+}
 
 /// A link whose address, after the page's `#`, doesn't read as one.
 pub const LINK_UNREAD: &str =
@@ -868,10 +873,27 @@ pub fn ask_foot(host: &str) -> String {
     format!("Nothing is asked of {host} until you allow it")
 }
 
+/// The same under a link's one press on the page in its remote state.
+pub fn open_foot(host: &str) -> String {
+    format!("Nothing is asked of {host} until you open it")
+}
+
 /// The line under a link's file on a page already in its remote state,
 /// over [`OPEN_FILE`].
 pub fn open_detail(host: &str) -> String {
     format!("Opening it reads from {host}. {}", learns(host))
+}
+
+/// What a screen reader hears as a remote file starts to open, before
+/// its host answers (`docs/DECISIONS.md`, "Scope", 2026-12-11, "Back and
+/// a screen reader…").
+pub fn opening(name: &str, host: &str) -> String {
+    format!("Opening {name} from {host}")
+}
+
+/// The same once it's open: its name and facts.
+pub fn opened(name: &str, facts: &str) -> String {
+    format!("{name} is open. {facts}")
 }
 
 /// What the file's host learns, and what it doesn't (URL 10).

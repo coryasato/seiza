@@ -16,7 +16,8 @@
 import { Autocomplete } from '@base-ui/react/autocomplete';
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import sample from 'virtual:tycho-sample';
-import { appNow, closeBar, getOpenAsked, isBarOpen, modKey, openBar, subscribeBar, subscribeBarSeed, subscribeOpenAsked, takeBarSeed } from './core.ts';
+import { AskPanel } from './ask.tsx';
+import { appNow, boxHydrated, closeBar, dismissAsk, focusTable, getOpenAsked, isBarOpen, modKey, openBar, setFirstAsk, subscribeBar, subscribeBarSeed, subscribeOpenAsked, takeBarSeed } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { TopValues } from './log.tsx';
 import { STOP_IT } from './stop-ask.ts';
@@ -27,7 +28,7 @@ type Place = 'first' | 'bar';
 /** A row of the bar's list: a completion, or a way to open a file. */
 type Entry =
   | { id: string; kind: 'complete'; item: CompletionItem }
-  | { id: string; kind: 'open'; action: 'pick' | 'sample'; head: string; sub: string; key: string };
+  | { id: string; kind: 'open'; action: 'pick' | 'sample' | 'url'; head: string; sub: string; key: string };
 
 interface Group {
   value: string;
@@ -35,14 +36,19 @@ interface Group {
 }
 
 const PLACEHOLDER = 'Type a command or paste an action';
+/** The first screen's: its box takes a Parquet file's address. */
+const FIRST_PLACEHOLDER = "Paste a Parquet file's URL";
 
 /** As the app writes a size (`crate/src/dataset.rs`, `format_bytes`). */
 const mebibytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 
 /** The ways to open a file: the first screen's rows, and the end of the
  *  open bar's list. Pressed by their `data-action` (Base UI names an
- *  item's DOM id, which the input's `aria-activedescendant` points at). */
-function openRows(): Entry[] {
+ *  item's DOM id, which the input's `aria-activedescendant` points at).
+ *  The first screen's last is the URL row: it puts focus in the box. */
+function openRows(place: Place): Entry[] {
+  const url: Entry[] =
+    place === 'first' ? [{ id: 'open-url', kind: 'open', action: 'url', key: 'U', head: 'Open a Parquet file from a URL', sub: "Only the parts in view are read. The file's host has to allow it." }] : [];
   return [
     { id: 'open-file', kind: 'open', action: 'pick', key: 'O', head: 'Choose a file', sub: "CSV or Parquet, any size. It's read here in your browser and never uploaded." },
     {
@@ -53,6 +59,7 @@ function openRows(): Entry[] {
       head: 'Try the sample',
       sub: `${sample.title} · ${sample.rows.toLocaleString('en-US')} rows · a ${mebibytes(sample.bytes)} download`,
     },
+    ...url,
   ];
 }
 
@@ -125,25 +132,27 @@ function ownMatch(completion: Completion, text: string, item: CompletionItem): b
  *  bar, with nothing typed, the commands and then the rows; while a part
  *  is typed, what matches it. */
 function groupsOf(place: Place, completion: Completion | null, text: string): Group[] {
-  if (place === 'first') return [{ value: 'Open', items: openRows() }];
+  if (place === 'first') return [{ value: 'Open', items: openRows(place) }];
   // A whole command lists only what else the part could be.
   const items: Entry[] = (completion?.items ?? [])
     .filter((item) => !ownMatch(completion!, text, item))
     .map((item, i) => ({ id: `complete-${i}`, kind: 'complete', item }));
-  if (text.trim() === '') return [{ value: 'Commands', items }, { value: 'Open', items: openRows() }].filter((group) => group.items.length > 0);
+  if (text.trim() === '') return [{ value: 'Commands', items }, { value: 'Open', items: openRows(place) }].filter((group) => group.items.length > 0);
   return items.length > 0 && completion ? [{ value: groupLabel(completion, text), items }] : [];
 }
 
-function FirstRow({ entry, busy }: { entry: Extract<Entry, { kind: 'open' }>; busy: boolean }) {
+/** `phone`: shown at a phone too; a refused file from a URL leaves the
+ *  one way on there (URL 15). */
+function FirstRow({ entry, busy, phone }: { entry: Extract<Entry, { kind: 'open' }>; busy: boolean; phone: boolean }) {
   return (
     <Autocomplete.Item
       value={entry}
       data-action={entry.action}
       data-key={entry.key}
       aria-busy={busy}
-      className="group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-foreground-muted outline-none data-[highlighted]:bg-surface-active data-[highlighted]:text-accent max-sm:items-start"
+      className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-foreground-muted outline-none data-[highlighted]:bg-surface-active data-[highlighted]:text-accent max-sm:items-start ${phone ? '' : 'max-sm:hidden'}`}
     >
-      <Icon name={entry.action === 'pick' ? 'file' : 'rows'} size={16} className="max-sm:mt-0.5" />
+      <Icon name={entry.action === 'pick' ? 'file' : entry.action === 'url' ? 'link' : 'rows'} size={16} className="max-sm:mt-0.5" />
       <span className="flex min-w-0 flex-1 flex-col gap-px">
         <span className="text-sm font-medium text-foreground">{busy ? `${entry.head}…` : entry.head}</span>
         <span className="text-[12.5px] leading-[17px] text-foreground-muted">{entry.sub}</span>
@@ -343,6 +352,9 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
     asked.current = null;
     // A file from a URL opening replaces the open one: the bar goes with it.
     if (place === 'bar' && (state.answer!.kind === 'done' || state.answer!.kind === 'undone' || state.answer!.kind === 'url')) closeBar('table');
+    // The ask over the open file is drawn under the top bar's box, which
+    // takes focus (URL 4).
+    if (place === 'bar' && state.answer!.kind === 'switch') closeBar('none');
   }, [state.answer, place]);
 
   useLayoutEffect(() => {
@@ -353,10 +365,32 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
     nextCaret.current = null;
   }, [text]);
 
+  /** The first box's text typed or pasted before React took it (`core.ts`'s
+   *  `firstKeys`): kept, so nothing is lost at the hand-over, and its
+   *  change replayed by React is no edit, so what it was answered stays. */
+  const handed = useRef<string | null>(null);
   const edit = (next: string) => {
     setText(next);
     setShown(null);
+    if (place === 'first' && next === handed.current) {
+      handed.current = null;
+    } else if (place === 'first') {
+      handed.current = null;
+      setFirstAsk(null);
+      // The ask is of the address it was asked for.
+      if (state.ask) dismissAsk();
+    }
   };
+
+  useLayoutEffect(() => {
+    if (place === 'first') boxHydrated();
+    const typed = input.current?.value ?? '';
+    if (place === 'first' && typed !== '') {
+      handed.current = typed;
+      nextCaret.current = typed.length;
+      setText(typed);
+    }
+  }, [place]);
 
   // Opened on a verb while it's open (`openBarWith`): the text replaced,
   // the caret at its end.
@@ -372,9 +406,15 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
   const run = () => {
     const app = appNow();
     if (!app || text.trim() === '') return;
+    // A link's address, shown without its query: Enter is the ask's press.
+    if (linked !== null && text === linked) {
+      document.querySelector<HTMLButtonElement>('[data-ask-allow]')?.focus();
+      return;
+    }
     const ask = app.command(text, pasted.current ? 'pasted' : 'typed');
     asked.current = ask;
     setShown(ask);
+    if (place === 'first') setFirstAsk(ask);
   };
 
   /** An item put in place of the part being typed; one a part follows (a
@@ -398,7 +438,17 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
     edit(next);
   };
 
-  const groups = groupsOf(place, completion, text);
+  const asking = place === 'first' && state.ask !== null && state.file === null;
+  // A link's address shows in the box, as if pasted (URL 6).
+  const linked = asking && (state.ask!.kind === 'link' || state.ask!.kind === 'open') ? state.ask!.shown : null;
+  const wasLinked = useRef<string | null>(null);
+  useEffect(() => {
+    // Shown, never sent: its query is the ask's alone. Let go, it leaves.
+    if (linked !== null) setText(linked);
+    else if (wasLinked.current !== null) setText((now) => (now === wasLinked.current ? '' : now));
+    wasLinked.current = linked;
+  }, [linked]);
+  const groups = asking ? [] : groupsOf(place, completion, text);
 
   /** The bar closed by Escape or its button: a question it shows still
    *  out is canceled (the next command cancels one too, in the app). */
@@ -431,7 +481,7 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
     }
   };
 
-  const busy = (action: string) => (action === 'pick' ? state.busy === 'file' : state.busy === 'sample');
+  const busy = (action: string) => (action === 'pick' ? state.busy === 'file' : action === 'sample' && state.busy === 'sample');
   const keys = footKeys(completion, text, answer, state.views);
   const typed = completion ? partOf(completion, text) : '';
 
@@ -472,7 +522,7 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
         <Autocomplete.Input
           ref={input}
           aria-label="Command"
-          placeholder={place === 'first' ? 'Type a command, or pick a way to open a file' : PLACEHOLDER}
+          placeholder={place === 'first' ? FIRST_PLACEHOLDER : PLACEHOLDER}
           autoComplete="off"
           spellCheck={false}
           onKeyDown={onKeyDown}
@@ -498,15 +548,17 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
         )}
       </label>
       {place === 'bar' && completion && <Slots slots={completion.slots} />}
-      {place === 'first' && answer && <Preview completion={null} answer={answer} onCommands={() => edit('')} />}
-      <Autocomplete.List className={place === 'first' ? 'flex flex-col gap-0.5 p-1.5' : 'max-h-[min(55dvh,360px)] overflow-y-auto px-1.5 pt-1 pb-1.5 empty:hidden max-sm:max-h-none max-sm:px-0'}>
+      {/* The first box's answer is the first screen's line, above it
+          (Start 3's place); the ask takes the rows' place (URL 1, 14). */}
+      {asking && <AskPanel ask={state.ask!} foot back={() => input.current?.focus({ preventScroll: true })} />}
+      <Autocomplete.List hidden={asking} className={place === 'first' ? 'flex flex-col gap-0.5 p-1.5' : 'max-h-[min(55dvh,360px)] overflow-y-auto px-1.5 pt-1 pb-1.5 empty:hidden max-sm:max-h-none max-sm:px-0'}>
         {(group: Group) => (
           <Autocomplete.Group key={group.value} items={group.items}>
             {place === 'bar' && <Autocomplete.GroupLabel className="px-2.5 pt-2 pb-1 text-[11px] text-foreground-subtle max-sm:px-3">{group.value}</Autocomplete.GroupLabel>}
             <Autocomplete.Collection>
               {(entry: Entry) =>
                 place === 'first' && entry.kind === 'open' ? (
-                  <FirstRow key={entry.id} entry={entry} busy={busy(entry.action)} />
+                  <FirstRow key={entry.id} entry={entry} busy={busy(entry.action)} phone={!state.refused || entry.action === 'pick'} />
                 ) : (
                   <BarRow key={entry.id} entry={entry} typed={completion?.part === 'column' ? typed : ''} onComplete={complete} />
                 )
@@ -599,6 +651,16 @@ export function TopBarCommand({ state }: { state: FrameState }) {
       >
         <Icon name="prompt" />
       </button>
+      {/* An address in the bar, a file open: the ask under the box, naming
+          the file the reload closes (URL 4). */}
+      {!open && state.ask && state.file && (
+        <div
+          id="remote-ask"
+          className="fixed top-[42px] left-1/2 z-20 w-[460px] max-w-[calc(100vw-16px)] -translate-x-1/2 overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)]"
+        >
+          <AskPanel ask={state.ask} foot={false} back={focusTable} />
+        </div>
+      )}
       {open && (
         <div
           ref={panel}

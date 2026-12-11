@@ -32,9 +32,12 @@ pub struct FrameView {
     /// What's opening: `file` (a drop or a pick), `sample`, or `url` (a
     /// file from a URL, which the visitor can cancel: `cancel_open`).
     pub busy: Option<&'static str>,
-    /// The strict page's ask before it reads from another site; none on
-    /// the page in its remote state, which opens at once.
+    /// The strict page's ask before it reads from another site, or a
+    /// link's one press on the page in its remote state.
     pub ask: Option<AskView>,
+    /// What a screen reader hears of a file from a URL: "Opening <name>
+    /// from <host>" while it opens, its name and facts once it's open.
+    pub opening: Option<String>,
     /// A file from a URL refused, as the first screen's alert draws it;
     /// `message` says it in one line too.
     pub refused: Option<RefusedView>,
@@ -704,6 +707,13 @@ pub struct RemoteView {
     pub size: u64,
     /// "Read from huggingface.co · 6.2 of 412 MB", the status bar's.
     pub status: String,
+    /// The same with "so far", the file's menu's.
+    pub so_far: String,
+    /// The address as the page's own carries it after its `#`, query and
+    /// all: written there once the file is open, so the tab's reload finds
+    /// it (`docs/DECISIONS.md`, "Scope", 2026-12-11, "Back and a screen
+    /// reader…").
+    pub fragment: String,
     /// What the host learns, the file's menu's.
     pub learns: String,
 }
@@ -713,6 +723,8 @@ impl RemoteView {
         let host = address.host();
         Self {
             status: crate::remote::read_from(&host, read, size),
+            so_far: crate::remote::read_so_far(&host, read, size),
+            fragment: address.fragment(),
             learns: crate::remote::learns(&host),
             shown: address.shown(),
             host,
@@ -728,7 +740,9 @@ impl RemoteView {
 #[serde(rename_all = "camelCase")]
 pub struct AskView {
     /// `typed` (no file open), `over` (a file open, which the reload
-    /// closes), or `link` (an address a link carried).
+    /// closes), or `link` (an address a link carried); `open`, a link's
+    /// address on the page in its remote state, which waits for one press
+    /// ("Open the file") and has no heading.
     pub kind: &'static str,
     /// [`crate::remote::LINK_LEAD`] over a link's file; none otherwise.
     pub lead: Option<&'static str>,
@@ -741,9 +755,32 @@ pub struct AskView {
     pub host: String,
     pub shown: String,
     pub fragment: String,
+    /// What "Open the file" opens.
+    #[serde(skip)]
+    pub address: crate::remote::Address,
 }
 
 impl AskView {
+    /// A link's address on the page in its remote state: nothing is asked
+    /// of its host before the press.
+    pub fn open_link(address: &crate::remote::Address) -> Self {
+        let host = address.host();
+        Self {
+            kind: "open",
+            lead: Some(crate::remote::LINK_LEAD),
+            title: "",
+            detail: crate::remote::open_detail(&host),
+            foot: crate::remote::open_foot(&host),
+            allow: crate::remote::OPEN_FILE,
+            not_now: crate::remote::NOT_NOW,
+            name: address.name(),
+            shown: address.shown(),
+            fragment: address.fragment(),
+            address: address.clone(),
+            host,
+        }
+    }
+
     pub fn of(address: &crate::remote::Address, ask: crate::remote::Ask) -> Self {
         use crate::remote::Ask;
         let host = address.host();
@@ -762,6 +799,7 @@ impl AskView {
             name: address.name(),
             shown: address.shown(),
             fragment: address.fragment(),
+            address: address.clone(),
             host,
         }
     }
@@ -1259,6 +1297,7 @@ mod web {
             ("file", file),
             ("busy", text(view.busy)),
             ("ask", view.ask.as_ref().map_or(JsValue::NULL, json)),
+            ("opening", text(view.opening.as_deref())),
             ("refused", view.refused.as_ref().map_or(JsValue::NULL, json)),
             ("message", view.message.as_ref().map_or(JsValue::NULL, line)),
             ("notice", view.notice.as_ref().map_or(JsValue::NULL, json)),
@@ -1333,11 +1372,21 @@ mod web {
     /// followed, or the reload that turned the switch on, once the page has
     /// had the visitor's press. The strict page asks
     /// ([`FrameView::ask`](super::FrameView)); one in its remote state
-    /// opens. An address that doesn't read is said on the first screen.
+    /// opens at once if this tab opened it before (`noted`: its reload, or
+    /// the one Allow led to), and otherwise waits for "Open the file". An
+    /// address that doesn't read is said on the first screen.
     #[wasm_bindgen]
-    pub fn open_url(fragment: String, at: f64) {
+    pub fn open_url(fragment: String, at: f64, noted: bool) {
         send(on_workbench(move |workbench, window, cx| {
-            workbench.open_link(&fragment, at, window, cx)
+            workbench.open_link(&fragment, at, noted, window, cx)
+        }));
+    }
+
+    /// "Open the file": a link's address on the page in its remote state.
+    #[wasm_bindgen]
+    pub fn ask_open() {
+        send(on_workbench(|workbench, window, cx| {
+            workbench.open_asked(window, cx)
         }));
     }
 

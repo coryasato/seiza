@@ -255,13 +255,17 @@ function Profile({ id, column, profile, unsortable, row }: { id: string; column:
       </div>
       {profile?.ask && (
         // A stage of a remote file past the line waits for its press (the
-        // crate's `PanelProfile.ask`); E3 lays it out as URL 8 is.
-        <div data-profile-fetch className="flex items-center justify-between gap-2 text-[11.5px] text-foreground-muted">
-          <span className="min-w-0 text-pretty">{profile.ask.line}</span>
+        // crate's `PanelProfile.ask`), as the notice asks (URL 8): its
+        // icon, its sentence, its button under it, in the panel's width.
+        <div data-profile-fetch className="flex flex-col items-start gap-2 rounded-md border border-border bg-surface px-2.5 py-2 text-[11.5px] leading-4 text-foreground">
+          <span className="flex items-start gap-2">
+            <Icon name="info" size={13} className="mt-px shrink-0 text-accent" />
+            <span className="min-w-0 text-pretty">{profile.ask.line}</span>
+          </span>
           <button
             type="button"
             onClick={() => profileFetch(profile.column)}
-            className="h-[26px] shrink-0 cursor-pointer rounded-[5px] border border-border-strong px-2 text-[11.5px] text-foreground outline-none hover:bg-surface-active focus-visible:shadow-[0_0_0_2px_var(--accent)]"
+            className="ml-[21px] h-[26px] shrink-0 cursor-pointer rounded-[5px] border border-border-strong px-2 text-[11.5px] text-foreground outline-none hover:bg-surface-active focus-visible:shadow-[0_0_0_2px_var(--accent)]"
           >
             {profile.ask.button}
           </button>

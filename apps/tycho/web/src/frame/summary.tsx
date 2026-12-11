@@ -33,7 +33,7 @@ function said(readout: ReadoutState): string {
  *  another view's read starts its own wait. */
 export function Readout({ readout, view }: { readout: ReadoutState; view: string }) {
   const ring = useShownAfter('summary', view, readout.reading);
-  const lead = [readout.head, ...readout.counts, ...(readout.wait ? [readout.wait] : []), ...(readout.ask ? [readout.ask.line] : []), ...(ring ? ['reading…'] : [])].join(' · ');
+  const lead = [readout.head, ...readout.counts, ...(readout.wait ? [readout.wait] : []), ...(ring ? ['reading…'] : [])].join(' · ');
   const figures = (
     <span data-readout aria-hidden="true" className="flex min-w-0 items-center gap-3 text-foreground-muted">
       {ring && <Ring size={12} />}
@@ -48,11 +48,18 @@ export function Readout({ readout, view }: { readout: ReadoutState; view: string
     </span>
   );
   // A whole column's read of a remote file past the line waits for its
-  // press (the crate's `ReadoutView.ask`); E3 lays it out as URL 8 is.
+  // press (the crate's `ReadoutView.ask`), as the notice asks (URL 8): its
+  // icon, its sentence, its button, in the status bar's size.
   if (!readout.ask) return figures;
   return (
     <span className="flex min-w-0 items-center gap-2">
       {figures}
+      <span data-readout-ask aria-hidden="true" className="flex min-w-0 items-center gap-[5px] text-foreground">
+        <Icon name="info" size={12} className="shrink-0 text-accent" />
+        <span className="min-w-0 truncate" title={readout.ask.line}>
+          {readout.ask.line}
+        </span>
+      </span>
       <button
         type="button"
         data-readout-fetch

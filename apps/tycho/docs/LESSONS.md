@@ -1335,3 +1335,12 @@ Tycho records no measurements. Evidence under `PLAN.md`'s D2.
 - **The footer's column bytes understate what a remote read fetches,** by 1.6 to 4.9 times here: the read-ahead's smallest read is about 1.39 MB a row group, so a small column across many row groups costs most over its figure. A figure shown to a visitor as what they'll pay is checked at the host before it's worded.
 - **A scratch check that reads the notice right after a press can read the frame before the press lands,** and blame the app for the ask it just answered. Wait for the state the press makes before polling for what comes after.
 - **The 1 GB CSV reads four times slower than at M26's close** (50 s then, 211 s at M27's, 241 s here), which `selection`'s 120 s wait now fails on. Found beside this part, not caused by it; a check's wait that a file's load time drives says so when it fails.
+
+## M28 part E, E2 and E3: the first screen, the ask, the globe, and a remote file open (2026-12-11)
+
+Tycho records no measurements. Evidence under `PLAN.md`'s E2 and E3.
+
+- **React 19 replays a change made to an input before it hydrated.** Text pasted into the prerendered box arrives in the box's `onValueChange` once React takes it, as if typed then; the box dismissed the ask it had just been answered with, since an edit lets the ask go. The box now takes the handed-over text as no edit (`handed`).
+- **Hydration starts before React's handlers are on the page.** Marking the box React's as `hydrateRoot` was called left a gap where neither `core.ts` nor Base UI answered Enter; the box marks itself React's from its own mount.
+- **A check's keys can land before the page's script binds them:** the prerendered HTML is there first, and the wasm's request isn't a sign the script ran (it can start before `bindFrame`). The canvas moved into its slot is. And a script setting an input's `value` after React holds it is invisible to React's tracker: a paste after hydration is typed in (`fill`).
+- **The crate's fragment carries its own `#`,** so the switch's form first sent `##https://…`; read a field's contract before joining it into an address.

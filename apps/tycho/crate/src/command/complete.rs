@@ -1213,7 +1213,11 @@ fn box_preview(text: &str, catalog: Option<&Catalog>) -> Option<Preview> {
             words,
             matches!(address, Some(NotTaken::Insecure | NotTaken::Credentials)),
         )),
-        Answer::Ask(_) => Some(Preview::say("later", crate::remote::ASK_LATER, false)),
+        Answer::Ask(address) => Some(Preview::say(
+            "url",
+            crate::remote::enter_asks(&address),
+            false,
+        )),
         Answer::Open(address) => Some(Preview::say(
             "url",
             crate::remote::enter_opens(&address),
@@ -2060,8 +2064,11 @@ mod tests {
         let insecure = at_end("http://example.com/a.parquet").preview;
         assert_eq!((insecure.kind, insecure.error), ("refused", true));
         let whole = at_end("https://example.com/a.parquet").preview;
-        assert_eq!(whole.kind, "later");
-        assert_eq!(whole.text.as_deref(), Some(crate::remote::ASK_LATER));
+        assert_eq!(whole.kind, "url");
+        assert_eq!(
+            whole.text.as_deref(),
+            Some("Enter asks before this page reads a.parquet from example.com.")
+        );
         crate::remote::set_served_remote(true);
         let opens = complete("https://example.com/a.parquet?token=x", 37, None).preview;
         crate::remote::set_served_remote(false);

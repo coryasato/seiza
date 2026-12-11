@@ -207,6 +207,10 @@ export function exportWriting(on: boolean): void {
   writing = on;
 }
 
+/** Whether leaving would prompt: an export still writes (a stopped one
+ *  until DuckDB answers its stop). */
+export const leavingPrompts = (): boolean => writing;
+
 /** What the page does for exports from its start: the browser's prompt on
  *  leaving mid-write, and the files an earlier visit left in the storage
  *  removed, each only if no other tab holds its lock. */

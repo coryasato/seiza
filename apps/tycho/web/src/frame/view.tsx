@@ -17,6 +17,8 @@
 
 import { Popover } from '@base-ui/react/popover';
 import { useRef, useState, useSyncExternalStore } from 'react';
+import { Address } from './ask.tsx';
+import { getFirstAsk, subscribeFirstAsk, turnOff } from './core.ts';
 import { CommandBox, TopBarCommand } from './bar.tsx';
 import { ColumnsButton, ColumnsPanel, useColumnsOpen } from './columns.tsx';
 import { Icon, Logo } from './icons.tsx';
@@ -77,7 +79,7 @@ function PhoneFileHead({ state, close }: { state: FrameState; close: () => void 
     <div data-file-head className="flex shrink-0 flex-col gap-1 border-b border-border px-3.5 py-2.5 text-xs text-foreground-muted">
       <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-foreground">
         <Icon name="file" className="text-foreground-muted" />
-        <span className="min-w-0 truncate">{file.name}</span>
+        <bdi className="min-w-0 truncate">{file.name}</bdi>
       </span>
       <span className="tabular-nums">
         {file.facts}
@@ -92,9 +94,7 @@ function PhoneFileHead({ state, close }: { state: FrameState; close: () => void 
       <span className="flex items-center gap-1.5">
         <Dot state={state.engine.state} />
         <span>{state.engine.text}</span>
-        <span>·</span>
-        <Icon name="lock" size={12} />
-        <span>Local only</span>
+        <WhereFrom state={state} dot />
       </span>
       {file.credit && (
         <span className="leading-[18px]">
@@ -156,13 +156,15 @@ function FileMenu({ state }: { state: FrameState }) {
     >
       <Popover.Trigger id={FILE_MENU} className="flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[13px] font-medium text-foreground hover:bg-surface-raised data-[popup-open]:bg-surface-raised">
         <Icon name="file" className="text-foreground-muted" />
-        <span className="min-w-0 truncate">{file.name}</span>
+        <bdi className="min-w-0 truncate">{file.name}</bdi>
         <Icon name="chevd" size={12} className="text-foreground-subtle" />
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="bottom" align="start" sideOffset={6} className="z-20">
-          <Popover.Popup finalFocus={() => !toEditor.current} className="flex w-[380px] max-w-[calc(100vw-16px)] flex-col gap-2 rounded-[10px] border border-border-strong bg-surface px-3.5 py-3 text-xs text-foreground-muted shadow-[0_16px_40px_var(--shadow)] outline-none">
-            <Popover.Title className="m-0 text-[13px] font-medium text-foreground">{file.name}</Popover.Title>
+          <Popover.Popup finalFocus={() => !toEditor.current} className={`flex ${file.remote ? 'w-[400px]' : 'w-[380px]'} max-w-[calc(100vw-16px)] flex-col gap-2 rounded-[10px] border border-border-strong bg-surface px-3.5 py-3 text-xs text-foreground-muted shadow-[0_16px_40px_var(--shadow)] outline-none`}>
+            <Popover.Title className="m-0 text-[13px] font-medium text-foreground [overflow-wrap:anywhere]">
+              <bdi>{file.name}</bdi>
+            </Popover.Title>
             <span className="tabular-nums">
               {file.facts}
               {file.sample && ' · the sample'}
@@ -173,6 +175,18 @@ function FileMenu({ state }: { state: FrameState }) {
                 {note.text}
               </span>
             ))}
+            {/* Where its rows come from, and what the host learns (URL 10). */}
+            {file.remote && (
+              <>
+                <span className="h-px bg-border" />
+                <span data-remote-read className="flex items-center gap-1.5 text-foreground tabular-nums">
+                  <Icon name="link" size={13} className="shrink-0 text-foreground-muted" />
+                  {file.remote.soFar}
+                </span>
+                <Address shown={file.remote.shown} host={file.remote.host} size={11.5} />
+                <span className="leading-[18px] text-pretty">{file.remote.learns}</span>
+              </>
+            )}
             {file.read && (
               <HowRead
                 read={file.read}
@@ -194,6 +208,78 @@ function FileMenu({ state }: { state: FrameState }) {
         </Popover.Positioner>
       </Popover.Portal>
     </Popover.Root>
+  );
+}
+
+/** The page in its remote state, beside the theme button (URL 2, 3, 5,
+ *  15): drawn from the page's mark, so the prerendered page has it; its
+ *  menu says what the state is and turns it off. */
+const REMOTE_MODE = 'This page can read files from other sites';
+function Globe({ state }: { state: FrameState }) {
+  return (
+    <Popover.Root>
+      <Popover.Trigger
+        data-globe=""
+        aria-label={REMOTE_MODE}
+        title={REMOTE_MODE}
+        className="remote-only relative flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-muted hover:bg-surface-raised data-[popup-open]:bg-surface-raised"
+      >
+        <Icon name="globe" />
+        <span aria-hidden="true" className="absolute top-[3px] right-[3px] size-1.5 rounded-full bg-ok shadow-[0_0_0_1.5px_var(--surface)]" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="end" sideOffset={6} className="z-20">
+          <Popover.Popup data-globe-menu="" className="w-[340px] max-w-[calc(100vw-16px)] rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)] outline-none">
+            <div className="flex flex-col gap-2 px-3.5 py-3">
+              <Popover.Title className="m-0 flex items-center gap-[7px] text-[13px] font-medium text-foreground">
+                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-ok" />
+                {REMOTE_MODE}
+              </Popover.Title>
+              <Popover.Description className="m-0 text-xs leading-[18px] text-pretty text-foreground-muted">
+                You allowed it to open a file from a URL. A file from this device still stays in this tab. Turned off, the page connects to nothing but Tycho. Another tab keeps the state it loaded in until it reloads.
+              </Popover.Description>
+            </div>
+            <div className="flex items-center gap-2.5 border-t border-border px-3.5 py-2.5">
+              <button type="button" data-turn-off="" onClick={turnOff} className="h-7 shrink-0 cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] whitespace-nowrap text-foreground outline-none hover:bg-surface-raised focus-visible:border-accent">
+                Turn off
+              </button>
+              <span className="min-w-0 text-[11.5px] leading-4 text-pretty text-foreground-subtle">
+                The page reloads
+                {state.file && (
+                  <>
+                    , and <bdi>{state.file.name}</bdi> closes
+                  </>
+                )}
+                .
+              </span>
+            </div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+/** Where the rows come from, in the status bar (and the phone's file
+ *  head, `dot` its separator): "Local only" on the strict page; in the
+ *  remote state, a remote file's host and what's been read (URL 2), a
+ *  file from the device "Stays in this tab" (URL 7), and with none,
+ *  nothing (URL 5). By the page's mark, so the prerendered page draws
+ *  either. */
+function WhereFrom({ state, dot }: { state: FrameState; dot?: boolean }) {
+  const words = (icon: 'lock' | 'link', text: string, className: string) => (
+    <span data-where-from="" className={`flex min-w-0 items-center gap-[5px] ${className}`}>
+      {dot && <span className="mr-1">·</span>}
+      <Icon name={icon} size={12} className="shrink-0" />
+      <span className="min-w-0 truncate tabular-nums">{text}</span>
+    </span>
+  );
+  const remote = state.file?.remote;
+  return (
+    <>
+      {words('lock', 'Local only', 'strict-only')}
+      {remote ? words('link', remote.status, 'remote-only') : state.file && words('lock', 'Stays in this tab', 'remote-only')}
+    </>
   );
 }
 
@@ -231,6 +317,7 @@ function TopBar({ state }: { state: FrameState }) {
       <div className="flex min-w-0 items-center justify-end gap-1.5 sm:flex-1">
         {state.file && <ShareButton state={state} />}
         {state.file && <TasksButton state={state} />}
+        <Globe state={state} />
         <button
           type="button"
           data-action="theme"
@@ -251,7 +338,8 @@ function TopBar({ state }: { state: FrameState }) {
 /** At a phone, where there's no status bar: the engine's state while it
  *  isn't ready, or the workbench's line, under the toolbar (Phone 5). */
 function PhoneLine({ state }: { state: FrameState }) {
-  const line: Line | null = state.engine.state === 'ready' ? state.message : { text: state.engine.text, error: engineDown(state) };
+  // With no file the workbench's line is the first screen's own.
+  const line: Line | null = state.engine.state === 'ready' ? (state.file ? state.message : null) : { text: state.engine.text, error: engineDown(state) };
   if (!line) return null;
   return (
     <div role="status" className="flex min-h-[26px] items-center gap-1.5 border-b border-border bg-surface px-3 py-1 text-[11.5px] text-foreground-muted [grid-area:line] sm:hidden">
@@ -265,8 +353,16 @@ function PhoneLine({ state }: { state: FrameState }) {
 /** The first screen: over a ghost of the table, a heading and the command
  *  bar, open, its rows the ways to open a file (`docs/DECISIONS.md`,
  *  "Scope", 2026-11-20, "The first screen is the command bar, open in a
- *  blank workbench"). The URL row comes with its goal. */
+ *  blank workbench"), a file from a URL among them (Start 1 and 3, Phone
+ *  7, URL 5). Its line: the box's answer to what was typed in it, while
+ *  the text stands, else the workbench's. */
 function FirstScreen({ state }: { state: FrameState }) {
+  const firstAsk = useSyncExternalStore(subscribeFirstAsk, getFirstAsk, () => null);
+  const answered = state.answer && firstAsk !== null && state.answer.ask === firstAsk && state.answer.kind !== 'switch' && state.answer.kind !== 'url' ? state.answer : null;
+  const line: Line | null = answered ? { text: answered.text, error: answered.error } : state.message;
+  // A file from a URL refused: the alert's heading and its line, wide and
+  // at a phone (URL 12, 15), in the line's place.
+  const refused = !answered && state.refused;
   return (
     // Over the canvas, which shows through (the perf panel draws there):
     // only its own controls take a press.
@@ -274,27 +370,37 @@ function FirstScreen({ state }: { state: FrameState }) {
       <div aria-hidden="true" className="ghost absolute inset-0" />
       <div className="absolute inset-0 flex flex-col items-center justify-center gap-[18px] p-6 max-sm:justify-start max-sm:gap-4 max-sm:px-3 max-sm:pt-7 [&>*]:pointer-events-auto">
         <h1 className="m-0 text-center text-[22px] leading-7 font-semibold tracking-[-0.015em] text-foreground max-sm:text-xl max-sm:leading-[26px]">
-          <span className="max-sm:hidden">Drop a file, or pick one below</span>
-          <span className="sm:hidden">Choose a file</span>
+          <span className="max-sm:hidden">Drop a file, paste a URL, or pick one below</span>
+          <span className="sm:hidden">Choose a file, or paste a URL</span>
         </h1>
-        {state.message && (
-          <div role={state.message.error ? 'alert' : 'status'} className={`flex w-full max-w-[560px] items-start gap-2.5 rounded-[10px] border bg-surface px-3.5 py-3 text-[13px] ${state.message.error ? 'border-error text-foreground' : 'border-border text-foreground-muted'}`}>
-            {state.message.error && <Icon name="x" size={16} className="mt-px text-error" />}
-            {state.reopen && <Icon name="info" size={16} className="mt-px text-foreground-muted" />}
-            <span className="min-w-0 flex-1">{state.message.text}</span>
-            {state.engine.retry && <RetryButton />}
+        {refused && (
+          <div data-refused="" role="alert" className="flex w-full max-w-[560px] items-start gap-2.5 rounded-[10px] border border-error bg-surface px-3.5 py-3 text-[13px] text-foreground">
+            <Icon name="x" size={16} className="mt-px shrink-0 text-error" />
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="font-medium">{refused.title}</span>
+              <span className="text-[12.5px] leading-[18px] text-pretty text-foreground-muted max-sm:hidden">{refused.detail}</span>
+              <span className="text-[12.5px] leading-[18px] text-pretty text-foreground-muted sm:hidden">{refused.detailPhone}</span>
+            </span>
+          </div>
+        )}
+        {line && !refused && (
+          <div data-first-line="" role={line.error ? 'alert' : 'status'} className={`flex w-full max-w-[560px] items-start gap-2.5 rounded-[10px] border bg-surface px-3.5 py-3 text-[13px] ${line.error ? 'border-error text-foreground' : 'border-border text-foreground-muted'}`}>
+            {line.error && <Icon name="x" size={16} className="mt-px text-error" />}
+            {!answered && state.reopen && <Icon name="info" size={16} className="mt-px text-foreground-muted" />}
+            <span className="min-w-0 flex-1">{line.text}</span>
+            {!answered && state.engine.retry && <RetryButton />}
             {/* A file closed as changed on disk ("When DuckDB runs out"
                 10): chosen again in the dialog, since a held file whose
                 bytes changed can't be read again in Chromium or WebKit;
                 one from a URL is fetched again. */}
-            {state.reopen && (
+            {!answered && state.reopen && (
               <button type="button" data-action={state.reopen === 'pick' ? 'pick' : 'open-now'} data-reopen className="h-[26px] shrink-0 cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] text-foreground hover:bg-surface-raised">
                 {state.reopen === 'pick' ? 'Choose it again…' : 'Open it as it is now'}
               </button>
             )}
             {/* A file from a URL opening: "Waiting for <host>…", given up
                 at Cancel. */}
-            {state.busy === 'url' && (
+            {!answered && state.busy === 'url' && (
               <button type="button" data-action="cancel-open" className="h-[26px] shrink-0 cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] text-foreground hover:bg-surface-raised">
                 Cancel
               </button>
@@ -304,7 +410,9 @@ function FirstScreen({ state }: { state: FrameState }) {
         <div className="w-full max-w-[560px] overflow-hidden rounded-xl border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)]">
           {/* With no file, the bar's place: Cmd/Ctrl+K and focus come here. */}
           <CommandBox place="first" state={state} />
-          <div className="flex items-center justify-between gap-3 border-t border-border px-3.5 py-2 text-[11.5px] text-foreground-subtle">
+          {/* The ask has its own foot (URL 1, 14); a refusal at a phone
+              leaves the one way on (URL 15). */}
+          <div hidden={state.ask !== null} className={`${state.refused ? 'max-sm:hidden' : ''} flex items-center justify-between gap-3 border-t border-border px-3.5 py-2 text-[11.5px] text-foreground-subtle`}>
             <span className="flex items-center gap-3 max-sm:hidden">
               <span className="flex items-center gap-[5px]">
                 <kbd className="kbd">↑↓</kbd>move
@@ -315,7 +423,8 @@ function FirstScreen({ state }: { state: FrameState }) {
             </span>
             <span className="flex items-center gap-[5px]">
               <Icon name="lock" size={12} />
-              Your file stays in this tab
+              <span className="strict-only">Your file stays in this tab</span>
+              <span className="remote-only">A file from this device stays in this tab</span>
             </span>
           </div>
         </div>
@@ -339,10 +448,7 @@ function StatusBar({ state }: { state: FrameState }) {
           {state.file.load && ` · ${state.file.load}`}
         </span>
       )}
-      <span className="flex items-center gap-[5px]">
-        <Icon name="lock" size={12} />
-        Local only
-      </span>
+      <WhereFrom state={state} />
       {/* The right end (Selection 1 to 4, Density): the workbench's line
           while it's up, else the selection's readout; the density menu
           stays at the end, so it never moves. */}
@@ -395,6 +501,10 @@ export function Frame() {
       <TaskNews state={state} />
       <ReadNews state={state} />
       <ExportNews state={state} />
+      {/* A file from a URL, for a screen reader: opening, then open. */}
+      <span role="status" data-opening="" className="sr-only">
+        {state.opening ?? ''}
+      </span>
       <Haze />
     </>
   );

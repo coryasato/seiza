@@ -1,3 +1,4 @@
+import { leavingPrompts } from './export.ts';
 import { type CellRows, type Completion, getState, type GroupWords, type PeriodWords, type RowValues, type SpreadLine, subscribe } from './state.ts';
 
 /**
@@ -16,7 +17,9 @@ export interface App {
   /** A file from a URL, its address as the page's own carries it after
    *  its `#`, once the visitor has pressed: asked about on the strict page,
    *  opened on the remote one (`crate/src/remote.rs`). */
-  open_url(fragment: string, at: number): void;
+  open_url(fragment: string, at: number, noted: boolean): void;
+  /** A link's "Open the file", on the page in its remote state. */
+  ask_open(): void;
   /** Cancel while a file from a URL opens. */
   cancel_open(): void;
   /** The ask's "Not now". */
@@ -338,6 +341,11 @@ const ACTIONS: Record<string, () => void> = {
   'open-now': () => call((app) => app.open_now()),
   'cancel-open': () => call((app) => app.cancel_open()),
   'ask-dismiss': () => call((app) => app.ask_dismiss()),
+  // The URL row: the box's input is where an address goes.
+  url: () => {
+    closeBar('none');
+    firstInput()?.focus({ preventScroll: true });
+  },
   'stop-read': () => call((app) => app.stop_read()),
   'read-whole': () => call((app) => app.read_whole()),
   log: () => setLogOpen(!logOpen),
@@ -366,19 +374,143 @@ const firstRows = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement
  *  Base UI moves its highlight and takes its arrows and Enter. */
 let reactOwns = false;
 export function handOver(): void {
-  reactOwns = true;
   // Base UI draws its own highlight; the one set here would stay.
   for (const row of firstRows()) row.removeAttribute('data-highlighted');
+}
+/** The box is React's once it's drawn (`bar.tsx`), not as hydration
+ *  starts: a key between the two has no handler but this file's. */
+export function boxHydrated(): void {
+  reactOwns = true;
+  handOver();
+}
+
+/** The first box's last command: its answer is the one the first screen
+ *  shows, in its line's place (Start 3), until the box's text changes.
+ *  Sent before React by `firstKeys`, after it by the box (`bar.tsx`). */
+let firstAsk: number | null = null;
+const firstAskListeners = new Set<() => void>();
+export const getFirstAsk = (): number | null => firstAsk;
+export function subscribeFirstAsk(listener: () => void): () => void {
+  firstAskListeners.add(listener);
+  return () => firstAskListeners.delete(listener);
+}
+export function setFirstAsk(ask: number | null): void {
+  if (ask === firstAsk) return;
+  firstAsk = ask;
+  for (const listener of firstAskListeners) listener();
+}
+/** The first box's text came from a paste, not keys (before React). */
+let firstPasted = false;
+
+/** "Allow, and open the file": the switch's form (`worker/src/switch.ts`,
+ *  a `POST`, never a `fetch`), the address after the `#`, which the
+ *  browser carries through the Worker's redirect and the Worker never
+ *  sees. The tab's note (its session storage) says this tab asked for it,
+ *  so the remote page opens it at once rather than asking again. */
+/** "Open the file": a link's address, on the page in its remote state. */
+export const openLinked = (): void => call((app) => app.ask_open());
+
+/** The page's own address after its `#`, when the page loads: a link's,
+ *  the reload Allow led to, or the tab's own reload. Nothing is asked of
+ *  the file's host here: the app asks first, or, on the page in its
+ *  remote state, waits for a press unless this tab opened it (its note).
+ *  Sent with the first frame, as every call is. */
+function openFromAddress(): void {
+  const hash = location.hash;
+  if (hash.length < 2) return;
+  let noted = false;
+  try {
+    noted = isRemote() && sessionStorage.getItem(OPENS_NOTE) === hash;
+    // Spent: written again once the file is open, so a reload after a
+    // refusal asks rather than fetching again by itself.
+    sessionStorage.removeItem(OPENS_NOTE);
+  } catch {
+    // No storage: asked with one press.
+  }
+  const at = performance.now();
+  call((app) => app.open_url(hash, at, noted));
+}
+
+/** The open file's address in the page's own, without a history entry
+ *  (`docs/DECISIONS.md`, "Scope", 2026-12-11, "Back and a screen
+ *  reader…"), and the tab's note, so its reload opens it at once; taken
+ *  off once a file from elsewhere, or none, replaces it. */
+let keptAddress: string | null = null;
+function keepAddress(fragment: string | null): void {
+  if (fragment === keptAddress) return;
+  const had = keptAddress;
+  keptAddress = fragment;
+  try {
+    if (fragment) sessionStorage.setItem(OPENS_NOTE, fragment);
+    else sessionStorage.removeItem(OPENS_NOTE);
+  } catch {
+    // No storage: the tab's reload asks with one press.
+  }
+  if (fragment && location.hash !== fragment) history.replaceState(history.state, '', `${location.pathname}${location.search}${fragment}`);
+  else if (!fragment && had !== null && location.hash === had) history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+}
+
+/** "Turn off" in the globe's menu: the switch's other form. The address
+ *  comes off the page's own first, so the strict page doesn't open on an
+ *  ask for it. */
+export function turnOff(): void {
+  keepAddress(null);
+  history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+  const form = document.createElement('form');
+  form.method = 'post';
+  form.action = '/remote/off';
+  form.hidden = true;
+  document.body.append(form);
+  form.submit();
+}
+
+/** The ask's "Not now", or Escape in it. A link's address (`fragment`)
+ *  comes off the page's own, so a reload doesn't ask again. */
+export function dismissAsk(fragment?: string): void {
+  if (fragment && location.hash === fragment) history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+  call((app) => app.ask_dismiss());
+}
+
+/** Allow, with an export being written, once its question is answered
+ *  (`ask.tsx`): each export stopped, and the switch's form posted once
+ *  none is left, so the page's prompt on leaving never meets the reload. */
+export function stopExportsAndAllow(fragment: string): void {
+  for (const task of getState().tasks) if (task.kind === 'export' && task.stoppable && !task.stopping) stopTask(task.id);
+  // A stopped export leaves the frame's list at once, and the prompt only
+  // once DuckDB answers its stop: the prompt's own flag is waited for.
+  const go = () => {
+    if (getState().export.writing.length > 0 || leavingPrompts()) return;
+    clearInterval(every);
+    allowRemote(fragment);
+  };
+  const every = setInterval(go, 100);
+  go();
+}
+
+export const OPENS_NOTE = 'tycho-opens';
+export function allowRemote(fragment: string): void {
+  try {
+    sessionStorage.setItem(OPENS_NOTE, fragment);
+  } catch {
+    // No storage: the remote page asks once more, with one press.
+  }
+  const form = document.createElement('form');
+  form.method = 'post';
+  // The fragment carries its `#` (`crate/src/remote.rs`, `Address::fragment`).
+  form.action = `/remote/on${fragment}`;
+  form.hidden = true;
+  document.body.append(form);
+  form.submit();
 }
 
 function highlight(rows: HTMLElement[], index: number): void {
   rows.forEach((row, i) => row.toggleAttribute('data-highlighted', i === index));
 }
 
-/** The first screen's box before React: its arrows, Enter (the row
- *  highlighted: a typed line is answered only once React draws the box,
- *  a stand-in until the box takes a URL, `docs/DECISIONS.md`, "Scope",
- *  2026-11-24), and always, while
+/** The first screen's box before React: its arrows, Enter (a line typed
+ *  or pasted sent as the box sends it after React, `docs/DECISIONS.md`,
+ *  "Scope", 2026-12-10, "What the first screen's input takes"; with none,
+ *  the row highlighted), and always, while
  *  its input is empty, a row's letter (`docs/DECISIONS.md`, "Scope",
  *  2026-11-24: with no file there's nothing for a command to act on, so
  *  the letters cost nothing). */
@@ -396,9 +528,15 @@ function firstKeys(input: HTMLInputElement, event: KeyboardEvent): void {
   }
   if (reactOwns) return;
   const at = rows.findIndex((row) => row.hasAttribute('data-highlighted'));
+  const text = input.value;
   if (event.key === 'ArrowDown') highlight(rows, (at + 1) % rows.length);
   else if (event.key === 'ArrowUp') highlight(rows, (at - 1 + rows.length) % rows.length);
-  else if (event.key === 'Enter') rows[Math.max(at, 0)]?.click();
+  // A line typed or pasted is answered as after React (an address, or
+  // the first box's line); with none, Enter runs the highlighted row.
+  else if (event.key === 'Enter' && text.trim() !== '') {
+    const source = firstPasted ? 'pasted' : 'typed';
+    call((app) => setFirstAsk(app.command(text, source)));
+  } else if (event.key === 'Enter') rows[Math.max(at, 0)]?.click();
   else return;
   event.preventDefault();
 }
@@ -895,9 +1033,19 @@ function commandKey(): void {
 /** Binds the page's controls, keys, and drops: once, from the entry. */
 export function bindFrame(): void {
   // A row's question goes once no export is left to stop.
+  // A link pasted into this tab changes only the page's fragment: asked
+  // or opened as on a load (an address the page wrote itself excepted).
+  addEventListener('hashchange', () => {
+    if (location.hash !== keptAddress) openFromAddress();
+  });
   subscribe(() => {
     if (openAsked && getState().export.writing.length === 0) setOpenAsked(null);
+    // Once a file from a URL is open its address is the page's; replaced,
+    // it's taken off (a file still opening changes nothing).
+    const state = getState();
+    if (state.busy === null) keepAddress(state.file?.remote?.fragment ?? null);
   });
+  openFromAddress();
   document.addEventListener('click', (event) => {
     const control = (event.target as Element).closest<HTMLElement>('[data-action]');
     const run = control && !control.hasAttribute('aria-disabled') && ACTIONS[control.dataset.action!];
@@ -912,6 +1060,12 @@ export function bindFrame(): void {
   document.addEventListener('keydown', (event) => {
     const input = firstInput();
     if (input && event.target === input && !event.defaultPrevented) firstKeys(input, event);
+  });
+  document.addEventListener('input', (event) => {
+    if (!reactOwns && event.target === firstInput()) {
+      firstPasted = (event as InputEvent).inputType === 'insertFromPaste';
+      setFirstAsk(null);
+    }
   });
   // The page's own keys, wherever focus is: taken on the way down, before
   // the canvas sees them, since a key the canvas has focus for may never

@@ -867,3 +867,37 @@ fn a_step_asks_by_its_columns_bytes_or_the_files_size() {
     let unread = ask(Step::Filter, Some(&["name"]), None, &names, size, "h").unwrap();
     assert_eq!(unread.bytes, size);
 }
+
+#[test]
+fn a_links_one_press_and_what_a_screen_reader_hears() {
+    let address = Address::parse("https://example.com/data/a.parquet?token=x").unwrap();
+    // On the page in its remote state a link's file waits for one press,
+    // with no heading, and its foot says so.
+    let ask = crate::frame::AskView::open_link(&address);
+    assert_eq!((ask.kind, ask.title, ask.allow), ("open", "", OPEN_FILE));
+    assert_eq!(ask.lead, Some(LINK_LEAD));
+    assert_eq!(
+        ask.foot,
+        "Nothing is asked of example.com until you open it"
+    );
+    assert_eq!(ask.shown, "https://example.com/data/a.parquet");
+    // The address it opens, and the page's own, keep the query.
+    assert_eq!(ask.address, address);
+    assert_eq!(ask.fragment, "#https://example.com/data/a.parquet?token=x");
+    // Typed on the strict page, the bar's line as it's typed.
+    assert_eq!(
+        enter_asks(&address),
+        "Enter asks before this page reads a.parquet from example.com."
+    );
+    assert_eq!(
+        opening(&address.name(), &address.host()),
+        "Opening a.parquet from example.com"
+    );
+    assert_eq!(
+        opened("a.parquet", "Parquet · 3 rows"),
+        "a.parquet is open. Parquet · 3 rows"
+    );
+    let view = crate::frame::RemoteView::of(&address, 2_000_000, 412_000_000);
+    assert_eq!(view.so_far, format!("{} so far", view.status));
+    assert_eq!(view.fragment, address.fragment());
+}

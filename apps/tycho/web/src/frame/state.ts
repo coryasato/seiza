@@ -46,14 +46,20 @@ export interface RemoteState {
   size: number;
   /** "Read from huggingface.co · 6.2 of 412 MB", the status bar's. */
   status: string;
+  /** The same with "so far", the file's menu's. */
+  soFar: string;
   /** What the host learns, the file's menu's. */
   learns: string;
+  /** The address as the page's own carries it, its `#` first: written
+   *  there once the file is open (`core.ts`, `keepAddress`). */
+  fragment: string;
 }
 
 /** The strict page's ask before it reads from another site
- *  (`crate/src/frame.rs`, `AskView`; URL 1, 4, 6, and 14). */
+ *  (`crate/src/frame.rs`, `AskView`; URL 1, 4, 6, and 14), or a link's
+ *  one press on the page in its remote state (`open`, no heading). */
 export interface AskState {
-  kind: 'typed' | 'over' | 'link';
+  kind: 'typed' | 'over' | 'link' | 'open';
   lead: string | null;
   title: string;
   detail: string;
@@ -63,7 +69,8 @@ export interface AskState {
   name: string;
   host: string;
   shown: string;
-  /** The address as the reload carries it, after the page's `#`. */
+  /** The address as the reload carries it after the page's `#`, the `#`
+   *  first. */
   fragment: string;
 }
 
@@ -272,7 +279,7 @@ export interface Answer {
   ask: number;
   /** `asking`: a catalog entry's question out, answered by a later
    *  `answer` (or `refused`) with the same `ask`. */
-  kind: 'done' | 'asking' | 'answer' | 'refused' | 'sentence' | 'later' | 'open' | 'undone' | 'nothing' | 'ask' | 'url';
+  kind: 'done' | 'asking' | 'answer' | 'refused' | 'sentence' | 'later' | 'open' | 'undone' | 'nothing' | 'ask' | 'url' | 'switch';
   text: string;
   /** The steps that ran, in plain words. */
   steps: string[];
@@ -527,6 +534,9 @@ export interface FrameState {
   busy: 'file' | 'sample' | 'url' | null;
   /** The strict page's ask; null otherwise. */
   ask: AskState | null;
+  /** What a screen reader hears of a file from a URL as it opens, and
+   *  once it's open. */
+  opening: string | null;
   /** A file from a URL refused; `message` says it in one line too. */
   refused: RefusedState | null;
   /** What's loading, a file refused, or why an open failed. */
@@ -827,6 +837,7 @@ export const INITIAL: FrameState = {
   file: null,
   busy: null,
   ask: null,
+  opening: null,
   refused: null,
   message: null,
   notice: null,

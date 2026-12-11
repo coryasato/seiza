@@ -638,6 +638,9 @@ enum About {
     /// again (a 403, a 404), or the date it doesn't give: cleared by the
     /// next notice.
     Host,
+    /// Find refused on a remote file past the line (URL 11): cleared when
+    /// find's term goes or is searched.
+    Find,
 }
 
 /// The group editor's read of a spread's values, out (`Workbench::spread_values`).
@@ -1194,10 +1197,17 @@ impl Workbench {
         &mut self,
         fragment: &str,
         at: f64,
+        noted: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match crate::remote::Address::from_fragment(fragment) {
+            // On the page in its remote state, a link's address waits for
+            // one press, unless this tab opened it before.
+            Some(address) if crate::remote::served_remote() && !noted => {
+                self.ask = Some(crate::frame::AskView::open_link(&address));
+                cx.notify();
+            }
             Some(address) => self.open_address(address, Origin::Link, at, true, window, cx),
             None => {
                 self.notice = Some(Notice::new(
@@ -1218,6 +1228,21 @@ impl Workbench {
             self.replace_current(cx);
             self.notice = None;
             cx.notify();
+        }
+    }
+
+    /// "Open the file", a link's address on the page in its remote state.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn open_asked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ask) = self.ask.take_if(|ask| ask.kind == "open") {
+            self.open_address(
+                ask.address,
+                Origin::Link,
+                seiza::marks::now(),
+                true,
+                window,
+                cx,
+            );
         }
     }
 
@@ -3322,6 +3347,18 @@ impl Workbench {
             restart: self.restart_view(cx),
             #[cfg(not(target_family = "wasm"))]
             restart: None,
+            #[cfg(target_family = "wasm")]
+            opening: self.remote.as_ref().and_then(|remote| match &self.load {
+                Load::Opening { .. } => Some(crate::remote::opening(
+                    &remote.address.name(),
+                    &remote.address.host(),
+                )),
+                _ => file
+                    .as_ref()
+                    .map(|file| crate::remote::opened(&file.name, &file.facts)),
+            }),
+            #[cfg(not(target_family = "wasm"))]
+            opening: None,
             file,
             busy,
             ask: self.ask.clone(),
@@ -3830,17 +3867,18 @@ impl Workbench {
                 self.say("refused", words.into(), Vec::new(), address.is_some(), cx);
                 return;
             }
-            // The strict page publishes the ask, which the page doesn't
-            // draw yet: the bar says so. The remote one opens.
+            // The strict page publishes the ask, which the box draws (an
+            // export being written is asked about at its Allow, which
+            // reloads the page). The remote one opens.
             crate::remote::Answer::Ask(address) => {
+                self.open_address(address, origin, seiza::marks::now(), false, window, cx);
                 self.say(
-                    "later",
-                    crate::remote::ASK_LATER.into(),
+                    "switch",
+                    crate::remote::ASK_TITLE.into(),
                     Vec::new(),
                     false,
                     cx,
                 );
-                self.open_address(address, origin, seiza::marks::now(), false, window, cx);
                 return;
             }
             crate::remote::Answer::Open(address) => {
@@ -4716,6 +4754,34 @@ impl Workbench {
             table.update(cx, |table, cx| table.set_find(shared, cx));
         }
         self.find.set_term(term);
+        // Said once in the notice as it starts to be refused (URL 11), and
+        // taken off once it isn't. A notice that waits on the visitor, or
+        // a host's, keeps its place: the bar says it meanwhile, and the
+        // next keystroke tries again.
+        #[cfg(target_family = "wasm")]
+        {
+            let said = self
+                .notice
+                .as_ref()
+                .is_some_and(|notice| notice.about == About::Find);
+            let held = self
+                .notice
+                .as_ref()
+                .is_some_and(|notice| matches!(notice.about, About::Unanswered | About::Host));
+            match &refused {
+                Some(_) if said => {}
+                Some(why) => {
+                    let said = !held && self.say_host(why.clone(), true, About::Find);
+                    self.find.refusal_said = said;
+                }
+                None => {
+                    self.notice.take_if(|notice| notice.about == About::Find);
+                }
+            }
+            if said && refused.is_some() {
+                self.find.refusal_said = true;
+            }
+        }
         self.find.refused = refused;
         cx.notify();
     }

@@ -6,6 +6,13 @@ import type { ColumnType } from './state.ts';
 const PATHS = {
   file: <path d="M4 2h5l3 3v9H4zM9 2v3h3" />,
   rows: <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />,
+  globe: (
+    <>
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M2.5 8h11M8 2.5c2.2 1.8 2.2 9.2 0 11M8 2.5c-2.2 1.8-2.2 9.2 0 11" />
+    </>
+  ),
+  link: <path d="M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 0 1 4.5 9l1-1" />,
   share: <path d="M8 10V2.5M8 2.5L5 5.5M8 2.5l3 3M3.5 9v3.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V9" />,
   code: <path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" />,
   download: <path d="M8 2.5v8M8 10.5l-3-3M8 10.5l3-3M3 13.5h10" />,

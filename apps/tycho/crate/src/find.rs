@@ -128,10 +128,14 @@ pub struct Finding {
     pub retry: bool,
     /// The failures in a row since what the counts ask of last changed.
     pub failures: u32,
-    /// Why the term isn't searched, said in the bar in place of a count:
-    /// a remote file too large to read every column of
-    /// (`crate::remote::find_refusal`). Nothing is highlighted or counted.
+    /// Why the term isn't searched: a remote file too large to read every
+    /// column of (`crate::remote::find_refusal`). Nothing is highlighted
+    /// or counted.
     pub refused: Option<String>,
+    /// The notice says it (URL 11), so the bar's count's place is empty;
+    /// while it doesn't (another notice waits on the visitor), the bar
+    /// says it.
+    pub refusal_said: bool,
     #[cfg(target_family = "wasm")]
     pub count_out: Option<Out>,
     #[cfg(target_family = "wasm")]
@@ -182,8 +186,16 @@ impl Finding {
     /// match.
     pub fn facts(&self, current: bool) -> FindFacts {
         let text = self.term.as_ref().map(|_| {
+            // Said in the notice (URL 11): the count's place stays empty.
             if let Some(why) = &self.refused {
-                return (why.clone(), true);
+                return (
+                    if self.refusal_said {
+                        String::new()
+                    } else {
+                        why.clone()
+                    },
+                    true,
+                );
             }
             let count = self.count.as_ref().map_or(Count::Out, |(_, count)| *count);
             let place =
@@ -437,12 +449,16 @@ mod tests {
         let mut finding = Finding::default();
         finding.set_term(Some("starlink".into()));
         finding.refused = Some("Find reads every column of every row, 412 MB from h.".into());
+        // Until the notice says it, the bar does.
         let facts = finding.facts(false);
         assert_eq!(facts.term.as_deref(), Some("starlink"));
         assert_eq!(
             facts.text.as_deref(),
             Some("Find reads every column of every row, 412 MB from h.")
         );
+        finding.refusal_said = true;
+        let facts = finding.facts(false);
+        assert_eq!(facts.text.as_deref(), Some(""));
         assert!(facts.error);
         // Another term starts again; the workbench says if it's refused.
         finding.set_term(Some("iss".into()));

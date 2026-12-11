@@ -166,6 +166,13 @@
   display: none;
 }
 
+/* The page's two states, from the server's mark (`data-remote` on the
+   root): one prerendered page draws either, without a shift. */
+[data-remote] .strict-only,
+:root:not([data-remote]) .remote-only {
+  display: none;
+}
+
 .haze {
   display: none;
 }
