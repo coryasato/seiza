@@ -112,9 +112,14 @@
 //!   load still running and drops the rows there were): Rereading. With
 //!   no file, nothing. *Rereading:* the read under way is replaced
 //!   ([`Effect::Read`]). Every other state: nothing.
-//! - **The file changed on disk** ([`Event::Changed`]: its first and last
-//!   bytes no longer hash as at its open, or it can't be read), found
-//!   before it's registered. *Opening:* Closed ([`Why::Changed`]).
+//! - **The file changed** ([`Event::Changed`]: a dropped file's first and
+//!   last bytes no longer hash as at its open, or it can't be read; a
+//!   remote file's size or `Last-Modified` isn't its open's). *Opening,*
+//!   found before it's registered again: Closed ([`Why::Changed`]).
+//!   *Running,* a remote file's, found as a read that failed registers it
+//!   again (the holder sends it only with a file open): Closed
+//!   ([`Why::ChangedOpen`]); the engine is up, so the close drops the
+//!   views' tables as the visitor's own close does.
 //! - **The file couldn't be opened** ([`Event::Unopened`]). *Opening:*
 //!   Closed ([`Why::Unopened`]). *Rereading:* the same: its old rows were
 //!   given up, and the correction's read made none.
@@ -208,8 +213,12 @@ pub enum Why {
     Twice,
     /// DuckDB stopped while the file was still in its first read.
     FirstRead,
-    /// The file changed since it was opened: "Open it as it is now".
+    /// The file changed since it was opened, found as DuckDB started
+    /// again: "Open it as it is now".
     Changed,
+    /// The file changed while it was open, found by a later read (a remote
+    /// file's): "Open it as it is now".
+    ChangedOpen,
     /// It couldn't be opened again, in these words.
     Unopened(String),
     /// The new engine failed to load or lock.
@@ -262,7 +271,8 @@ pub enum Event {
     Unstarted,
     /// The file is open again, with these rows and columns.
     Opened(Shape),
-    /// The file's bytes aren't those opened, found before it's registered.
+    /// The file isn't the one opened: found before it's registered again,
+    /// or, for a remote file, as a read that failed registers it again.
     Changed,
     /// The file couldn't be opened again, in these words.
     Unopened(String),
@@ -478,6 +488,7 @@ impl Recovery {
                 }
             }
             (State::Opening(_), Event::Changed) => close(Why::Changed, &mut out),
+            (State::Running, Event::Changed) => close(Why::ChangedOpen, &mut out),
             (State::Opening(_), Event::Unopened(why)) => close(Why::Unopened(why), &mut out),
 
             // A Restart's stop is on its way: nothing is said to be back.

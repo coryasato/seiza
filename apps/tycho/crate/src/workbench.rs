@@ -558,10 +558,14 @@ impl Notice {
                 Some(STOP_EXPORT.into())
             } else if let Some(fetch) = &self.fetch {
                 Some(fetch.clone())
+            } else if self.about == About::Unanswered {
+                Some(crate::remote::TRY_NOW.into())
             } else {
                 full.then(|| "What it holds".into())
             },
             fetch: self.fetch.is_some(),
+            try_now: self.about == About::Unanswered,
+            trying: false,
         }
     }
 }
@@ -626,6 +630,14 @@ enum About {
     /// ("Read 318 MB"): cleared by its answer (`Workbench::fetch_answer`),
     /// or once nothing asks (`Workbench::sync_fetch`).
     Fetch,
+    /// A remote file's host stopped answering a read, tried again by
+    /// itself, with "Try now" (URL 13): cleared when the file registers
+    /// again.
+    Unanswered,
+    /// What a remote file's host answered a read again that isn't tried
+    /// again (a 403, a 404), or the date it doesn't give: cleared by the
+    /// next notice.
+    Host,
 }
 
 /// The group editor's read of a spread's values, out (`Workbench::spread_values`).
@@ -702,6 +714,18 @@ pub struct Workbench {
     /// A registration waiting for its window ([`reregister_window_ms`]).
     #[cfg(target_family = "wasm")]
     reregister_later: Option<Task<()>>,
+    /// A registration again is out: another waits for its answer.
+    #[cfg(target_family = "wasm")]
+    reregistering: bool,
+    /// Bumped as the file closes or is opened again after a stop: a
+    /// registration again that lands under another is no longer the
+    /// file's, and touches nothing.
+    #[cfg(target_family = "wasm")]
+    reregister_epoch: u32,
+    /// A remote file's host answered a read again with a status that
+    /// trying again won't change (`remote::gone`): nothing tries again.
+    #[cfg(target_family = "wasm")]
+    host_gone: bool,
     /// What sends each view's rows their events (`rowing`): the ids, the
     /// events waiting, the jobs out.
     #[cfg(target_family = "wasm")]
@@ -935,6 +959,12 @@ impl Workbench {
             reregistrations: 0,
             #[cfg(target_family = "wasm")]
             reregister_later: None,
+            #[cfg(target_family = "wasm")]
+            reregistering: false,
+            #[cfg(target_family = "wasm")]
+            reregister_epoch: 0,
+            #[cfg(target_family = "wasm")]
+            host_gone: false,
             #[cfg(target_family = "wasm")]
             rowing: rowing::Rowing::default(),
             #[cfg(target_family = "wasm")]
@@ -1405,6 +1435,9 @@ impl Workbench {
         self.reregistered_at = None;
         self.reregistrations = 0;
         self.reregister_later = None;
+        self.reregistering = false;
+        self.reregister_epoch = self.reregister_epoch.wrapping_add(1);
+        self.host_gone = false;
         self.rowing.clear();
         self.question = None;
         #[cfg(target_family = "wasm")]
@@ -2235,7 +2268,7 @@ impl Workbench {
                     })
                     .detach();
                 }
-                TallTableEvent::ReadFailed if current => this.register_again(table, cx),
+                TallTableEvent::ReadFailed if current => this.register_again(cx),
                 _ => {}
             }
         })
@@ -2660,19 +2693,38 @@ impl Workbench {
     /// at the cost of parsing the footer again. If registering fails too
     /// (still offline), the rows keep their error, and it tries again when
     /// its window ([`reregister_window_ms`]) passes.
+    ///
+    /// A remote file's registration is answered as decided
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-10, "When a remote file's
+    /// host stops answering…"): a host that doesn't answer is said in the
+    /// notice with "Try now" and tried again; a 401, 403, 404, or 410 is
+    /// said and never tried again; one that answers has its size and
+    /// `Last-Modified` held against its open's, so a file changed on its
+    /// host closes (the recovery's `Changed`) and one whose host gives no
+    /// date is read as it is, and said.
     #[cfg(target_family = "wasm")]
-    fn register_again(&mut self, table: Entity<RowTable>, cx: &mut Context<Self>) {
+    fn register_again(&mut self, cx: &mut Context<Self>) {
         let now = seiza::marks::now();
-        // Only for the table shown, while it has failed reads, and while
-        // the engine runs: a timer or a failed registration can come back
-        // after another file opened, or after a success fixed it.
-        let shown = matches!(&self.load, Load::Open { table: shown, .. } if *shown == table);
+        // Only while the engine runs, the host isn't past trying, no try is
+        // out, and a table of the file's rows (shown or parked) has failed
+        // reads: a timer or a failed registration can come back after
+        // another file opened, or after a success fixed it.
         let engine_up = !cx
             .try_global::<EngineStatus>()
             .is_some_and(EngineStatus::is_down)
             && !cx.global::<seiza_duckdb::Engine>().is_down()
             && !self.recovering.mending();
-        if !shown || !engine_up || !table.read(cx).has_failed_reads() {
+        if !engine_up || self.host_gone || self.reregistering {
+            return;
+        }
+        if !self
+            .file_tables(cx)
+            .iter()
+            .any(|table| table.read(cx).has_failed_reads())
+        {
+            // Nothing waits on the file: no try is due, and none is said.
+            self.reregister_later = None;
+            self.clear_notice_about(&[About::Unanswered]);
             return;
         }
         let Some((name, source)) = self.parquet_source.clone() else {
@@ -2689,7 +2741,7 @@ impl Workbench {
                             .await;
                         let _ = this.update(cx, |this, cx| {
                             this.reregister_later = None;
-                            this.register_again(table, cx);
+                            this.register_again(cx);
                         });
                     }));
                 }
@@ -2698,6 +2750,9 @@ impl Workbench {
         }
         self.reregistered_at = Some(now);
         self.reregistrations += 1;
+        self.reregistering = true;
+        // "Try now" is drawn waiting till it lands.
+        cx.notify();
         let name = format!(
             "{}-r{}.parquet",
             name.trim_end_matches(".parquet"),
@@ -2708,55 +2763,174 @@ impl Workbench {
             source,
             seiza_duckdb::FileSource::Url(_) | seiza_duckdb::FileSource::Remote(_)
         );
+        let epoch = self.reregister_epoch;
         cx.spawn(async move |this, cx| {
-            let Ok(info) = engine.register_file(&name, source).await else {
-                // Still offline, say: try again once the window passes.
-                let _ = this.update(cx, |this, cx| this.register_again(table, cx));
-                return;
-            };
+            let registered = engine.register_file(&name, source).await;
             let _ = this.update(cx, |this, cx| {
-                let shown =
-                    matches!(&this.load, Load::Open { table: shown, .. } if *shown == table);
-                if !shown {
-                    // Landed after the file was replaced, whose names were
-                    // dropped then: a URL's is dropped now.
-                    if url {
+                if this.reregister_epoch != epoch {
+                    // Landed after the file was replaced, or opened again
+                    // after a stop: nothing of it is this registration's,
+                    // and a URL's name is dropped now.
+                    if url && registered.is_ok() {
                         drop(cx.global::<seiza_duckdb::Engine>().drop_file(&name));
                     }
+                    return;
+                }
+                this.reregistering = false;
+                let info = match registered {
+                    Ok(info) => info,
+                    Err(error) => {
+                        // A stop is the recovery's.
+                        if this.failed_by_stop(&error, cx) {
+                            return;
+                        }
+                        // The wait runs from the failure, so a try the host
+                        // held to its end still waits what's said.
+                        this.reregistered_at = Some(seiza::marks::now());
+                        this.host_unanswered(&error, cx);
+                        // Still offline, say: try again once the window passes.
+                        this.register_again(cx);
+                        return;
+                    }
+                };
+                if this.host_answered(&info, cx) {
                     return;
                 }
                 if let (Some(before), Some(counter)) = (&this.read_counter, info.bytes_read) {
                     this.read_counter = Some(counter.continuing(before));
                 }
-                // The failures that scheduled it are being retried now.
+                // The failures that scheduled it are being retried now, in
+                // every view of the file's rows.
                 this.reregister_later = None;
-                table.update(cx, |table, cx| {
-                    crate::table::read_from(table, name.clone(), cx)
-                });
-                // Every other view of the file's rows reads it there too.
-                let others: Vec<Entity<RowTable>> = match &this.load {
-                    Load::Open { views, .. } => views
-                        .list()
-                        .iter()
-                        .filter_map(|view| view.payload.parked.as_ref())
-                        .map(|parked| parked.table.clone())
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                for other in others {
-                    let parquet = matches!(
-                        other.read(cx).delegate().view().query(),
-                        crate::table::Source::Parquet(_)
-                    );
-                    if parquet {
-                        other.update(cx, |other, cx| {
-                            crate::table::read_from(other, name.clone(), cx)
-                        });
-                    }
+                for table in this.file_tables(cx) {
+                    table.update(cx, |table, cx| {
+                        crate::table::read_from(table, name.clone(), cx)
+                    });
                 }
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The tables of every view that read the open Parquet file's rows,
+    /// shown or parked (a grouping's stored table reads none).
+    #[cfg(target_family = "wasm")]
+    fn file_tables(&self, cx: &App) -> Vec<Entity<RowTable>> {
+        self.tables()
+            .into_iter()
+            .filter(|table| {
+                matches!(
+                    table.read(cx).delegate().view().query(),
+                    crate::table::Source::Parquet(_)
+                )
+            })
+            .collect()
+    }
+
+    /// Says a remote file's host's answer in the notice, unless one waits
+    /// on the visitor there (an export's question, a fetch's ask, the
+    /// recovery's): returns whether it was said. "Stopped answering" said
+    /// again keeps its number, so one dismissed stays so.
+    #[cfg(target_family = "wasm")]
+    fn say_host(&mut self, text: String, error: bool, about: About) -> bool {
+        match &mut self.notice {
+            Some(notice)
+                if matches!(
+                    notice.about,
+                    About::StopExport | About::Fetch | About::Down | About::Recovered
+                ) =>
+            {
+                false
+            }
+            Some(notice) if notice.about == About::Unanswered && about == About::Unanswered => {
+                notice.text = text.into();
+                true
+            }
+            _ => {
+                self.notice = Some(Notice::new(text.into(), error, about));
+                true
+            }
+        }
+    }
+
+    /// A remote file's registration again failed: a status trying again
+    /// won't change is said and ends the tries (kept on while something
+    /// else holds the notice, so it's said at a later try); anything else
+    /// says the host stopped answering, with the next try's wait and "Try
+    /// now".
+    #[cfg(target_family = "wasm")]
+    fn host_unanswered(&mut self, error: &seiza_duckdb::EngineError, cx: &mut Context<Self>) {
+        let Some(host) = self.remote.as_ref().map(|remote| remote.address.host()) else {
+            return;
+        };
+        let why = match error {
+            seiza_duckdb::EngineError::Remote(why) => Some(why),
+            _ => None,
+        };
+        match why.and_then(|why| crate::remote::gone(why, &host)) {
+            Some(said) => {
+                if self.say_host(said, true, About::Host) {
+                    self.host_gone = true;
+                    self.reregister_later = None;
+                }
+            }
+            None => {
+                let wait = reregister_window_ms(self.reregistrations);
+                let said = crate::remote::tried_again(why, &host, (wait / 1000.0).round() as u32);
+                self.say_host(said, false, About::Unanswered);
+            }
+        }
+        cx.notify();
+    }
+
+    /// A remote file registered again: its size and `Last-Modified` held
+    /// against its open's. A changed file closes, and nothing reads it
+    /// (true); one whose host gives no date is read as it is, and said;
+    /// the host's silence, said till now, is over.
+    #[cfg(target_family = "wasm")]
+    fn host_answered(&mut self, info: &seiza_duckdb::FileInfo, cx: &mut Context<Self>) -> bool {
+        use crate::remote::Since;
+        let Some(remote) = &self.remote else {
+            return false;
+        };
+        let (Some((size, date)), Some(now)) = (&remote.facts, info.size) else {
+            return false;
+        };
+        let now_date = info
+            .remote
+            .as_ref()
+            .and_then(|facts| facts.modified.as_deref());
+        let said = (remote.address.host(), remote.address.name());
+        match crate::remote::since((*size, date.as_deref()), (now, now_date)) {
+            Since::Changed => {
+                // Its name is the last `-r<n>`, which the close drops.
+                self.recover(crate::recovery::Event::Changed, cx);
+                return true;
+            }
+            Since::Unchecked => {
+                self.say_host(
+                    crate::remote::unchecked(&said.0, &said.1),
+                    false,
+                    About::Host,
+                );
+            }
+            Since::Same => self.clear_notice_about(&[About::Unanswered]),
+        }
+        false
+    }
+
+    /// "Try now", the notice's press while a remote file's host isn't
+    /// answering: registered again at once, its wait passed over. Nothing
+    /// while a try is out, whose wait stands.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn try_now(&mut self, cx: &mut Context<Self>) {
+        if self.reregistering {
+            return;
+        }
+        self.reregistered_at = None;
+        self.reregister_later = None;
+        self.register_again(cx);
     }
 
     /// The panel's rows for the open file: what DuckDB has read of it, and
@@ -3003,7 +3177,20 @@ impl Workbench {
     /// (`docs/DECISIONS.md`, "Scope", 2026-11-29).
     fn notice_view(&self) -> Option<crate::frame::NoticeView> {
         match (&self.load, &self.notice) {
-            (Load::Open { .. }, Some(notice)) => Some(notice.view()),
+            (Load::Open { .. }, Some(notice)) => {
+                #[cfg_attr(
+                    not(target_family = "wasm"),
+                    expect(unused_mut, reason = "only the web build tries again")
+                )]
+                let mut view = notice.view();
+                // "Try now" waits while a try is out: a press then would
+                // do nothing.
+                #[cfg(target_family = "wasm")]
+                {
+                    view.trying = view.try_now && self.reregistering;
+                }
+                Some(view)
+            }
             _ => None,
         }
     }

@@ -732,6 +732,13 @@ pub fn refusal(why: Refused, host: &str, name: &str, phone: bool) -> Line {
                 "Tycho reads only the parts in view, and the host answered with the whole file. {way}"
             ),
         ),
+        Refused::Host(Status(429)) => line(
+            format!("{host} asks Tycho to slow down"),
+            format!(
+                "It answered 429: too many requests from this browser for now. Try again in a minute, or {}",
+                lower_first(way)
+            ),
+        ),
         Refused::Host(Status(status @ 500..=599)) => line(
             format!("{host} answered {status}"),
             format!(
@@ -1034,6 +1041,67 @@ pub fn stopped_answering(host: &str, seconds: u32) -> String {
 }
 
 pub const TRY_NOW: &str = "Try now";
+
+/// The notice while a read that failed is tried again, by what the host
+/// answered: a 429 asks Tycho to slow down (the same wait, the same
+/// [`TRY_NOW`]); anything else is [`stopped_answering`].
+pub fn tried_again(why: Option<&seiza_duckdb::Refusal>, host: &str, seconds: u32) -> String {
+    match why {
+        Some(seiza_duckdb::Refusal::Status(429)) => format!(
+            "{host} asks Tycho to slow down (429). The rows already read stay; Tycho tries again in {seconds} s."
+        ),
+        _ => stopped_answering(host, seconds),
+    }
+}
+
+/// A read that failed, answered with a status that trying again won't
+/// change (a 401 or 403, a 404 or 410): said in the notice, the rows read
+/// kept, and never tried again. None for any other answer, which is tried
+/// again ([`stopped_answering`]).
+pub fn gone(why: &seiza_duckdb::Refusal, host: &str) -> Option<String> {
+    use seiza_duckdb::Refusal::Status;
+    match why {
+        Status(status @ (401 | 403)) => Some(format!(
+            "{host} now answers {status}: the link may have expired, or the file needs a sign-in, which Tycho never sends. The rows already read stay; paste a fresh link to read the rest."
+        )),
+        Status(status @ (404 | 410)) => Some(format!(
+            "{host} now answers {status}: the file is no longer at that address. The rows already read stay; paste its new address to read the rest."
+        )),
+        _ => None,
+    }
+}
+
+/// A remote file registered again, against its open: its size and its
+/// `Last-Modified`, both readable from any origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Since {
+    /// The same size and the same date.
+    Same,
+    /// Another size, or another date: it closes, "Open it as it is now".
+    Changed,
+    /// The same size, but a date missing at the open or now: read again
+    /// as it is, and said ([`unchecked`]).
+    Unchecked,
+}
+
+/// What a remote file's registration again says of it, `opened` and `now`
+/// each its size and its `Last-Modified` as sent.
+pub fn since(opened: (u64, Option<&str>), now: (u64, Option<&str>)) -> Since {
+    match (opened, now) {
+        ((before, _), (after, _)) if before != after => Since::Changed,
+        ((_, Some(before)), (_, Some(after))) if before != after => Since::Changed,
+        ((_, Some(_)), (_, Some(_))) => Since::Same,
+        _ => Since::Unchecked,
+    }
+}
+
+/// A remote file read again whose host gives no date: what Tycho couldn't
+/// check, in the notice.
+pub fn unchecked(host: &str, name: &str) -> String {
+    format!(
+        "{host} gives no date for {name}, so Tycho couldn't check that it hasn't changed, and read it again as it is."
+    )
+}
 
 /// Columns as a step names them: "a", "a and b", "a, b, and c", past three
 /// their count.

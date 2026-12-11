@@ -507,6 +507,13 @@ fn each_refusal_in_its_words() {
         "github.com answered 416"
     );
     assert_eq!(
+        line(Refused::Host(Host::Status(429))),
+        Line {
+            title: "github.com asks Tycho to slow down".into(),
+            detail: "It answered 429: too many requests from this browser for now. Try again in a minute, or download it, then drop it here.".into(),
+        }
+    );
+    assert_eq!(
         line(Refused::Host(Host::TimedOut)).title,
         "github.com didn't answer in 20 s"
     );
@@ -527,6 +534,7 @@ fn each_refusal_in_its_words() {
         Refused::Host(Host::Status(200)),
         Refused::Host(Host::Status(503)),
         Refused::Host(Host::Status(416)),
+        Refused::Host(Host::Status(429)),
         Refused::Host(Host::Unsized),
         Refused::Host(Host::TimedOut),
         Refused::Csv,
@@ -645,6 +653,64 @@ fn a_step_says_its_cost() {
     assert_eq!(
         stopped_answering(host, 20),
         "huggingface.co stopped answering. The rows already read stay; Tycho tries again in 20 s."
+    );
+}
+
+#[test]
+fn a_read_that_fails_later() {
+    use seiza_duckdb::Refusal;
+    let host = "huggingface.co";
+    // Said and never tried again: a sign-in or an expired link, a file gone.
+    assert_eq!(
+        gone(&Refusal::Status(403), host).as_deref(),
+        Some(
+            "huggingface.co now answers 403: the link may have expired, or the file needs a sign-in, which Tycho never sends. The rows already read stay; paste a fresh link to read the rest."
+        )
+    );
+    assert!(gone(&Refusal::Status(401), host).is_some());
+    assert_eq!(
+        gone(&Refusal::Status(404), host).as_deref(),
+        Some(
+            "huggingface.co now answers 404: the file is no longer at that address. The rows already read stay; paste its new address to read the rest."
+        )
+    );
+    assert!(gone(&Refusal::Status(410), host).is_some());
+    // A 429: tried again, in words of its own; the rest, "stopped answering".
+    assert_eq!(
+        tried_again(Some(&Refusal::Status(429)), host, 10),
+        "huggingface.co asks Tycho to slow down (429). The rows already read stay; Tycho tries again in 10 s."
+    );
+    assert_eq!(gone(&Refusal::Status(429), host), None);
+    for other in [None, Some(&Refusal::Network), Some(&Refusal::Status(503))] {
+        assert_eq!(tried_again(other, host, 10), stopped_answering(host, 10));
+    }
+    // Tried again: a host down or slow, a server's error, anything else.
+    for again in [
+        Refusal::Network,
+        Refusal::TimedOut,
+        Refusal::Status(500),
+        Refusal::Status(503),
+        Refusal::Status(416),
+        Refusal::Page(200),
+        Refusal::Unsized,
+    ] {
+        assert_eq!(gone(&again, host), None, "{again:?}");
+    }
+    // The size and the date against the open's.
+    let date = Some("Wed, 10 Dec 2026 08:00:00 GMT");
+    let later = Some("Thu, 11 Dec 2026 08:00:00 GMT");
+    assert_eq!(since((100, date), (100, date)), Since::Same);
+    assert_eq!(since((100, date), (101, date)), Since::Changed);
+    assert_eq!(since((100, date), (100, later)), Since::Changed);
+    // Another size tells, with or without a date.
+    assert_eq!(since((100, None), (101, None)), Since::Changed);
+    // No date at the open, or none now: read again, and said.
+    assert_eq!(since((100, None), (100, None)), Since::Unchecked);
+    assert_eq!(since((100, date), (100, None)), Since::Unchecked);
+    assert_eq!(since((100, None), (100, date)), Since::Unchecked);
+    assert_eq!(
+        unchecked(host, "train.parquet"),
+        "huggingface.co gives no date for train.parquet, so Tycho couldn't check that it hasn't changed, and read it again as it is."
     );
 }
 

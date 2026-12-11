@@ -11,12 +11,13 @@
  * again after a dismiss shows again. Its button, where it has one, opens
  * the Engine tab ("What it holds"), reads a stopped CSV whole, or answers
  * "An export is being written. Stop it?" ("Stop it"; its × drops the step
- * it held: an `undo`, a dropped file), or runs a remote file's step asked
- * before it fetches ("Read 318 MB"; its × stops it).
+ * it held: an `undo`, a dropped file), runs a remote file's step asked
+ * before it fetches ("Read 318 MB"; its × stops it), or asks a remote
+ * file's host that stopped answering again at once ("Try now").
  */
 
 import { useState } from 'react';
-import { exportCalls, fetchAnswer, openEngine } from './core.ts';
+import { exportCalls, fetchAnswer, openEngine, tryNow } from './core.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState } from './state.ts';
 
@@ -50,20 +51,25 @@ export function Notice({ state }: { state: FrameState }) {
             data-notice-button
             // A stopped read's way on is the page's action (`core.ts`);
             // "Stop it" answers the question held before a step that
-            // would stop an export; a fetch's runs its step; any other
-            // button opens the Engine tab.
+            // would stop an export; a fetch's runs its step; "Try now"
+            // asks the host again; any other button opens the Engine tab.
             data-action={notice.button === 'Read the whole file' ? 'read-whole' : undefined}
             data-fetch={notice.fetch ? '' : undefined}
+            data-try-now={notice.try_now ? '' : undefined}
+            // A try is out: a press would do nothing until it lands.
+            disabled={notice.trying}
             onClick={
               notice.button === 'Read the whole file'
                 ? undefined
                 : notice.fetch
                   ? () => fetchAnswer(true)
-                  : notice.button === STOP_IT
+                  : notice.try_now
+                    ? tryNow
+                    : notice.button === STOP_IT
                     ? () => exportCalls.stopAnswer(true)
                     : openEngine
             }
-            className="flex h-[26px] shrink-0 cursor-pointer items-center rounded-md border border-border-strong bg-surface px-2.5 text-[12.5px] text-foreground outline-none hover:bg-surface-active focus-visible:border-accent"
+            className="flex h-[26px] shrink-0 cursor-pointer items-center rounded-md border border-border-strong bg-surface px-2.5 text-[12.5px] text-foreground outline-none hover:bg-surface-active focus-visible:border-accent disabled:cursor-default disabled:opacity-50 disabled:hover:bg-surface"
           >
             {notice.button}
           </button>

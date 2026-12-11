@@ -147,7 +147,9 @@ enum Do {
     Unstarted,
     /// The file is open again as it was.
     Reopened,
-    /// Its bytes aren't those opened.
+    /// Its bytes aren't those opened: found as it opens again, or, with
+    /// no reopening under way, a remote file's by a later read
+    /// ([`Model::moved`]).
     Changed,
     /// It opens with other rows.
     Reshaped,
@@ -1099,6 +1101,7 @@ impl Model {
             Do::ReadAgain => self.recover(crate::recovery::Event::ReadAgain, false),
             Do::Ready => self.started(true),
             Do::Unstarted => self.started(false),
+            Do::Changed if !self.engine.opening => self.moved(),
             Do::Reopened | Do::Changed | Do::Reshaped | Do::Unopened => self.reopened(action),
             Do::Retry => self.retry(),
             Do::Correct => self.correct(),

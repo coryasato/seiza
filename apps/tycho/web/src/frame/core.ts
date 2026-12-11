@@ -31,6 +31,8 @@ export interface App {
   try_again(): void;
   /** "Open it as it is now" for a file from a URL that changed. */
   open_now(): void;
+  /** "Try now", the notice's while a remote file's host isn't answering. */
+  try_now(): void;
   /** A CSV read again with a correction (`crate/src/read.rs`): Stop on
    *  its haze, which keeps the rows read so far, and the notice's "Read
    *  the whole file" after it. */
@@ -726,6 +728,12 @@ export const exportCalls = {
  *  (`crate/src/workbench/remoting.rs`): its press reads, its × stops it. */
 export function fetchAnswer(read: boolean): void {
   call((app) => app.fetch_answer(read));
+}
+
+/** "Try now": a remote file's host that stopped answering, asked again
+ *  at once (`crate/src/workbench.rs`, `register_again`). */
+export function tryNow(): void {
+  call((app) => app.try_now());
 }
 
 /** A task asking before it fetches of a remote file, allowed from its

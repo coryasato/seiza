@@ -846,6 +846,11 @@ pub struct NoticeView {
     /// It asks before a remote file's step fetches past the line: its
     /// button is `App.fetch_answer(true)`, its × `fetch_answer(false)`.
     pub fetch: bool,
+    /// A remote file's host stopped answering, and is tried again by
+    /// itself: its button, "Try now", is `App.try_now()`.
+    pub try_now: bool,
+    /// A try is out: "Try now" is drawn disabled until it lands.
+    pub trying: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2017,6 +2022,13 @@ mod web {
     #[wasm_bindgen]
     pub fn stop_read() {
         send(on_workbench(|workbench, _, cx| workbench.stop_reading(cx)));
+    }
+
+    /// "Try now", the notice's button while a remote file's host isn't
+    /// answering: the file registered again at once.
+    #[wasm_bindgen]
+    pub fn try_now() {
+        send(on_workbench(|workbench, _window, cx| workbench.try_now(cx)));
     }
 
     /// "Read the whole file", the notice's button after a stopped read.

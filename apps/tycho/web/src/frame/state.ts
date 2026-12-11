@@ -543,6 +543,11 @@ export interface FrameState {
     /** It asks before a remote file's step fetches past the line: its
      *  button is `App.fetch_answer(true)`, its × `fetch_answer(false)`. */
     fetch: boolean;
+    /** A remote file's host stopped answering, tried again by itself: its
+     *  button, "Try now", is `App.try_now()`. */
+    try_now: boolean;
+    /** A try is out: "Try now" is disabled until it lands. */
+    trying: boolean;
   } | null;
   /** The perf panel is open (on the canvas, under the first screen). */
   panel: boolean;

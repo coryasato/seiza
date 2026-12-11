@@ -16,6 +16,10 @@
 //! - **Opens the file again** as it was ([`Do::Reopened`]), with other
 //!   bytes ([`Do::Changed`]), with other rows ([`Do::Reshaped`]), or not
 //!   at all ([`Do::Unopened`]).
+//! - **Finds the open file changed on its host** ([`Do::Changed`] with no
+//!   reopening under way: a remote
+//!   file's later read, with the engine up and the recovery Running): the
+//!   file closes, its views' tables dropped on the engine.
 //! - **Reads the file again with a correction** ([`Do::Correct`], with
 //!   the file open and the recovery Running, or replacing a correction's
 //!   read): every view's tables are dropped on the engine, which is up,
@@ -71,7 +75,8 @@
 //!    Closed, and a rebuild refused is not asked again with no press.
 //! 10. **The rows' own invariants hold throughout** ([`Model::check`]).
 //! 11. **A changed file is never rebuilt over:** it closes, and no view
-//!     is restored.
+//!     is restored; one found changed while open closes with no view
+//!     left open.
 //! 12. **No step reaches a view's machine while it is down.**
 //! 13. **Every stop is said:** by the state while it mends, by the notice
 //!     after or the first screen's line, and by the log's mark.
@@ -180,10 +185,11 @@ const STATES: [&str; 8] = [
     "rereading",
 ];
 
-const WHYS: [&str; 6] = [
+const WHYS: [&str; 7] = [
     "twice",
     "first read",
     "changed",
+    "changed open",
     "unopened",
     "unstarted",
     "stopped",
@@ -218,7 +224,7 @@ pub(super) struct Reached {
     /// The notice after: "DuckDB … was started again".
     said_after: u64,
     /// The file closed, by why ([`WHYS`]).
-    closed: [u64; 6],
+    closed: [u64; 7],
     afresh: u64,
     /// A task queued again for a view shown.
     pub(super) requeued: u64,
@@ -456,9 +462,10 @@ impl Model {
                 Why::Twice => 0,
                 Why::FirstRead => 1,
                 Why::Changed => 2,
-                Why::Unopened(_) => 3,
-                Why::Unstarted => 4,
-                Why::Stopped => 5,
+                Why::ChangedOpen => 3,
+                Why::Unopened(_) => 4,
+                Why::Unstarted => 5,
+                Why::Stopped => 6,
             };
             self.tally.reached.closed[at] += 1;
         }
@@ -640,6 +647,19 @@ impl Model {
             _ => recovery::Event::Unopened("it can't be read".into()),
         };
         self.recover(event, false);
+    }
+
+    /// A later read finds the remote file changed on its host: only with
+    /// the file open, the recovery Running, and the engine answering, as
+    /// the holder sends it (`Workbench::register_again`).
+    pub(super) fn moved(&mut self) {
+        let finds = self.file == FileIs::Open
+            && *self.recovery.state() == State::Running
+            && self.engine.up == Up::Ready
+            && self.engine.answers();
+        if finds {
+            self.recover(recovery::Event::Changed, false);
+        }
     }
 
     /// The visitor corrects how the file is read: refused, as a step is,
@@ -838,6 +858,10 @@ impl Model {
                     "a changed file is rebuilt over: {after:?}"
                 );
             }
+            recovery::Event::Changed if *before == State::Running => assert!(
+                *after == State::Closed(Why::ChangedOpen) && !views_open,
+                "a file changed while open is read on: {after:?}"
+            ),
             _ => {}
         }
         // From Closed, nothing opens the file again but the visitor.

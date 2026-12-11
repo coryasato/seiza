@@ -530,6 +530,26 @@ fn case_10_a_file_changed_on_disk_closes_and_is_never_rebuilt_over() {
     }
 }
 
+#[test]
+fn a_remote_file_changed_while_open_closes_with_duckdb_up() {
+    // Found as a read that failed registers it again: nothing stopped, so
+    // nothing is lost, marked, or started; the close is the visitor's
+    // own close's, and "Open it as it is now" another open.
+    let mut bench = Bench::new(vec![filtered()]);
+    assert_eq!(
+        bench.send(recovery::Event::Changed),
+        [recovery::Effect::Close {
+            why: Why::ChangedOpen
+        }]
+    );
+    assert_eq!(bench.closed(), Some(&Why::ChangedOpen));
+    assert!(!Why::ChangedOpen.engine_down());
+    assert!(bench.send(recovery::Event::Retry).is_empty());
+    assert!(bench.send(recovery::Event::Ready).is_empty());
+    bench.send(recovery::Event::Replaced);
+    assert_eq!(*bench.recovery.state(), State::Running);
+}
+
 // The cells decided at the design session.
 
 #[test]
@@ -1093,7 +1113,6 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
                 E::ReadAgain,
                 E::Ready,
                 E::Opened(shape(100)),
-                E::Changed,
                 E::Unopened(FULL.into()),
                 E::Settled,
                 E::Replaced,
@@ -1189,7 +1208,24 @@ fn every_other_cell_of_the_recoverys_table_is_nothing() {
         ),
         (
             State::Closed(Why::Changed),
-            vec![correct, E::ReadAgain, E::Ready, E::Settled, E::Retry],
+            vec![
+                correct.clone(),
+                E::ReadAgain,
+                E::Ready,
+                E::Settled,
+                E::Retry,
+            ],
+        ),
+        (
+            State::Closed(Why::ChangedOpen),
+            vec![
+                correct,
+                E::ReadAgain,
+                E::Ready,
+                E::Changed,
+                E::Settled,
+                E::Retry,
+            ],
         ),
     ];
     for (state, events) in cells {

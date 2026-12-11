@@ -158,6 +158,14 @@ pub(super) struct ReadAsked {
     pub(super) ask: u32,
 }
 
+/// A Parquet file registered again: its summary, its read counter, and a
+/// URL's size and `Last-Modified` as its host now answers.
+type Reopened = (
+    crate::dataset::FileSummary,
+    Option<seiza_duckdb::ReadCounter>,
+    Option<(u64, Option<String>)>,
+);
+
 /// The file that closed with the engine, for the first screen's line.
 struct Closed {
     name: SharedString,
@@ -195,6 +203,9 @@ pub(super) struct Recovering {
     news_begun: bool,
     /// Counts the file's reopenings: each registers under a new name.
     reopens: u64,
+    /// A remote file registered again whose host gives no date: what the
+    /// notice says after "started again" (`remote::unchecked`).
+    unchecked: Option<String>,
     closed: Option<Closed>,
     /// Wakes the page while the running task goes unanswered, so the
     /// Engine tab's line counts on.
@@ -434,6 +445,7 @@ impl Workbench {
         self.recovering.closed = None;
         self.recovering.stopped = None;
         self.recovering.correcting = None;
+        self.recovering.unchecked = None;
         self.recover(recovery::Event::Replaced, cx);
     }
 
@@ -881,6 +893,10 @@ impl Workbench {
         if let Some(exports) = self.exports_stopped_words() {
             text = format!("{text} {exports}");
         }
+        // A remote file whose host gives no date, read again as it is.
+        if let Some(unchecked) = self.recovering.unchecked.take() {
+            text = format!("{text} {unchecked}");
+        }
         self.notice = Some(Notice::new(text.into(), false, About::Recovered));
         self.recovering.stopped = None;
     }
@@ -934,7 +950,8 @@ impl Workbench {
                             opened.summary,
                             kept.sample,
                         );
-                        (summary, opened.counter)
+                        let facts = opened.remote.map(|(size, facts)| (size, facts.modified));
+                        (summary, opened.counter, facts)
                     });
                     let _ = this.update(cx, |this, cx| {
                         this.parquet_reopened(name, kept_source, opened, cx);
@@ -954,20 +971,14 @@ impl Workbench {
         &mut self,
         name: String,
         source: FileSource,
-        opened: Result<
-            (
-                crate::dataset::FileSummary,
-                Option<seiza_duckdb::ReadCounter>,
-            ),
-            crate::dataset::Unopened,
-        >,
+        opened: Result<Reopened, crate::dataset::Unopened>,
         cx: &mut Context<Self>,
     ) {
         use crate::dataset::Unopened;
 
         // Landed: nothing of it to give up.
         self.recovering.reopening_url = None;
-        let (summary, counter) = match opened {
+        let (summary, counter, facts) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 if !self.engine_went_down(cx) {
@@ -981,6 +992,27 @@ impl Workbench {
                 return;
             }
         };
+        // A remote file's size and date against its open's: one changed
+        // on its host is never built over, and one whose host gives no
+        // date is read as it is, and said.
+        let opened_facts = self.remote.as_ref().and_then(|remote| {
+            let (host, name) = (remote.address.host(), remote.address.name());
+            Some((remote.facts.clone()?, host, name))
+        });
+        if let (Some(((size, date), host, file)), Some((now_size, now_date))) =
+            (opened_facts, facts)
+        {
+            match crate::remote::since((size, date.as_deref()), (now_size, now_date.as_deref())) {
+                crate::remote::Since::Changed => {
+                    drop(cx.global::<Engine>().drop_file(&name));
+                    return self.recover(recovery::Event::Changed, cx);
+                }
+                crate::remote::Since::Unchecked => {
+                    self.recovering.unchecked = Some(crate::remote::unchecked(&host, &file));
+                }
+                crate::remote::Since::Same => {}
+            }
+        }
         for table in self.tables() {
             table.update(cx, |table, _| {
                 if let crate::table::Source::Parquet(parquet) = table.delegate_mut().query_mut() {
@@ -996,6 +1028,9 @@ impl Workbench {
         self.reregistered_at = None;
         self.reregistrations = 0;
         self.reregister_later = None;
+        self.reregistering = false;
+        self.reregister_epoch = self.reregister_epoch.wrapping_add(1);
+        self.host_gone = false;
         let opened = shape(summary.rows, &summary.columns);
         self.recover(recovery::Event::Opened(opened), cx);
     }
@@ -1566,7 +1601,7 @@ impl Workbench {
     }
 
     /// Every view's table, shown or parked.
-    fn tables(&self) -> Vec<Entity<crate::table::RowTable>> {
+    pub(super) fn tables(&self) -> Vec<Entity<crate::table::RowTable>> {
         let Some(views) = self.views() else {
             return Vec::new();
         };
@@ -1691,7 +1726,10 @@ impl Workbench {
 
     /// The first screen's offer of a file closed as changed on disk.
     pub(super) fn reopen_offer(&self) -> Option<&'static str> {
-        if !matches!(self.recovering.state(), State::Closed(Why::Changed)) {
+        if !matches!(
+            self.recovering.state(),
+            State::Closed(Why::Changed | Why::ChangedOpen)
+        ) {
             return None;
         }
         let kept = self.recovering.kept.as_ref()?;
@@ -1915,7 +1953,7 @@ impl Workbench {
         };
         Some(crate::frame::Line {
             text,
-            error: *why != Why::Changed,
+            error: !matches!(why, Why::Changed | Why::ChangedOpen),
         })
     }
 

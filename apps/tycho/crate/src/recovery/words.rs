@@ -350,6 +350,10 @@ pub fn closed(why: &Why, file: &str, read: Option<u8>) -> Option<String> {
             "DuckDB stopped, and {file} has changed since it was opened, so its views weren't \
              built again over it."
         ),
+        Why::ChangedOpen => format!(
+            "{file} has changed since it was opened, so Tycho closed it rather than read its new \
+             bytes under the rows it had."
+        ),
         Why::Unopened(why) => format!(
             "DuckDB stopped, and {file} couldn't be opened again: {}. Its views closed with it.",
             why.trim_end_matches('.')
@@ -488,6 +492,11 @@ mod tests {
             closed(&Why::Changed, "a.csv", None).unwrap(),
             "DuckDB stopped, and a.csv has changed since it was opened, so its views weren't \
              built again over it."
+        );
+        assert_eq!(
+            closed(&Why::ChangedOpen, "gcat.parquet", None).unwrap(),
+            "gcat.parquet has changed since it was opened, so Tycho closed it rather than read \
+             its new bytes under the rows it had."
         );
         assert!(closed(&Why::Stopped, "a.csv", None).is_none());
     }
