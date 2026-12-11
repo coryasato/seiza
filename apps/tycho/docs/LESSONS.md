@@ -1285,3 +1285,13 @@ No results note: Tycho records no measurements. Evidence under A3 in `PLAN.md` u
 - **Chromium's network emulation doesn't reach DuckDB's worker,** so the throttle is the harness's proxy in front of the file's host; the measured times came out as requests × its latency plus bytes at its rate, to within a tenth.
 - **A step's "at rest" has to be counted from the press,** not from the last query: the app hadn't sent its first query when the first version looked, and a sort's cost landed in the next step's row.
 
+
+## M28 part A, its third session: the switch, and what's left open decided (2026-12-10)
+
+Tycho records no measurements. Evidence under `PLAN.md`'s A4 to A7; the one timing is in A4 and its decision.
+
+- **The spec's first question had the wrong frame, and the owner's objection found the right one.** A4 priced a route against one loosened page, and three sessions' proposals took the route as given. The owner's question was about storage (a path shares the origin's, a policy can't part it), and the answer that held was neither: one page, strict until the visitor allows otherwise. The first forms and sixteen boards were drawn for the route and redrawn. A question that begins "a route of its own, or" should have asked first what the route was protecting.
+- **A list of allowed hosts fails on the host the feature is for.** Hugging Face's `resolve` address redirects to another host (`us.aws.cdn.hf.co` for two public files, by `curl`), a policy checks a redirect's target, and a page can't learn where it was sent. A1 had read one file's redirect as "to its own origin"; one file isn't a host's behavior.
+- **`SameSite=Strict` covers a link on a website, not a link in an app.** A browser sends the cookie with a navigation that has no site behind it (a typed address, a bookmark, a link clicked in mail or chat), so "a followed link arrives strict" was true of half the links. Found while writing the plan, after the owner had been told otherwise; a fresh load with an address asks once whatever the state.
+- **"An unsized file" was a state the probe made, not the host.** The worker sizes every file by a request whose answer any page can read; the page asked a different question and got no size. Asking the worker's question removes the state from the facts, the limits, and every cost line.
+- **A safelisted header decided a design:** `Last-Modified` and `Content-Length` are readable from any origin and `ETag` isn't, so a changed remote file is noticed by the first two.
