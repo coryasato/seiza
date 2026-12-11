@@ -56,6 +56,8 @@ pub enum Origin {
     /// Tycho's own: DuckDB stopped and was started again. No step, and
     /// nothing a visitor did.
     Tycho,
+    /// A link that named a file from a URL, after the visitor's press.
+    Link,
 }
 
 impl Origin {
@@ -65,6 +67,7 @@ impl Origin {
             "drop" => Self::Drop,
             "pick" => Self::Pick,
             "sample" => Self::Sample,
+            "link" => Self::Link,
             "pasted" => Self::Pasted,
             "click" => Self::Click,
             _ => Self::Typed,

@@ -13,6 +13,14 @@ import { type CellRows, type Completion, getState, type GroupWords, type PeriodW
 export interface App {
   open_file(file: File, at: number, more: number, from: 'drop' | 'pick'): void;
   open_sample(at: number): void;
+  /** A file from a URL, its address as the page's own carries it after
+   *  its `#`, once the visitor has pressed: asked about on the strict page,
+   *  opened on the remote one (`crate/src/remote.rs`). */
+  open_url(fragment: string, at: number): void;
+  /** Cancel while a file from a URL opens. */
+  cancel_open(): void;
+  /** The ask's "Not now". */
+  ask_dismiss(): void;
   retry_engine(): void;
   /** When DuckDB stops (`crate/src/recovery.rs`): the Engine tab's
    *  "Restart DuckDB", the offer's "Read it again" and "Close the file",
@@ -235,6 +243,10 @@ export function connectApp(given: App): void {
  *  (through `bar.tsx`) where there's no document. */
 const root = (): HTMLElement => document.documentElement;
 export const isDark = (): boolean => root().dataset.theme === 'dark';
+/** The page was served in its remote state, where a file from a URL opens:
+ *  the server marks the page (`data-remote` on the root), since the page
+ *  can't read the switch's cookie. */
+export const isRemote = (): boolean => root().hasAttribute('data-remote');
 
 /** The file dialog's input. It stays in the page: Safari fires `change`
  *  only for inputs in the document. `accept` is a hint for the dialog's
@@ -311,6 +323,8 @@ const ACTIONS: Record<string, () => void> = {
   'restart-engine': () => call((app) => app.restart_engine()),
   'try-again': () => call((app) => app.try_again()),
   'open-now': () => call((app) => app.open_now()),
+  'cancel-open': () => call((app) => app.cancel_open()),
+  'ask-dismiss': () => call((app) => app.ask_dismiss()),
   'stop-read': () => call((app) => app.stop_read()),
   'read-whole': () => call((app) => app.read_whole()),
   log: () => setLogOpen(!logOpen),

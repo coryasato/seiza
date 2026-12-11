@@ -40,9 +40,17 @@ const CREDIT_KEY: &str = "tycho.credit";
 const FETCHED_KEY: &str = "tycho.fetched";
 
 impl FileSummary {
-    /// A Parquet file's summary, shown as `name`, with its credit.
-    pub fn parquet(name: &str, summary: ParquetSummary) -> Self {
-        let credit = credit(summary.metadata(CREDIT_KEY), summary.metadata(FETCHED_KEY));
+    /// A Parquet file's summary, shown as `name`, with its credit where it
+    /// is Tycho's `sample`: a credit in any other file's metadata is the
+    /// file's own claim, which Tycho never shows as its own
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-10, "Where the rows come
+    /// from, said").
+    pub fn parquet(name: &str, summary: ParquetSummary, sample: bool) -> Self {
+        let credit = shown_credit(
+            summary.metadata(CREDIT_KEY),
+            summary.metadata(FETCHED_KEY),
+            sample,
+        );
         Self {
             name: name.to_owned(),
             bytes: summary.bytes,
@@ -54,6 +62,12 @@ impl FileSummary {
     }
 }
 
+/// The credit line [`FileSummary::parquet`] shows of a file's metadata:
+/// Tycho's `sample`'s alone.
+fn shown_credit(given: Option<&str>, fetched: Option<&str>, sample: bool) -> Option<String> {
+    sample.then(|| credit(given, fetched)).flatten()
+}
+
 /// The credit line: the data's credit, and when it was fetched if known.
 fn credit(credit: Option<&str>, fetched: Option<&str>) -> Option<String> {
     credit.map(|credit| match fetched {
@@ -62,9 +76,35 @@ fn credit(credit: Option<&str>, fetched: Option<&str>) -> Option<String> {
     })
 }
 
-/// Registers `source` under the SQL name `name` and reads its summary, shown
-/// as `display_name` ([`seiza_duckdb::tall_table::open_parquet`]). Each query's id
-/// goes to `sent` as it's sent. Also returns the file's live read counter.
+/// A Parquet file registered and its summary read ([`open`]).
+#[cfg(target_family = "wasm")]
+pub struct Opened {
+    pub summary: ParquetSummary,
+    pub counter: Option<seiza_duckdb::ReadCounter>,
+    /// A URL's size and facts, as registering it read them.
+    pub remote: Option<(u64, seiza_duckdb::RemoteFacts)>,
+}
+
+/// Why [`open`] didn't open the file.
+#[cfg(target_family = "wasm")]
+#[derive(Debug)]
+pub enum Unopened {
+    /// The engine's answer: a URL's host refused (`EngineError::Remote`),
+    /// DuckDB couldn't read the file, the engine stopped, or the open was
+    /// given up (`Cancelled`).
+    Engine(seiza_duckdb::EngineError),
+    /// A URL's two ends say it isn't a Parquet file Tycho reads.
+    Told(crate::remote::Refused),
+    /// A URL's file is past the limit (`crate::limits`), in its words.
+    TooLarge(String),
+}
+
+/// Registers `source` under the SQL name `name` and reads its summary
+/// (shown as `display_name`; [`FileSummary::parquet`] makes it the frame's).
+/// A URL's two ends and its size are read before DuckDB is asked anything
+/// of it: a file they refuse is dropped from the engine, and so is a URL's
+/// that fails after it's registered, so nothing of it stays. Each query's
+/// id goes to `sent` as it's sent.
 #[cfg(target_family = "wasm")]
 pub async fn open(
     engine: &seiza_duckdb::Engine,
@@ -72,16 +112,51 @@ pub async fn open(
     display_name: &str,
     source: seiza_duckdb::FileSource,
     sent: impl Fn(seiza_duckdb::RequestId),
-) -> Result<(FileSummary, Option<seiza_duckdb::ReadCounter>), seiza_duckdb::EngineError> {
-    let (summary, counter) = seiza_duckdb::tall_table::open_parquet(
-        engine,
-        name,
-        source,
-        &[CREDIT_KEY, FETCHED_KEY],
-        sent,
-    )
-    .await?;
-    Ok((FileSummary::parquet(display_name, summary), counter))
+) -> Result<Opened, Unopened> {
+    use seiza_duckdb::FileSource;
+
+    let url = matches!(source, FileSource::Url(_) | FileSource::Remote(_));
+    // Independent: the extension's download overlaps the registration.
+    let parquet = engine.load_parquet();
+    let info = engine.register_file(name, source);
+    let (info, parquet) = (info.await, parquet.await);
+    let opened = async {
+        let info = info.map_err(Unopened::Engine)?;
+        let remote = match &info.remote {
+            Some(facts) => {
+                let size = info.size.unwrap_or(0);
+                crate::remote::told(display_name, size, &facts.head, &facts.tail)
+                    .map_err(Unopened::Told)?;
+                if let Some(words) = crate::limits::too_large(display_name, size, false) {
+                    return Err(Unopened::TooLarge(words));
+                }
+                Some((size, facts.clone()))
+            }
+            None => None,
+        };
+        parquet.map_err(Unopened::Engine)?;
+        let summary = seiza_duckdb::tall_table::read_parquet_summary(
+            engine,
+            name,
+            info.size,
+            &[CREDIT_KEY, FETCHED_KEY],
+            sent,
+        )
+        .await
+        .map_err(Unopened::Engine)?;
+        Ok(Opened {
+            summary,
+            counter: info.bytes_read.clone(),
+            remote,
+        })
+    }
+    .await;
+    if opened.is_err() && url {
+        // A refused or unreadable URL leaves no name behind; while the
+        // engine is down this fails as any call does, with nothing to drop.
+        let _ = engine.drop_file(name).await;
+    }
+    opened
 }
 
 /// `1567523` → `1,567,523`.
@@ -133,6 +208,18 @@ mod tests {
             Some("Data: ESA.")
         );
         assert_eq!(credit(None, Some("2026-09-24")), None);
+    }
+
+    /// A credit in a file's own metadata is shown for the sample alone: a
+    /// dropped or remote file that writes Tycho's keys is shown none.
+    #[test]
+    fn credit_for_the_sample_alone() {
+        let (credit, fetched) = (Some("Data: someone"), Some("2026-12-10"));
+        assert_eq!(
+            shown_credit(credit, fetched, true).as_deref(),
+            Some("Data: someone, fetched 2026-12-10.")
+        );
+        assert_eq!(shown_credit(credit, fetched, false), None);
     }
 
     #[test]

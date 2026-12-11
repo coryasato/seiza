@@ -1199,24 +1199,26 @@ fn columns(
 }
 
 /// The bar's answer before the grammar's: an address, or anything with no
-/// file open (the page's state is strict until the open from a URL tells
-/// it). As the line is typed, the first box's line and an address not yet
+/// file open, on the page as it was served. As the line is typed, the first box's line and an address not yet
 /// whole (`https://`) are plain answers, and only an address refused for
 /// what it holds (`http://`, a password) is a fault; Enter says each
 /// refused address as a fault (`Workbench::run_command`). None: the
 /// grammar's to read.
 fn box_preview(text: &str, catalog: Option<&Catalog>) -> Option<Preview> {
     use crate::remote::{Answer, NotTaken, answer};
-    match answer(text, catalog.is_some(), false) {
+    match answer(text, catalog.is_some(), crate::remote::served_remote()) {
         Answer::Grammar => None,
         Answer::Refused { words, address } => Some(Preview::say(
             "refused",
             words,
             matches!(address, Some(NotTaken::Insecure | NotTaken::Credentials)),
         )),
-        Answer::Ask(_) | Answer::Open(_) => {
-            Some(Preview::say("later", super::plan::URL_LATER, false))
-        }
+        Answer::Ask(_) => Some(Preview::say("later", crate::remote::ASK_LATER, false)),
+        Answer::Open(address) => Some(Preview::say(
+            "url",
+            crate::remote::enter_opens(&address),
+            false,
+        )),
     }
 }
 
@@ -2051,14 +2053,23 @@ mod tests {
         assert_eq!(preview.text.as_deref(), Some(crate::remote::FIRST_BOX));
         assert!(!preview.error);
         // An address not yet whole is an answer while typed; one refused
-        // for what it holds, a fault; a whole one, said not built yet.
+        // for what it holds, a fault; a whole one, asked about on the
+        // strict page and opened on the remote one.
         let half = at_end("https://").preview;
         assert_eq!((half.kind, half.error), ("refused", false));
         let insecure = at_end("http://example.com/a.parquet").preview;
         assert_eq!((insecure.kind, insecure.error), ("refused", true));
         let whole = at_end("https://example.com/a.parquet").preview;
         assert_eq!(whole.kind, "later");
-        assert_eq!(whole.text.as_deref(), Some(plan::URL_LATER));
+        assert_eq!(whole.text.as_deref(), Some(crate::remote::ASK_LATER));
+        crate::remote::set_served_remote(true);
+        let opens = complete("https://example.com/a.parquet?token=x", 37, None).preview;
+        crate::remote::set_served_remote(false);
+        assert_eq!(opens.kind, "url");
+        assert_eq!(
+            opens.text.as_deref(),
+            Some("Enter opens a.parquet from example.com.")
+        );
     }
 
     #[test]

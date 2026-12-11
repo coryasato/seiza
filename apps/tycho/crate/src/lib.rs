@@ -50,7 +50,9 @@ pub const TITLE: &str = "Tycho";
 /// call, which the post-paint callback makes. `sample_url` is the sample's
 /// hashed asset ([`dataset::sample`]), fetched only when its row is pressed.
 /// `frame` is the page's frame, which [`frame::publish`] keeps up to date;
-/// `dark`, the theme the page shows.
+/// `dark`, the theme the page shows; `remote`, the page was served in its
+/// remote state (the Worker's mark), where a file from a URL opens
+/// ([`remote::served_remote`]).
 #[cfg(target_family = "wasm")]
 #[wasm_bindgen]
 pub fn start(
@@ -59,9 +61,11 @@ pub fn start(
     sample_url: String,
     frame: frame::Frame,
     dark: bool,
+    remote: bool,
 ) {
     use gpui_kit::AppContext as _;
 
+    remote::set_served_remote(remote);
     frame::set_sink(frame);
     seiza::Bootstrap::new(TITLE, ui_font)
         .assets(table::icons::Icons)

@@ -1316,3 +1316,11 @@ Tycho records no measurements. Evidence under `PLAN.md`'s C1 to C4; the parser's
 - **A host is a host or a number, never a prefix.** Loopback read as "starts with `127.` and has four labels" took `127.evil.example.com` over `http://`; the code review found it. The same test the IPv4 refusal uses (four decimals) is the only one that reads like a browser.
 - **The repo's term check reads percent-escapes as milestone IDs** (`%C3`, `%E2` are `[A-G]\d`): a test of encoded text spells its expectations in lower case.
 
+
+## M28 part D, D1: the open in the workbench (2026-12-10)
+
+Tycho records no measurements. Evidence under `PLAN.md`'s D1.
+
+- **Part D was three sessions, not one.** Its spec was written as one part, and read against the code it was an open, eight features' asks, and the recovery's machine. Splitting at the start, as Part A was, kept each check whole; a part's size is worth reading against the code it touches before the session starts, not only against its spec.
+- **Telling a remote file by its ends before DuckDB reads it needed the engine's one call cut in two.** `open_parquet` registered and read the footer in one future, so nothing could look between them; the cut (`read_parquet_summary`) is the whole change to the engine, the observatory's path unchanged.
+- **A Playwright route on the page broke DuckDB's cross-origin reads, in Chromium (the one browser tried).** Marking the page remote by rewriting its HTML through `page.route` made every request of the engine's probe throw, the host asked nothing, though a plain `fetch` from the same page reached it. An init script that marks the root as it's parsed worked in three browsers. A check of a remote file never routes the page it reads from.

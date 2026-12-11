@@ -181,6 +181,10 @@ pub(super) struct Recovering {
     retry_due: bool,
     stopped: Option<Stopped>,
     reopening: Option<Task<()>>,
+    /// A file from a URL being registered again by `reopening`: its way to
+    /// give the open up and its name, dropped if the reopen is stopped (the
+    /// registration may land after its task is gone).
+    reopening_url: Option<(seiza_duckdb::GiveUp, String)>,
     reading: Option<Reading>,
     /// The correction whose read is under way, or was when DuckDB stopped.
     correcting: Option<Correcting>,
@@ -423,6 +427,9 @@ impl Workbench {
     /// one was offered or under way, is given up.
     pub(super) fn replace_current(&mut self, cx: &mut Context<Self>) {
         self.close_current(cx);
+        // A file from a URL's address goes with it (an open of the same
+        // source took it before, and gives it back after).
+        self.remote = None;
         self.recovering.kept = None;
         self.recovering.closed = None;
         self.recovering.stopped = None;
@@ -890,6 +897,18 @@ impl Workbench {
         let open = self.recovering.next_open();
         let file_open = self.file_open;
         let reopens = self.recovering.reopens;
+        // A URL's registration can be given up, and is if the reopen is
+        // stopped (`stop_reopening`).
+        let mut kept = kept;
+        if let Handle::Parquet(source) = &mut kept.handle {
+            *source = super::giving_up(source.clone());
+            if let FileSource::Remote(remote) = &*source
+                && let Some(give_up) = &remote.give_up
+            {
+                let name = crate::engine::path(&format!("file-{file_open}-s{reopens}.parquet"));
+                self.recovering.reopening_url = Some((give_up.clone(), name));
+            }
+        }
         self.recovering.reopening = Some(cx.spawn(async move |this, cx| {
             // The bytes first: a file rewritten since is never built over.
             if let (Some(before), Some(file)) = (kept.fingerprint, kept.file()) {
@@ -904,10 +923,17 @@ impl Workbench {
             match kept.handle {
                 Handle::Parquet(source) => {
                     let name = crate::engine::path(&format!("file-{file_open}-s{reopens}.parquet"));
-                    let kept_source = source.clone();
+                    let kept_source = super::lasting(&source);
                     let sent = crate::dataset::open(&engine, &name, &kept.name, source, |_| {});
                     crate::targets::gate("open-file:sent");
-                    let opened = sent.await;
+                    let opened = sent.await.map(|opened| {
+                        let summary = crate::dataset::FileSummary::parquet(
+                            &kept.name,
+                            opened.summary,
+                            kept.sample,
+                        );
+                        (summary, opened.counter)
+                    });
                     let _ = this.update(cx, |this, cx| {
                         this.parquet_reopened(name, kept_source, opened, cx);
                     });
@@ -931,15 +957,24 @@ impl Workbench {
                 crate::dataset::FileSummary,
                 Option<seiza_duckdb::ReadCounter>,
             ),
-            seiza_duckdb::EngineError,
+            crate::dataset::Unopened,
         >,
         cx: &mut Context<Self>,
     ) {
+        use crate::dataset::Unopened;
+
+        // Landed: nothing of it to give up.
+        self.recovering.reopening_url = None;
         let (summary, counter) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 if !self.engine_went_down(cx) {
-                    self.recover(recovery::Event::Unopened(error.to_string()), cx);
+                    let why = match error {
+                        Unopened::Engine(error) => error.to_string(),
+                        Unopened::Told(_) => "it isn't the Parquet file it was".to_owned(),
+                        Unopened::TooLarge(words) => words,
+                    };
+                    self.recover(recovery::Event::Unopened(why), cx);
                 }
                 return;
             }
@@ -1908,6 +1943,10 @@ impl Workbench {
     /// CSV's read, whose tables go once its query answers.
     pub(super) fn stop_reopening(&mut self, engine: &Engine) {
         self.recovering.reopening = None;
+        if let Some((give_up, name)) = self.recovering.reopening_url.take() {
+            give_up.now();
+            drop(engine.drop_file(&name));
+        }
         if let Some(reading) = self.recovering.reading.take() {
             reading.stop.stop(engine);
             drop(engine.query(&crate::csv::drop_sql(reading.open)).1);

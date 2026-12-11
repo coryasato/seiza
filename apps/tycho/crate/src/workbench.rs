@@ -213,6 +213,11 @@ enum Load {
         sent: std::rc::Rc<std::cell::RefCell<Vec<seiza_duckdb::RequestId>>>,
         #[cfg(target_family = "wasm")]
         csv: Option<crate::csv::Stop>,
+        /// A URL's open sent to the engine: its way to give the open up,
+        /// and the SQL name it registers under, dropped if it's replaced
+        /// (the registration may land after it's given up).
+        #[cfg(target_family = "wasm")]
+        url: Option<(seiza_duckdb::GiveUp, String)>,
     },
     Open {
         summary: Box<FileSummary>,
@@ -232,7 +237,56 @@ enum Load {
     Failed {
         name: SharedString,
         message: SharedString,
+        /// A file from a URL refused: the first screen's alert, its
+        /// heading and its line wide and at a phone (URL 12 and 15).
+        refused: Option<crate::frame::RefusedView>,
     },
+}
+
+/// The file from a URL being opened or open: its address, kept from the
+/// visitor's ask until another file replaces it, and what its open read of
+/// its host, compared when a later read fails.
+#[cfg(target_family = "wasm")]
+#[derive(Debug, Clone)]
+struct RemoteFile {
+    address: crate::remote::Address,
+    /// Its size and `Last-Modified` at the open, once registered.
+    facts: Option<(u64, Option<String>)>,
+}
+
+/// `source` for an open of its own: a URL's with a way to give it up (a
+/// kept one has none: [`lasting`]), so Cancel, a replace, or a stop always
+/// reaches its registration.
+#[cfg(target_family = "wasm")]
+fn giving_up(source: seiza_duckdb::FileSource) -> seiza_duckdb::FileSource {
+    use seiza_duckdb::{FileSource, GiveUp, Remote};
+    match source {
+        FileSource::Remote(Remote {
+            url,
+            wait_ms,
+            give_up: None,
+        }) => FileSource::Remote(Remote {
+            url,
+            wait_ms,
+            give_up: GiveUp::new(),
+        }),
+        other => other,
+    }
+}
+
+/// `source` as it is kept to be registered again: a URL's without its
+/// way to give up, which belonged to the open that's over.
+#[cfg(target_family = "wasm")]
+fn lasting(source: &seiza_duckdb::FileSource) -> seiza_duckdb::FileSource {
+    use seiza_duckdb::{FileSource, Remote};
+    match source {
+        FileSource::Remote(remote) => FileSource::Remote(Remote {
+            url: remote.url.clone(),
+            wait_ms: remote.wait_ms,
+            give_up: None,
+        }),
+        other => other.clone(),
+    }
 }
 
 impl Load {
@@ -584,6 +638,15 @@ pub struct Workbench {
     /// as opening, and starts when the engine is ready.
     #[cfg(target_family = "wasm")]
     held: Option<Held>,
+    /// The file from a URL opening or open ([`Workbench::open_url`]): set
+    /// before its open starts, carried by every open of the same source
+    /// (held, opened afresh), and gone with anything else.
+    #[cfg(target_family = "wasm")]
+    remote: Option<RemoteFile>,
+    /// An address the strict page asks about before it reads from another
+    /// site (`crate::remote::Ask`): the page draws the ask (URL 1, 4, 6),
+    /// and its "Not now" or any open lets it go.
+    ask: Option<crate::frame::AskView>,
     /// When the current open started (ms from `timeOrigin`), and, until the
     /// first render showing its summary, the marks to set then.
     #[cfg(target_family = "wasm")]
@@ -821,6 +884,9 @@ impl Workbench {
             #[cfg(target_family = "wasm")]
             held: None,
             #[cfg(target_family = "wasm")]
+            remote: None,
+            ask: None,
+            #[cfg(target_family = "wasm")]
             opened_at: 0.0,
             #[cfg(target_family = "wasm")]
             mark_shown: None,
@@ -976,6 +1042,7 @@ impl Workbench {
                         this.load = Load::Failed {
                             name: "the sample".into(),
                             message: message.into(),
+                            refused: None,
                         };
                     }
                 }
@@ -989,8 +1056,111 @@ impl Workbench {
             _task: Some(task),
             sent: Default::default(),
             csv: None,
+            url: None,
         };
         cx.notify();
+    }
+
+    /// A file from a URL, `address`, asked for at `at` (`from` the bar, or
+    /// a link's): on the strict page it's asked about first, nothing asked
+    /// of its host (the ask's `Link` where `link`); on the page in its
+    /// remote state it opens as a Parquet file opens, registered under a
+    /// name of Tycho's own, given up at Cancel, any other open, or
+    /// [`crate::remote::WAIT_MS`] without its host's answer.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn open_address(
+        &mut self,
+        address: crate::remote::Address,
+        from: Origin,
+        at: f64,
+        link: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::remote::Ask;
+        use seiza_duckdb::{FileSource, GiveUp, Remote};
+
+        if !crate::remote::served_remote() {
+            let open = match &self.load {
+                Load::Open { summary, .. } => Some(summary.name.clone()),
+                _ => None,
+            };
+            let ask = match &open {
+                _ if link => Ask::Link,
+                Some(name) => Ask::OverFile(name.as_ref()),
+                None => Ask::Typed,
+            };
+            self.ask = Some(crate::frame::AskView::of(&address, ask));
+            cx.notify();
+            return;
+        }
+        // An open that would stop an export being written waits for the
+        // export's question, as a dropped file does.
+        if self.exporting() {
+            self.hold_for_export(exporting::Held::OpenUrl { address, from, at }, cx);
+            return;
+        }
+        // A dropped file still being sniffed is overtaken.
+        self.sniffing = None;
+        self.notice = None;
+        self.origin = from;
+        self.opens += 1;
+        let open = self.opens;
+        let sql_name = crate::engine::path(&format!("url-{open}.parquet"));
+        let source = FileSource::Remote(Remote {
+            url: address.href(),
+            wait_ms: Some(crate::remote::WAIT_MS),
+            give_up: GiveUp::new(),
+        });
+        let name = SharedString::from(address.name());
+        // Taken by the open, across the replace of what was open.
+        self.remote = Some(RemoteFile {
+            address,
+            facts: None,
+        });
+        self.open(name, sql_name, source, at, window, cx);
+    }
+
+    /// A link's address, as the page's own carries it after its `#`
+    /// (`crate::frame::open_url`).
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn open_link(
+        &mut self,
+        fragment: &str,
+        at: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::remote::Address::from_fragment(fragment) {
+            Some(address) => self.open_address(address, Origin::Link, at, true, window, cx),
+            None => {
+                self.notice = Some(Notice::new(
+                    crate::remote::LINK_UNREAD.into(),
+                    true,
+                    About::File,
+                ));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Cancel, while a file opens: given up, the first screen back, and
+    /// nothing of it kept.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn cancel_open(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.load, Load::Opening { .. }) {
+            self.replace_current(cx);
+            self.notice = None;
+            cx.notify();
+        }
+    }
+
+    /// The ask's "Not now".
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn dismiss_ask(&mut self, cx: &mut Context<Self>) {
+        if self.ask.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// A file was dropped or picked (`from`) at `at`. Its first and last
@@ -1101,6 +1271,7 @@ impl Workbench {
             _task: None,
             sent: Default::default(),
             csv: None,
+            url: None,
         };
         cx.notify();
     }
@@ -1114,8 +1285,24 @@ impl Workbench {
         // A read again of this file has no end to say from here.
         self.recovering.forget_news_begun();
         self.stop_reopening(&engine);
+        self.ask = None;
+        // A file from a URL is dropped from the engine once replaced: its
+        // name and the worker's handle (`docs/DECISIONS.md`, "Scope",
+        // 2026-12-10, "What a remote read holds…"), with every name a
+        // failed read registered it under again (`register_again`).
+        if let Some((
+            name,
+            seiza_duckdb::FileSource::Url(_) | seiza_duckdb::FileSource::Remote(_),
+        )) = &self.parquet_source
+        {
+            drop(engine.drop_file(name));
+            let base = name.trim_end_matches(".parquet");
+            for again in 1..=self.reregistrations {
+                drop(engine.drop_file(&format!("{base}-r{again}.parquet")));
+            }
+        }
         match std::mem::replace(&mut self.load, Load::Idle) {
-            Load::Opening { sent, csv, .. } => {
+            Load::Opening { sent, csv, url, .. } => {
                 // The task is dropped with the state; its sent queries go on
                 // in DuckDB unless cancelled.
                 for request in sent.borrow().iter() {
@@ -1123,6 +1310,13 @@ impl Workbench {
                 }
                 if let Some(csv) = csv {
                     csv.stop(&engine);
+                }
+                // A URL's open given up: its registration answers
+                // `Cancelled` and leaves no name, whenever it lands; one
+                // that landed already is dropped.
+                if let Some((give_up, name)) = url {
+                    give_up.now();
+                    drop(engine.drop_file(&name));
                 }
             }
             Load::Open {
@@ -1205,8 +1399,17 @@ impl Workbench {
         use std::cell::RefCell;
         use std::rc::Rc;
 
-        use seiza_duckdb::Engine;
+        use seiza_duckdb::{Engine, FileSource};
 
+        // An open from a kept source ("Open it as it is now", a reopen
+        // afresh) gets a way to give it up of its own.
+        let source = giving_up(source);
+        // A URL's address goes on with its open (held, then sent; opened
+        // afresh after a stop); any other open lets it go.
+        let remote = match &source {
+            FileSource::Url(_) | FileSource::Remote(_) => self.remote.take(),
+            FileSource::File(_) => None,
+        };
         if !engine_ready(cx) {
             let held = Held::Parquet {
                 name: name.clone(),
@@ -1215,12 +1418,21 @@ impl Workbench {
                 started_at,
             };
             self.hold(held, cx);
-            self.keep_parquet(name, source, cx);
+            self.keep_parquet(name, lasting(&source), cx);
+            self.remote = remote;
             return;
         }
         self.replace_current(cx);
+        self.remote = remote;
         // Kept from here, to be opened again if the engine stops.
-        self.keep_parquet(name.clone(), source.clone(), cx);
+        self.keep_parquet(name.clone(), lasting(&source), cx);
+        let url = match &source {
+            FileSource::Remote(remote) => remote
+                .give_up
+                .clone()
+                .map(|give_up| (give_up, sql_name.clone())),
+            _ => None,
+        };
         // Names its view's tables: a later open has another.
         let open = self.opens;
         self.file_open = open;
@@ -1234,15 +1446,17 @@ impl Workbench {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let task = {
             let (sent, name) = (sent.clone(), name.clone());
-            let kept = source.clone();
+            let kept = lasting(&source);
             cx.spawn_in(window, async move |this, cx| {
+                use crate::dataset::Unopened;
+
                 let result = crate::dataset::open(&engine, &sql_name, &name, source, |id| {
                     sent.borrow_mut().push(id)
                 })
                 .await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     // The engine stopped under it: the recovery's to say.
-                    if let Err(error) = &result
+                    if let Err(Unopened::Engine(error)) = &result
                         && this.failed_by_stop(error, cx)
                     {
                         cx.notify();
@@ -1252,11 +1466,20 @@ impl Workbench {
                     // The log's next entry is the file's opening.
                     let opening = this.log.next_id();
                     this.load = match result {
-                        Ok((summary, read_counter)) => {
+                        Ok(opened) => {
+                            let summary = FileSummary::parquet(&name, opened.summary, sample);
+                            let read_counter = opened.counter;
+                            if let (Some(remote), Some((size, facts))) =
+                                (&mut this.remote, opened.remote)
+                            {
+                                remote.facts = Some((size, facts.modified));
+                            }
                             let mut view = Controller::of_file(
                                 SourceView {
                                     kind: if sample {
                                         SourceKind::Sample
+                                    } else if this.remote.is_some() {
+                                        SourceKind::Url
                                     } else {
                                         SourceKind::Parquet
                                     },
@@ -1316,9 +1539,24 @@ impl Workbench {
                             // of N files" line would bury it.
                             this.notice = None;
                             marks.fail(started_at, cx);
+                            // Nothing of a file refused is kept to open
+                            // again, and nothing registered (`dataset::open`).
+                            let remote = this.remote.take();
+                            if remote.is_some() {
+                                this.forget_kept();
+                            }
+                            let refused = remote.and_then(|remote| {
+                                crate::frame::RefusedView::of(&error, &remote.address, &name)
+                            });
                             Load::Failed {
                                 name,
-                                message: error.to_string().into(),
+                                message: match error {
+                                    Unopened::Engine(error) => error.to_string(),
+                                    Unopened::TooLarge(words) => words,
+                                    Unopened::Told(_) => String::new(),
+                                }
+                                .into(),
+                                refused,
                             }
                         }
                     };
@@ -1334,6 +1572,7 @@ impl Workbench {
             _task: Some(task),
             sent,
             csv: None,
+            url,
         };
         cx.notify();
     }
@@ -1430,6 +1669,7 @@ impl Workbench {
                             this.load = Load::Failed {
                                 name,
                                 message: error.to_string().into(),
+                                refused: None,
                             };
                             cx.notify();
                         });
@@ -1481,6 +1721,7 @@ impl Workbench {
             _task: None,
             sent: Default::default(),
             csv: Some(stop),
+            url: None,
         };
         cx.notify();
     }
@@ -2423,6 +2664,10 @@ impl Workbench {
             self.reregistrations
         );
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        let url = matches!(
+            source,
+            seiza_duckdb::FileSource::Url(_) | seiza_duckdb::FileSource::Remote(_)
+        );
         cx.spawn(async move |this, cx| {
             let Ok(info) = engine.register_file(&name, source).await else {
                 // Still offline, say: try again once the window passes.
@@ -2433,6 +2678,11 @@ impl Workbench {
                 let shown =
                     matches!(&this.load, Load::Open { table: shown, .. } if *shown == table);
                 if !shown {
+                    // Landed after the file was replaced, whose names were
+                    // dropped then: a URL's is dropped now.
+                    if url {
+                        drop(cx.global::<seiza_duckdb::Engine>().drop_file(&name));
+                    }
                     return;
                 }
                 if let (Some(before), Some(counter)) = (&this.read_counter, info.bytes_read) {
@@ -2657,6 +2907,19 @@ impl Workbench {
             (EngineStatus::Loading, Load::Opening { .. }, _) => {
                 line("Waiting for the engine to load…".into(), false)
             }
+            // A file from a URL: its host is asked for every byte of the
+            // open, the footer's too, so the whole open waits for it.
+            #[cfg(target_family = "wasm")]
+            (_, Load::Opening { .. }, _) if self.remote.is_some() => line(
+                crate::remote::waiting(
+                    &self
+                        .remote
+                        .as_ref()
+                        .map(|remote| remote.address.host())
+                        .unwrap_or_default(),
+                ),
+                false,
+            ),
             (_, Load::Opening { name, .. }, _) => line(format!("Reading {name}…"), false),
             (_, Load::Open { .. }, _) if self.counting_now() => line("Filtering…".into(), false),
             (_, Load::Open { table, view, .. }, _) if table.read(cx).delegate().sorting() => {
@@ -2670,6 +2933,22 @@ impl Workbench {
             // table's foot (`Workbench::notice_view`).
             (_, Load::Open { .. }, _) => None,
             (_, _, Some(notice)) => line(notice.text.to_string(), notice.error),
+            (
+                _,
+                Load::Failed {
+                    refused: Some(refused),
+                    ..
+                },
+                _,
+            ) if refused.detail.is_empty() => line(refused.title.clone(), true),
+            (
+                _,
+                Load::Failed {
+                    refused: Some(refused),
+                    ..
+                },
+                _,
+            ) => line(format!("{}. {}", refused.title, refused.detail), true),
             (_, Load::Failed { name, message, .. }, _) => {
                 line(format!("Couldn't open {name}: {message}"), true)
             }
@@ -2728,6 +3007,18 @@ impl Workbench {
                     load.describe(now)
                 }),
                 credit: summary.credit.clone(),
+                #[cfg(target_family = "wasm")]
+                remote: self.remote.as_ref().map(|remote| {
+                    crate::frame::RemoteView::of(
+                        &remote.address,
+                        self.read_counter
+                            .as_ref()
+                            .map_or(0, seiza_duckdb::ReadCounter::get),
+                        remote.facts.as_ref().map_or(0, |(size, _)| *size),
+                    )
+                }),
+                #[cfg(not(target_family = "wasm"))]
+                remote: None,
                 notes: csv
                     .iter()
                     .flat_map(|load| {
@@ -2776,6 +3067,9 @@ impl Workbench {
         };
         let busy = match &self.load {
             Load::Opening { sample: true, .. } => Some("sample"),
+            // A file from a URL: the first screen offers Cancel.
+            #[cfg(target_family = "wasm")]
+            Load::Opening { .. } if self.remote.is_some() => Some("url"),
             Load::Opening { .. } => Some("file"),
             _ => None,
         };
@@ -2803,6 +3097,11 @@ impl Workbench {
             restart: None,
             file,
             busy,
+            ask: self.ask.clone(),
+            refused: match &self.load {
+                Load::Failed { refused, .. } => refused.clone(),
+                _ => None,
+            },
             message: self.message(cx),
             notice: self.notice_view(),
             panel: seiza::perf::is_visible(cx),
@@ -3294,8 +3593,7 @@ impl Workbench {
         let open = catalog.is_some();
         // An address, or anything with no file open, is the box's before
         // the grammar's; neither is logged, so no host reaches the log.
-        // The page's state is strict until the open from a URL tells it.
-        match crate::remote::answer(text, open, false) {
+        match crate::remote::answer(text, open, crate::remote::served_remote()) {
             crate::remote::Answer::Grammar => {}
             // The first box's line is an answer; an address refused, a
             // fault.
@@ -3303,9 +3601,32 @@ impl Workbench {
                 self.say("refused", words.into(), Vec::new(), address.is_some(), cx);
                 return;
             }
-            // Said until the ask and the open from a URL take these.
-            crate::remote::Answer::Ask(_) | crate::remote::Answer::Open(_) => {
-                self.say("later", plan::URL_LATER.into(), Vec::new(), false, cx);
+            // The strict page publishes the ask, which the page doesn't
+            // draw yet: the bar says so. The remote one opens.
+            crate::remote::Answer::Ask(address) => {
+                self.say(
+                    "later",
+                    crate::remote::ASK_LATER.into(),
+                    Vec::new(),
+                    false,
+                    cx,
+                );
+                self.open_address(address, origin, seiza::marks::now(), false, window, cx);
+                return;
+            }
+            crate::remote::Answer::Open(address) => {
+                let held = self.exporting();
+                let waiting = crate::remote::waiting(&address.host());
+                self.open_address(address, origin, seiza::marks::now(), false, window, cx);
+                if held {
+                    // Held for the export's question, asked in the notice.
+                    self.say("ask", exporting::STOP_IT.into(), Vec::new(), false, cx);
+                } else {
+                    // What the first screen says of it: the engine still
+                    // loading, or its host waited for.
+                    let line = self.message(cx).map_or(waiting, |line| line.text);
+                    self.say("url", line, Vec::new(), false, cx);
+                }
                 return;
             }
         }

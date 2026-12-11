@@ -22,8 +22,11 @@ export interface FileState {
   rows: number;
   /** A CSV's load while it reads, or how it ended. */
   load: string | null;
-  /** From the file's metadata: a sample's build writes it. */
+  /** From the file's metadata: Tycho's sample's alone. */
   credit: string | null;
+  /** A file from a URL (`crate/src/frame.rs`, `RemoteView`); null for any
+   *  other. */
+  remote: RemoteState | null;
   /** A column shown as text, a load stopped. */
   notes: Line[];
   /** How a CSV was read, the menu's "How it was read"
@@ -32,6 +35,44 @@ export interface FileState {
   /** What "Read it differently…" draws (`crate/src/read.rs`, `Editor`);
    *  null for any other file. */
   editor: ReadEditor | null;
+}
+
+/** A file from a URL: its host, its address without its query, what's
+ *  been read of it, and the words for each. */
+export interface RemoteState {
+  host: string;
+  shown: string;
+  read: number;
+  size: number;
+  /** "Read from huggingface.co · 6.2 of 412 MB", the status bar's. */
+  status: string;
+  /** What the host learns, the file's menu's. */
+  learns: string;
+}
+
+/** The strict page's ask before it reads from another site
+ *  (`crate/src/frame.rs`, `AskView`; URL 1, 4, 6, and 14). */
+export interface AskState {
+  kind: 'typed' | 'over' | 'link';
+  lead: string | null;
+  title: string;
+  detail: string;
+  foot: string;
+  allow: string;
+  notNow: string;
+  name: string;
+  host: string;
+  shown: string;
+  /** The address as the reload carries it, after the page's `#`. */
+  fragment: string;
+}
+
+/** A file from a URL refused, as the first screen's alert draws it (URL 12
+ *  and 15). */
+export interface RefusedState {
+  title: string;
+  detail: string;
+  detailPhone: string;
 }
 
 /** How a CSV was read: a row a fact ("Dates", "Day first (03/10/2026) · by
@@ -85,7 +126,7 @@ export interface ReadSaid {
 }
 
 /** Where a log entry came from (`crate/src/log.rs`, `Origin`). */
-export type Origin = 'drop' | 'pick' | 'sample' | 'typed' | 'pasted' | 'click' | 'tycho';
+export type Origin = 'drop' | 'pick' | 'sample' | 'typed' | 'pasted' | 'click' | 'tycho' | 'link';
 
 /** A log entry (`crate/src/log.rs`, `EntryView`). */
 export interface LogEntry {
@@ -228,7 +269,7 @@ export interface Answer {
   ask: number;
   /** `asking`: a catalog entry's question out, answered by a later
    *  `answer` (or `refused`) with the same `ask`. */
-  kind: 'done' | 'asking' | 'answer' | 'refused' | 'sentence' | 'later' | 'open' | 'undone' | 'nothing';
+  kind: 'done' | 'asking' | 'answer' | 'refused' | 'sentence' | 'later' | 'open' | 'undone' | 'nothing' | 'ask' | 'url';
   text: string;
   /** The steps that ran, in plain words. */
   steps: string[];
@@ -475,8 +516,13 @@ export interface FrameState {
   engine: { state: 'loading' | 'ready' | 'failed' | 'stopped'; text: string; retry: boolean };
   /** The file whose rows are shown; null on the first screen. */
   file: FileState | null;
-  /** What's opening: a file from the device, or the sample. */
-  busy: 'file' | 'sample' | null;
+  /** What's opening: a file from the device, the sample, or a file from a
+   *  URL (`url`, which Cancel gives up: `App.cancel_open`). */
+  busy: 'file' | 'sample' | 'url' | null;
+  /** The strict page's ask; null otherwise. */
+  ask: AskState | null;
+  /** A file from a URL refused; `message` says it in one line too. */
+  refused: RefusedState | null;
   /** What's loading, a file refused, or why an open failed. */
   message: Line | null;
   /** What was refused, or said of a step, while a file is open: the notice
@@ -723,7 +769,7 @@ export interface Completion {
   items: CompletionItem[];
   /** What Enter would do with the whole line. */
   preview: {
-    kind: 'empty' | 'command' | 'action' | 'typing' | 'refused' | 'sentence' | 'later' | 'open';
+    kind: 'empty' | 'command' | 'action' | 'typing' | 'refused' | 'sentence' | 'later' | 'open' | 'ask' | 'url';
     /** Each step's plain words (`command`, `action`). */
     steps: string[];
     text: string | null;
@@ -758,6 +804,8 @@ export const INITIAL: FrameState = {
   engine: { state: 'loading', text: 'Loading DuckDB', retry: false },
   file: null,
   busy: null,
+  ask: null,
+  refused: null,
   message: null,
   notice: null,
   panel: false,

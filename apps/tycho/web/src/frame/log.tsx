@@ -50,6 +50,7 @@ const ORIGIN_ICONS: Record<Origin, IconName> = {
   pasted: 'clipboard',
   // Tycho's own entry: DuckDB stopped and was started again.
   tycho: 'database',
+  link: 'pointer',
 };
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });

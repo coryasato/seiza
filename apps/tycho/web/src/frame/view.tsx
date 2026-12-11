@@ -292,6 +292,13 @@ function FirstScreen({ state }: { state: FrameState }) {
                 {state.reopen === 'pick' ? 'Choose it again…' : 'Open it as it is now'}
               </button>
             )}
+            {/* A file from a URL opening: "Waiting for <host>…", given up
+                at Cancel. */}
+            {state.busy === 'url' && (
+              <button type="button" data-action="cancel-open" className="h-[26px] shrink-0 cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] text-foreground hover:bg-surface-raised">
+                Cancel
+              </button>
+            )}
           </div>
         )}
         <div className="w-full max-w-[560px] overflow-hidden rounded-xl border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)]">

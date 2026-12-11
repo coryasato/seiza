@@ -88,6 +88,12 @@ pub(super) enum Held {
         more: u32,
         from: Origin,
     },
+    /// A file from a URL, on the page in its remote state.
+    OpenUrl {
+        address: crate::remote::Address,
+        from: Origin,
+        at: f64,
+    },
 }
 
 /// What a change of the shown view's estimates is looked for by, cheaply:
@@ -1255,6 +1261,10 @@ impl Workbench {
                 } => {
                     self.stop_exports_of(None, cx);
                     self.file_chosen(file, at, more, from, window, cx);
+                }
+                Held::OpenUrl { address, from, at } => {
+                    self.stop_exports_of(None, cx);
+                    self.open_address(address, from, at, false, window, cx);
                 }
             }
         }

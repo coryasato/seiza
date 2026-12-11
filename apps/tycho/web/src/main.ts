@@ -43,6 +43,9 @@ import init, {
   open_file,
   open_row,
   open_sample,
+  open_url,
+  cancel_open,
+  ask_dismiss,
   retry_engine,
   restart_engine,
   read_again,
@@ -70,7 +73,7 @@ import { createBridge } from '@seiza/duckdb/bridge';
 // when its row is pressed.
 import sampleUrl from '../../data/gcat.parquet?url';
 import { bindExports } from './frame/export.ts';
-import { askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, slotCanvas } from './frame/core.ts';
+import { askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, isRemote, slotCanvas } from './frame/core.ts';
 import { type CellRows, type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues, type SpreadLine } from './frame/state.ts';
 // The page's other weights (the canvas draws Regular alone), the same
 // release of Plex Sans as the UI face; fetched after the first frame.
@@ -113,7 +116,7 @@ void boot({
     // The page's text in the face the canvas draws, from the same bytes:
     // one download for both.
     document.fonts.add(new FontFace('IBM Plex Sans', font.slice()));
-    start(font, bridge, sampleUrl, frameSink, isDark());
+    start(font, bridge, sampleUrl, frameSink, isDark(), isRemote());
   },
   fontUrl,
   wasmUrl,
@@ -144,6 +147,9 @@ const hydrate = () => {
   connectApp({
     open_file,
     open_sample,
+    open_url,
+    cancel_open,
+    ask_dismiss,
     retry_engine,
     restart_engine,
     read_again,

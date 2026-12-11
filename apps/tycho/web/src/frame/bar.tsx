@@ -269,6 +269,8 @@ function Preview({ completion, answer, onCommands }: { completion: Completion | 
     case 'refused':
     case 'later':
     case 'open':
+    case 'ask':
+    case 'url':
       return (
         <div role={preview.error ? 'alert' : 'status'} className={`px-3.5 py-3 text-[13px] leading-[19px] ${preview.error ? 'text-error' : 'text-foreground-muted'}`}>
           {preview.text}
@@ -339,7 +341,8 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
   useEffect(() => {
     if (asked.current === null || state.answer?.ask !== asked.current) return;
     asked.current = null;
-    if (place === 'bar' && (state.answer!.kind === 'done' || state.answer!.kind === 'undone')) closeBar('table');
+    // A file from a URL opening replaces the open one: the bar goes with it.
+    if (place === 'bar' && (state.answer!.kind === 'done' || state.answer!.kind === 'undone' || state.answer!.kind === 'url')) closeBar('table');
   }, [state.answer, place]);
 
   useLayoutEffect(() => {

@@ -70,7 +70,7 @@ let state = cx.new(|cx| {
 
 - `QueryRows<Q: PageQuery>`: a `TallTableDelegate` that reads each page with `Q::page_sql(rows)` through the engine; a read failure (`EngineError::is_read_failure`) becomes the table's `ReadFailed`. `query_mut()` changes the query (a source that grows, a file registered again).
 - `ParquetFile`: the page query for a registered Parquet file, filtered on `file_row_number` (reads only the row groups that hold the page). `set_name` points it at the file registered again.
-- `ParquetSummary` and `open_parquet`: register a file and read its columns, row and row-group counts, and the key/value metadata under the keys you ask for, from the footer only.
+- `ParquetSummary` and `open_parquet`: register a file and read its columns, row and row-group counts, and the key/value metadata under the keys you ask for, from the footer only. `read_parquet_summary` is its second half alone, for a host that reads what registering answered (a URL's size and `RemoteFacts`) before DuckDB reads the file; the Parquet extension must be loaded first (`Engine::load_parquet`).
 - `ColumnInfo::tall_table_column()`: the table's `ColumnKind` for a DuckDB type.
 - `QueryResult` is a `TallTablePage`.
 

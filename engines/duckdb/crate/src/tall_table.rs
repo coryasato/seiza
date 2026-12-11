@@ -313,6 +313,23 @@ pub async fn open_parquet(
     let (info, parquet) = (info.await, parquet.await);
     parquet?;
     let info = info?;
+    let summary = read_parquet_summary(engine, name, info.size, keys, sent).await?;
+    Ok((summary, info.bytes_read))
+}
+
+/// The summary of the Parquet file registered as `name`, `size` bytes as
+/// registering it said, with the metadata under `keys`: [`open_parquet`]'s
+/// second half, for a host that looks at what registering answered (a
+/// URL's [`crate::RemoteFacts`]) before DuckDB reads the file. The
+/// Parquet extension must be loaded ([`crate::Engine::load_parquet`]).
+#[cfg(target_family = "wasm")]
+pub async fn read_parquet_summary(
+    engine: &crate::Engine,
+    name: &str,
+    size: Option<u64>,
+    keys: &[&str],
+    sent: impl Fn(crate::RequestId),
+) -> Result<ParquetSummary, crate::EngineError> {
     let send = |sql: String| {
         let (id, result) = engine.query(&sql);
         sent(id);
@@ -330,8 +347,7 @@ pub async fn open_parquet(
         Some(kv) => Some(kv.await?),
         None => None,
     };
-    ParquetSummary::from_results(info.size, &describe, &metadata, kv.as_ref())
-        .map(|summary| (summary, info.bytes_read))
+    ParquetSummary::from_results(size, &describe, &metadata, kv.as_ref())
         .map_err(crate::EngineError::Engine)
 }
 

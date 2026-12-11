@@ -563,6 +563,25 @@ fn decode(text: &str, keep: &[u8]) -> Vec<u8> {
     out
 }
 
+// ---------- The page's state ----------
+
+thread_local! {
+    static SERVED_REMOTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The page was served in its remote state (the Worker's mark, read by the
+/// page and handed to `start`): a file from a URL opens, where the strict
+/// page asks first. Set once, before the first frame; a page changes state
+/// only by reloading.
+pub fn set_served_remote(remote: bool) {
+    SERVED_REMOTE.set(remote);
+}
+
+/// Whether the page was served in its remote state.
+pub fn served_remote() -> bool {
+    SERVED_REMOTE.get()
+}
+
 // ---------- The first box's answer ----------
 
 /// What the box does with what was typed.
@@ -779,6 +798,21 @@ fn lower_first(text: &str) -> String {
 pub fn waiting(host: &str) -> String {
     format!("Waiting for {host}…")
 }
+
+/// What Enter does with an address on the page in its remote state, as
+/// it's typed.
+pub fn enter_opens(address: &Address) -> String {
+    format!("Enter opens {} from {}.", address.name(), address.host())
+}
+
+/// The bar's answer to an address on the strict page, as it's typed and
+/// at Enter, until the page draws the ask with its buttons: the ask is
+/// published (`crate::frame::AskView`), and nothing yet answers it.
+pub const ASK_LATER: &str = "This page asks before it reads from another site, and that ask isn't in Tycho yet: it comes with Open from a URL.";
+
+/// A link whose address, after the page's `#`, doesn't read as one.
+pub const LINK_UNREAD: &str =
+    "That link's address isn't one Tycho opens. Paste the file's address, starting https://.";
 
 /// The ask's heading (URL 1, 4, 6, 14).
 pub const ASK_TITLE: &str = "Let this page read files from other sites?";

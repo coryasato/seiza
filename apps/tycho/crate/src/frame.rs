@@ -29,8 +29,15 @@ pub struct FrameView {
     pub engine: EngineView,
     /// The file whose rows are shown; none on the first screen.
     pub file: Option<FileView>,
-    /// What's opening: `file` (a drop or a pick) or `sample`.
+    /// What's opening: `file` (a drop or a pick), `sample`, or `url` (a
+    /// file from a URL, which the visitor can cancel: `cancel_open`).
     pub busy: Option<&'static str>,
+    /// The strict page's ask before it reads from another site; none on
+    /// the page in its remote state, which opens at once.
+    pub ask: Option<AskView>,
+    /// A file from a URL refused, as the first screen's alert draws it;
+    /// `message` says it in one line too.
+    pub refused: Option<RefusedView>,
     /// The workbench's one line: what's loading, a file refused, or why an
     /// open failed. None when there's nothing to say beyond the engine.
     pub message: Option<Line>,
@@ -667,8 +674,12 @@ pub struct FileView {
     pub rows: u64,
     /// A CSV's load while it reads, or how it ended.
     pub load: Option<String>,
-    /// From the file's metadata (a sample's build writes it).
+    /// From the file's metadata (a sample's build writes it): Tycho's
+    /// sample's alone.
     pub credit: Option<String>,
+    /// A file from a URL: where its rows come from, and how much of it
+    /// has been read.
+    pub remote: Option<RemoteView>,
     /// What the file's menu adds: a column shown as text, a load stopped.
     pub notes: Vec<Line>,
     /// How a CSV was read, the menu's "How it was read"
@@ -677,6 +688,133 @@ pub struct FileView {
     /// What "Read it differently…" draws (`crate::read::Reading::editor`);
     /// none for any other file.
     pub editor: Option<crate::read::Editor>,
+}
+
+/// A file from a URL as the page shows it: its host, its address without
+/// its query, what's been read of it, and the words for each (URL 2 and
+/// 10; `crate::remote`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteView {
+    pub host: String,
+    /// Origin and path: a query (a signed link's token) is never shown.
+    pub shown: String,
+    /// Bytes read so far, and the file's size.
+    pub read: u64,
+    pub size: u64,
+    /// "Read from huggingface.co · 6.2 of 412 MB", the status bar's.
+    pub status: String,
+    /// What the host learns, the file's menu's.
+    pub learns: String,
+}
+
+impl RemoteView {
+    pub fn of(address: &crate::remote::Address, read: u64, size: u64) -> Self {
+        let host = address.host();
+        Self {
+            status: crate::remote::read_from(&host, read, size),
+            learns: crate::remote::learns(&host),
+            shown: address.shown(),
+            host,
+            read,
+            size,
+        }
+    }
+}
+
+/// The strict page's ask (URL 1, 4, 6, and 14): its words, the file it
+/// asks about, and the address the reload carries after the page's `#`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskView {
+    /// `typed` (no file open), `over` (a file open, which the reload
+    /// closes), or `link` (an address a link carried).
+    pub kind: &'static str,
+    /// [`crate::remote::LINK_LEAD`] over a link's file; none otherwise.
+    pub lead: Option<&'static str>,
+    pub title: &'static str,
+    pub detail: String,
+    pub foot: String,
+    pub allow: &'static str,
+    pub not_now: &'static str,
+    pub name: String,
+    pub host: String,
+    pub shown: String,
+    pub fragment: String,
+}
+
+impl AskView {
+    pub fn of(address: &crate::remote::Address, ask: crate::remote::Ask) -> Self {
+        use crate::remote::Ask;
+        let host = address.host();
+        Self {
+            kind: match ask {
+                Ask::Typed => "typed",
+                Ask::OverFile(_) => "over",
+                Ask::Link => "link",
+            },
+            lead: (ask == Ask::Link).then_some(crate::remote::LINK_LEAD),
+            title: crate::remote::ASK_TITLE,
+            detail: crate::remote::ask_detail(ask, &host),
+            foot: crate::remote::ask_foot(&host),
+            allow: crate::remote::ALLOW,
+            not_now: crate::remote::NOT_NOW,
+            name: address.name(),
+            shown: address.shown(),
+            fragment: address.fragment(),
+            host,
+        }
+    }
+}
+
+/// A file from a URL refused (URL 12 and 15): the alert's heading, and its
+/// line wide and at a phone, whose way on chooses the file where a wide
+/// page drops it. A file past the size limit has its words as the heading
+/// and no line.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedView {
+    pub title: String,
+    pub detail: String,
+    pub detail_phone: String,
+}
+
+impl RefusedView {
+    pub fn from_refused(why: crate::remote::Refused, host: &str, name: &str) -> Self {
+        let wide = crate::remote::refusal(why, host, name, false);
+        let phone = crate::remote::refusal(why, host, name, true);
+        Self {
+            title: wide.title,
+            detail: wide.detail,
+            detail_phone: phone.detail,
+        }
+    }
+
+    /// The alert for a URL's open that ended in `error`: a limit's is its
+    /// words alone, as a dropped file's; none where the one line says it
+    /// (DuckDB's own failure).
+    #[cfg(target_family = "wasm")]
+    pub fn of(
+        error: &crate::dataset::Unopened,
+        address: &crate::remote::Address,
+        name: &str,
+    ) -> Option<Self> {
+        use crate::dataset::Unopened;
+        use crate::remote::Refused;
+        let why = match error {
+            Unopened::Engine(seiza_duckdb::EngineError::Remote(refusal)) => Refused::Host(*refusal),
+            Unopened::Told(why) => *why,
+            Unopened::TooLarge(words) => {
+                return Some(Self {
+                    title: words.clone(),
+                    detail: String::new(),
+                    detail_phone: String::new(),
+                });
+            }
+            Unopened::Engine(_) => return None,
+        };
+        Some(Self::from_refused(why, &address.host(), name))
+    }
 }
 
 /// A read again's news, as the page's live region says it
@@ -1092,6 +1230,7 @@ mod web {
                 ("rows", JsValue::from_f64(file.rows as f64)),
                 ("load", text(file.load.as_deref())),
                 ("credit", text(file.credit.as_deref())),
+                ("remote", file.remote.as_ref().map_or(JsValue::NULL, json)),
                 (
                     "notes",
                     file.notes.iter().map(line).collect::<Array>().into(),
@@ -1111,6 +1250,8 @@ mod web {
             ),
             ("file", file),
             ("busy", text(view.busy)),
+            ("ask", view.ask.as_ref().map_or(JsValue::NULL, json)),
+            ("refused", view.refused.as_ref().map_or(JsValue::NULL, json)),
             ("message", view.message.as_ref().map_or(JsValue::NULL, line)),
             ("notice", view.notice.as_ref().map_or(JsValue::NULL, json)),
             ("panel", JsValue::from_bool(view.panel)),
@@ -1177,6 +1318,32 @@ mod web {
         send(on_workbench(move |workbench, window, cx| {
             workbench.file_chosen(file, at, more, from, window, cx)
         }));
+    }
+
+    /// A file from a URL, the address as the page's own carries it after
+    /// its `#` (`crate::remote::Address::fragment`), at `at`: a link
+    /// followed, or the reload that turned the switch on, once the page has
+    /// had the visitor's press. The strict page asks
+    /// ([`FrameView::ask`](super::FrameView)); one in its remote state
+    /// opens. An address that doesn't read is said on the first screen.
+    #[wasm_bindgen]
+    pub fn open_url(fragment: String, at: f64) {
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.open_link(&fragment, at, window, cx)
+        }));
+    }
+
+    /// The first screen's Cancel while a file from a URL opens: the open
+    /// given up, nothing of it left.
+    #[wasm_bindgen]
+    pub fn cancel_open() {
+        send(on_workbench(|workbench, _, cx| workbench.cancel_open(cx)));
+    }
+
+    /// The ask's "Not now": the address let go, the page as it was.
+    #[wasm_bindgen]
+    pub fn ask_dismiss() {
+        send(on_workbench(|workbench, _, cx| workbench.dismiss_ask(cx)));
     }
 
     /// The command bar's Enter: `text` typed or pasted (`source`: `typed`,
