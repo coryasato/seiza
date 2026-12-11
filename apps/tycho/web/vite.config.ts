@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:http';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Connect, type Plugin } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
 import { duckdb } from '@seiza/duckdb/vite';
 import { prerender } from '@seiza/web/prerender';
 import { seizaViteConfig } from '@seiza/web/vite';
 import type * as Prerender from './src/frame/prerender.tsx';
+import { isOn, LOCAL_COOKIE, markRemote, refusal, REMOTE_PAGE, setCookie, SWITCH_OFF, SWITCH_ON } from '../worker/src/switch.ts';
 
 /**
  * The sample (`src/main.ts` imports it) is built by `just tycho data` and
@@ -46,6 +49,98 @@ function sampleFacts(): Plugin {
   };
 }
 
+/**
+ * The switch between the page's two states, as the Worker answers it
+ * (`worker/src/switch.ts`), on the dev and preview servers: its two
+ * endpoints, a form's `POST` from the page alone, setting or clearing the
+ * cookie (`LOCAL_COOKIE`, not `Secure`: Safari doesn't hold
+ * `http://localhost` secure) and sending the page; and the page served
+ * marked remote while it's on. The build writes the page's marked copy
+ * beside it (`REMOTE_PAGE`), which the Worker and the preview serve in the
+ * page's place and never at its own path; dev marks each request's page as
+ * it renders it. Before every other middleware (`enforce: 'pre'`): the
+ * preview's brotli and Vite's fallback would otherwise answer first.
+ */
+function remoteSwitch(): Plugin {
+  const header = (req: IncomingMessage) => (name: string) => {
+    const value = req.headers[name];
+    return Array.isArray(value) ? value.join(', ') : (value ?? null);
+  };
+  /** The request's path, decoded as the static servers read it (so
+   *  `/%69ndex.remote.html` is the copy's path); null if it won't decode. */
+  const pathOf = (req: IncomingMessage) => {
+    try {
+      return decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
+    } catch {
+      return null;
+    }
+  };
+  const answer = (res: ServerResponse, status: number, headers: OutgoingHttpHeaders, body = '') => {
+    res.writeHead(status, { ...headers, ...(body ? { 'Content-Type': 'text/plain; charset=utf-8' } : {}) });
+    res.end(body);
+  };
+  /** The endpoints, and the marked copy refused at its own path; else
+   *  whether the request is for the page with the switch on. */
+  const handle = (req: IncomingMessage, res: ServerResponse, headers: OutgoingHttpHeaders, scheme: string): 'page' | 'answered' | null => {
+    const path = pathOf(req);
+    if (path === null) return null;
+    if (path === SWITCH_ON || path === SWITCH_OFF) {
+      const refused = refusal(req.method ?? 'GET', header(req), `${scheme}://${req.headers.host}`);
+      if (refused) answer(res, refused.status, { ...headers, ...(refused.status === 405 ? { Allow: 'POST' } : {}) }, refused.reason);
+      else answer(res, 303, { ...headers, Location: '/', 'Set-Cookie': setCookie(path === SWITCH_ON, true), 'Cache-Control': 'no-store' });
+      return 'answered';
+    }
+    // The copy by any name a static server takes for it: its file, its
+    // `.br`, and the preview's html fallback (`/index.remote`).
+    if (path.startsWith(`/${REMOTE_PAGE.replace(/\.html$/, '')}`)) {
+      answer(res, 404, headers, 'Not found');
+      return 'answered';
+    }
+    const page = (path === '/' || path === '/index.html') && (req.method === 'GET' || req.method === 'HEAD');
+    return page && isOn(header(req), LOCAL_COOKIE) ? 'page' : null;
+  };
+  let outDir = 'dist';
+  return {
+    name: 'tycho:remote-switch',
+    enforce: 'pre',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    configureServer(server) {
+      const headers = server.config.server.headers ?? {};
+      const scheme = server.config.server.https ? 'https' : 'http';
+      server.middlewares.use((async (req, res, next) => {
+        const handled = handle(req, res, headers, scheme);
+        if (handled === 'answered') return;
+        if (handled === null) return next();
+        try {
+          const source = readFileSync(join(server.config.root, 'index.html'), 'utf8');
+          const html = markRemote(await server.transformIndexHtml(req.url ?? '/', source, req.originalUrl));
+          res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', Vary: 'Cookie' });
+          res.end(req.method === 'HEAD' ? undefined : html);
+        } catch (error) {
+          next(error);
+        }
+      }) as Connect.NextHandleFunction);
+    },
+    configurePreviewServer(server) {
+      const headers = server.config.preview.headers ?? {};
+      const scheme = server.config.preview.https ? 'https' : 'http';
+      server.middlewares.use((req, res, next) => {
+        // The marked copy in the page's place; the preview's brotli and
+        // static server send it.
+        if (handle(req, res, headers, scheme) === 'page') req.url = `/${REMOTE_PAGE}`;
+        if (!res.writableEnded) next();
+      });
+    },
+    writeBundle(_options, bundle) {
+      const page = bundle['index.html'];
+      if (page?.type !== 'asset') throw new Error('the build wrote no index.html to mark remote');
+      writeFileSync(join(outDir, REMOTE_PAGE), markRemote(String(page.source)));
+    },
+  };
+}
+
 export default defineConfig(
   seizaViteConfig(
     {
@@ -59,6 +154,8 @@ export default defineConfig(
         sampleFacts(),
         // The frame, as HTML: the page before the wasm and before React.
         prerender<typeof Prerender>({ module: '/src/frame/prerender.tsx', render: ({ render }) => render(), plugins: [sampleFacts()] }),
+        // The page's two states: the switch's endpoints and the page marked.
+        remoteSwitch(),
         duckdb(),
       ],
       build: {

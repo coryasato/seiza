@@ -118,7 +118,8 @@ data-deps:
 # The Worker's checks: its unit tests (fakes of the build and the bucket),
 # then against `wrangler dev` on the release build (`just tycho build`
 # first), its local R2 filled with the build's two DuckDB wasm bundles: each
-# served whole, byte for byte, with its headers; /data/* a 404.
+# served whole, byte for byte, with its headers; /data/* a 404; the page in
+# each state by the switch's cookie, and the switch's endpoints.
 worker-check:
     node --test {{app_dir}}/worker/test/index.test.ts
     node {{worker_scripts}}/check.ts
@@ -160,7 +161,10 @@ wasm profile="debug":
 # server: a first frame appears (its time printed, stored nowhere),
 # cross-origin isolated, no console errors, resizes followed; on a release
 # build (the preview's URL), no request outside the first-paint set starts
-# before the first frame (Chromium). --control must fail that part.
+# before the first frame (Chromium). --control must fail that part. The
+# page in its strict state, or with --remote its remote one (the switch
+# turned on first by its form): its mark read, and no request to another
+# origin.
 smoke url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/smoke.ts {{url}} {{args}}
 

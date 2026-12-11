@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import worker from '../src/index.ts';
 
+const ORIGIN = 'https://tycho.example';
 const SIZE = 100;
 const DATA = new Uint8Array(SIZE).map((_, index) => index);
 /** What the fake bucket holds: one oversize asset. */
@@ -33,8 +34,10 @@ const STATIC: Record<string, string> = {
   '/assets/app-1.wasm': 'raw wasm',
   '/assets/app-1.wasm.br': 'brotli wasm',
   '/duckdb-ext/v1/wasm_eh/parquet.duckdb_extension.wasm': 'raw extension',
-  '/': 'raw page',
+  '/index.html': 'raw page',
   '/index.html.br': 'brotli page',
+  '/index.remote.html': 'raw remote page',
+  '/index.remote.html.br': 'brotli remote page',
   '/assets/style-1.css': 'body{}',
 };
 const assets = {
@@ -49,7 +52,7 @@ const assets = {
 
 async function fetchPath(path: string, headers: Record<string, string> = {}, method = 'GET') {
   const { calls, env } = bucket();
-  const request = new Request(`http://x${path}`, { method, headers });
+  const request = new Request(`${ORIGIN}${path}`, { method, headers });
   const response = await (worker.fetch as unknown as (request: Request, env: unknown) => Promise<Response>)(request, env);
   const body = new Uint8Array(await response.arrayBuffer());
   return { response, body, calls };
@@ -144,4 +147,115 @@ test('a build file of a type the Worker does not know keeps its own type', async
   const { response } = await fetchPath('/assets/style-1.css', { 'Accept-Encoding': 'br' });
   assert.equal(response.headers.get('Content-Type'), 'text/css');
   assert.equal(response.headers.get('Cross-Origin-Embedder-Policy'), 'require-corp');
+});
+
+// The switch (src/switch.ts): two endpoints, a cookie, and the page in its state.
+
+/** What a browser sends with a form's POST from Tycho's own page. */
+const FROM_PAGE = { 'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document', Origin: ORIGIN };
+const ON_COOKIE = '__Host-tycho-remote=on';
+
+test('each endpoint, posted from the page, sets or clears the cookie and sends the page', async () => {
+  for (const [path, cookie] of [
+    ['/remote/on', `__Host-tycho-remote=on; Path=/; Max-Age=${400 * 24 * 60 * 60}; HttpOnly; SameSite=Strict; Secure`],
+    ['/remote/off', '__Host-tycho-remote=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure'],
+  ] as const) {
+    const { response, calls } = await fetchPath(path, FROM_PAGE, 'POST');
+    assert.equal(response.status, 303, path);
+    assert.equal(response.headers.get('Location'), '/', path);
+    assert.equal(response.headers.get('Set-Cookie'), cookie, path);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store', path);
+    assert.equal(response.headers.get('Cross-Origin-Opener-Policy'), 'same-origin', path);
+    assert.deepEqual(calls, { get: 0, head: 0 }, path);
+  }
+  // A browser may leave Origin out; Sec-Fetch-Site still says where it came from.
+  const { Origin: _, ...noOrigin } = FROM_PAGE;
+  assert.equal((await fetchPath('/remote/on', noOrigin, 'POST')).response.status, 303);
+});
+
+test('a GET or another method on an endpoint is refused, nothing set', async () => {
+  for (const path of ['/remote/on', '/remote/off']) {
+    for (const method of ['GET', 'HEAD', 'PUT', 'DELETE']) {
+      const { response } = await fetchPath(path, FROM_PAGE, method);
+      assert.equal(response.status, 405, `${method} ${path}`);
+      assert.equal(response.headers.get('Allow'), 'POST', `${method} ${path}`);
+      assert.equal(response.headers.get('Set-Cookie'), null, `${method} ${path}`);
+    }
+  }
+});
+
+test("a request from another site, or that isn't a form's press, is refused, nothing set", async () => {
+  const cases: [string, Record<string, string>][] = [
+    ['another site', { ...FROM_PAGE, 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example' }],
+    ['a sibling subdomain', { ...FROM_PAGE, 'Sec-Fetch-Site': 'same-site', Origin: 'https://kirkwood.example' }],
+    ['typed or bookmarked', { ...FROM_PAGE, 'Sec-Fetch-Site': 'none' }],
+    ['no Sec-Fetch-Site', { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document', Origin: ORIGIN }],
+    ['another Origin', { ...FROM_PAGE, Origin: 'https://evil.example' }],
+    ['an opaque Origin', { ...FROM_PAGE, Origin: 'null' }],
+    ["the page's fetch", { ...FROM_PAGE, 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty' }],
+    ['a form in a frame', { ...FROM_PAGE, 'Sec-Fetch-Dest': 'iframe' }],
+  ];
+  for (const path of ['/remote/on', '/remote/off']) {
+    for (const [name, headers] of cases) {
+      const { response } = await fetchPath(path, headers, 'POST');
+      assert.equal(response.status, 403, `${name}, ${path}`);
+      assert.equal(response.headers.get('Set-Cookie'), null, `${name}, ${path}`);
+      assert.equal(response.headers.get('Location'), null, `${name}, ${path}`);
+    }
+  }
+});
+
+test('the page is served marked remote with the cookie, strict without it', async () => {
+  for (const path of ['/', '/index.html']) {
+    const remote = await fetchPath(path, { 'Accept-Encoding': 'br', Cookie: `theme=dark; ${ON_COOKIE}` });
+    assert.equal(new TextDecoder().decode(remote.body), 'brotli remote page', path);
+    assert.equal(remote.response.headers.get('Content-Encoding'), 'br', path);
+    assert.equal(remote.response.headers.get('Content-Type'), 'text/html; charset=utf-8', path);
+    assert.equal(remote.response.headers.get('Cache-Control'), 'no-cache, no-transform', path);
+    assert.equal(remote.response.headers.get('Vary'), 'Accept-Encoding, Cookie', path);
+    const plain = await fetchPath(path, { 'Accept-Encoding': 'gzip', Cookie: ON_COOKIE });
+    assert.equal(new TextDecoder().decode(plain.body), 'raw remote page', path);
+    const strict = await fetchPath(path, { 'Accept-Encoding': 'br' });
+    assert.equal(new TextDecoder().decode(strict.body), 'brotli page', path);
+    assert.equal(strict.response.headers.get('Vary'), 'Accept-Encoding, Cookie', path);
+    const strictPlain = await fetchPath(path, { 'Accept-Encoding': 'gzip' });
+    assert.equal(new TextDecoder().decode(strictPlain.body), 'raw page', path);
+  }
+});
+
+test('a cookie of any other name or value is read as strict', async () => {
+  for (const cookie of [
+    'tycho-remote=on',
+    '__Host-tycho-remote=1',
+    '__Host-tycho-remote=ON',
+    '__Host-tycho-remote=',
+    '__Host-tycho-remote',
+    '__Host-tycho-remote-x=on',
+    'x__Host-tycho-remote=on',
+    '__Secure-tycho-remote=on',
+    '__Host-tycho-remote=on2',
+  ]) {
+    const { body } = await fetchPath('/', { 'Accept-Encoding': 'br', Cookie: cookie });
+    assert.equal(new TextDecoder().decode(body), 'brotli page', cookie);
+  }
+});
+
+test("the page's copy marked remote is never served at its own path", async () => {
+  for (const path of ['/index.remote.html', '/index.remote.html.br']) {
+    for (const cookie of [{}, { Cookie: ON_COOKIE }] as Record<string, string>[]) {
+      const { response } = await fetchPath(path, { 'Accept-Encoding': 'br', ...cookie });
+      assert.equal(response.status, 404, path);
+    }
+  }
+});
+
+test('every other path is still a 404: nothing in the Worker fetches for a visitor', async () => {
+  for (const path of ['/remote', '/remote/', '/remote/on/', '/remote/toggle', '/remote/ON', '/nope']) {
+    for (const method of ['GET', 'POST']) {
+      const { response, calls } = await fetchPath(path, FROM_PAGE, method);
+      assert.equal(response.status, 404, `${method} ${path}`);
+      assert.equal(response.headers.get('Set-Cookie'), null, `${method} ${path}`);
+      assert.deepEqual(calls, { get: 0, head: 0 }, `${method} ${path}`);
+    }
+  }
 });

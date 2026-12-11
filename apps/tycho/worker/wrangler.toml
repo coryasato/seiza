@@ -17,13 +17,19 @@ preview_urls = false
 # `just tycho deploy` writes (and the page as no-transform); deploy also
 # leaves the files over 25 MiB out (.assetsignore) and puts them in R2. Any
 # other asset is served directly with the headers in `_headers` (shared-web's
-# Vite config writes it); any path no asset matches runs the Worker (a 404). `wrangler dev` needs the
-# directory to exist; scripts/dev.ts makes it.
+# Vite config writes it); any path no asset matches runs the Worker (a 404,
+# but for the switch's two endpoints). The page's copy marked remote runs it
+# too, so it's never served at its own path: the Worker serves it in the
+# page's place while the switch's cookie is on (src/switch.ts). Each file is
+# served at its own path alone (`html_handling = "none"`): the Worker names
+# the page it means. `wrangler dev` needs the directory to exist;
+# scripts/dev.ts makes it.
 [assets]
 directory = "../web/dist"
 binding = "ASSETS"
 not_found_handling = "none"
-run_worker_first = ["/", "/index.html", "/assets/*", "/duckdb-ext/*"]
+html_handling = "none"
+run_worker_first = ["/", "/index.html", "/index.remote.html*", "/assets/*", "/duckdb-ext/*"]
 
 # DuckDB's two wasm bundles, over the static-asset limit, under assets/;
 # nothing else. In `wrangler dev` (local mode) this is Miniflare's R2, stored

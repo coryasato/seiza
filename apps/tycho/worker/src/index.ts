@@ -12,6 +12,10 @@
  * - A file over the 25 MiB static-asset limit (DuckDB's two wasm bundles) is
  *   in R2 under its own path, and the bucket holds nothing else; its `.br`
  *   fits in static assets. It's fetched whole, so no ranges.
+ * - The page is served in one of its two states, by the switch's cookie
+ *   (`switch.ts`): the build's `index.html`, or its copy marked remote,
+ *   which is never served at its own path. The two endpoints that turn the
+ *   switch on and off answer a form's `POST` from Tycho's own page alone.
  * - Anything else is a 404, never an SPA `index.html`: DuckDB autoloads any
  *   extension a query needs from `/duckdb-ext/`, and only the pinned ones
  *   exist. `/data/*` is one too: no dataset is in the bucket.
@@ -19,6 +23,7 @@
 
 import { accepts } from '../../../../shared-web/src/encoding.ts';
 import { PRECOMPRESSED } from './precompressed.ts';
+import { isOn, refusal, REMOTE_PAGE, setCookie, SWITCH_OFF, SWITCH_ON, COOKIE } from './switch.ts';
 
 interface Env {
   /** The bucket (`tycho-data`): DuckDB's two wasm bundles, and nothing else. */
@@ -47,6 +52,7 @@ const CONTENT_TYPES: Record<string, string> = {
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === SWITCH_ON || url.pathname === SWITCH_OFF) return turn(request, url, url.pathname === SWITCH_ON);
     if (url.pathname === '/' || url.pathname === '/index.html' || url.pathname.startsWith(`/${ASSET_PREFIX}`) || url.pathname.startsWith('/duckdb-ext/')) {
       return serveBuild(request, env, url);
     }
@@ -60,7 +66,11 @@ async function serveBuild(request: Request, env: Env, url: URL): Promise<Respons
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return text(405, 'Method not allowed', { Allow: 'GET, HEAD' });
   }
-  const path = url.pathname === '/' ? '/index.html' : url.pathname;
+  const page = url.pathname === '/' || url.pathname === '/index.html';
+  // The page in its state: the build's copy marked remote while the switch
+  // is on (wrangler.toml's `html_handling = "none"` serves each file at its
+  // own path alone, so the Worker names the one it means).
+  const path = page ? (isOn((name) => request.headers.get(name), COOKIE) ? `/${REMOTE_PAGE}` : '/index.html') : url.pathname;
   const extension = path.split('.').pop() ?? '';
   // Only types this Worker knows; static assets type everything else
   // themselves (a future .css or .mjs must keep its own).
@@ -73,7 +83,8 @@ async function serveBuild(request: Request, env: Env, url: URL): Promise<Respons
     // Cloudflare's Web Analytics injects a beacon script into HTML, a request
     // before first paint (rule 1), unless the response forbids transforms.
     'Cache-Control': path.startsWith(`/${ASSET_PREFIX}`) ? IMMUTABLE : extension === 'html' ? 'no-cache, no-transform' : 'no-cache',
-    Vary: 'Accept-Encoding',
+    // The page differs by the switch's cookie.
+    Vary: page ? 'Accept-Encoding, Cookie' : 'Accept-Encoding',
   };
   if (PRECOMPRESSED.includes(extension) && accepts(request, 'br')) {
     // The request's own headers go along, so If-None-Match still gets a 304.
@@ -90,7 +101,7 @@ async function serveBuild(request: Request, env: Env, url: URL): Promise<Respons
     }
     await compressed.body?.cancel();
   }
-  const asset = await env.ASSETS.fetch(request);
+  const asset = await env.ASSETS.fetch(new Request(new URL(path, url), request));
   if (asset.status !== 404) {
     const response = new Response(asset.body, asset);
     for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
@@ -101,6 +112,16 @@ async function serveBuild(request: Request, env: Env, url: URL): Promise<Respons
     return serveObject(request, env, url.pathname.slice(1));
   }
   return text(404, 'Not found');
+}
+
+/** An endpoint of the switch: refused unless a form on Tycho's own page
+ *  posted it, with nothing set; else the cookie set (or cleared) and a
+ *  redirect to the page, which the browser loads in its new state (with the
+ *  form's `#`, which never reaches here: a redirect keeps it). */
+function turn(request: Request, url: URL, on: boolean): Response {
+  const refused = refusal(request.method, (name) => request.headers.get(name), url.origin);
+  if (refused) return text(refused.status, refused.reason, refused.status === 405 ? { Allow: 'POST' } : {});
+  return new Response(null, { status: 303, headers: { ...ISOLATION_HEADERS, Location: '/', 'Set-Cookie': setCookie(on), 'Cache-Control': 'no-store' } });
 }
 
 /** Content-hashed names: a name's bytes never change. Cloudflare may

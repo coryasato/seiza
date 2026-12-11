@@ -15,7 +15,16 @@
 // request as the page loads (an init script's fetch): Chromium must fail,
 // and on that request alone (its 404's console error and every other check
 // don't count), so the control shows the early-request check catching it.
-// Usage: node apps/tycho/perf/smoke.ts [url] [--out <dir>] [--control]
+//
+// The page's two states (`worker/src/switch.ts`): strict by default;
+// --remote turns the switch first as a visitor does, by a form's POST to
+// its endpoint from a page of the same origin (the endpoint's own refusal
+// of a GET, so the app doesn't start and get cut off), whichever server
+// answers: the Worker or the dev and preview servers, each with its cookie.
+// In either, the page must carry its state's mark (`data-remote` on the
+// root, or none), and no request may leave the page's origin in the whole
+// run: nothing is pressed, so nothing may reach another host.
+// Usage: node apps/tycho/perf/smoke.ts [url] [--out <dir>] [--control] [--remote]
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -35,6 +44,9 @@ const control = process.argv.includes('--control');
 /** The control's request: no such file, so its 404 logs a console error,
  *  which `--control` leaves out of the verdict. */
 const CONTROL_PATH = '/assets/engine-control.js';
+const remote = process.argv.includes('--remote');
+/** The switch's endpoint (`worker/src/switch.ts`, `SWITCH_ON`). */
+const SWITCH_ON = '/remote/on';
 
 const RESIZES = [
   { width: 1440, height: 900 },
@@ -56,6 +68,10 @@ interface Result {
   /** Chromium on a release build: requests outside the first-paint set that
    *  started before the first frame. Null where it wasn't checked. */
   earlyRequests: string[] | null;
+  /** Whether the page carried the remote state's mark. */
+  marked: boolean | null;
+  /** Requests to any origin but the page's, in the whole run. */
+  elsewhere: string[];
   error?: string;
 }
 
@@ -174,11 +190,39 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
     dpr: null,
     backingRatio: null,
     earlyRequests: null,
+    marked: null,
+    elsewhere: [],
   };
   const browser = await type.launch(launch);
   try {
     const context = await browser.newContext({ viewport: RESIZES[0], deviceScaleFactor });
     if (control) await context.addInitScript((path) => void fetch(path).catch(() => {}), CONTROL_PATH);
+    const target = new URL(url);
+    if (remote) {
+      // A page of its own, closed after: the redirect starts the app there,
+      // which the checked page's listeners never hear.
+      const page = await context.newPage();
+      const refused = await page.goto(new URL(SWITCH_ON, target).href);
+      if (refused?.status() !== 405) throw new Error(`a GET of ${SWITCH_ON} answered ${refused?.status()}, not the switch's 405`);
+      const [turned] = await Promise.all([
+        page.waitForNavigation(),
+        page.evaluate((action) => {
+          const form = document.createElement('form');
+          form.method = 'post';
+          form.action = action;
+          document.body.append(form);
+          form.submit();
+        }, SWITCH_ON),
+      ]);
+      if (!turned?.ok()) throw new Error(`the switch's form answered ${turned?.status()}`);
+      // The Worker's cookie is `Secure`: over http, WebKit keeps none
+      // (`wrangler dev`), so run the remote state there in Chromium and
+      // Firefox, or over https.
+      if (!(await page.evaluate(() => document.documentElement.hasAttribute('data-remote')))) {
+        throw new Error(`the switch's redirect came back strict: the browser kept no cookie from it${target.protocol === 'http:' ? ' (a Secure cookie over http?)' : ''}`);
+      }
+      await page.close();
+    }
     const page = await context.newPage();
     page.on('console', (message) => {
       if (message.type() === 'error') result.consoleErrors.push(message.text());
@@ -188,7 +232,10 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
     // when Playwright reported it (a few ms late at most), then the browser's
     // own start once it finishes.
     const network = new Map<Request, { url: string; wallMs: number }>();
-    page.on('request', (request) => network.set(request, { url: request.url(), wallMs: Date.now() }));
+    page.on('request', (request) => {
+      network.set(request, { url: request.url(), wallMs: Date.now() });
+      if (!/^(data|blob):/.test(request.url()) && new URL(request.url()).origin !== target.origin) result.elsewhere.push(request.url());
+    });
     page.on('requestfinished', (request) => {
       const entry = network.get(request);
       const start = request.timing().startTime;
@@ -196,7 +243,6 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
     });
 
     // The panel draws on the canvas: what `isPainted` looks for.
-    const target = new URL(url);
     target.searchParams.set('perf', '');
     await page.goto(target.href);
     result.firstFrameMs = await page
@@ -209,6 +255,7 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
       .catch(() => null);
     if (name === 'chromium' && result.firstFrameMs !== null) result.earlyRequests = await earlyRequests(page, network, result.firstFrameMs);
     result.crossOriginIsolated = await page.evaluate(() => self.crossOriginIsolated);
+    result.marked = await page.evaluate(() => document.documentElement.hasAttribute('data-remote'));
     result.dpr = await page.evaluate(() => devicePixelRatio);
 
     const initial = await canvasSize(page);
@@ -254,12 +301,15 @@ for (const r of results) {
       r.consoleErrors.length === 0 &&
       r.blankFrames.length === 0 &&
       r.sizeMismatches.length === 0 &&
-      (r.earlyRequests ?? []).length === 0;
+      (r.earlyRequests ?? []).length === 0 &&
+      r.marked === remote &&
+      r.elsewhere.length === 0;
   failed ||= !ok;
   console.log(
     `${ok ? 'PASS' : 'FAIL'} ${r.browser.padEnd(8)} dpr=${r.dpr} backing=${r.backingRatio}x first-frame=${r.firstFrameMs?.toFixed(0) ?? '—'}ms ` +
       `crossOriginIsolated=${r.crossOriginIsolated} consoleErrors=${r.consoleErrors.length} ` +
-      `blankFrames=${r.blankFrames.length} sizeMismatches=${r.sizeMismatches.length}` +
+      `blankFrames=${r.blankFrames.length} sizeMismatches=${r.sizeMismatches.length} ` +
+      `state=${r.marked === null ? '—' : r.marked ? 'remote' : 'strict'}${r.marked !== null && r.marked !== remote ? ` (expected ${remote ? 'remote' : 'strict'})` : ''} elsewhere=${r.elsewhere.length}` +
       (r.browser === 'chromium' ? ` requestsBeforeFirstFrame=${r.earlyRequests === null ? 'skipped (not a release build)' : r.earlyRequests.length}` : '') +
       (control && r.browser === 'chromium' ? ` control=${caught ? 'caught' : 'missed'}` : ''),
   );
@@ -268,5 +318,6 @@ for (const r of results) {
   for (const size of r.blankFrames) console.log(`    blank frame at ${size}`);
   for (const mismatch of r.sizeMismatches) console.log(`    canvas size mismatch at ${mismatch}`);
   for (const request of r.earlyRequests ?? []) console.log(`    request before the first frame: ${request}`);
+  for (const request of r.elsewhere) console.log(`    request to another origin: ${request}`);
 }
 process.exit(failed ? 1 : 0);
