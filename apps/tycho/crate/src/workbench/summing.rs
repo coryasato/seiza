@@ -116,7 +116,18 @@ impl Workbench {
                     })
                     .detach();
                 }
-                Effect::Read { ask, selected } => self.read_summary(view, ask, selected, cx),
+                Effect::Read {
+                    ask,
+                    selected,
+                    allowed,
+                } => {
+                    // On a remote file past the line, a whole column's
+                    // read waits for the press.
+                    match self.summary_asks(view, &selected, allowed, cx) {
+                        Some(asks) => self.readout_event(view, Event::Asks { ask, asks }, cx),
+                        None => self.read_summary(view, ask, selected, cx),
+                    }
+                }
                 Effect::Cancel => {
                     self.summing.take_if(|out| out.view == view);
                 }

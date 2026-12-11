@@ -191,7 +191,16 @@ pub struct Parquet {
     pub file: ParquetFile,
     pub rows: u64,
     pub bytes: Option<u64>,
+    /// Read from another site by range: a dragged thumb rests longer
+    /// before its pages are read ([`REMOTE_DRAG_SETTLE`]).
+    pub remote: bool,
 }
+
+/// How long a dragged thumb rests before a remote file's pages are read
+/// (the table's own, 80 ms, for any other source): at 80 ms a drag's rests
+/// of 150 ms each left a read behind over "Fast 4G" (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-10, "What a remote read holds…").
+pub const REMOTE_DRAG_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The largest Parquet file Tycho sorts: a sort copies the rows in view
 /// into memory, reading the whole file whatever the filter keeps (the
@@ -828,7 +837,17 @@ pub fn page_rows() -> u64 {
 
 /// The table's paging: the defaults, with `?page=`, `?prefetch=`,
 /// `?budget_mib=`, and `?drag_settle_ms=` from the URL applied (the
-/// page-size sweep and `perf/remote-cost.ts` set them).
+/// page-size sweep and `perf/remote-cost.ts` set them), a remote file's
+/// drag settle the longer one unless the URL says otherwise (`remote`).
+#[cfg(target_family = "wasm")]
+fn paging_for(remote: bool) -> seiza_tall_table::Paging {
+    let mut paging = paging();
+    if remote && seiza::url::param("drag_settle_ms").is_none() {
+        paging.drag_settle = REMOTE_DRAG_SETTLE;
+    }
+    paging
+}
+
 #[cfg(target_family = "wasm")]
 fn paging() -> seiza_tall_table::Paging {
     let number = |key: &str| {
@@ -879,6 +898,7 @@ pub fn new(
         totals,
         ..
     } = view;
+    let remote = matches!(&source, Source::Parquet(parquet) if parquet.remote);
     // The engine's view names a column by its table's own name (a
     // pivot's `c0`, never its label), and the pages take the view's shade
     // from the start: a duplicate of a pivot is made here too.
@@ -889,7 +909,7 @@ pub fn new(
         view_settings(open, view_id),
     ));
     Shaded::set_shade(&mut delegate, shade);
-    let mut table = RowTable::new(delegate, columns, rows, paging(), cx)
+    let mut table = RowTable::new(delegate, columns, rows, paging_for(remote), cx)
         .with_activity(seiza_tall_table::ActivityOptions::new(
             seiza::perf::WINDOW_MS,
             seiza::marks::now,

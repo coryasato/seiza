@@ -249,16 +249,19 @@ impl Workbench {
             };
             let read = this.update(cx, |this, cx| {
                 if !this.running_task(id) {
-                    return false;
+                    return None;
                 }
                 let stamps = this.built_stamps(cx);
                 this.took_reading(stamps, reading, cx);
-                true
+                Some(this.read_ahead)
             });
-            if !read.unwrap_or(false) {
+            let Some(read_ahead) = read.ok().flatten() else {
                 return Ok(());
-            }
-            match crate::peak::refusal_under(crate::peak::line(), reading.counted, estimate) {
+            };
+            // DuckDB-Wasm's read-ahead, which it doesn't count, once the
+            // worker has registered a remote file.
+            let held = crate::peak::held(reading.counted, read_ahead);
+            match crate::peak::refusal_under(crate::peak::line(), held, estimate) {
                 None => {
                     let _ = this.update(cx, |this, cx| {
                         this.poll_build(engine, id, reading.counted, cx);

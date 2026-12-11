@@ -19,6 +19,10 @@
 //!   export of a view waits for the first.
 //! - **Stop, closing its view, or closing the file** cancels it, waiting or
 //!   running; the workbench cancels a running one in DuckDB.
+//! - **A task on a remote file that would read past the line asks first**
+//!   ([`Asks`]; `docs/DECISIONS.md`, "Scope", 2026-12-10, "A step that would
+//!   read more than 32 MB…"): it waits for the visitor's press, and the
+//!   tasks behind it go ahead of it meanwhile.
 //!
 //! [`Tasks`] is the queue alone, natively tested; what each task sends and
 //! holds is the workbench's. [`TaskFacts`] is what the page draws (the
@@ -140,6 +144,22 @@ pub struct Task {
     /// What it reads, where its kind's own words don't say it (an export's
     /// file and size: `crate::export::task_reads`).
     pub reads: Option<String>,
+    /// What it would fetch of a remote file, asked before it starts; none
+    /// once allowed, and for any task under the line.
+    pub asks: Option<Asks>,
+}
+
+/// A task's ask before it reads past the line of a remote file
+/// (`crate::remote::cost`): it starts only once the visitor allows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Asks {
+    /// What it fetches, in bytes.
+    pub bytes: u64,
+    /// "This filter reads response whole: 318 MB from huggingface.co."
+    pub line: String,
+    /// "Read 318 MB".
+    pub button: String,
 }
 
 /// The queue: the running task first, then the waiting, in the order
@@ -211,9 +231,39 @@ impl Tasks {
             table: None,
             progress: None,
             reads: None,
+            asks: None,
         });
         self.revision += 1;
         (id, replaced)
+    }
+
+    /// Task `id`, waiting, asks before it starts: it waits for
+    /// [`Tasks::allow`], the tasks behind it starting meanwhile.
+    pub fn ask(&mut self, id: TaskId, asks: Asks) {
+        if let Some(task) = self.list.iter_mut().find(|task| task.id == id)
+            && task.started.is_none()
+        {
+            task.asks = Some(asks);
+            self.revision += 1;
+        }
+    }
+
+    /// Task `id` asked, and the visitor allowed it: it waits its turn.
+    /// Whether it was asking.
+    pub fn allow(&mut self, id: TaskId) -> bool {
+        match self.list.iter_mut().find(|task| task.id == id) {
+            Some(task) if task.asks.is_some() => {
+                task.asks = None;
+                self.revision += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The first task asking before it starts.
+    pub fn asking(&self) -> Option<&Task> {
+        self.list.iter().find(|task| task.asks.is_some())
     }
 
     /// Task `id`'s progress and its line under its name, as it writes
@@ -246,16 +296,26 @@ impl Tasks {
         }
     }
 
-    /// The task to start, if none is running and one is waiting: it's
-    /// running from `now`.
+    /// The task to start, if none is running and one is waiting that
+    /// isn't asking, nor behind one of its own view's that is (an export
+    /// never writes ahead of the filter it waits on): it's running from
+    /// `now`, first in the list.
     pub fn start_next(&mut self, now: f64) -> Option<TaskId> {
-        let first = self.list.first_mut()?;
-        if first.started.is_some() {
+        if self.list.first()?.started.is_some() {
             return None;
         }
-        first.started = Some(now);
+        let at = self.list.iter().enumerate().position(|(at, task)| {
+            task.asks.is_none()
+                && !self.list[..at]
+                    .iter()
+                    .any(|before| before.asks.is_some() && before.view == task.view)
+        })?;
+        let mut task = self.list.remove(at);
+        task.started = Some(now);
+        let id = task.id;
+        self.list.insert(0, task);
         self.revision += 1;
-        Some(first.id)
+        Some(id)
     }
 
     /// Task `id`, just started, waits again at the back: an export whose
@@ -400,15 +460,18 @@ impl Tasks {
                 started: task.started,
                 waiting: match (&running, task.started) {
                     (_, Some(_)) => None,
+                    _ if task.asks.is_some() => Some(ASKING.into()),
                     (Some(noun), None) => Some(format!("Waiting for {noun}.")),
                     (None, None) => Some("Waiting its turn.".into()),
                 },
-                reads: match (&task.reads, task.stopping) {
-                    (_, true) => STOPPING.into(),
-                    (Some(reads), false) => reads.clone(),
-                    (None, false) => reads(task.kind, task.rows),
+                reads: match (&task.reads, &task.asks, task.stopping) {
+                    (_, _, true) => STOPPING.into(),
+                    (_, Some(asks), false) => asks.line.clone(),
+                    (Some(reads), None, false) => reads.clone(),
+                    (None, None, false) => reads(task.kind, task.rows),
                 },
                 progress: task.progress.filter(|_| !task.stopping),
+                asks: task.asks.as_ref().map(|asks| asks.button.clone()),
                 making: task.kind.makes_rows() && !task.stopping,
                 stoppable: !task.stopping,
                 stopping: task.stopping,
@@ -433,6 +496,9 @@ impl Tasks {
         }
     }
 }
+
+/// What a task asking before it starts waits for.
+const ASKING: &str = "Waiting for your press: it reads past the page of a file on another site.";
 
 /// What a stopping task says in place of what it reads.
 const STOPPING: &str = "Stopping: DuckDB is canceling it, and the next starts after.";
@@ -519,6 +585,9 @@ pub struct TaskFacts {
     /// the ring. None for every other task, and for an export built in
     /// DuckDB's memory.
     pub progress: Option<Progress>,
+    /// The press that lets a task asking before it starts go ("Read 318
+    /// MB"); none for any other.
+    pub asks: Option<String>,
 }
 
 #[cfg(test)]
@@ -868,6 +937,74 @@ mod tests {
         tasks.stop(a);
         assert!(tasks.get(a).is_some_and(|task| task.stopping));
         assert!(tasks.get(b).is_some_and(|task| !task.stopping));
+    }
+
+    #[test]
+    fn a_task_asking_first_waits_for_its_press_and_the_rest_go_ahead() {
+        let mut tasks = Tasks::default();
+        let (a, _) = add(&mut tasks, Kind::Filter, 1, "by size");
+        let (b, _) = add(&mut tasks, Kind::Group, 2, "by orbit");
+        tasks.ask(
+            a,
+            Asks {
+                bytes: 318_000_000,
+                line: "This filter reads size whole: 318 MB from example.com.".into(),
+                button: "Read 318 MB".into(),
+            },
+        );
+        assert_eq!(tasks.asking().map(|task| task.id), Some(a));
+        let facts = tasks.facts();
+        assert_eq!(facts[0].asks.as_deref(), Some("Read 318 MB"));
+        assert_eq!(facts[0].waiting.as_deref(), Some(ASKING));
+        assert_eq!(
+            facts[0].reads,
+            "This filter reads size whole: 318 MB from example.com."
+        );
+        assert_eq!(facts[1].asks, None);
+        // The one behind it starts, and runs first in the list.
+        assert_eq!(tasks.start_next(1.0), Some(b));
+        assert_eq!(tasks.running().map(|task| task.id), Some(b));
+        assert_eq!(tasks.list()[1].id, a);
+        assert_eq!(tasks.start_next(2.0), None);
+        // One of its own view's waits behind it.
+        let (e, _) = add(&mut tasks, Kind::Export, 1, "as CSV");
+        // Allowed, it waits its turn, and takes it once the running ends.
+        assert!(tasks.allow(a));
+        assert!(!tasks.allow(a));
+        assert_eq!(tasks.asking(), None);
+        assert_eq!(tasks.start_next(3.0), None);
+        tasks.remove(b);
+        assert_eq!(tasks.start_next(4.0), Some(a));
+        tasks.remove(a);
+        assert_eq!(tasks.start_next(5.0), Some(e));
+        // A running task is never asked.
+        tasks.ask(
+            e,
+            Asks {
+                bytes: 1,
+                line: String::new(),
+                button: String::new(),
+            },
+        );
+        assert_eq!(tasks.asking(), None);
+        // Alone and asking, nothing starts.
+        let mut alone = Tasks::default();
+        let (c, _) = add(&mut alone, Kind::Sort, 1, "by size");
+        alone.ask(
+            c,
+            Asks {
+                bytes: 1,
+                line: String::new(),
+                button: String::new(),
+            },
+        );
+        assert_eq!(alone.start_next(1.0), None);
+        assert_eq!(alone.head(), "1 waiting, one at a time");
+        // Replaced by the latest step, its ask goes with it.
+        let (d, replaced) = add(&mut alone, Kind::Sort, 1, "by name");
+        assert_eq!(replaced, Some(c));
+        assert_eq!(alone.asking(), None);
+        assert_eq!(alone.start_next(2.0), Some(d));
     }
 
     #[test]

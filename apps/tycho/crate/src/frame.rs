@@ -842,7 +842,10 @@ pub struct NoticeView {
     pub tone: &'static str,
     /// Its button's words where there's a way out: "What it holds", which
     /// opens the Engine tab.
-    pub button: Option<&'static str>,
+    pub button: Option<String>,
+    /// It asks before a remote file's step fetches past the line: its
+    /// button is `App.fetch_answer(true)`, its × `fetch_answer(false)`.
+    pub fetch: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1927,6 +1930,43 @@ mod web {
     pub fn export_stop_answer(stop: bool) {
         send(on_workbench(move |workbench, window, cx| {
             workbench.export_stop_answer(stop, window, cx)
+        }));
+    }
+
+    /// The answer to a remote file's step asked before it fetches past the
+    /// line (the notice's "Read 318 MB"): `read` runs it; else it's
+    /// stopped, as its task's Stop does, or a question dropped.
+    #[wasm_bindgen]
+    pub fn fetch_answer(read: bool) {
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.fetch_answer(read, window, cx)
+        }));
+    }
+
+    /// The profile's press on column `column`'s stage asked before it
+    /// fetches of a remote file ("Read 116 MB", in its panel).
+    #[wasm_bindgen]
+    pub fn profile_fetch(column: String) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.profile_allow(&column, cx)
+        }));
+    }
+
+    /// The readout's press on a whole column's summary asked before it
+    /// fetches of a remote file ("Read 116 MB", at the status bar's end).
+    #[wasm_bindgen]
+    pub fn summary_fetch() {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.summary_allow(cx)
+        }));
+    }
+
+    /// A task's own press in the task list, asked before it fetches of a
+    /// remote file ("Read about 74 MB"): it takes its turn.
+    #[wasm_bindgen]
+    pub fn task_allow(id: u32) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.allow_task(id, cx)
         }));
     }
 

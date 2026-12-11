@@ -24,6 +24,11 @@
 //!   selection changed while parked, or its read was cut short by the park.
 //! - **DuckDB down** drops the figures and keeps the count
 //!   ([`Event::Down`]) until the view's rows are back.
+//! - **On a remote file past the line** a whole column's read waits for
+//!   the visitor's press ([`Event::Asks`], then [`Event::Allow`];
+//!   `docs/DECISIONS.md`, "Scope", 2026-12-10, "A step that would read more
+//!   than 32 MB…"): the workbench, which knows the file, tells it, and the
+//!   readout says the ask where the figures go. A new selection asks anew.
 
 use serde::Serialize;
 
@@ -136,6 +141,8 @@ enum State {
     Read(Box<Summary>),
     /// A CSV still loading: asked once it ends.
     Waits,
+    /// Its read, of a remote file past the line, waits for the press.
+    Asking(u32, crate::task::Asks),
     /// Its read failed.
     Failed,
 }
@@ -190,6 +197,14 @@ pub enum Event {
     /// The view's table took new rows (a filter's index, a sort's copy, the
     /// rows back after a stop), its selection as it is after: read again.
     RowsChanged(Option<Shape>),
+    /// Ask `ask`'s read, out, would fetch past the line of a remote file:
+    /// it waits for the press, `asks` said in the readout.
+    Asks {
+        ask: u32,
+        asks: crate::task::Asks,
+    },
+    /// The visitor's press: the read asked for is sent.
+    Allow,
     /// Whether a CSV is loading under the view: its end reads the figures.
     Loading(bool),
     /// The engine stopped: the figures go, the count stays.
@@ -204,8 +219,13 @@ pub enum Effect {
     /// Send [`Event::Settled`] with `ask` after [`SETTLE`].
     Settle(u32),
     /// Read `selected`'s figures (`Selected::sql`, over its range's rows
-    /// in the view), answered with `ask`.
-    Read { ask: u32, selected: Selected },
+    /// in the view), answered with `ask`; `allowed`, the visitor's press
+    /// let it fetch past the line ([`Event::Allow`]).
+    Read {
+        ask: u32,
+        selected: Selected,
+        allowed: bool,
+    },
     /// Cancel the query out for the view.
     Cancel,
 }
@@ -251,6 +271,30 @@ impl Readout {
                 vec![Effect::Read {
                     ask,
                     selected: shape.selected.clone(),
+                    allowed: false,
+                }]
+            }
+            Event::Asks { ask, asks } => {
+                if self.state == State::Out(ask) {
+                    self.state = State::Asking(ask, asks);
+                }
+                Vec::new()
+            }
+            Event::Allow => {
+                let State::Asking(ask, _) = self.state else {
+                    return Vec::new();
+                };
+                let Some(shape) = &self.shape else {
+                    return Vec::new();
+                };
+                if self.parked || self.down {
+                    return Vec::new();
+                }
+                self.state = State::Out(ask);
+                vec![Effect::Read {
+                    ask,
+                    selected: shape.selected.clone(),
+                    allowed: true,
                 }]
             }
             Event::Read { ask, summary } => {
@@ -322,6 +366,7 @@ impl Readout {
     /// The figures go, and a query out is canceled.
     fn drop_figures(&mut self) -> Vec<Effect> {
         self.ask += 1;
+        // A press asked for goes with them: the next read asks again.
         let out = matches!(self.state, State::Out(_));
         self.state = State::Idle;
         if out {
@@ -412,6 +457,7 @@ impl Readout {
             State::Idle => {}
             State::Settling(_) | State::Out(_) => view.reading = true,
             State::Waits => view.wait = Some(WAITS_FOR_LOAD),
+            State::Asking(_, asks) => view.ask = Some(asks.clone()),
             State::Failed => view.wait = Some(NOT_READ),
             State::Read(summary) => {
                 view.counts = counts(summary, &shape.selected, columns);
@@ -567,6 +613,9 @@ pub struct ReadoutView {
     pub reading: bool,
     /// Why there are no figures where a range has some to read.
     pub wait: Option<&'static str>,
+    /// Its read of a remote file past the line waits for the press: the
+    /// sentence and the button ("Read 116 MB"; `App.summary_fetch`).
+    pub ask: Option<crate::task::Asks>,
 }
 
 /// One figure: its name and its value, written as its cells are.

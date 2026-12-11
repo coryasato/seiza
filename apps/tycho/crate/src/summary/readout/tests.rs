@@ -60,6 +60,7 @@ fn a_range_is_asked_once_it_settles() {
         [Effect::Read {
             ask: 1,
             selected: block(0..4, &[0, 1]).unwrap().selected,
+            allowed: false,
         }]
     );
     assert_eq!(readout.out(), Some(1));
@@ -573,4 +574,59 @@ fn an_unsigned_128_bit_columns_least_and_greatest_are_written_as_its_cells() {
         max.text
     );
     assert!(max.exact.is_some());
+}
+
+#[test]
+fn a_remote_read_past_the_line_waits_for_its_press() {
+    use crate::task::Asks;
+    let asks = Asks {
+        bytes: 116_000_000,
+        line: "This summary reads H whole: 116 MB from example.com.".into(),
+        button: "Read 116 MB".into(),
+    };
+    let column = Some(Shape {
+        selected: Selected {
+            rows: 0..42_000_000,
+            columns: vec![0],
+        },
+        kind: Kind::Columns { every: false },
+    });
+    let columns = [ColumnInfo::new("H", "DOUBLE")];
+    let mut readout = Readout::default();
+    readout.event(Event::Selected(column.clone()));
+    readout.event(Event::Settled(1));
+    // The workbench, which knows the file, holds it.
+    readout.event(Event::Asks {
+        ask: 1,
+        asks: asks.clone(),
+    });
+    assert_eq!(readout.out(), None);
+    let view = readout.view(&columns, |_| None).unwrap();
+    assert_eq!(view.ask.as_ref(), Some(&asks));
+    assert!(!view.reading && view.wait.is_none());
+    // Parked and shown again, it still asks; nothing is sent.
+    assert_eq!(readout.event(Event::Parked), []);
+    assert_eq!(readout.event(Event::Shown(column.clone())), []);
+    // The press sends it, allowed.
+    assert_eq!(
+        readout.event(Event::Allow),
+        [Effect::Read {
+            ask: 1,
+            selected: column.clone().unwrap().selected,
+            allowed: true,
+        }]
+    );
+    assert_eq!(readout.out(), Some(1));
+    assert_eq!(readout.view(&columns, |_| None).unwrap().ask, None);
+    // A second press sends nothing more.
+    assert_eq!(readout.event(Event::Allow), []);
+    // An ask for an answer no longer out changes nothing.
+    readout.event(Event::Asks {
+        ask: 0,
+        asks: asks.clone(),
+    });
+    assert_eq!(readout.out(), Some(1));
+    // Another selection asks anew.
+    readout.event(Event::Selected(block(0..4, &[0])));
+    assert_eq!(readout.view(&columns, |_| None).unwrap().ask, None);
 }

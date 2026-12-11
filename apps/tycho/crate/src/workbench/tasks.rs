@@ -287,6 +287,9 @@ pub(crate) const UNSHADED: &str = ", cells not shaded";
 pub(super) struct Works {
     pending: Vec<(TaskId, Work)>,
     pub(super) running: Option<Running>,
+    /// What each task queued on a remote file fetches, in bytes: its
+    /// line's bar once it runs (`Workbench::watch_fetch`).
+    fetches: Vec<(TaskId, u64)>,
 }
 
 impl Workbench {
@@ -756,6 +759,7 @@ impl Workbench {
         if let Some(replaced) = replaced {
             self.drop_work(replaced, cx);
         }
+        self.fetches(id, kind, view, &work, cx);
         self.works.pending.push((id, work));
         self.start_tasks(cx);
         self.publish_views();
@@ -787,7 +791,9 @@ impl Workbench {
         if let Some(replaced) = replaced {
             self.drop_work(replaced, cx);
         }
-        self.works.pending.push((id, Work::Turn(turn)));
+        let work = Work::Turn(turn);
+        self.fetches(id, kind, view, &work, cx);
+        self.works.pending.push((id, work));
         cx.spawn(async move |this, cx| {
             watched.ended().await;
             let _ = this.update(cx, |this, cx| {
@@ -799,6 +805,17 @@ impl Workbench {
         self.publish_views();
         cx.notify();
         Some(id)
+    }
+
+    /// Task `id`, just queued, on a remote file: what it fetches kept for
+    /// its line, and asked first past the line (`remoting`).
+    fn fetches(&mut self, id: TaskId, kind: Kind, view: ViewId, work: &Work, cx: &App) {
+        if let Some((bytes, asks)) = self.task_fetches(kind, view, work, cx) {
+            self.works.fetches.push((id, bytes));
+            if let Some(asks) = asks {
+                self.tasks.ask(id, asks);
+            }
+        }
     }
 
     /// Task `id`'s work dropped, waiting or running (canceled in DuckDB):
@@ -878,6 +895,18 @@ impl Workbench {
         };
         let (_, work) = self.works.pending.remove(at);
         let asked = work.asked();
+        // Its fetched bytes counted on its line; an export's line is its
+        // bytes written.
+        let fetches = self.works.fetches.iter().position(|(task, _)| *task == id);
+        if let Some(at) = fetches {
+            let (_, whole) = self.works.fetches.remove(at);
+            if !matches!(work, Work::Export(_)) {
+                self.watch_fetch(id, whole, cx);
+            }
+        }
+        self.works
+            .fetches
+            .retain(|(task, _)| self.tasks.get(*task).is_some());
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let request = Rc::new(Cell::new(None));
         // Each starts only once its peak fits beside what's held

@@ -587,20 +587,21 @@ fn a_step_says_its_cost() {
     // URL 8.
     assert_eq!(
         cost(Step::Filter, &["response"], 318_000_000, host),
-        "This filter reads response whole: 318 MB from huggingface.co."
+        "This filter reads response whole: about 318 MB from huggingface.co."
     );
-    assert_eq!(cost_button(318_000_000), "Read 318 MB");
+    assert_eq!(cost_button(Step::Filter, 318_000_000), "Read about 318 MB");
+    assert_eq!(cost_button(Step::Sort, 113_000_000), "Read 113 MB");
     assert_eq!(
         cost(Step::Grouping, &["orbit", "mag"], 117_400_000, host),
-        "This grouping reads orbit and mag whole: 117 MB from huggingface.co."
+        "This grouping reads orbit and mag whole: about 117 MB from huggingface.co."
     );
     assert_eq!(
         cost(Step::Totals, &["a", "b", "c"], 40_000_000, host),
-        "These totals read a, b, and c whole: 40 MB from huggingface.co."
+        "These totals read a, b, and c whole: about 40 MB from huggingface.co."
     );
     assert_eq!(
         cost(Step::Export, &["a", "b", "c", "d"], 1_400_000_000, host),
-        "This export reads 4 columns whole: 1.4 GB from huggingface.co."
+        "This export reads 4 columns whole: about 1.4 GB from huggingface.co."
     );
     assert_eq!(
         cost(Step::Sort, &["mag"], 113_000_000, host),
@@ -608,8 +609,17 @@ fn a_step_says_its_cost() {
     );
     // URL 9, and the status bar's and the menu's count (URL 2 and 10).
     assert_eq!(
-        fetched(38_200_000, 318_000_000, host),
-        "38 of 318 MB from huggingface.co"
+        fetched(Step::Filter, 38_200_000, 318_000_000, host),
+        "38 of about 318 MB from huggingface.co"
+    );
+    assert_eq!(
+        fetched(Step::Sort, 38_200_000, 113_000_000, host),
+        "38 of 113 MB from huggingface.co"
+    );
+    // Past its figure, which the read-ahead passes: the bytes alone.
+    assert_eq!(
+        fetched(Step::Filter, 341_000_000, 318_000_000, host),
+        "341 MB from huggingface.co"
     );
     assert_eq!(
         read_from(host, 6_200_000, 412_000_000),
@@ -719,4 +729,75 @@ fn debug_writes_no_query() {
     let written = format!("{signed:?} {:?}", Answer::Ask(signed.clone()));
     assert!(!written.contains("secret"), "{written}");
     assert!(written.contains("https://bucket.example/a.parquet"));
+}
+
+#[test]
+fn a_step_asks_by_its_columns_bytes_or_the_files_size() {
+    use crate::export::Footer;
+    let footer = Footer(vec![
+        ("response".into(), 318_000_000),
+        ("size".into(), 20_000_000),
+        ("tags, list, element".into(), 15_000_000),
+        ("name".into(), 2_000_000),
+    ]);
+    let names = ["response", "size", "tags", "name"];
+    let size = 412_000_000;
+    // Past the line: its columns' bytes, its line, and its press.
+    let filter = ask(
+        Step::Filter,
+        Some(&["response"]),
+        Some(&footer),
+        &names,
+        size,
+        "huggingface.co",
+    )
+    .unwrap();
+    assert_eq!(filter.bytes, 318_000_000);
+    assert_eq!(
+        filter.line,
+        "This filter reads response whole: about 318 MB from huggingface.co."
+    );
+    assert_eq!(filter.button, "Read about 318 MB");
+    // A nested column is its leaves; a column named twice counts once.
+    let grouping = ask(
+        Step::Grouping,
+        Some(&["size", "tags", "size"]),
+        Some(&footer),
+        &names,
+        size,
+        "example.com",
+    )
+    .unwrap();
+    assert_eq!(grouping.bytes, 35_000_000);
+    assert_eq!(
+        grouping.line,
+        "This grouping reads size and tags whole: about 35 MB from example.com."
+    );
+    // At the line or under it, it runs as on a dropped file.
+    assert_eq!(
+        ask(
+            Step::Totals,
+            Some(&["size", "name"]),
+            Some(&footer),
+            &names,
+            size,
+            "h"
+        ),
+        None
+    );
+    assert_eq!(
+        ask(Step::Grouping, Some(&[]), Some(&footer), &names, size, "h"),
+        None
+    );
+    // A sort reads the whole file.
+    let sort = ask(Step::Sort, None, Some(&footer), &names, size, "example.com").unwrap();
+    assert_eq!(sort.bytes, size);
+    assert_eq!(
+        sort.line,
+        "This sort reads the whole file: 412 MB from example.com."
+    );
+    assert_eq!(ask(Step::Sort, None, None, &names, ASK_ABOVE, "h"), None);
+    // With no footer read, a step's figure is the file's size.
+    let unread = ask(Step::Filter, Some(&["name"]), None, &names, size, "h").unwrap();
+    assert_eq!(unread.bytes, size);
 }

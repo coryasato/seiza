@@ -29,7 +29,7 @@
 
 import { Popover } from '@base-ui/react/popover';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { canvasKeys, stopTask, viewCalls } from './core.ts';
+import { canvasKeys, stopTask, taskAllow, viewCalls } from './core.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState, TaskFacts, ViewFacts } from './state.ts';
 
@@ -146,6 +146,22 @@ export function TaskLine({ task, big = false, progress, stoppable = task.stoppab
       Stop
     </button>
   );
+  // A task asking before it fetches of a remote file: its press here too,
+  // beside the notice's, so it's never left with none.
+  const allow = task.asks && (
+    <button
+      type="button"
+      data-task-allow={task.id}
+      onClick={() => taskAllow(task.id)}
+      className={`shrink-0 cursor-pointer border outline-none focus-visible:shadow-[0_0_0_1px_var(--accent)] ${
+        big
+          ? 'h-[30px] rounded-md border-accent bg-surface px-3 text-[13px] text-foreground hover:bg-surface-active'
+          : 'h-5 rounded border-accent px-[7px] text-[11.5px] text-foreground hover:bg-surface-raised'
+      }`}
+    >
+      {task.asks}
+    </button>
+  );
   const waiting = !task.running;
   const known = progress && !waiting;
   return (
@@ -153,6 +169,7 @@ export function TaskLine({ task, big = false, progress, stoppable = task.stoppab
       <div className={`flex min-w-0 items-center gap-2 font-medium ${big ? 'text-[13.5px]' : 'text-[12.5px]'} ${name}`}>
         {!known && (waiting ? <Icon name="clock" className={note} /> : <Ring size={15} />)}
         <span className="min-w-0 flex-1 truncate">{task.label}</span>
+        {!known && allow}
         {!known && stop}
       </div>
       {known && (

@@ -29,6 +29,7 @@ import { type KeyboardEvent, useEffect, useId, useRef, useState, useSyncExternal
 import {
   act,
   askProfileFor,
+  profileFetch,
   focusTable,
   getOpenProfile,
   isColumnsOpen,
@@ -252,6 +253,20 @@ function Profile({ id, column, profile, unsortable, row }: { id: string; column:
           {profile?.line ?? ''}
         </span>
       </div>
+      {profile?.ask && (
+        // A stage of a remote file past the line waits for its press (the
+        // crate's `PanelProfile.ask`); E3 lays it out as URL 8 is.
+        <div data-profile-fetch className="flex items-center justify-between gap-2 text-[11.5px] text-foreground-muted">
+          <span className="min-w-0 text-pretty">{profile.ask.line}</span>
+          <button
+            type="button"
+            onClick={() => profileFetch(profile.column)}
+            className="h-[26px] shrink-0 cursor-pointer rounded-[5px] border border-border-strong px-2 text-[11.5px] text-foreground outline-none hover:bg-surface-active focus-visible:shadow-[0_0_0_2px_var(--accent)]"
+          >
+            {profile.ask.button}
+          </button>
+        </div>
+      )}
       {text && profile?.top ? <TopValues profile={profile} type={column.type} /> : text ? null : <Bars profile={profile} type={column.type} />}
       <dl className={`m-0 grid gap-x-4 gap-y-1 ${(profile?.figures ?? []).every(fitsHalf) ? 'grid-cols-2' : 'grid-cols-1'}`}>
         {(profile?.figures ?? []).map((figure) => (

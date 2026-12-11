@@ -32,6 +32,8 @@ mod holding;
 #[cfg(target_family = "wasm")]
 mod recovering;
 #[cfg(target_family = "wasm")]
+mod remoting;
+#[cfg(target_family = "wasm")]
 mod rowing;
 #[cfg(target_family = "wasm")]
 mod summing;
@@ -252,6 +254,8 @@ struct RemoteFile {
     address: crate::remote::Address,
     /// Its size and `Last-Modified` at the open, once registered.
     facts: Option<(u64, Option<String>)>,
+    /// Its columns' compressed bytes, once open (`crate::dataset::Opened`).
+    footer: Option<crate::export::Footer>,
 }
 
 /// `source` for an open of its own: a URL's with a way to give it up (a
@@ -489,6 +493,9 @@ struct Notice {
     /// same refusal again after it was dismissed
     /// (`crate::frame::NoticeView::id`).
     id: u32,
+    /// A remote file's step asked before it fetches (`About::Fetch`): its
+    /// press, "Read 318 MB".
+    fetch: Option<String>,
 }
 
 impl Notice {
@@ -508,6 +515,16 @@ impl Notice {
             about,
             view: None,
             id,
+            fetch: None,
+        }
+    }
+
+    /// A remote file's step's ask, `button` its press.
+    #[cfg(target_family = "wasm")]
+    fn fetch(asks: &crate::task::Asks) -> Self {
+        Self {
+            fetch: Some(asks.button.clone()),
+            ..Self::new(asks.line.clone().into(), false, About::Fetch)
         }
     }
 
@@ -536,12 +553,15 @@ impl Notice {
                 "plain"
             },
             button: if self.about == About::ReadStopped {
-                Some(crate::read::READ_WHOLE)
+                Some(crate::read::READ_WHOLE.into())
             } else if self.about == About::StopExport {
-                Some(STOP_EXPORT)
+                Some(STOP_EXPORT.into())
+            } else if let Some(fetch) = &self.fetch {
+                Some(fetch.clone())
             } else {
-                full.then_some("What it holds")
+                full.then(|| "What it holds".into())
             },
+            fetch: self.fetch.is_some(),
         }
     }
 }
@@ -602,6 +622,10 @@ enum About {
     /// How an export ended, saved or failed (`export::Said::notice`):
     /// cleared by the next export pressed.
     Export,
+    /// A remote file's step that would fetch past the line, asked first
+    /// ("Read 318 MB"): cleared by its answer (`Workbench::fetch_answer`),
+    /// or once nothing asks (`Workbench::sync_fetch`).
+    Fetch,
 }
 
 /// The group editor's read of a spread's values, out (`Workbench::spread_values`).
@@ -643,6 +667,10 @@ pub struct Workbench {
     /// (held, opened afresh), and gone with anything else.
     #[cfg(target_family = "wasm")]
     remote: Option<RemoteFile>,
+    /// The worker has registered a remote file since DuckDB started: its
+    /// read-ahead is counted as held at every build's admission
+    /// (`crate::peak::held`), until DuckDB stops.
+    read_ahead: bool,
     /// An address the strict page asks about before it reads from another
     /// site (`crate::remote::Ask`): the page draws the ask (URL 1, 4, 6),
     /// and its "Not now" or any open lets it go.
@@ -723,6 +751,10 @@ pub struct Workbench {
     /// the bar, the next command, the file closed).
     #[cfg(target_family = "wasm")]
     question: Option<Question>,
+    /// What a remote file's steps asked before they fetch
+    /// (`workbench/remoting.rs`).
+    #[cfg(target_family = "wasm")]
+    fetching: remoting::Fetching,
     /// The command being run is the group editor's with its shade's
     /// switch off (`crate::frame::pivot`): the pivot it opens opens
     /// unshaded (`Workbench::open_view`).
@@ -885,6 +917,7 @@ impl Workbench {
             held: None,
             #[cfg(target_family = "wasm")]
             remote: None,
+            read_ahead: false,
             ask: None,
             #[cfg(target_family = "wasm")]
             opened_at: 0.0,
@@ -924,6 +957,8 @@ impl Workbench {
             asking: 0,
             #[cfg(target_family = "wasm")]
             question: None,
+            #[cfg(target_family = "wasm")]
+            fetching: Default::default(),
             unshaded: false,
             #[cfg(target_family = "wasm")]
             spread_ask: None,
@@ -1117,6 +1152,7 @@ impl Workbench {
         self.remote = Some(RemoteFile {
             address,
             facts: None,
+            footer: None,
         });
         self.open(name, sql_name, source, at, window, cx);
     }
@@ -1281,6 +1317,7 @@ impl Workbench {
     fn close_current(&mut self, cx: &mut Context<Self>) {
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         self.held = None;
+        self.forget_fetching();
         self.summing = None;
         // A read again of this file has no end to say from here.
         self.recovering.forget_news_begun();
@@ -1473,6 +1510,8 @@ impl Workbench {
                                 (&mut this.remote, opened.remote)
                             {
                                 remote.facts = Some((size, facts.modified));
+                                remote.footer = opened.footer;
+                                this.read_ahead = true;
                             }
                             let mut view = Controller::of_file(
                                 SourceView {
@@ -1505,6 +1544,7 @@ impl Workbench {
                                         file: seiza_duckdb::tall_table::ParquetFile::new(sql_name),
                                         rows: summary.rows,
                                         bytes: summary.bytes,
+                                        remote: this.remote.is_some(),
                                     }),
                                     open,
                                     crate::views::ALL_ROWS,
@@ -3589,6 +3629,8 @@ impl Workbench {
         if parsed == Parsed::Empty {
             return;
         }
+        // A question held for its press goes with the next command.
+        self.drop_held_question();
         let catalog = self.catalog(cx);
         let open = catalog.is_some();
         // An address, or anything with no file open, is the box's before
@@ -3712,6 +3754,23 @@ impl Workbench {
                 ask: self.asking,
             };
             self.read_file_again(asked, window, cx);
+            return;
+        }
+        // Find on a remote file past the line refuses the action whole.
+        if plan.find.is_some()
+            && let Some(why) = self.find_refusal(cx)
+        {
+            let lines = plan.steps.iter().map(|step| step.line.as_str());
+            let lines = shorten(&lines.collect::<Vec<_>>().join("\n"));
+            let words = plan.steps.iter().map(|step| step.words.as_str());
+            let words = shorten(&words.collect::<Vec<_>>().join("\n"));
+            let refusal = crate::command::Refusal {
+                step: None,
+                written: lines.clone(),
+                why,
+                error: true,
+            };
+            self.refused(lines, words, &refusal, origin, at, cx);
             return;
         }
         // A step that opens a view is the action's last: the steps before
@@ -4114,6 +4173,10 @@ impl Workbench {
     ) {
         use crate::log::Reply;
 
+        // On a remote file, held for the press past the line.
+        if self.hold_question(&ask, (&line, &words, origin, at), cx) {
+            return;
+        }
         let Some(scan) = self.source_scan(cx) else {
             return;
         };
@@ -4369,6 +4432,9 @@ impl Workbench {
             return;
         }
         self.profile_seen = seen;
+        // A remote file's stages past the line wait for the press.
+        #[cfg(target_family = "wasm")]
+        self.profiling.set_fetch(self.profile_fetch(cx));
         let Load::Open { table, view, .. } = &self.load else {
             self.profiling.sync(None, None, &[], false, cx);
             return;
@@ -4425,7 +4491,9 @@ impl Workbench {
         let shown = match &self.load {
             // The shown columns in their drawn order, as the table's steps
             // search them; read only while there's a term.
-            Load::Open { table, view, .. } if self.find.term.is_some() => {
+            Load::Open { table, view, .. }
+                if self.find.term.is_some() && self.find.refused.is_none() =>
+            {
                 let columns = view
                     .order()
                     .iter()
@@ -4448,12 +4516,35 @@ impl Workbench {
     /// with it. Empty is no find.
     pub fn set_find(&mut self, term: String, cx: &mut Context<Self>) {
         let term = (!term.is_empty()).then_some(term);
+        // Refused on a remote file past the line: nothing is searched.
+        #[cfg(target_family = "wasm")]
+        let refused = term.as_ref().and_then(|_| self.find_refusal(cx));
+        #[cfg(not(target_family = "wasm"))]
+        let refused: Option<String> = None;
         if let Load::Open { table, .. } = &self.load {
-            let shared = term.clone().map(SharedString::from);
+            let shared = term
+                .clone()
+                .filter(|_| refused.is_none())
+                .map(SharedString::from);
             table.update(cx, |table, cx| table.set_find(shared, cx));
         }
         self.find.set_term(term);
+        self.find.refused = refused;
         cx.notify();
+    }
+
+    /// Why find isn't run on the shown view: one whose rows are read from a
+    /// remote file larger than the line (find reads every column of every
+    /// row, and nothing stops it once it starts).
+    #[cfg(target_family = "wasm")]
+    fn find_refusal(&self, cx: &App) -> Option<String> {
+        let remote = self.remote.as_ref()?;
+        let (size, _) = remote.facts.as_ref()?;
+        // A sorted view's rows are its copy's, in DuckDB's memory.
+        let current = self.views()?.current();
+        self.reads_file_rows(current, cx)
+            .then(|| crate::remote::find_refusal(*size, &remote.address.host()))
+            .flatten()
     }
 
     /// Find's Enter (`backward`: Shift+Enter) and its buttons: the next or
@@ -4648,6 +4739,7 @@ impl Render for Workbench {
             self.sync_holds(cx);
             self.write_holds(cx);
             self.sync_export(cx);
+            self.sync_fetch(cx);
             self.publish_built(cx);
             self.publish_views();
         }

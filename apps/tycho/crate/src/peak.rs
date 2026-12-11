@@ -346,6 +346,24 @@ pub fn refusal_under(line: u64, held: u64, estimate: u64) -> Option<String> {
     ))
 }
 
+/// What DuckDB-Wasm's read-ahead holds once its worker has registered a
+/// remote file: ten buffers of up to 16 MB, shared by every remote file
+/// and kept for the worker's life, which `duckdb_memory()` never counts
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-10, "What a remote read
+/// holds…"). Counted whole, its cap, from the first registration.
+pub const READ_AHEAD: u64 = 160 * MIB;
+
+/// What a build is admitted beside: DuckDB's `counted`, plus
+/// [`READ_AHEAD`] once the worker has registered a remote file
+/// (`remote`).
+pub fn held(counted: u64, remote: bool) -> u64 {
+    if remote {
+        counted.saturating_add(READ_AHEAD)
+    } else {
+        counted
+    }
+}
+
 /// "2,040 MiB".
 fn mib(bytes: u64) -> String {
     format!("{} MiB", format_count((bytes + MIB / 2) / MIB))
@@ -366,6 +384,24 @@ mod tests {
         assert_eq!(line_under(Some(&u64::MAX.to_string())), PEAK_LINE);
         assert_eq!(line_under(Some("99999999999999999999999")), PEAK_LINE);
         assert_eq!(line_under(Some("lots")), PEAK_LINE);
+    }
+
+    #[test]
+    fn a_remote_files_read_ahead_counts_as_held_once_registered() {
+        assert_eq!(held(500 * MIB, false), 500 * MIB);
+        assert_eq!(held(500 * MIB, true), 660 * MIB);
+        assert_eq!(held(u64::MAX, true), u64::MAX);
+        // A build that fits beside a dropped file's holds is refused
+        // beside a remote one's, 160 MiB sooner.
+        let estimate = PEAK_LINE - 600 * MIB;
+        assert_eq!(refusal(held(500 * MIB, false), estimate), None);
+        let refused = refusal(held(500 * MIB, true), estimate).unwrap();
+        // What's free is the line less the read-ahead too.
+        let free = mib(PEAK_LINE - 660 * MIB);
+        assert!(
+            refused.contains(&format!("and {free} is free")),
+            "{refused}"
+        );
     }
 
     /// The asteroids' columns, as `asteroids-x3.parquet` has them.

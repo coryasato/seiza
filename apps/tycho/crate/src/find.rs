@@ -128,6 +128,10 @@ pub struct Finding {
     pub retry: bool,
     /// The failures in a row since what the counts ask of last changed.
     pub failures: u32,
+    /// Why the term isn't searched, said in the bar in place of a count:
+    /// a remote file too large to read every column of
+    /// (`crate::remote::find_refusal`). Nothing is highlighted or counted.
+    pub refused: Option<String>,
     #[cfg(target_family = "wasm")]
     pub count_out: Option<Out>,
     #[cfg(target_family = "wasm")]
@@ -178,6 +182,9 @@ impl Finding {
     /// match.
     pub fn facts(&self, current: bool) -> FindFacts {
         let text = self.term.as_ref().map(|_| {
+            if let Some(why) = &self.refused {
+                return (why.clone(), true);
+            }
             let count = self.count.as_ref().map_or(Count::Out, |(_, count)| *count);
             let place =
                 current.then(|| self.place.as_ref().map_or(Count::Out, |(_, place)| *place));
@@ -423,6 +430,24 @@ mod tests {
         let waits: Vec<u64> = (1..=6).map(retry_after).collect();
         assert_eq!(waits, [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]);
         assert_eq!(retry_after(0), RETRY_MS);
+    }
+
+    #[test]
+    fn a_refused_term_says_why_and_goes_with_the_next() {
+        let mut finding = Finding::default();
+        finding.set_term(Some("starlink".into()));
+        finding.refused = Some("Find reads every column of every row, 412 MB from h.".into());
+        let facts = finding.facts(false);
+        assert_eq!(facts.term.as_deref(), Some("starlink"));
+        assert_eq!(
+            facts.text.as_deref(),
+            Some("Find reads every column of every row, 412 MB from h.")
+        );
+        assert!(facts.error);
+        // Another term starts again; the workbench says if it's refused.
+        finding.set_term(Some("iss".into()));
+        assert_eq!(finding.refused, None);
+        assert_eq!(finding.facts(false).text.as_deref(), Some("Counting…"));
     }
 
     #[test]

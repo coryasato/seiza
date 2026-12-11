@@ -1324,3 +1324,14 @@ Tycho records no measurements. Evidence under `PLAN.md`'s D1.
 - **Part D was three sessions, not one.** Its spec was written as one part, and read against the code it was an open, eight features' asks, and the recovery's machine. Splitting at the start, as Part A was, kept each check whole; a part's size is worth reading against the code it touches before the session starts, not only against its spec.
 - **Telling a remote file by its ends before DuckDB reads it needed the engine's one call cut in two.** `open_parquet` registered and read the footer in one future, so nothing could look between them; the cut (`read_parquet_summary`) is the whole change to the engine, the observatory's path unchanged.
 - **A Playwright route on the page broke DuckDB's cross-origin reads, in Chromium (the one browser tried).** Marking the page remote by rewriting its HTML through `page.route` made every request of the engine's probe throw, the host asked nothing, though a plain `fetch` from the same page reached it. An init script that marks the root as it's parsed worked in three browsers. A check of a remote file never routes the page it reads from.
+
+
+## M28 part D, D2: the features on a remote file (2026-12-10)
+
+Tycho records no measurements. Evidence under `PLAN.md`'s D2.
+
+- **Every step that reads past the page meets at one place: the task queue.** The decision listed six steps in the notice, but a filter starts from the bar, a chip, a header's arrow, `undo`, the way back, and a recovery's rebuild, and the totals start themselves. Holding the task, not the command, was one hook for all of them; the profile and the readout, which are no tasks, needed their own (each a small change to a pure machine, natively tested).
+- **A step's "first" read isn't always its only one.** A grouped view's totals are queued again as its rows land, the second replacing the first, so "the grouping's press covers its first totals read" spent the cover on a read that never ran. Keyed by what the cover is for (no filter typed in the view) it holds.
+- **The footer's column bytes understate what a remote read fetches,** by 1.6 to 4.9 times here: the read-ahead's smallest read is about 1.39 MB a row group, so a small column across many row groups costs most over its figure. A figure shown to a visitor as what they'll pay is checked at the host before it's worded.
+- **A scratch check that reads the notice right after a press can read the frame before the press lands,** and blame the app for the ask it just answered. Wait for the state the press makes before polling for what comes after.
+- **The 1 GB CSV reads four times slower than at M26's close** (50 s then, 211 s at M27's, 241 s here), which `selection`'s 120 s wait now fails on. Found beside this part, not caused by it; a check's wait that a file's load time drives says so when it fails.

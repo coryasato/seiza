@@ -930,7 +930,7 @@ pub fn cost(step: Step, columns: &[&str], bytes: u64, host: &str) -> String {
         Step::Summary => ("This summary", "reads"),
         Step::Sort => ("This sort", "reads"),
     };
-    let size = mb(bytes);
+    let size = format!("{}{}", about(step), mb(bytes));
     match (step, columns) {
         (Step::Sort, _) => format!("{subject} {verb} the whole file: {size} from {host}."),
         (_, []) => format!("{subject} {verb} {size} from {host}."),
@@ -941,15 +941,76 @@ pub fn cost(step: Step, columns: &[&str], bytes: u64, host: &str) -> String {
     }
 }
 
-/// The press that runs it: "Read 318 MB".
-pub fn cost_button(bytes: u64) -> String {
-    format!("Read {}", mb(bytes))
+/// A step's ask before it runs on a remote file (`crate::task::Asks`), or
+/// none where it fetches [`ASK_ABOVE`] or less. Its figure is the
+/// compressed bytes of the columns it `reads` (each once) in the file's
+/// `footer`, whose top-level columns are `names`; the file's whole `size`
+/// for a sort (`None`), and for any step where the footer wasn't read.
+pub fn ask(
+    step: Step,
+    reads: Option<&[&str]>,
+    footer: Option<&crate::export::Footer>,
+    names: &[&str],
+    size: u64,
+    host: &str,
+) -> Option<crate::task::Asks> {
+    let columns = once(reads.unwrap_or_default());
+    let bytes = figure(reads, footer, names, size);
+    asks_first(bytes).then(|| crate::task::Asks {
+        bytes,
+        line: cost(step, &columns, bytes, host),
+        button: cost_button(step, bytes),
+    })
 }
 
-/// A step's task's line as it fetches (URL 9): "38 of 318 MB from
-/// huggingface.co".
-pub fn fetched(done: u64, whole: u64, host: &str) -> String {
-    format!("{} from {host}", of(done, whole))
+/// What a step that `reads` those columns fetches, as [`ask`] reckons it,
+/// past the line or not: a running task's bar's whole.
+pub fn figure(
+    reads: Option<&[&str]>,
+    footer: Option<&crate::export::Footer>,
+    names: &[&str],
+    size: u64,
+) -> u64 {
+    match (reads, footer) {
+        (Some(reads), Some(footer)) => footer.parquet_bytes(&once(reads), names, 1, 1),
+        _ => size,
+    }
+}
+
+/// Each column once, in the order first named.
+fn once<'a>(reads: &[&'a str]) -> Vec<&'a str> {
+    let mut columns: Vec<&str> = Vec::new();
+    for column in reads {
+        if !columns.contains(column) {
+            columns.push(column);
+        }
+    }
+    columns
+}
+
+/// The press that runs it: "Read about 318 MB"; a sort's, the file's
+/// size, "Read 113 MB".
+pub fn cost_button(step: Step, bytes: u64) -> String {
+    format!("Read {}{}", about(step), mb(bytes))
+}
+
+/// "about " before a figure of columns' compressed bytes, which DuckDB's
+/// read-ahead fetches more than (1.6 to 4.9 times, measured: the owner's,
+/// 2026-12-10); none before a sort's, which is the file's size and what
+/// it fetches.
+fn about(step: Step) -> &'static str {
+    if step == Step::Sort { "" } else { "about " }
+}
+
+/// A step's task's line as it fetches (URL 9): "38 of about 318 MB from
+/// huggingface.co" (a sort's "38 of 113 MB"), and past its figure, which
+/// the read-ahead passes, the bytes alone: "341 MB from huggingface.co".
+pub fn fetched(step: Step, done: u64, whole: u64, host: &str) -> String {
+    if done > whole {
+        return format!("{} from {host}", mb(done));
+    }
+    let (done, _) = in_unit(done, unit_of(whole));
+    format!("{done} of {}{} from {host}", about(step), mb(whole))
 }
 
 /// Find's refusal on a remote file larger than [`ASK_ABOVE`] (URL 11),

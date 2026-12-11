@@ -1107,12 +1107,27 @@ impl Grouping {
     /// summaries', and its spread's, each once: what its peak is estimated
     /// from (`crate::peak::Build::Group`).
     pub fn columns_read(&self) -> u64 {
-        let mut read: Vec<&str> = self.keys.iter().map(|key| key.column.as_str()).collect();
-        read.extend(self.across.iter().map(|across| across.column.as_str()));
-        read.extend(self.summaries.iter().filter_map(Summary::column));
-        read.sort_unstable();
-        read.dedup();
-        read.len() as u64
+        self.reads().len() as u64
+    }
+
+    /// The source's columns it reads, its keys', its spread's, and its
+    /// summaries', each once, in that order (its filters' are
+    /// [`Filters::columns`]): what a remote file's step fetches
+    /// (`crate::remote::ask`).
+    pub fn reads(&self) -> Vec<&str> {
+        let mut read: Vec<&str> = Vec::new();
+        let named = self
+            .keys
+            .iter()
+            .map(|key| key.column.as_str())
+            .chain(self.across.iter().map(|across| across.column.as_str()))
+            .chain(self.summaries.iter().filter_map(Summary::column));
+        for column in named {
+            if !read.contains(&column) {
+                read.push(column);
+            }
+        }
+        read
     }
 
     /// Its summaries as its table has them: `count`, always its own column

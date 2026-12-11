@@ -111,6 +111,17 @@ export interface App {
   export_save_again(entry: number): void;
   export_stop_answer(stop: boolean): void;
   export_room(): void;
+  /** The answer to a remote file's step asked before it fetches past the
+   *  line (the notice's "Read 318 MB"): run, or stopped as its Stop does. */
+  fetch_answer(read: boolean): void;
+  /** The profile's press on a column's stage asked before it fetches of
+   *  a remote file. */
+  profile_fetch(column: string): void;
+  /** The readout's press on a whole column's summary asked before it
+   *  fetches of a remote file. */
+  summary_fetch(): void;
+  /** A task's own press in the task list, asked before it fetches. */
+  task_allow(id: number): void;
   /** At once, in the press's task: Share's "Copy as SQL", the shown view
    *  as SQL text, or why it can't be written so; null before the first
    *  frame. */
@@ -710,6 +721,28 @@ export const exportCalls = {
   stopAnswer: (stop: boolean) => call((app) => app.export_stop_answer(stop)),
   room: () => call((app) => app.export_room()),
 };
+
+/** The answer to a remote file's step asked before it fetches
+ *  (`crate/src/workbench/remoting.rs`): its press reads, its × stops it. */
+export function fetchAnswer(read: boolean): void {
+  call((app) => app.fetch_answer(read));
+}
+
+/** A task asking before it fetches of a remote file, allowed from its
+ *  row in the task list. */
+export function taskAllow(id: number): void {
+  call((app) => app.task_allow(id));
+}
+
+/** The readout's whole column's summary asked before it fetches, allowed. */
+export function summaryFetch(): void {
+  call((app) => app.summary_fetch());
+}
+
+/** A column's profile's stage asked before it fetches, allowed. */
+export function profileFetch(column: string): void {
+  call((app) => app.profile_fetch(column));
+}
 
 /** The sort chip's × while it waits (`crate/src/frame.rs`, `stop_chip`):
  *  its build stopped, the view given back the order its rows show. At rest

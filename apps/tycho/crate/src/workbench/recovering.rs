@@ -508,6 +508,8 @@ impl Workbench {
         let blamed = self.blamed_now(cx);
         let task = blamed.as_ref().map(|(task, ..)| *task);
         self.forget_tasks();
+        // The next worker holds no read-ahead until it registers a URL.
+        self.read_ahead = false;
         // The file being opened again was on the engine that stopped: its
         // task goes with it, never to read into the next engine (its
         // tables went with the old one).
@@ -987,6 +989,9 @@ impl Workbench {
             });
         }
         self.read_counter = counter;
+        if matches!(source, FileSource::Url(_) | FileSource::Remote(_)) {
+            self.read_ahead = true;
+        }
         self.parquet_source = Some((name, source));
         self.reregistered_at = None;
         self.reregistrations = 0;

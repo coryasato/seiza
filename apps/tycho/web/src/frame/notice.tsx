@@ -11,11 +11,12 @@
  * again after a dismiss shows again. Its button, where it has one, opens
  * the Engine tab ("What it holds"), reads a stopped CSV whole, or answers
  * "An export is being written. Stop it?" ("Stop it"; its × drops the step
- * it held: an `undo`, a dropped file).
+ * it held: an `undo`, a dropped file), or runs a remote file's step asked
+ * before it fetches ("Read 318 MB"; its × stops it).
  */
 
 import { useState } from 'react';
-import { exportCalls, openEngine } from './core.ts';
+import { exportCalls, fetchAnswer, openEngine } from './core.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState } from './state.ts';
 
@@ -49,9 +50,19 @@ export function Notice({ state }: { state: FrameState }) {
             data-notice-button
             // A stopped read's way on is the page's action (`core.ts`);
             // "Stop it" answers the question held before a step that
-            // would stop an export; any other button opens the Engine tab.
+            // would stop an export; a fetch's runs its step; any other
+            // button opens the Engine tab.
             data-action={notice.button === 'Read the whole file' ? 'read-whole' : undefined}
-            onClick={notice.button === 'Read the whole file' ? undefined : notice.button === STOP_IT ? () => exportCalls.stopAnswer(true) : openEngine}
+            data-fetch={notice.fetch ? '' : undefined}
+            onClick={
+              notice.button === 'Read the whole file'
+                ? undefined
+                : notice.fetch
+                  ? () => fetchAnswer(true)
+                  : notice.button === STOP_IT
+                    ? () => exportCalls.stopAnswer(true)
+                    : openEngine
+            }
             className="flex h-[26px] shrink-0 cursor-pointer items-center rounded-md border border-border-strong bg-surface px-2.5 text-[12.5px] text-foreground outline-none hover:bg-surface-active focus-visible:border-accent"
           >
             {notice.button}
@@ -64,7 +75,8 @@ export function Notice({ state }: { state: FrameState }) {
           onClick={() => {
             setDismissed(notice.id);
             // The export's question dismissed: the step it held is dropped.
-            if (notice.button === STOP_IT) exportCalls.stopAnswer(false);
+            if (notice.fetch) fetchAnswer(false);
+            else if (notice.button === STOP_IT) exportCalls.stopAnswer(false);
           }}
           className="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-subtle outline-none hover:bg-surface-active hover:text-foreground focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
         >

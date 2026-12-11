@@ -611,6 +611,17 @@ impl Filters {
         self.0.contains(filter)
     }
 
+    /// The columns they compare, each once, in the order drawn.
+    pub fn columns(&self) -> Vec<&str> {
+        let mut columns: Vec<&str> = Vec::new();
+        for filter in &self.0 {
+            if !columns.contains(&filter.column.as_str()) {
+                columns.push(&filter.column);
+            }
+        }
+        columns
+    }
+
     /// The filters in the order they draw.
     pub fn drawn(&self) -> &[Filter] {
         &self.0

@@ -307,6 +307,7 @@ fn cases(file: &str) -> (Vec<String>, Vec<Case>) {
         file: ParquetFile::new(file),
         rows: ROWS,
         bytes: None,
+        remote: false,
     });
 
     // A CSV's chunk tables: the file in three, by its rows' order.

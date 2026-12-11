@@ -344,6 +344,7 @@ impl Workbench {
         let entry = self
             .log
             .note(Some(line), words, Reply::Answer(said.words()), origin, at);
+        let waiting = Said::Waiting { name: name.clone() };
         self.queue_task(
             Kind::Export,
             view,
@@ -362,6 +363,16 @@ impl Workbench {
             }),
             cx,
         );
+        // A remote file's export past the line waits for the press, and
+        // one behind it in its view waits too.
+        let asks = self
+            .tasks
+            .list()
+            .iter()
+            .any(|task| task.kind == Kind::Export && task.view == view && task.asks.is_some());
+        if asks {
+            self.log.settle(entry, Reply::Answer(waiting.words()));
+        }
         cx.notify();
         true
     }

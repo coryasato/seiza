@@ -63,6 +63,10 @@ pub struct PanelProfile {
     /// most first, once every row in view is read: the filter editor's
     /// checklist (Filter 2). None for a column with more, or before.
     pub values: Option<Vec<TopShown>>,
+    /// Its next stage, on a remote file past the line, waits for the
+    /// visitor's press: its sentence and its button ("Read 116 MB"),
+    /// drawn in the panel (`App.profile_fetch`).
+    pub ask: Option<crate::task::Asks>,
 }
 
 /// A text column's lead to duplicates (the Grouping page's lead board;
@@ -161,6 +165,7 @@ impl PanelProfile {
             preview_line: String::new(),
             preview_range: None,
             values: None,
+            ask: facts.asks.clone(),
         };
         let sampled = profile.is_some_and(|profile| matches!(profile.stage, Stage::Sample(_)));
         match profile.and_then(|profile| profile.shape.as_ref()) {
@@ -602,6 +607,7 @@ mod tests {
             next,
             waiting: None,
             failed: None,
+            asks: None,
         }
     }
 

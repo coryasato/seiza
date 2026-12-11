@@ -10,7 +10,7 @@
 
 import { Menu } from '@base-ui/react/menu';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { canvasKeys, getDensity, setDensity, subscribeDensity, type Density } from './core.ts';
+import { canvasKeys, getDensity, setDensity, subscribeDensity, summaryFetch, type Density } from './core.ts';
 import { Icon } from './icons.tsx';
 import type { Readout as ReadoutState } from './state.ts';
 import { Ring, useShownAfter } from './tasks.tsx';
@@ -22,7 +22,7 @@ const SPOKEN_AFTER = 150;
 /** The readout's words, as one line: the head, the counts, and the wait,
  *  then each figure. What the live region says. */
 function said(readout: ReadoutState): string {
-  const lead = [readout.head, ...readout.counts, ...(readout.wait ? [readout.wait] : [])].join(' · ');
+  const lead = [readout.head, ...readout.counts, ...(readout.wait ? [readout.wait] : []), ...(readout.ask ? [readout.ask.line] : [])].join(' · ');
   return [lead, ...readout.figures.map((figure) => `${figure.name} ${figure.text}`)].join(', ');
 }
 
@@ -33,8 +33,8 @@ function said(readout: ReadoutState): string {
  *  another view's read starts its own wait. */
 export function Readout({ readout, view }: { readout: ReadoutState; view: string }) {
   const ring = useShownAfter('summary', view, readout.reading);
-  const lead = [readout.head, ...readout.counts, ...(readout.wait ? [readout.wait] : []), ...(ring ? ['reading…'] : [])].join(' · ');
-  return (
+  const lead = [readout.head, ...readout.counts, ...(readout.wait ? [readout.wait] : []), ...(readout.ask ? [readout.ask.line] : []), ...(ring ? ['reading…'] : [])].join(' · ');
+  const figures = (
     <span data-readout aria-hidden="true" className="flex min-w-0 items-center gap-3 text-foreground-muted">
       {ring && <Ring size={12} />}
       <span data-readout-head title={lead} className="min-w-0 truncate">
@@ -45,6 +45,22 @@ export function Readout({ readout, view }: { readout: ReadoutState; view: string
           <span className="text-foreground-subtle">{figure.name}</span> <span className="text-foreground">{figure.text}</span>
         </span>
       ))}
+    </span>
+  );
+  // A whole column's read of a remote file past the line waits for its
+  // press (the crate's `ReadoutView.ask`); E3 lays it out as URL 8 is.
+  if (!readout.ask) return figures;
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      {figures}
+      <button
+        type="button"
+        data-readout-fetch
+        onClick={() => summaryFetch()}
+        className="h-5 shrink-0 cursor-pointer rounded border border-border-strong px-[7px] text-[11.5px] text-foreground outline-none hover:bg-surface-raised focus-visible:shadow-[0_0_0_1px_var(--accent)]"
+      >
+        {readout.ask.button}
+      </button>
     </span>
   );
 }

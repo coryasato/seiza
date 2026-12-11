@@ -250,6 +250,9 @@ export interface TaskFacts {
    *  in place of the ring. Null for every other task, and for an export
    *  built in DuckDB's memory. */
   progress: { done: number; whole: number } | null;
+  /** The press that lets a task asking before it fetches go ("Read 318
+   *  MB"); null for any other. */
+  asks: string | null;
 }
 
 /** One of `top`'s values, its count and its share of the rows in view
@@ -508,6 +511,9 @@ export interface PanelProfile {
   /** Every value of a text column with few, most first, once every row in
    *  view is read: the filter editor's checklist; null for the typed list. */
   values: { value: string; count: number; words: string }[] | null;
+  /** Its next stage, on a remote file past the line, waits for the
+   *  visitor's press (`App.profile_fetch`): its sentence and its button. */
+  ask: { bytes: number; line: string; button: string } | null;
 }
 
 export interface FrameState {
@@ -529,7 +535,15 @@ export interface FrameState {
    *  over the table's foot. `id` is new each time one is said, so the same
    *  words said again show again after a dismiss; `button` its way out's
    *  words ("What it holds", which opens the Engine tab). */
-  notice: { id: number; text: string; tone: 'error' | 'accent' | 'plain'; button: string | null } | null;
+  notice: {
+    id: number;
+    text: string;
+    tone: 'error' | 'accent' | 'plain';
+    button: string | null;
+    /** It asks before a remote file's step fetches past the line: its
+     *  button is `App.fetch_answer(true)`, its × `fetch_answer(false)`. */
+    fetch: boolean;
+  } | null;
   /** The perf panel is open (on the canvas, under the first screen). */
   panel: boolean;
   /** The open file's log; empty with none open. `current` is the entry
@@ -643,6 +657,9 @@ export interface Readout {
   reading: boolean;
   /** Why a range has no figures yet: a CSV loading, a read that failed. */
   wait: string | null;
+  /** Its read of a remote file past the line waits for the press
+   *  (`App.summary_fetch`): its sentence and its button. */
+  ask: { bytes: number; line: string; button: string } | null;
 }
 
 /** One figure, written as its cells are; `exact` where `text` rounds. */

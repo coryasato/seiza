@@ -805,6 +805,12 @@ struct Entry {
     /// Why its last query failed, if it did: read again when its rows
     /// change or it's asked again after it was closed.
     failed: Option<String>,
+    /// Its next stage, on a remote file past the line, waits for the
+    /// visitor's press (`Profiling::set_fetch`): what it asks.
+    asks: Option<crate::task::Asks>,
+    /// The stages the visitor allowed of its rows ([`Profiling::allow`]):
+    /// every row's covers its bins.
+    allowed: Vec<Reading>,
 }
 
 /// What the frame and the probe read of one column's profile.
@@ -819,7 +825,16 @@ pub struct ProfileFacts {
     pub next: Option<Reading>,
     pub waiting: Option<Waiting>,
     pub failed: Option<String>,
+    /// Its next stage waits for the visitor's press: what it would fetch
+    /// of a remote file, and the press ([`Profiling::allow`]).
+    pub asks: Option<crate::task::Asks>,
 }
+
+/// What a stage of a column's profile would fetch of a remote file, past
+/// the line: its ask (`crate::remote::ask`, `Step::Sample` or
+/// `Step::Exact`), none under it. Set by the workbench while the view in
+/// front reads a remote file.
+pub type Fetch = std::rc::Rc<dyn Fn(Reading, &str) -> Option<crate::task::Asks>>;
 
 /// What the panel's profiles are drawn from (`Profiling::panel_key`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -915,6 +930,9 @@ pub struct Profiling {
     /// it (a pivot's `c0` under its label, `crate::view::Controller`):
     /// what its queries name the column by. A label is never an identifier.
     sql_names: HashMap<String, String>,
+    /// What a stage would fetch of a remote file, while the view in
+    /// front reads one ([`Fetch`]).
+    fetch: Option<Fetch>,
     #[cfg(target_family = "wasm")]
     outs: web::Outs,
 }
@@ -946,6 +964,26 @@ impl Profiling {
             } else if !before.contains(name) {
                 entry.failed = None;
             }
+        }
+    }
+
+    /// While the view in front reads a remote file, what each stage would
+    /// fetch: a stage past the line waits for [`Profiling::allow`]. None
+    /// for any other source. Set before a sync, as what it reads changes.
+    pub fn set_fetch(&mut self, fetch: Option<Fetch>) {
+        self.fetch = fetch;
+    }
+
+    /// The visitor allowed `column`'s next stage, asked before it fetched:
+    /// it's read at the next sync.
+    pub fn allow(&mut self, column: &str) {
+        if let Some(entry) = self.entries.get_mut(column)
+            && entry.asks.take().is_some()
+            && let Some(reading) = entry.next.reading()
+        {
+            entry.allowed.push(reading);
+            self.changed = true;
+            self.revision += 1;
         }
     }
 
@@ -1089,6 +1127,7 @@ impl Profiling {
                         next: None,
                         waiting: None,
                         failed: Some(format!("there's no column {column}")),
+                        asks: None,
                     };
                 }
                 if let Some(why) = &self.refused {
@@ -1099,6 +1138,7 @@ impl Profiling {
                         next: None,
                         waiting: None,
                         failed: Some(format!("the filters can't be read: {why}")),
+                        asks: None,
                     };
                 }
                 let entry = self.entries.get(column);
@@ -1130,6 +1170,7 @@ impl Profiling {
                     },
                     waiting,
                     failed: entry.and_then(|entry| entry.failed.clone()),
+                    asks: entry.and_then(|entry| entry.asks.clone()),
                 }
             })
             .collect()
@@ -1376,6 +1417,8 @@ impl Profiling {
                         after: if pause { now + PAUSE_MS } else { now },
                         out: false,
                         failed: None,
+                        asks: None,
+                        allowed: Vec::new(),
                     },
                 );
             }
@@ -1395,6 +1438,23 @@ impl Profiling {
                 }
                 None => column,
             };
+            // On a remote file a stage past the line waits for the press;
+            // every row's figures allowed cover their bins.
+            let asks = match (&self.fetch, entry.next.reading()) {
+                (Some(fetch), Some(reading @ (Reading::Sample | Reading::Rows)))
+                    if !entry.allowed.contains(&reading) =>
+                {
+                    fetch(reading, &name)
+                }
+                _ => None,
+            };
+            if entry.asks != asks {
+                entry.asks = asks;
+                self.revision += 1;
+            }
+            if entry.asks.is_some() {
+                continue;
+            }
             if let Some(sql) = next_sql(entry, column) {
                 entry.out = true;
                 due.push(Due {
@@ -1887,6 +1947,95 @@ mod tests {
         let other = key(2, 42_323_121, None);
         let (due, _) = profiling.due(Some(&other), None, &columns, false, 500.0);
         assert_eq!(due.len(), 1);
+    }
+
+    #[test]
+    fn a_remote_files_stage_past_the_line_waits_for_its_press() {
+        use crate::task::Asks;
+        let columns = [column("H", "DOUBLE"), column("name", "VARCHAR")];
+        let mut profiling = Profiling::default();
+        profiling.ask(vec!["H".into(), "name".into()]);
+        // H's stages each fetch past the line; name's under it.
+        profiling.set_fetch(Some(std::rc::Rc::new(|reading, column: &str| {
+            (column == "H").then(|| Asks {
+                bytes: 116_000_000,
+                line: format!("{reading:?} of {column}"),
+                button: "Read 116 MB".into(),
+            })
+        })));
+        let all = key(1, 42_323_121, None);
+        let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 0.0);
+        // The footer and name's sample go; H's sample asks.
+        assert!(sql_of(&due, None).contains("parquet_metadata"));
+        assert!(sql_of(&due, Some("name")).contains("TABLESAMPLE"));
+        assert_eq!(sql_of(&due, Some("H")), "");
+        let facts = profiling.facts(1.0);
+        assert_eq!(facts[0].asks.as_ref().unwrap().line, "Sample of H");
+        assert!(facts[0].reading && facts[0].waiting.is_none());
+        assert_eq!(facts[1].asks, None);
+        // Asked again, it still waits: nothing is sent.
+        let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 2.0);
+        assert_eq!(sql_of(&due, Some("H")), "");
+        // Allowed: its sample is read, and every row's asks next.
+        profiling.allow("H");
+        assert_eq!(profiling.facts(3.0)[0].asks, None);
+        let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 3.0);
+        let sample = due
+            .iter()
+            .find(|due| due.column.as_deref() == Some("H"))
+            .unwrap()
+            .clone();
+        assert!(sample.sql.contains("TABLESAMPLE"));
+        let mut counts = [0; BINS];
+        counts[0] = 400;
+        profiling.answer(
+            &sample,
+            &columns,
+            Ok(numeric_rows(1000, 999, 0, 400, counts)),
+        );
+        let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 4.0);
+        assert_eq!(sql_of(&due, Some("H")), "");
+        let facts = profiling.facts(4.0);
+        assert_eq!(
+            facts[0].asks.as_ref().map(|asks| asks.line.as_str()),
+            Some("Rows of H"),
+            "{facts:?}"
+        );
+        // Every row's allowed covers its bins.
+        profiling.allow("H");
+        let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 5.0);
+        let exact = due
+            .iter()
+            .find(|due| due.column.as_deref() == Some("H"))
+            .unwrap()
+            .clone();
+        assert!(!exact.sql.contains("TABLESAMPLE"));
+        profiling.answer(&exact, &columns, Ok(figures(42_323_121, 6_382, 0.0, 30.0)));
+        let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 6.0);
+        let bins = sql_of(&due, Some("H"));
+        assert!(bins.contains("CAST(30"), "{bins}");
+        // A filter reads the column again: it asks again.
+        let some = key(1, 42_323_121, Some(r#"("class" = 'MCA')"#));
+        profiling.due(Some(&some), Some("tycho/f.parquet"), &columns, false, 10.0);
+        let (due, _) = profiling.due(
+            Some(&some),
+            Some("tycho/f.parquet"),
+            &columns,
+            false,
+            10.0 + PAUSE_MS,
+        );
+        assert_eq!(sql_of(&due, Some("H")), "");
+        // Another source (a dropped file): nothing asks.
+        profiling.set_fetch(None);
+        let (due, _) = profiling.due(
+            Some(&some),
+            Some("tycho/f.parquet"),
+            &columns,
+            false,
+            11.0 + PAUSE_MS,
+        );
+        assert!(sql_of(&due, Some("H")).contains("TABLESAMPLE"));
+        assert_eq!(profiling.facts(12.0 + PAUSE_MS)[0].asks, None);
     }
 
     #[test]
