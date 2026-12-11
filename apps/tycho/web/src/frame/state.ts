@@ -228,7 +228,7 @@ export interface Answer {
   ask: number;
   /** `asking`: a catalog entry's question out, answered by a later
    *  `answer` (or `refused`) with the same `ask`. */
-  kind: 'done' | 'asking' | 'answer' | 'refused' | 'sentence' | 'later' | 'open' | 'nofile' | 'undone' | 'nothing';
+  kind: 'done' | 'asking' | 'answer' | 'refused' | 'sentence' | 'later' | 'open' | 'undone' | 'nothing';
   text: string;
   /** The steps that ran, in plain words. */
   steps: string[];
@@ -723,7 +723,7 @@ export interface Completion {
   items: CompletionItem[];
   /** What Enter would do with the whole line. */
   preview: {
-    kind: 'empty' | 'command' | 'action' | 'typing' | 'refused' | 'sentence' | 'later' | 'open' | 'nofile';
+    kind: 'empty' | 'command' | 'action' | 'typing' | 'refused' | 'sentence' | 'later' | 'open';
     /** Each step's plain words (`command`, `action`). */
     steps: string[];
     text: string | null;

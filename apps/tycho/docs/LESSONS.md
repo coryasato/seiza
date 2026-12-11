@@ -1306,3 +1306,13 @@ Tycho records no measurements. Evidence under `PLAN.md`'s B1 to B4; what the bui
 - **The table has two timers that load pages mid-drag.** A drag settle of 500 ms left reads behind after 400 ms rests, because the scroll settle (250 ms) loads too. Read from the table's code after the number disagreed with the setting; now in `components/tall-table/src/CLAUDE.md`.
 - **The probe and the worker have to ask the same question, in two languages.** The page's `fetch` and the worker's wrapped `XMLHttpRequest` each fall back from a ranged `HEAD` to a `GET`'s `Content-Range`, and a host passes one exactly when it passes the other. Nothing but `perf/remote-hosts.ts` holds them together (its `head-200` and `-no-expose` cases), which the engine's gotcha says.
 - **The observatory's contenders open their file through the same probe,** so each open there now asks three requests where it asked one, alike on both sides. The comparison's "time to data" wasn't measured again here (B3).
+
+## M28 part C: the address in the crate (2026-12-10)
+
+Tycho records no measurements. Evidence under `PLAN.md`'s C1 to C4; the parser's decision in `docs/DECISIONS.md` ("Files and CSV", 2026-12-10).
+
+- **"Show the host" is only safe if what is shown is what is fetched.** A browser's parser reads `2130706433`, `0x7f.1`, and `127.1` as `127.0.0.1`, and a backslash as a slash, so a parser that shows a host its own way and hands the browser the typed text would name one host and reach another. Refusing those forms and handing the engine the written form closes it; a scratch run through Node's WHATWG `URL` was the check, and it agreed on every accepted address, the division-slash lookalike included.
+- **The `url` crate was in the lock and not in the wasm.** gpui's tree names it, but none of its error strings are in the build, so using it would have linked its parser and IDNA tables. The strings of a build are a quick test of what's linked.
+- **A host is a host or a number, never a prefix.** Loopback read as "starts with `127.` and has four labels" took `127.evil.example.com` over `http://`; the code review found it. The same test the IPv4 refusal uses (four decimals) is the only one that reads like a browser.
+- **The repo's term check reads percent-escapes as milestone IDs** (`%C3`, `%E2` are `[A-G]\d`): a test of encoded text spells its expectations in lower case.
+

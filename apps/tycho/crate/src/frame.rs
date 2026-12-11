@@ -634,7 +634,7 @@ pub struct Answer {
     /// `done` (the steps that ran, `text` the reply), `asking` (a
     /// catalog entry's question out, its words in `steps`), `answer` (its
     /// answer, `top`'s values in `values`), `refused`, `sentence`,
-    /// `later`, `open`, `nofile`, `undone`, or `nothing` (no step to
+    /// `later`, `open`, `undone`, or `nothing` (no step to
     /// undo).
     pub kind: &'static str,
     pub text: String,

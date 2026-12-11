@@ -191,12 +191,16 @@ impl Of {
     }
 }
 
-/// Where the rows come from: never a URL or the data.
+/// Where the rows come from: never a URL or the data. A file from a URL is
+/// its kind and its name alone, so a view's JSON pasted elsewhere names no
+/// host (`docs/DECISIONS.md`, "Scope", 2026-12-10, "Where the rows come
+/// from, said").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceView {
     pub kind: SourceKind,
-    /// The file's name, as the visitor's device or the sample named it.
+    /// The file's name, as the visitor's device or the sample named it, or
+    /// as an address's last segment gives it (`remote::Address::name`).
     pub name: String,
     pub rows: u64,
     /// A CSV's corrections to how it's read, the visitor's alone, never
@@ -215,6 +219,8 @@ pub enum SourceKind {
     Parquet,
     /// A CSV file from the visitor's device.
     Csv,
+    /// A Parquet file on another host, read by range from its address.
+    Url,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1650,6 +1656,21 @@ mod tests {
                 r#"{"source":{"kind":"sample","name":"gcat.parquet","rows":1},"columns":[]}"#
             )
             .is_ok()
+        );
+        // A file from a URL is its kind and its name, and writes no more.
+        let remote: ViewState = serde_json::from_str(
+            r#"{"source":{"kind":"url","name":"support-replies.parquet","rows":1},"columns":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(remote.source.kind, SourceKind::Url);
+        let written = serde_json::to_string(&remote).unwrap();
+        assert!(written.contains(r#""kind":"url""#) && !written.contains("http"));
+        // The address itself is refused there, as any field nothing reads.
+        assert!(
+            serde_json::from_str::<ViewState>(
+                r#"{"source":{"kind":"url","name":"a","rows":1,"url":"https://x"},"columns":[]}"#
+            )
+            .is_err()
         );
         // A field nothing reads is refused, not dropped.
         assert!(

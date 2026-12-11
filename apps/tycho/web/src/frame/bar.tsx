@@ -269,7 +269,6 @@ function Preview({ completion, answer, onCommands }: { completion: Completion | 
     case 'refused':
     case 'later':
     case 'open':
-    case 'nofile':
       return (
         <div role={preview.error ? 'alert' : 'status'} className={`px-3.5 py-3 text-[13px] leading-[19px] ${preview.error ? 'text-error' : 'text-foreground-muted'}`}>
           {preview.text}

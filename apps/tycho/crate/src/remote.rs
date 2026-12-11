@@ -1,0 +1,995 @@
+//! A file from a URL, as far as it is words and text: the address typed or
+//! pasted, read into the one form Tycho fetches, shows, and carries after
+//! the page's `#` ([`Address`]); what is said of a remote file (its
+//! refusals, the ask, a step's cost, where its rows come from); and the
+//! first box's answer to what's typed there ([`answer`]). Natively tested.
+//!
+//! The decisions: `docs/DECISIONS.md`, "Scope", 2026-12-10 ("What the first
+//! screen's input takes", "A remote file is told by its two ends…", "A step
+//! that would read more than 32 MB…", "Where the rows come from, said", and
+//! "When a remote file's host stops answering…"); the words are the design
+//! canvas's "Open from a URL" boards.
+//!
+//! **The address is read here, not by the `url` crate,** which isn't in the
+//! wasm (its WHATWG parser and IDNA tables would be) and accepts far more
+//! than a visitor's paste needs. What this takes is a strict subset on
+//! which a browser's parser agrees, and the request is made from the form
+//! written here, so what is shown is what is fetched: a backslash, a
+//! control character, a percent sign in a host, and a host a browser would
+//! read as a number in another form (`2130706433`, `0x7f.1`) are refused,
+//! dot segments are resolved, and an international name is shown and
+//! fetched in its ASCII form (`xn--…`), so a host that imitates another
+//! with lookalike letters doesn't read as that other.
+
+use std::net::Ipv6Addr;
+
+use crate::files::{Kind, kind_of};
+
+/// A Parquet file's address: `https://`, or `http://` on the visitor's own
+/// machine, with no user or password and no fragment. Its `Debug` writes
+/// no query, so a token never reaches a console or a panic's message.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Address {
+    secure: bool,
+    /// ASCII and lower case; an international label as `xn--…`, an IPv6
+    /// address in brackets.
+    host: String,
+    /// None where it is the scheme's own.
+    port: Option<u16>,
+    /// Starts with `/`, its dot segments resolved, percent-encoded.
+    path: String,
+    /// Kept for the request (a signed link's token) and never shown.
+    query: Option<String>,
+}
+
+impl std::fmt::Debug for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Address")
+            .field("shown", &self.shown())
+            .field("query", &self.query.as_ref().map(|_| "…"))
+            .finish()
+    }
+}
+
+/// Why typed text isn't taken as an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotTaken {
+    /// Not an `https://` address Tycho reads: no scheme, another scheme
+    /// (`s3://`, `hf://`), no host, or text a browser would read another way.
+    NotAnAddress,
+    /// `http://` to a host that isn't the visitor's own machine.
+    Insecure,
+    /// A user or a password before the host.
+    Credentials,
+}
+
+/// The first box's answer to anything that isn't an address, with no file
+/// open, a command included: the stand-in's place.
+pub const FIRST_BOX: &str = "Paste a Parquet file's address, starting https://, or open a file first: choose one, drop one on the page, or open the sample.";
+
+impl NotTaken {
+    /// Its line, where the box is the first screen's (`file_open` false)
+    /// or the top bar's with a file open.
+    pub fn words(self, file_open: bool) -> &'static str {
+        match self {
+            Self::NotAnAddress if file_open => {
+                "Tycho opens a Parquet file's address that starts https://."
+            }
+            Self::NotAnAddress => FIRST_BOX,
+            Self::Insecure => {
+                "Tycho opens https:// addresses: a browser blocks an http:// file from a page served over https://."
+            }
+            Self::Credentials => {
+                "That address holds a user name or a password. Tycho sends no sign-in to a file's host: paste a public address."
+            }
+        }
+    }
+}
+
+/// `text` with what is often around a pasted address taken off: spaces and
+/// hidden characters (a byte-order mark, a zero-width space),
+/// one pair of quotes, backticks, or angle brackets, and a markdown link
+/// read as its address (`[name](https://…)`, a title after it dropped).
+pub fn tidy(text: &str) -> &str {
+    let ends = |c: char| c.is_whitespace() || hidden(c);
+    let mut text = text.trim_matches(ends);
+    if text.starts_with('[')
+        && text.ends_with(')')
+        && let Some(at) = text.find("](")
+    {
+        let inside = text[at + 2..text.len() - 1].trim();
+        text = inside
+            .split_once(char::is_whitespace)
+            .map_or(inside, |(address, _)| address);
+    }
+    const PAIRS: [(char, char); 6] = [
+        ('"', '"'),
+        ('\'', '\''),
+        ('`', '`'),
+        ('<', '>'),
+        ('\u{201C}', '\u{201D}'),
+        ('\u{2018}', '\u{2019}'),
+    ];
+    for (open, close) in PAIRS {
+        if text.len() >= open.len_utf8() + close.len_utf8()
+            && text.starts_with(open)
+            && text.ends_with(close)
+        {
+            text = text[open.len_utf8()..text.len() - close.len_utf8()].trim_matches(ends);
+            break;
+        }
+    }
+    text
+}
+
+impl Address {
+    /// What was typed or pasted, tidied ([`tidy`]) and read.
+    pub fn parse(text: &str) -> Result<Self, NotTaken> {
+        Self::read(tidy(text))
+    }
+
+    /// The page's own address after its `#` (with or without the `#`), as
+    /// [`Address::fragment`] wrote it; None for anything else.
+    pub fn from_fragment(hash: &str) -> Option<Self> {
+        Self::read(hash.strip_prefix('#').unwrap_or(hash)).ok()
+    }
+
+    fn read(text: &str) -> Result<Self, NotTaken> {
+        use NotTaken::*;
+        if text.chars().any(|c| c.is_control() || c == '\\') {
+            return Err(NotAnAddress);
+        }
+        let (scheme, rest) = text.split_once("://").ok_or(NotAnAddress)?;
+        let secure = match scheme.to_ascii_lowercase().as_str() {
+            "https" => true,
+            "http" => false,
+            _ => return Err(NotAnAddress),
+        };
+        let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
+        let (authority, tail) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+        if authority.contains('@') {
+            return Err(Credentials);
+        }
+        let (path, query) = match tail.split_once('?') {
+            Some((path, query)) => (path, Some(query)),
+            None => (tail, None),
+        };
+        let (host, port) = host_port(authority, secure).ok_or(NotAnAddress)?;
+        if !secure && !loopback(&host) {
+            return Err(Insecure);
+        }
+        Ok(Self {
+            secure,
+            host,
+            port,
+            path: path_form(path),
+            query: query.map(|query| encode(query, QUERY_SET)),
+        })
+    }
+
+    /// The whole address, its query with it: what the engine is given.
+    pub fn href(&self) -> String {
+        let query = self
+            .query
+            .as_ref()
+            .map_or(String::new(), |query| format!("?{query}"));
+        format!("{}{query}", self.shown())
+    }
+
+    /// What the page's own address carries after its `#`, read back by
+    /// [`Address::from_fragment`]. It holds the query: the file's link is
+    /// the whole address.
+    pub fn fragment(&self) -> String {
+        format!("#{}", self.href())
+    }
+
+    /// The address as the ask, the file's menu, and the log's lines show
+    /// it: its origin and its path, never its query.
+    pub fn shown(&self) -> String {
+        format!("{}{}", self.origin(), self.path)
+    }
+
+    /// `https://host[:port]`.
+    pub fn origin(&self) -> String {
+        let scheme = if self.secure { "https" } else { "http" };
+        format!("{scheme}://{}", self.host())
+    }
+
+    /// The host as every line names it, its port with it where the
+    /// scheme's isn't.
+    pub fn host(&self) -> String {
+        match self.port {
+            Some(port) => format!("{}:{port}", self.host),
+            None => self.host.clone(),
+        }
+    }
+
+    /// Whether the address has a query, which nothing shows.
+    pub fn has_query(&self) -> bool {
+        self.query.is_some()
+    }
+
+    /// The file's name: the path's last segment (the last that isn't empty),
+    /// decoded but for a slash or a backslash (`%2F` and `%5C` stay as
+    /// they are, so one segment never reads as a host and a path), its
+    /// hidden and control characters taken out, cut to [`NAME_CHARS`];
+    /// [`UNNAMED`] where the path names none, never the host, since a
+    /// view's state holds the name. Hostile text: it goes where a dropped
+    /// file's name goes, and is never trusted; the page shows it isolated
+    /// from the text around it.
+    pub fn name(&self) -> String {
+        let segment = self
+            .path
+            .split('/')
+            .rev()
+            .find(|segment| !segment.is_empty())
+            .unwrap_or_default();
+        let decoded = String::from_utf8_lossy(&decode(segment, b"/\\")).into_owned();
+        let mut name = String::new();
+        for c in decoded.chars().filter(|&c| !hidden(c)) {
+            if c.is_whitespace() {
+                if !name.is_empty() && !name.ends_with(' ') {
+                    name.push(' ');
+                }
+            } else {
+                name.push(c);
+            }
+        }
+        let name = name.trim_end();
+        if name.is_empty() {
+            return UNNAMED.into();
+        }
+        cut(name)
+    }
+}
+
+/// The name of a file whose address names none (`https://host/`).
+pub const UNNAMED: &str = "unnamed.parquet";
+
+/// The longest name shown; a longer one keeps its start and its end (the
+/// extension), "…" between.
+pub const NAME_CHARS: usize = 120;
+
+fn cut(name: &str) -> String {
+    let count = name.chars().count();
+    if count <= NAME_CHARS {
+        return name.to_owned();
+    }
+    const END: usize = 40;
+    let start: String = name.chars().take(NAME_CHARS - END - 1).collect();
+    let end: String = name.chars().skip(count - END).collect();
+    format!("{start}…{end}")
+}
+
+/// A character that draws nothing or reorders the text around it: a
+/// control, and Unicode's default-ignorable characters (direction marks
+/// and overrides, zero-width ones, fillers, variation selectors, tags).
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
+}
+
+fn host_port(authority: &str, secure: bool) -> Option<(String, Option<u16>)> {
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(rest) => {
+            let (inside, after) = rest.split_once(']')?;
+            let port = match after {
+                "" => None,
+                after => Some(after.strip_prefix(':')?),
+            };
+            (format!("[{}]", inside.parse::<Ipv6Addr>().ok()?), port)
+        }
+        None => match authority.rsplit_once(':') {
+            Some((host, port)) => (domain(host)?, Some(port)),
+            None => (domain(authority)?, None),
+        },
+    };
+    let port = match port {
+        None | Some("") => None,
+        Some(port) => {
+            if !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let port: u16 = port.parse().ok()?;
+            (port != if secure { 443 } else { 80 }).then_some(port)
+        }
+    };
+    Some((host, port))
+}
+
+/// A host name in its ASCII form, or None where a browser would read it
+/// otherwise than as written.
+fn domain(host: &str) -> Option<String> {
+    // The ideographic and full-width full stops separate labels, as a
+    // browser takes them.
+    let host: String = host
+        .chars()
+        .map(|c| match c {
+            '\u{3002}' | '\u{FF0E}' | '\u{FF61}' => '.',
+            c => c,
+        })
+        .collect();
+    let labels: Vec<&str> = host.split('.').collect();
+    // A trailing dot is the root's, and kept.
+    let (labels, trailing) = match labels.split_last() {
+        Some((last, rest)) if last.is_empty() && !rest.is_empty() => (rest, true),
+        _ => (&labels[..], false),
+    };
+    let mut ascii = Vec::with_capacity(labels.len());
+    for label in labels {
+        if label.is_empty() {
+            return None;
+        }
+        ascii.push(label_ascii(label)?);
+    }
+    // A browser reads a host whose last label is a number as an IPv4
+    // address, in forms a reader wouldn't take for one: only the dotted
+    // four decimals are taken.
+    if ascii.last().is_some_and(|last| ends_in_number(last)) {
+        return dotted_quad(&ascii).then(|| ascii.join("."));
+    }
+    let dot = if trailing { "." } else { "" };
+    let host = format!("{}{dot}", ascii.join("."));
+    // DNS's limit, which no browser passes either.
+    (host.len() <= 253).then_some(host)
+}
+
+/// The longest label DNS takes, in characters before its encoding too, so
+/// the encoding's work is bounded whatever is pasted.
+const LABEL_MAX: usize = 63;
+
+fn label_ascii(label: &str) -> Option<String> {
+    if label.chars().count() > LABEL_MAX {
+        return None;
+    }
+    if label.is_ascii() {
+        return label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            .then(|| label.to_ascii_lowercase());
+    }
+    let refused = |c: char| {
+        c.is_whitespace()
+            || c.is_control()
+            || hidden(c)
+            || (c.is_ascii() && !(c.is_ascii_alphanumeric() || c == '-'))
+            // Full-width and small forms, which a browser maps to others
+            // (full-width `example` to `example`): refused, not encoded.
+            || ('\u{FE50}'..='\u{FE6F}').contains(&c)
+            || ('\u{FF00}'..='\u{FFEF}').contains(&c)
+    };
+    if label.chars().any(refused) {
+        return None;
+    }
+    let lower: String = label.chars().flat_map(char::to_lowercase).collect();
+    // A sign that lowercases to a letter (the Kelvin sign to `k`) is that
+    // letter, as a browser maps it, never a foreign label of one.
+    if lower.is_ascii() {
+        return label_ascii(&lower);
+    }
+    Some(format!("xn--{}", punycode(&lower)?))
+}
+
+fn ends_in_number(label: &str) -> bool {
+    let hex = label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"));
+    match hex {
+        Some(digits) => digits.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
+fn dotted_quad(labels: &[String]) -> bool {
+    labels.len() == 4
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label.len() <= 3
+                && label.bytes().all(|b| b.is_ascii_digit())
+                && (label == "0" || !label.starts_with('0'))
+                && label.parse::<u16>().is_ok_and(|n| n <= 255)
+        })
+}
+
+/// The visitor's own machine, which every browser holds trustworthy over
+/// `http://` as over `https://`.
+fn loopback(host: &str) -> bool {
+    // `localhost.` isn't: not every browser keeps it from DNS.
+    let labels: Vec<String> = host.split('.').map(str::to_owned).collect();
+    host == "localhost" || host == "[::1]" || (labels[0] == "127" && dotted_quad(&labels))
+}
+
+/// RFC 3492's encoding of one label (without its `xn--`).
+fn punycode(input: &str) -> Option<String> {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    let digit = |d: u32| {
+        char::from(if d < 26 {
+            b'a' + d as u8
+        } else {
+            b'0' + (d - 26) as u8
+        })
+    };
+    let points: Vec<u32> = input.chars().map(u32::from).collect();
+    let mut out: String = input.chars().filter(char::is_ascii).collect();
+    let basic = out.len() as u32;
+    let mut handled = basic;
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias) = (128u32, 0u32, 72u32);
+    while (handled as usize) < points.len() {
+        let next = *points.iter().filter(|&&c| c >= n).min()?;
+        delta = delta.checked_add((next - n).checked_mul(handled + 1)?)?;
+        n = next;
+        for &c in &points {
+            if c < n {
+                delta = delta.checked_add(1)?;
+            }
+            if c == n {
+                let mut q = delta;
+                let mut k = BASE;
+                loop {
+                    let t = if k <= bias {
+                        TMIN
+                    } else if k >= bias + TMAX {
+                        TMAX
+                    } else {
+                        k - bias
+                    };
+                    if q < t {
+                        break;
+                    }
+                    out.push(digit(t + (q - t) % (BASE - t)));
+                    q = (q - t) / (BASE - t);
+                    k += BASE;
+                }
+                out.push(digit(q));
+                bias = adapt(delta, handled + 1, handled == basic);
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta = delta.checked_add(1)?;
+        n += 1;
+    }
+    Some(out)
+}
+
+fn adapt(delta: u32, points: u32, first: bool) -> u32 {
+    const BASE: u32 = 36;
+    let mut delta = delta / if first { 700 } else { 2 };
+    delta += delta / points;
+    let mut k = 0;
+    while delta > ((BASE - 1) * 26) / 2 {
+        delta /= BASE - 1;
+        k += BASE;
+    }
+    k + (BASE * delta) / (delta + 38)
+}
+
+/// The path with its dot segments resolved, as a browser resolves them
+/// (`%2e` among them), and encoded.
+fn path_form(path: &str) -> String {
+    if path.is_empty() {
+        return "/".into();
+    }
+    let segments: Vec<&str> = path.split('/').skip(1).collect();
+    let mut out: Vec<String> = Vec::new();
+    for (at, segment) in segments.iter().enumerate() {
+        let last = at + 1 == segments.len();
+        match segment.to_ascii_lowercase().as_str() {
+            ".." | ".%2e" | "%2e." | "%2e%2e" => {
+                out.pop();
+                if last {
+                    out.push(String::new());
+                }
+            }
+            "." | "%2e" => {
+                if last {
+                    out.push(String::new());
+                }
+            }
+            _ => out.push(encode(segment, PATH_SET)),
+        }
+    }
+    format!("/{}", out.join("/"))
+}
+
+/// What a browser encodes in a path, beyond controls and non-ASCII.
+const PATH_SET: &[u8] = b" \"#<>?^`{}";
+/// The same in a query, and a backtick, which a browser encodes in a
+/// fragment: the address after the page's `#` reads back as written.
+const QUERY_SET: &[u8] = b" \"#<>'`";
+
+fn encode(text: &str, set: &[u8]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() && !c.is_ascii_control() && !set.contains(&(c as u8)) {
+            out.push(c);
+        } else {
+            let mut bytes = [0; 4];
+            for byte in c.encode_utf8(&mut bytes).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    out
+}
+
+/// `text` percent-decoded, but for the bytes in `keep`, left encoded.
+fn decode(text: &str, keep: &[u8]) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = |b: u8| char::from(b).to_digit(16);
+        if bytes[at] == b'%'
+            && let (Some(high), Some(low)) = (
+                bytes.get(at + 1).and_then(|&b| hex(b)),
+                bytes.get(at + 2).and_then(|&b| hex(b)),
+            )
+            && !keep.contains(&((high * 16 + low) as u8))
+        {
+            out.push((high * 16 + low) as u8);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    out
+}
+
+// ---------- The first box's answer ----------
+
+/// What the box does with what was typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// An address, on the strict page: the page asks before anything is
+    /// asked of its host.
+    Ask(Address),
+    /// An address, on the page in its remote state: it opens.
+    Open(Address),
+    /// One line, in place of the grammar's answer; `address` where it's
+    /// an address refused (a fault), None for the first box's line.
+    Refused {
+        words: &'static str,
+        address: Option<NotTaken>,
+    },
+    /// Not an address, with a file open: the command grammar's to read.
+    Grammar,
+}
+
+/// The answer to `text`, typed or pasted in the first screen's box (no
+/// file open) or the top bar's (a file open), on the page as it was served
+/// (`remote`: in its remote state). Text shaped as an address (a scheme
+/// and `://`) is an address or refused as one; with no file open,
+/// anything else is refused in one line, a command among it.
+pub fn answer(text: &str, file_open: bool, remote: bool) -> Answer {
+    let tidied = tidy(text);
+    if shaped_as_address(tidied) {
+        return match Address::read(tidied) {
+            Ok(address) if remote => Answer::Open(address),
+            Ok(address) => Answer::Ask(address),
+            Err(not) => Answer::Refused {
+                words: not.words(file_open),
+                address: Some(not),
+            },
+        };
+    }
+    // Blank is the grammar's (nothing); text that tidies to nothing (`""`,
+    // `<>`) isn't blank, and with no file open is the one line too.
+    if file_open || text.trim().is_empty() {
+        Answer::Grammar
+    } else {
+        Answer::Refused {
+            words: FIRST_BOX,
+            address: None,
+        }
+    }
+}
+
+/// A scheme, then `://` (`https://…`, and `s3://…`, refused as one), or
+/// `http:` or `https:` without both slashes, which a browser reads as an
+/// address and Tycho refuses as one.
+fn shaped_as_address(text: &str) -> bool {
+    let lower = text.get(..6).unwrap_or(text).to_ascii_lowercase();
+    if lower.starts_with("https:") || lower.starts_with("http:") {
+        return true;
+    }
+    text.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
+}
+
+// ---------- What is said ----------
+
+/// How long the page waits for a host's first answer before it gives the
+/// open up.
+pub const WAIT_MS: u32 = 20_000;
+
+/// A refusal, as the first screen's alert draws it: its heading and its
+/// line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub title: String,
+    pub detail: String,
+}
+
+/// Why a remote file doesn't open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The host's answer to the page's probe, as the engine tells it.
+    Host(seiza_duckdb::Refusal),
+    /// What the file's two ends say it is ([`told`]).
+    Csv,
+    Encrypted,
+    Spreadsheet,
+    Empty,
+    NotParquet,
+}
+
+/// What a remote file's first and last bytes (the engine's `RemoteFacts`)
+/// and its name say it is: Ok for a Parquet file, else why it's refused,
+/// in the words a dropped file of the kind gets.
+pub fn told(name: &str, size: u64, head: &[u8], tail: &[u8]) -> Result<(), Refused> {
+    let head = &head[..head.len().min(4)];
+    let tail = &tail[tail.len().saturating_sub(4)..];
+    match kind_of(name, "", size, head, tail) {
+        Kind::Parquet => Ok(()),
+        Kind::EncryptedParquet => Err(Refused::Encrypted),
+        Kind::Csv | Kind::CompressedCsv | Kind::Utf16Csv | Kind::Utf32Csv => Err(Refused::Csv),
+        Kind::Spreadsheet => Err(Refused::Spreadsheet),
+        Kind::Empty => Err(Refused::Empty),
+        Kind::Other => Err(Refused::NotParquet),
+    }
+}
+
+/// The way on, where a file can be dropped and where it is chosen (a
+/// phone's page takes no drop).
+fn way_on(phone: bool) -> &'static str {
+    if phone {
+        "Download it, then choose it here."
+    } else {
+        "Download it, then drop it here."
+    }
+}
+
+/// The first screen's refusal of the file at `host` named `name` (URL 12
+/// and 15).
+pub fn refusal(why: Refused, host: &str, name: &str, phone: bool) -> Line {
+    use seiza_duckdb::Refusal::*;
+    let way = way_on(phone);
+    let line = |title: String, detail: String| Line { title, detail };
+    match why {
+        Refused::Host(Network) => line(
+            format!("Tycho couldn't read from {host}"),
+            if phone {
+                "The site didn't answer, or it doesn't let other sites read its files. Download the file, then choose it here.".into()
+            } else {
+                "The site didn't answer, or it doesn't let other sites read its files; a browser can't tell which. If the address opens in a tab, download the file, then drop it here.".into()
+            },
+        ),
+        Refused::Host(Status(status @ (404 | 410))) => line(
+            format!("{host} has no file at that address"),
+            format!("It answered {status}. Check the address, then paste it again."),
+        ),
+        Refused::Host(Status(status @ (401 | 403))) => line(
+            format!("{host} won't send that file"),
+            format!(
+                "It answered {status}: the file may need a sign-in, which Tycho never sends, or its link may have expired. If it opens in a tab, {}",
+                lower_first(way)
+            ),
+        ),
+        Refused::Host(Status(200)) => line(
+            format!("{host} sends the file only whole"),
+            format!(
+                "Tycho reads only the parts in view, and the host answered with the whole file. {way}"
+            ),
+        ),
+        Refused::Host(Status(status @ 500..=599)) => line(
+            format!("{host} answered {status}"),
+            format!(
+                "Its server had a problem. Try again later, or {}",
+                lower_first(way)
+            ),
+        ),
+        Refused::Host(Status(status)) => line(
+            format!("{host} answered {status}"),
+            format!("Tycho asked for a part of the file and didn't get it. {way}"),
+        ),
+        Refused::Host(Page(_)) => line(
+            "That address is a web page, not a Parquet file".into(),
+            "Look for its download or raw link, and paste that.".into(),
+        ),
+        Refused::Host(Unsized) => line(
+            format!("{host} doesn't say how large the file is"),
+            format!(
+                "Tycho needs a file's size to read only the parts in view, and this host gives none. {way}"
+            ),
+        ),
+        Refused::Host(TimedOut) => line(
+            format!("{host} didn't answer in {} s", WAIT_MS / 1000),
+            format!("It may be slow or down. Try again, or {}", lower_first(way)),
+        ),
+        Refused::Csv => line(
+            format!("{name} is a CSV"),
+            format!(
+                "A CSV has no index, so Tycho can't read only the parts in view from a URL. {way}"
+            ),
+        ),
+        Refused::Encrypted => line(
+            format!("{name} is an encrypted Parquet file"),
+            "Tycho can't read those.".into(),
+        ),
+        Refused::Spreadsheet => line(
+            format!("{name} is a spreadsheet's file"),
+            format!(
+                "Tycho opens Parquet files from a URL. Download it, save it as a UTF-8 CSV from your spreadsheet app, then {} that file here.",
+                if phone { "choose" } else { "drop" }
+            ),
+        ),
+        Refused::Empty => line(
+            format!("{name} is empty"),
+            "Check the address, then paste it again.".into(),
+        ),
+        Refused::NotParquet => line(
+            format!("{name} isn't a Parquet file"),
+            format!(
+                "Its ends hold no Parquet marker (PAR1), and Tycho opens Parquet files from a URL. {way}"
+            ),
+        ),
+    }
+}
+
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(String::new(), |first| {
+        first.to_lowercase().chain(chars).collect()
+    })
+}
+
+/// While the host's first answer is awaited, with Cancel.
+pub fn waiting(host: &str) -> String {
+    format!("Waiting for {host}…")
+}
+
+/// The ask's heading (URL 1, 4, 6, 14).
+pub const ASK_TITLE: &str = "Let this page read files from other sites?";
+/// Its buttons.
+pub const ALLOW: &str = "Allow, and open the file";
+pub const NOT_NOW: &str = "Not now";
+/// The one press a link's file waits for on a page already in its remote
+/// state.
+pub const OPEN_FILE: &str = "Open the file";
+/// Above the file's name and address, where a link named the file (URL 6).
+pub const LINK_LEAD: &str = "A link brought you here to open";
+
+/// Where the ask is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask<'a> {
+    /// An address typed or pasted, no file open (URL 1 and 14).
+    Typed,
+    /// The same with a file open, named: it closes with the reload (URL 4).
+    OverFile(&'a str),
+    /// An address a link carried, on the strict page (URL 6).
+    Link,
+}
+
+/// The ask's line under its heading.
+pub fn ask_detail(ask: Ask, host: &str) -> String {
+    let lead = match ask {
+        Ask::Typed => format!(
+            "Tycho connects to nothing but itself until you allow it. Opening this file means reading from {host}, and the page reloads to allow that."
+        ),
+        Ask::OverFile(_) => "The page reloads to allow it.".into(),
+        Ask::Link => "Tycho connects to nothing but itself until you allow it, and the page reloads when you do.".into(),
+    };
+    let closes = match ask {
+        Ask::OverFile(name) => {
+            format!(" {name} and its views close with the reload: open it again after.")
+        }
+        _ => String::new(),
+    };
+    format!(
+        "{lead} Until you turn it off, the page can read from any site you open a file from. {host} will see your network address and which parts of the file are read.{closes}"
+    )
+}
+
+/// The ask's foot.
+pub fn ask_foot(host: &str) -> String {
+    format!("Nothing is asked of {host} until you allow it")
+}
+
+/// The line under a link's file on a page already in its remote state,
+/// over [`OPEN_FILE`].
+pub fn open_detail(host: &str) -> String {
+    format!("Opening it reads from {host}. {}", learns(host))
+}
+
+/// What the file's host learns, and what it doesn't (URL 10).
+pub fn learns(host: &str) -> String {
+    format!(
+        "{host} sees your network address and which parts of the file are read. It doesn't see what you type, filter, or select, or any other file."
+    )
+}
+
+/// The status bar's words where "Local only" is on the strict page: a
+/// file from the device, open on the page in its remote state (URL 7).
+pub const STAYS: &str = "Stays in this tab";
+
+/// The status bar's words with a remote file open (URL 2): "Read from
+/// huggingface.co · 6.2 of 412 MB".
+pub fn read_from(host: &str, read: u64, size: u64) -> String {
+    format!("Read from {host} · {}", of(read, size))
+}
+
+/// The same in the file's menu (URL 10), "so far" after it.
+pub fn read_so_far(host: &str, read: u64, size: u64) -> String {
+    format!("{} so far", read_from(host, read, size))
+}
+
+/// The most a step reads of a remote file before it asks first, in its
+/// columns' compressed bytes (the footer's).
+pub const ASK_ABOVE: u64 = 32_000_000;
+
+/// Whether a step that reads `bytes` asks first.
+pub fn asks_first(bytes: u64) -> bool {
+    bytes > ASK_ABOVE
+}
+
+/// A step that reads past the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Filter,
+    Grouping,
+    Pivot,
+    Totals,
+    Export,
+    /// The profile's sample stage, and its exact one.
+    Sample,
+    Exact,
+    /// A whole column's summary, in the selection's readout.
+    Summary,
+    /// A sort's copy: the whole file.
+    Sort,
+}
+
+/// What a step past [`ASK_ABOVE`] says before it runs (URL 8): "This
+/// filter reads response whole: 318 MB from huggingface.co." `columns` are
+/// the ones it reads; a sort reads the whole file, whatever it names.
+pub fn cost(step: Step, columns: &[&str], bytes: u64, host: &str) -> String {
+    let (subject, verb) = match step {
+        Step::Filter => ("This filter", "reads"),
+        Step::Grouping => ("This grouping", "reads"),
+        Step::Pivot => ("This pivot", "reads"),
+        Step::Totals => ("These totals", "read"),
+        Step::Export => ("This export", "reads"),
+        Step::Sample => ("The profile's sample", "reads"),
+        Step::Exact => ("The exact profile", "reads"),
+        Step::Summary => ("This summary", "reads"),
+        Step::Sort => ("This sort", "reads"),
+    };
+    let size = mb(bytes);
+    match (step, columns) {
+        (Step::Sort, _) => format!("{subject} {verb} the whole file: {size} from {host}."),
+        (_, []) => format!("{subject} {verb} {size} from {host}."),
+        _ => format!(
+            "{subject} {verb} {} whole: {size} from {host}.",
+            listed(columns)
+        ),
+    }
+}
+
+/// The press that runs it: "Read 318 MB".
+pub fn cost_button(bytes: u64) -> String {
+    format!("Read {}", mb(bytes))
+}
+
+/// A step's task's line as it fetches (URL 9): "38 of 318 MB from
+/// huggingface.co".
+pub fn fetched(done: u64, whole: u64, host: &str) -> String {
+    format!("{} from {host}", of(done, whole))
+}
+
+/// Find's refusal on a remote file larger than [`ASK_ABOVE`] (URL 11),
+/// its figure the file's whole size; None for a smaller one, searched as
+/// any file.
+pub fn find_refusal(size: u64, host: &str) -> Option<String> {
+    asks_first(size).then(|| {
+        format!(
+            "Find reads every column of every row, {} from {host}, and can't be stopped once it starts. Download the file and drop it here to search it.",
+            mb(size)
+        )
+    })
+}
+
+/// The notice while a read that failed is tried again (URL 13), with
+/// [`TRY_NOW`].
+pub fn stopped_answering(host: &str, seconds: u32) -> String {
+    format!(
+        "{host} stopped answering. The rows already read stay; Tycho tries again in {seconds} s."
+    )
+}
+
+pub const TRY_NOW: &str = "Try now";
+
+/// Columns as a step names them: "a", "a and b", "a, b, and c", past three
+/// their count.
+fn listed(columns: &[&str]) -> String {
+    match columns {
+        [one] => (*one).to_owned(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b}, and {c}"),
+        _ => format!("{} columns", columns.len()),
+    }
+}
+
+/// A remote file's sizes, in decimal units: three figures at most, one
+/// decimal under ten ("6.2 MB", "318 MB", "1.4 GB").
+pub fn mb(bytes: u64) -> String {
+    let (value, unit) = in_unit(bytes, unit_of(bytes));
+    format!("{value} {unit}")
+}
+
+/// "6.2 of 412 MB": `done` in the unit of `whole`.
+fn of(done: u64, whole: u64) -> String {
+    let unit = unit_of(whole);
+    let (done, _) = in_unit(done, unit);
+    let (whole, name) = in_unit(whole, unit);
+    format!("{done} of {whole} {name}")
+}
+
+const UNITS: [(u64, &str); 3] = [
+    (1_000_000, "MB"),
+    (1_000_000_000, "GB"),
+    (1_000_000_000_000, "TB"),
+];
+
+fn unit_of(bytes: u64) -> usize {
+    UNITS
+        .iter()
+        .rposition(|&(size, _)| bytes as f64 / size as f64 >= 0.9995)
+        .unwrap_or(0)
+}
+
+fn in_unit(bytes: u64, unit: usize) -> (String, &'static str) {
+    let (size, name) = UNITS[unit];
+    let value = bytes as f64 / size as f64;
+    let text = if value < 9.95 {
+        let text = format!("{value:.1}");
+        text.strip_suffix(".0").map(str::to_owned).unwrap_or(text)
+    } else {
+        format!("{value:.0}")
+    };
+    (text, name)
+}
+
+#[cfg(test)]
+mod tests;

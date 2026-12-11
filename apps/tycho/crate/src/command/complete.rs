@@ -111,8 +111,8 @@ impl Item {
 pub struct Preview {
     /// `empty`; `command` (a typed line) or `action` (JSON, its steps
     /// listed), each step's words in `steps`; `typing` (a part still
-    /// matching what's typed); `refused`, `sentence`, `later`, `open`, or
-    /// `nofile`, with `text`.
+    /// matching what's typed, or an address); `refused`, `sentence`,
+    /// `later`, or `open`, with `text`.
     pub kind: &'static str,
     pub steps: Vec<String>,
     pub text: Option<String>,
@@ -160,7 +160,8 @@ pub fn complete(text: &str, caret: usize, catalog: Option<&Catalog>) -> Completi
     // whole yet, and what's wrong with it is said once something's typed.
     let incomplete =
         typing || (matches!(part, Part::Value | Part::Text) && after && span.is_empty());
-    let preview = preview(text, catalog, typing, incomplete);
+    let preview =
+        box_preview(text, catalog).unwrap_or_else(|| preview(text, catalog, typing, incomplete));
     let slots = slots(text, part, &preview);
     Completion {
         part,
@@ -1197,6 +1198,28 @@ fn columns(
         .collect()
 }
 
+/// The bar's answer before the grammar's: an address, or anything with no
+/// file open (the page's state is strict until the open from a URL tells
+/// it). As the line is typed, the first box's line and an address not yet
+/// whole (`https://`) are plain answers, and only an address refused for
+/// what it holds (`http://`, a password) is a fault; Enter says each
+/// refused address as a fault (`Workbench::run_command`). None: the
+/// grammar's to read.
+fn box_preview(text: &str, catalog: Option<&Catalog>) -> Option<Preview> {
+    use crate::remote::{Answer, NotTaken, answer};
+    match answer(text, catalog.is_some(), false) {
+        Answer::Grammar => None,
+        Answer::Refused { words, address } => Some(Preview::say(
+            "refused",
+            words,
+            matches!(address, Some(NotTaken::Insecure | NotTaken::Credentials)),
+        )),
+        Answer::Ask(_) | Answer::Open(_) => {
+            Some(Preview::say("later", super::plan::URL_LATER, false))
+        }
+    }
+}
+
 /// What Enter would do: `typing` while the part being typed has matches,
 /// `incomplete` (`typing`, or a value or a term to come) hiding a line
 /// that doesn't parse yet.
@@ -1219,7 +1242,8 @@ fn preview(text: &str, catalog: Option<&Catalog>, typing: bool, incomplete: bool
         Parsed::Error(why) => Preview::say("refused", why, true),
         Parsed::Action { steps, form } => {
             let Some(catalog) = catalog else {
-                return Preview::say("nofile", plan::NO_FILE, false);
+                // The bar's answered before this ([`box_preview`]).
+                return Preview::say("refused", crate::remote::FIRST_BOX, false);
             };
             match plan::plan(&steps, catalog) {
                 Ok(plan) => Preview {
@@ -2021,7 +2045,20 @@ mod tests {
         assert_eq!(at_end("export csv").preview.kind, "command");
         assert_eq!(at_end("jump 12").part, Part::Row);
         assert_eq!(at_end("jump 12").preview.steps, ["Jump to row 12"]);
-        assert_eq!(complete("pin mag", 7, None).preview.kind, "nofile");
+        // With no file open, a command is the first box's one line.
+        let preview = complete("pin mag", 7, None).preview;
+        assert_eq!(preview.kind, "refused");
+        assert_eq!(preview.text.as_deref(), Some(crate::remote::FIRST_BOX));
+        assert!(!preview.error);
+        // An address not yet whole is an answer while typed; one refused
+        // for what it holds, a fault; a whole one, said not built yet.
+        let half = at_end("https://").preview;
+        assert_eq!((half.kind, half.error), ("refused", false));
+        let insecure = at_end("http://example.com/a.parquet").preview;
+        assert_eq!((insecure.kind, insecure.error), ("refused", true));
+        let whole = at_end("https://example.com/a.parquet").preview;
+        assert_eq!(whole.kind, "later");
+        assert_eq!(whole.text.as_deref(), Some(plan::URL_LATER));
     }
 
     #[test]

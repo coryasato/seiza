@@ -1,0 +1,722 @@
+use seiza_duckdb::Refusal as Host;
+
+use super::*;
+
+fn address(text: &str) -> Address {
+    Address::parse(text).unwrap_or_else(|why| panic!("{text}: {why:?}"))
+}
+
+const HF: &str =
+    "https://huggingface.co/datasets/northwind/support/resolve/main/support-replies.parquet";
+
+#[test]
+fn an_address_is_read_into_one_form() {
+    let file = address(HF);
+    assert_eq!(file.href(), HF);
+    assert_eq!(file.shown(), HF);
+    assert_eq!(file.host(), "huggingface.co");
+    assert_eq!(file.origin(), "https://huggingface.co");
+    assert_eq!(file.name(), "support-replies.parquet");
+    // The scheme and the host in lower case, the scheme's own port dropped.
+    assert_eq!(
+        address("HTTPS://Example.COM:443/A.parquet").href(),
+        "https://example.com/A.parquet"
+    );
+    assert_eq!(
+        address("https://example.com:8443/a.parquet").host(),
+        "example.com:8443"
+    );
+    assert_eq!(
+        address("https://example.com").shown(),
+        "https://example.com/"
+    );
+}
+
+#[test]
+fn tidied_first() {
+    for text in [
+        "  https://example.com/a.parquet \n",
+        "\"https://example.com/a.parquet\"",
+        "'https://example.com/a.parquet'",
+        "<https://example.com/a.parquet>",
+        "`https://example.com/a.parquet`",
+        "\u{201C}https://example.com/a.parquet\u{201D}",
+        "[a.parquet](https://example.com/a.parquet)",
+        "[the file](https://example.com/a.parquet \"a title\")",
+        "[a](<https://example.com/a.parquet>)",
+        // A byte-order mark and a zero-width space at the ends.
+        "\u{FEFF}https://example.com/a.parquet",
+        "\u{200B} https://example.com/a.parquet\u{200B}",
+        "\u{FEFF}<https://example.com/a.parquet>",
+    ] {
+        assert_eq!(
+            address(text).href(),
+            "https://example.com/a.parquet",
+            "{text}"
+        );
+    }
+    // One pair only, and the same pair at both ends.
+    assert!(Address::parse("\"\"https://example.com/a\"\"").is_err());
+    assert!(Address::parse("\"https://example.com/a'").is_err());
+}
+
+#[test]
+fn https_and_loopback_http_alone() {
+    use NotTaken::*;
+    assert_eq!(
+        Address::parse("http://example.com/a.parquet"),
+        Err(Insecure)
+    );
+    for host in [
+        "localhost",
+        "127.0.0.1",
+        "127.0.0.1.",
+        "127.8.9.10",
+        "[::1]",
+        "[0:0:0:0:0:0:0:1]",
+    ] {
+        let file = address(&format!("http://{host}:4191/a.parquet"));
+        assert!(file.href().starts_with("http://"), "{host}");
+    }
+    assert_eq!(address("http://[0::1]/a").host(), "[::1]");
+    // `localhost.` isn't kept from DNS by every browser.
+    assert_eq!(Address::parse("http://localhost.:4191/a"), Err(Insecure));
+    // A name that only looks like the machine's own isn't it.
+    assert_eq!(
+        Address::parse("http://localhost.example.com/a"),
+        Err(Insecure)
+    );
+    assert_eq!(Address::parse("http://128.0.0.1/a"), Err(Insecure));
+    // A name whose first label is 127 is a name, not the machine.
+    assert_eq!(
+        Address::parse("http://127.evil.example.com/a.parquet"),
+        Err(Insecure)
+    );
+    assert_eq!(Address::parse("http://127.0.0.example/a"), Err(Insecure));
+    for text in [
+        "s3://bucket/a.parquet",
+        "hf://datasets/a/b.parquet",
+        "gs://bucket/a.parquet",
+        "ftp://example.com/a.parquet",
+        "file:///Users/a.parquet",
+        "javascript://alert(1)",
+        "example.com/a.parquet",
+        "https:example.com/a.parquet",
+        "https:/example.com/a.parquet",
+        "https://",
+        "https:///a.parquet",
+        "https://:443/a",
+    ] {
+        assert_eq!(Address::parse(text), Err(NotAnAddress), "{text}");
+    }
+}
+
+#[test]
+fn no_user_and_no_password() {
+    for text in [
+        "https://user:secret@example.com/a.parquet",
+        "https://user@example.com/a.parquet",
+        "https://@example.com/a.parquet",
+        // Read by a browser as the host after the `@`.
+        "https://google.com@evil.example/a.parquet",
+        "https://google.com%40@evil.example/a",
+    ] {
+        assert_eq!(Address::parse(text), Err(NotTaken::Credentials), "{text}");
+    }
+    // An `@` after the host is the path's or the query's.
+    assert_eq!(
+        address("https://example.com/@me/a.parquet").host(),
+        "example.com"
+    );
+    assert_eq!(
+        address("https://example.com/a?by=@me").host(),
+        "example.com"
+    );
+}
+
+#[test]
+fn a_query_kept_and_never_shown_a_fragment_dropped() {
+    let signed =
+        address("https://bucket.example/a.parquet?X-Amz-Signature=abc&X-Amz-Expires=60#rows");
+    assert_eq!(
+        signed.href(),
+        "https://bucket.example/a.parquet?X-Amz-Signature=abc&X-Amz-Expires=60"
+    );
+    assert_eq!(signed.shown(), "https://bucket.example/a.parquet");
+    assert!(signed.has_query());
+    assert_eq!(signed.name(), "a.parquet");
+    let fragment = address("https://example.com/a.parquet#?x=1");
+    assert_eq!(fragment.href(), "https://example.com/a.parquet");
+    assert!(!fragment.has_query());
+    // A host before a `#` or a `?` is the host, whatever follows.
+    assert_eq!(
+        address("https://evil.example#@google.com/a").host(),
+        "evil.example"
+    );
+    assert_eq!(
+        address("https://evil.example?@google.com/a").host(),
+        "evil.example"
+    );
+    assert_eq!(
+        address("https://example.com/a b.parquet?q=a b'\"").href(),
+        "https://example.com/a%20b.parquet?q=a%20b%27%22"
+    );
+}
+
+#[test]
+fn what_a_browser_reads_otherwise_is_refused() {
+    for text in [
+        // A backslash is a slash to a browser.
+        "https://evil.example\\@google.com/a",
+        "https://google.com\\.evil.example/a",
+        // A control character, a tab or a line break among them.
+        "https://example.com/a\u{0}.parquet",
+        "https://exam\tple.com/a",
+        "https://example.com/a\n.parquet",
+        // A percent sign or a space in the host.
+        "https://exa%6Dple.com/a",
+        // Full-width and small forms a browser maps to other letters.
+        "https://\u{FF45}\u{FF58}\u{FF41}mple.com/a",
+        "https://example\u{FE52}com/a",
+        // Past DNS's lengths: a label of 64, a host of 254.
+        "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com/a",
+        "https://exa mple.com/a",
+        // A host a browser reads as an IPv4 address in another form.
+        "https://2130706433/a",
+        "https://0x7f.1/a",
+        "https://0177.0.0.1/a",
+        "https://127.1/a",
+        "https://256.0.0.1/a",
+        "https://example.0x10/a",
+        // Empty labels, a bad port, a bad IPv6 address.
+        "https://example..com/a",
+        "https://.example.com/a",
+        "https://example.com:http/a",
+        "https://example.com:70000/a",
+        "https://[::1/a",
+        "https://[fe80::1%25en0]/a",
+    ] {
+        assert_eq!(
+            Address::parse(text),
+            Err(NotTaken::NotAnAddress),
+            "{text:?}"
+        );
+    }
+    // The dotted four, and a trailing dot, are taken.
+    assert_eq!(address("https://192.168.1.20/a").host(), "192.168.1.20");
+    assert_eq!(address("https://example.com./a").host(), "example.com.");
+    assert_eq!(
+        address("https://data_files.example/a").host(),
+        "data_files.example"
+    );
+}
+
+#[test]
+fn dot_segments_resolved_as_a_browser_does() {
+    for (text, path) in [
+        ("https://example.com/a/b/../c.parquet", "/a/c.parquet"),
+        ("https://example.com/a/./c.parquet", "/a/c.parquet"),
+        ("https://example.com/a/%2e%2E/c.parquet", "/c.parquet"),
+        ("https://example.com/a/.%2e/c.parquet", "/c.parquet"),
+        ("https://example.com/../../c.parquet", "/c.parquet"),
+        ("https://example.com/a/..", "/"),
+        ("https://example.com/a/b/", "/a/b/"),
+        ("https://example.com/a/b/.", "/a/b/"),
+        ("https://example.com?x", "/"),
+    ] {
+        assert_eq!(
+            address(text).shown(),
+            format!("https://example.com{path}"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn an_international_host_in_its_ascii_form() {
+    // Cyrillic "а" for Latin "a": shown and fetched as what it is.
+    let lookalike = address("https://\u{0430}pple.com/a.parquet");
+    assert_eq!(lookalike.host(), "xn--pple-43d.com");
+    assert_eq!(lookalike.href(), "https://xn--pple-43d.com/a.parquet");
+    assert_eq!(
+        address("https://München.example/a").host(),
+        "xn--mnchen-3ya.example"
+    );
+    assert_eq!(
+        address("https://bücher.example/a").host(),
+        "xn--bcher-kva.example"
+    );
+    assert_eq!(address("https://日本語。jp/a").host(), "xn--wgv71a119e.jp");
+    // A slash's lookalike makes the label foreign, not a second path.
+    let slash = address("https://google.com\u{2215}evil.example/a");
+    assert!(slash.host().starts_with("google.xn--"), "{}", slash.host());
+    assert!(slash.host().ends_with(".example"));
+    // A sign that lowercases to a letter is that letter (the Kelvin sign).
+    assert_eq!(address("https://\u{212A}.example/a").host(), "k.example");
+    // An ASCII form typed is kept as typed.
+    assert_eq!(
+        address("https://XN--PPLE-43D.com/a").host(),
+        "xn--pple-43d.com"
+    );
+    // A hidden character in a host is refused, not encoded.
+    assert!(Address::parse("https://goo\u{200B}gle.com/a").is_err());
+    assert!(Address::parse("https://exa\u{202E}lpmax.com/a").is_err());
+}
+
+#[test]
+fn non_ascii_in_the_path_encoded() {
+    let file = address("https://example.com/données/été 2026.parquet");
+    // Upper-case hex, as a browser writes it (spelled in lower case here).
+    assert_eq!(
+        file.href().to_ascii_lowercase(),
+        "https://example.com/donn%c3%a9es/%c3%a9t%c3%a9%202026.parquet"
+    );
+    assert!(!file.href().contains("%c3"));
+    assert_eq!(file.name(), "été 2026.parquet");
+    // What a browser encodes in a path (read against Node's WHATWG parser).
+    assert_eq!(
+        address("https://example.com/x^y{z}`w.parquet").href(),
+        "https://example.com/x%5Ey%7Bz%7D%60w.parquet"
+    );
+    // An encoding already there is left as it is.
+    assert_eq!(
+        address("https://example.com/a%20b.parquet").href(),
+        "https://example.com/a%20b.parquet"
+    );
+}
+
+#[test]
+fn the_name_is_hostile_text() {
+    // Decoded, its hidden and control characters out, its spaces one.
+    let name = |path: &str| address(&format!("https://example.com/{path}")).name();
+    assert_eq!(name("report%e2%80%aetxt.parquet"), "reporttxt.parquet");
+    assert_eq!(name("a%0Ab%00c.parquet"), "abc.parquet");
+    assert_eq!(name("a%20%20%09b.parquet"), "a b.parquet");
+    assert_eq!(name("%3Cscript%3E.parquet"), "<script>.parquet");
+    assert_eq!(name("bad%FFutf8.parquet"), "bad\u{FFFD}utf8.parquet");
+    // The last segment that isn't empty; the host where there's none.
+    assert_eq!(name("dir/"), "dir");
+    // Never the host, which a view's state would then name.
+    assert_eq!(address("https://example.com/").name(), UNNAMED);
+    assert_eq!(address("https://example.com/?sig=x").name(), UNNAMED);
+    assert_eq!(name("%e2%80%8b"), UNNAMED);
+    // A slash or a backslash stays encoded: one segment never reads as a
+    // host and a path.
+    assert_eq!(
+        name("huggingface.co%2Fdatasets%2fopenai%5Cdata.parquet"),
+        "huggingface.co%2Fdatasets%2fopenai%5Cdata.parquet"
+    );
+    // Default-ignorable characters: tags, variation selectors, fillers.
+    assert_eq!(
+        name("report%f3%a0%80%a0%f3%a0%80%a0.parquet"),
+        "report.parquet"
+    );
+    assert_eq!(name("a%ef%b8%8f%e3%85%a4%cd%8fb.parquet"), "ab.parquet");
+    // A long one keeps its start and its end.
+    let long = format!("{}.parquet", "x".repeat(300));
+    let cut = name(&long);
+    assert_eq!(cut.chars().count(), NAME_CHARS);
+    assert!(cut.ends_with("x.parquet") && cut.contains('…'));
+}
+
+#[test]
+fn the_fragment_round_trips() {
+    for text in [
+        HF,
+        "https://bucket.example/a b.parquet?sig=a%2Bb&x=1",
+        "http://localhost:4191/data/gcat.parquet",
+        "https://\u{0430}pple.com/été.parquet",
+        "https://h.example/x?sig=a`b",
+    ] {
+        let file = address(text);
+        let fragment = file.fragment();
+        assert!(fragment.starts_with("#http"));
+        assert_eq!(
+            Address::from_fragment(&fragment),
+            Some(file.clone()),
+            "{text}"
+        );
+        assert_eq!(Address::from_fragment(&fragment[1..]), Some(file));
+    }
+    assert_eq!(Address::from_fragment("#rows"), None);
+    assert_eq!(Address::from_fragment(""), None);
+    assert_eq!(Address::from_fragment("#http://example.com/a"), None);
+    // A link's fragment isn't tidied: what a page writes, it reads.
+    assert_eq!(Address::from_fragment("#<https://example.com/a>"), None);
+}
+
+#[test]
+fn the_first_box_answers() {
+    let file = address(HF);
+    // An address: asked about on the strict page, opened on the remote one,
+    // whether a file is open or not.
+    for open in [false, true] {
+        assert_eq!(answer(HF, open, false), Answer::Ask(file.clone()));
+        assert_eq!(answer(HF, open, true), Answer::Open(file.clone()));
+        assert_eq!(
+            answer(&format!("[x]({HF})"), open, true),
+            Answer::Open(file.clone())
+        );
+    }
+    // Anything else, with no file open, is the one line: a command, a
+    // sentence, an action, a name, `open`, and text that tidies to
+    // nothing. It's an answer, not an address refused.
+    let first = Answer::Refused {
+        words: FIRST_BOX,
+        address: None,
+    };
+    for text in [
+        "filter mag > 3",
+        "show me the biggest ones",
+        r#"{"steps":[{"sort":"mag"}]}"#,
+        "gcat.parquet",
+        "open",
+        "huggingface.co/datasets/a/b.parquet",
+        "\"\"",
+        "<>",
+        "[x]()",
+        "\u{FEFF}",
+        // Shaped as an address only after a label: the grammar's, refused.
+        "URL: https://example.com/a.parquet",
+    ] {
+        assert_eq!(answer(text, false, false), first, "{text}");
+        assert_eq!(answer(text, false, true), first, "{text}");
+    }
+    // With a file open, it's the grammar's, and blank is always.
+    assert_eq!(answer("filter mag > 3", true, false), Answer::Grammar);
+    assert_eq!(answer("find https://x", true, false), Answer::Grammar);
+    assert_eq!(answer("\"\"", true, false), Answer::Grammar);
+    assert_eq!(answer("   ", false, false), Answer::Grammar);
+    // An address refused says why, in either box, and names its fault.
+    let refused = |not: NotTaken, open| Answer::Refused {
+        words: not.words(open),
+        address: Some(not),
+    };
+    assert_eq!(
+        answer("http://example.com/a.parquet", true, true),
+        refused(NotTaken::Insecure, true)
+    );
+    assert_eq!(
+        answer("https://me:pw@example.com/a", false, true),
+        refused(NotTaken::Credentials, false)
+    );
+    // `s3://` with no file open reads the first box's line, as a fault.
+    assert_eq!(
+        answer("s3://bucket/a.parquet", false, false),
+        refused(NotTaken::NotAnAddress, false)
+    );
+    assert_eq!(NotTaken::NotAnAddress.words(false), FIRST_BOX);
+    assert_eq!(
+        NotTaken::NotAnAddress.words(true),
+        "Tycho opens a Parquet file's address that starts https://."
+    );
+}
+
+#[test]
+fn a_remote_file_is_told_by_its_ends() {
+    let par = b"PAR1\x15\x00\x15\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+    assert_eq!(
+        told("a.parquet", 1_000, par, b"\x10\x00\x00\x00PAR1"),
+        Ok(())
+    );
+    // The name decides nothing for a Parquet file.
+    assert_eq!(
+        told("download", 1_000, par, b"\x10\x00\x00\x00PAR1"),
+        Ok(())
+    );
+    assert_eq!(
+        told("a.parquet", 1_000, b"PARE", b"\x10\x00\x00\x00PARE"),
+        Err(Refused::Encrypted)
+    );
+    assert_eq!(
+        told("a.csv", 1_000, b"id,name\n1,a\n", b"\n2,b\n3,c"),
+        Err(Refused::Csv)
+    );
+    assert_eq!(
+        told("a.csv.gz", 1_000, b"\x1f\x8b\x08\x00", b"xxxxxxxx"),
+        Err(Refused::Csv)
+    );
+    assert_eq!(
+        told("a.xlsx", 1_000, b"PK\x03\x04", b"xxxxxxxx"),
+        Err(Refused::Spreadsheet)
+    );
+    assert_eq!(told("a.parquet", 0, b"", b""), Err(Refused::Empty));
+    // A compressed body's ends, and a page's.
+    assert_eq!(
+        told(
+            "a.parquet",
+            1_000,
+            b"\x1f\x8b\x08\x00",
+            b"\x00\x00\x01\x02\x03\x04\x05\x06"
+        ),
+        Err(Refused::NotParquet)
+    );
+    assert_eq!(
+        told("a.parquet", 1_000, b"<!doctype html>\n", b"</html>\n"),
+        Err(Refused::NotParquet)
+    );
+}
+
+#[test]
+fn each_refusal_in_its_words() {
+    let host = "github.com";
+    let line = |why| refusal(why, host, "support-replies.parquet", false);
+    // URL 12 and 15, as the boards have them.
+    assert_eq!(
+        line(Refused::Host(Host::Network)),
+        Line {
+            title: "Tycho couldn't read from github.com".into(),
+            detail: "The site didn't answer, or it doesn't let other sites read its files; a browser can't tell which. If the address opens in a tab, download the file, then drop it here.".into(),
+        }
+    );
+    assert_eq!(
+        refusal(Refused::Host(Host::Network), host, "a", true).detail,
+        "The site didn't answer, or it doesn't let other sites read its files. Download the file, then choose it here."
+    );
+    assert_eq!(
+        line(Refused::Host(Host::Page(200))),
+        Line {
+            title: "That address is a web page, not a Parquet file".into(),
+            detail: "Look for its download or raw link, and paste that.".into(),
+        }
+    );
+    assert_eq!(
+        line(Refused::Host(Host::Status(404))).title,
+        "github.com has no file at that address"
+    );
+    assert!(
+        line(Refused::Host(Host::Status(403)))
+            .detail
+            .starts_with("It answered 403: the file may need a sign-in")
+    );
+    assert!(
+        line(Refused::Host(Host::Status(403)))
+            .detail
+            .ends_with("download it, then drop it here.")
+    );
+    assert_eq!(
+        line(Refused::Host(Host::Status(200))).title,
+        "github.com sends the file only whole"
+    );
+    assert_eq!(
+        line(Refused::Host(Host::Status(503))).title,
+        "github.com answered 503"
+    );
+    assert_eq!(
+        line(Refused::Host(Host::Status(416))).title,
+        "github.com answered 416"
+    );
+    assert_eq!(
+        line(Refused::Host(Host::TimedOut)).title,
+        "github.com didn't answer in 20 s"
+    );
+    assert_eq!(
+        line(Refused::Host(Host::Unsized)).title,
+        "github.com doesn't say how large the file is"
+    );
+    assert_eq!(line(Refused::Csv).title, "support-replies.parquet is a CSV");
+    assert_eq!(line(Refused::Encrypted).detail, "Tycho can't read those.");
+    assert_eq!(
+        line(Refused::Spreadsheet).title,
+        "support-replies.parquet is a spreadsheet's file"
+    );
+    // The way on at a phone chooses the file; nowhere else does it drop one.
+    for why in [
+        Refused::Host(Host::Network),
+        Refused::Host(Host::Status(403)),
+        Refused::Host(Host::Status(200)),
+        Refused::Host(Host::Status(503)),
+        Refused::Host(Host::Status(416)),
+        Refused::Host(Host::Unsized),
+        Refused::Host(Host::TimedOut),
+        Refused::Csv,
+        Refused::NotParquet,
+        Refused::Spreadsheet,
+    ] {
+        let wide = refusal(why, host, "a", false).detail;
+        let phone = refusal(why, host, "a", true).detail;
+        assert!(
+            wide.contains("then drop") && wide.ends_with(" here."),
+            "{wide}"
+        );
+        assert!(
+            phone.contains("then choose") && phone.ends_with(" here.") && !phone.contains("drop"),
+            "{phone}"
+        );
+    }
+    // No line names the address, only its host.
+    for why in [
+        Refused::Host(Host::Status(404)),
+        Refused::Host(Host::Page(200)),
+    ] {
+        let words = line(why);
+        assert!(!words.title.contains("https") && !words.detail.contains("https"));
+    }
+    assert_eq!(waiting("huggingface.co"), "Waiting for huggingface.co…");
+}
+
+#[test]
+fn the_ask_in_its_words() {
+    let host = "huggingface.co";
+    assert_eq!(
+        ask_detail(Ask::Typed, host),
+        "Tycho connects to nothing but itself until you allow it. Opening this file means reading from huggingface.co, and the page reloads to allow that. Until you turn it off, the page can read from any site you open a file from. huggingface.co will see your network address and which parts of the file are read."
+    );
+    assert_eq!(
+        ask_detail(Ask::OverFile("gcat.parquet"), host),
+        "The page reloads to allow it. Until you turn it off, the page can read from any site you open a file from. huggingface.co will see your network address and which parts of the file are read. gcat.parquet and its views close with the reload: open it again after."
+    );
+    assert!(ask_detail(Ask::Link, host).starts_with(
+        "Tycho connects to nothing but itself until you allow it, and the page reloads when you do."
+    ));
+    assert_eq!(
+        ask_foot(host),
+        "Nothing is asked of huggingface.co until you allow it"
+    );
+    assert_eq!(
+        learns(host),
+        "huggingface.co sees your network address and which parts of the file are read. It doesn't see what you type, filter, or select, or any other file."
+    );
+}
+
+#[test]
+fn a_step_says_its_cost() {
+    let host = "huggingface.co";
+    assert!(!asks_first(ASK_ABOVE));
+    assert!(asks_first(ASK_ABOVE + 1));
+    // URL 8.
+    assert_eq!(
+        cost(Step::Filter, &["response"], 318_000_000, host),
+        "This filter reads response whole: 318 MB from huggingface.co."
+    );
+    assert_eq!(cost_button(318_000_000), "Read 318 MB");
+    assert_eq!(
+        cost(Step::Grouping, &["orbit", "mag"], 117_400_000, host),
+        "This grouping reads orbit and mag whole: 117 MB from huggingface.co."
+    );
+    assert_eq!(
+        cost(Step::Totals, &["a", "b", "c"], 40_000_000, host),
+        "These totals read a, b, and c whole: 40 MB from huggingface.co."
+    );
+    assert_eq!(
+        cost(Step::Export, &["a", "b", "c", "d"], 1_400_000_000, host),
+        "This export reads 4 columns whole: 1.4 GB from huggingface.co."
+    );
+    assert_eq!(
+        cost(Step::Sort, &["mag"], 113_000_000, host),
+        "This sort reads the whole file: 113 MB from huggingface.co."
+    );
+    // URL 9, and the status bar's and the menu's count (URL 2 and 10).
+    assert_eq!(
+        fetched(38_200_000, 318_000_000, host),
+        "38 of 318 MB from huggingface.co"
+    );
+    assert_eq!(
+        read_from(host, 6_200_000, 412_000_000),
+        "Read from huggingface.co · 6.2 of 412 MB"
+    );
+    assert_eq!(
+        read_so_far(host, 6_200_000, 412_000_000),
+        "Read from huggingface.co · 6.2 of 412 MB so far"
+    );
+    assert_eq!(
+        read_from(host, 0, 1_017_000_000),
+        "Read from huggingface.co · 0 of 1 GB"
+    );
+    // URL 11: find, by the file's size.
+    assert_eq!(
+        find_refusal(412_000_000, host).as_deref(),
+        Some(
+            "Find reads every column of every row, 412 MB from huggingface.co, and can't be stopped once it starts. Download the file and drop it here to search it."
+        )
+    );
+    assert_eq!(find_refusal(ASK_ABOVE, host), None);
+    // URL 13.
+    assert_eq!(
+        stopped_answering(host, 20),
+        "huggingface.co stopped answering. The rows already read stay; Tycho tries again in 20 s."
+    );
+}
+
+#[test]
+fn sizes() {
+    for (bytes, text) in [
+        (0, "0 MB"),
+        (12_000, "0 MB"),
+        (60_000, "0.1 MB"),
+        (1_780_000, "1.8 MB"),
+        (9_960_000, "10 MB"),
+        (32_000_000, "32 MB"),
+        (999_400_000, "999 MB"),
+        (999_600_000, "1 GB"),
+        (1_017_000_000, "1 GB"),
+        (10_000_000_000, "10 GB"),
+    ] {
+        assert_eq!(mb(bytes), text, "{bytes}");
+    }
+}
+
+#[test]
+fn punycode_as_rfc_3492_writes_it() {
+    // RFC 3492, 7.1: (A) Arabic, (L) Japanese, and an all-basic label.
+    assert_eq!(
+        punycode("\u{644}\u{64A}\u{647}\u{645}\u{627}\u{628}\u{62A}\u{643}\u{644}\u{645}\u{648}\u{634}\u{639}\u{631}\u{628}\u{64A}\u{61F}").as_deref(),
+        Some("egbpdaj6bu4bxfgehfvwxn")
+    );
+    assert_eq!(
+        punycode("3\u{5E74}b\u{7D44}\u{91D1}\u{516B}\u{5148}\u{751F}").as_deref(),
+        Some("3b-ww4c5e180e575a65lsy2b")
+    );
+    assert_eq!(punycode("abc").as_deref(), Some("abc-"));
+}
+
+#[test]
+fn a_browsers_other_address_forms_are_addresses() {
+    // `https:/host` and `https:host` read as an address, refused as one:
+    // never the grammar's, so never logged.
+    for text in [
+        "https:/example.com/a.parquet",
+        "HTTPS:example.com/a",
+        "http:x",
+    ] {
+        assert_eq!(
+            answer(text, true, false),
+            Answer::Refused {
+                words: NotTaken::NotAnAddress.words(true),
+                address: Some(NotTaken::NotAnAddress),
+            },
+            "{text}"
+        );
+    }
+    // A byte-order mark before an address is tidied off: still an address.
+    assert!(matches!(
+        answer("\u{FEFF}https://example.com/a.parquet", true, false),
+        Answer::Ask(_)
+    ));
+}
+
+#[test]
+fn a_host_past_dns_lengths_is_refused_before_its_encoding() {
+    // A long paste of one label is refused at once, its encoding never run.
+    let long: String = (0..200_000u32)
+        .map(|n| char::from_u32(0x4E00 + n % 20_000).unwrap())
+        .collect();
+    assert_eq!(
+        Address::parse(&format!("https://{long}.com/a")),
+        Err(NotTaken::NotAnAddress)
+    );
+    let host = format!("{}.com", vec!["a".repeat(60); 5].join("."));
+    assert!(host.len() > 253);
+    assert_eq!(
+        Address::parse(&format!("https://{host}/a")),
+        Err(NotTaken::NotAnAddress)
+    );
+}
+
+#[test]
+fn debug_writes_no_query() {
+    let signed = address("https://bucket.example/a.parquet?X-Amz-Signature=secret");
+    let written = format!("{signed:?} {:?}", Answer::Ask(signed.clone()));
+    assert!(!written.contains("secret"), "{written}");
+    assert!(written.contains("https://bucket.example/a.parquet"));
+}

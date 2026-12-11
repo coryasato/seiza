@@ -3292,6 +3292,23 @@ impl Workbench {
         }
         let catalog = self.catalog(cx);
         let open = catalog.is_some();
+        // An address, or anything with no file open, is the box's before
+        // the grammar's; neither is logged, so no host reaches the log.
+        // The page's state is strict until the open from a URL tells it.
+        match crate::remote::answer(text, open, false) {
+            crate::remote::Answer::Grammar => {}
+            // The first box's line is an answer; an address refused, a
+            // fault.
+            crate::remote::Answer::Refused { words, address } => {
+                self.say("refused", words.into(), Vec::new(), address.is_some(), cx);
+                return;
+            }
+            // Said until the ask and the open from a URL take these.
+            crate::remote::Answer::Ask(_) | crate::remote::Answer::Open(_) => {
+                self.say("later", plan::URL_LATER.into(), Vec::new(), false, cx);
+                return;
+            }
+        }
         let at = crate::log::now();
         let written = shorten(text.trim());
         match parsed {
@@ -3300,10 +3317,6 @@ impl Workbench {
             Parsed::Open => self.say("open", plan::OPEN.into(), Vec::new(), false, cx),
             Parsed::Later { verb, goal, step } => {
                 let answer = plan::later(verb, goal, step);
-                if !open {
-                    self.say("later", answer, Vec::new(), false, cx);
-                    return;
-                }
                 self.log.note(
                     Some(written.clone()),
                     written,
@@ -3313,7 +3326,11 @@ impl Workbench {
                 );
                 self.say("later", answer, Vec::new(), false, cx);
             }
-            Parsed::Error(why) if !open => self.say("refused", why, Vec::new(), true, cx),
+            // A refused line holding an address (`load https://…`) is said
+            // and not logged, so no host or token reaches the log.
+            Parsed::Error(why) if text.contains("://") => {
+                self.say("refused", why, Vec::new(), true, cx)
+            }
             Parsed::Error(why) => {
                 self.log.note(
                     Some(written.clone()),
@@ -3325,7 +3342,8 @@ impl Workbench {
                 self.say("refused", why, Vec::new(), true, cx);
             }
             Parsed::Action { steps, .. } => match catalog {
-                None => self.say("nofile", plan::NO_FILE.into(), Vec::new(), false, cx),
+                // With no file open the box answered above.
+                None => {}
                 Some(_) if steps == [Step::Undo] => self.undo(window, cx),
                 Some(catalog) => match plan::plan(&steps, &catalog) {
                     Err(refusal) => {

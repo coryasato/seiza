@@ -1501,9 +1501,9 @@ pub const SENTENCE: &str = "Tycho reads commands, not sentences.";
 /// The answer to `open`: another file opens from the bar's list.
 pub const OPEN: &str = "Another file opens from the list: choose one, or the sample.";
 
-/// The answer to a command before a file is open.
-pub const NO_FILE: &str =
-    "Open a file first: choose one, drop one on the page, or open the sample.";
+/// The answer to an address until a file opens from one.
+pub const URL_LATER: &str =
+    "Opening a file from its URL isn't in Tycho yet: it comes with Open from a URL.";
 
 /// The answer to a verb not built yet.
 pub fn later(verb: &str, goal: &str, step: Option<usize>) -> String {
