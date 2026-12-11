@@ -1,0 +1,1157 @@
+// A file from a URL through the page, in Chromium, Firefox, and WebKit,
+// driven as a visitor drives it: the switch, the first screen's box and the
+// bar, the ask, the globe, the notice's presses, the profile's, the
+// readout's, and the task list's, read back from the DOM and the probes
+// (`?bench`). Beside it, `remote-hosts.ts` tries what a host must answer
+// below the app and `remote-cost.ts` what a remote read costs; this one
+// checks what the app built on them.
+//
+// The host is this script's own: a server on `127.0.0.1` (another site
+// than the page's `localhost`), serving `/<case>/<file>` by range, where
+// the case names how it answers (`CASES`) and the file is `gcat.parquet`,
+// `x3.parquet` (`data/drop/asteroids-x3.parquet`), `x27.parquet` (the
+// 1 GB `asteroids-x27.parquet`), `rows.csv`, or `sealed.parquet` (an
+// encrypted file's ends). The `ok` case answers as the script's `mode`
+// says at that moment, so a host can stop, refuse, or change its file
+// mid-session. Every request is counted at the server, since Playwright
+// doesn't see every worker's. A scenario that needs a file not built fails
+// saying so (`just tycho drop-files x3.parquet x27.parquet`).
+//
+// Throughout, every request each browser reports is heard: none may go to
+// any origin but the page's and the host's, none to the host before the
+// visitor's press, and on the strict page none past the page's own. Each
+// scenario runs in a fresh browser on a profile on disk (WebKit keeps no
+// stored file in its private context, and an export needs one), listed
+// at the end and left there.
+//
+// Scenarios (`--only`, all by default; `--phone` runs those marked so at
+// 390×760 too):
+// - `switch` (phone): the strict page: an address typed asks in the box,
+//   nothing asked of its host, "Not now" lets it go; Allow reloads in the
+//   remote state at `/` with the address after the `#` and opens it; the
+//   globe, its tooltip, its menu naming the file; a new tab of the same
+//   browser remote; "Turn off" with the file open, the strict page back on
+//   its first screen with no ask and "Local only"; the ask over the sample
+//   naming the file the reload closes, and Allow opening the address in
+//   its place.
+// - `paste`: an address pasted and Enter before React loads, and after;
+//   the URL row's letter U.
+// - `open` (phone): on the remote page, x3 opened from the box: the live
+//   region's "Opening…" then its facts; its rows; the status bar's host
+//   and bytes and the file's menu's "so far"; the first rows fetched
+//   against the file's size; a scroll to the end; the address in the
+//   page's own with no history entry; the log's `open` entry its name
+//   alone; the tab's own reload opening at once; a second address from
+//   the bar replacing it, one remote file left registered; the sample
+//   after it, none; a dropped file's words, and gcat's credit shown on
+//   neither it nor the remote copy; the status bar's spot empty with no
+//   file.
+// - `links`: an address after the `#` followed onto the strict page (the
+//   ask, nothing asked of the host) and onto the remote one (one press,
+//   nothing asked before it, then open).
+// - `refusals` (phone): text that isn't an address, an `http://` address
+//   that isn't loopback, one with a password, each in its words with
+//   nothing asked of any host; a CSV and an encrypted file each refused in
+//   its words, nothing left registered.
+// - `failures`: each of the host's answers that ends an open (no
+//   cross-origin answer, the size given neither way, the range ignored, a
+//   403, 404, or 416, a compressed body, a page in the file's place) said
+//   on the first screen, nothing left registered; a `HEAD` answered 200 or
+//   403, a redirect on the same host, a preflight refused (none is sent
+//   for a simple range), and `Content-Range` not exposed each open.
+// - `stall`: a host that never answers: "Waiting for <host>…" and Cancel;
+//   its end at 20 s in its words; and one replaced by another address.
+// - `later`: the host stopped mid-session and brought back ("Try now",
+//   then cleared by itself); a 403 (an expired link) and a 404 said, never
+//   tried again by itself; the file replaced on its host (a new date,
+//   another size) closed in its words with "Open it as it is now"; a host
+//   that gives no date read again and said.
+// - `stops`: DuckDB stopped under the file: unchanged (back, nothing
+//   said), changed (closed in the stop's words, offered), no date (back,
+//   said).
+// - `small`: on gcat (under the 32 MB line), each step runs with nothing
+//   asked: a filter, a sort, a grouping, a pivot and its totals, find, a
+//   profile, a whole column's summary, and an export saved (a download).
+// - `big`: on x27 (past it): a filter under the line runs, one past it
+//   asks in the notice with nothing fetched until its press, its task's
+//   line counting the bytes, and Stop mid-read ending the fetch; a
+//   grouping, a pivot, and an export each asked, × dropping it; a grouping
+//   with a median asked once, its totals asking nothing after; the sort
+//   refused in its words in the bar; find refused in the bar's line and,
+//   from the toolbar, in the notice; the profile's ask in
+//   its panel while a small column's reads; the readout's ask, its press
+//   reading the column.
+//
+// Usage: node apps/tycho/perf/remote.ts [url] [--browsers chromium,firefox,webkit]
+//        [--only switch,paste,…] [--phone] [--port n]
+// Against the release build (`just tycho preview`), whose server answers
+// the switch as the Worker does (`worker/src/switch.ts`).
+
+import { createReadStream, existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { gzipSync } from 'node:zlib';
+import { join } from 'node:path';
+import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
+
+const page0 = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:4173/');
+const ORIGIN = page0.origin;
+const flag = (name: string) => {
+  const at = process.argv.indexOf(`--${name}`);
+  return at < 0 ? undefined : process.argv[at + 1];
+};
+const browsers = (flag('browsers') ?? 'chromium,firefox,webkit').split(',');
+const only = flag('only')?.split(',');
+const phone = process.argv.includes('--phone');
+const PORT = Number(flag('port') ?? 4296);
+const HOST = `127.0.0.1:${PORT}`;
+const AT = `http://${HOST}`;
+const TIMEOUT = 60_000;
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+const WIDE = { width: 1440, height: 900 };
+const PHONE = { width: 390, height: 760 };
+
+const DATA = join(import.meta.dirname, '../data');
+const FILES: Record<string, string> = {
+  'gcat.parquet': join(DATA, 'gcat.parquet'),
+  'x3.parquet': join(DATA, 'drop/asteroids-x3.parquet'),
+  'x27.parquet': join(DATA, 'drop/asteroids-x27.parquet'),
+};
+/** A CSV and an encrypted Parquet file's ends, written here. */
+const BODIES: Record<string, Buffer> = {
+  'rows.csv': Buffer.from('a,b\n1,2\n3,4\n'),
+  'sealed.parquet': Buffer.concat([Buffer.from('PARE'), Buffer.alloc(4088), Buffer.from('PARE')]),
+};
+
+// ---------------------------------------------------------------- the host
+
+/** What `ok` answers now: up, gone (the connection cut), a status, or the
+ *  file replaced (`newdate`: another date; `other`: another size), or
+ *  served with no date. */
+type Mode = 'up' | 'down' | '403' | '404' | 'newdate' | 'nodate' | 'other';
+let mode: Mode = 'up';
+const DATE = 'Wed, 10 Dec 2026 08:00:00 GMT';
+const LATER = 'Thu, 11 Dec 2026 09:00:00 GMT';
+
+/** How each case answers; unnamed fields are a host that does everything. */
+interface Host {
+  noCors?: true;
+  noExpose?: true;
+  preflight?: 'refuses' | '405';
+  whole?: true;
+  status?: number;
+  gzip?: true;
+  html?: true;
+  /** A 302 to the same file under `ok`, on this host. */
+  redirect?: true;
+  stall?: true;
+  head?: 403 | 200;
+}
+const CASES: Record<string, Host> = {
+  ok: {},
+  'no-cors': { noCors: true },
+  'no-expose': { noExpose: true },
+  'preflight-refuses-range': { preflight: 'refuses' },
+  'preflight-405': { preflight: '405' },
+  'ignores-range': { whole: true },
+  '403': { status: 403 },
+  '404': { status: 404 },
+  '416': { status: 416 },
+  gzip: { gzip: true },
+  html: { html: true },
+  redirect: { redirect: true },
+  'head-403': { head: 403 },
+  'head-200': { head: 200 },
+  'head-403-no-expose': { head: 403, noExpose: true },
+  'head-200-no-expose': { head: 200, noExpose: true },
+  stall: { stall: true },
+};
+
+interface Asked {
+  at: number;
+  path: string;
+  method: string;
+  range: string | null;
+  bytes: number;
+}
+let asked: Asked[] = [];
+const bytesAsked = () => asked.reduce((sum, a) => sum + a.bytes, 0);
+
+function answer(request: IncomingMessage, response: ServerResponse): void {
+  const path = new URL(request.url ?? '/', AT).pathname;
+  const [, name = '', file = ''] = path.split('/');
+  const host = CASES[name];
+  const method = request.method ?? 'GET';
+  const range = request.headers.range ?? null;
+  const entry: Asked = { at: Date.now(), path, method, range, bytes: 0 };
+  asked.push(entry);
+  const cors: Record<string, string> = host?.noCors ? {} : { 'Access-Control-Allow-Origin': '*' };
+  if (!host?.noCors && !host?.noExpose) cors['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges, Last-Modified';
+  const end = (status: number, headers: Record<string, string | number>, body?: Buffer) => {
+    if (method !== 'HEAD' && body) entry.bytes = body.byteLength;
+    response.writeHead(status, headers);
+    response.end(method === 'HEAD' ? undefined : body);
+  };
+  if (!host || !(file in FILES || file in BODIES)) return end(404, cors, Buffer.from('no such case or file'));
+  if (method === 'OPTIONS') {
+    if (host.preflight === '405') return end(405, {});
+    return end(204, { ...cors, 'Access-Control-Allow-Methods': 'GET, HEAD', ...(host.preflight === 'refuses' ? {} : { 'Access-Control-Allow-Headers': 'Range' }) });
+  }
+  if (host.stall) return; // never answered
+  if (name === 'ok' && mode === 'down') return void request.socket.destroy();
+  if (name === 'ok' && (mode === '403' || mode === '404')) return end(Number(mode), { ...cors, 'Content-Type': 'text/plain' }, Buffer.from(mode));
+  if (host.redirect) return end(302, { ...cors, Location: `/ok/${file}` });
+  if (host.status) return end(host.status, { ...cors, 'Content-Type': 'text/plain' }, Buffer.from(`${host.status}`));
+  if (host.html) return end(200, { ...cors, 'Content-Type': 'text/html; charset=utf-8' }, Buffer.from('<!doctype html><title>Sign in</title><p>A page, not a file.</p>'));
+  const served = name === 'ok' && mode === 'other' ? FILES['gcat.parquet']! : FILES[file];
+  const body = BODIES[file];
+  if (served && !existsSync(served)) return end(404, cors, Buffer.from('not built'));
+  const size = body ? body.byteLength : statSync(served!).size;
+  const base: Record<string, string | number> = { ...cors, 'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  if (!(name === 'ok' && mode === 'nodate')) base['Last-Modified'] = name === 'ok' && mode === 'newdate' ? LATER : DATE;
+  if (method === 'HEAD' && host.head === 403) return end(403, cors);
+  const wanted = /^bytes=(\d*)-(\d*)$/.exec(range ?? '');
+  const read = (start: number, stop: number) => (body ? body.subarray(start, stop + 1) : null);
+  if (!wanted || host.whole || (method === 'HEAD' && host.head === 200)) {
+    response.writeHead(200, { ...base, 'Content-Length': size });
+    if (method === 'HEAD') return void response.end();
+    entry.bytes = size;
+    return body ? void response.end(body) : void createReadStream(served!).pipe(response);
+  }
+  const [, first, last] = wanted;
+  const start = first === '' ? Math.max(0, size - Number(last)) : Number(first);
+  const stop = first === '' || last === '' ? size - 1 : Math.min(Number(last), size - 1);
+  if (start > stop || start >= size) return end(416, { ...cors, 'Content-Range': `bytes */${size}` });
+  const headers = { ...base, 'Content-Range': `bytes ${start}-${stop}/${size}` };
+  if (host.gzip) {
+    const part = read(start, stop) ?? readFileSync(served!).subarray(start, stop + 1);
+    const zipped = gzipSync(part);
+    return end(206, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': zipped.byteLength }, zipped);
+  }
+  response.writeHead(206, { ...headers, 'Content-Length': stop - start + 1 });
+  if (method === 'HEAD') return void response.end();
+  entry.bytes = stop - start + 1;
+  const part = read(start, stop);
+  if (part) return void response.end(part);
+  createReadStream(served!, { start, end: stop }).pipe(response);
+}
+const server = createServer(answer);
+await new Promise<void>((resolve) => server.listen(PORT, '127.0.0.1', resolve));
+
+// ------------------------------------------------------------- the page
+
+type W = { state: string; name: string | null; rows: number | null; message: string | null; notice: string | null; engine: string; status: string | null; recovery: string };
+type CheckGlobal = {
+  __tychoWorkbench?: W;
+  __tychoTable?: { rows: number; first: number; end: number; pending: number; selection: unknown };
+  __tychoTableLayout?: { left: number; top: number; rowHeight: number; columns: { name: string; x: number; width: number; hidden?: boolean; icon?: unknown }[] };
+  __tychoViews?: { views: unknown[]; tasks: unknown[] };
+  __tychoBridge?: Record<string, (...args: unknown[]) => Promise<unknown>>;
+  __checkHeld?: Map<string, string>;
+  __checkWorkers?: Worker[];
+};
+
+/** An init script: the bridge's registrations heard (each name held, and
+ *  whether its source was an address), the engine's worker kept (so a
+ *  check can stop it as it stops), and the save dialog absent (an export
+ *  is downloaded). */
+function instrument(): void {
+  const g = globalThis as unknown as CheckGlobal;
+  g.__checkHeld = new Map();
+  let bridge: CheckGlobal['__tychoBridge'];
+  Object.defineProperty(globalThis, '__tychoBridge', {
+    configurable: true,
+    get: () => bridge,
+    set(value) {
+      const register = value.registerFile.bind(value);
+      const drop = value.dropFile.bind(value);
+      value.registerFile = async (name: unknown, source: unknown) => {
+        const answer = (await register(name, source)) as { name?: string } | undefined;
+        const remote = typeof source === 'string' || (typeof source === 'object' && source !== null && 'url' in source);
+        g.__checkHeld!.set(String(answer?.name ?? name), remote ? 'remote' : 'local');
+        return answer;
+      };
+      const query = value.query.bind(value);
+      value.query = (sql: unknown, ...rest: unknown[]) => {
+        ((g as unknown as { __checkQueries: [number, string][] }).__checkQueries ??= []).push([Date.now(), String(sql).slice(0, 240)]);
+        return query(sql, ...rest);
+      };
+      value.dropFile = async (name: unknown) => {
+        await drop(name);
+        g.__checkHeld!.delete(String(name));
+      };
+      bridge = value;
+    },
+  });
+  g.__checkWorkers = [];
+  const Base = globalThis.Worker;
+  globalThis.Worker = class extends Base {
+    constructor(...args: ConstructorParameters<typeof Worker>) {
+      super(...args);
+      g.__checkWorkers!.push(this);
+    }
+  };
+  Object.defineProperty(globalThis, 'showSaveFilePicker', { configurable: true, get: () => undefined });
+}
+
+const workbench = (page: Page) => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoWorkbench ?? null);
+const heldRemote = (page: Page) => page.evaluate(() => [...((globalThis as unknown as CheckGlobal).__checkHeld ?? new Map()).values()].filter((v) => v === 'remote').length);
+const idle = (page: Page) => page.evaluate(() => ((globalThis as unknown as CheckGlobal).__tychoViews?.tasks.length ?? 0) === 0);
+
+/** Fails in its own words where the wait ran out (`.claude/rules/perf-harness.md`). */
+async function until<T>(what: string, get: () => Promise<T>, test: (value: T) => boolean, timeout = TIMEOUT): Promise<T> {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const value = await get();
+    if (test(value)) return value;
+    if (Date.now() > end) throw new Error(`timed out: ${what}; at ${JSON.stringify(value)?.slice(0, 300)}`);
+    await new Promise((r) => setTimeout(r, 150));
+  }
+}
+const wbUntil = (page: Page, what: string, test: (w: W) => boolean, timeout = TIMEOUT) => until(what, () => workbench(page), (w) => !!w && test(w), timeout) as Promise<W>;
+const opened = (page: Page, name: string, timeout = TIMEOUT) => wbUntil(page, `${name} open`, (w) => w.state === 'open' && w.name === name && w.rows !== null, timeout);
+const locked = (page: Page) => page.waitForFunction(() => performance.getEntriesByName('tycho:engine-locked').length > 0, null, { timeout: TIMEOUT });
+const firstFrame = (page: Page) => page.waitForFunction(() => performance.getEntriesByName('gpui:first-frame').length > 0, null, { timeout: TIMEOUT });
+const hydrated = (page: Page) =>
+  page.waitForFunction(() => Object.keys(document.querySelector('#first [role=combobox]') ?? {}).some((key) => key.startsWith('__react')) || document.documentElement.hasAttribute('data-file'), null, { timeout: TIMEOUT });
+const text = (page: Page, selector: string) => page.locator(selector).first().textContent({ timeout: 1000 }).catch(() => null);
+const notice = (page: Page) => text(page, '[data-notice-text]');
+const firstScreen = async (page: Page) => (await page.locator('#first').innerText().catch(() => '')).replace(/\s+/g, ' ');
+const whereFrom = (page: Page) => page.locator('footer [data-where-from]:visible').first().innerText({ timeout: 1000 }).catch(() => null);
+const address = (file: string, kind = 'ok') => `${AT}/${kind}/${file}`;
+const pageWith = (search: string) => {
+  const u = new URL(page0);
+  u.search = search;
+  return u.href;
+};
+const BENCH = pageWith('?bench');
+
+/** The switch turned on as a visitor turns it, by its form, from a page of
+ *  the same origin (the endpoint's own refusal of a GET, so the app doesn't
+ *  start and get cut off), then the page with `?bench`. */
+async function turnOn(page: Page): Promise<void> {
+  await page.goto(`${ORIGIN}/remote/on`);
+  await Promise.all([
+    page.waitForURL((u) => u.pathname === '/', { timeout: TIMEOUT }),
+    page.evaluate(() => {
+      const form = document.createElement('form');
+      form.method = 'post';
+      form.action = '/remote/on';
+      document.body.append(form);
+      form.submit();
+    }),
+  ]);
+  await go(page, BENCH);
+  if (!(await page.evaluate(() => document.documentElement.hasAttribute('data-remote')))) throw new Error('the switch turned on, and the page came back strict');
+  // The page the redirect loaded was left as it started: a load it had out
+  // fails there, which isn't the page's own error.
+  await firstFrame(page);
+  left.add(page);
+}
+/** Pages whose errors so far were the redirect's page's, cleared at a turn. */
+const left = new Set<Page>();
+/** Pages the check is navigating away from: a load the page had out fails
+ *  as it's left (a dynamic import, a worker's request), not the page's own. */
+const leaving = new Set<Page>();
+async function go(page: Page, href: string): Promise<void> {
+  leaving.add(page);
+  try {
+    await page.goto(href);
+    await firstFrame(page);
+  } finally {
+    leaving.delete(page);
+  }
+}
+
+async function command(page: Page, line: string): Promise<void> {
+  for (let tries = 0; ; tries++) {
+    await page.keyboard.press(`${MOD}+K`);
+    if (await page.waitForSelector('#command-bar [role=combobox]', { timeout: 2000 }).catch(() => null)) break;
+    if (tries === 4) throw new Error(`the command bar didn't open for "${line}"`);
+  }
+  await page.keyboard.type(line);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
+}
+
+/** An address typed in the first screen's box and Enter. */
+async function typeFirst(page: Page, line: string): Promise<void> {
+  const input = page.locator('#first [role=combobox]');
+  await input.click();
+  await input.fill(line);
+  await input.press('Enter');
+}
+
+async function openRemote(page: Page, file: string): Promise<W> {
+  await locked(page);
+  await hydrated(page);
+  await typeFirst(page, address(file));
+  const w = await opened(page, file);
+  await page.waitForTimeout(800);
+  return w;
+}
+
+async function dropFile(page: Page, file: string): Promise<void> {
+  const input = await page.evaluateHandle(() => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.hidden = true;
+    document.body.append(input);
+    return input;
+  });
+  await input.asElement()!.setInputFiles(file);
+  await page.evaluate((input) => {
+    const transfer = new DataTransfer();
+    transfer.items.add((input as HTMLInputElement).files![0]!);
+    for (const type of ['dragenter', 'dragover', 'drop'])
+      document.querySelector('canvas')!.dispatchEvent(new DragEvent(type, { dataTransfer: transfer, bubbles: true, cancelable: true, clientX: 720, clientY: 450 }));
+    (input as HTMLInputElement).remove();
+  }, input);
+}
+
+/** The engine's worker stopped as it stops by itself (an `error` on it). */
+const stopWorker = (page: Page) =>
+  page.evaluate(() => (globalThis as unknown as CheckGlobal).__checkWorkers!.at(-1)!.dispatchEvent(new ErrorEvent('error', { message: 'check: the worker stopped' })));
+
+/** Column `name`'s header pressed, so the column is selected. */
+async function selectColumn(page: Page, name: string): Promise<void> {
+  for (let tries = 0; tries < 3; tries++) {
+    const where = await page.evaluate((name) => {
+      const g = globalThis as unknown as CheckGlobal;
+      const l = g.__tychoTableLayout!;
+      const canvas = document.querySelector('#table-slot canvas')!.getBoundingClientRect();
+      const c = l.columns.find((c) => c.name === name && !c.hidden);
+      if (!c) return null;
+      return { x: canvas.left + l.left + c.x + c.width / 2 + (c.icon ? 10 : 0), y: canvas.top + l.top - l.rowHeight / 2 };
+    }, name);
+    if (!where) throw new Error(`no shown column ${name}`);
+    await page.waitForFunction(({ x, y }) => document.elementFromPoint(x, y)?.tagName === 'CANVAS', where, { timeout: 5000 });
+    await page.mouse.move(where.x, where.y);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.mouse.click(where.x, where.y);
+    await page.waitForTimeout(450);
+    const selected = await page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable?.selection as { kind?: string } | null);
+    if (selected?.kind === 'columns') return;
+  }
+  throw new Error(`${name}'s header pressed three times, and no column is selected`);
+}
+
+/** The column list open and `name`'s profile asked by its row's press. */
+async function openProfile(page: Page, name: string): Promise<void> {
+  if (!(await page.locator('#columns button[data-column]').first().isVisible().catch(() => false))) {
+    await page.click('header [data-action=columns]');
+    await page.waitForSelector('#columns button[data-column]', { timeout: 10_000 });
+  }
+  await page.locator(`#columns button[data-column]:is([aria-label="${name}"], [aria-label^="${name}, "])`).click();
+  await page.waitForSelector(`#columns [data-profile="${name}"]`, { timeout: 10_000 });
+}
+
+/** Nothing fetched from the host for `ms`. */
+async function quiet(ms: number): Promise<number> {
+  const before = asked.length;
+  await new Promise((r) => setTimeout(r, ms));
+  return asked.length - before;
+}
+
+// ---------------------------------------------------------------- scenarios
+
+type Say = (what: string, ok: boolean, detail?: unknown) => void;
+interface Run {
+  context: BrowserContext;
+  page: Page;
+  say: Say;
+  size: { width: number; height: number };
+  browser: string;
+}
+const fileOr = (file: string) => {
+  if (!existsSync(FILES[file]!)) throw new Error(`${FILES[file]} isn't built: just tycho drop-files ${file.replace('.parquet', '')}.parquet`);
+};
+
+const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => Promise<void> }> = {
+  switch: {
+    phone: true,
+    strict: true,
+    async run({ context, page, say }) {
+      fileOr('x3.parquet');
+      await page.goto(page0.href);
+      await firstFrame(page);
+      await hydrated(page);
+      await page.waitForTimeout(500);
+      const before = asked.length;
+      await typeFirst(page, address('x3.parquet'));
+      await page.waitForSelector('[data-ask=typed]', { timeout: 10_000 });
+      say('strict: an address asks in the box', (await text(page, '[data-ask=typed]'))?.includes(`Opening this file means reading from ${HOST}`) ?? false, await text(page, '[data-ask=typed]'));
+      say('strict: focus on Allow', await page.evaluate(() => document.activeElement?.hasAttribute('data-ask-allow') ?? false));
+      await page.locator('[data-ask-not-now]').click();
+      await page.waitForSelector('[data-ask]', { state: 'detached', timeout: 5000 });
+      say('"Not now" lets it go', true);
+      await typeFirst(page, address('x3.parquet'));
+      await page.waitForSelector('[data-ask=typed]', { timeout: 10_000 });
+      say('strict: nothing asked of the host before Allow', asked.length === before, { asked: asked.length - before });
+      await Promise.all([page.waitForURL((u) => u.hash.length > 1, { timeout: TIMEOUT }), page.locator('[data-ask-allow]').click()]);
+      await firstFrame(page);
+      const after = await page.evaluate(() => ({ remote: document.documentElement.hasAttribute('data-remote'), path: location.pathname, hash: location.hash }));
+      say('Allow: reloaded remote at /, the address after the #', after.remote && after.path === '/' && after.hash === `#${address('x3.parquet')}`, after);
+      await page.waitForFunction(() => document.documentElement.hasAttribute('data-file'), null, { timeout: TIMEOUT });
+      say('Allow: the file opens', true);
+      await page.waitForTimeout(800);
+      say('the globe shown', await page.locator('[data-globe]').isVisible());
+      await page.locator('[data-globe]').click();
+      await page.waitForSelector('[data-globe-menu]', { timeout: 5000 });
+      say("the globe's menu names the file it closes", (await page.locator('[data-globe-menu]').innerText()).includes('x3.parquet closes'), await page.locator('[data-globe-menu]').innerText());
+      await page.keyboard.press('Escape');
+      const other = await context.newPage();
+      await other.goto(page0.href);
+      await firstFrame(other);
+      say('a new tab of the same browser: remote', await other.evaluate(() => document.documentElement.hasAttribute('data-remote')));
+      await other.close();
+      await page.locator('[data-globe]').click();
+      await page.waitForSelector('[data-turn-off]', { timeout: 5000 });
+      await Promise.all([page.waitForURL(() => true, { waitUntil: 'load', timeout: TIMEOUT }), page.locator('[data-turn-off]').click()]);
+      await firstFrame(page);
+      await hydrated(page);
+      await page.waitForTimeout(1000);
+      const off = await page.evaluate(() => ({ remote: document.documentElement.hasAttribute('data-remote'), hash: location.hash, ask: !!document.querySelector('[data-ask]'), file: document.documentElement.hasAttribute('data-file') }));
+      say('"Turn off" with a file open: strict, its first screen, no ask', !off.remote && off.hash === '' && !off.ask && !off.file, off);
+      const words = await whereFrom(page);
+      say('…"Local only"', words === null || words === 'Local only', words);
+      // The ask over a file the visitor opened: the sample.
+      await page.locator('#first [data-action=sample]').click();
+      await page.waitForFunction(() => document.documentElement.hasAttribute('data-file'), null, { timeout: TIMEOUT });
+      await page.waitForTimeout(800);
+      const asking = asked.length;
+      await command(page, address('x3.parquet'));
+      await page.waitForSelector('#remote-ask [data-ask=over]', { timeout: 10_000 }).catch(() => null);
+      const over = await text(page, '#remote-ask');
+      say('the ask over a file names the file the reload closes', over?.includes('gcat.parquet and its views close with the reload') ?? false, over);
+      say('…nothing asked of the host', asked.length === asking);
+      await Promise.all([page.waitForURL((u) => u.hash.length > 1, { timeout: TIMEOUT }), page.locator('[data-ask-allow]').click()]);
+      await firstFrame(page);
+      await page.waitForFunction(() => document.documentElement.hasAttribute('data-file'), null, { timeout: TIMEOUT });
+      await page.waitForTimeout(800);
+      // The live region names the file shown (the header doesn't at a phone).
+      const name = await until('the open said', () => text(page, '[data-opening]'), (t) => !!t?.startsWith('x3.parquet is open'), 15_000).catch(() => text(page, '[data-opening]'));
+      say('Allow: the reload closed the sample, the address opened', !!name?.startsWith('x3.parquet is open'), name);
+    },
+  },
+
+  paste: {
+    strict: true,
+    async run({ page, say }) {
+      const line = address('x3.parquet');
+      // React's chunk held until Enter is pressed, so the paste and Enter
+      // land on the page before React, as on a slow network.
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await page.route(/\/assets\/hydrate-[\w-]+\.js$/, async (route) => {
+        await held;
+        await route.continue();
+      });
+      const wasm = page.waitForRequest(/\.wasm/);
+      await page.goto(page0.href, { waitUntil: 'commit' });
+      const input = page.locator('#first [role=combobox]');
+      await input.waitFor();
+      await wasm;
+      await page.waitForSelector('#table-slot canvas', { state: 'attached', timeout: TIMEOUT });
+      await input.focus();
+      const before = await page.evaluate(() => !Object.keys(document.querySelector('#first [role=combobox]')!).some((key) => key.startsWith('__react')));
+      if (before)
+        await page.evaluate((text) => {
+          const box = document.querySelector<HTMLInputElement>('#first [role=combobox]')!;
+          box.value = text;
+          box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+        }, line);
+      else await input.fill(line);
+      await page.waitForFunction(() => performance.getEntriesByName('gpui:first-frame').length > 0, null, { timeout: TIMEOUT });
+      await input.press('Enter');
+      const owned = await page.evaluate(() => Object.keys(document.querySelector('#first [role=combobox]')!).some((key) => key.startsWith('__react')));
+      release();
+      await page.waitForSelector('[data-ask=typed]', { timeout: 15_000 });
+      say('an address pasted and Enter before React: the ask once it loads', before && !owned, { before, owned });
+      say('…the text kept at the hand-over', (await input.inputValue()) === line);
+      await page.locator('[data-ask-not-now]').click();
+      await hydrated(page);
+      await input.fill('');
+      await input.fill(line);
+      await input.press('Enter');
+      await page.waitForSelector('[data-ask=typed]', { timeout: 10_000 });
+      say('an address pasted and Enter after React: the ask', true);
+      await page.locator('[data-ask-not-now]').click();
+      await input.fill('');
+      await page.locator('body').click({ position: { x: 5, y: 500 } });
+      await input.focus();
+      await page.keyboard.press('u');
+      say("the URL row's letter U: focus in the box, nothing typed", (await input.inputValue()) === '' && (await page.evaluate(() => document.activeElement?.getAttribute('role') === 'combobox')));
+      say('nothing asked of the host', asked.length === 0, { asked: asked.length });
+    },
+  },
+
+  open: {
+    phone: true,
+    async run({ page, say, size }) {
+      fileOr('x3.parquet');
+      await turnOn(page);
+      await locked(page);
+      await hydrated(page);
+      await page.waitForTimeout(500);
+      say('no file: the status bar says nothing', size.width < 640 || (await whereFrom(page)) === null, await whereFrom(page));
+      say('nothing asked of the host before the press', asked.length === 0);
+      const length = await page.evaluate(() => history.length);
+      await typeFirst(page, address('x3.parquet'));
+      const opening = await until('the live region opening', () => text(page, '[data-opening]'), (t) => !!t, 15_000).catch(() => null);
+      say('the live region: "Opening x3.parquet from <host>"', opening === `Opening x3.parquet from ${HOST}` || !!opening?.startsWith('x3.parquet is open'), opening);
+      const w = await opened(page, 'x3.parquet');
+      await page.waitForFunction(() => (globalThis as unknown as CheckGlobal).__tychoTable?.pending === 0, null, { timeout: TIMEOUT });
+      await page.waitForTimeout(1200);
+      const said = await text(page, '[data-opening]');
+      say('the live region: open, its facts', !!said?.startsWith('x3.parquet is open. Parquet'), said);
+      say('its rows', (w.rows ?? 0) > 1_000_000, w.rows);
+      const size3 = statSync(FILES['x3.parquet']!).size;
+      const first = bytesAsked();
+      say('the first rows fetch a small share of the file', first > 0 && first < size3 * 0.1, { bytes: first, size: size3 });
+      if (size.width >= 640) {
+        const status = await whereFrom(page);
+        say("the status bar: the host and what's read", !!status?.startsWith(`Read from ${HOST} ·`), status);
+      }
+      const where = await page.evaluate(() => ({ hash: location.hash, length: history.length }));
+      say("the address in the page's own, no history entry", where.hash === `#${address('x3.parquet')}` && where.length === length, where);
+      if (size.width >= 640) {
+        await page.getByRole('button', { name: /x3\.parquet/ }).first().click();
+        const soFar = await page.waitForSelector('[data-remote-read]', { timeout: 5000 }).then((e) => e.innerText()).catch(() => null);
+        say('the file\'s menu: "so far"', !!soFar?.endsWith('so far'), soFar);
+        await page.keyboard.press('Escape');
+      }
+      // A scroll to the end.
+      await command(page, `jump ${w.rows}`);
+      const end = await until('the last rows', () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable ?? null), (t) => !!t && t.end >= t.rows && t.pending === 0, TIMEOUT).catch(() => page.evaluate(() => ({ failed: (globalThis as unknown as CheckGlobal).__tychoTable })));
+      say('a scroll to the end: the last rows read', !!end, end);
+      say('…still a share of the file', bytesAsked() < size3 * 0.25, { bytes: bytesAsked() });
+      // The log's open entry.
+      if (size.width >= 640) {
+        await page.click('header [data-action=log]');
+        await page.waitForSelector('#log li[data-entry]', { timeout: 5000 });
+        const entry = await page.locator('#log li[data-entry]').first().innerText();
+        say("the log's open entry: its name alone", entry.includes('x3.parquet') && !entry.includes(HOST) && !entry.includes('http'), entry);
+        await page.click('header [data-action=log]');
+      }
+      // The tab's own reload opens at once.
+      const beforeReload = asked.length;
+      await page.reload();
+      await opened(page, 'x3.parquet');
+      say("the tab's reload opens at once", asked.length > beforeReload);
+      await page.waitForTimeout(800);
+      // A second address from the bar replaces it.
+      await command(page, address('gcat.parquet'));
+      await opened(page, 'gcat.parquet');
+      await page.waitForTimeout(800);
+      say('a second address replaces the first, one remote file held', (await heldRemote(page)) === 1, await heldRemote(page));
+      say('…still no history entry', (await page.evaluate(() => history.length)) === length);
+      const credit = await page.evaluate(() => document.body.innerText.includes('planet4589'));
+      say("gcat from a URL: no credit shown", !credit);
+      // The sample after it: no remote file held.
+      await command(page, 'open sample');
+      await page.waitForTimeout(300);
+      if ((await workbench(page))?.name !== 'gcat.parquet' || (await heldRemote(page)) > 0) {
+        await go(page, BENCH);
+        await hydrated(page);
+      }
+      // A dropped file in the remote state, and its credit.
+      await locked(page);
+      await dropFile(page, FILES['gcat.parquet']!);
+      await wbUntil(page, 'the dropped file open', (w) => w.state === 'open' && (w.name === 'gcat.parquet') && w.rows !== null);
+      await page.waitForTimeout(1200);
+      say('a dropped file: no remote file held', (await heldRemote(page)) === 0, await heldRemote(page));
+      if (size.width >= 640) say('a dropped file in the remote state: "Stays in this tab"', (await whereFrom(page)) === 'Stays in this tab', await whereFrom(page));
+      say("a dropped file's metadata credit: shown none", !(await page.evaluate(() => document.body.innerText.includes('planet4589'))));
+      say('the address off the page\'s own', await page.evaluate(() => location.hash === ''));
+    },
+  },
+
+  links: {
+    strict: true,
+    async run({ context, page, say }) {
+      fileOr('x3.parquet');
+      await page.goto(`${page0.href}#${address('x3.parquet')}`);
+      await firstFrame(page);
+      await page.waitForSelector('[data-ask=link]', { timeout: TIMEOUT });
+      await page.waitForTimeout(1000);
+      say('a link onto the strict page: the ask', (await text(page, '[data-ask=link]'))?.includes('x3.parquet') ?? false, await text(page, '[data-ask=link]'));
+      say('…nothing asked of the host', asked.length === 0);
+      await turnOn(page);
+      await locked(page);
+      const tab = await context.newPage();
+      await tab.goto(`${BENCH}#${address('x3.parquet')}`);
+      await firstFrame(tab);
+      await tab.waitForSelector('[data-ask=open]', { timeout: TIMEOUT });
+      await tab.waitForTimeout(1000);
+      say('a link onto the remote page: one press', true);
+      say('…nothing asked of the host before it', asked.length === 0, { asked: asked.length });
+      await tab.locator('[data-ask-allow]').click();
+      await opened(tab, 'x3.parquet');
+      say('…then open', true);
+      await tab.close();
+    },
+  },
+
+  refusals: {
+    phone: true,
+    async run({ page, say }) {
+      await turnOn(page);
+      await locked(page);
+      await hydrated(page);
+      const cases: [string, RegExp][] = [
+        ['pin mag', /Paste a Parquet file's address, starting https:\/\//],
+        ['http://example.com/a.parquet', /Tycho opens https:\/\/ addresses: a browser blocks an http:\/\/ file/],
+        ['https://someone:secret@example.com/a.parquet', /holds a user name or a password\. Tycho sends no sign-in/],
+      ];
+      for (const [line, words] of cases) {
+        await typeFirst(page, line);
+        const said = await until(`the line for ${line}`, () => text(page, '[data-first-line]'), (t) => !!t, 10_000).catch(() => null);
+        say(`"${line}" said in its words`, !!said && words.test(said), said);
+      }
+      for (const [file, words] of [
+        ['rows.csv', /rows\.csv is a CSV/],
+        ['sealed.parquet', /sealed\.parquet is an encrypted Parquet file.*Tycho can't read those/],
+      ] as const) {
+        await typeFirst(page, address(file));
+        const said = await until(`${file} refused`, () => firstScreen(page), (t) => words.test(t), 30_000).catch(() => firstScreen(page));
+        say(`a remote ${file === 'rows.csv' ? 'CSV' : 'encrypted file'} refused in its words`, words.test(said), said.slice(0, 300));
+        say('…nothing left registered', (await heldRemote(page)) === 0);
+      }
+      const others = asked.filter((a) => !a.path.startsWith('/ok/rows.csv') && !a.path.startsWith('/ok/sealed.parquet'));
+      say('nothing asked of any host for the text, http://, or a password', others.length === 0, others);
+    },
+  },
+
+  failures: {
+    async run({ page, say }) {
+      await turnOn(page);
+      await locked(page);
+      await hydrated(page);
+      const ends: [string, RegExp][] = [
+        ['no-cors', new RegExp(`Tycho couldn't read from ${HOST}`)],
+        ['head-403-no-expose', new RegExp(`${HOST} doesn't say how large the file is`)],
+        ['head-200-no-expose', new RegExp(`${HOST} doesn't say how large the file is`)],
+        ['ignores-range', new RegExp(`${HOST} sends the file only whole`)],
+        ['403', new RegExp(`${HOST} won't send that file`)],
+        ['404', new RegExp(`${HOST} has no file at that address`)],
+        ['416', new RegExp(`${HOST} answered 416`)],
+        // Chromium fails the read; Firefox and WebKit hand on bytes that aren't Parquet's.
+        ['gzip', new RegExp(`Tycho couldn't read from ${HOST}|gcat\\.parquet isn't a Parquet file`)],
+        ['html', /That address is a web page, not a Parquet file/],
+      ];
+      for (const [kind, words] of ends) {
+        await typeFirst(page, address('gcat.parquet', kind));
+        await wbUntil(page, `${kind}: the open starts`, (w) => w.state === 'opening', 5_000).catch(() => null);
+        await wbUntil(page, `${kind}: the open ends`, (w) => w.state !== 'opening', 30_000).catch(() => null);
+        await page.waitForTimeout(600);
+        const w = await workbench(page);
+        const said = await firstScreen(page);
+        say(`${kind}: said on the first screen`, w?.state !== 'open' && words.test(said), said.slice(0, 300));
+        say(`${kind}: nothing left registered`, (await heldRemote(page)) === 0, await heldRemote(page));
+      }
+      // No preflight is sent for a simple range, so a host that refuses one
+      // reads; nor is `Content-Range` needed where the `HEAD` sizes the file.
+      for (const kind of ['head-403', 'head-200', 'redirect', 'preflight-refuses-range', 'preflight-405', 'no-expose']) {
+        await typeFirst(page, address('gcat.parquet', kind));
+        const w = await opened(page, 'gcat.parquet', 30_000).catch(() => null);
+        say(`${kind}: opens`, w?.rows === 71_431, w);
+        await go(page, BENCH);
+        await locked(page);
+        await hydrated(page);
+      }
+    },
+  },
+
+  stall: {
+    async run({ page, say }) {
+      await turnOn(page);
+      await locked(page);
+      await hydrated(page);
+      await typeFirst(page, address('gcat.parquet', 'stall'));
+      const waiting = await until('the wait said', () => page.locator('body').innerText(), (t) => t.includes(`Waiting for ${HOST}…`), 10_000).then(() => true).catch(() => false);
+      say(`"Waiting for ${HOST}…"`, waiting);
+      await page.locator('[data-action=cancel-open]').first().click();
+      await wbUntil(page, 'canceled', (w) => w.state !== 'opening', 10_000);
+      say('Cancel gives it up, nothing registered', (await heldRemote(page)) === 0);
+      const at = Date.now();
+      await typeFirst(page, address('gcat.parquet', 'stall'));
+      await wbUntil(page, 'its wait', (w) => w.state === 'opening', 10_000);
+      await wbUntil(page, 'its end', (w) => w.state !== 'opening', 40_000);
+      const took = (Date.now() - at) / 1000;
+      const said = await firstScreen(page);
+      say(`its end at 20 s (${took.toFixed(1)} s) in its words`, took > 19 && took < 24 && said.includes(`${HOST} didn't answer in 20 s`), said.slice(0, 200));
+      say('…nothing registered', (await heldRemote(page)) === 0);
+      await typeFirst(page, address('gcat.parquet', 'stall'));
+      await page.waitForTimeout(1500);
+      await typeFirst(page, address('gcat.parquet'));
+      await opened(page, 'gcat.parquet', 30_000);
+      say('one replaced by another address: it opens, one remote file held', (await heldRemote(page)) === 1, await heldRemote(page));
+    },
+  },
+
+  later: {
+    async run({ page, say }) {
+      fileOr('x3.parquet');
+      await turnOn(page);
+      const goTo = async () => {
+        mode = 'up';
+        await go(page, BENCH);
+        await openRemote(page, 'x3.parquet');
+      };
+      const toFailing = async (next: Mode) => {
+        mode = next;
+        await command(page, 'jump 900000');
+      };
+      // Down and back.
+      await goTo();
+      await toFailing('down');
+      let w = await wbUntil(page, 'stopped answering', (w) => /stopped answering/.test(w.notice ?? ''));
+      say('the host stopped: said, with "Try now"', new RegExp(`^${HOST.replace('.', '\\.')} stopped answering\\. The rows already read stay; Tycho tries again in \\d+ s\\.$`).test(w.notice!) && (await text(page, '[data-notice-button]')) === 'Try now', w.notice);
+      const before = asked.length;
+      await page.locator('[data-try-now]').click();
+      await page.waitForTimeout(1500);
+      say('"Try now" asks at once', asked.length > before);
+      mode = 'up';
+      w = await wbUntil(page, 'cleared by itself', (w) => w.notice === null, 90_000);
+      await page.waitForFunction(() => (globalThis as unknown as CheckGlobal).__tychoTable?.pending === 0, null, { timeout: TIMEOUT });
+      say('the host back: cleared by itself, the rows read', w.state === 'open');
+      // An expired link and a gone file.
+      for (const status of ['403', '404'] as const) {
+        await goTo();
+        await toFailing(status);
+        w = await wbUntil(page, `${status} said`, (w) => new RegExp(`now answers ${status}`).test(w.notice ?? ''));
+        say(`a ${status} said in its words, no "Try now"`, (await text(page, '[data-notice-button]')) === null, w.notice);
+        say(`…never tried again by itself (12 s)`, (await quiet(12_000)) === 0);
+      }
+      // The file replaced on its host.
+      for (const next of ['newdate', 'other'] as const) {
+        await goTo();
+        await toFailing('down');
+        await wbUntil(page, 'stopped answering', (w) => /stopped answering/.test(w.notice ?? ''));
+        mode = next;
+        await page.locator('[data-try-now]').click();
+        await wbUntil(page, 'closed', (w) => w.recovery === 'closed');
+        const said = await firstScreen(page);
+        say(`replaced (${next === 'newdate' ? 'a new date' : 'another size'}): closed in its words`, said.includes('x3.parquet has changed since it was opened, so Tycho closed it'), said.slice(0, 200));
+        const offer = page.locator('[data-action=open-now]');
+        say('…"Open it as it is now" offered', (await offer.count()) === 1);
+        if (next === 'newdate') {
+          await offer.click();
+          await opened(page, 'x3.parquet');
+          say('…which opens it again', true);
+        }
+      }
+      // No date.
+      mode = 'nodate';
+      await go(page, BENCH);
+      await openRemote(page, 'x3.parquet');
+      await toFailing('down');
+      await wbUntil(page, 'stopped answering', (w) => /stopped answering/.test(w.notice ?? ''));
+      mode = 'nodate';
+      await page.locator('[data-try-now]').click();
+      w = await wbUntil(page, 'no date said', (w) => /gives no date/.test(w.notice ?? ''));
+      say('no date: read again, and said', w.state === 'open' && w.notice === `${HOST} gives no date for x3.parquet, so Tycho couldn't check that it hasn't changed, and read it again as it is.`, w.notice);
+    },
+  },
+
+  stops: {
+    async run({ page, say }) {
+      fileOr('x3.parquet');
+      await turnOn(page);
+      for (const next of ['up', 'newdate', 'nodate'] as const) {
+        mode = next === 'nodate' ? 'nodate' : 'up';
+        await go(page, BENCH);
+        await openRemote(page, 'x3.parquet');
+        mode = next;
+        await stopWorker(page);
+        await wbUntil(page, 'the stop heard', (w) => w.recovery !== 'running', 20_000);
+        let w = await wbUntil(page, 'the recovery ends', (w) => ['running', 'closed', 'stopped'].includes(w.recovery), 60_000);
+        if (w.recovery === 'stopped') await page.click('[data-action=read-again]');
+        w = await wbUntil(page, 'settled', (w) => (w.recovery === 'running' && w.state === 'open' && w.engine === 'ready') || w.recovery === 'closed', 90_000);
+        if (next === 'newdate') {
+          const said = await firstScreen(page);
+          say('stopped, changed: closed in its words, offered', w.recovery === 'closed' && said.includes('DuckDB stopped, and x3.parquet has changed since it was opened') && (await page.locator('[data-action=open-now]').count()) === 1, said.slice(0, 200));
+        } else {
+          await page.waitForTimeout(1000);
+          w = (await workbench(page))!;
+          say(`stopped, ${next === 'up' ? 'unchanged' : 'no date'}: back`, w.state === 'open' && w.recovery === 'running', w);
+          say(`…${next === 'nodate' ? 'no date said' : 'nothing said of a date'}`, /gives no date/.test(w.notice ?? '') === (next === 'nodate'), w.notice);
+        }
+      }
+    },
+  },
+
+  small: {
+    async run({ page, say }) {
+      await turnOn(page);
+      await openRemote(page, 'gcat.parquet');
+      const step = async (what: string, line: string, done: () => Promise<boolean> = () => idle(page)) => {
+        await command(page, line);
+        await page.waitForTimeout(500);
+        const asking = await page.locator('[data-fetch]').count();
+        const ran = await until(what, done, (v) => v, 30_000).then(() => true).catch(() => false);
+        say(`${what}: runs with nothing asked`, asking === 0 && ran && !/reads|Find reads/.test((await notice(page)) ?? ''), { notice: await notice(page), shown: await page.evaluate(() => JSON.stringify({ t: (globalThis as unknown as CheckGlobal).__tychoTable, v: (globalThis as unknown as CheckGlobal).__tychoViews })).then((t) => t.slice(0, 600)) });
+      };
+      const shown = () => page.evaluate(() => {
+        const g = globalThis as unknown as CheckGlobal;
+        const views = (g.__tychoViews?.views ?? []) as { current: boolean; kind: string; pivot: boolean }[];
+        return { table: g.__tychoTable, view: views.find((v) => v.current) ?? null, idle: (g.__tychoViews?.tasks.length ?? 0) === 0 };
+      });
+      await step('a filter', 'filter object_type = Payload', async () => {
+        const s = await shown();
+        return s.idle && !!s.table && s.table.rows > 0 && s.table.rows < 71_431;
+      });
+      await step('a sort', 'sort mass_kg desc', async () => {
+        const s = await shown();
+        return s.idle && !!(s.table as unknown as { sort: unknown })?.sort;
+      });
+      await command(page, 'clear all');
+      await step('a grouping', 'group orbit_class count', async () => {
+        const s = await shown();
+        return s.idle && s.view?.kind !== 'rows' && !s.view?.pivot && (s.table?.rows ?? 0) > 0;
+      });
+      // A grouping reads a view of the file's own rows: the pivot from All rows.
+      await go(page, BENCH);
+      await openRemote(page, 'gcat.parquet');
+      await step('a pivot, its totals', 'group orbit_class across crewed count', async () => {
+        const s = await shown();
+        return s.idle && !!s.view?.pivot && (s.table?.rows ?? 0) > 0;
+      });
+      await page.waitForTimeout(1500);
+      say('…its totals asking nothing', (await page.locator('[data-fetch]').count()) === 0);
+      await command(page, 'clear all');
+      await go(page, BENCH);
+      await openRemote(page, 'gcat.parquet');
+      await command(page, 'find sputnik');
+      await page.waitForTimeout(1500);
+      say('find: runs', !/Find reads/.test((await notice(page)) ?? '') && (await page.locator('#find').count()) > 0, await notice(page));
+      await page.keyboard.press('Escape');
+      await openProfile(page, 'mass_kg');
+      const fetchAsk = await page.locator('[data-profile-fetch]').count();
+      await page.waitForSelector('#columns [data-profile="mass_kg"][data-stage=exact]', { timeout: 30_000 }).catch(() => null);
+      say("a profile: to exact, nothing asked", fetchAsk === 0 && (await page.locator('#columns [data-profile="mass_kg"][data-stage=exact]').count()) === 1);
+      await page.click('header [data-action=columns]');
+      await selectColumn(page, 'satcat_no');
+      await page.waitForTimeout(1500);
+      const sum = await page.waitForSelector('[data-readout] [data-figure=Sum]', { timeout: 15_000 }).then((e) => e.innerText()).catch(() => null);
+      say("a whole column's summary: nothing asked", (await page.locator('[data-readout-ask]').count()) === 0 && !!sum, sum);
+      // An export, downloaded.
+      const download = page.waitForEvent('download', { timeout: TIMEOUT });
+      await command(page, 'export csv');
+      const file = await download.catch(() => null);
+      say('an export: saved, nothing asked', !!file && /\.csv$/.test(file.suggestedFilename()), file?.suggestedFilename());
+    },
+  },
+
+  big: {
+    async run({ page, say }) {
+      fileOr('x27.parquet');
+      await turnOn(page);
+      await openRemote(page, 'x27.parquet');
+      await page.waitForFunction(() => (globalThis as unknown as CheckGlobal).__tychoTable?.pending === 0, null, { timeout: TIMEOUT });
+      const fetchAsk = async (what: string, line: string, words: RegExp) => {
+        await page.waitForFunction(() => (globalThis as unknown as CheckGlobal).__tychoTable?.pending === 0, null, { timeout: TIMEOUT });
+        // The host quiet for a second first: a page read after the last
+        // step may still be landing.
+        await until('the host quiet', async () => (asked.at(-1)?.at ?? 0) < Date.now() - 1000, (v) => v, 30_000);
+        await command(page, line);
+        const said = await until(`${what}'s ask`, () => notice(page), (t) => !!t && words.test(t), 15_000).catch(() => notice(page));
+        // A page read of the rows in view may still land; the step's own
+        // read would be tens of megabytes.
+        const from = bytesAsked();
+        const firstAsked = asked.length;
+        await page.waitForTimeout(1500);
+        const nothing = bytesAsked() - from < 1e6 ? 0 : bytesAsked() - from;
+        if (nothing) {
+          console.log(`     ${what}: asked meanwhile ${JSON.stringify(asked.slice(firstAsked).map((a) => [a.at - Date.now(), a.method, a.range, a.bytes]))}`);
+          const sent = await page.evaluate(() => ((globalThis as unknown as { __checkQueries?: [number, string][] }).__checkQueries ?? []).slice(-12).map(([t, q]) => [t - Date.now(), q]));
+          for (const q of sent) console.log(`       query ${JSON.stringify(q)}`);
+        }
+        const views = await page.evaluate(() => JSON.stringify((globalThis as unknown as CheckGlobal).__tychoViews));
+        const haze = await page.locator('[data-task-haze]').allInnerTexts();
+        say(`${what}: asks in the notice, nothing fetched`, !!said && words.test(said) && (await page.locator('[data-fetch]').count()) === 1 && nothing === 0, { said, nothing, views, haze });
+      };
+      const openTasks = async () => {
+        await page.waitForSelector('header [data-tasks]', { timeout: 15_000 });
+        await page.locator('header [data-tasks]').click();
+        await page.waitForSelector('#tasks', { timeout: 5000 });
+      };
+      const dismiss = async () => {
+        await page.locator('[data-notice] button[aria-label=Dismiss]').click();
+        await page.waitForTimeout(500);
+      };
+      // Under the line: unasked.
+      await command(page, 'filter class = MBA');
+      await page.waitForTimeout(1000);
+      const asked0 = await page.locator('[data-fetch]').count();
+      const filtered = await until('the filter', () => page.evaluate(() => {
+        const g = globalThis as unknown as CheckGlobal;
+        return (g.__tychoViews?.tasks.length ?? 1) === 0 ? (g.__tychoTable?.rows ?? null) : null;
+      }), (rows) => rows !== null, 3 * TIMEOUT).catch(() => null);
+      say('a filter under the line: no ask, its rows', asked0 === 0 && !!filtered && filtered < 42_323_121, { notice: await notice(page), filtered });
+      await command(page, 'clear filters');
+      await page.waitForTimeout(800);
+      // Past it: the ask, the press, the task's line, its end.
+      await fetchAsk('a filter past the line', 'filter e > 0.5', new RegExp(`^This filter reads e whole: about \\d+ MB from ${HOST.replace('.', '\\.')}\\.$`));
+      say('…its button', /^Read about \d+ MB$/.test((await text(page, '[data-fetch]')) ?? ''), await text(page, '[data-fetch]'));
+      const bytes = bytesAsked();
+      await page.locator('[data-fetch]').click();
+      await openTasks();
+      const line = await until("the task's line", () => text(page, '#tasks [data-task]'), (t) => !!t && new RegExp(`[\\d.]+ of about \\d+ MB from ${HOST.replace('.', '\\.')}`).test(t), 30_000).catch(() => text(page, '#tasks [data-task]'));
+      say("…its task's line counts the bytes", !!line && /[\d.]+ of about \d+ MB from/.test(line), line);
+      await page.keyboard.press('Escape');
+      await until('the filter built', () => idle(page), (v) => v, 5 * TIMEOUT);
+      say('…then built, the column fetched', bytesAsked() - bytes > 20e6, { fetched: bytesAsked() - bytes });
+      await command(page, 'clear filters');
+      await page.waitForTimeout(800);
+      // Stop mid-read.
+      await fetchAsk('a filter on full_name', 'filter full_name contains ceres', /^This filter reads full_name whole/);
+      const base = bytesAsked();
+      await page.locator('[data-fetch]').click();
+      await openTasks();
+      await page.waitForSelector('#tasks [data-task-stop]', { timeout: 15_000 });
+      await until('a fetch under way', async () => bytesAsked() - base, (n) => n > 2e6, 15_000).catch(() => null);
+      await page.locator('#tasks [data-task-stop]').first().click();
+      await until('stopped', () => idle(page), (v) => v, 30_000);
+      await page.waitForTimeout(1500);
+      const after = bytesAsked();
+      await page.waitForTimeout(3000);
+      say('Stop mid-read: nothing fetched after it', bytesAsked() - after < 1e6, { after: bytesAsked() - after });
+      // A grouping, a pivot, and an export asked; × drops each.
+      await fetchAsk('a grouping past the line', 'group class avg(e)', /^This grouping reads class and e whole: about \d+ MB/);
+      await dismiss();
+      await page.waitForTimeout(800);
+      await fetchAsk('a pivot past the line', 'group class across neo avg(e)', /^This pivot reads class, neo, and e whole: about \d+ MB/);
+      await dismiss();
+      await page.waitForTimeout(800);
+      await command(page, 'group class across neo count');
+      await until('the pivot shown', () => page.evaluate(() => ((globalThis as unknown as CheckGlobal).__tychoViews?.views as { current: boolean; pivot: boolean }[] | undefined)?.find((v) => v.current)?.pivot ?? false), (v) => v, 15_000);
+      say('a pivot under the line: no ask', (await page.locator('[data-fetch]').count()) === 0, await notice(page));
+      await until('the pivot', () => idle(page), (v) => v, TIMEOUT);
+      await go(page, BENCH);
+      await openRemote(page, 'x27.parquet');
+      await fetchAsk('an export', 'export parquet', /^This export reads 18 columns whole: about \d+ MB/);
+      await dismiss();
+      // A median's grouping asks once; its totals ask nothing after.
+      await fetchAsk('a grouping with a median', 'group class median(e)', /^This grouping reads class and e whole: about \d+ MB/);
+      await page.locator('[data-fetch]').click();
+      await until('the grouping built', () => idle(page), (v) => v, 5 * TIMEOUT);
+      await page.waitForTimeout(2000);
+      say('…its totals ask nothing after the press', (await page.locator('[data-fetch]').count()) === 0, await notice(page));
+      await go(page, BENCH);
+      await openRemote(page, 'x27.parquet');
+      await page.keyboard.press(`${MOD}+K`);
+      await page.waitForSelector('#command-bar [role=combobox]', { timeout: 5000 });
+      await page.keyboard.type('sort e asc');
+      await page.keyboard.press('Enter');
+      const sortWords = /Sorting reads the whole file into memory, and Tycho sorts Parquet files up to 256\.0 MiB: this one is 969\.7 MiB\./;
+      const sorted = await until('the sort refused', async () => `${await page.locator('#command-bar').innerText().catch(() => '')} ${(await notice(page)) ?? ''}`, (t) => sortWords.test(t), 10_000).then((t) => t, async () => null);
+      const seen = sorted ?? `${await page.locator('#command-bar').innerText().catch(() => '(closed)')} | ${(await notice(page)) ?? ''}`;
+      say('the sort refused in its words', !!sorted, seen.slice(0, 400));
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(400);
+      // Find from the bar is refused in the bar's own line, and from the
+      // toolbar in the notice.
+      await page.keyboard.press(`${MOD}+K`);
+      await page.waitForSelector('#command-bar [role=combobox]', { timeout: 5000 });
+      await page.keyboard.type('find ceres');
+      await page.keyboard.press('Enter');
+      const inBar = await until('find refused in the bar', () => page.locator('#command-bar').innerText(), (t) => t.includes('Find reads every column of every row'), 10_000).catch(() => page.locator('#command-bar').innerText());
+      say("find from the bar: refused in its line", /Find reads every column of every row, (about )?[\d.]+ [MG]B from/.test(inBar) && inBar.includes(`from ${HOST}, and can't be stopped once it starts`), inBar.slice(0, 300));
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(400);
+      await page.locator('#toolbar [data-tool=find]').click();
+      await page.locator('#find input').fill('ceres');
+      await page.locator('#find input').press('Enter');
+      const inNotice = await until('find refused in the notice', () => notice(page), (t) => !!t?.startsWith('Find reads every column of every row'), 10_000).catch(() => notice(page));
+      say("find from the toolbar: refused in the notice", !!inNotice?.startsWith('Find reads every column of every row'), inNotice);
+      await page.keyboard.press('Escape');
+      // The profile: e asks in its panel, class reads.
+      await openProfile(page, 'e');
+      const profileAsk = await page.waitForSelector('[data-profile-fetch]', { timeout: 15_000 }).then((e) => e.innerText()).catch(() => null);
+      say("the profile's ask in its panel", !!profileAsk && /reads|MB/.test(profileAsk), profileAsk);
+      await openProfile(page, 'class');
+      await page.waitForSelector('#columns [data-profile="class"][data-stage=exact]', { timeout: TIMEOUT }).catch(() => null);
+      say("…a small column's profile reads unasked", (await page.locator('#columns [data-profile="class"][data-stage=exact]').count()) === 1);
+      await page.click('header [data-action=columns]');
+      // The readout's ask, and its press: e brought into view first.
+      await command(page, 'hide full_name, pdes, name, neo, pha, H, diameter, albedo');
+      await page.waitForTimeout(800);
+      await selectColumn(page, 'e');
+      const readout = await page.waitForSelector('[data-readout-ask]', { timeout: 15_000 }).then((e) => e.innerText()).catch(() => null);
+      say("the readout's ask for a whole column", !!readout, readout);
+      const was = bytesAsked();
+      say('…nothing fetched before its press', (await quiet(1500)) === 0);
+      await page.locator('[data-readout-fetch]').click();
+      const sum = await page.waitForSelector('[data-readout] [data-figure=Sum]', { timeout: 5 * TIMEOUT }).then((e) => e.innerText()).catch(() => null);
+      say('…its press reads the column', !!sum && bytesAsked() - was > 20e6 && (await page.locator('[data-readout-ask]').count()) === 0, { sum, fetched: bytesAsked() - was });
+    },
+  },
+};
+
+// ------------------------------------------------------------- the runs
+
+const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
+const dirs: string[] = [];
+let failures = 0;
+for (const name of browsers) {
+  for (const [scenario, { phone: atPhone, strict, run }] of Object.entries(SCENARIOS)) {
+    if (only && !only.includes(scenario)) continue;
+    for (const size of phone && atPhone ? [WIDE, PHONE] : [WIDE]) {
+      const label = `${name} ${scenario}${size === PHONE ? ' (phone)' : ''}`;
+      mode = 'up';
+      asked = [];
+      const dir = mkdtempSync(join(tmpdir(), 'tycho-remote-'));
+      dirs.push(dir);
+      const context = await TYPES[name]!.launchPersistentContext(dir, { viewport: size, acceptDownloads: true });
+      await context.addInitScript(instrument);
+      const page = context.pages()[0] ?? (await context.newPage());
+      const errors: string[] = [];
+      const elsewhere = new Set<string>();
+      let strictNow = !!strict;
+      context.on('page', (p) => p !== page && p.on('pageerror', (e) => errors.push(`${e.message} [${e.stack?.split('\n').slice(0, 4).join(' | ')}]`)));
+      page.on('pageerror', (e) => !leaving.has(page) && errors.push(`${e.message} [${e.stack?.split('\n').slice(0, 4).join(' | ')}]`));
+      const sweep = setInterval(() => {
+        if (left.delete(page)) errors.length = 0;
+      }, 50);
+      context.on('request', (request) => {
+        const origin = new URL(request.url()).origin;
+        if (origin === ORIGIN || request.url().startsWith('data:') || request.url().startsWith('blob:')) return;
+        if (origin === AT && !strictNow) return;
+        elsewhere.add(`${origin}${new URL(request.url()).pathname}`);
+      });
+      const say: Say = (what, ok, detail) => {
+        if (!ok) failures += 1;
+        console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}: ${what}${ok ? '' : ` — ${JSON.stringify(detail)?.slice(0, 400)}`}`);
+      };
+      // A strict scenario turns remote where it presses Allow: from then on
+      // the host may be asked.
+      page.on('framenavigated', async (frame) => {
+        if (frame !== page.mainFrame() || !strictNow) return;
+        const remote = await page.evaluate(() => document.documentElement.hasAttribute('data-remote')).catch(() => false);
+        if (remote) strictNow = false;
+      });
+      const started = Date.now();
+      try {
+        await run({ context, page, say, size, browser: name });
+      } catch (error) {
+        say('ran to its end', false, (error as Error).message.split('\n')[0]);
+        await page.screenshot({ path: join(dir, 'stopped.png') }).catch(() => {});
+      }
+      clearInterval(sweep);
+      // WebKit reports a refused cross-origin request as a page error even
+      // where the page catches its rejection (tried with a bare `fetch`), so
+      // a host with no cross-origin answer raises it by design.
+      for (const error of errors.filter((e) => !(name === 'webkit' && new RegExp(`^/${HOST.replace(/\./g, '\\.')}/\\S+ due to access control checks\\.`).test(e)))) say('no page error', false, error);
+      say('no request to any other origin', elsewhere.size === 0, [...elsewhere]);
+      console.log(`     ${label}: ${((Date.now() - started) / 1000).toFixed(0)} s, ${asked.length} requests to the host`);
+      await context.close();
+    }
+  }
+}
+server.close();
+console.log(`\nprofiles left on disk (move them to the Trash):\n${dirs.join('\n')}`);
+console.log(failures ? `\n${failures} failed` : '\nall passed');
+process.exit(failures ? 1 : 0);

@@ -437,6 +437,16 @@ remote-hosts url="http://localhost:5173/" *args:
 remote-cost url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/remote-cost.ts {{url}} {{args}}
 
+# A file from a URL through the page, in Chromium, Firefox, and WebKit: the
+# switch, the ask, the globe, an open by range, each refusal and failure,
+# a host that stops or changes its file mid-session, a stop of DuckDB, and
+# each step under and past the 32 MB line, every request heard. Against
+# the release build (`just tycho preview`), whose server answers the
+# switch; `big` needs the 1 GB file (`just tycho drop-files x27.parquet`).
+# Flags: --browsers, --only, --phone, --port; header of perf/remote.ts.
+remote url="http://localhost:4173/" *args:
+    node {{app_dir}}/perf/remote.ts {{url}} {{args}}
+
 # Export and the view as SQL through the page, in Chromium, Firefox, and
 # WebKit, each saved file read on native DuckDB against the view's copied
 # SQL: Share's items and panel, the command and a paste, each shape of view,
