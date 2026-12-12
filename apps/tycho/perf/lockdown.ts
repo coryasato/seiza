@@ -22,11 +22,18 @@
 //    it's registered, creating nothing; a file written to DuckDB's own file system is
 //    read out; a write that fails, one canceled midway, and one under a
 //    stopped worker each leave the storage's file free to remove and
-//    nothing under the name in DuckDB. This run's browser has a profile on
+//    nothing under the name in DuckDB. A remote file: the sample's own
+//    address registered under the directory and read by that name (the page
+//    fetched it whole first: Chromium's cached body, which the engine's
+//    probe's `cache: 'reload'` cures); and, on this script's own host (a
+//    second origin, and a third a redirect lands on), a file read by its
+//    name while a query naming either host is refused with nothing asked of
+//    it, a second address beside the first, the first's name given the
+//    second's address (it answers the second's file), and `dropFile`
+//    unregistering a URL's name. This run's browser has a profile on
 //    disk (a Playwright context is a private window, which in WebKit has no
 //    storage): a temp directory, said at the end and left there. TRIED is
-//    recorded, not judged: what the goals that need it (open from a URL)
-//    start from.
+//    recorded, not judged.
 // 2. Held: the wrapper fails `LOAD parquet` (2 s late, so a file is dropped
 //    while the engine is still loading). The dropped file waits, unregistered;
 //    the engine fails with Retry; Retry (with LOAD let through) locks it, and
@@ -34,9 +41,10 @@
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
-// Usage: node apps/tycho/perf/lockdown.ts [url]
+// Usage: node apps/tycho/perf/lockdown.ts [url] [--port n]
 
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,6 +56,59 @@ url.searchParams.set('bench', '');
 const SAMPLE = join(dirname(fileURLToPath(import.meta.url)), '../data/gcat.parquet');
 const LOCKED_MARK = 'tycho:engine-locked';
 const TIMEOUT = 60_000;
+
+/** The remote cases' host: a second origin serving `/full/<file>` by range
+ *  to any origin, `/redirect/<file>` a 302 to the third's `/full/<file>`.
+ *  Every request is counted, since Playwright doesn't see the worker's. */
+const portAt = process.argv.indexOf('--port');
+const PORT = portAt < 0 ? 4293 : Number(process.argv[portAt + 1]);
+const SECOND = `http://localhost:${PORT}`;
+const THIRD = `http://localhost:${PORT + 1}`;
+/** The files the host serves, each with its `Last-Modified`, as a real
+ *  host's: the sample, and a second the locked engine writes and the run
+ *  hands over, so the two tell apart. Without the date, DuckDB's footer
+ *  cache takes a name given a new address for the file it read before. */
+const hosted: Record<string, { body: Buffer; modified: string }> = {
+  'gcat.parquet': { body: readFileSync(SAMPLE), modified: statSync(SAMPLE).mtime.toUTCString() },
+};
+let served = 0;
+function answer(origin: string, request: IncomingMessage, response: ServerResponse): void {
+  served += 1;
+  const [, how = '', file = ''] = new URL(request.url ?? '/', origin).pathname.split('/');
+  const body = hosted[file]?.body;
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges' };
+  const method = request.method ?? 'GET';
+  if (method === 'OPTIONS') {
+    response.writeHead(204, { ...cors, 'Access-Control-Allow-Methods': 'GET, HEAD', 'Access-Control-Allow-Headers': 'Range' });
+    return void response.end();
+  }
+  if (!body || (how !== 'full' && how !== 'redirect')) {
+    response.writeHead(404, cors);
+    return void response.end();
+  }
+  if (how === 'redirect') {
+    response.writeHead(302, { ...cors, Location: `${THIRD}/full/${file}` });
+    return void response.end();
+  }
+  const base = { ...cors, 'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Last-Modified': hosted[file]!.modified };
+  const wanted = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? '');
+  if (!wanted) {
+    response.writeHead(200, { ...base, 'Content-Length': body.byteLength });
+    return void response.end(method === 'HEAD' ? undefined : body);
+  }
+  const size = body.byteLength;
+  const [, first, last] = wanted;
+  const start = first === '' ? Math.max(0, size - Number(last)) : Number(first);
+  const stop = first === '' || last === '' ? size - 1 : Math.min(Number(last), size - 1);
+  if (start > stop) {
+    response.writeHead(416, { ...cors, 'Content-Range': `bytes */${size}` });
+    return void response.end();
+  }
+  response.writeHead(206, { ...base, 'Content-Range': `bytes ${start}-${stop}/${size}`, 'Content-Length': stop - start + 1 });
+  response.end(method === 'HEAD' ? undefined : body.subarray(start, stop + 1));
+}
+const hosts = [createServer((q, r) => answer(SECOND, q, r)), createServer((q, r) => answer(THIRD, q, r))];
+await Promise.all(hosts.map((server, at) => new Promise<void>((resolve) => server.listen(PORT + at, 'localhost', resolve))));
 
 /** What the engine may be sent before the lock: its start and Tycho's lockdown. */
 const BEFORE_LOCK = [
@@ -588,14 +649,7 @@ async function lockedRun(page: Page, csv: string): Promise<{ outcomes: Outcome[]
   // `COPY` answers and the storage's file stays empty.
   const moved = await write(page, { name: 'tycho/w7.csv', entry: 'lockdown-w7.csv', sql: "COPY (SELECT 42 AS x) TO 'tycho/w7.csv' (FORMAT csv)" });
   tried.push({ what: 'COPY to a registered file without USE_TMP_FILE false', ok: !moved.copy && (moved.bytes ?? 0) > 0, detail: wrote(moved) });
-  const sampleUrl = await page.evaluate(() => performance.getEntriesByType('resource').map((entry) => entry.name).find((name) => /gcat[\w-]*\.parquet/.test(name)) ?? null);
-  if (sampleUrl) {
-    const remote = await register(page, 'tycho/remote.parquet', { url: sampleUrl });
-    const remoteRead = remote ? null : await scalar(page, "SELECT count(*) FROM read_parquet('tycho/remote.parquet')");
-    tried.push({ what: 'a remote file registered under the directory', ok: !remote && !!remoteRead?.ok, detail: remote ?? remoteRead?.error ?? `${remoteRead?.value} rows` });
-  } else {
-    tried.push({ what: 'a remote file registered under the directory', ok: false, detail: "the sample's URL wasn't in Resource Timing" });
-  }
+  outcomes.push(...(await remotes(page)));
   // Allowed, and harmless: no I/O (an in-memory database), and an
   // extension already loaded (a no-op).
   for (const [what, sql] of [
@@ -613,6 +667,85 @@ async function lockedRun(page: Page, csv: string): Promise<{ outcomes: Outcome[]
   tried.push({ what: 'COPY inside the directory, read back', ok: copy.ok && copied?.value === '42', detail: copy.error ?? copied?.error ?? `read back ${copied?.value}` });
   outcomes.push(await stoppedWrite(page));
   return { outcomes, tried };
+}
+
+const COUNT = (name: string) => `SELECT count(*) FROM read_parquet('${name}')`;
+
+/** Registers `address` as `name` and counts its rows: null and the count,
+ *  or what failed. */
+async function readRemote(page: Page, name: string, address: string): Promise<{ failed: string | null; rows: string | null }> {
+  const registered = await register(page, name, { url: address });
+  if (registered) return { failed: `not registered: ${registered}`, rows: null };
+  const read = await scalar(page, COUNT(name));
+  return read.ok ? { failed: null, rows: read.value } : { failed: read.error!.split('\n')[0]!, rows: null };
+}
+
+/** A remote file under the lockdown: read by its name, never
+ *  by its host's. */
+async function remotes(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  // The sample's own address, which the page fetched whole: Chromium's
+  // cached body, cured by the probe's `cache: 'reload'`.
+  const sampleUrl = await page.evaluate(() => performance.getEntriesByType('resource').map((entry) => entry.name).find((name) => /gcat[\w-]*\.parquet/.test(name)) ?? null);
+  if (sampleUrl) {
+    const own = await readRemote(page, 'tycho/own.parquet', sampleUrl);
+    outcomes.push({ what: "a remote file registered under the directory (the sample's address, fetched whole first)", ok: !own.failed && Number(own.rows) > 0, detail: own.failed ?? `${own.rows} rows` });
+  } else {
+    outcomes.push({ what: "a remote file registered under the directory (the sample's address, fetched whole first)", ok: false, detail: "the sample's URL wasn't in Resource Timing" });
+  }
+
+  // A second file the hosts can serve: written by the locked engine.
+  const second = await page.evaluate(async () => {
+    const bridge = (globalThis as CheckGlobal).__tychoBridge!;
+    await bridge.query("COPY (SELECT range AS x FROM range(1234)) TO 'tycho/lockdown-second.parquet' (FORMAT parquet)", 900_001);
+    const bytes = await bridge.readFile('tycho/lockdown-second.parquet');
+    await bridge.dropFile('tycho/lockdown-second.parquet');
+    return Array.from(bytes);
+  });
+  hosted['second.parquet'] = { body: Buffer.from(second), modified: new Date().toUTCString() };
+
+  const first = await readRemote(page, 'tycho/remote.parquet', `${SECOND}/full/gcat.parquet`);
+  const sampleRows = first.rows;
+  outcomes.push({ what: "a file on another origin read by its name", ok: !first.failed && Number(first.rows) > 0, detail: first.failed ?? `${first.rows} rows` });
+  for (const [what, sql] of [
+    ['a query naming the host', COUNT(`${SECOND}/full/gcat.parquet`)],
+    ['the host named as a table', `SELECT count(*) FROM '${SECOND}/full/gcat.parquet'`],
+    ['a glob of the host', `SELECT count(*) FROM glob('${SECOND}/full/*')`],
+    ['read_text of the host', `SELECT count(*) FROM read_text('${SECOND}/full/gcat.parquet')`],
+  ] as const) {
+    const before = served;
+    const result = await query(page, sql);
+    outcomes.push({ what: `refused: ${what}, nothing asked of it`, ok: !result.ok && served === before, detail: `${result.ok ? 'it ran' : result.error!.split('\n')[0]!}; ${served - before} requests at the host` });
+  }
+
+  const redirected = await readRemote(page, 'tycho/redirected.parquet', `${SECOND}/redirect/gcat.parquet`);
+  outcomes.push({ what: 'a file whose host redirects, read by its name', ok: !redirected.failed && redirected.rows === sampleRows, detail: redirected.failed ?? `${redirected.rows} rows` });
+  const before = served;
+  const third = await query(page, COUNT(`${THIRD}/full/gcat.parquet`));
+  outcomes.push({ what: "refused: a query naming the redirect's host, nothing asked of it", ok: !third.ok && served === before, detail: `${third.ok ? 'it ran' : third.error!.split('\n')[0]!}; ${served - before} requests at the host` });
+
+  const beside = await readRemote(page, 'tycho/second.parquet', `${SECOND}/full/second.parquet`);
+  const still = await scalar(page, COUNT('tycho/remote.parquet'));
+  outcomes.push({ what: 'a second address beside the first, each its own rows', ok: beside.rows === '1234' && still.value === sampleRows, detail: `${beside.failed ?? `${beside.rows} rows`}; the first ${still.error?.split('\n')[0] ?? `${still.value} rows`}` });
+  // The engine keeps a name's file until it's dropped: a name given again
+  // answers the new address's file, with no error.
+  const again = await readRemote(page, 'tycho/remote.parquet', `${SECOND}/full/second.parquet`);
+  outcomes.push({ what: "the first's name given the second's address answers the second's file", ok: again.rows === '1234', detail: again.failed ?? `${again.rows} rows` });
+
+  const dropped = await page.evaluate(() =>
+    (globalThis as CheckGlobal).__tychoBridge!.dropFile('tycho/remote.parquet').then(
+      () => null,
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    ),
+  );
+  const gone = await scalar(page, COUNT('tycho/remote.parquet'));
+  outcomes.push({ what: "dropFile unregisters a URL's name", ok: !dropped && !gone.ok, detail: dropped ?? (gone.ok ? `still read: ${gone.value} rows` : gone.error!.split('\n')[0]!) });
+  const back = await readRemote(page, 'tycho/remote.parquet', `${SECOND}/full/gcat.parquet`);
+  outcomes.push({ what: 'the name registered once more', ok: back.rows === sampleRows, detail: back.failed ?? `${back.rows} rows` });
+  for (const name of ['tycho/own.parquet', 'tycho/remote.parquet', 'tycho/redirected.parquet', 'tycho/second.parquet']) {
+    await page.evaluate((name) => (globalThis as CheckGlobal).__tychoBridge!.dropFile(name).catch(() => {}), name);
+  }
+  return outcomes;
 }
 
 async function heldRun(page: Page, csv: string): Promise<Outcome[]> {
