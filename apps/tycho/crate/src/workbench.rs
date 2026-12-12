@@ -1605,6 +1605,11 @@ impl Workbench {
                                         rows: summary.rows,
                                         bytes: summary.bytes,
                                         remote: this.remote.is_some(),
+                                        layout: this
+                                            .remote
+                                            .as_ref()
+                                            .and_then(|remote| remote.footer.clone())
+                                            .map(Rc::new),
                                     }),
                                     open,
                                     crate::views::ALL_ROWS,
@@ -2153,6 +2158,7 @@ impl Workbench {
         let asker = weak.clone();
         let copies = self.copies.clone();
         let builder = weak.clone();
+        let held = weak.clone();
         let built_table = table.downgrade();
         let pressed_table = table.downgrade();
         table.update(cx, |table, _| {
@@ -2171,6 +2177,11 @@ impl Workbench {
                     return;
                 };
                 let _ = weak.update(cx, |this, cx| this.arrow_pressed(&table, sort, pressed, cx));
+            });
+            // A remote file's filtered page held for the press, or let go:
+            // the ask in the table's place is drawn again.
+            table.delegate_mut().on_asking(move |cx| {
+                let _ = held.update(cx, |_, cx| cx.notify());
             });
             let view = table.delegate_mut().view_mut();
             // A sort another view's copy holds already is read from it
@@ -3461,6 +3472,10 @@ impl Workbench {
             readout: None,
             #[cfg(target_family = "wasm")]
             export: self.export_view(cx),
+            #[cfg(target_family = "wasm")]
+            rows_ask: self.rows_ask_view(cx),
+            #[cfg(not(target_family = "wasm"))]
+            rows_ask: None,
         }
     }
 

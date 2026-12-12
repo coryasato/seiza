@@ -639,6 +639,19 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         &self.query
     }
 
+    /// The runner it reads through: a host's own read of what the view
+    /// holds (its index's rows by row group, say) goes the same way.
+    pub fn runner(&self) -> &R {
+        &self.runner
+    }
+
+    /// The `WHERE` of the filter in effect, as its job was given it; none
+    /// unfiltered. The same text for an index built again (a host's
+    /// rebuild after a stop), unlike its table's name.
+    pub fn filter_sql(&self) -> Option<&str> {
+        self.filter.as_ref().map(|filter| filter.where_sql.as_str())
+    }
+
     /// The table's columns are `columns` now, by index: a source whose
     /// columns are known only after the view is made (a table still being
     /// stored). For a view with no sort and no find out: both name a

@@ -33,6 +33,7 @@ import { TaskHaze, TaskNews, TasksButton, useShownTasks } from './tasks.tsx';
 import { DensityMenu, Readout, SpokenReadout } from './summary.tsx';
 import { ExportNews, ShareButton } from './share.tsx';
 import { TotalsRow } from './totals.tsx';
+import { RowsAsk } from './rowsask.tsx';
 import { TopBarViews } from './views.tsx';
 
 /** The app's state; the prerendered page's while hydrating. */
@@ -491,6 +492,7 @@ export function Frame() {
       <FirstScreen state={state} />
       <TotalsRow state={state} />
       <TaskHaze state={state} />
+      <RowsAsk state={state} />
       <Notice state={state} />
       <ColumnsPanel state={state} />
       <LogPanel state={state} />

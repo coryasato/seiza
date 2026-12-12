@@ -1027,6 +1027,43 @@ fn once<'a>(reads: &[&'a str]) -> Vec<&'a str> {
     columns
 }
 
+/// The ask in the table's place, a filtered view's page held for the
+/// press (URL 16 and 19): its words and its two presses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowsAsk {
+    pub line: String,
+    /// "This screen (about 70 MB)".
+    pub screen: String,
+    /// "Scroll freely (up to about 980 MB)".
+    pub view: String,
+}
+
+/// What the ask in the table's place says of `asked`, a view of `rows`
+/// rows (asked again, the rows not yet allowed, `asked.rest_rows`):
+/// "These rows are far apart in the file. This screen reads about 70
+/// MB; all 3,726 rows about 980 MB from huggingface.co.", and past what a
+/// press allowed, "The rows below are past what you allowed. The next
+/// screen reads about 38 MB; the rest of the 2,140 rows about 311 MB from
+/// huggingface.co."
+pub fn rows_ask(asked: &crate::table::ask::Asked, rows: u64, host: &str) -> RowsAsk {
+    let (screen, rest) = (mb(asked.screen), mb(asked.rest));
+    let rows = crate::dataset::format_count(if asked.again { asked.rest_rows } else { rows });
+    let line = if asked.again {
+        format!(
+            "The rows below are past what you allowed. The next screen reads about {screen}; the rest of the {rows} rows about {rest} from {host}."
+        )
+    } else {
+        format!(
+            "These rows are far apart in the file. This screen reads about {screen}; all {rows} rows about {rest} from {host}."
+        )
+    };
+    RowsAsk {
+        line,
+        screen: format!("This screen (about {screen})"),
+        view: format!("Scroll freely (up to about {rest})"),
+    }
+}
+
 /// The press that runs it: "Read about 318 MB"; a sort's, the file's
 /// size, "Read 113 MB".
 pub fn cost_button(step: Step, bytes: u64) -> String {

@@ -613,6 +613,23 @@ export interface FrameState {
   /** Share's export items and what an export's write asks and says
    *  (`crate/src/workbench/exporting.rs`, `ExportView`). */
   export: ExportView;
+  /** A remote file's filtered page held for the press: the ask in the
+   *  table's place (`crate/src/frame.rs`, `RowsAskView`); null while
+   *  nothing is held. */
+  rowsAsk: RowsAsk | null;
+}
+
+/** The ask in the table's place (`rowsask.tsx`). */
+export interface RowsAsk {
+  line: string;
+  /** "This screen (about 70 MB)". */
+  screen: string;
+  /** "Scroll freely (up to about 980 MB)". */
+  view: string;
+  /** Where the rows not read start, in px from the canvas's top. */
+  top: number;
+  /** Where the ask sits, in px from the canvas's top. */
+  at: number;
 }
 
 /** One of Share's export items (`crate/src/export.rs`, `Item`). */
@@ -862,6 +879,7 @@ export const INITIAL: FrameState = {
   rowHeight: 30,
   readout: null,
   export: { csv: null, parquet: null, refused: null, writing: [], asking: null, news: null },
+  rowsAsk: null,
 };
 
 let state = INITIAL;

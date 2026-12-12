@@ -116,6 +116,24 @@ pub struct FrameView {
     /// it's unchanged.
     #[cfg(target_family = "wasm")]
     pub export: std::rc::Rc<crate::workbench::ExportView>,
+    /// A remote file's filtered page held for the press: the ask in the
+    /// table's place (`crate::table::ask`); none while nothing is held.
+    pub rows_ask: Option<RowsAskView>,
+}
+
+/// The ask in the table's place (URL 16 to 19): its words, said once by
+/// the live region as it shows, and its two presses (`allow_rows`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RowsAskView {
+    pub line: String,
+    pub screen: String,
+    pub view: String,
+    /// Where the rows not read start, in px from the canvas's top: under
+    /// the header, or under the rows on screen that were read. The table
+    /// gives way to the ask from there.
+    pub top: f32,
+    /// Where the ask sits, in px from the canvas's top.
+    pub at: f32,
 }
 
 /// Where the shown table's columns are, for the totals row the page draws
@@ -1342,6 +1360,10 @@ mod web {
             ("rowHeight", JsValue::from_f64(f64::from(view.row_height))),
             ("readout", view.readout.as_ref().map_or(JsValue::NULL, json)),
             ("export", json(&*view.export)),
+            (
+                "rowsAsk",
+                view.rows_ask.as_ref().map_or(JsValue::NULL, json),
+            ),
         ])
     }
 
@@ -1984,6 +2006,15 @@ mod web {
     pub fn export_stop_answer(stop: bool) {
         send(on_workbench(move |workbench, window, cx| {
             workbench.export_stop_answer(stop, window, cx)
+        }));
+    }
+
+    /// A press in the ask in the table's place: "Scroll freely" (`view`)
+    /// or "This screen" (`crate::table::Allow`).
+    #[wasm_bindgen]
+    pub fn allow_rows(view: bool) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.allow_rows(view, cx)
         }));
     }
 

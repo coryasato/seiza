@@ -28,6 +28,9 @@ pub use seiza_tall_table::init;
 
 use crate::rows::JobId;
 
+pub mod ask;
+pub use ask::Allow;
+
 /// Where the table's rows come from.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
@@ -194,6 +197,10 @@ pub struct Parquet {
     /// Read from another site by range: a dragged thumb rests longer
     /// before its pages are read ([`REMOTE_DRAG_SETTLE`]).
     pub remote: bool,
+    /// A remote file's row groups and column chunks, from its footer: a
+    /// filtered view's page past the line is held for the visitor's press
+    /// ([`ask`]). None for any other file, or where the footer wasn't read.
+    pub layout: Option<Rc<crate::fetch::Layout>>,
 }
 
 /// How long a dragged thumb rests before a remote file's pages are read
@@ -388,6 +395,11 @@ pub struct Rows<R: Runner = EngineRunner> {
     reads: Vec<seiza_tall_table::Sort>,
     /// Whether a pivot's cells are shaded, shared with every page read.
     shade: Rc<Cell<bool>>,
+    /// A remote file's filtered pages held for the press, and what was
+    /// allowed ([`ask`]).
+    asking: Rc<RefCell<ask::Asking<ViewRequest>>>,
+    /// Told after a page is held or lets go: the frame's ask changed.
+    on_asking: Option<AskingChanged>,
 }
 
 /// What a job holds.
@@ -424,6 +436,9 @@ pub enum Taking {
     EveryRow,
 }
 
+/// Hears a page held for the press, or let go.
+type AskingChanged = Rc<dyn Fn(&mut App)>;
+
 /// Hears a job's copy come out: built, or why it couldn't be.
 type CopyBuilt = Rc<dyn Fn(JobId, Result<(), String>, &mut App)>;
 
@@ -457,6 +472,10 @@ impl TallTablePage for Page {
 
 impl<R: Runner> Rows<R> {
     pub fn new(query: ViewRows<Source, R>) -> Self {
+        let layout = match query.query() {
+            Source::Parquet(parquet) => parquet.layout.clone(),
+            _ => None,
+        };
         Self {
             query,
             loaded: Rc::default(),
@@ -465,7 +484,26 @@ impl<R: Runner> Rows<R> {
             on_arrow: None,
             reads: Vec::new(),
             shade: Rc::new(Cell::new(true)),
+            asking: Rc::new(RefCell::new(ask::Asking::new(layout))),
+            on_asking: None,
         }
+    }
+
+    /// Hears a page held for the press, or let go: the frame's ask
+    /// ([`Rows::asked`]) changed.
+    pub fn on_asking(&mut self, listener: impl Fn(&mut App) + 'static) {
+        self.on_asking = Some(Rc::new(listener));
+    }
+
+    /// The ask in the table's place while a page is held for the press.
+    pub fn asked(&self) -> Option<ask::Asked> {
+        self.asking.borrow().asked()
+    }
+
+    /// A press in the ask: the pages it covers are read. Whether anything
+    /// changed.
+    pub fn allow(&self, allow: Allow) -> bool {
+        self.asking.borrow_mut().allow(allow)
     }
 
     /// Hears each job's copy come out (never one forgotten first).
@@ -741,12 +779,47 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
             Source::Stored(stored) => stored.paint.clone(),
             _ => None,
         };
+        // The view's filter: another than the allowance's ends it.
+        self.asking
+            .borrow_mut()
+            .follow(self.query.filter_sql(), self.query.built().index);
+        // Held for the press where it may be: a remote file's filtered
+        // view read from the file, not a sort's copy.
+        let held = match (self.query.built().index, self.query.copy_table()) {
+            (Some(index), None) if self.asking.borrow().asks() => Some(index.to_owned()),
+            _ => None,
+        };
+        let places = rows.clone();
         let (request, page) = self.query.load_page(rows, cx);
+        // Heard from now: the table may cancel it before it first runs.
+        if held.is_some() {
+            self.asking.borrow_mut().enter(request);
+        }
         let loaded = self.loaded.clone();
         let shade = self.shade.clone();
+        let admit = held.map(|index| {
+            let asking = self.asking.clone();
+            let runner = self.query.runner().clone();
+            let told = self.on_asking.clone().map(|listener| {
+                let (executor, app) = (cx.foreground_executor().clone(), cx.to_async());
+                move || {
+                    let (listener, app) = (listener.clone(), app.clone());
+                    // Never inside the table's update: on the next turn.
+                    executor
+                        .spawn(async move {
+                            app.update(|cx| listener(cx));
+                        })
+                        .detach();
+                }
+            });
+            admit(asking, runner, request, index, places, told)
+        });
         (
             request,
             Box::pin(async move {
+                if let Some(admit) = admit {
+                    admit.await;
+                }
                 let page = Rc::new(page.await?);
                 let mut loaded = loaded.borrow_mut();
                 // Pages the table has dropped go, here and at every start.
@@ -761,7 +834,11 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
     }
 
     fn cancel(&mut self, request: Self::Request, cx: &mut App) {
+        let let_go = self.asking.borrow_mut().cancel(request);
         self.query.cancel(request, cx);
+        if let_go && let Some(listener) = self.on_asking.clone() {
+            cx.defer(move |cx| listener(cx));
+        }
     }
 
     fn sort(
@@ -803,6 +880,43 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
     ) -> Option<(Self::Request, seiza_tall_table::FindLoad)> {
         self.query.find(query, cx)
     }
+}
+
+/// Waits until page read `request` of the view's places `rows` (index
+/// `index`'s) may read ([`ask::Asking::decide`]): its row groups counted
+/// first if they aren't, then held for the press if it would fetch past
+/// the line, `told` as it's held.
+async fn admit<R: Runner>(
+    asking: Rc<RefCell<ask::Asking<ViewRequest>>>,
+    runner: R,
+    request: ViewRequest,
+    index: String,
+    rows: Range<u64>,
+    told: Option<impl Fn()>,
+) {
+    loop {
+        let decision = asking.borrow_mut().decide(request, &index, rows.clone());
+        match decision {
+            ask::Decision::Read => break,
+            ask::Decision::Count(sql) => {
+                let (_, answer) = runner.query(&sql);
+                let kept = answer
+                    .await
+                    .ok()
+                    .and_then(|kept| ask::Kept::read(&kept).ok());
+                asking.borrow_mut().counted(&index, kept);
+            }
+            ask::Decision::Wait(slot) => slot.wait().await,
+            ask::Decision::Held(slot) => {
+                if let Some(told) = &told {
+                    told();
+                }
+                slot.wait().await;
+                break;
+            }
+        }
+    }
+    asking.borrow_mut().done(request);
 }
 
 /// The engine is gone (`crate::rows::Effect::Forgotten`): everything the
@@ -1417,6 +1531,9 @@ mod tests {
         held: Rc<RefCell<Vec<Held>>>,
         cancelled: Rc<RefCell<Vec<String>>>,
         index_rows: Rc<Cell<i64>>,
+        /// The index's kept rows by row group, as `table::ask::kept_sql`
+        /// asks them.
+        kept: Rc<RefCell<Vec<(i64, i64)>>>,
     }
 
     impl Fake {
@@ -1465,6 +1582,20 @@ mod tests {
             }
             let answer = if sql == seiza_duckdb::sql::MEMORY_SQL {
                 ints("bytes", vec![Some(10)])
+            } else if sql.contains(" AS g, count(*) AS n FROM") {
+                let kept = self.kept.borrow();
+                let column = |values: Vec<i64>| Arc::new(Int64Array::from(values)) as ArrayRef;
+                let batch = RecordBatch::try_from_iter(vec![
+                    ("g", column(kept.iter().map(|(g, _)| *g).collect())),
+                    ("n", column(kept.iter().map(|(_, n)| *n).collect())),
+                ])
+                .unwrap();
+                let mut out = Vec::new();
+                let mut writer = StreamWriter::try_new(&mut out, &batch.schema()).unwrap();
+                writer.write(&batch).unwrap();
+                writer.finish().unwrap();
+                drop(writer);
+                decode(out).unwrap()
             } else if sql.starts_with("CREATE TABLE") {
                 ints("Count", vec![Some(self.index_rows.get())])
             } else {
@@ -1747,6 +1878,7 @@ mod tests {
                     rows: 100,
                     bytes: Some(1 << 30),
                     remote,
+                    layout: None,
                 }),
             );
             let paging = |cx: &mut TestAppContext| {
@@ -1776,6 +1908,119 @@ mod tests {
             bench.land(Taking::EveryRow, &[], None, cx).unwrap();
             assert_eq!(paging(cx), unfiltered, "remote: {remote}");
         }
+    }
+
+    /// A remote file's filtered page that would fetch past the line waits
+    /// for the press, its rows' groups counted first, and a press reads it;
+    /// one under the line, or a sorted view's, reads at once
+    /// (`super::ask`).
+    #[gpui_kit::test]
+    fn a_remote_files_far_page_waits_for_the_press(cx: &mut TestAppContext) {
+        use super::{Allow, Parquet, ParquetFile};
+        use crate::fetch::{ChunkRow, Layout};
+        use seiza_tall_table::{PageLoad, TallTableDelegate as _};
+
+        // 30 row groups of 10 MB: two apart fetch past the line.
+        let chunks: Vec<ChunkRow> = (0..30u64)
+            .map(|group| ChunkRow {
+                group,
+                rows: 1_000,
+                path: "name".into(),
+                at: 4 + group * 10_000_000,
+                bytes: 10_000_000,
+            })
+            .collect();
+        let bench = bench_over(
+            cx,
+            Source::Parquet(Parquet {
+                file: ParquetFile::new("tycho/file-1.parquet"),
+                rows: 30_000,
+                bytes: Some(300_000_000),
+                remote: true,
+                layout: Some(Rc::new(Layout::from_chunks(&chunks, &["name"]))),
+            }),
+        );
+        // 10 rows kept in every third group.
+        *bench.fake.kept.borrow_mut() = (0..10).map(|n| (n * 3, 10)).collect();
+        bench.index(1, "mass > 1", 100, cx);
+        bench.land(Taking::Index(JobId(1)), &[], None, cx).unwrap();
+        let read = |rows: std::ops::Range<u64>, cx: &mut TestAppContext| -> PageLoad<_> {
+            bench
+                .table
+                .update(cx, |table, cx| table.delegate_mut().load_page(rows, cx).1)
+        };
+        let done = |load: PageLoad<_>, cx: &mut TestAppContext| {
+            let done = Rc::new(Cell::new(false));
+            let setting = done.clone();
+            cx.foreground_executor()
+                .spawn(async move {
+                    let _ = load.await;
+                    setting.set(true);
+                })
+                .detach();
+            cx.run_until_parked();
+            done
+        };
+        let slices = |bench: &Bench| {
+            bench
+                .fake
+                .sent
+                .borrow()
+                .iter()
+                .filter(|sql| sql.starts_with("SELECT __seiza_row FROM"))
+                .count()
+        };
+        // The table's first page (its 100 rows, in ten groups apart):
+        // held, its slice not read.
+        let asked = bench
+            .table
+            .read_with(cx, |table, _| table.delegate().asked())
+            .expect("asked");
+        assert_eq!((asked.first_row, asked.again), (0, false));
+        assert_eq!(slices(&bench), 0);
+        // "Scroll freely": it reads, and so does any page of the view.
+        assert!(
+            bench
+                .table
+                .read_with(cx, |table, _| table.delegate().allow(Allow::View))
+        );
+        cx.run_until_parked();
+        assert_eq!(slices(&bench), 1);
+        assert!(done(read(10..30, cx), cx).get());
+        assert_eq!(slices(&bench), 2);
+        // The kept rows were counted once.
+        let counted = |bench: &Bench| {
+            bench
+                .fake
+                .sent
+                .borrow()
+                .iter()
+                .filter(|sql| sql.contains(" AS g, count(*) AS n FROM"))
+                .count()
+        };
+        assert_eq!(counted(&bench), 1);
+        // Another filter, its 100 rows in one group: under the line, read
+        // at once, nothing asked.
+        *bench.fake.kept.borrow_mut() = vec![(4, 100)];
+        bench.index(2, "mass > 2", 100, cx);
+        bench.land(Taking::Index(JobId(2)), &[], None, cx).unwrap();
+        assert_eq!(counted(&bench), 2);
+        assert!(
+            bench
+                .table
+                .read_with(cx, |table, _| table.delegate().asked().is_none())
+        );
+        assert_eq!(slices(&bench), 3);
+        // Back to ten groups apart: the allowance went with the filter.
+        *bench.fake.kept.borrow_mut() = (0..10).map(|n| (n * 3, 10)).collect();
+        bench.index(3, "mass > 1", 100, cx);
+        bench.land(Taking::Index(JobId(3)), &[], None, cx).unwrap();
+        assert!(!done(read(10..30, cx), cx).get());
+        let asked = bench
+            .table
+            .read_with(cx, |table, _| table.delegate().asked());
+        assert_eq!(asked.map(|asked| asked.again), Some(false));
+        assert_eq!(slices(&bench), 3);
     }
 
     #[gpui_kit::test]

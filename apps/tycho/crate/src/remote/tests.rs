@@ -934,3 +934,34 @@ fn a_links_one_press_and_what_a_screen_reader_hears() {
     assert_eq!(view.so_far, format!("{} so far", view.status));
     assert_eq!(view.fragment, address.fragment());
 }
+
+#[test]
+fn the_ask_in_the_tables_place_says_the_screen_and_the_rest() {
+    use crate::table::ask::Asked;
+    let first = Asked {
+        again: false,
+        screen: 73_000_000,
+        rest: 964_000_000,
+        rest_rows: 3_726,
+        first_row: 0,
+    };
+    let said = rows_ask(&first, 3_726, "huggingface.co");
+    assert_eq!(
+        said.line,
+        "These rows are far apart in the file. This screen reads about 73 MB; all 3,726 rows about 964 MB from huggingface.co."
+    );
+    assert_eq!(said.screen, "This screen (about 73 MB)");
+    assert_eq!(said.view, "Scroll freely (up to about 964 MB)");
+    // Asked again: the rows not yet allowed, not the view's.
+    let again = Asked {
+        again: true,
+        screen: 38_000_000,
+        rest: 311_000_000,
+        rest_rows: 2_140,
+        first_row: 512,
+    };
+    assert_eq!(
+        rows_ask(&again, 3_726, "huggingface.co").line,
+        "The rows below are past what you allowed. The next screen reads about 38 MB; the rest of the 2,140 rows about 311 MB from huggingface.co."
+    );
+}

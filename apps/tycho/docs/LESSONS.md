@@ -1378,3 +1378,13 @@ Tycho records no measurements. Evidence under `PLAN.md`'s E2 and E3.
 - **A dense filter's row numbers don't fit in a script.** Rebuilding `class = MBA`'s index on x27 (37 M rows) in a JS array ran node out of heap; the replay keeps each index as a table in its native DuckDB and reads only the slice.
 
 Results: no results note (Tycho records no measurements); the replay is `just tycho figure-check`, its numbers in G4.a's evidence in `PLAN.md` and `docs/DECISIONS.md`, "Scope", 2026-12-12.
+
+## M28 part G, G4.b: the ask in the table's place built (2026-12-12)
+
+- **An index already says which row groups a page reads.** It holds its rows in the file's order, so counting its kept rows by row group once (a division where the groups are all one size) turns any page's places into its groups: the per-page query of row numbers the spec named was never needed.
+- **An allowance counted in bytes drawn down would have asked again after "Scroll freely".** Each page's figure ramps the read-ahead from its first step, so pages read apart add up past the whole view's figure; allowing row groups rather than an amount made "read again asks nothing" and "Scroll freely asks no more" fall out of one rule.
+- **A held read races the table's cancel before it ever runs.** The table spawns a page's load and may cancel it in the same turn, before its task's first poll; a hold that learns of a read only as it first decides misses that cancel and holds a page nobody wants, taking an in-flight place for good. Register the read as it's made. The code review found it, with a lost waiter on a count replaced by another index's.
+- **A DOM control that takes the press and then goes takes focus with it to `<body>`,** not to GPUI's hidden input: the table's keys stop until a click. Give focus back to the canvas's input on the press.
+- **`remote-cost`'s `screens` never meets the ask:** it opens a dropped file whose `registerFile` it points at its host, so the app reads a "local" file by range. What a remote file does through the page is `perf/remote.ts`'s to check.
+
+Results: no results note (Tycho records no measurements); the runs are G4.b's evidence in `PLAN.md`.

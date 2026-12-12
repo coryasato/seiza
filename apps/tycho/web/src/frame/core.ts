@@ -119,6 +119,9 @@ export interface App {
   /** The answer to a remote file's step asked before it fetches past the
    *  line (the notice's "Read 318 MB"): run, or stopped as its Stop does. */
   fetch_answer(read: boolean): void;
+  /** A press in the ask in the table's place: "Scroll freely" (`view`) or
+   *  "This screen". */
+  allow_rows(view: boolean): void;
   /** The profile's press on a column's stage asked before it fetches of
    *  a remote file. */
   profile_fetch(column: string): void;
@@ -866,6 +869,11 @@ export const exportCalls = {
  *  (`crate/src/workbench/remoting.rs`): its press reads, its × stops it. */
 export function fetchAnswer(read: boolean): void {
   call((app) => app.fetch_answer(read));
+}
+
+/** A press in the ask in the table's place (`rowsask.tsx`). */
+export function allowRows(view: boolean): void {
+  call((app) => app.allow_rows(view));
 }
 
 /** "Try now": a remote file's host that stopped answering, asked again

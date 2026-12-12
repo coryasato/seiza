@@ -470,3 +470,55 @@ impl Workbench {
         .detach();
     }
 }
+
+impl Workbench {
+    /// The ask in the shown table's place while one of its pages is held
+    /// for the press (`crate::table::ask`): under the rows on screen that
+    /// were read, in the place of those that weren't.
+    pub(super) fn rows_ask_view(&self, cx: &App) -> Option<crate::frame::RowsAskView> {
+        let Load::Open { table, .. } = &self.load else {
+            return None;
+        };
+        let host = self.remote.as_ref()?.address.host();
+        let table = table.read(cx);
+        let asked = table.delegate().asked()?;
+        let words = crate::remote::rows_ask(&asked, table.rows(), &host);
+        let visible = table.visible_rows();
+        let above = asked
+            .first_row
+            .clamp(visible.start, visible.end)
+            .saturating_sub(visible.start);
+        let row = cx
+            .try_global::<crate::table::Density>()
+            .copied()
+            .unwrap_or_default()
+            .row_px();
+        // As URL 16 and 19 draw it: 40 px under the header, or 16 under
+        // the last row read.
+        let gap = if above > 0 { 16.0 } else { 40.0 };
+        let top = row * (1 + above) as f32;
+        Some(crate::frame::RowsAskView {
+            line: words.line,
+            screen: words.screen,
+            view: words.view,
+            top,
+            at: top + gap,
+        })
+    }
+
+    /// A press in the ask in the table's place: the shown table's held
+    /// pages it covers are read.
+    pub fn allow_rows(&mut self, view: bool, cx: &mut Context<Self>) {
+        let Load::Open { table, .. } = &self.load else {
+            return;
+        };
+        let allow = if view {
+            crate::table::Allow::View
+        } else {
+            crate::table::Allow::Screen
+        };
+        if table.read(cx).delegate().allow(allow) {
+            cx.notify();
+        }
+    }
+}

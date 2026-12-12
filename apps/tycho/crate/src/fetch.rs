@@ -227,6 +227,21 @@ impl Layout {
         self.groups.len()
     }
 
+    /// Each row group's first row, in order.
+    pub fn firsts(&self) -> Vec<u64> {
+        self.groups.iter().map(|group| group.first).collect()
+    }
+
+    /// The rows of every row group but the last, where they are all the
+    /// same and the last holds no more: a row's group is its number
+    /// divided by them.
+    pub fn uniform_rows(&self) -> Option<u64> {
+        let (last, rest) = self.groups.split_last()?;
+        let rows = rest.first().map_or(last.rows, |group| group.rows);
+        (rows > 0 && rest.iter().all(|group| group.rows == rows) && last.rows <= rows)
+            .then_some(rows)
+    }
+
     /// What a step that reads `columns` (top-level names; each once,
     /// whatever its order) of every row fetches: the runs of their chunks
     /// that lie side by side (within a row group, or across one's end),

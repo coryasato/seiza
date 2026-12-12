@@ -1,6 +1,8 @@
 ---
 paths:
   - "apps/tycho/crate/src/table.rs"
+  - "apps/tycho/crate/src/table/**"
+  - "apps/tycho/web/src/frame/rowsask.tsx"
   - "apps/tycho/perf/sort-rows.ts"
 ---
 
@@ -10,6 +12,7 @@ paths:
 
 - **The table** is `components/tall-table/` (its rules in its `CLAUDE.md`, its scroll model and page cache in `src/CLAUDE.md`); its DuckDB source is `seiza-duckdb`'s `tall-table` feature.
 - **The source:** `Source::Parquet` or `Source::Csv`, read through the engine's view (`seiza_duckdb::view::ViewRows`: a filter as an index of row numbers, a sort as a sorted copy, both in `tycho_view`, which the lockdown attaches). A Parquet file over `table::SORT_LIMIT` draws no arrow; a CSV still loading is neither filtered nor sorted (`RowSource::busy`). A remote file's dragged thumb rests `REMOTE_DRAG_SETTLE` (250 ms) before its pages are read, unless `?drag_settle_ms=` says otherwise (`Parquet::remote`, `paging_for`). Pages are 1024 rows with prefetch, read with a `file_row_number` filter; a remote file's filtered view's are 256 rows with none, read by its rows' numbers (`Source::reads_by_rows`), the paging given at each land (`table::land`'s `replace_rows_with`, from `paging_for`; `docs/DECISIONS.md`, "Scope", 2026-12-12), so read a page's size from the table (`paging()`), never a constant. A row the table doesn't hold is read through the view too (`Rows::read`).
+- **A remote file's filtered page past 32 MB is held in `Rows`** (`crate/src/table/ask.rs`; `docs/DECISIONS.md`, "Scope", 2026-12-12, "The ask in the table's place, as built"): its read waits in `load_page`, unsent, until the ask's press (`Rows::allow`) or the table's cancel, the view's kept rows counted by row group once an index lands, the allowance the row groups allowed, kept by the filters' `WHERE`. The workbench draws the ask from `Rows::asked` (told through `on_asking`) and changes nothing of the rows' machine or the table's paging for it: keep it so.
 - **`Rows` keeps a weak reference to each page it hands the table,** so a row the table holds is read from its page (`Rows::loaded`): no copy, and nothing once the table drops it.
 - **A sort keeps the rows on screen while its copy builds** (`docs/DECISIONS.md`, "Scope", 2026-12-01). `Rows` keeps only what's built for it, by `rows::JobId` (`forget` does nothing the second time), and gives it to the table in one update, rows and sort together (`table::land`). `Rows` is generic over the engine's runner, so its tests drive it with a fake.
 - **The icons are embedded** (`icons`): the table loads a path at the call that sets it, so never a fetched asset. `type_name` is the one place a column's type is named for a badge. `settle` holds the table's settings for the menus and the popover; `publish` turns the table's events into marks and probes.

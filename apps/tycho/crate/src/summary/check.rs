@@ -308,6 +308,7 @@ fn cases(file: &str) -> (Vec<String>, Vec<Case>) {
         rows: ROWS,
         bytes: None,
         remote: false,
+        layout: None,
     });
 
     // A CSV's chunk tables: the file in three, by its rows' order.
