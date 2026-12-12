@@ -88,12 +88,15 @@ impl Workbench {
     }
 
     /// Whether what reads view `view`'s rows in view reads the file: a
-    /// sorted view's are its copy's, in DuckDB's memory.
+    /// sorted view's are its copy's, in DuckDB's memory, once the copy has
+    /// landed in the table's own view. The controller holds a sort from
+    /// its step, while it waits on its ask or its copy builds, and the
+    /// table reads the file meanwhile: never ask the controller.
     pub(super) fn reads_file_rows(&self, view: ViewId, cx: &App) -> bool {
         self.reads_file(view, cx)
             && self
                 .view_parts(view)
-                .is_some_and(|(_, controller)| controller.sort().is_none())
+                .is_some_and(|(table, _)| table.read(cx).delegate().view().built().copy.is_none())
     }
 
     /// Task `kind` of view `view`, sending `work`, on a remote file: what

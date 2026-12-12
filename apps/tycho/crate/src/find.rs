@@ -158,6 +158,26 @@ impl Finding {
         };
     }
 
+    /// The kept term's refusal checked again, `refused` being what the
+    /// shown view's source says now (a sort set or cleared, a filter's
+    /// rows landed, a recovery's rebuild change whether its rows are the
+    /// file's): true when it changed, so the table's highlight and the
+    /// notice follow. A term that becomes refused stops being stepped
+    /// through; one that becomes allowed is searched from the start.
+    pub fn recheck(&mut self, refused: Option<String>) -> bool {
+        if self.term.is_none() || refused == self.refused {
+            return false;
+        }
+        if refused.is_none() {
+            self.refusal_said = false;
+        }
+        self.refused = refused;
+        self.stepping = false;
+        self.landed = false;
+        self.said = None;
+        true
+    }
+
     /// A step went out.
     pub fn started(&mut self) {
         self.stepping = true;
@@ -464,6 +484,35 @@ mod tests {
         finding.set_term(Some("iss".into()));
         assert_eq!(finding.refused, None);
         assert_eq!(finding.facts(false).text.as_deref(), Some("Counting…"));
+    }
+
+    #[test]
+    fn a_kept_term_follows_the_views_source() {
+        let why = "Find reads every column of every row, 412 MB from h.";
+        let mut finding = Finding::default();
+        // No term: nothing to check again.
+        assert!(!finding.recheck(Some(why.into())));
+        assert_eq!(finding.refused, None);
+        // Typed under a sort (allowed), counted, a step landed.
+        finding.set_term(Some("ceres".into()));
+        finding.landed = true;
+        finding.said = Some(Said::NoMatch);
+        assert!(!finding.recheck(None));
+        // The sort cleared: the rows are the file's, and it's refused.
+        assert!(finding.recheck(Some(why.into())));
+        assert_eq!(finding.refused.as_deref(), Some(why));
+        assert!(!finding.landed);
+        assert_eq!(finding.said, None);
+        assert_eq!(finding.facts(false).text.as_deref(), Some(why));
+        finding.refusal_said = true;
+        // Checked again with nothing changed: the notice isn't said twice.
+        assert!(!finding.recheck(Some(why.into())));
+        assert!(finding.refusal_said);
+        // A sort set again: searched, and the bar counts.
+        assert!(finding.recheck(None));
+        assert!(!finding.refusal_said);
+        assert_eq!(finding.facts(false).text.as_deref(), Some("Counting…"));
+        assert_eq!(finding.term.as_deref(), Some("ceres"));
     }
 
     #[test]

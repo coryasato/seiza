@@ -4754,36 +4754,64 @@ impl Workbench {
             table.update(cx, |table, cx| table.set_find(shared, cx));
         }
         self.find.set_term(term);
-        // Said once in the notice as it starts to be refused (URL 11), and
-        // taken off once it isn't. A notice that waits on the visitor, or
-        // a host's, keeps its place: the bar says it meanwhile, and the
-        // next keystroke tries again.
         #[cfg(target_family = "wasm")]
-        {
-            let said = self
-                .notice
-                .as_ref()
-                .is_some_and(|notice| notice.about == About::Find);
-            let held = self
-                .notice
-                .as_ref()
-                .is_some_and(|notice| matches!(notice.about, About::Unanswered | About::Host));
-            match &refused {
-                Some(_) if said => {}
-                Some(why) => {
-                    let said = !held && self.say_host(why.clone(), true, About::Find);
-                    self.find.refusal_said = said;
-                }
-                None => {
-                    self.notice.take_if(|notice| notice.about == About::Find);
-                }
-            }
-            if said && refused.is_some() {
-                self.find.refusal_said = true;
-            }
-        }
+        self.tell_find_refusal(refused.as_ref());
         self.find.refused = refused;
         cx.notify();
+    }
+
+    /// Find's refusal said once in the notice as it starts to be refused
+    /// (URL 11), and taken off once it isn't. A notice that waits on the
+    /// visitor, or a host's, keeps its place: the bar says it meanwhile,
+    /// and the next keystroke or change of the view's source tries again.
+    #[cfg(target_family = "wasm")]
+    fn tell_find_refusal(&mut self, refused: Option<&String>) {
+        let said = self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.about == About::Find);
+        let held = self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| matches!(notice.about, About::Unanswered | About::Host));
+        match refused {
+            Some(_) if said => self.find.refusal_said = true,
+            Some(why) => {
+                let said = !held && self.say_host(why.clone(), true, About::Find);
+                self.find.refusal_said = said;
+            }
+            None => {
+                self.notice.take_if(|notice| notice.about == About::Find);
+            }
+        }
+    }
+
+    /// A kept term's refusal checked again against the shown view: whether
+    /// its rows are the file's changes under it (a sort set or cleared, a
+    /// filter's rows landed, a recovery's rebuild; a view switched clears
+    /// the term). A term that becomes refused clears the table's find and
+    /// is said as a typed one is; one that becomes allowed is searched.
+    /// Run before the frame is published and before each step, so neither
+    /// the counts nor a step read a remote file past the line.
+    #[cfg(target_family = "wasm")]
+    fn recheck_find(&mut self, cx: &mut Context<Self>) {
+        if self.find.term.is_none() {
+            return;
+        }
+        let refused = self.find_refusal(cx);
+        if !self.find.recheck(refused.clone()) {
+            return;
+        }
+        if let Load::Open { table, .. } = &self.load {
+            let shared = self
+                .find
+                .term
+                .clone()
+                .filter(|_| refused.is_none())
+                .map(SharedString::from);
+            table.update(cx, |table, cx| table.set_find(shared, cx));
+        }
+        self.tell_find_refusal(refused.as_ref());
     }
 
     /// Why find isn't run on the shown view: one whose rows are read from a
@@ -4803,6 +4831,16 @@ impl Workbench {
     /// Find's Enter (`backward`: Shift+Enter) and its buttons: the next or
     /// the previous match, its cell selected; focus stays in the bar.
     pub fn find_step(&mut self, backward: bool, cx: &mut Context<Self>) {
+        // A term refused since it was typed steps nowhere: the table's
+        // find is cleared here if the render hasn't yet.
+        #[cfg(target_family = "wasm")]
+        {
+            self.recheck_find(cx);
+            if self.find.refused.is_some() {
+                cx.notify();
+                return;
+            }
+        }
         if let Load::Open { table, .. } = &self.load {
             table.update(cx, |table, cx| {
                 if backward {
@@ -4970,6 +5008,7 @@ impl Render for Workbench {
         {
             self.mark_summary_shown(cx);
             self.mark_csv_shown();
+            self.recheck_find(cx);
         }
         self.publish(window, cx);
         self.publish_view();

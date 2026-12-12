@@ -80,7 +80,11 @@
 //   refused in its words in the bar; find refused in the bar's line and,
 //   from the toolbar, in the notice; the profile's ask in
 //   its panel while a small column's reads; the readout's ask, its press
-//   reading the column.
+//   reading the column; and on x3 (past find's line, under the sort's),
+//   find kept while the view's source changes: typed, refused; a sort
+//   asked and not pressed, then building, still refused, nothing
+//   searched; its copy in, searched; the sort cleared from the bar,
+//   refused in the notice, the table's find cleared, nothing searched.
 //
 // Usage: node apps/tycho/perf/remote.ts [url] [--browsers chromium,firefox,webkit]
 //        [--only switch,paste,…] [--phone] [--port n]
@@ -1087,6 +1091,58 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.locator('[data-readout-fetch]').click();
       const sum = await page.waitForSelector('[data-readout] [data-figure=Sum]', { timeout: 5 * TIMEOUT }).then((e) => e.innerText()).catch(() => null);
       say('…its press reads the column', !!sum && bytesAsked() - was > 20e6 && (await page.locator('[data-readout-ask]').count()) === 0, { sum, fetched: bytesAsked() - was });
+      // Find kept while the view's source changes, on x3 (past find's
+      // line, under the sort's): typed, refused; a sort asked and not yet
+      // pressed, then pressed and building, still refused, nothing
+      // searched; its copy in, searched; the sort cleared, refused again.
+      await go(page, BENCH);
+      await openRemote(page, 'x3.parquet');
+      const findSql = /contains\(lower\(CAST\(/;
+      const sentSince = (from: number) => page.evaluate(
+        ([from, pattern]) => ((globalThis as unknown as { __checkQueries?: [number, string][] }).__checkQueries ?? []).slice(from as number).map(([, q]) => q).filter((q) => new RegExp(pattern as string).test(q)),
+        [from, findSql.source] as const,
+      );
+      const sentCount = () => page.evaluate(() => ((globalThis as unknown as { __checkQueries?: unknown[] }).__checkQueries ?? []).length);
+      const tableTerm = () => page.evaluate(() => ((globalThis as unknown as CheckGlobal).__tychoTable as unknown as { find?: { term?: string | null } } | undefined)?.find?.term ?? null);
+      const refusal = (t: string | null | undefined) => !!t?.startsWith('Find reads every column of every row');
+      await page.locator('#toolbar [data-tool=find]').click();
+      await page.locator('#find input').fill('ceres');
+      const typed = await until('find refused as typed', () => notice(page), refusal, 15_000).catch(() => notice(page));
+      say('find typed on x3: refused in the notice', refusal(typed), typed);
+      const beforeSort = await sentCount();
+      // From the bar: find's bar stays open.
+      await command(page, 'sort e asc');
+      // The sort reads the whole file, past the line: asked first.
+      const sortAsk = await page.waitForSelector('[data-fetch]', { timeout: 15_000 }).then(() => true, () => false);
+      await page.waitForTimeout(2000);
+      const whileAsked = await sentSince(beforeSort);
+      say('…a sort asked, not pressed: still refused, nothing searched', sortAsk && whileAsked.length === 0 && (await tableTerm()) === null, { sortAsk, searched: whileAsked.map((q) => q.slice(0, 120)), term: await tableTerm() });
+      await page.locator('[data-fetch]').click();
+      // While its copy builds the table reads the file: polled until it's in.
+      const highlightedWhileBuilding: string[] = [];
+      await until('the sort built', async () => {
+        const s = await page.evaluate(() => {
+          const g = globalThis as unknown as CheckGlobal;
+          const table = g.__tychoTable as unknown as { sort?: unknown; find?: { term?: string | null } } | undefined;
+          return { building: (g.__tychoViews?.tasks.length ?? 1) > 0, sorted: !!table?.sort, term: table?.find?.term ?? null };
+        });
+        if (s.building && !s.sorted && s.term) highlightedWhileBuilding.push(s.term);
+        return !s.building && s.sorted;
+      }, (v) => v, 5 * TIMEOUT);
+      say('…its copy building: still refused', highlightedWhileBuilding.length === 0, { highlightedWhileBuilding: highlightedWhileBuilding.length });
+      const counted = await until('find counted under the sort', () => page.locator('#find').innerText(), (t) => /\d+ match|No matches/.test(t), 30_000).catch(() => page.locator('#find').innerText());
+      say('…its copy in: searched', /\d+ match|No matches/.test(counted) && !refusal(await notice(page)) && (await tableTerm()) === 'ceres', { counted, notice: await notice(page) });
+      const sentFrom = await sentCount();
+      // From the bar: while find is open the sort's chip has no ×.
+      await command(page, 'clear sort');
+      const kept = await page.locator('#find input').inputValue().catch(() => null);
+      const refusedNow = await until('find refused at the sort cleared', () => notice(page), refusal, 15_000).catch(() => notice(page));
+      await page.locator('#find input').press('Enter');
+      await page.waitForTimeout(3000);
+      const searched = await sentSince(sentFrom);
+      const highlighted = await tableTerm();
+      say('…the sort cleared: refused in the notice, nothing searched', refusal(refusedNow) && searched.length === 0 && highlighted === null && kept === 'ceres', { kept, notice: refusedNow, searched: searched.map((q) => q.slice(0, 120)), highlighted });
+      await page.keyboard.press('Escape');
     },
   },
 };
