@@ -1,0 +1,363 @@
+//! What a read of a remote Parquet file fetches, as one function for every
+//! figure Tycho says of it: a step's ask, a page's, the view's, and a
+//! running task's whole (`docs/DECISIONS.md`, "Scope", 2026-12-11, "A
+//! figure Tycho says counts what DuckDB-Wasm's read-ahead fetches…"). The
+//! status bar's count is the file's read counter, what was fetched, never
+//! this.
+//!
+//! It reads the file's footer by row group and column chunk ([`Layout`],
+//! [`layout_sql`]) and models DuckDB-Wasm 1.32.0's read-ahead
+//! (`engines/duckdb/CLAUDE.md`, "Every page read costs at least ~1.39 MB"
+//! and "A query over a URL's file reads each column it names whole"):
+//!
+//! - **A run** of bytes read in one go (a row group's chunks that lie side
+//!   by side, or row groups whose gap is under [`WINDOW`]) costs what the
+//!   read-ahead's steps reach to cover it ([`ramp`]): 16 KiB, 64 KiB, 256
+//!   KiB, 1 MiB, 4 MiB, then 16 MiB at a time. A lone 1.09 MB row group,
+//!   1,392,640 bytes: the measured "at least 1.39 MB".
+//! - **A whole-column step** reads its columns' chunks in every row group,
+//!   each run at least [`CHUNK_FLOOR`], and [`STEP_START`] more. Measured
+//!   through the bridge on the 1 GB file and its ×3 (`perf/remote-cost.ts`,
+//!   2026-12-10): `H` alone 116.5 MB and 16.2 MB, this 117.1 and 16.8;
+//!   `class` (4 KB chunks) 49.8 MB and 9.0, this 49.3 and 9.2. A step of
+//!   several queries counts each ([`crate::remote::figure`]): a pivot's
+//!   values read, then its build.
+//! - **A page** reads every column of the row groups that hold its rows
+//!   ([`Layout::rows`]), every column until the tall table reads only the
+//!   shown ones (its `PLAN.md`, "Reading the shown columns only"): a
+//!   filtered page's figure within ×0.88 to ×1.37 of what was fetched.
+//!
+//! Each is checked against every case `remote-cost --only filtered`
+//! measured, and the 2026-12-10 steps, by `just tycho figure-check`
+//! (`data/figure-check.ts`, this module's `check`): the bytes fetched
+//! within the figure plus [`WINDOW`] a query. The steps and the floors are
+//! DuckDB-Wasm's internals: run it again at a bump
+//! (`.claude/rules/toolchain.md`).
+
+use seiza_duckdb::arrow::{QueryResult, Value};
+use seiza_duckdb::sql::{column, string_literal};
+
+/// The read-ahead's last step, and the largest gap between two row groups
+/// a read of both fetches across (rows by list read the gaps between near
+/// groups); also what a query may fetch past its figure, which the checks
+/// allow.
+pub const WINDOW: u64 = 16 << 20;
+
+/// The read-ahead's steps, as a sequential read grows: past the last, it
+/// takes [`WINDOW`] at a time.
+const STEPS: [u64; 5] = [16 << 10, 64 << 10, 256 << 10, 1 << 20, 4 << 20];
+
+/// The least a column chunk read alone fetches: two of the first step
+/// (its dictionary and its data, each read apart), from the measured
+/// whole-column steps (`class`, 4 KB a chunk: 33 to 35 KiB a row group).
+pub const CHUNK_FLOOR: u64 = 32 << 10;
+
+/// What a whole-column step fetches past its chunks, once a query: 3.5 to
+/// 4.4 MiB measured on the 1 GB file and its ×3 alike.
+pub const STEP_START: u64 = 4 << 20;
+
+/// What a sequential read of `bytes` fetches: the read-ahead's steps
+/// added up until they cover it.
+pub fn ramp(bytes: u64) -> u64 {
+    if bytes == 0 {
+        return 0;
+    }
+    let mut fetched = 0;
+    for step in STEPS {
+        fetched += step;
+        if fetched >= bytes {
+            return fetched;
+        }
+    }
+    fetched + (bytes - fetched).div_ceil(WINDOW) * WINDOW
+}
+
+/// The footer of Parquet file `name`, a row a column chunk in file order:
+/// its row group, the group's rows, its path, where it starts, and its
+/// compressed bytes. Read by [`Layout::read`]; the footer is held by
+/// DuckDB once the file's open, so this asks the host nothing.
+pub fn layout_sql(name: &str) -> String {
+    format!(
+        "SELECT row_group_id AS g, row_group_num_rows AS n, path_in_schema AS path, \
+         coalesce(nullif(dictionary_page_offset, 0), data_page_offset) AS start, \
+         total_compressed_size AS bytes \
+         FROM parquet_metadata({}) ORDER BY g, start",
+        string_literal(name)
+    )
+}
+
+/// A row of [`layout_sql`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+pub struct ChunkRow {
+    pub group: u64,
+    pub rows: u64,
+    pub path: String,
+    pub at: u64,
+    pub bytes: u64,
+}
+
+/// A column chunk: the top-level column it's of (by place in the file's
+/// columns, none for a path that names none), where it starts, its bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Chunk {
+    column: Option<usize>,
+    at: u64,
+    bytes: u64,
+}
+
+/// A row group: its first row, its rows, its chunks in file order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Group {
+    first: u64,
+    rows: u64,
+    chunks: Vec<Chunk>,
+}
+
+impl Group {
+    fn start(&self) -> u64 {
+        self.chunks.first().map_or(0, |chunk| chunk.at)
+    }
+
+    fn end(&self) -> u64 {
+        self.chunks
+            .iter()
+            .map(|chunk| chunk.at + chunk.bytes)
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn bytes(&self) -> u64 {
+        self.chunks.iter().map(|chunk| chunk.bytes).sum()
+    }
+}
+
+/// A Parquet file's row groups and their column chunks, as its footer
+/// says ([`layout_sql`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Layout {
+    groups: Vec<Group>,
+    /// The file's top-level columns, as given.
+    names: Vec<String>,
+    /// Where its last chunk ends: no read fetches past it.
+    end: u64,
+}
+
+impl Layout {
+    /// [`layout_sql`]'s answer, its chunks owned by the file's top-level
+    /// columns `names` (a nested column's leaves by its name, as
+    /// [`crate::export::owner`] reads a path).
+    pub fn read(result: &QueryResult, names: &[&str]) -> Result<Self, String> {
+        let at = |name: &str| column(result, name);
+        let (g, n, path, start, bytes) =
+            (at("g")?, at("n")?, at("path")?, at("start")?, at("bytes")?);
+        let number = |row: usize, at: usize| match result.value(row, at) {
+            Some(Value::Int(n)) => u64::try_from(n).unwrap_or(0),
+            Some(Value::UInt(n)) => n,
+            _ => 0,
+        };
+        let chunks = (0..result.num_rows())
+            .map(|row| match result.value(row, path) {
+                Some(Value::Str(path)) => Ok(ChunkRow {
+                    group: number(row, g),
+                    rows: number(row, n),
+                    path: path.to_owned(),
+                    at: number(row, start),
+                    bytes: number(row, bytes),
+                }),
+                _ => Err("a column chunk with no path".to_owned()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::from_chunks(&chunks, names))
+    }
+
+    /// [`layout_sql`]'s rows, read: each chunk's row group, the group's
+    /// rows, its path, where it starts, and its bytes.
+    pub fn from_chunks(chunks: &[ChunkRow], names: &[&str]) -> Self {
+        let mut groups: Vec<(u64, Group)> = Vec::new();
+        for row in chunks {
+            let chunk = Chunk {
+                column: crate::export::owner(&row.path, names)
+                    .and_then(|name| names.iter().position(|n| *n == name)),
+                at: row.at,
+                bytes: row.bytes,
+            };
+            match groups.last_mut() {
+                Some((last, group)) if *last == row.group => group.chunks.push(chunk),
+                _ => groups.push((
+                    row.group,
+                    Group {
+                        first: 0,
+                        rows: row.rows,
+                        chunks: vec![chunk],
+                    },
+                )),
+            }
+        }
+        Self::of(groups.into_iter().map(|(_, group)| group).collect(), names)
+    }
+
+    fn of(mut groups: Vec<Group>, names: &[&str]) -> Self {
+        let mut first = 0;
+        for group in &mut groups {
+            group.first = first;
+            first += group.rows;
+            group.chunks.sort_by_key(|chunk| chunk.at);
+        }
+        let end = groups.iter().map(Group::end).max().unwrap_or(0);
+        Self {
+            groups,
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            end,
+        }
+    }
+
+    /// What a run from `start` to `end` fetches: its [`ramp`], at least
+    /// `floor`, and never past the file's last chunk (a step rounds up to
+    /// a window the file may not have).
+    fn run(&self, start: u64, end: u64, floor: u64) -> u64 {
+        ramp(end - start)
+            .max(floor)
+            .min(self.end.saturating_sub(start))
+            .max(end - start)
+    }
+
+    /// Its row groups.
+    pub fn row_groups(&self) -> usize {
+        self.groups.len()
+    }
+
+    /// What a step that reads `columns` (top-level names; each once,
+    /// whatever its order) of every row fetches: the runs of their chunks
+    /// that lie side by side (within a row group, or across one's end),
+    /// each [`ramp`]ed and at least [`CHUNK_FLOOR`], and [`STEP_START`]
+    /// once. A name the file
+    /// doesn't have reads nothing; none at all, nothing.
+    pub fn columns(&self, columns: &[&str]) -> u64 {
+        let wanted: Vec<usize> = columns
+            .iter()
+            .filter_map(|name| self.names.iter().position(|n| n == name))
+            .collect();
+        if wanted.is_empty() {
+            return 0;
+        }
+        // In file order: a run goes on across a row group's end where the
+        // next chunk read starts where it stopped (every column read: the
+        // whole file, one sequential read).
+        let mut fetched = STEP_START;
+        let mut run: Option<(u64, u64)> = None;
+        for chunk in self.groups.iter().flat_map(|group| &group.chunks) {
+            let read = chunk.column.is_some_and(|column| wanted.contains(&column));
+            match (&mut run, read) {
+                (Some((_, end)), true) if *end == chunk.at => *end = chunk.at + chunk.bytes,
+                (_, true) => {
+                    if let Some((start, end)) = run {
+                        fetched += self.run(start, end, CHUNK_FLOOR);
+                    }
+                    run = Some((chunk.at, chunk.at + chunk.bytes));
+                }
+                (_, false) => {
+                    if let Some((start, end)) = run.take() {
+                        fetched += self.run(start, end, CHUNK_FLOOR);
+                    }
+                }
+            }
+        }
+        if let Some((start, end)) = run {
+            fetched += self.run(start, end, CHUNK_FLOOR);
+        }
+        fetched
+    }
+
+    /// The row groups holding rows `rows` (ascending), each once, in
+    /// order.
+    pub fn groups_of(&self, rows: &[u64]) -> Vec<usize> {
+        let mut held: Vec<usize> = Vec::new();
+        let mut at = 0;
+        for &row in rows {
+            while at < self.groups.len() && self.groups[at].first + self.groups[at].rows <= row {
+                at += 1;
+            }
+            if at == self.groups.len() {
+                break;
+            }
+            if held.last() != Some(&at) {
+                held.push(at);
+            }
+        }
+        held
+    }
+
+    /// What a read of rows `rows` (ascending, every column) fetches: the
+    /// row groups that hold them ([`Layout::groups`]).
+    pub fn rows(&self, rows: &[u64]) -> u64 {
+        self.groups(&self.groups_of(rows))
+    }
+
+    /// What a read of every column of row groups `groups` (ascending, by
+    /// place) fetches: groups whose gap is under [`WINDOW`] read as one run
+    /// with the gap, each run [`ramp`]ed.
+    pub fn groups(&self, groups: &[usize]) -> u64 {
+        let mut fetched = 0;
+        let mut run: Option<(u64, u64)> = None;
+        for group in groups.iter().filter_map(|&at| self.groups.get(at)) {
+            let (start, end) = (group.start(), group.end());
+            match &mut run {
+                Some((_, last)) if start.saturating_sub(*last) < WINDOW => *last = end.max(*last),
+                _ => {
+                    if let Some((first, last)) = run {
+                        fetched += self.run(first, last, 0);
+                    }
+                    run = Some((start, end));
+                }
+            }
+        }
+        if let Some((first, last)) = run {
+            fetched += self.run(first, last, 0);
+        }
+        fetched
+    }
+
+    /// What a read of rows `rows` (a range, every column) fetches: every
+    /// row group between its first row's and its last's, as one run.
+    pub fn range(&self, rows: std::ops::Range<u64>) -> u64 {
+        if rows.is_empty() {
+            return 0;
+        }
+        let ends = self.groups_of(&[rows.start, rows.end - 1]);
+        match (ends.first(), ends.last()) {
+            (Some(&first), Some(&last)) => {
+                let groups: Vec<usize> = (first..=last).collect();
+                self.groups(&groups)
+            }
+            _ => 0,
+        }
+    }
+
+    /// The footer's own compressed bytes of `columns`, every row group,
+    /// as [`crate::export::Footer`] reads them: what an export of the
+    /// file's rows writes, never what a read fetches.
+    pub fn compressed(&self, columns: &[&str]) -> u64 {
+        self.groups
+            .iter()
+            .flat_map(|group| &group.chunks)
+            .filter(|chunk| {
+                chunk
+                    .column
+                    .is_some_and(|column| columns.contains(&self.names[column].as_str()))
+            })
+            .map(|chunk| chunk.bytes)
+            .sum()
+    }
+
+    /// Every row group's bytes, in order: a check's.
+    pub fn group_bytes(&self) -> Vec<u64> {
+        self.groups.iter().map(Group::bytes).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+pub mod check;

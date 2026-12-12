@@ -83,11 +83,12 @@ pub struct Opened {
     pub counter: Option<seiza_duckdb::ReadCounter>,
     /// A URL's size and facts, as registering it read them.
     pub remote: Option<(u64, seiza_duckdb::RemoteFacts)>,
-    /// A URL's columns' compressed bytes, from the footer DuckDB holds
-    /// (`crate::export::footer_sql`): what a step that reads them fetches
-    /// (`crate::remote::ask`). None for a file from the device, or where
-    /// the read failed (each step's figure is then the file's size).
-    pub footer: Option<crate::export::Footer>,
+    /// A URL's row groups and column chunks, from the footer DuckDB holds
+    /// (`crate::fetch::layout_sql`): what a step or a page fetches
+    /// (`crate::fetch`, `crate::remote::ask`). None for a file from the
+    /// device, or where the read failed (each step's figure is then the
+    /// file's size).
+    pub footer: Option<crate::fetch::Layout>,
 }
 
 /// Why [`open`] didn't open the file.
@@ -152,11 +153,12 @@ pub async fn open(
         // The footer is held already: this asks the host nothing.
         let footer = match remote {
             Some(_) => {
-                let (id, read) = engine.query(&crate::export::footer_sql(name));
+                let (id, read) = engine.query(&crate::fetch::layout_sql(name));
                 sent(id);
+                let names: Vec<&str> = summary.columns.iter().map(|c| c.name.as_str()).collect();
                 read.await
                     .ok()
-                    .and_then(|read| crate::export::Footer::read(&read).ok())
+                    .and_then(|read| crate::fetch::Layout::read(&read, &names).ok())
             }
             None => None,
         };

@@ -374,19 +374,6 @@ impl Footer {
     /// that column's, and a leaf is the longest name it starts with, so a
     /// column named `a, b` or `a.b` is never counted under `a`.
     pub fn parquet_bytes(&self, kept: &[&str], names: &[&str], rows: u64, source_rows: u64) -> u64 {
-        fn owner<'a>(path: &'a str, names: &[&'a str]) -> Option<&'a str> {
-            if names.contains(&path) {
-                return Some(path);
-            }
-            names
-                .iter()
-                .copied()
-                .filter(|name| {
-                    path.strip_prefix(name)
-                        .is_some_and(|rest| rest.starts_with(", "))
-                })
-                .max_by_key(|name| name.len())
-        }
         let bytes: u64 = self
             .0
             .iter()
@@ -398,6 +385,24 @@ impl Footer {
         }
         (bytes as f64 * rows as f64 / source_rows as f64).round() as u64
     }
+}
+
+/// The top-level column of `names` a footer's `path` is of: a path that is
+/// itself a column's name is that column's, and a leaf is the longest name
+/// it starts with before `, ` (`a, b` under `a`), so a column named `a, b`
+/// or `a.b` is never counted under `a`.
+pub fn owner<'a>(path: &'a str, names: &[&'a str]) -> Option<&'a str> {
+    if names.contains(&path) {
+        return Some(path);
+    }
+    names
+        .iter()
+        .copied()
+        .filter(|name| {
+            path.strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(", "))
+        })
+        .max_by_key(|name| name.len())
 }
 
 /// An export's estimated size, before its write.

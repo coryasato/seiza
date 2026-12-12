@@ -56,23 +56,21 @@ pub(super) struct HeldQuestion {
 }
 
 impl Workbench {
-    /// What a step that reads `reads` (the whole file: `None`) of the
-    /// remote file open would fetch: its ask past the line, and its figure
-    /// either way. None with no remote file open.
-    fn remote_figure(&self, step: Step, reads: Option<&[&str]>) -> Option<(u64, Option<Asks>)> {
+    /// What a step whose `queries` each read those columns of every row
+    /// (the whole file: `None`) of the remote file open would fetch: its
+    /// ask past the line, and its figure either way. None with no remote
+    /// file open.
+    fn remote_figure(
+        &self,
+        step: Step,
+        queries: Option<&[&[&str]]>,
+    ) -> Option<(u64, Option<Asks>)> {
         let remote = self.remote.as_ref()?;
         let (size, _) = remote.facts.as_ref()?;
-        let Load::Open { summary, .. } = &self.load else {
-            return None;
-        };
-        let names: Vec<&str> = summary
-            .columns
-            .iter()
-            .map(|column| column.name.as_str())
-            .collect();
         let host = remote.address.host();
-        let bytes = crate::remote::figure(reads, remote.footer.as_ref(), &names, *size);
-        let asks = crate::remote::ask(step, reads, remote.footer.as_ref(), &names, *size, &host);
+        let layout = remote.footer.as_ref();
+        let bytes = crate::remote::figure(queries, layout, *size);
+        let asks = crate::remote::ask(step, queries, layout, *size, &host);
         Some((bytes, asks))
     }
 
@@ -128,28 +126,35 @@ impl Workbench {
                 reads.extend(owned(filters.columns()));
             }
         };
-        let (step, reads): (Step, Option<Vec<String>>) = match (kind, work) {
+        // Each query's columns: a pivot reads its keys and spread for
+        // its values first (`Grouping::across_values_sql`), then every
+        // column again as it builds.
+        let (step, reads): (Step, Option<Vec<Vec<String>>>) = match (kind, work) {
             (Kind::Sort, _) if self.reads_file(view, cx) => (Step::Sort, None),
             (Kind::Filter, _) if self.reads_file(view, cx) => {
                 let mut reads = owned(controller.filters().columns());
                 condition(&mut reads);
-                (Step::Filter, Some(reads))
+                (Step::Filter, Some(vec![reads]))
             }
             (Kind::AllRows, _) => {
                 let mut reads = Vec::new();
                 condition(&mut reads);
-                (Step::Filter, Some(reads))
+                (Step::Filter, Some(vec![reads]))
             }
             (Kind::Group, Work::Group { grouping, .. })
             | (Kind::Duplicates, Work::Duplicates { grouping, .. }) => {
                 let mut reads = owned(grouping.reads());
                 reads.extend(owned(grouping.filters.columns()));
-                let step = if grouping.across.is_some() {
-                    Step::Pivot
-                } else {
-                    Step::Grouping
-                };
-                (step, Some(reads))
+                match &grouping.across {
+                    Some(across) => {
+                        let mut values: Vec<String> =
+                            grouping.keys.iter().map(|key| key.column.clone()).collect();
+                        values.push(across.column.clone());
+                        values.extend(owned(grouping.filters.columns()));
+                        (Step::Pivot, Some(vec![values, reads]))
+                    }
+                    None => (Step::Grouping, Some(vec![reads])),
+                }
             }
             (Kind::Totals, _) => {
                 let Some(Of::Grouping(grouping)) = controller.of() else {
@@ -157,7 +162,7 @@ impl Workbench {
                 };
                 let mut reads = owned(grouping.reads());
                 reads.extend(owned(grouping.filters.columns()));
-                (Step::Totals, Some(reads))
+                (Step::Totals, Some(vec![reads]))
             }
             // A sorted view's rows are its copy's, in DuckDB's memory.
             (Kind::Export, _) if self.reads_file(view, cx) && controller.sort().is_none() => {
@@ -166,14 +171,20 @@ impl Workbench {
                     .iter()
                     .map(|column| column.name.clone())
                     .collect();
-                (Step::Export, Some(reads))
+                (Step::Export, Some(vec![reads]))
             }
             _ => return None,
         };
-        let reads: Option<Vec<&str>> = reads
+        let reads: Option<Vec<Vec<&str>>> = reads.as_ref().map(|queries| {
+            queries
+                .iter()
+                .map(|query| query.iter().map(String::as_str).collect())
+                .collect()
+        });
+        let queries: Option<Vec<&[&str]>> = reads
             .as_ref()
-            .map(|reads| reads.iter().map(String::as_str).collect());
-        let (bytes, asks) = self.remote_figure(step, reads.as_deref())?;
+            .map(|queries| queries.iter().map(Vec::as_slice).collect());
+        let (bytes, asks) = self.remote_figure(step, queries.as_deref())?;
         Some((bytes, asks.filter(|_| !covered)))
     }
 
@@ -205,7 +216,7 @@ impl Workbench {
         };
         let mut reads = vec![column.as_str()];
         reads.extend(view.filters().columns());
-        let Some((_, Some(asks))) = self.remote_figure(Step::Summary, Some(&reads)) else {
+        let Some((_, Some(asks))) = self.remote_figure(Step::Summary, Some(&[&reads])) else {
             return false;
         };
         // "This summary" is the readout's: a question is "This question".
@@ -337,10 +348,9 @@ impl Workbench {
         if !self.reads_file_rows(current, cx) {
             return None;
         }
-        let Load::Open { summary, view, .. } = &self.load else {
+        let Load::Open { view, .. } = &self.load else {
             return None;
         };
-        let names: Vec<String> = summary.columns.iter().map(|c| c.name.clone()).collect();
         let filters: Vec<String> = view
             .filters()
             .columns()
@@ -356,8 +366,7 @@ impl Workbench {
             };
             let mut reads = vec![column];
             reads.extend(filters.iter().map(String::as_str));
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            crate::remote::ask(step, Some(&reads), footer.as_ref(), &names, size, &host)
+            crate::remote::ask(step, Some(&[&reads]), footer.as_ref(), size, &host)
         }))
     }
 
@@ -394,7 +403,7 @@ impl Workbench {
             .filter_map(|&index| columns.get(index).map(|column| column.name.as_str()))
             .collect();
         reads.extend(controller.filters().columns());
-        self.remote_figure(Step::Summary, Some(&reads))?.1
+        self.remote_figure(Step::Summary, Some(&[&reads]))?.1
     }
 
     /// The readout's press on view `view`'s whole column's summary, asked

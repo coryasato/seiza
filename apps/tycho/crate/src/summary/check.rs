@@ -785,7 +785,7 @@ fn print_summary_setup() {
             })
             .collect();
         let bounds = match &case.rows {
-            RangeRows::Filtered(range) => Some(range.bounds_sql().to_owned()),
+            RangeRows::Filtered(range) => Some(range.slice_sql().to_owned()),
             RangeRows::Ready(_) => None,
         };
         println!(

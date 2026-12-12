@@ -254,8 +254,10 @@ struct RemoteFile {
     address: crate::remote::Address,
     /// Its size and `Last-Modified` at the open, once registered.
     facts: Option<(u64, Option<String>)>,
-    /// Its columns' compressed bytes, once open (`crate::dataset::Opened`).
-    footer: Option<crate::export::Footer>,
+    /// Its row groups and column chunks, once open
+    /// (`crate::dataset::Opened`): what every figure said of it reckons
+    /// from (`crate::fetch`).
+    footer: Option<crate::fetch::Layout>,
 }
 
 /// `source` for an open of its own: a URL's with a way to give it up (a

@@ -277,6 +277,30 @@ impl RowSource for Source {
         }
     }
 
+    /// A remote file's filtered slice is read by its rows: one range
+    /// between its first and last row fetches every row group between
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-11, "A filtered view's page
+    /// on a remote file…"). A local file keeps the range, read off no
+    /// network.
+    fn reads_by_rows(&self) -> bool {
+        matches!(self, Self::Parquet(parquet) if parquet.remote)
+    }
+
+    fn listed_sql(&self, rows: &[u64]) -> String {
+        match self {
+            Self::Parquet(parquet) => parquet.file.listed_sql(rows),
+            // Never asked (only a remote file reads by rows): the range.
+            Self::Csv(chunks) => match (rows.first(), rows.last()) {
+                (Some(&first), Some(&last)) => chunks.numbered_sql(Some(first..last + 1)),
+                _ => chunks.numbered_sql(Some(0..0)),
+            },
+            Self::Stored(stored) => match (rows.first(), rows.last()) {
+                (Some(&first), Some(&last)) => stored.numbered_sql(Some(first..last + 1)),
+                _ => stored.numbered_sql(Some(0..0)),
+            },
+        }
+    }
+
     fn busy(&self) -> Option<String> {
         match self {
             Self::Csv(chunks) if chunks.loading() => Some(LOADING.into()),
@@ -797,10 +821,19 @@ pub fn lose<R: Runner>(
     table.replace_rows(0, seiza_tall_table::ViewAt::Top, cx);
 }
 
+/// The paging `table`'s view takes now ([`paging_for`]), its source's and
+/// its filter's: what every call that gives the table new rows under a
+/// new filter gives with them (`replace_rows_with`).
+pub fn view_paging<R: Runner>(table: &TallTableState<Rows<R>>) -> seiza_tall_table::Paging {
+    let view = table.delegate().view();
+    paging_for(view.query().reads_by_rows(), view.filtered())
+}
+
 /// The table takes its rows from `from`, in the order `keys`, in one
 /// update (`crate::rows::Effect::TableTakes`): rows that replace its own
-/// first (`replace_rows`, which tells the source the sort again, its copy
-/// found built), then the sort where it differs. `copy` is the job whose
+/// first (`replace_rows_with`, which tells the source the sort again, its
+/// copy found built, at the paging the view's source and filter take:
+/// [`paging_for`]), then the sort where it differs. `copy` is the job whose
 /// copy the sort reads: the view holds it from here. What the table or
 /// its source refused, if anything (its source being made again): the
 /// rows still come, with the sort the table could keep.
@@ -844,7 +877,10 @@ pub fn land<R: Runner>(
             let held = table.delegate_mut().hold_sort(&keys, cx);
             let keys = if held.is_ok() { keys } else { Vec::new() };
             table.delegate_mut().reads.clone_from(&keys);
-            table.replace_rows(rows, seiza_tall_table::ViewAt::Top, cx);
+            // A remote file's filtered view pages apart from its unfiltered
+            // one: the paging follows the filter as it lands.
+            let paging = view_paging(table);
+            table.replace_rows_with(rows, seiza_tall_table::ViewAt::Top, paging, cx);
             let set = if table.sort() == keys.as_slice() {
                 Ok(())
             } else {
@@ -874,47 +910,44 @@ const VIEWPORT_FILLED_MARK: &str = "tycho:viewport-filled";
 #[cfg(target_family = "wasm")]
 pub const FIRST_ROWS_MARK: &str = "tycho:first-rows";
 
-/// The rows a page holds, as the table pages them ([`paging`]).
-#[cfg(target_family = "wasm")]
-pub fn page_rows() -> u64 {
-    paging().page_rows
-}
+/// The rows a filtered view of a remote file reads a page, with no
+/// prefetch: a page there fetches its rows' row groups, apart in the file
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-11, "A filtered view's page on a
+/// remote file…").
+pub const REMOTE_FILTERED_PAGE_ROWS: u64 = 256;
 
-/// The table's paging: the defaults, with `?page=`, `?prefetch=`,
-/// `?budget_mib=`, and `?drag_settle_ms=` from the URL applied (the
-/// page-size sweep and `perf/remote-cost.ts` set them), a remote file's
-/// drag settle the longer one unless the URL says otherwise (`remote`).
-#[cfg(target_family = "wasm")]
-fn paging_for(remote: bool) -> seiza_tall_table::Paging {
-    let mut paging = paging();
-    if remote && seiza::url::param("drag_settle_ms").is_none() {
-        paging.drag_settle = REMOTE_DRAG_SETTLE;
-    }
-    paging
-}
-
-#[cfg(target_family = "wasm")]
-fn paging() -> seiza_tall_table::Paging {
-    let number = |key: &str| {
-        seiza::url::param(key)
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| *value > 0)
-    };
+/// The table's paging for a view of a source `remote` (a file read from
+/// another site) `filtered` or not: the table's defaults; a remote file's
+/// filtered view [`REMOTE_FILTERED_PAGE_ROWS`] rows a page with no
+/// prefetch, and a remote file's dragged thumb resting
+/// [`REMOTE_DRAG_SETTLE`]; then the URL's `?page=`, `?prefetch=` (zero
+/// too), `?budget_mib=`, and `?drag_settle_ms=` over either (a check's
+/// switches: the page-size sweep and `perf/remote-cost.ts` set them).
+pub fn paging_for(remote: bool, filtered: bool) -> seiza_tall_table::Paging {
+    let number = |key: &str| seiza::url::param(key).and_then(|value| value.parse::<u64>().ok());
+    let positive = |key: &str| number(key).filter(|value| *value > 0);
     let mut paging = seiza_tall_table::Paging::default();
-    if let Some(rows) = number("page") {
+    if remote {
+        paging.drag_settle = REMOTE_DRAG_SETTLE;
+        if filtered {
+            paging.page_rows = REMOTE_FILTERED_PAGE_ROWS;
+            paging.prefetch = 0;
+        }
+    }
+    if let Some(rows) = positive("page") {
         paging.page_rows = rows;
     }
     if let Some(pages) = number("prefetch") {
         paging.prefetch = pages;
     }
     // Checked: `usize` is 32 bits on wasm32, and 4096 MiB would wrap to 0.
-    if let Some(bytes) = number("budget_mib")
+    if let Some(bytes) = positive("budget_mib")
         .and_then(|mib| usize::try_from(mib).ok())
         .and_then(|mib| mib.checked_mul(1 << 20))
     {
         paging.budget_bytes = bytes;
     }
-    if let Some(ms) = number("drag_settle_ms") {
+    if let Some(ms) = positive("drag_settle_ms") {
         paging.drag_settle = std::time::Duration::from_millis(ms);
     }
     paging
@@ -954,7 +987,8 @@ pub fn new(
         view_settings(open, view_id),
     ));
     Shaded::set_shade(&mut delegate, shade);
-    let mut table = RowTable::new(delegate, columns, rows, paging_for(remote), cx)
+    let filtered = delegate.view().filtered();
+    let mut table = RowTable::new(delegate, columns, rows, paging_for(remote, filtered), cx)
         .with_activity(seiza_tall_table::ActivityOptions::new(
             seiza::perf::WINDOW_MS,
             seiza::marks::now,
@@ -1483,10 +1517,8 @@ mod tests {
     /// A table of 100 rows over a stored table whose count is column
     /// `count`, its view sharing copies as the workbench's do.
     fn bench(cx: &mut TestAppContext, count: usize) -> Bench {
-        cx.update(seiza_tall_table::init);
-        let fake = Fake::default();
-        let mut view = ViewRows::new(
-            fake.clone(),
+        bench_over(
+            cx,
             Source::Stored(Stored {
                 table: "view.t".into(),
                 rows: 100,
@@ -1494,6 +1526,16 @@ mod tests {
                 repeated: 0,
                 count,
             }),
+        )
+    }
+
+    /// A table of 100 rows over `source`, as [`bench`]'s.
+    fn bench_over(cx: &mut TestAppContext, source: Source) -> Bench {
+        cx.update(seiza_tall_table::init);
+        let fake = Fake::default();
+        let mut view = ViewRows::new(
+            fake.clone(),
+            source,
             vec!["name".into(), "mass".into(), "kind".into()],
             ViewSettings {
                 database: "view".into(),
@@ -1687,6 +1729,53 @@ mod tests {
         assert_eq!(bench.sort(cx), []);
         assert_eq!(bench.rows(cx), 100);
         assert_eq!(bench.index_in_effect(cx), None);
+    }
+
+    /// A remote file's filtered view pages 256 rows with no prefetch, and
+    /// its paging comes back as the filter's cleared; a local file's pages
+    /// as the table's defaults either way.
+    #[gpui_kit::test]
+    fn a_remote_files_paging_follows_its_filter(cx: &mut TestAppContext) {
+        use super::{Parquet, ParquetFile, REMOTE_FILTERED_PAGE_ROWS};
+        use seiza_duckdb::view::RowSource as _;
+
+        for remote in [true, false] {
+            let bench = bench_over(
+                cx,
+                Source::Parquet(Parquet {
+                    file: ParquetFile::new("tycho/file-1.parquet"),
+                    rows: 100,
+                    bytes: Some(1 << 30),
+                    remote,
+                }),
+            );
+            let paging = |cx: &mut TestAppContext| {
+                bench.table.read_with(cx, |table, _| {
+                    let paging = table.paging();
+                    (paging.page_rows, paging.prefetch)
+                })
+            };
+            let unfiltered = (Paging::default().page_rows, Paging::default().prefetch);
+            bench.index(1, "mass > 1", 40, cx);
+            bench.land(Taking::Index(JobId(1)), &[], None, cx).unwrap();
+            assert_eq!(bench.rows(cx), 40);
+            let filtered = if remote {
+                (REMOTE_FILTERED_PAGE_ROWS, 0)
+            } else {
+                unfiltered
+            };
+            assert_eq!(paging(cx), filtered, "remote: {remote}");
+            assert_eq!(
+                bench.table.read_with(cx, |table, _| table
+                    .delegate()
+                    .view()
+                    .query()
+                    .reads_by_rows()),
+                remote
+            );
+            bench.land(Taking::EveryRow, &[], None, cx).unwrap();
+            assert_eq!(paging(cx), unfiltered, "remote: {remote}");
+        }
     }
 
     #[gpui_kit::test]

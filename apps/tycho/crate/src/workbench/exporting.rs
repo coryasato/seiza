@@ -1075,7 +1075,7 @@ impl Workbench {
                 Sampled::Read(first) => {
                     let relation = match first {
                         RangeRows::Ready(sql) => Some(sql),
-                        RangeRows::Filtered(filtered) => ask(filtered.bounds_sql().to_owned())
+                        RangeRows::Filtered(filtered) => ask(filtered.slice_sql().to_owned())
                             .await
                             .ok()
                             .map(|bounds| filtered.rows_sql(&bounds)),

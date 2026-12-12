@@ -111,6 +111,16 @@ read-check: data-deps
 export-check: data-deps
     cd {{root}} && node {{app_dir}}/data/export-check.ts
 
+# What Tycho says a remote read fetches, replayed on native DuckDB: every
+# case perf/remote-cost.ts measured (its filtered pages and its whole-column
+# steps, from the gitignored perf/results/raw/, or the .jsonl files named),
+# each case's figure the crate's (`crate/src/fetch.rs`, through its
+# `check`'s ignored tests, run by data/figure-check.ts), failed past it plus
+# 16 MiB a query. Needs the files the cases name (`just tycho drop-files`,
+# `just tycho data`).
+figure-check *args: data-deps
+    cd {{root}} && node {{app_dir}}/data/figure-check.ts {{args}}
+
 # Install drop-files' dependencies (native DuckDB, tens of MB).
 data-deps:
     npm install --prefix {{app_dir}}/data --no-audit --no-fund --silent

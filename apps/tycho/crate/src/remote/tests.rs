@@ -798,73 +798,106 @@ fn debug_writes_no_query() {
 }
 
 #[test]
-fn a_step_asks_by_its_columns_bytes_or_the_files_size() {
-    use crate::export::Footer;
-    let footer = Footer(vec![
-        ("response".into(), 318_000_000),
-        ("size".into(), 20_000_000),
-        ("tags, list, element".into(), 15_000_000),
-        ("name".into(), 2_000_000),
-    ]);
-    let names = ["response", "size", "tags", "name"];
+fn a_step_asks_by_what_its_queries_fetch_or_the_files_size() {
+    use crate::fetch::{ChunkRow, Layout};
+    // One row group, its chunks side by side in this order.
+    let mut at = 4;
+    let chunks: Vec<ChunkRow> = [
+        ("response", 318_000_000),
+        ("size", 20_000_000),
+        ("tags, list, element", 15_000_000),
+        ("name", 2_000_000),
+    ]
+    .into_iter()
+    .map(|(path, bytes)| {
+        let chunk = ChunkRow {
+            group: 0,
+            rows: 1_000,
+            path: path.into(),
+            at,
+            bytes,
+        };
+        at += bytes;
+        chunk
+    })
+    .collect();
+    let layout = Layout::from_chunks(&chunks, &["response", "size", "tags", "name"]);
     let size = 412_000_000;
-    // Past the line: its columns' bytes, its line, and its press.
+    // Past the line: what its query fetches, its line, and its press.
     let filter = ask(
         Step::Filter,
-        Some(&["response"]),
-        Some(&footer),
-        &names,
+        Some(&[&["response"]]),
+        Some(&layout),
         size,
         "huggingface.co",
     )
     .unwrap();
-    assert_eq!(filter.bytes, 318_000_000);
+    assert_eq!(filter.bytes, layout.columns(&["response"]));
+    assert!(filter.bytes > 318_000_000);
     assert_eq!(
         filter.line,
-        "This filter reads response whole: about 318 MB from huggingface.co."
+        format!(
+            "This filter reads response whole: about {} from huggingface.co.",
+            mb(filter.bytes)
+        )
     );
-    assert_eq!(filter.button, "Read about 318 MB");
-    // A nested column is its leaves; a column named twice counts once.
+    assert_eq!(filter.button, format!("Read about {}", mb(filter.bytes)));
+    // A nested column is its leaves; a column named twice counts once;
+    // two side by side are one read.
     let grouping = ask(
         Step::Grouping,
-        Some(&["size", "tags", "size"]),
-        Some(&footer),
-        &names,
+        Some(&[&["size", "tags", "size"]]),
+        Some(&layout),
         size,
         "example.com",
     )
     .unwrap();
-    assert_eq!(grouping.bytes, 35_000_000);
+    assert_eq!(grouping.bytes, layout.columns(&["size", "tags"]));
     assert_eq!(
         grouping.line,
-        "This grouping reads size and tags whole: about 35 MB from example.com."
+        format!(
+            "This grouping reads size and tags whole: about {} from example.com.",
+            mb(grouping.bytes)
+        )
+    );
+    // Each query's read is added: a pivot's values, then its build. Its
+    // words name each column once.
+    let pivot = ask(
+        Step::Pivot,
+        Some(&[&["size"], &["size", "tags"]]),
+        Some(&layout),
+        size,
+        "example.com",
+    )
+    .unwrap();
+    assert_eq!(
+        pivot.bytes,
+        layout.columns(&["size"]) + layout.columns(&["size", "tags"])
+    );
+    assert!(
+        pivot
+            .line
+            .starts_with("This pivot reads size and tags whole: ")
     );
     // At the line or under it, it runs as on a dropped file.
     assert_eq!(
-        ask(
-            Step::Totals,
-            Some(&["size", "name"]),
-            Some(&footer),
-            &names,
-            size,
-            "h"
-        ),
+        ask(Step::Totals, Some(&[&["name"]]), Some(&layout), size, "h"),
         None
     );
     assert_eq!(
-        ask(Step::Grouping, Some(&[]), Some(&footer), &names, size, "h"),
+        ask(Step::Grouping, Some(&[&[]]), Some(&layout), size, "h"),
         None
     );
     // A sort reads the whole file.
-    let sort = ask(Step::Sort, None, Some(&footer), &names, size, "example.com").unwrap();
+    let sort = ask(Step::Sort, None, Some(&layout), size, "example.com").unwrap();
     assert_eq!(sort.bytes, size);
     assert_eq!(
         sort.line,
         "This sort reads the whole file: 412 MB from example.com."
     );
-    assert_eq!(ask(Step::Sort, None, None, &names, ASK_ABOVE, "h"), None);
+    assert_eq!(ask(Step::Sort, None, None, ASK_ABOVE, "h"), None);
     // With no footer read, a step's figure is the file's size.
-    let unread = ask(Step::Filter, Some(&["name"]), None, &names, size, "h").unwrap();
+    let unread = ask(Step::Filter, Some(&[&["name"]]), None, size, "h").unwrap();
     assert_eq!(unread.bytes, size);
 }
 

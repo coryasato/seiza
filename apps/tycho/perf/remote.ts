@@ -72,14 +72,15 @@
 // - `small`: on gcat (under the 32 MB line), each step runs with nothing
 //   asked: a filter, a sort, a grouping, a pivot and its totals, find, a
 //   profile, a whole column's summary, and an export saved (a download).
-// - `big`: on x27 (past it): a filter under the line runs, one past it
-//   asks in the notice with nothing fetched until its press, its task's
+// - `big`: on x27 (past it): a filter on a small column asks (every
+//   step does on its 1,378 row groups), one on a larger column asks in the
+//   notice with nothing fetched until its press, its task's
 //   line counting the bytes, and Stop mid-read ending the fetch; a
 //   grouping, a pivot, and an export each asked, × dropping it; a grouping
 //   with a median asked once, its totals asking nothing after; the sort
 //   refused in its words in the bar; find refused in the bar's line and,
 //   from the toolbar, in the notice; the profile's ask in
-//   its panel while a small column's reads; the readout's ask, its press
+//   its panel, a small column's too; the readout's ask, its press
 //   reading the column; and on x3 (past find's line, under the sort's),
 //   find kept while the view's source changes: typed, refused; a sort
 //   asked and not pressed, then building, still refused, nothing
@@ -986,16 +987,11 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         await page.locator('[data-notice] button[aria-label=Dismiss]').click();
         await page.waitForTimeout(500);
       };
-      // Under the line: unasked.
-      await command(page, 'filter class = MBA');
-      await page.waitForTimeout(1000);
-      const asked0 = await page.locator('[data-fetch]').count();
-      const filtered = await until('the filter', () => page.evaluate(() => {
-        const g = globalThis as unknown as CheckGlobal;
-        return (g.__tychoViews?.tasks.length ?? 1) === 0 ? (g.__tychoTable?.rows ?? null) : null;
-      }), (rows) => rows !== null, 3 * TIMEOUT).catch(() => null);
-      say('a filter under the line: no ask, its rows', asked0 === 0 && !!filtered && filtered < 42_323_121, { notice: await notice(page), filtered });
-      await command(page, 'clear filters');
+      // A small column whole is past the line on x27's 1,378 row groups:
+      // at least 32 KiB a chunk read alone (`crate/src/fetch.rs`), about
+      // 49 MB, as measured. Under the line is `small`'s.
+      await fetchAsk('a filter on a small column', 'filter class = MBA', /^This filter reads class whole: about 4\d MB/);
+      await dismiss();
       await page.waitForTimeout(800);
       // Past it: the ask, the press, the task's line, its end.
       await fetchAsk('a filter past the line', 'filter e > 0.5', new RegExp(`^This filter reads e whole: about \\d+ MB from ${HOST.replace('.', '\\.')}\\.$`));
@@ -1030,10 +1026,10 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await fetchAsk('a pivot past the line', 'group class across neo avg(e)', /^This pivot reads class, neo, and e whole: about \d+ MB/);
       await dismiss();
       await page.waitForTimeout(800);
-      await command(page, 'group class across neo count');
-      await until('the pivot shown', () => page.evaluate(() => ((globalThis as unknown as CheckGlobal).__tychoViews?.views as { current: boolean; pivot: boolean }[] | undefined)?.find((v) => v.current)?.pivot ?? false), (v) => v, 15_000);
-      say('a pivot under the line: no ask', (await page.locator('[data-fetch]').count()) === 0, await notice(page));
-      await until('the pivot', () => idle(page), (v) => v, TIMEOUT);
+      // Its values read and its build each count: two small columns twice.
+      await fetchAsk('a pivot of small columns', 'group class across neo count', /^This pivot reads class and neo whole: about \d+ MB/);
+      await dismiss();
+      await page.waitForTimeout(800);
       await go(page, BENCH);
       await openRemote(page, 'x27.parquet');
       await fetchAsk('an export', 'export parquet', /^This export reads 18 columns whole: about \d+ MB/);
@@ -1072,13 +1068,14 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const inNotice = await until('find refused in the notice', () => notice(page), (t) => !!t?.startsWith('Find reads every column of every row'), 10_000).catch(() => notice(page));
       say("find from the toolbar: refused in the notice", !!inNotice?.startsWith('Find reads every column of every row'), inNotice);
       await page.keyboard.press('Escape');
-      // The profile: e asks in its panel, class reads.
+      // The profile: e asks in its panel, and so does class: a small
+      // column whole is past the line on x27's 1,378 row groups.
       await openProfile(page, 'e');
       const profileAsk = await page.waitForSelector('[data-profile-fetch]', { timeout: 15_000 }).then((e) => e.innerText()).catch(() => null);
       say("the profile's ask in its panel", !!profileAsk && /reads|MB/.test(profileAsk), profileAsk);
       await openProfile(page, 'class');
-      await page.waitForSelector('#columns [data-profile="class"][data-stage=exact]', { timeout: TIMEOUT }).catch(() => null);
-      say("…a small column's profile reads unasked", (await page.locator('#columns [data-profile="class"][data-stage=exact]').count()) === 1);
+      const smallAsk = await until("class's profile asked", () => page.locator('[data-profile-fetch]').allInnerTexts(), (t) => t.some((x) => /class/.test(x) && /MB/.test(x)), 15_000).catch(() => page.locator('[data-profile-fetch]').allInnerTexts());
+      say("…a small column's profile asks too", smallAsk.some((x) => /class/.test(x) && /MB/.test(x)) && (await page.locator('#columns [data-profile="class"][data-stage=exact]').count()) === 0, smallAsk);
       await page.click('header [data-action=columns]');
       // The readout's ask, and its press: e brought into view first.
       await command(page, 'hide full_name, pdes, name, neo, pha, H, diameter, albedo');

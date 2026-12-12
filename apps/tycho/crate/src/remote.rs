@@ -918,8 +918,8 @@ pub fn read_so_far(host: &str, read: u64, size: u64) -> String {
     format!("{} so far", read_from(host, read, size))
 }
 
-/// The most a step reads of a remote file before it asks first, in its
-/// columns' compressed bytes (the footer's).
+/// The most a step reads of a remote file before it asks first, in what
+/// it fetches as `crate::fetch` reckons it.
 pub const ASK_ABOVE: u64 = 32_000_000;
 
 /// Whether a step that reads `bytes` asks first.
@@ -971,20 +971,22 @@ pub fn cost(step: Step, columns: &[&str], bytes: u64, host: &str) -> String {
 }
 
 /// A step's ask before it runs on a remote file (`crate::task::Asks`), or
-/// none where it fetches [`ASK_ABOVE`] or less. Its figure is the
-/// compressed bytes of the columns it `reads` (each once) in the file's
-/// `footer`, whose top-level columns are `names`; the file's whole `size`
-/// for a sort (`None`), and for any step where the footer wasn't read.
+/// none where it fetches [`ASK_ABOVE`] or less: its [`figure`], and its
+/// words naming the columns its queries read, each once.
 pub fn ask(
     step: Step,
-    reads: Option<&[&str]>,
-    footer: Option<&crate::export::Footer>,
-    names: &[&str],
+    queries: Option<&[&[&str]]>,
+    layout: Option<&crate::fetch::Layout>,
     size: u64,
     host: &str,
 ) -> Option<crate::task::Asks> {
-    let columns = once(reads.unwrap_or_default());
-    let bytes = figure(reads, footer, names, size);
+    let named: Vec<&str> = queries
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|q| q.iter().copied())
+        .collect();
+    let columns = once(&named);
+    let bytes = figure(queries, layout, size);
     asks_first(bytes).then(|| crate::task::Asks {
         bytes,
         line: cost(step, &columns, bytes, host),
@@ -992,16 +994,24 @@ pub fn ask(
     })
 }
 
-/// What a step that `reads` those columns fetches, as [`ask`] reckons it,
-/// past the line or not: a running task's bar's whole.
+/// What a step fetches whose `queries` each read those columns of every
+/// row, as [`ask`] reckons it, past the line or not (a running task's
+/// bar's whole): each query's read, added up (`crate::fetch`'s one
+/// function, `Layout::columns`: a pivot's values read and its build each
+/// fetch its columns), each query's at most the file's `size`; the file's
+/// whole `size` for a sort (`None`), and
+/// for any step where the footer wasn't read.
 pub fn figure(
-    reads: Option<&[&str]>,
-    footer: Option<&crate::export::Footer>,
-    names: &[&str],
+    queries: Option<&[&[&str]]>,
+    layout: Option<&crate::fetch::Layout>,
     size: u64,
 ) -> u64 {
-    match (reads, footer) {
-        (Some(reads), Some(footer)) => footer.parquet_bytes(&once(reads), names, 1, 1),
+    match (queries, layout) {
+        // Never past the file: a query reads it once at most.
+        (Some(queries), Some(layout)) => queries
+            .iter()
+            .map(|columns| layout.columns(columns).min(size))
+            .sum(),
         _ => size,
     }
 }
@@ -1023,10 +1033,10 @@ pub fn cost_button(step: Step, bytes: u64) -> String {
     format!("Read {}{}", about(step), mb(bytes))
 }
 
-/// "about " before a figure of columns' compressed bytes, which DuckDB's
-/// read-ahead fetches more than (1.6 to 4.9 times, measured: the owner's,
-/// 2026-12-10); none before a sort's, which is the file's size and what
-/// it fetches.
+/// "about " before a figure of what the read-ahead fetches
+/// (`crate::fetch`, a model: ×0.88 to ×1.37 of what was fetched, as
+/// measured); none before a sort's, which is the file's size and what it
+/// fetches.
 fn about(step: Step) -> &'static str {
     if step == Step::Sort { "" } else { "about " }
 }

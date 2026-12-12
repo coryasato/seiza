@@ -1534,7 +1534,10 @@ impl Workbench {
                     let table = table.clone();
                     table.update(cx, |table, cx| {
                         table.delegate_mut().view_mut().set_filter(Some(filtered));
-                        table.replace_rows(rows, seiza_tall_table::ViewAt::Top, cx);
+                        // A remote file's filtered rows page as any filter's
+                        // (`table::view_paging`).
+                        let paging = crate::table::view_paging(table);
+                        table.replace_rows_with(rows, seiza_tall_table::ViewAt::Top, paging, cx);
                     });
                     self.task_answered(view, entry, ask, again, reply, cx);
                     let made = crate::rows::Event::Made { count: Some(rows) };

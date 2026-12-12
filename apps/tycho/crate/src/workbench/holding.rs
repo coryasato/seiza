@@ -205,8 +205,11 @@ impl Workbench {
         self.holding.loaded = match &self.load {
             Load::Open { table, .. } => {
                 let now = seiza::marks::now();
-                let (stats, rows) = table.update(cx, |table, _| (table.stats(now), table.rows()));
-                let page = crate::table::page_rows();
+                // The table's own page: a remote file's filtered view pages
+                // apart (`table::paging_for`).
+                let (stats, rows, page) = table.update(cx, |table, _| {
+                    (table.stats(now), table.rows(), table.paging().page_rows)
+                });
                 Some((
                     (stats.loaded_pages as u64 * page).min(rows),
                     stats.cache_bytes as u64,

@@ -238,7 +238,7 @@ async fn summarize(
     let relation = match range {
         RangeRows::Ready(sql) => sql,
         RangeRows::Filtered(filtered) => {
-            let bounds = ask(filtered.bounds_sql().to_owned())
+            let bounds = ask(filtered.slice_sql().to_owned())
                 .await
                 .map_err(|_| Unread)?;
             filtered.rows_sql(&bounds)

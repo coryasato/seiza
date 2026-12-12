@@ -91,6 +91,7 @@ import { chromium, type Page, type Worker } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { FAST_4G } from '../../../shared-web/perf/protocol.ts';
 import { startThrottlingProxy } from '../../../shared-web/perf/serve.ts';
+import { SPREADS } from './spreads.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -729,14 +730,6 @@ const STOPS: Record<string, (page: Page, target: Target) => Promise<void>> = {
 
 /** The filters of several spreads `filtered` and `screens` read, each as
  *  the app writes its condition (`filter.rs`) and as it's typed. */
-const SPREADS: { name: string; sql: string; typed: string }[] = [
-  { name: 'class = MBA', sql: `"class" = 'MBA'`, typed: 'filter class = MBA' },
-  { name: 'neo = Y', sql: `"neo" = 'Y'`, typed: 'filter neo = Y' },
-  { name: 'e > 0.5', sql: '"e" > 0.5', typed: 'filter e > 0.5' },
-  { name: 'class = TNO', sql: `"class" = 'TNO'`, typed: 'filter class = TNO' },
-  { name: 'e > 0.95', sql: '"e" > 0.95', typed: 'filter e > 0.95' },
-  { name: 'full_name contains ceres', sql: `contains(lower("full_name"), lower('ceres'))`, typed: 'filter full_name contains ceres' },
-];
 const spreads = () => SPREADS.filter((s) => !only || only.test(s.name));
 /** `parts` joined by UNION ALL, nested in runs of 16 as `sql::union_all` does. */
 function unionAll(parts: string[]): string {

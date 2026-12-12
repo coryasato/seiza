@@ -100,7 +100,36 @@ pub trait RowSource: PageQuery {
         let _ = rows;
         None
     }
+
+    /// Whether a filter's slice of its rows is read by their numbers
+    /// ([`RowSource::listed_sql`]) rather than one range from the slice's
+    /// first row to its last: a file read over a network, where the range
+    /// fetches every row group between (`docs/DECISIONS.md`, "Table
+    /// source", 2026-12-11). The host says so; the range by default.
+    fn reads_by_rows(&self) -> bool {
+        false
+    }
+
+    /// Its rows numbered `rows` (ascending, none twice), numbered as
+    /// [`RowSource::numbered_sql`] numbers them, reading only their
+    /// storage. By default the range from the first to the last.
+    fn listed_sql(&self, rows: &[u64]) -> String {
+        match (rows.first(), rows.last()) {
+            (Some(&first), Some(&last)) => self.numbered_sql(Some(first..last + 1)),
+            _ => self.numbered_sql(Some(0..0)),
+        }
+    }
 }
+
+/// A source's rows by their numbers, for a read sent later
+/// ([`RowSource::listed_sql`]).
+type Listed = Rc<dyn Fn(&[u64]) -> String>;
+
+/// The most rows a slice is read by their numbers ([`RowSource::listed_sql`]):
+/// past it, by the range between its bounds, as on any source. A page is
+/// far under it (Tycho's filtered remote page, 256 rows); a selection's
+/// range can be past it, and a list that long is SQL to parse, not a read.
+pub const LISTED_MOST: u64 = 4096;
 
 impl RowSource for ParquetFile {
     fn numbered_sql(&self, rows: Option<Range<u64>>) -> String {
@@ -121,6 +150,21 @@ impl RowSource for ParquetFile {
     /// Unknown to the file's name alone: a host wraps it to say.
     fn rows(&self) -> u64 {
         0
+    }
+
+    /// A `file_row_number` list: DuckDB prunes the row groups that hold
+    /// none of them (`CLAUDE.md`'s gotcha, "A `file_row_number` filter
+    /// doesn't prune row groups").
+    fn listed_sql(&self, rows: &[u64]) -> String {
+        if rows.is_empty() {
+            return self.numbered_sql(Some(0..0));
+        }
+        let list: Vec<String> = rows.iter().map(u64::to_string).collect();
+        format!(
+            "{} WHERE file_row_number IN ({})",
+            self.numbered_sql(None),
+            list.join(", ")
+        )
     }
 }
 
@@ -754,7 +798,8 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     /// a query over all of them at once (a host's summary of a selection),
     /// read as a page addresses them: the source's by number, a sort's
     /// copy by `rowid`, and a filter's after one query for its slice's
-    /// bounds ([`RangeRows::Filtered`]). Its columns are the source's row
+    /// bounds, or for its rows' numbers where the source reads by rows
+    /// ([`RangeRows::Filtered`], [`RowSource::reads_by_rows`]). Its columns are the source's row
     /// number as [`ROW`], then the table's; its rows in no order.
     /// `None` while its sort's copy isn't built: building, or failed
     /// until the sort is cleared (a host that gives the view only a built
@@ -770,15 +815,23 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         Some(match self.kind() {
             Kind::Source => RangeRows::Ready(self.query.numbered_sql(Some(rows))),
             Kind::Copy(table) => RangeRows::table(&table, rows),
-            Kind::Index(table) => RangeRows::Filtered(FilteredRange {
-                bounds_sql: slice_bounds_sql(&table, &rows),
-                numbered: numbered_for(&self.query),
-                where_sql: self
-                    .filter
-                    .as_ref()
-                    .map(|filter| filter.where_sql.clone())
-                    .unwrap_or_default(),
-            }),
+            Kind::Index(table) => {
+                let listed = listed_for(&self.query, &rows);
+                RangeRows::Filtered(FilteredRange {
+                    slice_sql: if listed.is_some() {
+                        slice_rows_listed_sql(&table, &rows)
+                    } else {
+                        slice_bounds_sql(&table, &rows)
+                    },
+                    numbered: numbered_for(&self.query),
+                    listed,
+                    where_sql: self
+                        .filter
+                        .as_ref()
+                        .map(|filter| filter.where_sql.clone())
+                        .unwrap_or_default(),
+                })
+            }
         })
     }
 
@@ -823,6 +876,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             Kind::Index(_) => None,
         };
         let numbered = numbered_for(&self.query);
+        let listed = listed_for(&self.query, &rows);
         Box::pin(async move {
             if let Some(gate) = gate {
                 gate.wait().await.map_err(|message| PageError::Failed {
@@ -833,7 +887,8 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             match sql {
                 Some(sql) => reader.send(&sql).await,
                 None => {
-                    let rows = rows_relation(&reader, &kind, &*numbered, rows).await?;
+                    let rows =
+                        rows_relation(&reader, &kind, &*numbered, listed.as_ref(), rows).await?;
                     let sql = format!("SELECT * EXCLUDE ({AT}, {ROW}) FROM ({rows}) ORDER BY {AT}");
                     reader.send(&sql).await
                 }
@@ -986,7 +1041,8 @@ impl RangeRows {
 
     /// A filter's range of rows over `numbered` (the source's rows by
     /// number, [`RowSource::numbered_sql`]): `index`'s slice `rows`, its
-    /// rows those `where_sql` keeps between the slice's bounds.
+    /// rows those `where_sql` keeps between the slice's bounds (never by
+    /// their numbers: [`ViewRows::range_rows`] reads those).
     pub fn filtered(
         index: &str,
         where_sql: &str,
@@ -994,39 +1050,46 @@ impl RangeRows {
         rows: Range<u64>,
     ) -> Self {
         Self::Filtered(FilteredRange {
-            bounds_sql: slice_bounds_sql(index, &rows),
+            slice_sql: slice_bounds_sql(index, &rows),
             numbered,
+            listed: None,
             where_sql: where_sql.to_owned(),
         })
     }
 }
 
-/// A filter's range of rows: its index's slice read for its first and
-/// last row number ([`FilteredRange::bounds_sql`]), then the source's rows
-/// between them that the filter's `CASE` keeps
-/// ([`FilteredRange::rows_sql`]). The index keeps the source's order, so
-/// they're the slice's rows; read this way, never by the page read's join
-/// of the slice, whose hash holds the whole range (1.5 GiB for every cell
-/// of a 1 GB file, against a few MiB: Tycho's `docs/DECISIONS.md`,
-/// "Scope", 2026-12-08).
+/// A filter's range of rows: its index's slice read first
+/// ([`FilteredRange::slice_sql`]), for its first and last row number, then
+/// the source's rows between them that the filter's `CASE` keeps; or,
+/// where the source reads by rows ([`RowSource::reads_by_rows`]), for its
+/// rows' numbers, then those rows alone ([`FilteredRange::rows_sql`]). The
+/// index keeps the source's order, so they're the slice's rows; read this
+/// way, never by the page read's join of the slice, whose hash holds the
+/// whole range (1.5 GiB for every cell of a 1 GB file, against a few MiB:
+/// Tycho's `docs/DECISIONS.md`, "Scope", 2026-12-08).
 #[derive(Clone)]
 pub struct FilteredRange {
-    bounds_sql: String,
+    slice_sql: String,
     numbered: Rc<dyn Fn(Option<Range<u64>>) -> String>,
+    listed: Option<Listed>,
     where_sql: String,
 }
 
 impl FilteredRange {
     /// The slice's first and last row number, as `lo` and `hi` (NULL for
-    /// an empty slice).
-    pub fn bounds_sql(&self) -> &str {
-        &self.bounds_sql
+    /// an empty slice); or its rows' numbers, one a row, where the source
+    /// reads by rows.
+    pub fn slice_sql(&self) -> &str {
+        &self.slice_sql
     }
 
-    /// The range's rows, given [`FilteredRange::bounds_sql`]'s answer: an
+    /// The range's rows, given [`FilteredRange::slice_sql`]'s answer: an
     /// empty slice reads no row of the source.
-    pub fn rows_sql(&self, bounds: &QueryResult) -> String {
-        self.rows_between(slice_range(bounds))
+    pub fn rows_sql(&self, slice: &QueryResult) -> String {
+        match &self.listed {
+            Some(listed) => listed(&slice_rows(slice)),
+            None => self.rows_between(slice_range(slice)),
+        }
     }
 
     /// The source's rows numbered `rows` that the filter keeps.
@@ -1053,6 +1116,20 @@ fn slice_range(bounds: &QueryResult) -> Range<u64> {
     }
 }
 
+/// The row numbers [`slice_rows_listed_sql`] answered, in its order.
+fn slice_rows(rows: &QueryResult) -> Vec<u64> {
+    let Ok(at) = column(rows, ROW) else {
+        return Vec::new();
+    };
+    (0..rows.num_rows())
+        .filter_map(|row| match rows.value(row, at) {
+            Some(Value::Int(value)) => u64::try_from(value).ok(),
+            Some(Value::UInt(value)) => Some(value),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A sorted copy's page.
 fn copy_page_sql(table: &str, rows: Range<u64>) -> String {
     format!(
@@ -1065,6 +1142,14 @@ fn copy_page_sql(table: &str, rows: Range<u64>) -> String {
 fn slice_bounds_sql(table: &str, rows: &Range<u64>) -> String {
     format!(
         "SELECT min({ROW}) AS lo, max({ROW}) AS hi FROM {table} WHERE rowid >= {} AND rowid < {}",
+        rows.start, rows.end
+    )
+}
+
+/// An index's slice of `rows`: its row numbers, in order.
+fn slice_rows_listed_sql(table: &str, rows: &Range<u64>) -> String {
+    format!(
+        "SELECT {ROW} FROM {table} WHERE rowid >= {} AND rowid < {} ORDER BY rowid",
         rows.start, rows.end
     )
 }
@@ -1470,11 +1555,13 @@ fn page_error(error: EngineError) -> PageError {
 /// with its place in the view as [`AT`] and its row number as [`ROW`]: a
 /// filter's after one query for its slice's bounds, written into the SQL
 /// (a join alone to a Parquet file read every row group a page: 25 s at
-/// 1 GB, against 0.5 s with the bounds).
+/// 1 GB, against 0.5 s with the bounds), or, given `listed` (a source
+/// that reads by rows), for its rows' numbers, written as a list.
 async fn rows_relation<R: Runner>(
     reader: &Reader<R>,
     kind: &Kind,
     numbered: &dyn Fn(Option<Range<u64>>) -> String,
+    listed: Option<&Listed>,
     rows: Range<u64>,
 ) -> Result<String, PageError> {
     Ok(match kind {
@@ -1483,11 +1570,17 @@ async fn rows_relation<R: Runner>(
             "SELECT rowid AS {AT}, * FROM {table} WHERE rowid >= {} AND rowid < {}",
             rows.start, rows.end
         ),
-        Kind::Index(table) => {
-            let bounds = reader.send(&slice_bounds_sql(table, &rows)).await?;
-            // An empty slice reads no row of the source.
-            slice_rows_sql(table, &rows, &numbered(Some(slice_range(&bounds))))
-        }
+        Kind::Index(table) => match listed {
+            Some(listed) => {
+                let slice = reader.send(&slice_rows_listed_sql(table, &rows)).await?;
+                slice_rows_sql(table, &rows, &listed(&slice_rows(&slice)))
+            }
+            None => {
+                let bounds = reader.send(&slice_bounds_sql(table, &rows)).await?;
+                // An empty slice reads no row of the source.
+                slice_rows_sql(table, &rows, &numbered(Some(slice_range(&bounds))))
+            }
+        },
     })
 }
 
@@ -1846,6 +1939,17 @@ fn numbered_for<Q: RowSource + Clone>(query: &Q) -> Rc<dyn Fn(Option<Range<u64>>
     Rc::new(move |rows| query.numbered_sql(rows))
 }
 
+/// The source as it is now, for a slice `rows` read later by its rows'
+/// numbers: where it reads by rows and the slice is at most
+/// [`LISTED_MOST`] rows, else none (read by its bounds).
+fn listed_for<Q: RowSource + Clone>(query: &Q, rows: &Range<u64>) -> Option<Listed> {
+    if !query.reads_by_rows() || rows.end.saturating_sub(rows.start) > LISTED_MOST {
+        return None;
+    }
+    let query = query.clone();
+    Some(Rc::new(move |rows: &[u64]| query.listed_sql(rows)))
+}
+
 /// The first rows a find window reads: then twice as many, to this. A
 /// window holds DuckDB's worker while it runs, a page read waiting its
 /// turn: on the 1 GB asteroids file a 2 M-row window took ~4.1 s, a 1 M-row
@@ -1927,7 +2031,8 @@ async fn find_in_windows<R: Runner>(
         } else {
             next..(next + window).min(high_row + 1)
         };
-        let relation = rows_relation(reader, kind, numbered, range.clone()).await?;
+        // A window is past the list's most: by its bounds, on any source.
+        let relation = rows_relation(reader, kind, numbered, None, range.clone()).await?;
         let sql = format!(
             "SELECT {AT}, {} FROM ({relation}){tail}",
             selected.join(", ")
@@ -2015,6 +2120,8 @@ mod tests {
         rows: u64,
         busy: bool,
         refuse: Option<&'static str>,
+        /// Reads a filter's slice by its rows' numbers.
+        by_rows: bool,
     }
 
     impl PageQuery for Source {
@@ -2041,6 +2148,15 @@ mod tests {
 
         fn refuse_sort(&self, _: u64) -> Option<String> {
             self.refuse.map(Into::into)
+        }
+
+        fn reads_by_rows(&self) -> bool {
+            self.by_rows
+        }
+
+        fn listed_sql(&self, rows: &[u64]) -> String {
+            let rows: Vec<String> = rows.iter().map(u64::to_string).collect();
+            format!("LISTED {}", rows.join(","))
         }
     }
 
@@ -2152,6 +2268,7 @@ mod tests {
                 rows: 100,
                 busy: false,
                 refuse: None,
+                by_rows: false,
             },
             vec!["name".into(), "mass".into()],
             settings(),
@@ -2200,6 +2317,7 @@ mod tests {
                 rows: 1,
                 busy: true,
                 refuse: None,
+                by_rows: false,
             },
             vec![],
             settings(),
@@ -2222,6 +2340,7 @@ mod tests {
                     rows: 100,
                     busy: false,
                     refuse: None,
+                    by_rows: false,
                 },
                 vec!["name".into(), name.into()],
                 settings(),
@@ -2386,7 +2505,7 @@ mod tests {
             panic!("a filter's range reads its bounds first");
         };
         assert_eq!(
-            range.bounds_sql(),
+            range.slice_sql(),
             format!(
                 "SELECT min({ROW}) AS lo, max({ROW}) AS hi FROM view.v0 WHERE rowid >= 10 AND rowid < 20"
             )
@@ -2440,6 +2559,96 @@ mod tests {
         cx.run_until_parked();
         assert!(!view.sorting());
         assert!(view.range_rows(0..5).is_none());
+    }
+
+    /// A source that reads by rows: a filter's page asks its slice's row
+    /// numbers and reads those rows alone, joined to the slice for their
+    /// places; a range of rows the same, with no join; a slice past
+    /// [`super::LISTED_MOST`] by its bounds, as on any source.
+    #[gpui_kit::test]
+    fn a_source_that_reads_by_rows_reads_a_slice_by_its_rows(cx: &mut TestAppContext) {
+        use super::{LISTED_MOST, RangeRows};
+
+        let fake = Fake::default();
+        let mut view = ViewRows::new(
+            fake.clone(),
+            Source {
+                rows: 100_000,
+                busy: false,
+                refuse: None,
+                by_rows: true,
+            },
+            vec!["name".into(), "mass".into()],
+            settings(),
+        );
+        // No filter: the source's own page, as any.
+        fake.answer("PAGE", Ok(ints("name", vec![Some(1)])));
+        let page = cx.update(|cx| view.load_page(0..10, cx).1);
+        block_on(page).unwrap();
+        assert_eq!(fake.sent().last().unwrap(), "PAGE 0..10");
+        let filtered = filtered(&fake, &view, 40);
+        view.set_filter(Some(filtered));
+        let numbers = || ints(ROW, vec![Some(17), Some(40), Some(93)]);
+        fake.answer("SELECT __seiza_row FROM", Ok(numbers()));
+        let page = cx.update(|cx| view.load_page(10..20, cx).1);
+        block_on(page).unwrap();
+        let sent = fake.sent();
+        assert_eq!(
+            sent[sent.len() - 2],
+            format!("SELECT {ROW} FROM view.v0 WHERE rowid >= 10 AND rowid < 20 ORDER BY rowid")
+        );
+        assert_eq!(
+            sent[sent.len() - 1],
+            format!(
+                "SELECT * EXCLUDE (__seiza_at, {ROW}) FROM (SELECT i.__seiza_at, s.* FROM (SELECT {ROW}, rowid AS __seiza_at \
+                 FROM view.v0 WHERE rowid >= 10 AND rowid < 20) i JOIN (LISTED 17,40,93) s ON s.{ROW} = i.{ROW}) ORDER BY __seiza_at"
+            )
+        );
+        // An empty slice lists no row.
+        fake.answer("SELECT __seiza_row FROM", Ok(ints(ROW, vec![])));
+        let page = cx.update(|cx| view.load_page(40..50, cx).1);
+        block_on(page).unwrap();
+        assert!(fake.sent().last().unwrap().contains("(LISTED )"));
+        // A range: its rows' numbers, then those rows, no join, no `CASE`.
+        let Some(RangeRows::Filtered(range)) = view.range_rows(10..20) else {
+            panic!("a filter's range reads its slice first");
+        };
+        assert_eq!(
+            range.slice_sql(),
+            format!("SELECT {ROW} FROM view.v0 WHERE rowid >= 10 AND rowid < 20 ORDER BY rowid")
+        );
+        assert_eq!(range.rows_sql(&numbers()), "LISTED 17,40,93");
+        // Past the list's most, by the slice's bounds, as on any source.
+        let Some(RangeRows::Filtered(range)) = view.range_rows(0..LISTED_MOST + 1) else {
+            panic!("a filter's range reads its slice first");
+        };
+        assert!(range.slice_sql().starts_with("SELECT min("));
+        fake.answer(
+            "SELECT min(",
+            Ok(result(vec![
+                ("lo", Arc::new(Int64Array::from(vec![Some(0)])) as ArrayRef),
+                ("hi", Arc::new(Int64Array::from(vec![Some(9)])) as ArrayRef),
+            ])),
+        );
+        let page = cx.update(|cx| view.load_page(0..LISTED_MOST + 1, cx).1);
+        block_on(page).unwrap();
+        assert!(fake.sent().last().unwrap().contains("(NUMBERED 0..10)"));
+    }
+
+    #[test]
+    fn a_parquet_files_rows_are_listed_by_file_row_number() {
+        let file = super::ParquetFile::new("it's.parquet");
+        assert_eq!(
+            file.listed_sql(&[3, 70_000]),
+            format!(
+                "SELECT file_row_number AS {ROW}, * EXCLUDE (file_row_number) \
+                 FROM read_parquet('it''s.parquet', file_row_number = true) WHERE file_row_number IN (3, 70000)"
+            )
+        );
+        // None listed: no row.
+        assert_eq!(file.listed_sql(&[]), file.numbered_sql(Some(0..0)));
+        // Not read by rows unless a host says so.
+        assert!(!file.reads_by_rows());
     }
 
     #[gpui_kit::test]
@@ -2565,6 +2774,7 @@ mod tests {
                 rows: 1,
                 busy: false,
                 refuse: Some("too large"),
+                by_rows: false,
             },
             vec!["a".into()],
             settings(),
@@ -3134,6 +3344,7 @@ mod tests {
                 rows: 100,
                 busy: false,
                 refuse: None,
+                by_rows: false,
             },
             vec!["name".into(), "mass".into()],
             ViewSettings {
