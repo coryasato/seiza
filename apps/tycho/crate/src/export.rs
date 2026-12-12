@@ -18,7 +18,9 @@
 //! - **Its name** ([`file_name`]): the file's stem and the view's name.
 //! - **Its size, estimated** before the write, reading no more than a page
 //!   of rows ([`Estimate`]): a CSV's from the text of the view's first
-//!   [`SAMPLE_ROWS`] rows, read as a page reads them ([`csv_sample_sql`]), a Parquet file's from the
+//!   [`SAMPLE_ROWS`] rows, read as a page reads them ([`csv_sample_sql`]),
+//!   or on a remote file from the rows the table already holds, measured
+//!   here with no query ([`Sample::of_rows`]); a Parquet file's from the
 //!   source's footer ([`footer_sql`]), and none for a Parquet file from
 //!   anything else; said "about", to two figures ([`about`]).
 //! - **Whether it fits** ([`room`]): the estimate against the storage's
@@ -86,10 +88,18 @@ pub enum Target {
 /// it with (a pivot's spread columns, `c0`, `c1`, …, by their labels).
 pub fn columns(view: &Controller) -> Vec<(String, String)> {
     let sql = view.sql_columns();
+    shown(view)
+        .into_iter()
+        .map(|index| (sql[index].name.clone(), view.columns()[index].name.clone()))
+        .collect()
+}
+
+/// The columns [`columns`] writes, by their place in the view's pages.
+pub fn shown(view: &Controller) -> Vec<usize> {
     view.order()
         .iter()
-        .filter(|&&index| !view.is_hidden(index))
-        .map(|&index| (sql[index].name.clone(), view.columns()[index].name.clone()))
+        .copied()
+        .filter(|&index| !view.is_hidden(index))
         .collect()
 }
 
@@ -226,6 +236,19 @@ pub fn csv_sample_sql(first: &str, columns: &[(String, String)]) -> String {
     )
 }
 
+/// A field's bytes in a CSV, as [`csv_sample_sql`] counts them: its text,
+/// two quotes where one is needed (a delimiter, a quote, a line end, an
+/// empty string), and a quote inside doubled.
+fn field_bytes(text: &str) -> u64 {
+    let quoted = text.is_empty() || text.contains([',', '"', '\n', '\r']);
+    let quotes = if quoted {
+        2 + text.matches('"').count()
+    } else {
+        0
+    };
+    (text.len() + quotes) as u64
+}
+
 /// A CSV header's bytes: the names, each quoted where DuckDB would, a
 /// comma between, and a line end.
 pub fn header_bytes(columns: &[(String, String)]) -> u64 {
@@ -263,6 +286,35 @@ impl Sample {
             rows: read("n")?,
             bytes: read("bytes")?,
         })
+    }
+
+    /// The text of rows the table already holds, as [`csv_sample_sql`]
+    /// counts it, measured here: on a remote file, whose sample read by a
+    /// query would fetch (a filter's 2,048th kept row can lie a gigabyte
+    /// into the file; `docs/DECISIONS.md`, "Scope", 2026-12-11). Each of
+    /// `rows` is a page and its rows' places in it; `columns`, the shown
+    /// columns' places in a page ([`shown`]). A value's text is the
+    /// table's own (`CellValue`'s), near DuckDB's cast: a float's exponent
+    /// is written `1e300` for its `1e+300`, a byte off in an estimate.
+    pub fn of_rows<'a, P: seiza_tall_table::TallTablePage + 'a>(
+        rows: impl IntoIterator<Item = (&'a P, std::ops::Range<usize>)>,
+        columns: &[usize],
+    ) -> Self {
+        let separators = columns.len().max(1) as u64;
+        let mut sample = Self { rows: 0, bytes: 0 };
+        for (page, places) in rows {
+            for at in places {
+                sample.rows += 1;
+                sample.bytes += separators;
+                for &column in columns {
+                    sample.bytes += match page.value(at, column) {
+                        None | Some(seiza_tall_table::CellValue::Null) => 0,
+                        Some(value) => field_bytes(&value.to_string()),
+                    };
+                }
+            }
+        }
+        sample
     }
 
     /// The CSV of `rows` rows with a header of `header` bytes: the

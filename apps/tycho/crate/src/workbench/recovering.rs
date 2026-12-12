@@ -1048,7 +1048,7 @@ impl Workbench {
                 if !self.engine_went_down(cx) {
                     // What it read is dropped with it.
                     let engine = cx.global::<Engine>();
-                    drop(engine.query(&crate::csv::drop_sql(open)).1);
+                    drop(engine.query(&crate::csv::drop_sql(open)).1.keep());
                     self.recovering.correcting = None;
                     self.recover(recovery::Event::Unopened(why), cx);
                 }
@@ -1332,7 +1332,7 @@ impl Workbench {
                 IngestState::Loading if !load.rereading => load.stop.stop(&engine),
                 // Dropped already, with the read this one replaces.
                 IngestState::Loading => {}
-                _ => drop(engine.query(&crate::csv::drop_sql(load.open)).1),
+                _ => drop(engine.query(&crate::csv::drop_sql(load.open)).1.keep()),
             }
             load.state = IngestState::Loading;
             load.rereading = true;
@@ -1368,7 +1368,7 @@ impl Workbench {
             Err(why) => {
                 if !self.engine_went_down(cx) {
                     let engine = cx.global::<Engine>();
-                    drop(engine.query(&crate::csv::drop_sql(open)).1);
+                    drop(engine.query(&crate::csv::drop_sql(open)).1.keep());
                     self.recovering.correcting = None;
                     self.recover(recovery::Event::Unopened(why), cx);
                 }
@@ -1992,7 +1992,7 @@ impl Workbench {
         }
         if let Some(reading) = self.recovering.reading.take() {
             reading.stop.stop(engine);
-            drop(engine.query(&crate::csv::drop_sql(reading.open)).1);
+            drop(engine.query(&crate::csv::drop_sql(reading.open)).1.keep());
         }
     }
 }

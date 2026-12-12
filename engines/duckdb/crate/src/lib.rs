@@ -15,6 +15,7 @@ use std::fmt;
 
 use gpui_kit::{Global, SharedString};
 
+mod answer;
 pub mod arrow;
 #[cfg(target_family = "wasm")]
 mod bridge;
@@ -24,6 +25,7 @@ pub mod tall_table;
 #[cfg(feature = "tall-table")]
 pub mod view;
 
+pub use answer::{Answer, Answered};
 use arrow::DecodeError;
 
 #[cfg(target_family = "wasm")]

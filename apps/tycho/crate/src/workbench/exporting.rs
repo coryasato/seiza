@@ -105,6 +105,9 @@ struct Gate {
     tasks: u64,
     rows: u64,
     file: u64,
+    /// Whether the shown table holds a page: a remote file's estimate
+    /// waits for one ([`Workbench::estimate`]).
+    held: bool,
 }
 
 /// What the estimates are of: the view, the relation of its rows, the
@@ -115,6 +118,14 @@ struct Key {
     whole: String,
     columns: Vec<(String, String)>,
     rows: u64,
+}
+
+/// Where a CSV's estimate takes its sample from.
+enum Sampled {
+    /// Measured from the rows the table holds (a remote file).
+    Held(export::Sample),
+    /// Read by a query of the view's first rows.
+    Read(seiza_duckdb::view::RangeRows),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -625,9 +636,12 @@ impl Workbench {
         let (table, controller) = self
             .view_parts(view)
             .ok_or_else(|| "its view was closed".to_owned())?;
-        let whole = table
-            .read(cx)
-            .delegate()
+        let rows = table.read(cx).delegate();
+        // A grouping's table not stored yet has no name to read.
+        if rows.making() {
+            return Err("the view's rows aren't made yet".to_owned());
+        }
+        let whole = rows
             .view()
             .whole_sql()
             .ok_or_else(|| "the view's rows aren't ready".to_owned())?;
@@ -967,6 +981,7 @@ impl Workbench {
             tasks: self.tasks.revision(),
             rows,
             file: self.file_open,
+            held: table.read(cx).delegate().holds_rows(),
         };
         if self.exports.gate.as_ref() == Some(&gate) {
             return;
@@ -1006,16 +1021,37 @@ impl Workbench {
     /// Reads `key`'s estimates: the CSV's from its first rows' text, the
     /// Parquet file's from the source's footer where its rows are the
     /// file's own Parquet rows; none for Parquet otherwise (judged on the
-    /// CSV's).
+    /// CSV's). On a remote file the CSV's is the text of the rows the
+    /// table already holds, measured here with no query, since a read of
+    /// a filter's first rows fetches every row group between them
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-11); until it holds some,
+    /// nothing is read, and the gate's `held` asks again.
     fn estimate(&mut self, key: Key, cx: &mut Context<Self>) {
         use seiza_duckdb::view::RangeRows;
 
         let Some((table, controller)) = self.view_parts(key.view) else {
             return;
         };
-        let rows = table.read(cx).delegate().view();
-        let Some(first) = rows.range_rows(0..export::SAMPLE_ROWS) else {
-            return;
+        let held = table.read(cx).delegate();
+        let rows = held.view();
+        let remote =
+            matches!(rows.query(), crate::table::Source::Parquet(parquet) if parquet.remote);
+        let first = if remote {
+            let pages = held.held(export::SAMPLE_ROWS as usize);
+            if pages.is_empty() {
+                return;
+            }
+            let shown = export::shown(controller);
+            let sample = export::Sample::of_rows(
+                pages.iter().map(|(page, places)| (&**page, places.clone())),
+                &shown,
+            );
+            Sampled::Held(sample)
+        } else {
+            match rows.range_rows(0..export::SAMPLE_ROWS) {
+                Some(first) => Sampled::Read(first),
+                None => return,
+            }
         };
         let footer = match (rows.query(), controller.of()) {
             (crate::table::Source::Parquet(parquet), None) => Some((
@@ -1033,22 +1069,27 @@ impl Workbench {
         let asked = key.clone();
         let task = cx.spawn(async move |this, cx| {
             let ask = |sql: String| engine.query_background(&sql).1;
-            let relation = match first {
-                RangeRows::Ready(sql) => Some(sql),
-                RangeRows::Filtered(filtered) => ask(filtered.bounds_sql().to_owned())
-                    .await
-                    .ok()
-                    .map(|bounds| filtered.rows_sql(&bounds)),
-            };
             let header = export::header_bytes(&asked.columns);
-            let csv = match relation {
-                Some(relation) => ask(export::csv_sample_sql(&relation, &asked.columns))
-                    .await
-                    .ok()
-                    .and_then(|read| export::Sample::read(&read).ok())
-                    .map(|sample| sample.csv_bytes(header, asked.rows)),
-                None => None,
+            let sample = match first {
+                Sampled::Held(sample) => Some(sample),
+                Sampled::Read(first) => {
+                    let relation = match first {
+                        RangeRows::Ready(sql) => Some(sql),
+                        RangeRows::Filtered(filtered) => ask(filtered.bounds_sql().to_owned())
+                            .await
+                            .ok()
+                            .map(|bounds| filtered.rows_sql(&bounds)),
+                    };
+                    match relation {
+                        Some(relation) => ask(export::csv_sample_sql(&relation, &asked.columns))
+                            .await
+                            .ok()
+                            .and_then(|read| export::Sample::read(&read).ok()),
+                        None => None,
+                    }
+                }
             };
+            let csv = sample.map(|sample| sample.csv_bytes(header, asked.rows));
             let parquet = match (footer, csv) {
                 (Some((sql, source_rows, names)), _) => ask(sql)
                     .await

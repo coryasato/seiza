@@ -13,8 +13,8 @@ use js_sys::{Promise, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::arrow::{self, QueryResult, Value};
-use crate::{EngineError, EngineEvent, EngineStatus, Lockdown, Refusal};
+use crate::arrow::{self, Value};
+use crate::{Answer, EngineError, EngineEvent, EngineStatus, Lockdown, Refusal};
 
 #[wasm_bindgen]
 extern "C" {
@@ -424,13 +424,11 @@ impl Engine {
 
     /// Sends `sql` now and returns its id (for [`Engine::cancel`]) and its
     /// decoded result.
-    pub fn query(
-        &self,
-        sql: &str,
-    ) -> (
-        RequestId,
-        impl Future<Output = Result<QueryResult, EngineError>> + 'static,
-    ) {
+    ///
+    /// Dropped before it answers, the answer cancels its query
+    /// ([`Answer`]); a statement that must run anyway is sent
+    /// [`Answer::keep`].
+    pub fn query(&self, sql: &str) -> (RequestId, Answer) {
         self.send(sql, false)
     }
 
@@ -438,24 +436,11 @@ impl Engine {
     /// (`web/src/engine.ts`, `QueryOptions`): a page read then waits for no
     /// more than the one slice of it already running. It can wait as long
     /// as other queries keep coming, so the host says when it's waiting.
-    pub fn query_background(
-        &self,
-        sql: &str,
-    ) -> (
-        RequestId,
-        impl Future<Output = Result<QueryResult, EngineError>> + 'static,
-    ) {
+    pub fn query_background(&self, sql: &str) -> (RequestId, Answer) {
         self.send(sql, true)
     }
 
-    fn send(
-        &self,
-        sql: &str,
-        background: bool,
-    ) -> (
-        RequestId,
-        impl Future<Output = Result<QueryResult, EngineError>> + 'static,
-    ) {
+    fn send(&self, sql: &str, background: bool) -> (RequestId, Answer) {
         let id = self.next_request.get();
         self.next_request.set(id.wrapping_add(1));
         let promise = if self.down.get() {
@@ -475,7 +460,15 @@ impl Engine {
             let bytes = engine.check_stopped(generation, sent.await.map_err(engine_error))?;
             arrow::decode(Uint8Array::new(&bytes).to_vec()).map_err(EngineError::Decode)
         };
-        (RequestId(id), result)
+        // Dropped unanswered, it stops its query, on the engine it was sent
+        // to (a retry's engine never hears an old one's id).
+        let (engine, generation) = (self.clone(), self.generation.get());
+        let cancel = move || {
+            if engine.generation.get() == generation {
+                engine.cancel(RequestId(id));
+            }
+        };
+        (RequestId(id), Answer::new(result, cancel))
     }
 
     /// Stops a query. Its future resolves to [`EngineError::Cancelled`]
@@ -515,7 +508,8 @@ impl Engine {
     /// late, after a retry, the call goes to the new engine and answers.
     pub fn stop_heard(&self) {
         if !self.down.get() {
-            let _ = self.send(WARM_UP_SQL, false);
+            // Kept: it's sent for its refusal, which `watch` hears.
+            drop(self.send(WARM_UP_SQL, false).1.keep());
         }
     }
 

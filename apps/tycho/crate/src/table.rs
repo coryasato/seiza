@@ -660,6 +660,51 @@ impl<R: Runner> Rows<R> {
             })
         })
     }
+
+    /// The pages the table holds, in row order, each with the places of
+    /// its rows taken, up to `most` rows: what a remote file's export
+    /// estimate measures instead of a query (`export::Sample::of_rows`).
+    /// Empty while it holds none. A page overlapping one taken (a reload's
+    /// beside the cached one) is passed over.
+    pub fn held(&self, most: usize) -> Vec<(Rc<QueryResult>, Range<usize>)> {
+        let loaded = self.loaded.borrow();
+        let mut held = Vec::new();
+        let (mut taken, mut end) = (0, 0u64);
+        for (&start, pages) in loaded.iter() {
+            if taken >= most {
+                break;
+            }
+            if start < end {
+                continue;
+            }
+            let Some(page) = pages.iter().find_map(Weak::upgrade) else {
+                continue;
+            };
+            let rows = page.num_rows().min(most - taken);
+            if rows == 0 {
+                continue;
+            }
+            taken += rows;
+            end = start + page.num_rows() as u64;
+            held.push((page, 0..rows));
+        }
+        held
+    }
+
+    /// Whether the table holds any page of rows: the gate a remote file's
+    /// export estimate waits at ([`Rows::held`]).
+    pub fn holds_rows(&self) -> bool {
+        self.loaded
+            .borrow()
+            .values()
+            .any(|pages| pages.iter().any(|page| page.strong_count() > 0))
+    }
+
+    /// Whether its rows are still being made (a grouping's table not
+    /// stored yet): nothing reads them, an export's estimate included.
+    pub fn making(&self) -> bool {
+        matches!(self.query.query(), Source::Stored(stored) if stored.table.is_empty())
+    }
 }
 
 impl<R: Runner> TallTableDelegate for Rows<R> {
@@ -1375,9 +1420,13 @@ mod tests {
             if sql.starts_with("CREATE TABLE") && sql.contains(" AS SELECT * FROM") {
                 let (sender, receiver) = oneshot::channel();
                 self.held.borrow_mut().push((id, sql.to_owned(), sender));
+                let fake = self.clone();
                 return (
                     id,
-                    Box::pin(async move { receiver.await.unwrap_or(Err(EngineError::Cancelled)) }),
+                    seiza_duckdb::Answer::new(
+                        async move { receiver.await.unwrap_or(Err(EngineError::Cancelled)) },
+                        move || fake.cancel(id),
+                    ),
                 );
             }
             let answer = if sql == seiza_duckdb::sql::MEMORY_SQL {
@@ -1387,7 +1436,11 @@ mod tests {
             } else {
                 ints("x", vec![])
             };
-            (id, Box::pin(async move { Ok(answer) }))
+            let fake = self.clone();
+            (
+                id,
+                seiza_duckdb::Answer::new(async move { Ok(answer) }, move || fake.cancel(id)),
+            )
         }
 
         fn cancel(&self, id: usize) {

@@ -845,3 +845,57 @@ fn exports_failed_by_a_stop_are_one_notice() {
         Some("Couldn't write a.csv and 1 more: DuckDB stopped. Nothing was saved.")
     );
 }
+
+/// A page as the table holds one, by rows of cells (none for NULL).
+struct Held(Vec<Vec<Option<&'static str>>>);
+
+impl seiza_tall_table::TallTablePage for Held {
+    fn value(&self, row: usize, column: usize) -> Option<seiza_tall_table::CellValue<'_>> {
+        use seiza_tall_table::CellValue;
+        let cell = self.0.get(row)?.get(column)?;
+        Some(match cell {
+            None => CellValue::Null,
+            Some("1.5") => CellValue::Float(1.5),
+            Some(text) => CellValue::Text(std::borrow::Cow::Borrowed(text)),
+        })
+    }
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+#[test]
+fn a_samples_text_is_measured_from_rows_held_as_the_sql_counts_it() {
+    // Columns 0 and 2 shown, 1 hidden; each field counted as
+    // `csv_sample_sql` counts it, and a comma and a line end a row.
+    let first = Held(vec![
+        vec![Some("Sputnik 1"), Some("hidden"), Some("1.5")],
+        vec![Some("a,b"), Some("x"), None],
+        vec![Some("say \"hi\""), Some("x"), Some("")],
+    ]);
+    let second = Held(vec![
+        vec![Some("skipped"), None, None],
+        vec![Some("two\nlines"), None, Some("cr\r")],
+    ]);
+    let sample = Sample::of_rows([(&first, 0..3), (&second, 1..2)], &[0, 2]);
+    // "Sputnik 1" 9 + "1.5" 3 + 2; "a,b" 3+2 + NULL 0 + 2; `say "hi"` 8+4 +
+    // "" 0+2 + 2; "two\nlines" 9+2 + "cr\r" 3+2 + 2.
+    assert_eq!(
+        sample,
+        Sample {
+            rows: 4,
+            bytes: 14 + 7 + 16 + 18
+        }
+    );
+    assert_eq!(sample.csv_bytes(10, 8), 10 + 110);
+    // No column shown still counts a line end a row, as the SQL does.
+    assert_eq!(
+        Sample::of_rows([(&first, 0..3)], &[]),
+        Sample { rows: 3, bytes: 3 }
+    );
+    assert_eq!(
+        Sample::of_rows(std::iter::empty::<(&Held, std::ops::Range<usize>)>(), &[0]),
+        Sample { rows: 0, bytes: 0 }
+    );
+}

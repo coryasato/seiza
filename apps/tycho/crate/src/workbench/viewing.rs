@@ -128,7 +128,8 @@ impl Stored {
         drop(
             self.engine
                 .query(&format!("DROP TABLE IF EXISTS {}", self.name))
-                .1,
+                .1
+                .keep(),
         );
     }
 }
@@ -143,7 +144,8 @@ impl Drop for Stored {
         drop(
             self.engine
                 .query(&format!("DROP TABLE IF EXISTS {}", self.name))
-                .1,
+                .1
+                .keep(),
         );
     }
 }

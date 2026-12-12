@@ -226,7 +226,12 @@ impl Running {
                 if let Some(id) = request.take() {
                     engine.cancel(id);
                 }
-                drop(engine.query(&format!("DROP TABLE IF EXISTS {table}")).1);
+                drop(
+                    engine
+                        .query(&format!("DROP TABLE IF EXISTS {table}"))
+                        .1
+                        .keep(),
+                );
             }
             Cancel::Filter(handle) => {
                 handle.cancel();
@@ -274,7 +279,12 @@ impl Outcome {
             Outcome::Filtered(filtered) => filtered.table(),
         };
         let engine = cx.global::<seiza_duckdb::Engine>();
-        drop(engine.query(&format!("DROP TABLE IF EXISTS {table}")).1);
+        drop(
+            engine
+                .query(&format!("DROP TABLE IF EXISTS {table}"))
+                .1
+                .keep(),
+        );
     }
 }
 
@@ -2234,7 +2244,7 @@ fn store(
             let drop_table = || {
                 let (_, done) = engine.query(&format!("DROP TABLE IF EXISTS {table}"));
                 async move {
-                    let _ = done.await;
+                    let _ = done.keep().await;
                 }
             };
             let (id, read) = engine.query_background(&counts);

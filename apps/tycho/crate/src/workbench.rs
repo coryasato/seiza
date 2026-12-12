@@ -1445,7 +1445,7 @@ impl Workbench {
                     // Done or stopped: the task has ended, so drop them here.
                     // A page read DuckDB already started on them answers
                     // first (the drop waits its turn behind it).
-                    Some(load) => drop(engine.query(&crate::csv::drop_sql(load.open)).1),
+                    Some(load) => drop(engine.query(&crate::csv::drop_sql(load.open)).1.keep()),
                     None => {}
                 }
             }
@@ -1807,7 +1807,7 @@ impl Workbench {
                 if !keep {
                     // Whatever DuckDB was doing for this file has answered
                     // (the loop waits on it), so its tables can go.
-                    let _ = engine.query(&crate::csv::drop_sql(open)).1.await;
+                    let _ = engine.query(&crate::csv::drop_sql(open)).1.keep().await;
                 }
             })
             .detach();

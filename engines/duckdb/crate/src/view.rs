@@ -32,19 +32,17 @@
 //! or fails it (`CLAUDE.md`, the gotchas); the count stays as a second guard.
 
 use std::cell::{Cell, RefCell};
-use std::future::Future;
 use std::ops::Range;
-use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::task::{Poll, Waker};
 
 use gpui_kit::App;
 use seiza_tall_table::{PageError, PageLoad, TallTableDelegate};
 
-use crate::EngineError;
 use crate::arrow::{QueryResult, Value};
 use crate::sql::{MEMORY_SQL, column, keep_case, quote_identifier, string_literal};
 use crate::tall_table::{PageQuery, ParquetFile};
+use crate::{Answer, EngineError};
 
 /// The row number's column in [`RowSource::numbered_sql`]'s relation, and
 /// in every index and copy.
@@ -126,8 +124,9 @@ impl RowSource for ParquetFile {
     }
 }
 
-/// A query's answer, as [`Runner::query`] hands it back.
-pub type QueryLoad = Pin<Box<dyn Future<Output = Result<QueryResult, EngineError>>>>;
+/// A query's answer, as [`Runner::query`] hands it back: dropped before
+/// it answers, it cancels its query, unless kept ([`Answer`]).
+pub type QueryLoad = Answer;
 
 /// What runs the view's queries: the engine, or a test's stand-in.
 pub trait Runner: Clone + 'static {
@@ -153,13 +152,11 @@ impl Runner for crate::Engine {
     type Id = crate::RequestId;
 
     fn query(&self, sql: &str) -> (Self::Id, QueryLoad) {
-        let (id, result) = crate::Engine::query(self, sql);
-        (id, Box::pin(result))
+        crate::Engine::query(self, sql)
     }
 
     fn query_background(&self, sql: &str) -> (Self::Id, QueryLoad) {
-        let (id, result) = crate::Engine::query_background(self, sql);
-        (id, Box::pin(result))
+        crate::Engine::query_background(self, sql)
     }
 
     fn cancel(&self, id: Self::Id) {
@@ -176,7 +173,7 @@ impl Runner for NoEngine {
 
     fn query(&self, _: &str) -> (Self::Id, QueryLoad) {
         let error = EngineError::Engine("there's no engine outside the browser".into());
-        ((), Box::pin(async move { Err(error) }))
+        ((), Answer::uncancelable(async move { Err(error) }))
     }
 
     fn cancel(&self, _: Self::Id) {}
@@ -1138,7 +1135,9 @@ pub async fn checkpoint<R: Runner>(runner: &R, database: &str, background: bool)
         } else {
             runner.query(&sql)
         };
-        match answer.await {
+        // Kept: a build's future dropped mid-checkpoint still leaves its
+        // database compressed.
+        match answer.keep().await {
             Err(EngineError::Engine(message)) if message.contains("other write transactions") => {}
             _ => return,
         }
@@ -1146,18 +1145,19 @@ pub async fn checkpoint<R: Runner>(runner: &R, database: &str, background: bool)
 }
 
 /// Drops `table` and waits for its answer: a build's own drop, before its
-/// [`checkpoint`], which a drop still in flight would refuse.
+/// [`checkpoint`], which a drop still in flight would refuse. Kept, so a
+/// build's future dropped while it waits still drops its table.
 async fn drop_and_wait<R: Runner>(runner: &R, table: &str) {
     let (_, done) = runner.query(&format!("DROP TABLE IF EXISTS {table}"));
-    let _ = done.await;
+    let _ = done.keep().await;
 }
 
-/// Drops `table` once nothing waits on it, its answer unheard.
+/// Drops `table` once nothing waits on it, its answer unheard: kept, so
+/// it runs (on the web, the promise runs whether or not its future is
+/// awaited).
 fn drop_table<R: Runner>(runner: &R, table: &str) {
     let (_, done) = runner.query(&format!("DROP TABLE IF EXISTS {table}"));
-    // Polled by whoever drives futures here: on the web, the promise runs
-    // whether or not its future is awaited.
-    drop(done);
+    drop(done.keep());
 }
 
 /// A filter's index being built ([`ViewRows::filter_job`]).
@@ -2100,9 +2100,13 @@ mod tests {
             {
                 let (sender, receiver) = oneshot::channel();
                 self.held.borrow_mut().push((id, sql.to_owned(), sender));
+                let fake = self.clone();
                 return (
                     id,
-                    Box::pin(async move { receiver.await.unwrap_or(Err(EngineError::Cancelled)) }),
+                    crate::Answer::new(
+                        async move { receiver.await.unwrap_or(Err(EngineError::Cancelled)) },
+                        move || fake.cancel(id),
+                    ),
                 );
             }
             let mut answers = self.answers.borrow_mut();
@@ -2111,7 +2115,11 @@ mod tests {
                 // Drops and anything unasked answer with nothing.
                 None => Ok(ints("x", vec![])),
             };
-            (id, Box::pin(async move { answer }))
+            let fake = self.clone();
+            (
+                id,
+                crate::Answer::new(async move { answer }, move || fake.cancel(id)),
+            )
         }
 
         fn query_background(&self, sql: &str) -> (u32, QueryLoad) {
@@ -2449,6 +2457,29 @@ mod tests {
         // Its bounds' query was cancelled, and its rows never asked.
         assert_eq!(fake.cancelled.borrow().len(), 1);
         assert!(!fake.sent().last().unwrap().contains("JOIN"));
+    }
+
+    #[gpui_kit::test]
+    fn a_dropped_reads_query_is_canceled_and_a_kept_drop_isnt(cx: &mut TestAppContext) {
+        let fake = Fake::default();
+        fake.hold.borrow_mut().push("SELECT min(");
+        let mut view = view(&fake);
+        let filtered = filtered(&fake, &view, 40);
+        view.set_filter(Some(filtered));
+        // A page read given up by dropping it, never by `cancel`: its
+        // bounds' query, sent and held, is canceled with it.
+        let (_, page) = cx.update(|cx| view.load_page(0..10, cx));
+        let mut page = Box::pin(page);
+        assert!(futures::FutureExt::now_or_never(&mut page).is_none());
+        let bounds = fake.held.borrow()[0].0;
+        drop(page);
+        assert_eq!(*fake.cancelled.borrow(), [bounds]);
+        assert!(fake.held.borrow().is_empty());
+        // The filter cleared: its index's drop is sent and dropped at once,
+        // kept, so it runs.
+        view.set_filter(None);
+        assert_eq!(fake.sent().last().unwrap(), "DROP TABLE IF EXISTS view.v0");
+        assert_eq!(*fake.cancelled.borrow(), [bounds]);
     }
 
     #[gpui_kit::test]
