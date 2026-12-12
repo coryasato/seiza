@@ -427,7 +427,10 @@ remote-hosts url="http://localhost:5173/" *args:
 # dropped file as it is), local, 4g (the harness's throttling proxy at the
 # protocol's "Fast 4G"); --only open,pages,fling,features,stop, and holds
 # (by name: what the worker keeps of a remote read and what a drop gives
-# back, through the bridge alone); --drag-settle ms and --drag-pause ms
+# back, through the bridge alone), filtered (a filtered page read from the
+# host, through the bridge alone, each way of writing its rows: --page-rows,
+# --variants), and screens (a filter through the page and what follows it,
+# at each --paging); --drag-settle ms and --drag-pause ms
 # (the fling pass's drag: the table's settle, and a rest at each third); --step
 # takes a regex over a feature's or a stop's name; --stop-after ms; --wheel
 # px. It judges nothing; header of perf/remote-cost.ts. A 1 GB file's

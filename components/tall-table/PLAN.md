@@ -16,7 +16,7 @@ M1–M29, the two hardenings (between M7 and M8, and after M17), and the public 
 |---|---|---|
 | M29 | The sort arrow's color, set by the host | Done 2026-12-01 (`set_sort_colors`: the sorted arrow's, another's hovered, another's at rest) |
 
-Next: none; every candidate waits for a host ("Candidates").
+Next: paging given with `replace_rows`, Tycho's ask for a filtered view of a remote file (2026-12-11; "Drafted"), opened before Tycho's filtered pages are built.
 
 **Closing a milestone:** every "done when" check passes; a milestone that changed the paging has passed `just tall-table soak` on its final build (`CLAUDE.md`, rule 5); the numbers are in `perf/results/` with a note; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry links the note; the README's Features table has the feature's row and cost, and its comparison tables the feature's row; and the spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. For a feature, also flip its row in each app's "Waiting on" table (listed under "Who's waiting", below) to *Ready* (the date and the milestone); each app adopts it in a milestone of its own.
 
@@ -35,7 +35,17 @@ Next: none; every candidate waits for a host ("Candidates").
 
 ### Drafted
 
-Spec rows with research questions, not specs yet; each one's research settles them, and may end it ("How a candidate is assessed", above). None is drafted now: Tycho's asks for its first release are milestones (the header icon M22, the popover for cut text M23, touch presses M24, the fit as a call M25), and the footer row (M27; the header strip it was researched with was ended there) are built; a date's format (M28) is built; every other candidate waits for a host ("Notes").
+Spec rows with research questions, not specs yet; each one's research settles them, and may end it ("How a candidate is assessed", above). Tycho's earlier asks for its first release are built (the header icon M22, the popover for cut text M23, touch presses M24, the fit as a call M25, the footer row M27, a date's format M28); every other candidate waits for a host ("Notes").
+
+#### Paging given with `replace_rows`
+
+A host that replaces a table's rows gives it new paging with them: its page size and prefetch.
+
+- **Asked by:** Tycho (2026-12-11), for a filtered view of a Parquet file read over a network: its pages read by their rows, 256 rows a page with no prefetch, while the same view unfiltered keeps 1,024 rows with prefetch. A view's table keeps the paging it was made with, and a filter reaches it through `replace_rows`. Measured through Tycho's bench on its 1 GB file: a sparse filter's 1,024-row page fetched 261 to 274 MB, a 256-row one 64 to 80 MB, and its first screen with 2 pages of prefetch about 800 MB; unfiltered, a page sits inside one row group whatever its size, so smaller pages there would only make 4× the page queries (its `docs/DECISIONS.md`, "Scope", 2026-12-11).
+- **Table's part:** `replace_rows` (or a sibling) takes a `Paging`, applied with the reset it already does: every page forgotten and its read canceled, so the cache is rebuilt at the new page size before any read is planned. The rest of `Paging` follows the same call or stays the table's.
+- **Engine's or host's part:** which paging a set of rows gets; Tycho's filtered pages read by their rows are the engine's (its `docs/DECISIONS.md`, "Table source", 2026-12-11).
+- **Research questions:** one call or a setter that applies at the next reset; which fields may change (page rows and prefetch; the budget, reads in flight, and the settles); what a canceled read still draining under the old page size is counted against; what a copy or a find out does across it; zero prefetch allowed (a host's `?prefetch=0` is dropped by Tycho's own reader today, not the table's); its line in the random test (a `with_replaces` step that draws a paging), and the soak (rule 5).
+- **Notes:** In the base, no feature: `replace_rows` is. Tycho's filtered pages wait for it (its `PLAN.md`, "Waiting on").
 
 ### Notes
 
@@ -47,7 +57,7 @@ A source told which columns are shown reads fewer.
 
 - **Table's part:** Telling the delegate the shown columns (off unless the source asks); a show re-reads every loaded page without a flash (`live`'s re-read); a copy reads only what it writes
 - **Engine's or host's part:** The page query's column list (`sql.json` grows a case)
-- **Notes:** Left out of M19 (2026-11-18, [`docs/DECISIONS.md`](docs/DECISIONS.md), "Features"): it changes what a page holds and reaches the paging, the cache's bytes, and the soak. Researched if Tycho measures a wide file's page reads as its cost; weighed with "Pages of the visible columns only" ("Open questions"), its sideways twin
+- **Notes:** Left out of M19 (2026-11-18, [`docs/DECISIONS.md`](docs/DECISIONS.md), "Features"): it changes what a page holds and reaches the paging, the cache's bytes, and the soak. Researched if Tycho measures a wide file's page reads as its cost; weighed with "Pages of the visible columns only" ("Open questions"), its sideways twin. **Tycho measured it (2026-12-11) and asks for it, after its "Open from a URL":** on a 1 GB Parquet file of 18 columns read over a network, its first 8 (what 1440 px shows) cut a sparse filter's 256-row page from 64 to 80 MB to 21 MB and an unfiltered page in the file's middle from 1.39 MB to 0.34 MB; nothing where a page's rows sit in isolated row groups or on the file's first page (its `docs/DECISIONS.md`, "Scope", 2026-12-11). When it's built, a host's figure for a page must count the columns the page reads, pinned ones among them: Tycho asks before a costly page and allows an amount, and a sideways scroll must not fetch columns its ask never counted
 
 #### Column filtering
 
@@ -113,8 +123,10 @@ In the order they're built:
 
 | App | Asks for | Why | Built in | Status |
 |---|---|---|---|---|
+| Tycho | Paging given with `replace_rows` | A filtered view of a remote file pages 256 rows with no prefetch, and the same view unfiltered 1,024 with prefetch (2026-12-11); its filtered pages wait for it | Next ("Drafted") | *Not ready* |
 | Tycho | Multi-column sort | Its sort editor as a list, after its first release | Not planned ("Notes") | *Not ready* |
 | Tycho | Row marks | The investigator's bookmarks and tags, after its first release | Not planned ("Notes"), with row pinning's research | *Not ready* |
+| Tycho | Reading the shown columns only | A remote file's pages read fewer bytes (about 3× fewer on a sparse filter's page, 4× on an unfiltered one in the file's middle); after its "Open from a URL", not waited on | Not planned ("Notes") | *Not ready* |
 | Tycho | Its loaded pages given up while it isn't shown, as a call of its own | A parked view's table drops its pages through `live`'s `invalidate_rows` today, which works; a call that needs no `live` would be the fitting one. Not required, and behind every other ask: Tycho isn't waiting on it | "Follow-ups to built features" ("Pages given up while a table isn't shown") | *Not ready* |
 
 Every earlier ask is built and *Ready* in its app's PLAN.

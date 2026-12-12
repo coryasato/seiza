@@ -48,6 +48,27 @@
 //   under a new one, each read whole; then `rg`'s (a second file) number
 //   column, and `x3` once more. After each: the requests and bytes at the
 //   host, DuckDB's memory by tag, and the worker's heap.
+// - `filtered` (not in the default): a filtered view's page read from the
+//   host, through the bridge alone, in one fresh page: each spread's index
+//   (`SPREADS`; `--step` picks by name) built in `tycho_view` from the
+//   dropped `File` (nothing asked of the host), then its first and middle
+//   pages at each `--page-rows` (1024,256,64 by default), each written each
+//   way `--variants` names (`range`, the page as the app reads it: one
+//   `file_row_number` range from the slice's first row to its last;
+//   `groups-or` and `groups-union`, the row groups holding its rows as
+//   ranges in one scan or a scan each; `rows-in`, the rows as a list;
+//   `shown-range`, `shown-in`, and `shown-union`, the same with the first
+//   8 columns alone; the default `range,rows-in,shown-range,shown-in`),
+//   each under a name of its own registered to the host, so nothing a read
+//   before it fetched is held: its requests and bytes beside what the
+//   footer says its row groups hold.
+// - `screens` (not in the default): each spread typed through the page, in
+//   a fresh page at each `--paging` (`default`, or `<page rows>/<prefetch>`,
+//   the URL's `?page=` and `?prefetch=`; a prefetch of 0 is dropped by the
+//   app's reader), and what follows it with nothing pressed: the bytes
+//   until the filter's index answered and after. The file is registered by
+//   its address in the dropped `File`'s place, so the app takes it for a
+//   dropped file: no ask holds the filter.
 //
 // `--drag-settle ms` opens the page with `?drag_settle_ms=`: the table's
 // wait before a dragged thumb's rows load, for the `fling` pass's drag;
@@ -59,8 +80,9 @@
 // `perf/results/raw/` (`--out` names another).
 //
 // Usage: node apps/tycho/perf/remote-cost.ts [url] [--files gcat,x3,rg,x27,big]
-//        [--net file,local,4g] [--only open,pages,fling,features,stop] [--step <regex>]
-//        [--stop-after ms] [--wheel px] [--port n] [--out file]
+//        [--net file,local,4g] [--only open,pages,fling,features,stop,holds,filtered,screens]
+//        [--step <regex>] [--stop-after ms] [--wheel px] [--port n] [--out file]
+//        [--page-rows 1024,256,64] [--variants …] [--paging default,64/0,256/0]
 
 import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -400,7 +422,7 @@ const viewNames = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal
 const toolbarCount = async (page: Page) => ((await page.locator('#toolbar [data-count]').first().textContent({ timeout: 2000 }).catch(() => null)) ?? '').replace(/\s+/g, ' ').trim();
 
 /** A fresh page with `which` dropped and registered by its address. */
-async function opened(net: string, which: string, run: (page: Page, target: Target) => Promise<void>, report = false): Promise<void> {
+async function opened(net: string, which: string, run: (page: Page, target: Target) => Promise<void>, report = false, search: Record<string, string> = {}): Promise<void> {
   const target = TARGETS[which]!;
   const size = statSync(target.path).size;
   context = { net, file: which, size };
@@ -413,7 +435,9 @@ async function opened(net: string, which: string, run: (page: Page, target: Targ
   });
   try {
     await page.addInitScript(wrapBridge);
-    await page.goto(url.href);
+    const href = new URL(url);
+    for (const [key, value] of Object.entries(search)) href.searchParams.set(key, value);
+    await page.goto(href.href);
     await waitMark(page, 'tycho:engine-locked', 0, 60_000);
     duckdb = await catchModule(page);
     if (ORIGINS[net]) await page.evaluate((address) => void ((globalThis as CheckGlobal).__remoteAddress = address), `${ORIGINS[net]}${which}.parquet`);
@@ -703,6 +727,228 @@ const STOPS: Record<string, (page: Page, target: Target) => Promise<void>> = {
   },
 };
 
+/** The filters of several spreads `filtered` and `screens` read, each as
+ *  the app writes its condition (`filter.rs`) and as it's typed. */
+const SPREADS: { name: string; sql: string; typed: string }[] = [
+  { name: 'class = MBA', sql: `"class" = 'MBA'`, typed: 'filter class = MBA' },
+  { name: 'neo = Y', sql: `"neo" = 'Y'`, typed: 'filter neo = Y' },
+  { name: 'e > 0.5', sql: '"e" > 0.5', typed: 'filter e > 0.5' },
+  { name: 'class = TNO', sql: `"class" = 'TNO'`, typed: 'filter class = TNO' },
+  { name: 'e > 0.95', sql: '"e" > 0.95', typed: 'filter e > 0.95' },
+  { name: 'full_name contains ceres', sql: `contains(lower("full_name"), lower('ceres'))`, typed: 'filter full_name contains ceres' },
+];
+const spreads = () => SPREADS.filter((s) => !only || only.test(s.name));
+/** `parts` joined by UNION ALL, nested in runs of 16 as `sql::union_all` does. */
+function unionAll(parts: string[]): string {
+  if (parts.length <= 16) return parts.join(' UNION ALL ');
+  const runs: string[] = [];
+  for (let at = 0; at < parts.length; at += 16) runs.push(parts.slice(at, at + 16).join(' UNION ALL '));
+  const tree = (runs: string[]): string => {
+    if (runs.length === 1) return runs[0]!;
+    const half = Math.ceil(runs.length / 2);
+    const left = half === 1 ? runs[0]! : `SELECT * FROM (${tree(runs.slice(0, half))})`;
+    return `${left} UNION ALL SELECT * FROM (${tree(runs.slice(half))})`;
+  };
+  return tree(runs);
+}
+
+/** A filtered view's page read on a remote file, through the bridge alone,
+ *  in one fresh page: each spread's index built from the dropped `File`
+ *  (nothing asked of the host), then each page of it read from the host
+ *  under a name of its own (so nothing a read before it fetched is held),
+ *  each way of writing its rows, beside what the footer says it costs. */
+async function filtered(net: string, which: string): Promise<void> {
+  const origin = ORIGINS[net];
+  if (!origin) return void console.log('filtered: needs a host (--net local or 4g)');
+  const target = TARGETS[which]!;
+  context = { net, file: which, size: statSync(target.path).size };
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  try {
+    await page.addInitScript(wrapBridge);
+    await page.goto(url.href);
+    await waitMark(page, 'tycho:engine-locked', 0, 60_000);
+    duckdb = await catchModule(page);
+    const input = await page.evaluateHandle(() => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.hidden = true;
+      document.body.append(input);
+      return input;
+    });
+    await input.asElement()!.setInputFiles(target.path);
+    await page.evaluate((input) => void ((globalThis as unknown as { __heldFiles: Record<string, File> }).__heldFiles = { local: (input as HTMLInputElement).files![0]! }), input);
+    const call = (what: 'register' | 'drop' | 'query', name: string, arg: string) =>
+      page.evaluate(
+        async ([what, name, arg, id]) => {
+          const bridge = (globalThis as unknown as { __tychoBridge: { registerFile(name: string, source: string | File): Promise<unknown>; dropFile(name: string): Promise<void>; query(sql: string, id: number): Promise<Uint8Array> } }).__tychoBridge;
+          try {
+            if (what === 'register') await bridge.registerFile(name, (globalThis as unknown as { __heldFiles: Record<string, File | undefined> }).__heldFiles[arg] ?? arg);
+            else if (what === 'drop') await bridge.dropFile(name);
+            else return /<<([\s\S]*?)>>/.exec(new TextDecoder().decode(await bridge.query(arg, id)))?.[1] ?? 'no value';
+            return 'ok';
+          } catch (error) {
+            return `FAILED: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300);
+          }
+        },
+        [what, name, arg, nextId++] as const,
+      );
+    const value = async (sql: string) => {
+      const said = await call('query', '', `SELECT '<<' || coalesce((${sql})::VARCHAR, '') || '>>' AS v`);
+      if (said.startsWith('FAILED')) throw new Error(`${said}\n  of ${sql.slice(0, 300)}`);
+      return said;
+    };
+    const LOCAL = 'tycho/g1-local.parquet';
+    if ((await call('register', LOCAL, 'local')) !== 'ok') throw new Error('the dropped File not registered');
+    // The footer, by row group and column, from the dropped File.
+    const columns = (await value(`SELECT string_agg(path_in_schema, '|' ORDER BY column_id) FROM parquet_metadata('${LOCAL}') WHERE row_group_id = 0`)).split('|');
+    const groups = (await value(`SELECT string_agg(g, ';' ORDER BY row_group_id) FROM (SELECT row_group_id, any_value(row_group_num_rows) || ':' || string_agg(total_compressed_size::VARCHAR, ' ' ORDER BY column_id) AS g FROM parquet_metadata('${LOCAL}') GROUP BY row_group_id)`))
+      .split(';')
+      .map((g) => {
+        const [rows, bytes] = g.split(':');
+        return { rows: Number(rows), bytes: bytes!.split(' ').map(Number) };
+      });
+    const starts: number[] = [];
+    groups.reduce((at, g) => (starts.push(at), at + g.rows), 0);
+    const groupOf = (row: number) => {
+      let lo = 0;
+      let hi = groups.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid]! <= row) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    };
+    const uniform = groups.slice(0, -1).every((g) => g.rows === groups[0]!.rows);
+    const total = (g: number, cols = columns.length) => groups[g]!.bytes.slice(0, cols).reduce((sum, b) => sum + b, 0);
+    const SHOWN = 8;
+    console.log(`${net} ${which} filtered: ${groups.length} row groups of ${groups[0]!.rows.toLocaleString('en-US')} rows, ${columns.length} columns (${columns.join(', ')}); a row group ${MB(total(0))} MB, its first ${SHOWN} columns ${MB(total(0, SHOWN))} MB`);
+    record({ net, file: which, pass: 'filtered', what: 'footer', groups: groups.length, groupRows: groups[0]!.rows, columns, groupBytes: total(0), shownBytes: total(0, SHOWN) });
+    const sizes = (flag('page-rows') ?? '1024,256,64').split(',').map(Number);
+    // How a page's rows are written: one range from the slice's first row
+    // to its last (as the page reads now), the row groups that hold them
+    // as ranges (one scan, or a union of a scan each), or the rows
+    // themselves; every column, or the first `SHOWN` (`shown-`).
+    const KINDS = ['range', 'groups-or', 'groups-union', 'rows-in', 'shown-range', 'shown-in', 'shown-union'];
+    const variants = (list('variants') ?? ['range', 'rows-in', 'shown-range', 'shown-in']).filter((v) => KINDS.includes(v));
+    let n = 0;
+    for (const spread of spreads()) {
+      const keep = `CASE WHEN ${spread.sql} THEN true ELSE false END`;
+      const built = await call('query', '', `CREATE OR REPLACE TABLE tycho_view.g1_idx AS SELECT file_row_number AS __seiza_row FROM read_parquet('${LOCAL}', file_row_number = true) WHERE ${keep} ORDER BY 1`);
+      if (built.startsWith('FAILED')) throw new Error(`${spread.name}'s index: ${built}`);
+      const kept = Number(await value('SELECT count(*) FROM tycho_view.g1_idx'));
+      const holding = uniform ? Number(await value(`SELECT count(DISTINCT __seiza_row // ${groups[0]!.rows}) FROM tycho_view.g1_idx`)) : NaN;
+      console.log(`\n${spread.name}: ${kept.toLocaleString('en-US')} rows kept (${((100 * kept) / target.rows).toFixed(3)}%), in ${holding} of ${groups.length} row groups`);
+      record({ net, file: which, pass: 'filtered', spread: spread.name, kept, holding });
+      if (!kept) continue;
+      for (const size of sizes) {
+        for (const where of ['first', 'middle'] as const) {
+          const from = where === 'first' ? 0 : Math.floor(kept / 2 / size) * size;
+          if (where === 'middle' && from === 0) continue;
+          const rows = (await value(`SELECT string_agg(__seiza_row::VARCHAR, ',' ORDER BY rowid) FROM tycho_view.g1_idx WHERE rowid >= ${from} AND rowid < ${from + size}`)).split(',').map(Number);
+          const lo = rows[0]!;
+          const hi = rows.at(-1)!;
+          const holds = [...new Set(rows.map(groupOf))].sort((a, b) => a - b);
+          // The row groups that hold the slice's rows, adjacent ones merged,
+          // clipped to the slice's bounds.
+          const ranges: [number, number][] = [];
+          for (const g of holds) {
+            const a = Math.max(starts[g]!, lo);
+            const b = Math.min(starts[g]! + groups[g]!.rows, hi + 1);
+            const last = ranges.at(-1);
+            if (last && last[1] === a) last[1] = b;
+            else ranges.push([a, b]);
+          }
+          const spanned = groupOf(hi) - groupOf(lo) + 1;
+          const spannedBytes = Array.from({ length: spanned }, (_, k) => total(groupOf(lo) + k)).reduce((sum, b) => sum + b, 0);
+          const holdsBytes = holds.reduce((sum, g) => sum + total(g), 0);
+          const shownBytes = holds.reduce((sum, g) => sum + total(g, SHOWN), 0);
+          console.log(`  ${where} page of ${size} (index ${from}–${from + rows.length - 1}): rows ${lo.toLocaleString('en-US')} to ${hi.toLocaleString('en-US')}, spanning ${spanned} row groups (${MB(spannedBytes)} MB), its rows in ${holds.length} (${MB(holdsBytes)} MB; their first ${SHOWN} columns ${MB(shownBytes)} MB)`);
+          for (const variant of variants) {
+            const name = `tycho/g1-r${n++}.parquet`;
+            const file = `read_parquet('${name}', file_row_number = true)`;
+            const all = `SELECT file_row_number AS __seiza_row, * EXCLUDE (file_row_number) FROM ${file}`;
+            const shown = `SELECT file_row_number AS __seiza_row, ${columns.slice(0, SHOWN).map((c) => `"${c}"`).join(', ')} FROM ${file}`;
+            const range = ([a, b]: [number, number]) => `file_row_number >= ${a} AND file_row_number < ${b}`;
+            const of = variant.startsWith('shown-') ? shown : all;
+            const how = variant.replace(/^(shown|groups|rows)-/, '');
+            const numbered =
+              how === 'range'
+                ? `${of} WHERE ${range([lo, hi + 1])}`
+                : how === 'or'
+                  ? `${of} WHERE ${ranges.map((r) => `(${range(r)})`).join(' OR ')}`
+                  : how === 'in'
+                    ? `${of} WHERE file_row_number IN (${rows.join(',')})`
+                    : unionAll(ranges.map((r) => `${of} WHERE ${range(r)}`));
+            const slice = `SELECT i.__seiza_at, s.* FROM (SELECT __seiza_row, rowid AS __seiza_at FROM tycho_view.g1_idx WHERE rowid >= ${from} AND rowid < ${from + size}) i JOIN (${numbered}) s ON s.__seiza_row = i.__seiza_row`;
+            const spannedShown = Array.from({ length: spanned }, (_, k) => total(groupOf(lo) + k, SHOWN)).reduce((sum, b) => sum + b, 0);
+            const predicted = variant === 'range' ? spannedBytes : variant === 'shown-range' ? spannedShown : variant.startsWith('shown-') ? shownBytes : holdsBytes;
+            if ((await call('register', name, `${origin}${which}.parquet`)) !== 'ok') throw new Error(`${name} not registered`);
+            const footerFrom = asked.length;
+            await value(`SELECT count(*) FROM read_parquet('${name}')`);
+            const footer = asked.slice(footerFrom).reduce((sum, a) => sum + a.bytes, 0);
+            const since = asked.length;
+            const start = Date.now();
+            const said = await call('query', '', `SELECT '<<' || count(*) || ' rows, ' || bit_xor(hash(t)) || '>>' AS v FROM (${slice}) t`);
+            const ms = Date.now() - start;
+            const seen = asked.slice(since);
+            const bytes = seen.reduce((sum, a) => sum + a.bytes, 0);
+            await call('drop', name, '');
+            const okRows = said.startsWith(`${rows.length} rows`);
+            console.log(
+              `    ${variant.padEnd(13)}${String(ms).padStart(7)} ms ${String(seen.length).padStart(5)} requests ${MB(bytes).padStart(9)} MB  footer said ${MB(predicted).padStart(8)} MB  ×${(bytes / Math.max(1, predicted)).toFixed(2)}${okRows ? '' : `  WRONG: ${said.slice(0, 120)}`}`,
+            );
+            record({ net, file: which, pass: 'filtered', spread: spread.name, where, size, variant, ms, requests: seen.length, bytes, predicted, footer, spanned, holds: holds.length, ranges: ranges.length, said });
+          }
+        }
+      }
+    }
+    await call('query', '', 'DROP TABLE IF EXISTS tycho_view.g1_idx');
+  } catch (error) {
+    console.log(`${net} filtered: the run stopped: ${(error instanceof Error ? error.message : String(error)).split('\n').slice(0, 2).join(' ')}`);
+  } finally {
+    await browser.close();
+  }
+}
+
+/** A filter's first screen through the app, and what follows with nothing
+ *  pressed, at the paging `--paging` names (`default`, or `<page rows>/<prefetch>`):
+ *  what the host was sent until the filter's index answered, and after. */
+async function screens(net: string, which: string): Promise<void> {
+  const pagings = list('paging') ?? ['default', '64/0', '256/0'];
+  for (const paging of pagings) {
+    for (const spread of spreads()) {
+      const [rows, prefetch] = paging === 'default' ? [] : paging.split('/');
+      const search: Record<string, string> = paging === 'default' ? {} : { page: rows!, prefetch: prefetch! };
+      await opened(
+        net,
+        which,
+        async (page) => {
+          let built = 0;
+          await step(
+            page,
+            'screens',
+            `${paging}: ${spread.typed.slice(7)}`,
+            () => command(page, spread.typed),
+            (c) => {
+              const index = c.sentList.find((s) => /^CREATE TABLE \S+ AS SELECT __seiza_row FROM/.test(s.sql));
+              built = index?.end ?? 0;
+              const before = c.requestsList.filter((a) => a.at <= built).reduce((sum, a) => sum + a.bytes, 0);
+              const after = c.requestsList.filter((a) => a.at > built).reduce((sum, a) => sum + a.bytes, 0);
+              const pageReads = c.sentList.filter((s) => /^SELECT i\.__seiza_at/.test(s.sql) && s.start >= built).length;
+              return `the index ${index ? `answered ${built - (c.sentList[0]?.start ?? built)} ms in` : 'not found'}: ${MB(before)} MB until then, ${MB(after)} MB after (${pageReads} page reads after it)`;
+            },
+          );
+          console.log(`${''.padEnd(55)}${await left(page)}`);
+        },
+        false,
+        search,
+      );
+    }
+  }
+}
+
 /** What a remote read leaves in the worker, and what a drop gives back:
  *  through the bridge alone, in one fresh page. */
 async function holds(net: string): Promise<void> {
@@ -816,6 +1062,8 @@ for (const net of nets) {
     if (passes.includes('fling')) await opened(net, which, fling);
     if (passes.includes('features')) for (const [name, run] of Object.entries(FEATURES)) if (!only || only.test(name)) await opened(net, which, run);
     if (passes.includes('stop')) for (const [name, run] of Object.entries(STOPS)) if (!only || only.test(name)) await opened(net, which, run);
+    if (passes.includes('filtered')) await filtered(net, which);
+    if (passes.includes('screens')) await screens(net, which);
   }
 }
 proxy?.close();
