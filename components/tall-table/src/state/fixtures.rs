@@ -553,7 +553,8 @@ fn run_scenario(
                 });
             }
             // Every row index means another row: the source swapped for one
-            // of `rows` rows, and `replace_rows` called, in one update.
+            // of `rows` rows, and `replace_rows` called, in one update (with
+            // `paging`, `replace_rows_with`).
             "replace" => {
                 let rows = argument["rows"].as_u64().expect("replace: rows");
                 let at = match &argument["at"] {
@@ -562,7 +563,16 @@ fn run_scenario(
                     at => ViewAt::Row(at.as_u64().expect("replace: at a row, top, or end")),
                 };
                 reads.borrow_mut().rows = rows;
-                on_table(cx, &table, |table, cx| table.replace_rows(rows, at, cx));
+                // With `paging`, its fields over the paging in effect
+                // (`replace_rows_with`); the source reads at its page size.
+                match argument.get("paging") {
+                    Some(fields) => on_table(cx, &table, |table, cx| {
+                        let paging = paging_with(table.paging(), fields);
+                        table.delegate.page_rows = paging.page_rows;
+                        table.replace_rows_with(rows, at, paging, cx);
+                    }),
+                    None => on_table(cx, &table, |table, cx| table.replace_rows(rows, at, cx)),
+                }
             }
             // The source now holds that many rows.
             "rows" => {

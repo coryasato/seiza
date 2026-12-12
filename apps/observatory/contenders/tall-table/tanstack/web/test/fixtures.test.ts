@@ -336,6 +336,7 @@ describe('paging.json', () => {
     assert.deepEqual(skipped, [
       'a replace reads the new rows from the top',
       'a replace lands at a row, clamped past the new end, and at the end',
+      'a replace with paging reads at the new page size',
       'a replace at the end keeps following, at the top lets go',
       'a replace tells the source its sort again',
     ]);

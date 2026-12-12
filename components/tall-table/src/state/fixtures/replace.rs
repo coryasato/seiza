@@ -6,7 +6,15 @@
 //! `Columns` range at each landing row; with `copy` a copy cancelled; with
 //! `follow` following kept at the end; with `sort` the sort told again, its
 //! refusal, a later `set_sort`, and `set_columns` in either order; with
-//! `live` and `custom-cells` the flashes cleared.
+//! `live` and `custom-cells` the flashes cleared. And `replace_rows_with`:
+//! the first reads at the new page size at each target, no prefetch, zeros
+//! read as one, the read limit against the draining reads (lower and
+//! higher), the budget, a read from before the call dropped at any size
+//! (loaded, failed, cancelled), two calls in one update, `replace_rows`
+//! after it keeping its paging, the settles, a closed table; with `live`
+//! the generation growing across it and a closed table's re-read page not
+//! drawn (in both calls); with `copy`, `find`, `follow`, and `sort`, each
+//! feature's rule across it (its flash after it: `flash.rs`).
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -16,7 +24,7 @@ use std::rc::Rc;
 use futures::channel::oneshot;
 use gpui_kit::{App, Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 
-use super::super::{TallTableEvent, TallTableState, ViewAt};
+use super::super::{Paging, TallTableEvent, TallTableState, ViewAt};
 use crate::column::{ColumnKind, TallTableColumn};
 use crate::delegate::{CellValue, PageError, PageLoad, TallTableDelegate, TallTablePage};
 use crate::pages::RowState;
@@ -25,6 +33,10 @@ use crate::sort::{Sort, SortDirection, SortRefused};
 
 /// The rows the tables open with.
 const ROWS: u64 = 100_000;
+
+/// A find's requests, past any read's (`find`).
+#[cfg(feature = "find")]
+const FIND_IDS: u64 = 1 << 40;
 
 // --- the source ---
 
@@ -46,9 +58,9 @@ impl TallTablePage for Page {
     }
 }
 
-/// A read held open: its request, its page, the era it was sent in, and
-/// its answer.
-type Held = (u64, u64, u32, oneshot::Sender<Result<Page, PageError>>);
+/// A read held open: its request, its page (at the page size it was sent
+/// at), the era it was sent in, its first row, and its answer.
+type Held = (u64, u64, u32, u64, oneshot::Sender<Result<Page, PageError>>);
 
 /// What the source was asked, in order, its reads held open, and which
 /// source it is (its era: a swap bumps it).
@@ -60,6 +72,13 @@ struct Books {
     /// Reads wait for [`Sheet::answer`]; otherwise they answer when sent.
     hold: bool,
     era: u32,
+    /// The page size the table reads at: what `log` names a page by.
+    page_rows: u64,
+    /// Every read's rows, in order.
+    reads: Vec<Range<u64>>,
+    /// The finds asked (`find`), never answered.
+    #[cfg(feature = "find")]
+    finds: Vec<oneshot::Sender<Result<Option<crate::FoundCell>, PageError>>>,
     /// Every sort refused (`sort`).
     #[cfg(feature = "sort")]
     refuse: bool,
@@ -77,8 +96,9 @@ impl TallTableDelegate for Source {
         let mut books = self.books.borrow_mut();
         let request = books.next;
         books.next += 1;
-        let page = rows.start / 1024;
+        let page = rows.start / books.page_rows;
         books.log.push(format!("load {page}"));
+        books.reads.push(rows.clone());
         let answer = Page {
             era: books.era,
             first: rows.start,
@@ -88,7 +108,7 @@ impl TallTableDelegate for Source {
         }
         let (sender, receiver) = oneshot::channel();
         let era = books.era;
-        books.open.push((request, page, era, sender));
+        books.open.push((request, page, era, rows.start, sender));
         (
             request,
             Box::pin(async move { receiver.await.unwrap_or(Err(PageError::Cancelled)) }),
@@ -97,6 +117,11 @@ impl TallTableDelegate for Source {
 
     fn cancel(&mut self, request: u64, _: &mut App) {
         let mut books = self.books.borrow_mut();
+        #[cfg(feature = "find")]
+        if request >= FIND_IDS {
+            books.log.push("cancel find".into());
+            return;
+        }
         let page = books
             .open
             .iter()
@@ -104,6 +129,20 @@ impl TallTableDelegate for Source {
             .map(|(_, page, ..)| *page)
             .expect("an open read");
         books.log.push(format!("cancel {page}"));
+    }
+
+    /// A find held open until the test drops it (`find`).
+    #[cfg(feature = "find")]
+    fn find(&mut self, _: &crate::FindQuery, _: &mut App) -> Option<(u64, crate::FindLoad)> {
+        let mut books = self.books.borrow_mut();
+        let request = FIND_IDS + books.finds.len() as u64;
+        books.log.push("find".into());
+        let (sender, receiver) = oneshot::channel();
+        books.finds.push(sender);
+        Some((
+            request,
+            Box::pin(async move { receiver.await.unwrap_or(Err(PageError::Cancelled)) }),
+        ))
     }
 
     #[cfg(feature = "sort")]
@@ -155,6 +194,7 @@ impl<'a> Sheet<'a> {
         });
         let books = Rc::new(RefCell::new(Books {
             hold,
+            page_rows: Paging::default().page_rows,
             ..Books::default()
         }));
         let source = Source {
@@ -222,7 +262,7 @@ impl<'a> Sheet<'a> {
 
     /// Answers the oldest open read of `page`.
     fn answer(&mut self, page: u64) {
-        let (_, _, era, sender) = {
+        let (_, _, era, first, sender) = {
             let mut books = self.books.borrow_mut();
             let index = books
                 .open
@@ -231,11 +271,49 @@ impl<'a> Sheet<'a> {
                 .expect("an open read of the page");
             books.open.remove(index)
         };
-        let _ = sender.send(Ok(Page {
-            era,
-            first: page * 1024,
-        }));
+        let _ = sender.send(Ok(Page { era, first }));
         self.draw();
+    }
+
+    /// Answers the oldest open read with what `answer` makes of its era
+    /// and first row; its rows.
+    fn answer_oldest(&mut self, answer: impl FnOnce(u32, u64) -> Result<Page, PageError>) -> u64 {
+        let (_, _, era, first, sender) = self.books.borrow_mut().open.remove(0);
+        let _ = sender.send(answer(era, first));
+        self.draw();
+        first
+    }
+
+    /// Answers every open read with its page, oldest first, until none is
+    /// open.
+    fn answer_all(&mut self) {
+        while !self.books.borrow().open.is_empty() {
+            self.answer_oldest(|era, first| Ok(Page { era, first }));
+        }
+    }
+
+    /// The source swapped (its era bumped) and `replace_rows_with` called
+    /// with `paging`, in one update; the source logs pages at its size.
+    fn replace_with(&mut self, rows: u64, at: ViewAt, paging: Paging) {
+        let books = self.books.clone();
+        self.update(|table, cx| {
+            let mut books = books.borrow_mut();
+            books.era += 1;
+            books.page_rows = paging.page_rows.max(1);
+            drop(books);
+            table.replace_rows_with(rows, at, paging, cx);
+        });
+    }
+
+    /// The rows of every read sent since the last call.
+    fn take_reads(&mut self) -> Vec<Range<u64>> {
+        std::mem::take(&mut self.books.borrow_mut().reads)
+    }
+
+    /// The pages of `page_rows` rows the view shows.
+    fn visible_pages(&mut self, page_rows: u64) -> Range<u64> {
+        let visible = self.read(|table| table.visible_rows());
+        visible.start / page_rows..visible.end.div_ceil(page_rows)
     }
 
     /// The source swapped for another (its era bumped) of `rows` rows, and
@@ -493,6 +571,328 @@ fn a_closed_tables_reads_stay_as_close_left_them(cx: &mut TestAppContext) {
     assert_eq!(sheet.read(|table| table.cache.loaded_pages()), 0);
 }
 
+// --- with paging (`replace_rows_with`) ---
+
+/// A paging of `page_rows` rows a page, `prefetch`, and `max_in_flight`,
+/// the rest the default's.
+fn paging(page_rows: u64, prefetch: u64, max_in_flight: usize) -> Paging {
+    Paging {
+        page_rows,
+        prefetch,
+        max_in_flight,
+        ..Paging::default()
+    }
+}
+
+/// Each read of `reads` a whole page of `page_rows` rows of `rows`.
+fn at_size(reads: &[Range<u64>], page_rows: u64, rows: u64) -> bool {
+    reads
+        .iter()
+        .all(|read| read.start % page_rows == 0 && read.end == (read.start + page_rows).min(rows))
+}
+
+/// The pages `reads` read, at `page_rows`, sorted.
+fn pages_of(reads: &[Range<u64>], page_rows: u64) -> Vec<u64> {
+    let mut pages: Vec<u64> = reads.iter().map(|read| read.start / page_rows).collect();
+    pages.sort_unstable();
+    pages
+}
+
+/// The first reads after the call are at the new page size, at each
+/// target: the visible pages and the new prefetch's, nothing else.
+#[gpui_kit::test]
+fn the_first_reads_are_at_the_new_page_size(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(2), false);
+    sheet.update(|table, cx| table.jump_to(40_000, cx));
+    let new = paging(100, 1, 3);
+    for at in [ViewAt::Top, ViewAt::Row(30_017), ViewAt::End] {
+        sheet.take_reads();
+        sheet.replace_with(ROWS, at, new);
+        let reads = sheet.take_reads();
+        assert!(at_size(&reads, 100, ROWS), "{at:?}: {reads:?}");
+        let visible = sheet.visible_pages(100);
+        let wanted: Vec<u64> =
+            (visible.start.saturating_sub(1)..(visible.end + 1).min(ROWS / 100)).collect();
+        assert_eq!(pages_of(&reads, 100), wanted, "{at:?}");
+        assert_eq!(sheet.read(|table| table.cache.page_rows()), 100);
+        let era = sheet.books.borrow().era;
+        assert_eq!(sheet.eras_drawn(), [era], "{at:?}");
+    }
+    assert_eq!(sheet.read(|table| table.paging()), new);
+}
+
+/// Prefetch 0 reads the visible pages alone, at rest and while scrolling
+/// (twice none ahead is none), and once the rows rest.
+#[gpui_kit::test]
+fn no_prefetch_reads_the_visible_pages_alone(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(2), false);
+    sheet.take_reads();
+    sheet.replace_with(ROWS, ViewAt::Row(10_000), paging(100, 0, 3));
+    let visible = sheet.visible_pages(100);
+    assert_eq!(pages_of(&sheet.take_reads(), 100), Vec::from_iter(visible));
+    for _ in 0..4 {
+        sheet.update(|table, cx| table.scroll_by(40.0, 0.0, cx));
+        let visible = sheet.visible_pages(100);
+        let reads = pages_of(&sheet.take_reads(), 100);
+        assert!(
+            reads.iter().all(|page| visible.contains(page)),
+            "scrolling: {reads:?} beyond {visible:?}"
+        );
+        assert!(sheet.read(|table| table.direction != super::super::Direction::Still));
+    }
+    sheet
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    sheet.draw();
+    assert_eq!(sheet.take_reads(), [], "at rest, nothing ahead");
+    let visible = sheet.visible_pages(100);
+    assert!(sheet.read(|table| {
+        visible
+            .clone()
+            .all(|page| matches!(table.cache.row(page * 100), RowState::Loaded(..)))
+    }));
+}
+
+/// A page size and a read limit of 0 are read as 1; `paging()` returns
+/// them as given.
+#[gpui_kit::test]
+fn zeros_are_read_as_one(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(2), true);
+    assert_eq!(sheet.read(|table| table.paging()), Paging::default());
+    sheet.answer_all();
+    sheet.take_reads();
+    let zeros = paging(0, 0, 0);
+    sheet.replace_with(ROWS, ViewAt::Top, zeros);
+    assert_eq!(sheet.read(|table| table.paging()), zeros, "as given");
+    assert_eq!(sheet.read(|table| table.cache.page_rows()), 1);
+    // One read at a time, of one row.
+    assert_eq!(sheet.take_reads(), vec![0..1]);
+    assert_eq!(sheet.answer_oldest(|era, first| Ok(Page { era, first })), 0);
+    assert_eq!(sheet.take_reads(), vec![1..2]);
+    assert_eq!(sheet.books.borrow().open.len(), 1);
+}
+
+/// A lower read limit holds new reads until enough of the draining ones
+/// answer; a higher one sends more at once.
+#[gpui_kit::test]
+fn the_read_limit_counts_the_draining_reads(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(2), true);
+    sheet.answer(0);
+    // Pages 1 and 2's prefetch out at the old size.
+    assert_eq!(sheet.books.borrow().open.len(), 2);
+    sheet.take_log();
+    sheet.replace_with(ROWS, ViewAt::Top, paging(100, 2, 1));
+    assert_eq!(sheet.take_log(), ["cancel 1", "cancel 2"]);
+    sheet.answer_oldest(|_, _| Err(PageError::Cancelled));
+    assert_eq!(sheet.take_log(), Vec::<String>::new(), "one still draining");
+    sheet.answer_oldest(|_, _| Err(PageError::Cancelled));
+    assert_eq!(sheet.take_log(), ["load 0"]);
+    sheet.answer_all();
+    // Higher: every visible page of 5 rows at once, past the old limit.
+    sheet.take_reads();
+    sheet.replace_with(ROWS, ViewAt::Row(500), paging(5, 0, 12));
+    let visible = sheet.visible_pages(5);
+    assert!(visible.end - visible.start > 3, "{visible:?}");
+    assert_eq!(pages_of(&sheet.take_reads(), 5), Vec::from_iter(visible));
+    assert!(sheet.read(|table| table.cache.in_flight()) > 3);
+}
+
+/// A smaller budget evicts by its bytes (a page is 1 KiB here).
+#[gpui_kit::test]
+fn a_smaller_budget_evicts_by_its_bytes(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(2), false);
+    sheet.replace_with(
+        ROWS,
+        ViewAt::Top,
+        Paging {
+            budget_bytes: 3 * 1024,
+            ..paging(100, 0, 3)
+        },
+    );
+    for row in [10_000, 20_000, 30_000, 40_000, 50_000] {
+        sheet.update(|table, cx| table.jump_to(row, cx));
+    }
+    let (loaded, bytes) =
+        sheet.read(|table| (table.cache.loaded_pages(), table.cache.used_bytes()));
+    assert!(
+        loaded <= 3 && bytes <= 3 * 1024,
+        "{loaded} pages, {bytes} bytes"
+    );
+}
+
+/// A read sent before the call that answers after it, with a page, a
+/// failure, or `Cancelled`, is dropped at any page size and frees its
+/// place; nothing of it is drawn or reported.
+#[gpui_kit::test]
+fn a_read_from_before_the_call_is_dropped_at_any_size(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(2), true);
+    type Answer = fn(u32, u64) -> Result<Page, PageError>;
+    let answers: [Answer; 3] = [
+        |era, first| Ok(Page { era, first }),
+        |_, _| {
+            Err(PageError::Failed {
+                message: "old".into(),
+                read_failure: false,
+            })
+        },
+        |_, _| Err(PageError::Cancelled),
+    ];
+    for (index, answer) in answers.into_iter().enumerate() {
+        // A read out at the old size (page 0's: rows 0..1024 or the last
+        // round's), then the call at a new one.
+        let old = if index % 2 == 0 { 300 } else { 1024 };
+        sheet.answer_all();
+        sheet.replace_with(ROWS, ViewAt::Top, paging(old, 0, 3));
+        assert_eq!(sheet.books.borrow().open.len(), 1, "round {index}");
+        sheet.take_events();
+        sheet.replace_with(ROWS, ViewAt::Top, paging(100, 0, 3));
+        assert_eq!(
+            sheet.read(|table| table.cache.draining()),
+            1,
+            "round {index}"
+        );
+        sheet.answer_oldest(answer);
+        assert_eq!(
+            sheet.read(|table| table.cache.draining()),
+            0,
+            "its place freed"
+        );
+        assert!(sheet.read(|table| matches!(table.cache.row(0), RowState::Pending)));
+        assert!(!sheet.read(|table| table.cache.has_failed()));
+        assert_eq!(sheet.eras_drawn(), Vec::<u32>::new(), "round {index}");
+        let events = sheet.take_events();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TallTableEvent::ReadFailed)),
+            "{events:?}"
+        );
+        // The new read lands at the new size.
+        assert_eq!(sheet.answer_oldest(|era, first| Ok(Page { era, first })), 0);
+        let era = sheet.books.borrow().era;
+        assert_eq!(sheet.eras_drawn(), [era]);
+    }
+}
+
+/// Two calls in one update: the last one's paging, the reads draining
+/// from before both carried against its limit.
+#[gpui_kit::test]
+fn two_calls_in_one_update_read_the_last_paging(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(2), true);
+    sheet.take_log();
+    let books = sheet.books.clone();
+    sheet.update(|table, cx| {
+        books.borrow_mut().page_rows = 50;
+        table.replace_rows_with(ROWS, ViewAt::Top, paging(100, 2, 3), cx);
+        table.replace_rows_with(ROWS, ViewAt::Top, paging(50, 0, 1), cx);
+    });
+    assert_eq!(sheet.read(|table| table.paging()), paging(50, 0, 1));
+    assert_eq!(
+        sheet.take_log(),
+        ["cancel 0"],
+        "page 0's first read draining"
+    );
+    sheet.take_reads();
+    sheet.answer_oldest(|_, _| Err(PageError::Cancelled));
+    assert_eq!(sheet.take_reads(), vec![0..50]);
+}
+
+/// `replace_rows` after `replace_rows_with` keeps the new paging.
+#[gpui_kit::test]
+fn replace_rows_keeps_the_paging_given(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(2), false);
+    let new = paging(100, 1, 2);
+    sheet.replace_with(ROWS, ViewAt::Top, new);
+    sheet.take_reads();
+    sheet.replace(ROWS, ViewAt::Row(30_000));
+    let reads = sheet.take_reads();
+    assert!(!reads.is_empty() && at_size(&reads, 100, ROWS), "{reads:?}");
+    assert_eq!(sheet.read(|table| table.paging()), new);
+}
+
+/// The next scroll's settle is the new one's length; a scrollbar drag
+/// held across the call rests at the new drag settle.
+#[gpui_kit::test]
+fn the_settles_are_the_new_ones(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let mut sheet = Sheet::open(cx, columns(2), false);
+    let slow = Paging {
+        scroll_settle: Duration::from_millis(1000),
+        drag_settle: Duration::from_millis(300),
+        ..paging(100, 1, 3)
+    };
+    sheet.replace_with(ROWS, ViewAt::Top, slow);
+    sheet.update(|table, cx| table.scroll_by(200.0, 0.0, cx));
+    let still =
+        |sheet: &mut Sheet| sheet.read(|table| table.direction == super::super::Direction::Still);
+    sheet
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(300));
+    sheet.draw();
+    assert!(!still(&mut sheet), "past the old 250 ms, still leaning");
+    sheet
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(701));
+    sheet.draw();
+    assert!(still(&mut sheet), "at the new settle");
+
+    // A drag held across the call: its rows wait the new drag settle.
+    sheet.update(|table, cx| {
+        table.drag = Some(super::super::Drag::Vertical { grab: 0.0 });
+        table.scroll_to_fraction(0.5, cx);
+    });
+    sheet.take_reads();
+    sheet.replace_with(
+        ROWS,
+        ViewAt::Row(70_000),
+        Paging {
+            drag_settle: Duration::from_millis(500),
+            ..slow
+        },
+    );
+    assert_eq!(sheet.take_reads(), [], "a drag holds the reads");
+    sheet
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    sheet.draw();
+    assert_eq!(sheet.take_reads(), [], "past the old settles");
+    sheet
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(101));
+    sheet.draw();
+    let reads = sheet.take_reads();
+    assert!(!reads.is_empty() && at_size(&reads, 100, ROWS), "{reads:?}");
+    sheet.update(|table, cx| table.end_drag(cx));
+}
+
+/// A closed table takes the paging with the count and the view, and
+/// reads, cancels, and tells nothing.
+#[gpui_kit::test]
+fn a_closed_table_takes_the_paging_and_reads_nothing(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(2), true);
+    sheet.answer(0);
+    sheet.update(|table, cx| table.close(cx));
+    let held = sheet.read(|table| (table.cache.in_flight(), table.cache.draining()));
+    sheet.take_log();
+    sheet.take_events();
+    let new = paging(100, 0, 1);
+    sheet.replace_with(5000, ViewAt::End, new);
+    assert_eq!(sheet.take_log(), Vec::<String>::new());
+    assert_eq!(sheet.take_events(), Vec::<TallTableEvent>::new());
+    assert_eq!(sheet.read(|table| table.paging()), new);
+    assert_eq!(sheet.read(|table| table.cache.page_rows()), 100);
+    assert_eq!(
+        sheet.read(|table| (table.cache.in_flight(), table.cache.draining())),
+        held
+    );
+    assert_eq!(sheet.eras_drawn(), Vec::<u32>::new());
+}
+
 // --- with each feature ---
 
 /// A `Rows` or `Cells` range cleared; a `Columns` range kept, its rows at
@@ -622,6 +1022,123 @@ fn a_replace_forgets_the_invalidations(cx: &mut TestAppContext) {
         ["load 0", "load 1", "load 2"],
         "the new rows read once, page 0 not again for the invalidation"
     );
+}
+
+// --- with paging, and each feature ---
+
+/// `invalidate_rows`' generation still grows across the call: the cache
+/// takes the paging in place.
+#[cfg(feature = "live")]
+#[gpui_kit::test]
+fn the_generation_grows_across_a_new_paging(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(2), false);
+    let before = sheet.update(|table, cx| table.invalidate_rows(0..10, cx));
+    sheet.replace_with(ROWS, ViewAt::Top, paging(100, 1, 3));
+    let after = sheet.update(|table, cx| table.invalidate_rows(0..10, cx));
+    assert!(after > before, "{after} after {before}");
+}
+
+/// A closed table's page being read again (`live`) is drawn as a
+/// placeholder after a replace, its place still holding the read: none of
+/// its rows under indices that mean other rows. In both calls.
+#[cfg(feature = "live")]
+#[gpui_kit::test]
+fn a_closed_tables_reread_page_is_not_drawn_after_a_replace(cx: &mut TestAppContext) {
+    for with in [false, true] {
+        let mut sheet = Sheet::open(cx, columns(2), true);
+        sheet.answer_all();
+        sheet.update(|table, cx| table.invalidate_rows(0..10, cx));
+        assert_eq!(sheet.books.borrow().open.len(), 1, "page 0 read again");
+        sheet.update(|table, cx| table.close(cx));
+        let held = sheet.read(|table| (table.cache.in_flight(), table.cache.draining()));
+        if with {
+            sheet.replace_with(500, ViewAt::Top, paging(100, 0, 1));
+        } else {
+            sheet.replace(500, ViewAt::Top);
+        }
+        assert_eq!(sheet.eras_drawn(), Vec::<u32>::new(), "with paging: {with}");
+        assert!(sheet.read(|table| matches!(table.cache.row(0), RowState::Pending)));
+        assert_eq!(
+            sheet.read(|table| (table.cache.in_flight(), table.cache.draining())),
+            held,
+            "its place held"
+        );
+        assert_eq!(sheet.read(|table| table.cache.used_bytes()), 0);
+    }
+}
+
+/// A copy running fails at the call; one started after reads at the new
+/// size.
+#[cfg(feature = "copy")]
+#[gpui_kit::test]
+fn a_copy_after_a_new_paging_reads_at_its_size(cx: &mut TestAppContext) {
+    use crate::copy::{CopyFailure, TallTableCopy};
+    use crate::selection::{Kind, TallTableSelection};
+    let mut sheet = Sheet::open(cx, columns(3), false);
+    let selection = TallTableSelection::new(Kind::Rows, (0, 0), (5000, 0));
+    sheet.update(|table, cx| table.set_selection(Some(selection), cx));
+    sheet.books.borrow_mut().hold = true;
+    let id = sheet.update(|table, cx| table.copy(cx)).expect("a copy");
+    sheet.take_events();
+    sheet.replace_with(ROWS, ViewAt::Top, paging(100, 0, 3));
+    let events = sheet.take_events();
+    assert!(
+        events.contains(&TallTableEvent::Copy(TallTableCopy::Failed {
+            id,
+            reason: CopyFailure::Cancelled
+        })),
+        "{events:?}"
+    );
+    sheet.books.borrow_mut().hold = false;
+    sheet.answer_all();
+    let selection = TallTableSelection::new(Kind::Rows, (0, 0), (750, 0));
+    sheet.update(|table, cx| table.set_selection(Some(selection), cx));
+    sheet.take_reads();
+    sheet.update(|table, cx| table.copy(cx)).expect("a copy");
+    let reads = sheet.take_reads();
+    assert!(!reads.is_empty() && at_size(&reads, 100, ROWS), "{reads:?}");
+    assert!(sheet.read(|table| table.copy_progress()).is_none(), "done");
+}
+
+/// A find out is cancelled at the call.
+#[cfg(feature = "find")]
+#[gpui_kit::test]
+fn a_find_out_is_cancelled_at_a_new_paging(cx: &mut TestAppContext) {
+    use crate::find::FindOutcome;
+    let mut sheet = Sheet::open(cx, columns(2), false);
+    sheet.update(|table, cx| {
+        table.set_find(Some("r5".into()), cx);
+        table.find_next(cx);
+    });
+    sheet.take_events();
+    sheet.take_log();
+    sheet.replace_with(ROWS, ViewAt::Top, paging(100, 0, 3));
+    assert_eq!(sheet.take_log()[0], "cancel find");
+    assert!(
+        sheet
+            .take_events()
+            .contains(&TallTableEvent::Found(FindOutcome::Cancelled))
+    );
+}
+
+/// Following at the end: the tail read at the new size, following kept.
+#[cfg(feature = "follow")]
+#[gpui_kit::test]
+fn the_tail_is_read_at_the_new_size(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(2), true);
+    sheet.answer_all();
+    sheet.update(|table, cx| table.follow(cx));
+    sheet.answer_all();
+    sheet.take_reads();
+    sheet.replace_with(ROWS, ViewAt::End, paging(100, 1, 3));
+    assert!(sheet.read(|table| table.is_following()));
+    let reads = sheet.take_reads();
+    assert_eq!(
+        reads.first(),
+        Some(&(ROWS - 100..ROWS)),
+        "the tail first: {reads:?}"
+    );
+    assert!(at_size(&reads, 100, ROWS), "{reads:?}");
 }
 
 // --- with `sort` ---
@@ -1027,4 +1544,28 @@ fn three_calls_in_one_update_read_once(cx: &mut TestAppContext) {
         ],
         "the sort told by `set_sort`, then again to the new source, then one plan"
     );
+}
+
+/// With a sort, the new source is told it once, then read at the new
+/// size.
+#[cfg(feature = "sort")]
+#[gpui_kit::test]
+fn the_sort_is_told_once_then_read_at_the_new_size(cx: &mut TestAppContext) {
+    let mut sheet = Sheet::open(cx, columns(3), false);
+    sheet
+        .update(|table, cx| table.set_sort(vec![descending()], cx))
+        .expect("sorted");
+    sheet.take_log();
+    sheet.take_reads();
+    sheet.replace_with(ROWS, ViewAt::Row(2000), paging(100, 1, 3));
+    let log = sheet.take_log();
+    assert_eq!(log[0], "sort 1 descending", "{log:?}");
+    assert_eq!(
+        log.iter().filter(|event| event.starts_with("sort")).count(),
+        1
+    );
+    let reads = sheet.take_reads();
+    assert_eq!(log.len(), 1 + reads.len());
+    assert!(at_size(&reads, 100, ROWS), "{reads:?}");
+    assert_eq!(pages_of(&reads, 100), [19, 20, 21]);
 }

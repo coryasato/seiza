@@ -221,14 +221,24 @@ const POPOVER_OPEN_HOOK: &str = "__tallTablePopoverOpen";
 const POPOVER_CLOSE_HOOK: &str = "__tallTablePopoverClose";
 #[cfg(all(feature = "popover", target_family = "wasm"))]
 const POPOVER_ENTER_HOOK: &str = "__tallTablePopoverEnter";
-/// `__tallTableReplace(stride, at)`, in every build with `?perf`: the
-/// source swapped for every `stride`-th row of its rows (1: all of them;
-/// of the order, with `sort`) and the table's `replace_rows` called with
-/// the new count, in one update, the view at `at` (`"top"`, `"end"`, or a
-/// row). `false`, and nothing sent, for a stride that isn't a whole number
-/// from 1, or an `at` that isn't one of those. [`replace_hook`].
+/// `__tallTableReplace(stride, at, pageRows?, prefetch?)`, in every build
+/// with `?perf`: the source swapped for every `stride`-th row of its rows
+/// (1: all of them; of the order, with `sort`) and the table's
+/// `replace_rows` called with the new count, in one update, the view at
+/// `at` (`"top"`, `"end"`, or a row). With `pageRows` and `prefetch`,
+/// `replace_rows_with` at the paging in effect with those two, and the
+/// source keeps the rows of every read sent from then on
+/// ([`PAGED_READS_HOOK`]). `false`, and nothing sent, for a stride that
+/// isn't a whole number from 1, an `at` that isn't one of those, or a
+/// page size that isn't a whole number from 1 or a prefetch from 0 (one
+/// given without the other). [`replace_hook`].
 #[cfg(target_family = "wasm")]
 const REPLACE_HOOK: &str = "__tallTableReplace";
+/// `__tallTablePagedReads()`: the rows of every read the source was sent
+/// since the last replace with paging, each its start and end, flat, in
+/// order (none before one).
+#[cfg(target_family = "wasm")]
+const PAGED_READS_HOOK: &str = "__tallTablePagedReads";
 /// The setting [`CTRL_CONTEXT_HOOK`] last set, once the table has it.
 #[cfg(all(feature = "clicks", target_family = "wasm"))]
 const CTRL_CONTEXT_GLOBAL: &str = "__tallTableCtrlContextOn";
@@ -673,7 +683,8 @@ impl Host {
         }
         #[cfg(target_family = "wasm")]
         if probing {
-            replace_hook(window, cx);
+            let recorded = table.read(cx).delegate().recorded_reads();
+            replace_hook(recorded, window, cx);
         }
         // A jump's highlight over painted cells, for its screenshot.
         #[cfg(all(feature = "custom-cells", target_family = "wasm"))]
@@ -1000,16 +1011,22 @@ impl Density {
 /// GPUI through its foreground executor, so it's happened by the next
 /// turn.
 #[cfg(target_family = "wasm")]
-fn replace_hook(window: &mut Window, cx: &mut Context<Host>) {
+fn replace_hook(
+    recorded: impl Fn() -> Vec<u64> + 'static,
+    window: &mut Window,
+    cx: &mut Context<Host>,
+) {
     use seiza_tall_table::ViewAt;
+    use wasm_bindgen::JsValue;
     use wasm_bindgen::closure::Closure;
 
     let (app, host, handle) = (cx.to_async(), cx.weak_entity(), window.window_handle());
     // The source's own rows, taken while it's unstrided: a strided count
     // times its stride would overshoot by up to the stride.
     let unstrided = std::rc::Rc::new(std::cell::Cell::new(0u64));
-    let hook = Closure::<dyn Fn(f64, wasm_bindgen::JsValue) -> bool>::new(
-        move |stride: f64, at: wasm_bindgen::JsValue| {
+    type Hook = dyn Fn(f64, JsValue, JsValue, JsValue) -> bool;
+    let hook = Closure::<Hook>::new(
+        move |stride: f64, at: JsValue, page_rows: JsValue, prefetch: JsValue| {
             let whole = |number: f64| number.fract() == 0.0 && (0.0..=9e15).contains(&number);
             if !whole(stride) || stride < 1.0 {
                 return false;
@@ -1018,6 +1035,15 @@ fn replace_hook(window: &mut Window, cx: &mut Context<Host>) {
                 (Some("top"), _) => ViewAt::Top,
                 (Some("end"), _) => ViewAt::End,
                 (None, Some(row)) if whole(row) => ViewAt::Row(row as u64),
+                _ => return false,
+            };
+            let paging = match (page_rows.as_f64(), prefetch.as_f64()) {
+                (Some(page_rows), Some(prefetch))
+                    if whole(page_rows) && page_rows >= 1.0 && whole(prefetch) =>
+                {
+                    Some((page_rows as u64, prefetch as u64))
+                }
+                _ if page_rows.is_undefined() && prefetch.is_undefined() => None,
                 _ => return false,
             };
             let stride = stride as u64;
@@ -1034,7 +1060,17 @@ fn replace_hook(window: &mut Window, cx: &mut Context<Host>) {
                                 table.delegate_mut().set_stride(stride);
                                 #[cfg(feature = "find")]
                                 table.delegate().hold(rows.div_ceil(stride));
-                                table.replace_rows(rows.div_ceil(stride), at, cx);
+                                let rows = rows.div_ceil(stride);
+                                match paging {
+                                    Some((page_rows, prefetch)) => {
+                                        let mut paging = table.paging();
+                                        paging.page_rows = page_rows;
+                                        paging.prefetch = prefetch;
+                                        table.delegate().record_reads();
+                                        table.replace_rows_with(rows, at, paging, cx);
+                                    }
+                                    None => table.replace_rows(rows, at, cx),
+                                }
                             })
                         })
                     });
@@ -1044,6 +1080,10 @@ fn replace_hook(window: &mut Window, cx: &mut Context<Host>) {
         },
     );
     tall_table_bridge::js::set_global(REPLACE_HOOK, &hook.into_js_value());
+    let reads = Closure::<dyn Fn() -> Vec<f64>>::new(move || {
+        recorded().into_iter().map(|row| row as f64).collect()
+    });
+    tall_table_bridge::js::set_global(PAGED_READS_HOOK, &reads.into_js_value());
 }
 
 /// What the scripts' hooks read of the source (with `copy` or `sort`

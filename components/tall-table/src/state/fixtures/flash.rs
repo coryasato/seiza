@@ -4,7 +4,8 @@
 //! `flash` section, whose colors and opacities a DOM contender must match.
 //! Over a source whose values each test sets, read when a page is asked for.
 //! And what `set_rows` and a re-read do to what's kept by row there: a
-//! flash past a shrink, and the hovered cell's tooltip.
+//! flash past a shrink, and the hovered cell's tooltip; and a flash after
+//! `replace_rows_with` (the cache keeps its change tracking).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -649,4 +650,30 @@ fn flash_fall_as_rise_fails(cx: &mut TestAppContext) {
         !flash_mismatches(cx, Control::FallAsRise).is_empty(),
         "a fall flashed as a rise passed the fixture"
     );
+}
+
+/// After `replace_rows_with` the cache still tracks changes: a re-read at
+/// the new page size flashes what changed.
+#[gpui_kit::test]
+fn a_reread_flashes_after_a_new_paging(cx: &mut TestAppContext) {
+    let ramp = flash_ramp(&fixture());
+    let float = |value: f64| Owned::Float(value);
+    let mut t = Table::open(
+        cx,
+        100,
+        ramp.clone(),
+        HashMap::from([((12, 0), float(1.0))]),
+    );
+    t.table.update(t.cx, |table, cx| {
+        let paging = Paging {
+            page_rows: 10,
+            prefetch: 0,
+            ..Paging::default()
+        };
+        table.replace_rows_with(100, crate::ViewAt::Top, paging, cx);
+    });
+    t.draw();
+    assert_eq!(t.flash(12, 0), None, "a first read flashes nothing");
+    t.change(&[((12, 0), float(2.0))]);
+    assert_eq!(t.flash(12, 0), Some(ramp_color(&ramp, 1.0, 255, t.cx)));
 }

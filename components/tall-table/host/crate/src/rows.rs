@@ -729,6 +729,11 @@ pub struct MemoryRows {
     /// `sort`): 1, all of them, until a script replaces the rows
     /// ([`MemoryRows::set_stride`]).
     stride: Rc<Cell<u64>>,
+    /// The rows of every read sent since a script gave the table new
+    /// paging (`__tallTableReplace` with a page size), none kept before:
+    /// what the smoke check reads of the new size
+    /// ([`MemoryRows::record_reads`]).
+    recorded: Rc<RefCell<Option<Vec<Range<u64>>>>>,
     /// The rows the table holds (`find`): what a find searches, kept by
     /// the host as it changes them ([`MemoryRows::hold`]).
     #[cfg(feature = "find")]
@@ -826,6 +831,7 @@ impl MemoryRows {
             #[cfg(feature = "sort")]
             sorted: Rc::default(),
             stride: Rc::new(Cell::new(1)),
+            recorded: Rc::default(),
             #[cfg(feature = "find")]
             held: Rc::new(Cell::new(shape.rows())),
             #[cfg(feature = "find")]
@@ -867,6 +873,27 @@ impl MemoryRows {
     /// they were sent with; the table drops them.
     pub fn set_stride(&mut self, stride: u64) {
         self.stride.set(stride.max(1));
+    }
+
+    /// Keeps the rows of every read sent from now on, those kept before
+    /// dropped: a script gave the table new paging. Never called in a perf
+    /// run, so its reads keep nothing.
+    pub fn record_reads(&self) {
+        *self.recorded.borrow_mut() = Some(Vec::new());
+    }
+
+    /// The rows of the reads sent since [`MemoryRows::record_reads`], each
+    /// its start and end, in order, read when it's called (a script's hook).
+    pub fn recorded_reads(&self) -> impl Fn() -> Vec<u64> + 'static {
+        let recorded = self.recorded.clone();
+        move || {
+            recorded
+                .borrow()
+                .iter()
+                .flatten()
+                .flat_map(|rows| [rows.start, rows.end])
+                .collect()
+        }
     }
 
     /// The stride in effect ([`MemoryRows::set_stride`]).
@@ -964,6 +991,9 @@ impl TallTableDelegate for MemoryRows {
         let request = self.next_request;
         self.next_request = self.next_request.wrapping_add(1);
         self.pending.borrow_mut().insert(request);
+        if let Some(recorded) = self.recorded.borrow_mut().as_mut() {
+            recorded.push(rows.clone());
+        }
         #[cfg(any(feature = "follow", feature = "copy", feature = "sort"))]
         Reads::count(&self.reads.sent, READS_SENT_GLOBAL);
         let pending = self.pending.clone();

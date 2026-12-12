@@ -6,6 +6,9 @@
 // at the top, a row, a row past the new last top, and the end: the view
 // filled at its target, and the last row's first cell the one the whole
 // source draws at twice its row (the whole source replaced back there),
+// then once more with new paging (`replace_rows_with`, 256-row pages and
+// one of prefetch: the reads sent each a whole page at the new size,
+// together the visible pages and the prefetch's, none past them),
 // with `custom-cells`, `sort`, `format`, or `reorder` (which publish the
 // drawn cells) every cell of the rows both views draw, the strided top
 // differing from the whole one's; built with `sort`, a
@@ -248,7 +251,7 @@ import { chromium, firefox, webkit, type BrowserType, type Page } from 'playwrig
 import { firstDrawProbe, open, presentedMark, presentingTaskRecorder, waitMark, wheel, workRecorder, type FirstDrawProbe } from '../../../shared-web/perf/harness.ts';
 import { option } from '../../../shared-web/perf/protocol.ts';
 import { serveApp } from '../../../shared-web/perf/serve.ts';
-import { ICON_CLEAR_PX, iconEnd, differingBox, iconPressAfter, iconPressCount, iconThrough, type IconPress, GROUPS_GLOBAL, HOST_GROUPS, groupCellsOf, groupRuns, groupsAs, hostPath, type GroupCell, clickAfter, clickCount, ctrlContext, type Click, COLUMN_ORDER_GLOBAL, SELECT_OFFSET_PX, gapAfterX, selectOn, moveGripAt, movedOrder, orderThrough, orderedAs, sortThrough, advances, advancesWidth, formatNumber, hostFormat, type NumberFormat, DEFAULT_DENSITY, DEFAULT_PINNED, FILLED_MARK, densityThrough, followingIs, letGo, inkIn, leastAt, paddingAt, perfDir, repo, restedWhere, runsOf, PINNED_GLOBAL, FIRST_FRAME_MARK, FOLLOWING_GLOBAL, PORT, READS_SENT_GLOBAL, REFRESHED_GLOBAL, REFRESHED_MARK, SELECTION_GLOBAL, TAIL_MARK, SHAPES, SORTED_COLUMN, WIDTHS_GLOBAL, arrowAt, bandAt, buildName, builtFeatures, builtFrom, drawnFrom, UNCHANGED, cellAt, copyReached, cornerAt, drawnCells, exactTexts, filledWhere, global, gutterAt, headerAt, hostWebDir, laidOutAt, lastCopyId, parseTsv, paste, differingPixels, hideThrough, findThrough, stepThrough, tintsIn, type Found, LONG_AT, POPOVER_BUTTON_GLOBAL, inkStrength, popoverClosed, popoverThrough, popoverWhere, type Popover, type PopoverPress, pinEdge, pinThrough, pinnedAs, pixel, screenLeft, screenshot, replaceThrough, selectThrough, selected, shown, sidewaysRoom, sortedAs, sourceRows, visibleColumns, type Cell, type CellStyle, type CopyState, type Layout, type Selection, type Shape, type Shown, type Sort } from './harness.ts';
+import { ICON_CLEAR_PX, iconEnd, differingBox, iconPressAfter, iconPressCount, iconThrough, type IconPress, GROUPS_GLOBAL, HOST_GROUPS, groupCellsOf, groupRuns, groupsAs, hostPath, type GroupCell, clickAfter, clickCount, ctrlContext, type Click, COLUMN_ORDER_GLOBAL, SELECT_OFFSET_PX, gapAfterX, selectOn, moveGripAt, movedOrder, orderThrough, orderedAs, sortThrough, advances, advancesWidth, formatNumber, hostFormat, type NumberFormat, DEFAULT_DENSITY, DEFAULT_PINNED, FILLED_MARK, densityThrough, followingIs, letGo, inkIn, leastAt, paddingAt, perfDir, repo, restedWhere, runsOf, PINNED_GLOBAL, FIRST_FRAME_MARK, FOLLOWING_GLOBAL, PORT, READS_SENT_GLOBAL, REFRESHED_GLOBAL, REFRESHED_MARK, SELECTION_GLOBAL, TAIL_MARK, SHAPES, SORTED_COLUMN, WIDTHS_GLOBAL, arrowAt, bandAt, buildName, builtFeatures, builtFrom, drawnFrom, UNCHANGED, cellAt, copyReached, cornerAt, drawnCells, exactTexts, filledWhere, global, gutterAt, headerAt, hostWebDir, laidOutAt, lastCopyId, parseTsv, paste, differingPixels, hideThrough, findThrough, stepThrough, tintsIn, type Found, LONG_AT, POPOVER_BUTTON_GLOBAL, inkStrength, popoverClosed, popoverThrough, popoverWhere, type Popover, type PopoverPress, pinEdge, pinThrough, pinnedAs, pixel, screenLeft, screenshot, replaceThrough, pagedReads, type Paging, selectThrough, selected, shown, sidewaysRoom, sortedAs, sourceRows, visibleColumns, type Cell, type CellStyle, type CopyState, type Layout, type Selection, type Shape, type Shown, type Sort } from './harness.ts';
 
 /** A drawn fill's screen color may differ from the probe's by this much a
  *  channel (the browsers' own color handling). */
@@ -1153,7 +1156,48 @@ async function checkReplace(page: Page, label: string, layout: Layout, start: Sh
     notes.push(`${what} rows ${view.first}–${view.end} of ${strided}${cellsProbed ? ` (${pairs.length} cells the source's)` : ''}`);
     if (want && JSON.stringify(back.sort ?? null) !== JSON.stringify(want)) failed(`${label}: replaced back: the sort ${JSON.stringify(back.sort ?? null)}, not kept`);
   }
+  notes.push(await checkRepage(page, label, whole));
   return `, replaced ${want ? `sorted ${want.column} ${want.direction}: ` : ''}${notes.join('; ')}`;
+}
+
+/** The paging a replace gives (`replace_rows_with`): pages a quarter of the
+ *  default's, one page of prefetch. */
+const REPAGED: Paging = { pageRows: 256, prefetch: 1 };
+/** The default paging, given back after. */
+const DEFAULT_PAGING: Paging = { pageRows: 1024, prefetch: 2 };
+
+/** In every build: the whole source replaced at `REPLACE_ROW` with
+ *  `REPAGED`'s paging, the view filled there, and the reads the source was
+ *  sent since: each a whole page at the new size, together every visible
+ *  page and its prefetch's on each side, and none past them. Then the
+ *  default paging given back at the top. */
+async function checkRepage(page: Page, label: string, whole: number): Promise<string> {
+  const { pageRows, prefetch } = REPAGED;
+  const view = await replaceThrough(page, 1, REPLACE_ROW, whole, 'row', 30_000, REPAGED).catch(() => null);
+  if (!view) return failed(`${label}: replaced with ${pageRows}-row pages at row ${REPLACE_ROW}: the view didn't fill there`) ?? '';
+  const first = Math.floor(view.first / pageRows);
+  const last = Math.floor((view.end - 1) / pageRows);
+  const pages = Math.ceil(whole / pageRows);
+  const wanted = new Set<number>();
+  for (let at = Math.max(0, first - prefetch); at <= Math.min(pages - 1, last + prefetch); at++) wanted.add(at);
+  let reads = await pagedReads(page);
+  for (let waited = 0; waited < 5_000 && ![...wanted].every((at) => reads.some(([start]) => start === at * pageRows)); waited += 50) {
+    await page.waitForTimeout(50);
+    reads = await pagedReads(page);
+  }
+  // Prefetch done: nothing more should come.
+  await page.waitForTimeout(300);
+  reads = await pagedReads(page);
+  const misfit = reads.find(([start, end]) => start % pageRows !== 0 || end !== Math.min(start + pageRows, whole));
+  if (misfit) failed(`${label}: with ${pageRows}-row pages, a read of rows ${misfit[0]}–${misfit[1]}`);
+  const read = new Set(reads.map(([start]) => start / pageRows));
+  const missing = [...wanted].filter((at) => !read.has(at));
+  if (missing.length) failed(`${label}: with ${pageRows}-row pages at rows ${view.first}–${view.end}, pages ${missing.join(', ')} never read`);
+  const past = [...read].filter((at) => !wanted.has(at));
+  if (past.length) failed(`${label}: with ${pageRows}-row pages and prefetch ${prefetch} at rows ${view.first}–${view.end}, pages ${past.join(', ')} read past it`);
+  const back = await replaceThrough(page, 1, 'top', whole, 'row', 30_000, DEFAULT_PAGING).catch(() => null);
+  if (!back) failed(`${label}: the default paging given back: the view didn't fill at the top`);
+  return `repaged ${pageRows} rows, prefetch ${prefetch}: pages ${Math.min(...read)}–${Math.max(...read)} read (${reads.length} reads)`;
 }
 
 /** The columns each shape's hide run hides (by index): with `pin`, the

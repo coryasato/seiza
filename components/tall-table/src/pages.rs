@@ -223,6 +223,12 @@ pub(crate) enum Control {
     /// The reset forgets the loaded pages but leaves the reads out in
     /// their slots (the random test's).
     ResetKeepsReads,
+    /// `replace_rows_with`'s (the random test's): the cache keeps its old
+    /// page size.
+    RepageKeepsSize,
+    /// `replace_rows_with`'s (the random test's): the cache keeps its old
+    /// read limit.
+    RepageKeepsLimit,
 }
 
 /// Outside the tests, no control.
@@ -505,6 +511,13 @@ impl<T, R: Copy + PartialEq> PageCache<T, R> {
     /// `keep_reads` (a closed table, whose reads `close` cancelled and whose
     /// places it never frees), a page with a read out is left as it is.
     pub(crate) fn forget_all(&mut self, keep_reads: bool) -> Vec<R> {
+        // A closed table's loaded page being read again (`live`) keeps its
+        // place, its rows dropped: they'd be drawn under indices that mean
+        // other rows now. It holds the read as an unanswered first read.
+        #[cfg(feature = "live")]
+        if keep_reads {
+            self.unload_rereads();
+        }
         #[cfg(test)]
         let keep_reads = match self.control {
             Control::ResetKeepsPages => return Vec::new(),
@@ -521,6 +534,51 @@ impl<T, R: Copy + PartialEq> PageCache<T, R> {
             .into_iter()
             .filter_map(|page| self.forget(page))
             .collect()
+    }
+
+    /// Each loaded page being read again made a placeholder holding its
+    /// read, its bytes freed (a closed table's reset).
+    #[cfg(feature = "live")]
+    fn unload_rereads(&mut self) {
+        for slot in self.slots.values_mut() {
+            if let Slot::Loaded { bytes, live, .. } = slot
+                && let Some((request, _)) = live.reading
+            {
+                self.used_bytes -= *bytes;
+                *slot = Slot::Loading {
+                    request,
+                    stale: false,
+                    end: live.reading_end,
+                    #[cfg(feature = "custom-cells")]
+                    changed: RowSet::default(),
+                };
+            }
+        }
+    }
+
+    /// Takes new paging in place (`replace_rows_with`), after the reset's
+    /// [`PageCache::forget_all`]: no page is loaded, so none is read or
+    /// drawn at the old size. What outlives a reset stays: the draining
+    /// reads (still counted against the new `max_in_flight` until they
+    /// answer), `live`'s generation and change tracking, the controls. A
+    /// page size or read limit of 0 is read as 1, as [`PageCache::new`]
+    /// reads it.
+    pub(crate) fn repage(&mut self, page_rows: u64, budget_bytes: usize, max_in_flight: usize) {
+        #[cfg(test)]
+        let page_rows = if self.control == Control::RepageKeepsSize {
+            self.page_rows
+        } else {
+            page_rows
+        };
+        #[cfg(test)]
+        let max_in_flight = if self.control == Control::RepageKeepsLimit {
+            self.max_in_flight
+        } else {
+            max_in_flight
+        };
+        self.page_rows = page_rows.max(1);
+        self.budget_bytes = budget_bytes;
+        self.max_in_flight = max_in_flight.max(1);
     }
 
     /// Whether `page` is loaded: a read of it now is a re-read (`live`).
@@ -888,8 +946,8 @@ impl<T, R: Copy + PartialEq> PageCache<T, R> {
         }
     }
 
-    /// Rows a page holds (`copy`).
-    #[cfg(feature = "copy")]
+    /// Rows a page holds (`copy`, and the tests).
+    #[cfg(any(test, feature = "copy"))]
     pub(crate) fn page_rows(&self) -> u64 {
         self.page_rows
     }

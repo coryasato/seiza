@@ -58,7 +58,10 @@ pub fn init(cx: &mut App) {
     popover::init(cx);
 }
 
-/// How the table pages through its rows.
+/// How the table pages through its rows: given at
+/// [`TallTableState::new`], and again with new rows at
+/// [`TallTableState::replace_rows_with`]; [`TallTableState::paging`] reads
+/// the last one given.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Paging {
@@ -1118,6 +1121,13 @@ impl<D: TallTableDelegate> TallTableState<D> {
     /// The rows the table shows: `new`'s, or the last `set_rows`'.
     pub fn rows(&self) -> u64 {
         self.scroll.rows()
+    }
+
+    /// The paging last given, [`TallTableState::new`]'s or the last
+    /// [`TallTableState::replace_rows_with`]'s, as given (the table reads a
+    /// page size or read limit of 0 as 1).
+    pub fn paging(&self) -> Paging {
+        self.paging
     }
 
     /// As the host gave them: a column's index is its place here (with

@@ -560,6 +560,26 @@
       ]
     },
     {
+      "name": "a replace with paging reads at the new page size",
+      "rows": 1567523,
+      "viewport_rows": 27.5,
+      "page_bytes": 131072,
+      "steps": [
+        { "open": true, "expect": ["load 0"] },
+        { "answer": "all", "expect": ["load 1", "load 2"] },
+        { "scroll": 1000, "expect": ["load 3", "load 4", "load 5"], "why": "As in the first scenario: rows 1000..1028, leaning ahead." },
+        { "replace": { "rows": 500000, "at": "top", "paging": { "page_rows": 256, "prefetch": 0, "max_in_flight": 1 } }, "expect": ["cancel 3", "cancel 4", "cancel 5"], "why": "The reset a replace does, then 256-row pages, no prefetch, one read in flight. The three cancelled reads still hold places past the new limit of one." },
+        { "answer": [3], "expect": [], "why": "Two cancelled reads still out: the lower limit holds new reads until enough of them answer." },
+        { "answer": [4], "expect": [] },
+        { "answer": [5], "expect": ["load 0"], "why": "Every place free: the top page at the new size, rows 0..256 (the source checks each read's rows at the size in effect)." },
+        { "answer": "all", "expect": [], "why": "No prefetch: the visible page alone." },
+        { "scroll": 300, "expect": ["load 1"], "bottom": 328, "why": "Rows 300..328: page 1 at the new size (rows 256..512). None ahead while scrolling: twice no prefetch is none." },
+        { "answer": "all", "expect": [] },
+        { "replace": { "rows": 500000, "at": 2000 }, "expect": ["load 7"], "bottom": 2028, "why": "A replace with no paging keeps the paging in effect: rows 2000..2028 are page 7 at 256 rows." },
+        { "answer": "all", "expect": [] }
+      ]
+    },
+    {
       "name": "a replace at the end keeps following, at the top lets go",
       "features": ["follow"],
       "rows": 2060,

@@ -159,6 +159,9 @@ struct Read {
     served: bool,
     /// The reads open when it was sent, itself included.
     open_then: usize,
+    /// The read limit in effect when it was sent: a new paging's
+    /// (`replace_rows_with`) from its call on.
+    limit: usize,
     /// The other reads of its page open then, not cancelled.
     beside: Vec<usize>,
 }
@@ -177,7 +180,14 @@ impl Read {
 /// request (ids never repeat).
 #[derive(Default)]
 struct Books {
+    /// The page size and read limit in effect: each read is judged by
+    /// them as it's sent.
     page_rows: u64,
+    max_in_flight: usize,
+    /// The reads sent before the last new paging (`replace_rows_with`):
+    /// those still open may hold places past a lower limit until they
+    /// answer.
+    repaged_at: usize,
     rows: u64,
     stamps: Vec<Stamp>,
     reads: Vec<Read>,
@@ -266,6 +276,7 @@ impl TallTableDelegate for Source {
             (Some(sender), Some(receiver))
         };
         let open_then = books.open().count() + 1;
+        let limit = books.max_in_flight;
         let beside = books
             .open()
             .filter(|(_, read)| read.page == page && !read.cancelled)
@@ -280,6 +291,7 @@ impl TallTableDelegate for Source {
             answer: sender,
             served: at_once,
             open_then,
+            limit,
             beside,
         });
         let ready = if refused {
@@ -544,6 +556,10 @@ enum Step {
     /// swapped for its rows permuted, every row's era new, and a count and
     /// a target from the number ([`Run::replace`]).
     Replace(u64),
+    /// `replace_rows_with`, placed, never drawn ([`with_new_pagings`]): as
+    /// [`Step::Replace`] from the first number, read at a paging drawn from
+    /// the second in `case`'s ranges ([`Run::replace_with`]).
+    ReplaceWith(u64, u64),
     Close,
     /// An open read (`k % open`) answered: with its page, failed, or
     /// failed as broken (`how`); a cancelled one with its page or
@@ -1106,6 +1122,7 @@ impl Run {
         let paging = case.paging();
         let books = Rc::new(RefCell::new(Books {
             page_rows: case.page_rows,
+            max_in_flight: case.max_in_flight,
             rows: case.rows,
             stamps: vec![Stamp::default(); case.rows as usize],
             at_once: case.at_once,
@@ -1492,6 +1509,37 @@ impl Run {
     /// kept only at the end (19), and the new source told the table's sort
     /// (20).
     fn replace(&mut self, pick: u64) -> Checked {
+        self.replace_at(pick, None)
+    }
+
+    /// `replace_rows_with` from `pick`, as [`Run::replace`] reads it, at a
+    /// paging from `paging` in `case`'s ranges (8 to 64 page rows, 0 to 2
+    /// prefetch, 1 to 4 reads in flight, a budget of 2 to 12 pages): the
+    /// run's paging and the books' page size and read limit follow it, so
+    /// every check reads the paging in effect. Checked as a replace is, and
+    /// the table's `paging()` the one given (19).
+    fn replace_with(&mut self, pick: u64, paging: u64) -> Checked {
+        let page_rows = 8 + paging % 57;
+        let budget_pages = 2 + (paging >> 24) % 11;
+        let paging = Paging {
+            page_rows,
+            prefetch: (paging >> 8) % 3,
+            max_in_flight: 1 + ((paging >> 16) % 4) as usize,
+            budget_bytes: budget_pages as usize * page_rows as usize * ROW_BYTES,
+            ..self.paging
+        };
+        self.replace_at(pick, Some(paging))
+    }
+
+    fn replace_at(&mut self, pick: u64, paging: Option<Paging>) -> Checked {
+        if let Some(paging) = paging {
+            self.paging = paging;
+            let mut books = self.books.borrow_mut();
+            books.page_rows = paging.page_rows;
+            books.max_in_flight = paging.max_in_flight;
+            let sent = books.reads.len();
+            books.repaged_at = sent;
+        }
         let page_rows = self.paging.page_rows;
         let rows = match pick % 8 {
             0 => 0,
@@ -1539,14 +1587,24 @@ impl Run {
         let following_before = self.read(following);
         #[cfg(feature = "select")]
         let selected = self.read(|table| table.selection());
-        self.update(|table, cx| table.replace_rows(rows, at, cx));
+        self.update(|table, cx| match paging {
+            Some(paging) => table.replace_rows_with(rows, at, paging, cx),
+            None => table.replace_rows(rows, at, cx),
+        });
         #[cfg(feature = "sort")]
         let closed = self.closed_at.is_some();
+        let given = self.paging;
         self.read(|table| {
             if table.rows() != rows {
                 return Err(Violation::new(
                     19,
                     format!("{} rows after replacing with {rows}", table.rows()),
+                ));
+            }
+            if table.paging() != given {
+                return Err(Violation::new(
+                    19,
+                    format!("{:?} after replacing with {given:?}", table.paging()),
                 ));
             }
             let max_top = table.scroll.max_top();
@@ -2903,6 +2961,7 @@ impl Run {
             Step::PointerWheel { rows, sideways } => self.pointer_wheel(rows, sideways),
             Step::Up { right } => self.pointer_up(right)?,
             Step::Replace(pick) => self.replace(pick)?,
+            Step::ReplaceWith(pick, paging) => self.replace_with(pick, paging)?,
             #[cfg(feature = "hide")]
             Step::Hide(pick) => self.hide(pick),
             #[cfg(feature = "find")]
@@ -3283,21 +3342,30 @@ impl Run {
                     format!("the cache holds {places} places, the source {open} open reads"),
                 ));
             }
-            if open > max_in_flight {
-                return Err(Violation::new(
-                    1,
-                    format!("{open} reads open, past max_in_flight {max_in_flight}"),
-                ));
-            }
-            // The reads sent in the step, judged as they went out: one
-            // answered when sent is no longer open.
-            let new = || books.reads.iter().enumerate().skip(sent);
-            if let Some((request, read)) = new().find(|(_, read)| read.open_then > max_in_flight) {
+            // Past a lower limit (`replace_rows_with`), the reads sent
+            // before it may stay open until they answer.
+            let before_limit = books
+                .open()
+                .filter(|(request, _)| *request < books.repaged_at)
+                .count();
+            if open > max_in_flight.max(before_limit) {
                 return Err(Violation::new(
                     1,
                     format!(
-                        "read {request} sent with {} open, past max_in_flight {max_in_flight}",
-                        read.open_then
+                        "{open} reads open ({before_limit} from before the paging), past max_in_flight {max_in_flight}"
+                    ),
+                ));
+            }
+            // The reads sent in the step, judged as they went out, by the
+            // limit in effect then: one answered when sent is no longer
+            // open.
+            let new = || books.reads.iter().enumerate().skip(sent);
+            if let Some((request, read)) = new().find(|(_, read)| read.open_then > read.limit) {
+                return Err(Violation::new(
+                    1,
+                    format!(
+                        "read {request} sent with {} open, past max_in_flight {}",
+                        read.open_then, read.limit
                     ),
                 ));
             }
@@ -4173,6 +4241,25 @@ fn with_replaces(seed: u64, steps: &mut Vec<Step>) {
     place_steps(seed ^ 0x1f83_d9ab_fb41_bd6b, steps, Step::Replace);
 }
 
+/// `replace_rows_with`'s steps, up to eight, placed as `pin`'s are
+/// ([`with_pins`]), each with two numbers, from the scheduler seed by a
+/// stream of their own, in every build; placed after every other step, so
+/// every other step's place stays what it was. Its constant is SHA-384's
+/// eighth word: with its second to seventh, the default seed lost one of
+/// `HoldingWithoutEnd`, `KeepFindOnSort`, `KeepOnReread`, `ResetKeepsReads`,
+/// `KeepPastShrink`, `KeepPopoverOnSort`, or `IgnoreLoading` to a placed
+/// replace (each caught with it).
+fn with_new_pagings(seed: u64, steps: &mut Vec<Step>) {
+    let mut next = split_mix(seed ^ 0x47b5_481d_befa_4fa4);
+    for _ in 0..next() % 9 {
+        let (at, pick, paging) = (next(), next(), next());
+        steps.insert(
+            at as usize % (steps.len() + 1),
+            Step::ReplaceWith(pick, paging),
+        );
+    }
+}
+
 /// `hide`'s steps, up to eight, placed as `pin`'s are ([`with_pins`]),
 /// from the scheduler seed by a stream of their own, placed after
 /// `replace_rows`', so every other step's place stays what it was. Its
@@ -4436,6 +4523,7 @@ fn run(control: Option<Control>) -> Result<(), String> {
                 with_popover_rules(seed, &mut case.steps);
                 #[cfg(feature = "footer")]
                 with_footers(seed, &mut case.steps);
+                with_new_pagings(seed, &mut case.steps);
                 case
             };
             run_case(seed, &case, control).map_err(|failure| {
@@ -4931,6 +5019,20 @@ mod controls {
     #[test]
     fn a_reset_keeps_the_reads() {
         fails(Control::Cache(Cache::ResetKeepsReads), &[5, 7]);
+    }
+
+    /// A new paging (`replace_rows_with`) that keeps the old page size:
+    /// its reads ask for rows the new size doesn't page.
+    #[test]
+    fn a_new_paging_keeps_the_page_size() {
+        fails(Control::Cache(Cache::RepageKeepsSize), &[1]);
+    }
+
+    /// A new paging that keeps the old read limit: reads sent past the new
+    /// one.
+    #[test]
+    fn a_new_paging_keeps_the_read_limit() {
+        fails(Control::Cache(Cache::RepageKeepsLimit), &[1]);
     }
 
     /// A replace that doesn't tell the new source the sort: it reads in its

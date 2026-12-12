@@ -483,8 +483,13 @@ type Global = {
   __tallTableClose?: () => void;
   /** In every build with `?perf`: the source cut to every `stride`-th row
    *  and `replace_rows` called in one update, the view at `at` (`"top"`,
-   *  `"end"`, or a row); `false`, and nothing sent, for a value it refuses. */
-  __tallTableReplace?: (stride: number, at: number | 'top' | 'end') => boolean;
+   *  `"end"`, or a row); with `pageRows` and `prefetch`, `replace_rows_with`
+   *  at the paging in effect with those two, the source keeping each read's
+   *  rows from then on; `false`, and nothing sent, for a value it refuses. */
+  __tallTableReplace?: (stride: number, at: number | 'top' | 'end', pageRows?: number, prefetch?: number) => boolean;
+  /** In every build with `?perf`: the rows of every read sent since the
+   *  last replace with paging, each its start and end, flat. */
+  __tallTablePagedReads?: () => number[];
   /** With `pin` and `?perf`. */
   __tallTablePin?: (columns: number) => boolean;
   /** With `hide` and `?perf`: the columns at `indices` hidden, the rest
@@ -975,12 +980,26 @@ export async function sortedAs(page: Page, want: Sort | null, timeout = 30_000):
   return (await handle.jsonValue()) as Shown;
 }
 
-/** The host's `__tallTableReplace(stride, at)`, then the view filled at
+/** A page size and prefetch a replace gives the table (`replace_rows_with`). */
+export interface Paging {
+  pageRows: number;
+  prefetch: number;
+}
+
+/** The rows of every read the host's source was sent since the last
+ *  replace with paging, in order. */
+export async function pagedReads(page: Page): Promise<[number, number][]> {
+  const flat = await page.evaluate(() => (globalThis as Global).__tallTablePagedReads!());
+  return Array.from({ length: flat.length / 2 }, (_, index) => [flat[2 * index]!, flat[2 * index + 1]!]);
+}
+
+/** The host's `__tallTableReplace(stride, at)` (with `paging`, its page
+ *  size and prefetch too), then the view filled at
  *  `rows` rows at its target: the top, the end, or `at`'s row at the top
  *  (a row past the last top lands at the end: pass `end` to wait there). */
-export async function replaceThrough(page: Page, stride: number, at: number | 'top' | 'end', rows: number, landsAt: 'row' | 'end' = 'row', timeout = 30_000): Promise<Shown> {
-  const sent = await page.evaluate(([stride, at]) => (globalThis as Global).__tallTableReplace!(stride, at), [stride, at] as const);
-  if (!sent) throw new Error(`the host's replace hook refused (${stride}, ${JSON.stringify(at)})`);
+export async function replaceThrough(page: Page, stride: number, at: number | 'top' | 'end', rows: number, landsAt: 'row' | 'end' = 'row', timeout = 30_000, paging?: Paging): Promise<Shown> {
+  const sent = await page.evaluate(([stride, at, paging]) => (paging ? (globalThis as Global).__tallTableReplace!(stride, at, paging.pageRows, paging.prefetch) : (globalThis as Global).__tallTableReplace!(stride, at)), [stride, at, paging] as const);
+  if (!sent) throw new Error(`the host's replace hook refused (${stride}, ${JSON.stringify(at)}${paging ? `, ${JSON.stringify(paging)}` : ''})`);
   const where = at === 'top' ? 's.top === 0' : at === 'end' || landsAt === 'end' ? 's.end === s.rows' : `s.first === ${at}`;
   return filledWhere(page, `s.rows === ${rows} && ${where}`, timeout);
 }

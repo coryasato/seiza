@@ -1,15 +1,17 @@
 //! `replace_rows`: every row index means another row now (a filter, a query
-//! run again), and the reset it shares with `sort`. The reset forgets what
+//! run again), and the reset it shares with `sort`; `replace_rows_with`,
+//! the same with new paging, taken at the reset. The reset forgets what
 //! the table keeps by index (its pages and reads, the hover, the jump's
 //! highlight, with `select` a `Rows` or `Cells` range, with `copy` a copy
 //! running), puts the view at its target, and plans the reads once the
 //! update ends; with `sort`, the sort in effect is told to the source again
 //! first (the root's `docs/research/tall-table-features.md`,
-//! "`replace_rows`"; `docs/DECISIONS.md`, "Features").
+//! "`replace_rows`" and "Paging given with `replace_rows`";
+//! `docs/DECISIONS.md`, "Features").
 
 use gpui_kit::Context;
 
-use super::{Direction, TallTableState};
+use super::{Direction, Paging, TallTableState};
 use crate::delegate::TallTableDelegate;
 
 /// Where the view lands after [`TallTableState::replace_rows`].
@@ -89,14 +91,47 @@ impl<D: TallTableDelegate> TallTableState<D> {
     /// clean slate clears it (`set_sort` with no keys) in the same update.
     ///
     /// On a closed table ([`TallTableState::close`]) the count and the view
-    /// follow, and nothing is read, cancelled, or told.
+    /// follow, and nothing is read, cancelled, or told; a page being read
+    /// again (`live`) is drawn as a placeholder from then on.
     pub fn replace_rows(&mut self, rows: u64, at: ViewAt, cx: &mut Context<Self>) {
+        self.replace_rows_with(rows, at, self.paging, cx);
+    }
+
+    /// [`TallTableState::replace_rows`], read from now on `paging`'s way:
+    /// the cache rebuilt at its page size, its prefetch, budget, read
+    /// limit, and settles in effect from the plan this call makes. Taken
+    /// whole, as [`TallTableState::new`] takes it (a page size or read
+    /// limit of 0 read as 1); [`TallTableState::paging`] returns it as
+    /// given. `replace_rows` is this with the paging in effect.
+    ///
+    /// Taken after every page is forgotten and before any read is planned,
+    /// so no page is read, held, or drawn at the old size after the call.
+    /// A read cancelled under the old size is dropped when it answers, and
+    /// counted against the new read limit until it does: a lower limit
+    /// holds new reads until enough of them answer. The scroll's settle is
+    /// the new one from the next scroll; during a scrollbar drag, the
+    /// drag's settle is the new one at once. Two calls in one update: the
+    /// last one's paging.
+    ///
+    /// On a closed table, the paging follows with the count and the view,
+    /// and nothing is read, cancelled, or told.
+    pub fn replace_rows_with(
+        &mut self,
+        rows: u64,
+        at: ViewAt,
+        paging: Paging,
+        cx: &mut Context<Self>,
+    ) {
         // The count first, as `set_rows` takes it; its pages are all
         // forgotten next, so the cache cuts none here.
         self.scroll.set_rows(rows);
         #[cfg(feature = "sort")]
         self.replaced();
         self.reset_rows(at, cx);
+        // No page is loaded now: the cache takes the new size empty.
+        self.paging = paging;
+        self.cache
+            .repage(paging.page_rows, paging.budget_bytes, paging.max_in_flight);
         // A closed table's cache is left as `close` left it, as `set_rows`
         // leaves it.
         if !self.closed {
@@ -124,7 +159,8 @@ impl<D: TallTableDelegate> TallTableState<D> {
         self.cancel_copy(cx);
         // Forgotten on a closed table too, so a last frame draws none of
         // them under indices that mean other rows; a page with a read out
-        // is left as `close` left it (its read cancelled, its place held).
+        // keeps its place as `close` left it (its read cancelled), its rows
+        // dropped if it was loaded (`live`'s re-read).
         if self.closed {
             self.cache.forget_all(true);
         } else {
