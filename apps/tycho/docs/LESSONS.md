@@ -1388,3 +1388,12 @@ Results: no results note (Tycho records no measurements); the replay is `just ty
 - **`remote-cost`'s `screens` never meets the ask:** it opens a dropped file whose `registerFile` it points at its host, so the app reads a "local" file by range. What a remote file does through the page is `perf/remote.ts`'s to check.
 
 Results: no results note (Tycho records no measurements); the runs are G4.b's evidence in `PLAN.md`.
+
+## M28 part G, G5: the check holds the host to what was asked (2026-12-12)
+
+- **Playwright's `mouse.wheel` waits about 250 ms a call in headless Chromium, and so do wheel events sent from inside the page,** since the table takes one a frame and a headless frame here took about 200 ms. A "fast" scroll scripted either way rests long enough to read the pages it passes. Not a race to fix in the app: the table reads each page a wheel shows as it passes, and only a dragged thumb waits for its rest.
+- **"Nothing read after the wheel rests" passed with prefetch turned on:** prefetch reads ahead while the wheel moves, so by its rest there's nothing left to fetch. A check of "none ahead" counts every read from the wheel's start against the pages it showed. Each of the scroll's checks has a control that must fail it (`?prefetch=2`, `?drag_settle_ms=1`), and the first form only showed it was weak when its control passed.
+- **A count of queries has to outlive the page.** `?bench`'s query log lives in the page, and a step that reloads it loses the queries a stretch has to count. The init script now tells the script each query through an exposed binding, and a page's load ends its queries still out.
+- **A wait that's true before the step has begun lets the step's reads land in the next count.** `jump 1`'s "nothing pending" could be true before the table moved, so the top page's read could fall into the drag's count: the likely cause of the drag's one failure (two pages read, one rested on) in the full run, though that failure printed no times to show it. Waiting for the step's own effect (the top row 0) and then the host's quiet, the next 14 drags passed, each failure now printing when each page was read.
+
+Results: no results note (Tycho records no measurements); the runs are G5's evidence in `PLAN.md`.

@@ -19,7 +19,13 @@
 //
 // Throughout, every request each browser reports is heard: none may go to
 // any origin but the page's and the host's, none to the host before the
-// visitor's press, and on the strict page none past the page's own. Each
+// visitor's press, and on the strict page none past the page's own. In
+// `small`, `big`, `sparse`, and `ask`, the host is held to what the page
+// said (`Bound`): the session cut into stretches at each step and press,
+// each ended at the host's quiet, whose bytes served stay within the figure
+// the page showed for it (read from the page, never worked out here) plus
+// 16 MiB, a read-ahead window, a query that names the file; a stretch with
+// nothing said, within the 32 MB line and a window a query. Each
 // scenario runs in a fresh browser on a profile on disk (WebKit keeps no
 // stored file in its private context, and an export needs one), listed
 // at the end and left there.
@@ -86,6 +92,18 @@
 //   asked and not pressed, then building, still refused, nothing
 //   searched; its copy in, searched; the sort cleared from the bar,
 //   refused in the notice, the table's find cleared, nothing searched.
+// - `sparse`: on x27, `e > 0.95` and then `full_name contains ceres`, each
+//   filter's ask pressed, then its first screen and the 20 s after it with
+//   nothing pressed, each held to the bound.
+// - `ask` (phone): on x27 (a dragged thumb's settle raised to 1 s in the
+//   URL, so a headless frame doesn't rest it mid-drag), `e > 0.95`'s first
+//   screen asks in the table's place, its words said once; "This screen"
+//   reads its figure, gives the keys back to the table, and the ask goes;
+//   scrolled past it, asked again, the rows read kept; back over them,
+//   nothing asked; "Scroll freely" then reads with nothing asked: a wheel
+//   at rest reads no page ahead, a dragged thumb only the pages it rests
+//   on, the view's end; the filter cleared, nothing asked; `undo` back to
+//   it, asked again (at a phone, the presses stacked).
 //
 // Usage: node apps/tycho/perf/remote.ts [url] [--browsers chromium,firefox,webkit]
 //        [--only switch,paste,…] [--phone] [--port n]
@@ -278,8 +296,18 @@ function instrument(): void {
       };
       const query = value.query.bind(value);
       value.query = (sql: unknown, ...rest: unknown[]) => {
-        ((g as unknown as { __checkQueries: [number, string][] }).__checkQueries ??= []).push([Date.now(), String(sql).slice(0, 240)]);
-        return query(sql, ...rest);
+        const sent = (g as unknown as { __checkSent?: (at: number, sql: string, reads: boolean, listed: boolean) => Promise<number> }).__checkSent;
+        const done = (g as unknown as { __checkDone?: (id: number) => void }).__checkDone;
+        const text = String(sql);
+        ((g as unknown as { __checkQueries: [number, string][] }).__checkQueries ??= []).push([Date.now(), text.slice(0, 240)]);
+        // Told to the script, which keeps them across the page's loads:
+        // whether it names a remote file, and whether it reads a page by
+        // its rows' numbers.
+        const reads = [...g.__checkHeld!.entries()].some(([name, kind]) => kind === 'remote' && text.includes(name));
+        const id = sent?.(Date.now(), text.slice(0, 240), reads, text.includes('file_row_number IN ('));
+        const answer = query(sql, ...rest);
+        void Promise.allSettled([answer, id]).then(([, id]) => id.status === 'fulfilled' && id.value !== undefined && done?.(id.value));
+        return answer;
       };
       value.dropFile = async (name: unknown) => {
         await drop(name);
@@ -457,6 +485,88 @@ async function quiet(ms: number): Promise<number> {
   const before = asked.length;
   await new Promise((r) => setTimeout(r, ms));
   return asked.length - before;
+}
+
+// ------------------------------------------------------------- the bound
+
+/** Each query the bridge sent, told by the init script (`__checkSent`) and
+ *  kept here across the page's loads: whether it names a remote file, and
+ *  whether it reads a page by its rows' numbers. */
+interface Sent {
+  at: number;
+  sql: string;
+  reads: boolean;
+  listed: boolean;
+  done?: number;
+}
+let sent: Sent[] = [];
+const reading = () => sent.some((q) => q.reads && q.done === undefined);
+
+/** The line past which a step or a page asks first (`crate/src/remote.rs`,
+ *  `ASK_ABOVE`), and one window of DuckDB-Wasm's read-ahead
+ *  (`crate/src/fetch.rs`, `WINDOW`). */
+const LINE = 32_000_000;
+const READ_AHEAD = 16 * 2 ** 20;
+const mb = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB`;
+
+/** A figure as the page shows it ("about 85 MB", "up to about 1.2 GB"):
+ *  the most it stands for, half its last digit up. */
+function figure(text: string | null): number {
+  const found = /(\d[\d,]*(?:\.\d+)?) (MB|GB|TB)/.exec(text ?? '');
+  if (!found) throw new Error(`no figure in ${JSON.stringify(text)}`);
+  const digits = found[1]!.replace(/,/g, '');
+  const last = digits.includes('.') ? 10 ** -digits.split('.')[1]!.length : 1;
+  return (Number(digits) + last / 2) * { MB: 1e6, GB: 1e9, TB: 1e12 }[found[2] as 'MB']!;
+}
+
+/**
+ * The bound the check holds the host to (`docs/DECISIONS.md`, "Scope",
+ * 2026-12-11, "A figure Tycho says counts what DuckDB-Wasm's read-ahead
+ * fetches…"): the session cut into stretches, each from a step, a press, or
+ * the end of the last to the host's quiet, whose bytes served (counted at
+ * the server) stay within the figure the page showed for it, read from the
+ * page, plus one read-ahead window a query that names the file. A stretch
+ * where nothing was said (a step or a page under the line, a view shown
+ * with nothing pressed) is held to the line and a window a query (the
+ * same file, 2026-12-12, "What the check holds a read to…"). No figure is
+ * worked out here.
+ */
+class Bound {
+  private from = Date.now();
+  private what: string;
+  private said: number | null = null;
+  private say: Say;
+  constructor(say: Say, what = 'the open') {
+    this.say = say;
+    this.what = what;
+  }
+
+  /** The stretch so far checked, and the next begun at `what`: under the
+   *  figure `said`, or nothing said. */
+  begin(what: string, said: number | null): void {
+    this.check();
+    this.from = Date.now();
+    this.what = what;
+    this.said = said;
+  }
+
+  /** Waits for the host's quiet (no query naming the file out, nothing
+   *  served for 1.5 s, no task), then checks the stretch, and begins
+   *  what follows it with nothing said. */
+  async settled(page: Page, timeout = 5 * TIMEOUT): Promise<void> {
+    await until(`the host quiet after ${this.what}`, async () => !reading() && (asked.at(-1)?.at ?? 0) < Date.now() - 1500 && (await idle(page)), (v) => v, timeout);
+    this.begin(`what follows ${this.what.replace(/^what follows /, '')}`, null);
+  }
+
+  private check(): void {
+    const to = Date.now();
+    const served = asked.filter((a) => a.at >= this.from && a.at < to).reduce((sum, a) => sum + a.bytes, 0);
+    const queries = sent.filter((q) => q.reads && q.at >= this.from && q.at < to).length;
+    const allowed = this.said === null ? queries * (LINE + READ_AHEAD) : this.said + queries * READ_AHEAD;
+    if (served === 0 && queries === 0) return;
+    const of = this.said === null ? `nothing said, ${queries} ${queries === 1 ? 'query' : 'queries'} × the line and a window` : `${mb(this.said)} said + ${queries} × a window`;
+    this.say(`the bound: ${this.what}: ${mb(served)} served, within ${mb(allowed)} (${of})`, served <= allowed, { served, allowed, queries, said: this.said });
+  }
 }
 
 // ---------------------------------------------------------------- scenarios
@@ -891,8 +1001,11 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
   small: {
     async run({ page, say }) {
       await turnOn(page);
+      const bound = new Bound(say);
       await openRemote(page, 'gcat.parquet');
       const step = async (what: string, line: string, done: () => Promise<boolean> = () => idle(page)) => {
+        await bound.settled(page);
+        bound.begin(what, null);
         await command(page, line);
         await page.waitForTimeout(500);
         const asking = await page.locator('[data-fetch]').count();
@@ -918,7 +1031,9 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         return s.idle && s.view?.kind !== 'rows' && !s.view?.pivot && (s.table?.rows ?? 0) > 0;
       });
       // A grouping reads a view of the file's own rows: the pivot from All rows.
+      await bound.settled(page);
       await go(page, BENCH);
+      bound.begin('the open', null);
       await openRemote(page, 'gcat.parquet');
       await step('a pivot, its totals', 'group orbit_class across crewed count', async () => {
         const s = await shown();
@@ -927,8 +1042,12 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.waitForTimeout(1500);
       say('…its totals asking nothing', (await page.locator('[data-fetch]').count()) === 0);
       await command(page, 'clear all');
+      await bound.settled(page);
       await go(page, BENCH);
+      bound.begin('the open', null);
       await openRemote(page, 'gcat.parquet');
+      await bound.settled(page);
+      bound.begin('find, a profile, a summary, and an export', null);
       await command(page, 'find sputnik');
       await page.waitForTimeout(1500);
       say('find: runs', !/Find reads/.test((await notice(page)) ?? '') && (await page.locator('#find').count()) > 0, await notice(page));
@@ -947,6 +1066,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await command(page, 'export csv');
       const file = await download.catch(() => null);
       say('an export: saved, nothing asked', !!file && /\.csv$/.test(file.suggestedFilename()), file?.suggestedFilename());
+      await bound.settled(page);
     },
   },
 
@@ -954,13 +1074,27 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
     async run({ page, say }) {
       fileOr('x27.parquet');
       await turnOn(page);
+      const bound = new Bound(say);
       await openRemote(page, 'x27.parquet');
       await page.waitForFunction(() => (globalThis as unknown as CheckGlobal).__tychoTable?.pending === 0, null, { timeout: TIMEOUT });
+      /** The page left for a fresh one, the stretch before it checked. */
+      const reopen = async (file: string) => {
+        await bound.settled(page);
+        await go(page, BENCH);
+        bound.begin('the open', null);
+        await openRemote(page, file);
+      };
+      /** A press of the notice's ask: the stretch after it held to its figure. */
+      const pressFetch = async (what: string) => {
+        bound.begin(`${what}, pressed`, figure(await text(page, '[data-fetch]')));
+        await page.locator('[data-fetch]').click();
+      };
       const fetchAsk = async (what: string, line: string, words: RegExp) => {
         await page.waitForFunction(() => (globalThis as unknown as CheckGlobal).__tychoTable?.pending === 0, null, { timeout: TIMEOUT });
-        // The host quiet for a second first: a page read after the last
-        // step may still be landing.
-        await until('the host quiet', async () => (asked.at(-1)?.at ?? 0) < Date.now() - 1000, (v) => v, 30_000);
+        // The host quiet first: a page read after the last step may still
+        // be landing.
+        await bound.settled(page);
+        bound.begin(`${what}, asked`, null);
         await command(page, line);
         const said = await until(`${what}'s ask`, () => notice(page), (t) => !!t && words.test(t), 15_000).catch(() => notice(page));
         // A page read of the rows in view may still land; the step's own
@@ -997,19 +1131,20 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await fetchAsk('a filter past the line', 'filter e > 0.5', new RegExp(`^This filter reads e whole: about \\d+ MB from ${HOST.replace('.', '\\.')}\\.$`));
       say('…its button', /^Read about \d+ MB$/.test((await text(page, '[data-fetch]')) ?? ''), await text(page, '[data-fetch]'));
       const bytes = bytesAsked();
-      await page.locator('[data-fetch]').click();
+      await pressFetch('a filter past the line');
       await openTasks();
       const line = await until("the task's line", () => text(page, '#tasks [data-task]'), (t) => !!t && new RegExp(`[\\d.]+ of about \\d+ MB from ${HOST.replace('.', '\\.')}`).test(t), 30_000).catch(() => text(page, '#tasks [data-task]'));
       say("…its task's line counts the bytes", !!line && /[\d.]+ of about \d+ MB from/.test(line), line);
       await page.keyboard.press('Escape');
       await until('the filter built', () => idle(page), (v) => v, 5 * TIMEOUT);
       say('…then built, the column fetched', bytesAsked() - bytes > 20e6, { fetched: bytesAsked() - bytes });
+      bound.begin('a filter past the line: its first screen', null);
       await command(page, 'clear filters');
       await page.waitForTimeout(800);
       // Stop mid-read.
       await fetchAsk('a filter on full_name', 'filter full_name contains ceres', /^This filter reads full_name whole/);
       const base = bytesAsked();
-      await page.locator('[data-fetch]').click();
+      await pressFetch('a filter on full_name, stopped mid-read');
       await openTasks();
       await page.waitForSelector('#tasks [data-task-stop]', { timeout: 15_000 });
       await until('a fetch under way', async () => bytesAsked() - base, (n) => n > 2e6, 15_000).catch(() => null);
@@ -1030,18 +1165,16 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await fetchAsk('a pivot of small columns', 'group class across neo count', /^This pivot reads class and neo whole: about \d+ MB/);
       await dismiss();
       await page.waitForTimeout(800);
-      await go(page, BENCH);
-      await openRemote(page, 'x27.parquet');
+      await reopen('x27.parquet');
       await fetchAsk('an export', 'export parquet', /^This export reads 18 columns whole: about \d+ MB/);
       await dismiss();
       // A median's grouping asks once; its totals ask nothing after.
       await fetchAsk('a grouping with a median', 'group class median(e)', /^This grouping reads class and e whole: about \d+ MB/);
-      await page.locator('[data-fetch]').click();
+      await pressFetch('a grouping with a median');
       await until('the grouping built', () => idle(page), (v) => v, 5 * TIMEOUT);
       await page.waitForTimeout(2000);
       say('…its totals ask nothing after the press', (await page.locator('[data-fetch]').count()) === 0, await notice(page));
-      await go(page, BENCH);
-      await openRemote(page, 'x27.parquet');
+      await reopen('x27.parquet');
       await page.keyboard.press(`${MOD}+K`);
       await page.waitForSelector('#command-bar [role=combobox]', { timeout: 5000 });
       await page.keyboard.type('sort e asc');
@@ -1085,6 +1218,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       say("the readout's ask for a whole column", !!readout, readout);
       const was = bytesAsked();
       say('…nothing fetched before its press', (await quiet(1500)) === 0);
+      bound.begin("the readout's ask, pressed", figure(readout));
       await page.locator('[data-readout-fetch]').click();
       const sum = await page.waitForSelector('[data-readout] [data-figure=Sum]', { timeout: 5 * TIMEOUT }).then((e) => e.innerText()).catch(() => null);
       say('…its press reads the column', !!sum && bytesAsked() - was > 20e6 && (await page.locator('[data-readout-ask]').count()) === 0, { sum, fetched: bytesAsked() - was });
@@ -1092,8 +1226,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       // line, under the sort's): typed, refused; a sort asked and not yet
       // pressed, then pressed and building, still refused, nothing
       // searched; its copy in, searched; the sort cleared, refused again.
-      await go(page, BENCH);
-      await openRemote(page, 'x3.parquet');
+      await reopen('x3.parquet');
       const findSql = /contains\(lower\(CAST\(/;
       const sentSince = (from: number) => page.evaluate(
         ([from, pattern]) => ((globalThis as unknown as { __checkQueries?: [number, string][] }).__checkQueries ?? []).slice(from as number).map(([, q]) => q).filter((q) => new RegExp(pattern as string).test(q)),
@@ -1114,7 +1247,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.waitForTimeout(2000);
       const whileAsked = await sentSince(beforeSort);
       say('…a sort asked, not pressed: still refused, nothing searched', sortAsk && whileAsked.length === 0 && (await tableTerm()) === null, { sortAsk, searched: whileAsked.map((q) => q.slice(0, 120)), term: await tableTerm() });
-      await page.locator('[data-fetch]').click();
+      await pressFetch('a sort of x3');
       // While its copy builds the table reads the file: polled until it's in.
       const highlightedWhileBuilding: string[] = [];
       await until('the sort built', async () => {
@@ -1140,9 +1273,176 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const highlighted = await tableTerm();
       say('…the sort cleared: refused in the notice, nothing searched', refusal(refusedNow) && searched.length === 0 && highlighted === null && kept === 'ceres', { kept, notice: refusedNow, searched: searched.map((q) => q.slice(0, 120)), highlighted });
       await page.keyboard.press('Escape');
+      await bound.settled(page);
+    },
+  },
+
+  sparse: {
+    async run({ page, say }) {
+      fileOr('x27.parquet');
+      await turnOn(page);
+      const bound = new Bound(say);
+      await openRemote(page, 'x27.parquet');
+      await bound.settled(page);
+      for (const [line, column] of [
+        ['filter e > 0.95', 'e'],
+        ['filter full_name contains ceres', 'full_name'],
+      ] as const) {
+        const said = await allowFilter(page, bound, line, column);
+        // Its first screen, and what follows with nothing pressed: before the
+        // cancel and the ask, `e > 0.95` fetched 1.34 GB in 22 s after its build.
+        await page.waitForTimeout(20_000);
+        const ask = await rowsAskText(page);
+        const table = await page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable ?? null);
+        console.log(`     ${line}: asked ${mb(said)}; its first screen ${ask ? `asks in the table: "${ask}"` : `read, ${table?.rows} rows`}`);
+        await bound.settled(page);
+        await command(page, 'clear filters');
+        await bound.settled(page);
+      }
+    },
+  },
+
+  ask: {
+    phone: true,
+    async run({ page, say, size }) {
+      fileOr('x27.parquet');
+      await turnOn(page);
+      await go(page, pageWith('?bench&drag_settle_ms=1000'));
+      const bound = new Bound(say);
+      await openRemote(page, 'x27.parquet');
+      await bound.settled(page);
+      const pending = () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable?.pending ?? -1);
+      const table = () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable!);
+      const allow = (which: 'screen' | 'view') => page.locator(`[data-rows-allow=${which}]`);
+      const wheel = async (dy: number, times: number, gap = 150) => {
+        const canvas = (await page.locator('#table-slot canvas').boundingBox())!;
+        await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
+        for (let i = 0; i < times; i++) {
+          await page.mouse.wheel(0, dy);
+          await page.waitForTimeout(gap);
+        }
+      };
+      await allowFilter(page, bound, 'filter e > 0.95', 'e');
+      const first = await until('the ask in the table', () => rowsAskText(page), (t) => !!t, 60_000).catch(() => null);
+      await page.waitForTimeout(3000);
+      const said = await page.locator('[data-rows-ask-said]').innerText();
+      say("the ask in the table's place, its words said once", !!first?.startsWith('These rows are far apart in the file') && said === first, { first, said });
+      await bound.settled(page);
+      // "This screen": its figure, until the held pages are in.
+      bound.begin('"This screen", pressed', figure(await allow('screen').innerText()));
+      await allow('screen').click();
+      say('…the press gives the keys back to the table', await page.evaluate(() => document.activeElement?.matches('body > textarea') ?? false), await page.evaluate(() => document.activeElement?.tagName));
+      await until('the screen read', pending, (n) => n === 0, 2 * TIMEOUT);
+      say('"This screen": read, the ask gone', (await rowsAskText(page)) === null, await rowsAskText(page));
+      await bound.settled(page);
+      // Scrolled to the allowance's end: asked again past it.
+      const down = async (what: string) => {
+        for (let tries = 0; tries < 40 && !(await rowsAskText(page)); tries++) await wheel(400, 2);
+        return until(what, () => rowsAskText(page), (t) => !!t, 30_000).catch(() => null);
+      };
+      const again = await down('asked again past "This screen"');
+      await page.waitForTimeout(1500);
+      const rest = Number(/the rest of the ([\d,]+) rows/.exec(again ?? '')?.[1]?.replace(/,/g, '') ?? 'NaN');
+      say('past its end: asked again, the rows read kept', !!again?.startsWith('The rows below are past what you allowed') && rest < 3726, { again, rest });
+      await bound.settled(page);
+      // Back over the rows allowed: nothing asked.
+      await wheel(-400, 2 * 22);
+      await page.waitForTimeout(1500);
+      say('back over the rows allowed: nothing asked', (await rowsAskText(page)) === null, await rowsAskText(page));
+      await bound.settled(page);
+      await down('asked again');
+      // "Scroll freely": the view's figure for the rest.
+      bound.begin('"Scroll freely", pressed, and the view scrolled to its end', figure(await allow('view').innerText()));
+      await allow('view').click();
+      await until('its screen read', pending, (n) => n === 0, 2 * TIMEOUT);
+      // A wheel reads each page it shows and none ahead: no prefetch under
+      // a filter on a remote file (`table::paging_for`).
+      const rows = 256;
+      const pageOf = (row: number) => Math.floor(row / rows);
+      const wheeled = Date.now();
+      const from = (await table()).first;
+      await wheel(400, 6);
+      await until('the wheel landed', async () => (await pending()) === 0 && !reading(), (v) => v, 2 * TIMEOUT);
+      await page.waitForTimeout(3000);
+      const rested = await table();
+      const passed = pageOf(rested.end - 1) - pageOf(from) + 1;
+      const wheelRead = sent.filter((q) => q.listed && q.at >= wheeled).length;
+      say('a wheel: no page read past the ones it showed', rested.first > from && wheelRead <= passed, { from, rest: [rested.first, rested.end], pagesRead: wheelRead, pagesShown: passed });
+      // A dragged thumb reads only where it rests (its settle raised in
+      // the URL, so a headless frame's 200 ms doesn't rest it mid-drag).
+      await command(page, 'jump 1');
+      await until('back at the top', async () => (await table()).first === 0 && (await pending()) === 0 && !reading(), (v) => v, 2 * TIMEOUT);
+      await page.waitForTimeout(1000);
+      const grab = await page.evaluate(() => {
+        const l = (globalThis as unknown as CheckGlobal).__tychoTableLayout!;
+        const canvas = document.querySelector('#table-slot canvas')!.getBoundingClientRect();
+        return { x: canvas.right - 6, y: canvas.top + l.top + 8, reach: (canvas.bottom - canvas.top - l.top - 60) * 0.7 };
+      });
+      const dragged = Date.now();
+      await page.mouse.move(grab.x, grab.y);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await page.mouse.down();
+      for (let step = 1; step <= 20; step++) await page.mouse.move(grab.x, grab.y + (grab.reach * step) / 20);
+      await page.mouse.up();
+      const released = Date.now();
+      await until('the drag landed', async () => (await pending()) === 0 && !reading(), (v) => v, 2 * TIMEOUT);
+      await page.waitForTimeout(1500);
+      const landed = await table();
+      const under = Math.floor((landed.end - 1) / rows) - Math.floor(landed.first / rows) + 1;
+      const reads = sent.filter((q) => q.listed && q.at >= dragged);
+      // Each read's time from the release, and the view's rows it reads.
+      const when = reads.map((q) => `${q.at - released} ms: ${/rowid >= (\d+) AND rowid < (\d+)/.exec(q.sql)?.slice(1).join('..') ?? '?'}`);
+      say("a dragged thumb: only the pages it rests on read", landed.first > 4 * rows && reads.length <= under, { landed: [landed.first, landed.end], pagesRead: reads.length, pagesUnder: under, when, drag: released - dragged });
+      await command(page, `jump ${landed.rows}`);
+      await until('the last rows', async () => {
+        const t = await table();
+        return t.end >= t.rows && t.pending === 0;
+      }, (v) => v, 2 * TIMEOUT);
+      await page.waitForTimeout(1500);
+      say('Scroll freely: the view to its end, nothing asked', (await rowsAskText(page)) === null, await rowsAskText(page));
+      await bound.settled(page);
+      // Ended by a filter's change: cleared, nothing asked; undone, asked
+      // again, its own ask first.
+      await command(page, 'clear filters');
+      await page.waitForTimeout(3000);
+      say('the filter cleared: nothing asked', (await rowsAskText(page)) === null, await rowsAskText(page));
+      await bound.settled(page);
+      await command(page, 'undo');
+      if (await page.waitForSelector('[data-fetch]', { timeout: 15_000 }).then(() => true, () => false)) {
+        bound.begin('undo: the filter, pressed', figure(await text(page, '[data-fetch]')));
+        await page.locator('[data-fetch]').click();
+      }
+      await until('the filter built', () => idle(page), (v) => v, 5 * TIMEOUT);
+      bound.begin('undo: its first screen, nothing pressed', null);
+      const undone = await until('asked again after undo', () => rowsAskText(page), (t) => !!t, 60_000).catch(() => null);
+      say('undo back to the filter: asked again', !!undone?.startsWith('These rows are far apart'), undone);
+      if (size.width < 640) {
+        const presses = await page.locator('[data-rows-allow]').evaluateAll((all) => all.map((b) => b.getBoundingClientRect()).map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)]));
+        say('at a phone: the presses stacked, full width', presses.length === 2 && presses[0]![0] === presses[1]![0] && presses[0]![1]! < presses[1]![1]! && presses[0]![2] === presses[1]![2], presses);
+      }
+      await bound.settled(page);
     },
   },
 };
+
+/** The ask in the table's place: its words, or null while nothing's held. */
+const rowsAskText = (page: Page) => page.locator('[data-rows-ask-text]').innerText({ timeout: 1000 }).catch(() => null);
+
+/** A filter on a column past the line, its ask pressed: the stretch from
+ *  the press to its build held to the ask's figure, and the first screen
+ *  begun, nothing said. Answers the figure. */
+async function allowFilter(page: Page, bound: Bound, line: string, column: string): Promise<number> {
+  await command(page, line);
+  await page.waitForSelector('[data-fetch]', { timeout: 15_000 });
+  const asked = await notice(page);
+  if (!asked?.startsWith(`This filter reads ${column} whole`)) throw new Error(`${line}: asked ${JSON.stringify(asked)}`);
+  const said = figure(await text(page, '[data-fetch]'));
+  bound.begin(`${line}, pressed`, said);
+  await page.locator('[data-fetch]').click();
+  await until(`${line} built`, () => idle(page), (v) => v, 5 * TIMEOUT);
+  bound.begin(`${line}: its first screen, nothing pressed`, null);
+  return said;
+}
 
 // ------------------------------------------------------------- the runs
 
@@ -1156,9 +1456,14 @@ for (const name of browsers) {
       const label = `${name} ${scenario}${size === PHONE ? ' (phone)' : ''}`;
       mode = 'up';
       asked = [];
+      sent = [];
       const dir = mkdtempSync(join(tmpdir(), 'tycho-remote-'));
       dirs.push(dir);
       const context = await TYPES[name]!.launchPersistentContext(dir, { viewport: size, acceptDownloads: true });
+      await context.exposeBinding('__checkSent', (_source, at: number, sql: string, reads: boolean, listed: boolean) => sent.push({ at, sql, reads, listed }) - 1);
+      await context.exposeBinding('__checkDone', (_source, id: number) => {
+        if (sent[id]) sent[id].done = Date.now();
+      });
       await context.addInitScript(instrument);
       const page = context.pages()[0] ?? (await context.newPage());
       const errors: string[] = [];
@@ -1182,7 +1487,10 @@ for (const name of browsers) {
       // A strict scenario turns remote where it presses Allow: from then on
       // the host may be asked.
       page.on('framenavigated', async (frame) => {
-        if (frame !== page.mainFrame() || !strictNow) return;
+        if (frame !== page.mainFrame()) return;
+        // A page left answers none of its queries out: they end with it.
+        for (const q of sent) q.done ??= Date.now();
+        if (!strictNow) return;
         const remote = await page.evaluate(() => document.documentElement.hasAttribute('data-remote')).catch(() => false);
         if (remote) strictNow = false;
       });
