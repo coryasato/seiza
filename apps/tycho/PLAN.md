@@ -58,7 +58,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 | Needs | For | Status |
 |---|---|---|
-| The tall table's paging given with `replace_rows` ([its PLAN](../../components/tall-table/PLAN.md), "Paging given with `replace_rows`") | M28's G4: a filtered view of a remote file pages 256 rows with no prefetch, the same view unfiltered 1,024 with prefetch (`docs/DECISIONS.md`, "Scope", 2026-12-11) | *Not ready*, its milestone after M28's G2 and G3, before G4 |
+| The tall table's paging given with `replace_rows` ([its PLAN](../../components/tall-table/PLAN.md), "Active milestone", tall-table M30) | M28's G4: a filtered view of a remote file pages 256 rows with no prefetch, the same view unfiltered 1,024 with prefetch (`docs/DECISIONS.md`, "Scope", 2026-12-11) | *Not ready*, tall-table M30 opened 2026-12-11 (after M28's G2 and G3, before G4) |
 | The tall table's sort by several columns | The sort's editor as a list; after the first release | *Not ready* |
 | The tall table's reading of the shown columns only ([its PLAN](../../components/tall-table/PLAN.md), "Reading the shown columns only") | A remote file's pages read fewer bytes: about 3× fewer on a sparse filter's page (`docs/DECISIONS.md`, "Scope", 2026-12-11); after M28, not waited on | *Not ready* |
 | The tall table's row marks | The investigator's bookmarks and tags ([`docs/personas.md`](docs/personas.md)); no roadmap item holds them yet | *Not ready* |

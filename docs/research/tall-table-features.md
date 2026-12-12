@@ -2056,3 +2056,65 @@ No observatory level asks for it. `cells.json` gains a `dates` section (a form, 
 - **A zone converted** to the reader's: the table has no zone database, and DuckDB-Wasm none either.
 - **Copy as shown:** if ever wanted, one option for numbers and dates together, not a date's exception.
 - **A page's per-cell form** (as `decimals` is a cell's): Tycho's keys share one period a column.
+
+## Paging given with `replace_rows`
+
+Researched 2026-12-11 from Tycho's ask (its `docs/DECISIONS.md`, "Scope", 2026-12-11; the engine's, `engines/duckdb/docs/DECISIONS.md`, "Table source", 2026-12-11), the table's reset (`src/state/replace.rs`'s `replace_rows`, `reset_kept_by_row`, and `reset_load`), the page cache (`src/pages.rs`'s `PageCache::new`, `forget_all`, `forget`, `plan`, `loaded`, and `finished`), the state's reads (`src/state.rs`'s `new`, `rows_moved`, `load_or_settle`, `wanted`, `fetch_page`, and `page_done`), the delegate's contract (`src/delegate.rs`, `TallTableDelegate::Request`), the random test (`src/state/random.rs`'s `case`, `Run::replace`, `with_replaces`, and invariant 1), Tycho's paging (`apps/tycho/crate/src/table.rs`'s `paging`, `paging_for`, and `land`, where a filter reaches the table, `crate/src/workbench/holding.rs`'s `took_reading`, and `crate/src/workbench/tasks.rs`' two `replace_rows` calls), and the docs of AG Grid 37.0.0's infinite row model and TanStack Virtual's virtualizer. No spike: nothing here is drawn or timed, and the reset it rides is built and soaked.
+
+### What asks for it
+
+Tycho's filtered view of a Parquet file read over a network: its pages are read by their rows, 256 rows a page with no prefetch, while the same view unfiltered keeps 1,024 rows with 2 pages of prefetch. Why each, with what it measured: its `docs/DECISIONS.md`, "Scope", 2026-12-11 (a sparse filter's large page fetches every row group between its first and last row; an unfiltered page sits inside one group whatever its size). A view's table keeps the paging it was made with (`RowTable::new(…, paging_for(remote), cx)`), and a filter reaches it through `replace_rows` alone (`table.rs`' `land`; "Show all rows" and a grouping's stored rows through `tasks.rs`' two calls). Which paging a set of rows gets is the host's; how a filtered page is read is the engine's.
+
+### The call
+
+Four shapes weighed (the owner chose the first, 2026-12-11):
+
+1. **A sibling of `replace_rows` that takes a `Paging`** (`replace_rows_with(rows, at, paging, cx)`), `replace_rows` keeping the paging in effect. Every question below is answered by the reset it rides: every page is forgotten and its read canceled, so the cache can take a new page size with nothing in it, and what's kept by row (a copy running, a find out, the hover, the invalidations) is already gone. No caller changes.
+2. **A setter, `set_paging(paging, cx)`,** usable alone or in the same update as `replace_rows`, in either order (as `set_columns` is: the reads are planned once, at the update's end). The more general, but alone a new page size must forget every page with every index keeping its meaning: a copy running holds reads by page index (`copy_reads`), which a new size would misread, so it fails or restarts; the selection, the find, and the popover stay. It is also most of the "pages given up while a table isn't shown" follow-up, which no host waits on. Dropped: no host changes its paging without replacing its rows.
+3. **A setter stored until the next reset** (`set_paging` read only by the next `replace_rows`): a paging set with no reset after it waits unseen, and a host makes two calls for one act. Dropped with the second.
+4. **`replace_rows` gaining the paging** (`Option<Paging>`): one call, but 24 calls change (5 of them Tycho's, one the bare host's, the rest the table's tests), each passing `None`. Allowed while every consumer is in this repo (`docs/DECISIONS.md`, "Component API", 2026-11-17), but a second name costs a host nothing and the common call stays short.
+
+A reader, `paging() -> Paging`, comes with it: Tycho's summary of what a view holds counts its loaded rows by a page size it reads from its own URL (`holding.rs`, `crate::table::page_rows()`), which a filtered view's new paging would make wrong. The table's own is the one to read.
+
+### Which fields
+
+All of them, taken whole as `new` takes them (the owner's choice, 2026-12-11). Each is safe at the reset:
+
+- **`page_rows`:** the cache is empty but for its draining reads, so the new size reads every page from scratch. A page size of 0 is read as 1, as `PageCache::new` does. The cache takes it in place, not made anew: it keeps what outlives a reset, its draining reads, `live`'s generation (`invalidate_rows` promises it grows with each call) and change tracking (`custom-cells`' flashes), and its test controls.
+- **`prefetch`:** read at each plan (`wanted`); 0 already works (the visible pages alone, none ahead while scrolling, since `0 × 2` is 0), and the random test draws it (`case`'s `0..=2`). Tycho's reader drops a `?prefetch=0` (`paging`'s `.filter(|value| *value > 0)`), which is Tycho's to change, not the table's.
+- **`budget_bytes`:** nothing is held at the reset; the next page that lands evicts by the new budget.
+- **`max_in_flight`:** the draining reads still count against it until they answer (`plan` counts `in_flight() + draining`), so a lower limit holds new reads until enough of them do, as a reset holds them under the old limit today. A limit of 0 is read as 1. The random test's invariant 1 checks the open reads against the limit; after a lower one, reads sent before it may stay open past it until they answer, so the invariant reads the limit in effect when each read was sent (its `open_then` check) and the open count against the larger of the limit in effect and the reads still draining from before it.
+- **`scroll_settle` and `drag_settle`:** the reset drops a scroll settle's timer (`scroll_settle = None`), and the next scroll starts one at the new length. During a scrollbar drag, the reset's plan (`reset_load` → `load_or_settle`) spawns a drag settle at the new length in place of the one running, so the paging taken first is the one it reads.
+
+### A canceled read draining under the old page size
+
+Its answer is matched to its slot by its request, never by its page alone: `page_done` gets the page index it was sent for, and `PageCache::loaded` keeps an answer only if the slot at that index is loading under the same request. A request is never reused for the table's life (`TallTableDelegate::Request`'s contract), so an answer from before the reset finds no slot of its own at any page size and is dropped, as it is today; it frees its place in flight (`finished`), which is all it's counted against. What it touches on the way is harmless: `undecide_tooltip` is called with the old index's rows at the new size (a tooltip decided again), and with `live` and `custom-cells` its flashes are compared only under a matching request (`changes`). No answer is ever stored under the new size.
+
+### A copy and a find across it
+
+Both end at the reset, whatever the paging: a copy running fails (`CopyFailure::Cancelled`, `cancel_copy`) and its reads drain as any canceled read; a find out is canceled and its matches cleared (`reset_find`), and `find` never reads pages (its own delegate call, `TallTableDelegate::find`). A copy started after the call reads the cache's page size at each turn (`copy.rs`'s `page_rows()`), so it reads at the new one.
+
+### A closed table, with the call
+
+`replace_rows` on a closed table: the count and the view follow, nothing is read, canceled, or told. Its reset keeps every slot with a read out (`forget_all(true)`: the read canceled at `close`, its place held), and with `live` that includes a loaded page being read again, whose rows stay drawn: `page_done` returns early on a closed table, so its re-read never clears, and `PageCache::row` draws it under indices that now mean other rows. A bug before this call, found by this reading (the existing window test closes with no re-read out). Fixed with it (the owner's choice, 2026-12-11): the reset drops such a page's rows and keeps its place as a placeholder holding the read, as an unanswered first read is. A closed table's cache then holds only placeholders, which draw nothing at any page size, so it takes the paging as an open one does.
+
+### The random test and the soak
+
+A step of its own (`Step::ReplaceWith(u64, u64)`), placed from the scheduler seed by a stream of its own after every other placed step, in every build, so no existing case's draw or step place changes (what a case does after an inserted step does change, as with every placed step): the first number read as `Run::replace` reads its own (every bit of it: the count, the target, and the permutation), and a paging from the second, in `case`'s ranges (8 to 64 page rows, 0 to 2 pages of prefetch, 1 to 4 reads in flight, a budget of 2 to 12 pages at the new size). The run's own paging and its books' page size (`Books::page_rows`, which judges each read) follow it, and the count is clamped at the new size (`MAX_PAGES` pages of it), so every check reads the paging in effect. A case's columns stay as `column_count` drew them for its first page size (a copy's page in two turns), which a later page size changes: coverage, not correctness. Negative controls in `pages.rs`: the cache rebuilt at the old page size, and the old read limit kept, each failing its invariant. The soak runs on the final build before the code review (`CLAUDE.md`, rule 5).
+
+### What others do
+
+- **AG Grid's infinite row model** (37.0.0) reads its block size from a grid property, `cacheBlockSize`, not marked Initial, while `maxBlocksInCache`, `infiniteInitialRowCount`, `cacheOverflowSize`, and `maxConcurrentDatasourceRequests` are (set only when the grid is made). Its docs don't say what a new block size does to the blocks held. A new datasource resets the cache ("Changing the datasource after the grid is initialised will reset the infinite scrolling in the grid"), and `purgeInfiniteCache` drops every block: the reset is where the grid starts over, as here.
+- **TanStack Virtual's `overscan`** ("the number of items to render above and below the visible area") is an option its framework adapter passes each render; it holds no rows, so a change is only the next range.
+
+### The built features
+
+None reads the paging but the cache's own: `follow`'s tail (`loaded_through`, `tail_first`) and `copy`'s turns read the page size the cache holds, at each call. The rest (`select`, `sort`, `pin`, `hide`, `find`, `popover`, `footer`, the drawing) work by row.
+
+### Frame-work risk and the base's cost
+
+None per frame: the paging is read at a plan, not a draw. The base gains the call, the reader, and the cache's rebuild, a few hundred bytes at most, read at the close against the commit before it in the bare host and each app that builds the table.
+
+### What a DOM contender does
+
+Nothing: no observatory level calls `replace_rows`, and the default paging (the fixtures' paging numbers) doesn't change. The window tests' reads of a replace are pinned by `fixtures/paging.json`'s replace scenarios, so the call gets one there (a replace with a paging, read at the new size); the TanStack contender's test skips it with the other replace scenarios.
