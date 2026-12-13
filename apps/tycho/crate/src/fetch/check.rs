@@ -71,7 +71,7 @@ fn print_figures() {
         .iter()
         .map(|(key, file)| {
             let names: Vec<&str> = file.names.iter().map(String::as_str).collect();
-            (key, Layout::from_chunks(&file.chunks, &names))
+            (key, Layout::from_chunks(&file.chunks, &names, file.size))
         })
         .collect();
     for (at, case) in cases.cases.iter().enumerate() {

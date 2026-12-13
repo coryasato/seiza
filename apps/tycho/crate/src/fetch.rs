@@ -57,7 +57,8 @@ pub const CHUNK_FLOOR: u64 = 32 << 10;
 pub const STEP_START: u64 = 4 << 20;
 
 /// What a sequential read of `bytes` fetches: the read-ahead's steps
-/// added up until they cover it.
+/// added up until they cover it. Saturating, as every sum here is: a
+/// footer's numbers are its host's to claim.
 pub fn ramp(bytes: u64) -> u64 {
     if bytes == 0 {
         return 0;
@@ -69,7 +70,7 @@ pub fn ramp(bytes: u64) -> u64 {
             return fetched;
         }
     }
-    fetched + (bytes - fetched).div_ceil(WINDOW) * WINDOW
+    fetched.saturating_add((bytes - fetched).div_ceil(WINDOW).saturating_mul(WINDOW))
 }
 
 /// The footer of Parquet file `name`, a row a column chunk in file order:
@@ -122,18 +123,33 @@ impl Group {
     fn end(&self) -> u64 {
         self.chunks
             .iter()
-            .map(|chunk| chunk.at + chunk.bytes)
+            .map(|chunk| chunk.at.saturating_add(chunk.bytes))
             .max()
             .unwrap_or(0)
     }
 
     fn bytes(&self) -> u64 {
-        self.chunks.iter().map(|chunk| chunk.bytes).sum()
+        sum(self.chunks.iter().map(|chunk| chunk.bytes))
     }
 }
 
+/// A footer's number as [`layout_sql`] answers it: none where it isn't a
+/// whole number of zero or more.
+fn claimed(value: Option<Value<'_>>) -> Option<u64> {
+    match value {
+        Some(Value::Int(n)) => u64::try_from(n).ok(),
+        Some(Value::UInt(n)) => Some(n),
+        _ => None,
+    }
+}
+
+/// `numbers` added up, stopping at the largest.
+fn sum(numbers: impl IntoIterator<Item = u64>) -> u64 {
+    numbers.into_iter().fold(0, u64::saturating_add)
+}
+
 /// A Parquet file's row groups and their column chunks, as its footer
-/// says ([`layout_sql`]).
+/// says ([`layout_sql`]), every chunk within the file's size.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Layout {
     groups: Vec<Group>,
@@ -141,46 +157,58 @@ pub struct Layout {
     names: Vec<String>,
     /// Where its last chunk ends: no read fetches past it.
     end: u64,
+    /// The file's size: what a chunk past it, or a row group the footer
+    /// doesn't hold, costs.
+    size: u64,
 }
 
 impl Layout {
-    /// [`layout_sql`]'s answer, its chunks owned by the file's top-level
-    /// columns `names` (a nested column's leaves by its name, as
-    /// [`crate::export::owner`] reads a path).
-    pub fn read(result: &QueryResult, names: &[&str]) -> Result<Self, String> {
+    /// [`layout_sql`]'s answer for a file of `size` bytes, its chunks
+    /// owned by the file's top-level columns `names` (a nested column's
+    /// leaves by its name, as [`crate::export::owner`] reads a path).
+    /// A number the footer can't say (negative, null, not a whole
+    /// number) reads as where it leans high: a chunk's start or bytes past
+    /// the file, so it costs the whole file ([`Layout::from_chunks`]); a
+    /// group's rows none, so its rows cost the whole file too
+    /// ([`Layout::rows`]); a chunk with no path, owned by no column, read
+    /// by every step ([`Layout::columns`]).
+    pub fn read(result: &QueryResult, names: &[&str], size: u64) -> Result<Self, String> {
         let at = |name: &str| column(result, name);
         let (g, n, path, start, bytes) =
             (at("g")?, at("n")?, at("path")?, at("start")?, at("bytes")?);
-        let number = |row: usize, at: usize| match result.value(row, at) {
-            Some(Value::Int(n)) => u64::try_from(n).unwrap_or(0),
-            Some(Value::UInt(n)) => n,
-            _ => 0,
-        };
+        let number = |row: usize, at: usize| claimed(result.value(row, at));
         let chunks = (0..result.num_rows())
-            .map(|row| match result.value(row, path) {
-                Some(Value::Str(path)) => Ok(ChunkRow {
-                    group: number(row, g),
-                    rows: number(row, n),
-                    path: path.to_owned(),
-                    at: number(row, start),
-                    bytes: number(row, bytes),
-                }),
-                _ => Err("a column chunk with no path".to_owned()),
+            .map(|row| ChunkRow {
+                group: number(row, g).unwrap_or(0),
+                rows: number(row, n).unwrap_or(0),
+                path: match result.value(row, path) {
+                    Some(Value::Str(path)) => path.to_owned(),
+                    _ => String::new(),
+                },
+                at: number(row, start).unwrap_or(u64::MAX),
+                bytes: number(row, bytes).unwrap_or(u64::MAX),
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self::from_chunks(&chunks, names))
+            .collect::<Vec<_>>();
+        Ok(Self::from_chunks(&chunks, names, size))
     }
 
-    /// [`layout_sql`]'s rows, read: each chunk's row group, the group's
-    /// rows, its path, where it starts, and its bytes.
-    pub fn from_chunks(chunks: &[ChunkRow], names: &[&str]) -> Self {
+    /// [`layout_sql`]'s rows, read, for a file of `size` bytes: each
+    /// chunk's row group, the group's rows, its path, where it starts, and
+    /// its bytes. A chunk whose end passes the file's size is counted as
+    /// the whole file: the footer is the host's word, and a read of it
+    /// fetches no more than the file.
+    pub fn from_chunks(chunks: &[ChunkRow], names: &[&str], size: u64) -> Self {
         let mut groups: Vec<(u64, Group)> = Vec::new();
         for row in chunks {
+            let (at, bytes) = match row.at.checked_add(row.bytes) {
+                Some(end) if end <= size => (row.at, row.bytes),
+                _ => (0, size),
+            };
             let chunk = Chunk {
                 column: crate::export::owner(&row.path, names)
                     .and_then(|name| names.iter().position(|n| *n == name)),
-                at: row.at,
-                bytes: row.bytes,
+                at,
+                bytes,
             };
             match groups.last_mut() {
                 Some((last, group)) if *last == row.group => group.chunks.push(chunk),
@@ -194,14 +222,18 @@ impl Layout {
                 )),
             }
         }
-        Self::of(groups.into_iter().map(|(_, group)| group).collect(), names)
+        Self::of(
+            groups.into_iter().map(|(_, group)| group).collect(),
+            names,
+            size,
+        )
     }
 
-    fn of(mut groups: Vec<Group>, names: &[&str]) -> Self {
+    fn of(mut groups: Vec<Group>, names: &[&str], size: u64) -> Self {
         let mut first = 0;
         for group in &mut groups {
             group.first = first;
-            first += group.rows;
+            first = first.saturating_add(group.rows);
             group.chunks.sort_by_key(|chunk| chunk.at);
         }
         let end = groups.iter().map(Group::end).max().unwrap_or(0);
@@ -209,6 +241,7 @@ impl Layout {
             groups,
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             end,
+            size: size.max(end),
         }
     }
 
@@ -216,10 +249,11 @@ impl Layout {
     /// `floor`, and never past the file's last chunk (a step rounds up to
     /// a window the file may not have).
     fn run(&self, start: u64, end: u64, floor: u64) -> u64 {
-        ramp(end - start)
+        let bytes = end.saturating_sub(start);
+        ramp(bytes)
             .max(floor)
             .min(self.end.saturating_sub(start))
-            .max(end - start)
+            .max(bytes)
     }
 
     /// Its row groups.
@@ -262,24 +296,28 @@ impl Layout {
         let mut fetched = STEP_START;
         let mut run: Option<(u64, u64)> = None;
         for chunk in self.groups.iter().flat_map(|group| &group.chunks) {
-            let read = chunk.column.is_some_and(|column| wanted.contains(&column));
+            // A chunk owned by no column (a path the footer didn't give)
+            // could be any column's: every step reads it.
+            let read = chunk.column.is_none_or(|column| wanted.contains(&column));
             match (&mut run, read) {
-                (Some((_, end)), true) if *end == chunk.at => *end = chunk.at + chunk.bytes,
+                (Some((_, end)), true) if *end == chunk.at => {
+                    *end = chunk.at.saturating_add(chunk.bytes)
+                }
                 (_, true) => {
                     if let Some((start, end)) = run {
-                        fetched += self.run(start, end, CHUNK_FLOOR);
+                        fetched = fetched.saturating_add(self.run(start, end, CHUNK_FLOOR));
                     }
-                    run = Some((chunk.at, chunk.at + chunk.bytes));
+                    run = Some((chunk.at, chunk.at.saturating_add(chunk.bytes)));
                 }
                 (_, false) => {
                     if let Some((start, end)) = run.take() {
-                        fetched += self.run(start, end, CHUNK_FLOOR);
+                        fetched = fetched.saturating_add(self.run(start, end, CHUNK_FLOOR));
                     }
                 }
             }
         }
         if let Some((start, end)) = run {
-            fetched += self.run(start, end, CHUNK_FLOOR);
+            fetched = fetched.saturating_add(self.run(start, end, CHUNK_FLOOR));
         }
         fetched
     }
@@ -290,7 +328,9 @@ impl Layout {
         let mut held: Vec<usize> = Vec::new();
         let mut at = 0;
         for &row in rows {
-            while at < self.groups.len() && self.groups[at].first + self.groups[at].rows <= row {
+            while at < self.groups.len()
+                && self.groups[at].first.saturating_add(self.groups[at].rows) <= row
+            {
                 at += 1;
             }
             if at == self.groups.len() {
@@ -304,15 +344,31 @@ impl Layout {
     }
 
     /// What a read of rows `rows` (ascending, every column) fetches: the
-    /// row groups that hold them ([`Layout::groups`]).
+    /// row groups that hold them ([`Layout::groups`]); a row past the
+    /// footer's groups, the file's size.
     pub fn rows(&self, rows: &[u64]) -> u64 {
+        if rows.iter().any(|&row| row >= self.row_count()) {
+            return self.size;
+        }
         self.groups(&self.groups_of(rows))
+    }
+
+    /// The rows the footer's row groups hold.
+    fn row_count(&self) -> u64 {
+        self.groups
+            .last()
+            .map_or(0, |group| group.first.saturating_add(group.rows))
     }
 
     /// What a read of every column of row groups `groups` (ascending, by
     /// place) fetches: groups whose gap is under [`WINDOW`] read as one run
-    /// with the gap, each run [`ramp`]ed.
+    /// with the gap, each run [`ramp`]ed. A group the footer doesn't hold
+    /// (a count's answer past its groups) costs the file's size: a figure
+    /// that can't be known leans high.
     pub fn groups(&self, groups: &[usize]) -> u64 {
+        if groups.iter().any(|&at| at >= self.groups.len()) {
+            return self.size;
+        }
         let mut fetched = 0;
         let mut run: Option<(u64, u64)> = None;
         for group in groups.iter().filter_map(|&at| self.groups.get(at)) {
@@ -321,23 +377,29 @@ impl Layout {
                 Some((_, last)) if start.saturating_sub(*last) < WINDOW => *last = end.max(*last),
                 _ => {
                     if let Some((first, last)) = run {
-                        fetched += self.run(first, last, 0);
+                        fetched = sum([fetched, self.run(first, last, 0)]);
                     }
                     run = Some((start, end));
                 }
             }
         }
         if let Some((first, last)) = run {
-            fetched += self.run(first, last, 0);
+            fetched = sum([fetched, self.run(first, last, 0)]);
         }
         fetched
     }
 
     /// What a read of rows `rows` (a range, every column) fetches: every
-    /// row group between its first row's and its last's, as one run.
+    /// row group between its first row's and its last's, as one run; rows
+    /// past the footer's groups, the file's size.
     pub fn range(&self, rows: std::ops::Range<u64>) -> u64 {
         if rows.is_empty() {
             return 0;
+        }
+        // Rows the footer's groups don't hold: the whole file, as a group
+        // it doesn't hold costs.
+        if rows.end > self.row_count() {
+            return self.size;
         }
         let ends = self.groups_of(&[rows.start, rows.end - 1]);
         match (ends.first(), ends.last()) {
@@ -353,7 +415,8 @@ impl Layout {
     /// as [`crate::export::Footer`] reads them: what an export of the
     /// file's rows writes, never what a read fetches.
     pub fn compressed(&self, columns: &[&str]) -> u64 {
-        self.groups
+        sum(self
+            .groups
             .iter()
             .flat_map(|group| &group.chunks)
             .filter(|chunk| {
@@ -361,8 +424,7 @@ impl Layout {
                     .column
                     .is_some_and(|column| columns.contains(&self.names[column].as_str()))
             })
-            .map(|chunk| chunk.bytes)
-            .sum()
+            .map(|chunk| chunk.bytes))
     }
 
     /// Every row group's bytes, in order: a check's.

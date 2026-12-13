@@ -24,7 +24,8 @@ fn file(groups: usize, bytes: &[u64]) -> Layout {
                 .collect(),
         })
         .collect();
-    Layout::of(groups, &names)
+    let end = at;
+    Layout::of(groups, &names, end)
 }
 
 #[test]
@@ -90,8 +91,11 @@ fn a_pages_rows_read_their_groups_and_the_near_gaps() {
     // A range reads every group between its ends.
     assert_eq!(layout.range(10 * 30_720..12 * 30_720 + 1), ramp(3 * group));
     assert_eq!(layout.range(0..0), 0);
-    // Past the file's last row: nothing more.
-    assert_eq!(layout.rows(&[100 * 30_720]), 0);
+    // Past the footer's last row: the file, as a figure that can't be
+    // known leans high.
+    let size = 4 + 100 * group;
+    assert_eq!(layout.rows(&[100 * 30_720]), size);
+    assert_eq!(layout.range(99 * 30_720..100 * 30_720 + 1), size);
 }
 
 #[test]
@@ -138,4 +142,149 @@ fn a_figure_is_never_past_the_files_size() {
         crate::remote::figure(Some(&[&["a"], &["a"]]), Some(&layout), size),
         2 * size
     );
+}
+
+/// A footer that claims chunks of nearly 2^63 bytes beside a real 1 GB
+/// one, in a file of 1 GB: a host's file says what it likes.
+const HOSTILE_SIZE: u64 = 1_000_000_100;
+
+fn hostile() -> Vec<ChunkRow> {
+    let claim = |group, at, bytes| ChunkRow {
+        group,
+        rows: 1_000,
+        path: "a".into(),
+        at,
+        bytes,
+    };
+    vec![
+        claim(0, 4, 1_000_000_000),
+        claim(1, 1 << 62, (1 << 63) - 1),
+        claim(2, (1 << 62) + (1 << 61), (1 << 63) - 1),
+    ]
+}
+
+#[test]
+fn a_hostile_footers_figures_never_wrap() {
+    assert_eq!(ramp(u64::MAX), u64::MAX);
+    let layout = Layout::from_chunks(&hostile(), &["a"], HOSTILE_SIZE);
+    // Every column: at least the real gigabyte, never a wrapped few MiB.
+    assert!(layout.columns(&["a"]) >= 1_000_000_000);
+    assert!(layout.rows(&[1_500]) >= 1_000_000_000);
+    assert!(layout.range(0..3_000) >= 1_000_000_000);
+    assert!(layout.compressed(&["a"]) >= 1_000_000_000);
+    // So a step over it asks.
+    let figure = crate::remote::figure(Some(&[&["a"]]), Some(&layout), HOSTILE_SIZE);
+    assert_eq!(figure, HOSTILE_SIZE);
+    assert!(
+        crate::remote::ask(
+            crate::remote::Step::Export,
+            Some(&[&["a"]]),
+            Some(&layout),
+            HOSTILE_SIZE,
+            "h"
+        )
+        .is_some()
+    );
+}
+
+#[test]
+fn a_chunk_past_the_files_end_counts_as_the_whole_file() {
+    // Two small groups, the second claiming to end past the file.
+    let chunk = |group, at, bytes| ChunkRow {
+        group,
+        rows: 1_000,
+        path: "a".into(),
+        at,
+        bytes,
+    };
+    let size = 500_000_000;
+    let layout = Layout::from_chunks(&[chunk(0, 4, 40_000), chunk(1, 40_004, size)], &["a"], size);
+    // The first group's page: its own bytes, ramped.
+    assert_eq!(layout.rows(&[10]), ramp(40_000));
+    // The second's: the whole file.
+    assert_eq!(layout.rows(&[1_010]), size);
+    assert_eq!(layout.group_bytes(), [40_000, size]);
+    // A chunk that starts past the end, or whose end wraps, too.
+    for (at, bytes) in [(size + 1, 0), (u64::MAX, 2)] {
+        let layout = Layout::from_chunks(&[chunk(0, at, bytes)], &["a"], size);
+        assert_eq!(layout.rows(&[0]), size);
+    }
+    // A real file's chunks, which end before its footer, are as claimed.
+    let real = Layout::from_chunks(&[chunk(0, 4, 40_000)], &["a"], 40_100);
+    assert_eq!(real.group_bytes(), [40_000]);
+}
+
+#[test]
+fn a_hostile_footers_rows_never_wrap() {
+    let rows = |group, rows| ChunkRow {
+        group,
+        rows,
+        path: "a".into(),
+        at: 4 + group * 100,
+        bytes: 100,
+    };
+    let layout = Layout::from_chunks(
+        &[rows(0, u64::MAX), rows(1, u64::MAX), rows(2, 7)],
+        &["a"],
+        400,
+    );
+    assert_eq!(layout.groups_of(&[u64::MAX - 1]), [0]);
+    assert_eq!(layout.firsts(), [0, u64::MAX, u64::MAX]);
+}
+
+#[test]
+fn a_row_group_the_footer_doesnt_hold_costs_the_whole_file() {
+    let layout = file(3, &[4_000, 41_000]);
+    let size = 3 * 45_000 + 4;
+    // A group it holds: its bytes, ramped.
+    assert_eq!(layout.groups(&[0]), ramp(45_000));
+    // A count's answer past the footer's groups: the file, whatever else.
+    assert_eq!(layout.groups(&[3]), size);
+    assert_eq!(layout.groups(&[0, usize::MAX]), size);
+}
+
+#[test]
+fn a_footers_number_it_cant_say_leans_high() {
+    use seiza_duckdb::arrow::Value;
+    assert_eq!(claimed(Some(Value::Int(7))), Some(7));
+    assert_eq!(claimed(Some(Value::UInt(7))), Some(7));
+    // Negative, null, or not a whole number: unknown, never 0.
+    assert_eq!(claimed(Some(Value::Int(-1))), None);
+    assert_eq!(claimed(Some(Value::Null)), None);
+    assert_eq!(claimed(Some(Value::Float(1.5))), None);
+    assert_eq!(claimed(None), None);
+    // As `Layout::read` takes them: an unknown start or size is past the
+    // file, so the whole file.
+    let size = 50_000_000;
+    let chunk = |at, bytes, path: &str| ChunkRow {
+        group: 0,
+        rows: 1_000,
+        path: path.into(),
+        at,
+        bytes,
+    };
+    let layout = Layout::from_chunks(&[chunk(4, u64::MAX, "a")], &["a"], size);
+    assert_eq!(layout.rows(&[0]), size);
+    assert_eq!(layout.columns(&["a"]), STEP_START + size);
+    // A chunk with no path is owned by no column: every step reads it.
+    let layout = Layout::from_chunks(
+        &[chunk(4, 40_000, "a"), chunk(40_004, 900_000, "")],
+        &["a", "b"],
+        1_000_000,
+    );
+    // (a run never reads past the file's last chunk: its bytes alone)
+    assert_eq!(layout.columns(&["b"]), STEP_START + 900_000);
+    assert_eq!(layout.columns(&["a"]), STEP_START + 940_000);
+}
+
+#[test]
+fn rows_past_the_footers_groups_cost_the_whole_file() {
+    // Its groups hold 3,000 rows; the file says more.
+    let layout = file(3, &[4_000, 41_000]);
+    let size = 4 + 3 * 45_000;
+    let rows = 3 * 30_720;
+    assert_eq!(layout.rows(&[rows - 1]), ramp(45_000).min(45_000));
+    assert_eq!(layout.rows(&[rows]), size);
+    assert_eq!(layout.range(rows..rows + 10), size);
+    assert_eq!(layout.range(0..rows + 1), size);
 }

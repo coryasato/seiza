@@ -1937,7 +1937,11 @@ mod tests {
                 rows: 30_000,
                 bytes: Some(300_000_000),
                 remote: true,
-                layout: Some(Rc::new(Layout::from_chunks(&chunks, &["name"]))),
+                layout: Some(Rc::new(Layout::from_chunks(
+                    &chunks,
+                    &["name"],
+                    300_000_100,
+                ))),
             }),
         );
         // 10 rows kept in every third group.

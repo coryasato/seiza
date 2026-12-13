@@ -821,7 +821,7 @@ fn a_step_asks_by_what_its_queries_fetch_or_the_files_size() {
         chunk
     })
     .collect();
-    let layout = Layout::from_chunks(&chunks, &["response", "size", "tags", "name"]);
+    let layout = Layout::from_chunks(&chunks, &["response", "size", "tags", "name"], 412_000_000);
     let size = 412_000_000;
     // Past the line: what its query fetches, its line, and its press.
     let filter = ask(

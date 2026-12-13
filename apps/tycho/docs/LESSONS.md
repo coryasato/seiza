@@ -1407,3 +1407,14 @@ Results: no results note (Tycho records no measurements); the runs are G5's evid
 - **A public S3 bucket that answers other sites is easy to find once the question is the headers:** one ranged request with an `Origin` header to each candidate, before opening any through the page. Ookla's open data answers with `Access-Control-Allow-Origin: *` and leaves `Content-Range` unexposed, which the engine's probe already handles.
 
 Results: no results note (Tycho records no measurements); the runs are F2's evidence in `docs/milestones.md`.
+
+## M29 part A: every reader of a remote file read, four asks decided, and the figures that can't wrap (2026-12-12)
+
+- **The audit's list wasn't every reader.** It named three reads that ask nothing; reading every query that names the file found four more: a profile or a catalog question of a sorted view (the gate asks `reads_file_rows`, which a landed copy turns false, while the query still scans the file), a summary of any range short of the whole column, an unfiltered page with the row view's row and a copy's pages, and counts no figure counts. A gate that asks where the rows are read, not what its own query reads, passes a query that reads elsewhere.
+- **"An unfiltered page is small" holds only for small row groups.** The 1 GB test file's groups are 1.09 MB, so every check passed; the same file written with pyarrow's default of about a million rows a row group has 23.3 MB groups, and a page across two fetches about 47 MB with nothing asked. The test files had a variant at that size all along (`asteroids-x27-rg1048576.parquet`), measured for the filtered pages only.
+- **A count that fails was any error, a cancel among them,** so the decided fallback ("reads the pages unasked") was reachable by switching views mid-count, not only by DuckDB failing.
+- **Debug's overflow checks were the test that failed before the fix;** the bug itself is release's, which has none and wraps. A test of hostile numbers fails as a panic in `cargo test` and as a wrong figure in the browser: both are failures, but only the first shows where.
+- **"Leans high" has to reach every way a number can be missing, not only too large.** The saturating fix covered numbers past the file; the code review found the ones the footer can't say (negative, null), read as 0, and a chunk with no path, which failed the layout's read whole and so left the table's ask with no layout, which asks nothing. Each unknown now reads as the whole file.
+- **Real footers are far from the line:** 0.07 to 2.2 MB across the test files, 9 GB included, so a footer's ask is for wide files with many row groups, and its ceiling may be memory (a row a column chunk) before it's bytes.
+
+Results: no results note (Tycho records no measurements); the evidence is A1 to A3's in `PLAN.md`.

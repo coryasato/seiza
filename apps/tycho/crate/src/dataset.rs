@@ -152,13 +152,13 @@ pub async fn open(
         .map_err(Unopened::Engine)?;
         // The footer is held already: this asks the host nothing.
         let footer = match remote {
-            Some(_) => {
+            Some((size, _)) => {
                 let (id, read) = engine.query(&crate::fetch::layout_sql(name));
                 sent(id);
                 let names: Vec<&str> = summary.columns.iter().map(|c| c.name.as_str()).collect();
                 read.await
                     .ok()
-                    .and_then(|read| crate::fetch::Layout::read(&read, &names).ok())
+                    .and_then(|read| crate::fetch::Layout::read(&read, &names, size).ok())
             }
             None => None,
         };

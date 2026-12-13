@@ -14,7 +14,7 @@ fn layout() -> Rc<Layout> {
             bytes: 10_000_000,
         })
         .collect();
-    Rc::new(Layout::from_chunks(&chunks, &["a"]))
+    Rc::new(Layout::from_chunks(&chunks, &["a"], 300_000_004))
 }
 
 /// Kept: 10 rows in every third group (0, 3, …, 27), places 0 to 99.
@@ -55,7 +55,7 @@ fn the_kept_rows_are_counted_by_row_group() {
         at: 4 + group * 100,
         bytes: 100,
     });
-    let uneven = Layout::from_chunks(&chunks, &["a"]);
+    let uneven = Layout::from_chunks(&chunks, &["a"], 204);
     assert_eq!(
         kept_sql("t", &uneven),
         "SELECT b.g AS g, count(*) AS n FROM t AS i ASOF JOIN (VALUES (0, 0), (1, 500)) AS b(g, first) ON i.__seiza_row >= b.first GROUP BY b.g ORDER BY b.g"
