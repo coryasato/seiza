@@ -794,6 +794,27 @@ pub enum Said {
     },
     Stopped,
     Failed(String),
+    /// Measuring its size at its turn, before anything is written
+    /// (Export 11; `crate::export::machine`).
+    Measuring {
+        name: String,
+    },
+    /// Past DuckDB, copied to the file picked, `bytes` where they were
+    /// counted: no Stop (Export 10).
+    Saving {
+        name: String,
+        bytes: Option<u64>,
+    },
+    /// Handed to the browser's downloads, which the page can't follow
+    /// further (`docs/DECISIONS.md`, "Scope", 2026-12-13, "A download's
+    /// end says it was handed over…").
+    Sent {
+        name: String,
+        bytes: u64,
+        copy: Copy,
+    },
+    /// Its size couldn't be measured: nothing was written.
+    Unmeasured(String),
 }
 
 /// A downloaded export's stored copy, which "Save again" saves from.
@@ -858,6 +879,28 @@ impl Said {
                 "Couldn't write the file: {}. Nothing was saved.",
                 why.trim_end_matches('.')
             ),
+            Said::Measuring { name } => format!("Measuring {name} before it's written"),
+            Said::Saving {
+                name,
+                bytes: Some(bytes),
+            } => format!(
+                "Saving {name} · copying {} to the file you picked",
+                size(*bytes)
+            ),
+            Said::Saving { name, bytes: None } => {
+                format!("Saving {name} · copying it to the file you picked")
+            }
+            Said::Sent { name, bytes, copy } => {
+                let sent = format!("Sent {name} to your downloads · {}", size(*bytes));
+                match copy {
+                    Copy::Gone => format!("{sent}. {COPY_GONE}"),
+                    Copy::None | Copy::Kept => sent,
+                }
+            }
+            Said::Unmeasured(why) => format!(
+                "Couldn't measure its size: {}. Nothing was saved.",
+                why.trim_end_matches('.')
+            ),
         }
     }
 
@@ -868,12 +911,20 @@ impl Said {
     /// answer, or while it goes.
     pub fn notice(&self, name: &str) -> Option<String> {
         match self {
-            Said::Saved { .. } => Some(self.words()),
+            Said::Saved { .. } | Said::Sent { .. } => Some(self.words()),
             Said::Failed(why) => Some(format!(
                 "Couldn't write {name}: {}. Nothing was saved.",
                 why.trim_end_matches('.')
             )),
-            Said::Waiting { .. } | Said::Writing { .. } | Said::Stopped => None,
+            Said::Unmeasured(why) => Some(format!(
+                "Couldn't measure the size of {name}: {}. Nothing was saved.",
+                why.trim_end_matches('.')
+            )),
+            Said::Waiting { .. }
+            | Said::Writing { .. }
+            | Said::Measuring { .. }
+            | Said::Saving { .. }
+            | Said::Stopped => None,
         }
     }
 
@@ -894,9 +945,13 @@ impl Said {
     /// What the live region says of it, once: its start, then its end.
     pub fn news(&self) -> Option<String> {
         match self {
-            Said::Waiting { .. } => None,
+            Said::Waiting { .. } | Said::Measuring { .. } | Said::Saving { .. } => None,
             Said::Writing { name, .. } => Some(format!("Writing {name}.")),
-            Said::Saved { .. } | Said::Stopped | Said::Failed(_) => Some(self.words()),
+            Said::Saved { .. }
+            | Said::Sent { .. }
+            | Said::Stopped
+            | Said::Failed(_)
+            | Said::Unmeasured(_) => Some(self.words()),
         }
     }
 }
@@ -1103,6 +1158,8 @@ fn refusal(
         }),
     }
 }
+
+pub mod machine;
 
 #[cfg(test)]
 pub(crate) mod check;

@@ -1497,3 +1497,10 @@ Results: no results note (Tycho records no measurements); each part's evidence i
 - **A name DuckDB reads as a pattern reads another file, not nothing.** The audit's "a name that globs" looked like an error the visitor would see; on native DuckDB `r[1].parquet` read `r1.parquet` silently. Bracketing the character is DuckDB's own escape, and the only one it takes (a backslash finds no file).
 
 Results: no results note (Tycho records no measurements); the ratios are in `docs/DECISIONS.md`, "Scope", 2026-12-13, and A1's evidence in `PLAN.md`.
+
+## M30 part B: the machine and its model test (2026-12-13)
+
+- **The two bugs the model found were both an answer the machine heard in the wrong voice.** `drop_file`'s answer was taken as done whatever it said, so DuckDB going down mid-release read as a release; and a waiting export's end was the queue's to notice, which a throw never told it. Every answer that can come from a stopped DuckDB carries it, and every end of a waiting export says so.
+- **Two planted bugs passed a model that checked everything it was told to.** A kept copy left through the next make and a measuring read not canceled at a Stop broke no invariant written: the room's reason for dropping the copy, and the cancel as the thing a Stop does first, were in the spec's words but not the model's. Plant one bug per rule the spec gives a reason for, not only per invariant.
+
+Results: no results note (Tycho records no measurements); the evidence is B1's and B2's in `PLAN.md`.
