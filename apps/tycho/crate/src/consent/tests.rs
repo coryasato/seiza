@@ -382,6 +382,20 @@ fn a_grant_ends_with_its_scope() {
 }
 
 #[test]
+fn a_press_that_runs_nothing_leaves_nothing_allowed() {
+    let mut consent = remote();
+    let question = Step::Question {
+        view: 1,
+        filters: None,
+        column: "a".into(),
+    };
+    let id = asked(consent.request(question.clone(), PAST));
+    consent.answer(id, PAST, Press::Allow).expect("answered");
+    consent.revoke(question.clone());
+    assert!(!consent.request(question, PAST).granted());
+}
+
+#[test]
 fn a_stop_ends_every_ask_and_keeps_the_pages_and_the_open() {
     let mut consent = remote();
     let open = Step::Open {

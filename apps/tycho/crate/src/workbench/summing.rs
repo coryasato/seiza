@@ -187,7 +187,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         // The read an overflow asked again for is in doubles.
-        let sums = if self.doubles.take_if(|of| *of == (view, ask)).is_some() {
+        let sums = if let Some(at) = self.doubles.iter().position(|of| *of == (view, ask)) {
+            self.doubles.swap_remove(at);
             Sums::Doubles
         } else {
             Sums::Exact { retry }
@@ -274,7 +275,7 @@ impl Workbench {
         let Some(selected) = selected else {
             return self.readout_event(view, Event::Failed(ask), cx);
         };
-        self.doubles = Some((view, ask));
+        self.doubles.push((view, ask));
         let figure = self.summary_figure(view, &selected, cx);
         match figure.map(|figure| self.summary_asks(view, ask, figure)) {
             Some(Err(asks)) => self.readout_event(view, Event::Asks { ask, asks }, cx),

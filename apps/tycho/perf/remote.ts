@@ -107,6 +107,30 @@
 //   at rest reads no page ahead, a dragged thumb only the pages it rests
 //   on, the view's end; the filter cleared, nothing asked; `undo` back to
 //   it, asked again (at a phone, the presses stacked).
+// - `presses`: on x27, a filter's notice replaced by another filter's and
+//   pressed the moment it's drawn (held: nothing runs, its task still
+//   asks); a double press on the filter's ask with a grouping asking
+//   behind it (the filter reads, the grouping still asks).
+// - `sorted`: on x3, an export queued behind a sort asked and not pressed,
+//   the sort's ask closed: the export asks at its turn, nothing read, its
+//   press held to its figure; an export once the sort's copy is in, nothing
+//   asked or read; a sorted, filtered view's profile and question asking by
+//   what they read (the file, not the copy).
+// - `pivot`: on x27, the group editor's Pivot field past the line: its
+//   values unread, in its words; Pivot's task asks.
+// - `question`: on x27, a question held, then the view switched and its
+//   ask pressed in one task: nothing read, its ask gone; asked again of
+//   its own view, read.
+// - `groups`: on `asteroids-x27-rg1048576.parquet` (41 row groups of 23.3
+//   MB), an unfiltered screen asks in the table's place, its row groups'
+//   words; "This screen" reads it.
+// - `uncounted`: on x27, a filter's count by row group failed twice (the
+//   init script refuses its query): the view's whole figure asked with one
+//   press, nothing read before it.
+// - `footer`: `footer-600x1000.parquet` (a 44.9 MB footer): the open asks
+//   in the first screen's box, nothing read of it, an Enter as it's drawn
+//   held; its press opens the file; the tab's reload opens it again with
+//   nothing asked, held to the footer's figure.
 //
 // Usage: node apps/tycho/perf/remote.ts [url] [--browsers chromium,firefox,webkit]
 //        [--only switch,paste,…] [--phone] [--port n]
@@ -142,6 +166,16 @@ const FILES: Record<string, string> = {
   'gcat.parquet': join(DATA, 'gcat.parquet'),
   'x3.parquet': join(DATA, 'drop/asteroids-x3.parquet'),
   'x27.parquet': join(DATA, 'drop/asteroids-x27.parquet'),
+  /** x27 in 41 row groups of about a million rows, 23.3 MB each. */
+  'rg.parquet': join(DATA, 'drop/asteroids-x27-rg1048576.parquet'),
+  /** A 44.9 MB footer (600 columns, 1,000 row groups). */
+  'footer.parquet': join(DATA, 'drop/footer-600x1000.parquet'),
+};
+const BUILD: Record<string, string> = {
+  'x3.parquet': 'x3.parquet',
+  'x27.parquet': 'x27.parquet',
+  'rg.parquet': 'x27-rg1048576.parquet',
+  'footer.parquet': 'footer',
 };
 /** A CSV and an encrypted Parquet file's ends, written here. */
 const BODIES: Record<string, Buffer> = {
@@ -303,6 +337,14 @@ function instrument(): void {
         const done = (g as unknown as { __checkDone?: (id: number) => void }).__checkDone;
         const text = String(sql);
         ((g as unknown as { __checkQueries: [number, string][] }).__checkQueries ??= []).push([Date.now(), text.slice(0, 240)]);
+        // A count of a filter's kept rows by row group (`table::ask::kept_sql`)
+        // failed while the check asks (`uncounted`), never sent.
+        const failing = g as unknown as { __checkFailCounts?: number; __checkCountsFailed?: number };
+        if ((failing.__checkFailCounts ?? 0) > 0 && /AS g, count\(\*\) AS n FROM/.test(text)) {
+          failing.__checkFailCounts! -= 1;
+          failing.__checkCountsFailed = (failing.__checkCountsFailed ?? 0) + 1;
+          return Promise.reject(new Error('check: the count failed'));
+        }
         // Told to the script, which keeps them across the page's loads:
         // whether it names a remote file, and whether it reads a page by
         // its rows' numbers.
@@ -592,8 +634,46 @@ interface Run {
   browser: string;
 }
 const fileOr = (file: string) => {
-  if (!existsSync(FILES[file]!)) throw new Error(`${FILES[file]} isn't built: just tycho drop-files ${file.replace('.parquet', '')}.parquet`);
+  if (!existsSync(FILES[file]!)) throw new Error(`${FILES[file]} isn't built: just tycho drop-files ${BUILD[file] ?? file}`);
 };
+
+/** The task list as the workbench publishes it (`task::TaskFacts`). */
+type Task = { id: number; kind: string; view: number; running: boolean; asks: string | null };
+const tasksOf = (page: Page) => page.evaluate(() => ((globalThis as unknown as CheckGlobal).__tychoViews?.tasks ?? []) as Task[]);
+const currentView = (page: Page) => page.evaluate(() => ((globalThis as unknown as CheckGlobal).__tychoViews as unknown as { current?: number } | undefined)?.current ?? null);
+
+/** A press once its ask takes one: an ask drawn in another's place is
+ *  held `hold.ts`' 400 ms (`aria-disabled` meanwhile). */
+async function pressWhenPressable(page: Page, selector: string): Promise<void> {
+  await page.waitForSelector(`${selector}:not([aria-disabled])`, { timeout: 5000 });
+  await page.locator(selector).first().click();
+}
+
+/** A query that reads the file's rows: not a page read by its rows'
+ *  numbers, not the footer's (`parquet_metadata`, read at the open and
+ *  kept by DuckDB's metadata cache). */
+const readsRows = (q: Sent) => q.reads && !q.sql.includes('file_row_number') && !q.sql.includes('parquet_metadata(');
+
+/** Bytes the host served for `ms`. */
+async function servedIn(ms: number): Promise<number> {
+  const from = bytesAsked();
+  await new Promise((r) => setTimeout(r, ms));
+  return bytesAsked() - from;
+}
+
+/** The left panel open, for the views list and its New view. */
+async function viewsPanel(page: Page): Promise<void> {
+  if (await page.locator('section[aria-label=Views]').isVisible().catch(() => false)) return;
+  await page.click('header [data-action=columns]');
+  await page.waitForSelector('section[aria-label=Views] [data-new-view]', { timeout: 10_000 });
+}
+
+/** An option of the group editor's field `label` picked by its name. */
+async function pick(page: Page, label: string, name: RegExp): Promise<void> {
+  await page.locator(`[data-group-editor] [aria-label="${label}"]`).first().click();
+  await page.getByRole('option', { name }).first().click();
+  await page.waitForSelector('[role=listbox]', { state: 'detached', timeout: 5000 }).catch(() => null);
+}
 
 const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => Promise<void> }> = {
   switch: {
@@ -1005,6 +1085,11 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
           w = (await workbench(page))!;
           say(`stopped, ${next === 'up' ? 'unchanged' : 'no date'}: back`, w.state === 'open' && w.recovery === 'running', w);
           say(`…${next === 'nodate' ? 'no date said' : 'nothing said of a date'}`, /gives no date/.test(w.notice ?? '') === (next === 'nodate'), w.notice);
+          // Reopened under a URL's name, which the probe of ungranted
+          // queries knows (`web/src/main.ts`): a read after the recovery is
+          // held to it too.
+          const names = await page.evaluate(() => [...((globalThis as unknown as CheckGlobal).__checkHeld ?? new Map()).entries()].filter(([, kind]) => kind === 'remote').map(([name]) => name));
+          say('…reopened under a URL\'s name', names.length > 0 && names.every((name) => /^tycho\/url-\d/.test(name)), names);
         }
       }
     },
@@ -1438,6 +1523,351 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await bound.settled(page);
     },
   },
+
+  presses: {
+    async run({ page, say }) {
+      fileOr('x27.parquet');
+      await turnOn(page);
+      const bound = new Bound(say);
+      await openRemote(page, 'x27.parquet');
+      await bound.settled(page);
+      const filterTask = async () => (await tasksOf(page)).find((t) => t.kind === 'filter') ?? null;
+      // A notice drawn in another's place, pressed as it's drawn (a click
+      // from the page the moment its button shows held): nothing runs.
+      bound.begin('a filter asked, replaced, and the new notice pressed as it came', null);
+      await command(page, 'filter e > 0.5');
+      await page.waitForSelector('[data-fetch]:not([aria-disabled])', { timeout: 15_000 });
+      await page.evaluate(() => {
+        const g = globalThis as unknown as { __checkHeldPress?: number };
+        g.__checkHeldPress = 0;
+        const watch = new MutationObserver(() => {
+          const button = document.querySelector<HTMLElement>('[data-fetch][aria-disabled]');
+          if (!button || g.__checkHeldPress) return;
+          g.__checkHeldPress = performance.now();
+          button.click();
+          watch.disconnect();
+        });
+        watch.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-disabled'] });
+        setTimeout(() => watch.disconnect(), 15_000);
+      });
+      const from = bytesAsked();
+      await command(page, 'filter e > 0.6');
+      const pressed = await until('a press on the replaced notice', () => page.evaluate(() => (globalThis as unknown as { __checkHeldPress?: number }).__checkHeldPress ?? 0), (n) => n > 0, 15_000).catch(() => 0);
+      await page.waitForTimeout(1500);
+      const replaced = await filterTask();
+      say('a press on a notice drawn in another\'s place: nothing runs, its task still asks', pressed > 0 && !!replaced?.asks && !replaced.running && bytesAsked() - from < 1e6, { pressed, replaced, fetched: bytesAsked() - from });
+      // A double press: the first answers the filter's ask; the second
+      // lands on the notice as it changes (the grouping's ask, held) or on
+      // the filter's, gone: the grouping still asks.
+      await command(page, 'group class avg(e)');
+      await until('the grouping asks', () => tasksOf(page), (t) => t.some((x) => x.kind === 'group' && !!x.asks), 15_000);
+      await page.waitForSelector('[data-fetch]:not([aria-disabled])', { timeout: 15_000 });
+      const said = await notice(page);
+      if (!said?.startsWith('This filter reads e whole')) throw new Error(`the notice isn't the filter's: ${JSON.stringify(said)}`);
+      bound.begin('a double press on the filter\'s ask', figure(await text(page, '[data-fetch]')));
+      await page.locator('[data-fetch]').dblclick();
+      await page.waitForTimeout(1500);
+      const after = await tasksOf(page);
+      const filter = after.find((t) => t.kind === 'filter');
+      const grouping = after.find((t) => t.kind === 'group');
+      say('a double press answers one ask: the filter reads, the grouping still asks', (!filter || filter.running) && !!grouping?.asks && !grouping.running, after);
+      await until('the filter built', async () => !(await filterTask()), (v) => v, 5 * TIMEOUT);
+      // The grouping's ask let go: × on its notice, or its row's Stop.
+      const at = Date.now();
+      const grouping_ = await until("the grouping's notice", () => notice(page), (t) => !!t?.startsWith('This grouping reads'), 10_000).catch(() => null);
+      if (grouping_) await page.locator('[data-notice] button[aria-label=Dismiss]').click();
+      else {
+        await page.locator('header [data-tasks]').click();
+        await page.locator('#tasks [data-task-stop]').first().click();
+      }
+      await until('the grouping let go', () => idle(page), (v) => v, 30_000);
+      const read = sent.filter((q) => q.at >= at && readsRows(q));
+      say('…the grouping let go, nothing read for it', read.length === 0, read.map((q) => q.sql.slice(0, 120)));
+      await bound.settled(page);
+    },
+  },
+
+  sorted: {
+    async run({ page, say }) {
+      fileOr('x3.parquet');
+      await turnOn(page);
+      const bound = new Bound(say);
+      await openRemote(page, 'x3.parquet');
+      await bound.settled(page);
+      const sorted = async () => (await idle(page)) && !!(await page.evaluate(() => ((globalThis as unknown as CheckGlobal).__tychoTable as unknown as { sort?: unknown } | undefined)?.sort));
+      const sortPressed = async () => {
+        await command(page, 'sort e asc');
+        await page.waitForSelector('[data-fetch]', { timeout: 15_000 });
+        bound.begin('a sort of x3, pressed', figure(await text(page, '[data-fetch]')));
+        await pressWhenPressable(page, '[data-fetch]');
+        await until('the sort built', sorted, (v) => v, 5 * TIMEOUT);
+        await bound.settled(page);
+      };
+      // An export queued behind a sort asked and not pressed (its rows are
+      // the file's: the copy isn't in), then the sort's ask closed: the
+      // export asks in its place at its turn, nothing read, and its press
+      // is held to its figure.
+      bound.begin('a sort asked, an export behind it, the sort closed', null);
+      let from = bytesAsked();
+      await command(page, 'sort e asc');
+      await page.waitForSelector('[data-fetch]', { timeout: 15_000 });
+      await command(page, 'export parquet');
+      const queued = await until('the export asks', () => tasksOf(page), (t) => t.some((x) => x.kind === 'export' && !!x.asks), 15_000).catch(() => tasksOf(page));
+      say('an export of a view whose sort is asked: it asks too, its rows the file\'s', queued.some((x) => x.kind === 'export' && !!x.asks && !x.running), queued);
+      await page.locator('[data-notice] button[aria-label=Dismiss]').click();
+      const exportAsk = await until("the export's ask", () => notice(page), (t) => !!t?.startsWith('This export reads 18 columns whole'), 15_000).catch(() => notice(page));
+      await page.waitForTimeout(1500);
+      const tasks = await tasksOf(page);
+      say("the sort's ask closed: the export asks in the notice, nothing read", !!exportAsk?.startsWith('This export reads 18 columns whole') && !tasks.some((t) => t.kind === 'sort') && bytesAsked() - from < 1e6, { exportAsk, tasks, fetched: bytesAsked() - from });
+      bound.begin('the export, pressed', figure(await text(page, '[data-fetch]')));
+      let download = page.waitForEvent('download', { timeout: 5 * TIMEOUT });
+      await pressWhenPressable(page, '[data-fetch]');
+      let file = await download.catch(() => null);
+      say('…its press saves it', !!file && /\.parquet$/.test(file.suggestedFilename()), file?.suggestedFilename());
+      await bound.settled(page);
+      // An export of a sorted view whose copy is in: its rows are the copy's.
+      await sortPressed();
+      bound.begin('an export of the sorted view, its copy in', null);
+      from = bytesAsked();
+      download = page.waitForEvent('download', { timeout: 5 * TIMEOUT });
+      await command(page, 'export parquet');
+      await page.waitForTimeout(1000);
+      const asking = await page.locator('[data-fetch]').count();
+      file = await download.catch(() => null);
+      say('an export of a sorted view whose copy is in: saved, nothing asked, nothing read', asking === 0 && !!file && bytesAsked() - from < 2e6, { asking, file: file?.suggestedFilename(), fetched: bytesAsked() - from });
+      await bound.settled(page);
+      // A profile and a question of a sorted view (filtered, so the
+      // condition's column counts too) ask by what they read: the file.
+      await go(page, BENCH);
+      bound.begin('the open', null);
+      await openRemote(page, 'x3.parquet');
+      await bound.settled(page);
+      bound.begin('a filter on e', null);
+      await command(page, 'filter e > 0.5');
+      if (await page.waitForSelector('[data-fetch]', { timeout: 2000 }).then(() => true, () => false)) {
+        bound.begin('a filter on e, pressed', figure(await text(page, '[data-fetch]')));
+        await pressWhenPressable(page, '[data-fetch]');
+      }
+      await until('the filter built', () => idle(page), (v) => v, 5 * TIMEOUT);
+      await bound.settled(page);
+      await sortPressed();
+      bound.begin("full_name's profile of the sorted view", null);
+      from = bytesAsked();
+      await openProfile(page, 'full_name');
+      const profileAsk = await page.waitForSelector('[data-profile-fetch]', { timeout: 15_000 }).then((e) => e.innerText(), () => null);
+      await page.waitForTimeout(1500);
+      say("a sorted view's profile asks by what it reads (full_name and the filter's e, from the file)", !!profileAsk && bytesAsked() - from < 1e6, { profileAsk, fetched: bytesAsked() - from });
+      await page.click('header [data-action=columns]');
+      await bound.settled(page);
+      bound.begin('a question of the sorted view', null);
+      from = bytesAsked();
+      await command(page, 'distinct full_name');
+      const question = await until("the question's ask", () => notice(page), (t) => !!t && /full_name/.test(t), 15_000).catch(() => notice(page));
+      await page.waitForTimeout(1500);
+      say('…and a question of it asks in the notice, nothing read', (await page.locator('[data-fetch]').count()) === 1 && bytesAsked() - from < 1e6, { question, fetched: bytesAsked() - from });
+      await page.locator('[data-notice] button[aria-label=Dismiss]').click();
+      await bound.settled(page);
+    },
+  },
+
+  pivot: {
+    async run({ page, say }) {
+      fileOr('x27.parquet');
+      await turnOn(page);
+      const bound = new Bound(say);
+      await openRemote(page, 'x27.parquet');
+      await bound.settled(page);
+      // The group editor's Pivot field past the line: nothing read for its
+      // values; Pivot's task asks.
+      bound.begin("the group editor's Pivot field", null);
+      const since = sent.length;
+      const from = bytesAsked();
+      await viewsPanel(page);
+      await page.click('section[aria-label=Views] [data-new-view]');
+      await page.locator('[data-plus-menu] [role=menuitem]').nth(0).click();
+      await page.waitForSelector('[data-group-editor]', { timeout: 10_000 });
+      await pick(page, 'Key', /^class/);
+      await pick(page, 'Pivot column', /^neo/);
+      const line = await until("the Pivot field's line", () => text(page, '[data-group-editor] [data-spread]'), (t) => !!t?.includes('values are read when Pivot is pressed'), 10_000).catch(() => text(page, '[data-group-editor] [data-spread]'));
+      await page.waitForTimeout(2000);
+      const read = sent.slice(since).filter((q) => readsRows(q));
+      say("the Pivot field past the line: its values unread, in its words", line === "neo's values are read when Pivot is pressed, which asks first: they're far into this remote file." && read.length === 0 && bytesAsked() - from < 1e6, { line, read: read.map((q) => q.sql.slice(0, 120)), fetched: bytesAsked() - from });
+      await page.locator('[data-group-editor] button', { hasText: /^Pivot$/ }).click();
+      const asked = await until("the pivot's ask", () => notice(page), (t) => !!t?.startsWith('This pivot reads class and neo whole'), 15_000).catch(() => notice(page));
+      await page.waitForTimeout(1500);
+      say('…Pivot pressed: its task asks, nothing read', !!asked?.startsWith('This pivot reads class and neo whole') && bytesAsked() - from < 1e6, { asked, fetched: bytesAsked() - from });
+      await page.locator('[data-notice] button[aria-label=Dismiss]').click();
+      await bound.settled(page);
+    },
+  },
+
+  question: {
+    async run({ page, say }) {
+      fileOr('x27.parquet');
+      await turnOn(page);
+      const bound = new Bound(say);
+      await openRemote(page, 'x27.parquet');
+      // A second view of all rows, then All rows shown again.
+      await viewsPanel(page);
+      await page.click('section[aria-label=Views] [data-new-view]');
+      await page.locator('[data-plus-menu] [role=menuitem]').last().click();
+      await until('a second view', () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoViews?.views.length ?? 0), (n) => n === 2, 15_000);
+      await page.click('#views li[data-view="0"] button');
+      await until('All rows shown', () => currentView(page), (v) => v === 0, 10_000);
+      await bound.settled(page);
+      // A question held, then the view switched and its ask pressed in one
+      // task: the press reaches the app after the switch.
+      bound.begin('a question held, the view switched and its ask pressed at once', null);
+      await command(page, 'distinct full_name');
+      await page.waitForSelector('[data-fetch]:not([aria-disabled])', { timeout: 15_000 });
+      const asked = await notice(page);
+      await page.waitForTimeout(600);
+      const from = bytesAsked();
+      const at = Date.now();
+      await page.evaluate(() => {
+        document.querySelector<HTMLElement>('#views li[data-view="1"] button')!.click();
+        document.querySelector<HTMLElement>('[data-fetch]')!.click();
+      });
+      await until('the second view shown', () => currentView(page), (v) => v === 1, 10_000);
+      await page.waitForTimeout(3000);
+      const after = await notice(page);
+      const read = sent.filter((q) => q.at >= at && readsRows(q));
+      say('a question pressed as the view switches: nothing read, its ask gone', read.length === 0 && bytesAsked() - from < 20e6 && (await page.locator('[data-fetch]').count()) === 0, { asked, after, read: read.map((q) => q.sql.slice(0, 120)), fetched: bytesAsked() - from });
+      await bound.settled(page);
+      // Asked again of its own view, its press reads it, held to its figure.
+      await page.click('#views li[data-view="0"] button');
+      await until('All rows shown', () => currentView(page), (v) => v === 0, 10_000);
+      await bound.settled(page);
+      await command(page, 'distinct full_name');
+      const again = await page.waitForSelector('[data-fetch]', { timeout: 15_000 }).then(() => true, () => false);
+      if (!again) {
+        const state = await page.evaluate(() => ({ queries: ((globalThis as unknown as { __checkQueries?: [number, string][] }).__checkQueries ?? []).slice(-6).map(([, q]) => q.slice(0, 100)), views: JSON.stringify((globalThis as unknown as CheckGlobal).__tychoViews).slice(0, 400) }));
+        throw new Error(`the question asked again of its own view: no ask; notice ${JSON.stringify(await notice(page))}, bar ${JSON.stringify(await page.locator('#command-bar').innerText().catch(() => null))}, log ${JSON.stringify(await page.locator('#log').innerText().catch(() => null))?.slice(-300)}, ${JSON.stringify(state)}`);
+      }
+      bound.begin('the question asked again of its view, pressed', figure(await text(page, '[data-fetch]')));
+      await pressWhenPressable(page, '[data-fetch]');
+      await page.waitForSelector('[data-fetch]', { state: 'detached', timeout: 10_000 });
+      await bound.settled(page);
+      say('…asked again of its own view, its press reads it', true);
+    },
+  },
+
+  groups: {
+    async run({ page, say }) {
+      fileOr('rg.parquet');
+      await turnOn(page);
+      const bound = new Bound(say);
+      await openRemote(page, 'rg.parquet');
+      const pending = () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable?.pending ?? -1);
+      // An unfiltered page past the line asks in the table's place (URL
+      // 22): at the open, or at a jump across two row groups.
+      let ask = await until('the ask in the table', () => rowsAskText(page), (t) => !!t, 20_000).catch(() => null);
+      let where = 'at the open';
+      if (!ask) {
+        await bound.settled(page);
+        bound.begin('a jump across two row groups', null);
+        await command(page, 'jump 1048570');
+        ask = await until('the ask in the table', () => rowsAskText(page), (t) => !!t, 30_000).catch(() => null);
+        where = 'at a jump across two row groups';
+      }
+      const fetched = await servedIn(1500);
+      say(`an unfiltered screen of large row groups asks in the table's place (${where})`, !!ask?.startsWith("This file's row groups are large.") && fetched < 1e6, { ask, fetched });
+      await bound.settled(page);
+      bound.begin('"This screen", pressed', figure(await page.locator('[data-rows-allow=screen]').innerText()));
+      await pressWhenPressable(page, '[data-rows-allow=screen]');
+      await until('the screen read', pending, (n) => n === 0, 2 * TIMEOUT);
+      await page.waitForTimeout(1000);
+      say('"This screen": read, the ask gone', (await rowsAskText(page)) === null, await rowsAskText(page));
+      await bound.settled(page);
+    },
+  },
+
+  uncounted: {
+    async run({ page, say }) {
+      fileOr('x27.parquet');
+      await turnOn(page);
+      const bound = new Bound(say);
+      await openRemote(page, 'x27.parquet');
+      await bound.settled(page);
+      // The filter's count by row group fails twice (an error, then once
+      // more): its pages held with the view's whole figure and one press
+      // (URL 21).
+      await page.evaluate(() => void ((globalThis as unknown as { __checkFailCounts?: number }).__checkFailCounts = 2));
+      await allowFilter(page, bound, 'filter e > 0.95', 'e');
+      const ask = await until('the ask in the table', () => rowsAskText(page), (t) => !!t, 60_000).catch(() => null);
+      const failed = await page.evaluate(() => (globalThis as unknown as { __checkCountsFailed?: number }).__checkCountsFailed ?? 0);
+      const presses = await page.locator('[data-rows-allow]').evaluateAll((all) => all.map((b) => b.getAttribute('data-rows-allow')));
+      const fetched = await servedIn(2000);
+      say("a count failed twice: the view's whole figure asked, one press, nothing read", !!ask?.startsWith("Tycho couldn't work out where these") && failed === 2 && presses.join() === 'view' && fetched < 1e6, { ask, failed, presses, fetched });
+      await bound.settled(page);
+      bound.begin('"Scroll freely", pressed', figure(await page.locator('[data-rows-allow=view]').innerText()));
+      await pressWhenPressable(page, '[data-rows-allow=view]');
+      await until('its screen read', () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable?.pending ?? -1), (n) => n === 0, 2 * TIMEOUT);
+      await page.waitForTimeout(1000);
+      say('…its press reads the screen, the ask gone', (await rowsAskText(page)) === null, await rowsAskText(page));
+      await bound.settled(page);
+    },
+  },
+
+  footer: {
+    async run({ context, page, say }) {
+      fileOr('footer.parquet');
+      await turnOn(page);
+      await locked(page);
+      await hydrated(page);
+      await typeFirst(page, address('footer.parquet'));
+      await page.waitForSelector('[data-footer-ask]', { timeout: 30_000 });
+      // An Enter as the box takes the list's place lands on its Allow,
+      // which is held as it's drawn.
+      const held = (await page.locator('[data-footer-allow][aria-disabled]').count()) === 1;
+      if (held) await page.keyboard.press('Enter');
+      await page.waitForTimeout(1500);
+      const box = (await page.locator('[data-footer-ask]').innerText()).replace(/\s+/g, ' ');
+      say("a footer past the line: the open asks in the first screen's box, nothing read of it", box.includes("This file's footer is large") && /Read about [\d.]+ MB/.test(box) && bytesAsked() < 1e6 && (await page.locator('[data-footer-ask]').count()) === 1, { box, served: bytesAsked() });
+      say('…an Enter as it was drawn did nothing', held, { held });
+      // The probe's ends are the open's, before any query: held above.
+      const said = figure(await page.locator('[data-footer-allow]').innerText());
+      const bound = new Bound(say, 'the footer, pressed');
+      bound.begin('the footer, pressed', said);
+      await pressWhenPressable(page, '[data-footer-allow]');
+      await opened(page, 'footer.parquet', 5 * TIMEOUT);
+      say('its press opens the file', true);
+      await bound.settled(page, 10 * TIMEOUT);
+      // The tab's reload opens it again under the footer's allowance, kept
+      // in the tab's note: nothing asked, held to the figure said before.
+      bound.begin("the tab's reload, under the footer's allowance", said);
+      let asked = false;
+      leaving.add(page);
+      try {
+        await page.reload();
+        await firstFrame(page);
+      } finally {
+        leaving.delete(page);
+      }
+      await until('opened again', async () => {
+        if (await page.locator('[data-footer-ask]').count()) asked = true;
+        const w = await workbench(page);
+        return !!w && w.state === 'open' && w.name === 'footer.parquet' && w.rows !== null;
+      }, (v) => v, 5 * TIMEOUT);
+      say("the tab's reload opens it with nothing asked", !asked);
+      await bound.settled(page, 10 * TIMEOUT);
+      // DuckDB stopped while the box asks, in a tab of its own (this one's
+      // note would open the address unasked): the box goes and the open is
+      // taken back, never left opening (the recovery closes a file being
+      // read, which drops the open's wait for the press).
+      const other = await context.newPage();
+      await go(other, BENCH);
+      await locked(other);
+      await hydrated(other);
+      await typeFirst(other, address('footer.parquet'));
+      await other.waitForSelector('[data-footer-ask]', { timeout: 30_000 });
+      await stopWorker(other);
+      const back = await wbUntil(other, 'the open taken back', (w) => w.state !== 'opening', 20_000).catch(() => workbench(other));
+      await other.waitForTimeout(1000);
+      say("DuckDB stopped as the footer's box asks: the box gone, the open taken back", back?.state !== 'opening' && (await other.locator('[data-footer-ask]').count()) === 0, back);
+      await other.close();
+    },
+  },
 };
 
 /** The ask in the table's place: its words, or null while nothing's held. */
@@ -1490,6 +1920,8 @@ for (const name of browsers) {
       let strictNow = !!strict;
       context.on('page', (p) => p !== page && p.on('pageerror', (e) => errors.push(`${e.message} [${e.stack?.split('\n').slice(0, 4).join(' | ')}]`)));
       page.on('pageerror', (e) => !leaving.has(page) && errors.push(`${e.message} [${e.stack?.split('\n').slice(0, 4).join(' | ')}]`));
+      // A path the crate holds not to happen (`targets::unexpected`).
+      page.on('console', (m) => m.type() === 'error' && m.text().startsWith('tycho: not expected') && errors.push(m.text()));
       const sweep = setInterval(() => {
         if (left.delete(page)) errors.length = 0;
       }, 50);

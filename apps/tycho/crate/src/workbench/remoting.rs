@@ -472,8 +472,13 @@ impl Workbench {
                     // filters (never of another view's column), and the
                     // ledger decides: its ask gone since (DuckDB's stop
                     // ends every ask), it asks anew.
+                    // Pressed as its view switched (the press reached the
+                    // app before the switch's sync), it runs nothing, and
+                    // leaves nothing allowed: asked again there, it asks.
                     if read && self.question_stands(&held) {
                         self.ask(held.ask, held.line, held.words, held.origin, held.at, cx);
+                    } else if read {
+                        self.consent.borrow_mut().revoke(question_step(&held));
                     }
                 }
             }

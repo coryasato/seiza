@@ -553,6 +553,15 @@ impl Consent {
         self.asks.retain(|ask| ask.key != key);
     }
 
+    /// Step `step`'s grant and ask ended: a press answered for a read
+    /// that no longer runs (a question whose view was switched as it was
+    /// pressed) leaves nothing allowed, so the read asked again asks.
+    pub fn revoke(&mut self, step: Step) {
+        let key = Key::Step(step);
+        self.grants.retain(|(of, _)| *of != key);
+        self.asks.retain(|ask| ask.key != key);
+    }
+
     /// A press on ask `id`, shown `shown` bytes. What it answered, or none
     /// where it changed nothing: an id that is gone, bytes that aren't the
     /// ask's, a press the ask doesn't draw.

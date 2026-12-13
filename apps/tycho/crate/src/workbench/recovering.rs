@@ -926,7 +926,7 @@ impl Workbench {
             if let FileSource::Remote(remote) = &*source
                 && let Some(give_up) = &remote.give_up
             {
-                let name = crate::engine::path(&format!("file-{file_open}-s{reopens}.parquet"));
+                let name = crate::engine::path(&format!("url-{file_open}-s{reopens}.parquet"));
                 self.recovering.reopening_url = Some((give_up.clone(), name));
             }
         }
@@ -943,11 +943,15 @@ impl Workbench {
             }
             match kept.handle {
                 Handle::Parquet(source) => {
-                    let name = crate::engine::path(&format!("file-{file_open}-s{reopens}.parquet"));
+                    // A URL's name says so (`url-…`), as its first open's,
+                    // for the page's probe of ungranted queries.
+                    let address = super::address_of(&source);
+                    let stem = if address.is_some() { "url" } else { "file" };
+                    let name =
+                        crate::engine::path(&format!("{stem}-{file_open}-s{reopens}.parquet"));
                     let kept_source = super::lasting(&source);
                     // A footer no larger than the one allowed reads unasked;
                     // a larger one is the file changed (`reopen_footer`).
-                    let address = super::address_of(&source);
                     let gate = async |size: u64, length: u64| {
                         this.update(cx, |this, _| match address {
                             Some(address) => this.reopen_footer(address, size, length),
