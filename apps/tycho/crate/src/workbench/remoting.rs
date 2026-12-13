@@ -88,12 +88,17 @@ impl Workbench {
     }
 
     /// Asks the ledger whether `step` reads `bytes` now, `asks` its words
-    /// past the line: none where it's granted, else its words under the
-    /// ledger's ask.
-    fn request(&self, step: consent::Step, bytes: u64, asks: Option<Asks>) -> Option<Asks> {
+    /// past the line: what reads it where it's granted, else its words
+    /// under the ledger's ask.
+    fn request(
+        &self,
+        step: consent::Step,
+        bytes: u64,
+        asks: Option<Asks>,
+    ) -> Result<consent::Read, Asks> {
         match self.consent.borrow_mut().request(step, bytes) {
-            Answer::Granted(_) => None,
-            Answer::Ask(id) => Some(Asks {
+            Answer::Granted(read) => Ok(read),
+            Answer::Ask(id) => Err(Asks {
                 ask: id.0,
                 ..asks.unwrap_or_else(|| Asks {
                     ask: 0,
@@ -240,7 +245,7 @@ impl Workbench {
 
     /// Task `id` of kind `kind`, of view `view`, fetching `bytes` (`asks`
     /// its words past the line), asked of the ledger: its words under the
-    /// ledger's ask where it holds it, none where granted. A grouped
+    /// ledger's ask where it holds it, what reads it where granted. A grouped
     /// view's totals ask under their view's key while no filter is typed
     /// in it, which its grouping's press covers.
     pub(super) fn ask_task(
@@ -249,7 +254,7 @@ impl Workbench {
         kind: Kind,
         view: ViewId,
         (bytes, asks): (u64, Option<Asks>),
-    ) -> Option<Asks> {
+    ) -> Result<consent::Read, Asks> {
         // Covered by its grouping's press only while no filter is typed
         // in the view: with one, the totals ask on their own.
         let unfiltered = self
@@ -506,8 +511,8 @@ impl Workbench {
             // Its ask is gone from the ledger (it changed meanwhile): asked
             // again as it stands now.
             match self.ask_task(id, task.kind, task.view, figure) {
-                Some(asks) => self.tasks.ask(id, asks),
-                None => {
+                Err(asks) => self.tasks.ask(id, asks),
+                Ok(_) => {
                     self.tasks.allow(id);
                 }
             }
@@ -573,33 +578,39 @@ impl Workbench {
             .collect();
         let (footer, size, host) = (remote.footer.clone(), *size, remote.address.host());
         let consent = self.consent.clone();
-        Some(std::rc::Rc::new(
-            move |reading, column: &str, rows: &str| {
-                use crate::profile::Reading;
-                let (step, stage) = match reading {
-                    Reading::Sample => (Step::Sample, consent::Stage::Sample),
-                    Reading::Rows | Reading::Shape => (Step::Exact, consent::Stage::Exact),
-                };
-                let mut reads = vec![column];
-                reads.extend(filters.iter().map(String::as_str));
-                // Every row's figures, then its bins: two queries, one
-                // allowance (the bins' own query asks under it, covered).
-                let twice = reading == Reading::Rows && binned.iter().any(|name| name == column);
-                let queries: &[&[&str]] = if twice { &[&reads, &reads] } else { &[&reads] };
-                let bytes = crate::remote::figure(Some(queries), footer.as_ref(), size);
-                let asks = crate::remote::ask(step, Some(queries), footer.as_ref(), size, &host);
-                let step = consent::Step::Profile {
-                    view: current,
-                    rows: rows.to_owned(),
-                    column: column.to_owned(),
-                    stage,
-                };
-                match consent.borrow_mut().request(step, bytes) {
-                    Answer::Granted(_) => None,
-                    Answer::Ask(id) => asks.map(|asks| Asks { ask: id.0, ..asks }),
-                }
-            },
-        ))
+        let footer_consent = consent.clone();
+        let stage = std::rc::Rc::new(move |reading, column: &str, rows: &str| {
+            use crate::profile::Reading;
+            let (step, stage) = match reading {
+                Reading::Sample => (Step::Sample, consent::Stage::Sample),
+                Reading::Rows | Reading::Shape => (Step::Exact, consent::Stage::Exact),
+            };
+            let mut reads = vec![column];
+            reads.extend(filters.iter().map(String::as_str));
+            // Every row's figures, then its bins: two queries, one
+            // allowance (the bins' own query asks under it, covered).
+            let twice = reading == Reading::Rows && binned.iter().any(|name| name == column);
+            let queries: &[&[&str]] = if twice { &[&reads, &reads] } else { &[&reads] };
+            let bytes = crate::remote::figure(Some(queries), footer.as_ref(), size);
+            let asks = crate::remote::ask(step, Some(queries), footer.as_ref(), size, &host);
+            let step = consent::Step::Profile {
+                view: current,
+                rows: rows.to_owned(),
+                column: column.to_owned(),
+                stage,
+            };
+            match consent.borrow_mut().request(step, bytes) {
+                Answer::Granted(read) => Ok(Some(std::rc::Rc::new(read))),
+                Answer::Ask(id) => match asks {
+                    Some(asks) => Err(Asks { ask: id.0, ..asks }),
+                    None => Ok(None),
+                },
+            }
+        });
+        Some(crate::profile::Fetch {
+            stage,
+            footer: std::rc::Rc::new(move || footer_consent.borrow().door(consent::Door::Footer)),
+        })
     }
 
     /// A profile's stage asked before it fetched, allowed (the panel's
@@ -676,13 +687,14 @@ impl Workbench {
     /// A selection's figures of view `view` on a remote file, read `ask`
     /// of its readout, fetching `bytes` (`asks` its words past the line,
     /// [`Workbench::summary_figure`]), asked of the ledger at any range:
-    /// none where granted (a press's grant is spent by the one read).
+    /// what reads it where granted (a press's grant is spent by the one
+    /// read).
     pub(super) fn summary_asks(
         &self,
         view: ViewId,
         ask: u32,
         (bytes, asks): (u64, Option<Asks>),
-    ) -> Option<Asks> {
+    ) -> Result<consent::Read, Asks> {
         let step = consent::Step::Summary {
             view,
             ask: u64::from(ask),
@@ -752,9 +764,10 @@ impl Workbench {
 
     /// The open of `address`, a file of `size` bytes whose tail claims a
     /// footer of `length`, asks the ledger before DuckDB reads the footer
-    /// (URL 20): none where it's granted (under the line, or no larger
-    /// than the footer allowed this address in this tab), else what the
-    /// open awaits, sent at the box's press ([`Workbench::answer_footer`]).
+    /// (URL 20): what reads it where it's granted (under the line, or no
+    /// larger than the footer allowed this address in this tab), else what
+    /// the open awaits, sent at the box's press
+    /// ([`Workbench::answer_footer`]; then [`Workbench::footer_read`]).
     #[cfg(target_family = "wasm")]
     pub(super) fn ask_footer(
         &mut self,
@@ -762,40 +775,60 @@ impl Workbench {
         size: u64,
         length: u64,
         cx: &mut Context<Self>,
-    ) -> Option<futures::channel::oneshot::Receiver<()>> {
+    ) -> Result<consent::Read, futures::channel::oneshot::Receiver<()>> {
         let bytes = crate::fetch::footer(length);
         let mut consent = self.consent.borrow_mut();
         // The file it opens is the ledger's from here: what was open
         // closed before the open began.
         consent.file(Some(size));
         match consent.request(consent::Step::Open { address }, bytes) {
-            Answer::Granted(_) => None,
+            Answer::Granted(read) => Ok(read),
             Answer::Ask(id) => {
                 let (send, press) = futures::channel::oneshot::channel();
                 self.footer_wait = Some((id, send));
                 cx.notify();
-                Some(press)
+                Err(press)
             }
+        }
+    }
+
+    /// The open of `address` after its footer's box was pressed: what
+    /// reads it, the press's grant covering its footer of `length`.
+    #[cfg(target_family = "wasm")]
+    pub(super) fn footer_read(&mut self, address: String, length: u64) -> Option<consent::Read> {
+        let step = consent::Step::Open { address };
+        match self
+            .consent
+            .borrow_mut()
+            .request(step, crate::fetch::footer(length))
+        {
+            Answer::Granted(read) => Some(read),
+            Answer::Ask(_) => None,
         }
     }
 
     /// DuckDB's reopen of `address` after a stop, its tail claiming a
     /// footer of `length`: it goes on where the footer is no larger than
-    /// the one allowed, and is never asked (no box is drawn in the
+    /// the one allowed (what reads it handed back), and is never asked (no box is drawn in the
     /// recovery's place), so a larger one closes the file as changed, with
     /// "Open it as it is now", which asks.
     #[cfg(target_family = "wasm")]
-    pub(super) fn reopen_footer(&mut self, address: String, size: u64, length: u64) -> bool {
+    pub(super) fn reopen_footer(
+        &mut self,
+        address: String,
+        size: u64,
+        length: u64,
+    ) -> Option<consent::Read> {
         let mut consent = self.consent.borrow_mut();
         if !consent.remote() {
             consent.file(Some(size));
         }
         let step = consent::Step::Open { address };
         match consent.request(step.clone(), crate::fetch::footer(length)) {
-            Answer::Granted(_) => true,
+            Answer::Granted(read) => Some(read),
             Answer::Ask(_) => {
                 consent.withdraw(step);
-                false
+                None
             }
         }
     }

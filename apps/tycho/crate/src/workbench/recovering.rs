@@ -948,11 +948,15 @@ impl Workbench {
                     // A footer no larger than the one allowed reads unasked;
                     // a larger one is the file changed (`reopen_footer`).
                     let address = super::address_of(&source);
-                    let gate = async |size: u64, length: u64| match address {
-                        Some(address) => this
-                            .update(cx, |this, _| this.reopen_footer(address, size, length))
-                            .unwrap_or(false),
-                        None => true,
+                    let gate = async |size: u64, length: u64| {
+                        this.update(cx, |this, _| match address {
+                            Some(address) => this.reopen_footer(address, size, length),
+                            // A file of the device's read by range (a
+                            // check's): granted at once.
+                            None => this.consent.borrow().small(0),
+                        })
+                        .ok()
+                        .flatten()
                     };
                     let sent =
                         crate::dataset::open(&engine, &name, &kept.name, source, |_| {}, gate);

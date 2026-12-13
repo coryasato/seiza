@@ -812,9 +812,9 @@ impl<R: Runner> Rows<R> {
             told,
         );
         Box::pin(async move {
-            if !admit.await {
+            let Some(_granted) = admit.await else {
                 return Err(PageError::Cancelled);
-            }
+            };
             read.await
         })
     }
@@ -961,9 +961,10 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
             Box::pin(async move {
                 // A page cancelled reads anyway: the engine's read answers
                 // it cancelled before it's sent.
-                if let Some(admit) = admit {
-                    admit.await;
-                }
+                let _granted = match admit {
+                    Some(admit) => admit.await.flatten(),
+                    None => None,
+                };
                 let page = Rc::new(page.await?);
                 let mut loaded = loaded.borrow_mut();
                 // Pages the table has dropped go, here and at every start.
@@ -1022,7 +1023,27 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
         query: &seiza_tall_table::FindQuery,
         cx: &mut App,
     ) -> Option<(Self::Request, seiza_tall_table::FindLoad)> {
-        self.query.find(query, cx)
+        // Find reads the file whole with nothing asked, refused past the
+        // line by the workbench before it's sent (`find_refusal`, never
+        // here): what reads it is the ledger's, held until it answers, at
+        // the size the workbench's own find reads it at (none known, 0).
+        // Granted nothing, it goes on, and the probe of ungranted queries
+        // judges it.
+        let granted = match (self.reads_file(), self.query.query()) {
+            (Some(_), Source::Parquet(parquet)) => {
+                self.asking.borrow().small(parquet.bytes.unwrap_or(0))
+            }
+            _ => None,
+        };
+        let (request, load) = self.query.find(query, cx)?;
+        Some((
+            request,
+            Box::pin(async move {
+                let found = load.await;
+                drop(granted);
+                found
+            }),
+        ))
     }
 }
 
@@ -1035,7 +1056,8 @@ enum Reads {
 /// Waits until page read `request` of the view's places `rows` may read
 /// ([`ask::Asking::decide`]): a filter's rows' groups counted first if
 /// they aren't, then asked of the ledger, and held for the press where it
-/// asks, `told` as it's held. Whether it reads: not where it was
+/// asks, `told` as it's held. Whether it reads, with what the ledger
+/// handed out for it (held until the read answers): none where it was
 /// cancelled.
 async fn admit<R: Runner>(
     asking: Rc<RefCell<ask::Asking<Asker>>>,
@@ -1044,7 +1066,7 @@ async fn admit<R: Runner>(
     reads: Reads,
     rows: Range<u64>,
     told: Option<impl Fn()>,
-) -> bool {
+) -> Option<Option<crate::consent::Read>> {
     let read = loop {
         let reading = match &reads {
             Reads::Index(index) => ask::Reading::Index(index),
@@ -1052,11 +1074,11 @@ async fn admit<R: Runner>(
         };
         let decision = asking.borrow_mut().decide(request, reading, rows.clone());
         match decision {
-            ask::Decision::Read => break true,
-            ask::Decision::Cancelled => break false,
+            ask::Decision::Read(read) => break Some(read),
+            ask::Decision::Cancelled => break None,
             ask::Decision::Count(sql) => {
                 let Reads::Index(index) = &reads else {
-                    break true;
+                    break Some(None);
                 };
                 let (_, answer) = runner.query(&sql);
                 let kept = match answer.await {

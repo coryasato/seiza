@@ -150,9 +150,14 @@ impl Workbench {
                     let retry = figure
                         .as_ref()
                         .is_none_or(|(bytes, _)| *bytes <= crate::remote::ASK_ABOVE);
-                    match figure.and_then(|figure| self.summary_asks(view, ask, figure)) {
-                        Some(asks) => self.readout_event(view, Event::Asks { ask, asks }, cx),
-                        None => self.read_summary(view, ask, selected, retry, cx),
+                    match figure.map(|figure| self.summary_asks(view, ask, figure)) {
+                        Some(Err(asks)) => {
+                            self.readout_event(view, Event::Asks { ask, asks }, cx);
+                        }
+                        Some(Ok(read)) => {
+                            self.read_summary(view, ask, selected, retry, Some(read), cx)
+                        }
+                        None => self.read_summary(view, ask, selected, retry, None, cx),
                     }
                 }
                 Effect::Cancel => {
@@ -168,13 +173,17 @@ impl Workbench {
     /// Reads `selected`'s summary over its range's rows as view `view`'s
     /// table addresses them (`Rows::range_rows`: a filter's bounds first,
     /// then its rows), in the engine's background; the query a range's
-    /// exact sum overflowed sent again in doubles.
+    /// exact sum overflowed sent again in doubles. `granted`, the ledger's
+    /// `Read` for it, held until the read answers (none where no figure
+    /// was reckoned: a file from the device, or rows the file doesn't
+    /// hold).
     fn read_summary(
         &mut self,
         view: ViewId,
         ask: u32,
         selected: Selected,
         retry: bool,
+        granted: Option<crate::consent::Read>,
         cx: &mut Context<Self>,
     ) {
         // The read an overflow asked again for is in doubles.
@@ -205,6 +214,7 @@ impl Workbench {
             let sent = sent.clone();
             async move |this, cx| {
                 let read = summarize(&engine, &sent, range, &selected, &columns, sums).await;
+                drop(granted);
                 let _ = this.update(cx, |this, cx| this.summary_answered(view, ask, read, cx));
             }
         });
@@ -266,10 +276,11 @@ impl Workbench {
         };
         self.doubles = Some((view, ask));
         let figure = self.summary_figure(view, &selected, cx);
-        match figure.and_then(|figure| self.summary_asks(view, ask, figure)) {
-            Some(asks) => self.readout_event(view, Event::Asks { ask, asks }, cx),
+        match figure.map(|figure| self.summary_asks(view, ask, figure)) {
+            Some(Err(asks)) => self.readout_event(view, Event::Asks { ask, asks }, cx),
             // Granted since (its figure under the line now): read at once.
-            None => self.read_summary(view, ask, selected, false, cx),
+            Some(Ok(read)) => self.read_summary(view, ask, selected, false, Some(read), cx),
+            None => self.read_summary(view, ask, selected, false, None, cx),
         }
     }
 

@@ -114,6 +114,10 @@ pub(super) struct Running {
     asked: Option<(u32, u32)>,
     cancel: Cancel,
     task: Option<Task<()>>,
+    /// What the ledger handed out at its turn, held until it ends: its
+    /// queries name the file under it (the probe of ungranted queries,
+    /// `crate::consent::Read`).
+    _granted: Option<crate::consent::Read>,
 }
 
 enum Cancel {
@@ -824,7 +828,7 @@ impl Workbench {
     fn fetches(&mut self, id: TaskId, kind: Kind, view: ViewId, work: &Work, cx: &App) {
         if let Some(figure) = self.task_fetches(kind, view, work, cx) {
             self.works.fetches.push((id, figure.0));
-            if let Some(asks) = self.ask_task(id, kind, view, figure) {
+            if let Err(asks) = self.ask_task(id, kind, view, figure) {
                 self.tasks.ask(id, asks);
             }
         }
@@ -904,18 +908,25 @@ impl Workbench {
         };
         // Its figure reckoned again at its turn (an export's rows are the
         // view's as they stand now): past what was allowed, it asks again
-        // and the next goes ahead.
+        // and the next goes ahead. Granted, what reads it is held until it
+        // ends (`Running::granted`); none where it has no figure (a file
+        // from the device, or work that reads no file).
+        let mut granted = None;
         if let Some(figure) = self.pending_figure(id, cx)
             && let Some(task) = self.tasks.get(id)
         {
             let (kind, view, bytes) = (task.kind, task.view, figure.0);
-            if let Some(asks) = self.ask_task(id, kind, view, figure) {
-                self.tasks.ask_again(id, asks);
-                if let Some(fetch) = self.works.fetches.iter_mut().find(|(task, _)| *task == id) {
-                    fetch.1 = bytes;
+            match self.ask_task(id, kind, view, figure) {
+                Err(asks) => {
+                    self.tasks.ask_again(id, asks);
+                    if let Some(fetch) = self.works.fetches.iter_mut().find(|(task, _)| *task == id)
+                    {
+                        fetch.1 = bytes;
+                    }
+                    self.sync_fetch(cx);
+                    return self.start_tasks(cx);
                 }
-                self.sync_fetch(cx);
-                return self.start_tasks(cx);
+                Ok(read) => granted = Some(read),
             }
             if let Some(fetch) = self.works.fetches.iter_mut().find(|(task, _)| *task == id) {
                 fetch.1 = bytes;
@@ -1169,6 +1180,7 @@ impl Workbench {
             asked,
             cancel,
             task,
+            _granted: granted,
         });
         self.publish_views();
         cx.notify();
@@ -1392,9 +1404,10 @@ impl Workbench {
             let sql = grouping
                 .across_values_sql(scan_of(&source, &read), file.columns())
                 .ok()?;
-            Some(Ok((sql, across, column)))
+            Some(Ok((sql, across, column, read)))
         })();
-        let (sql, mut across, column) = match asked {
+        // What reads the file is held until its query is sent.
+        let (sql, mut across, column, _granted) = match asked {
             Some(Ok(asked)) => asked,
             Some(Err(name)) => {
                 let _ = answer.send(Some(crate::group_editor::spread_asked(&name)));

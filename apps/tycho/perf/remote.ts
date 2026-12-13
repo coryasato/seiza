@@ -25,7 +25,10 @@
 // each ended at the host's quiet, whose bytes served stay within the figure
 // the page showed for it (read from the page, never worked out here) plus
 // 16 MiB, a read-ahead window, a query that names the file; a stretch with
-// nothing said, within the 32 MB line and a window a query. Each
+// nothing said, within the 32 MB line and a window a query. In every
+// scenario, no query that names the remote file is sent while the ledger
+// has granted nothing (the probe of ungranted queries, `web/src/main.ts`'s
+// `__tychoUngranted`, over `crate/src/consent.rs`'s `Read`). Each
 // scenario runs in a fresh browser on a profile on disk (WebKit keeps no
 // stored file in its private context, and an export needs one), listed
 // at the end and left there.
@@ -325,6 +328,15 @@ function instrument(): void {
     }
   };
   Object.defineProperty(globalThis, 'showSaveFilePicker', { configurable: true, get: () => undefined });
+  // The probe of ungranted queries (`web/src/main.ts`): each told to the
+  // script as the page pushes it, so a page left keeps none from it.
+  const ungranted: string[] = [];
+  const heard = (g as unknown as { __checkUngranted?: (sql: string) => void }).__checkUngranted;
+  ungranted.push = (...sql: string[]) => {
+    for (const one of sql) heard?.(one);
+    return Array.prototype.push.apply(ungranted, sql);
+  };
+  (g as unknown as { __tychoUngranted: string[] }).__tychoUngranted = ungranted;
 }
 
 const workbench = (page: Page) => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoWorkbench ?? null);
@@ -1464,6 +1476,10 @@ for (const name of browsers) {
       dirs.push(dir);
       const context = await TYPES[name]!.launchPersistentContext(dir, { viewport: size, acceptDownloads: true });
       await context.exposeBinding('__checkSent', (_source, at: number, sql: string, reads: boolean, listed: boolean) => sent.push({ at, sql, reads, listed }) - 1);
+      const ungranted: string[] = [];
+      await context.exposeBinding('__checkUngranted', (_source, sql: string) => {
+        ungranted.push(sql);
+      });
       await context.exposeBinding('__checkDone', (_source, id: number) => {
         if (sent[id]) sent[id].done = Date.now();
       });
@@ -1510,6 +1526,9 @@ for (const name of browsers) {
       // a host with no cross-origin answer raises it by design.
       for (const error of errors.filter((e) => !(name === 'webkit' && new RegExp(`^/${HOST.replace(/\./g, '\\.')}/\\S+ due to access control checks\\.`).test(e)))) say('no page error', false, error);
       say('no request to any other origin', elsewhere.size === 0, [...elsewhere]);
+      // The probe of ungranted queries: none named the remote file while
+      // the ledger had granted nothing (`crate/src/consent.rs`, `Read`).
+      say('no query named the remote file with nothing granted', ungranted.length === 0, ungranted.slice(0, 4));
       console.log(`     ${label}: ${((Date.now() - started) / 1000).toFixed(0)} s, ${asked.length} requests to the host`);
       await context.close();
     }

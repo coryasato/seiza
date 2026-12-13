@@ -1465,3 +1465,11 @@ Results: no results note (Tycho records no measurements); the evidence is E1's i
 - **A place that takes another's content takes its presses too.** The hold watched one ask replacing another, but the footer's box replaces the first screen's list, and a fetch's notice a refusal's notice: the visitor's next Enter or click was meant for what was there. The hold is keyed on whatever was drawn in the place, not on asks alone.
 
 Results: no results note (Tycho records no measurements); the evidence is F1's in `PLAN.md`.
+
+## M29 part G: the probe of ungranted queries and the paging switches' check (2026-12-12)
+
+- **A token that only proves a reader passed the ledger proves nothing about when it reads.** C1's `Read` was a marker: a reader took it to make the file's SQL name and dropped it at once, and the query went out later from a task or a future. Counting it while it lives meant moving each grant to where its query is sent (a page's admit, a task's `Running`, a profile's `Due`, find's `Out`, the open's gate), and every grant the workbench had answered with `None` now hands its `Read` back.
+- **The probe found the one reader the wiring missed on its first run:** find's count and place, sent from `Finding::sync` beside the table, while find's step went through the table and had been covered. A1 listed find as unasked by design, so nothing asked whether its queries held a grant. A probe at the bridge sees every query, whatever list it was left off.
+- **A check that fails before its fix needs the bug put back, not reasoned about.** The paging switches' check passed on the fixed build; only a build that read the address again (first page 7 rows from a link) showed the check could fail.
+
+Results: no results note (Tycho records no measurements); the evidence is G1's in `PLAN.md`.

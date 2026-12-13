@@ -80,7 +80,7 @@ fn a_page_under_the_line_reads_and_one_past_it_is_held() {
     let ledger = ledger(true);
     let mut asking = counted(&ledger, sparse());
     // One lone group: about 21 MB.
-    assert!(matches!(decide(&mut asking, 1, 0..10), Decision::Read));
+    assert!(matches!(decide(&mut asking, 1, 0..10), Decision::Read(_)));
     assert_eq!(asking.asked(), None);
     // Two groups apart: past the line.
     let Decision::Held(slot) = decide(&mut asking, 2, 10..30) else {
@@ -109,10 +109,10 @@ fn this_screen_allows_its_groups_and_a_page_past_them_asks_again() {
     press(&ledger, &mut asking, Press::Screen);
     assert!(slot.released());
     // Let go, it decides again, and reads.
-    assert!(matches!(decide(&mut asking, 1, 10..30), Decision::Read));
+    assert!(matches!(decide(&mut asking, 1, 10..30), Decision::Read(_)));
     assert_eq!(asking.asked(), None);
     // Read again (evicted, say): allowed, nothing asked.
-    assert!(matches!(decide(&mut asking, 2, 10..30), Decision::Read));
+    assert!(matches!(decide(&mut asking, 2, 10..30), Decision::Read(_)));
     // Past it: asked again, the rest not counting what was allowed.
     let Decision::Held(_) = decide(&mut asking, 3, 30..50) else {
         panic!("held");
@@ -157,8 +157,8 @@ fn scroll_freely_allows_every_group_of_the_view() {
     };
     press(&ledger, &mut asking, Press::View);
     assert!(slot.released());
-    assert!(matches!(decide(&mut asking, 2, 30..100), Decision::Read));
-    assert!(matches!(decide(&mut asking, 3, 0..100), Decision::Read));
+    assert!(matches!(decide(&mut asking, 2, 30..100), Decision::Read(_)));
+    assert!(matches!(decide(&mut asking, 3, 0..100), Decision::Read(_)));
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn the_allowance_is_kept_while_the_filter_stands() {
     asking.counted("i2", Ok(sparse()));
     assert!(matches!(
         asking.decide(2, Reading::Index("i2"), 0..100),
-        Decision::Read
+        Decision::Read(_)
     ));
     asking.done(2);
     // Cleared, then the same filter again: asked again.
@@ -326,7 +326,7 @@ fn a_source_that_is_no_remote_file_never_asks() {
     assert!(!asking.asks());
     assert!(matches!(
         asking.decide(1, Reading::File, 0..30_000),
-        Decision::Read
+        Decision::Read(_)
     ));
 }
 
@@ -362,7 +362,7 @@ fn an_unfiltered_page_past_the_line_asks_and_one_under_it_reads() {
     // Rows 0 to 1,023: groups 0 and 1, 20 MB side by side.
     assert!(matches!(
         asking.decide(1, Reading::File, 0..1_024),
-        Decision::Read
+        Decision::Read(_)
     ));
     asking.done(1);
     // Rows 5,000 to 8,999: groups 5 to 8, past the line.
@@ -376,7 +376,7 @@ fn an_unfiltered_page_past_the_line_asks_and_one_under_it_reads() {
     assert!(slot.released());
     assert!(matches!(
         asking.decide(2, Reading::File, 5_000..9_000),
-        Decision::Read
+        Decision::Read(_)
     ));
     asking.done(2);
     // Past it: asked again, the rows not yet allowed or read.
@@ -418,8 +418,8 @@ fn a_count_for_another_index_lets_the_reads_waiting_on_the_old_one_go() {
     assert!(matches!(asking.decide(3, new, 0..10), Decision::Count(_)));
     assert!(slot.released());
     // The old index's reads are stale: read unheld, never counted again.
-    assert!(matches!(asking.decide(2, old, 10..30), Decision::Read));
-    assert!(matches!(asking.decide(1, old, 0..10), Decision::Read));
+    assert!(matches!(asking.decide(2, old, 10..30), Decision::Read(_)));
+    assert!(matches!(asking.decide(1, old, 0..10), Decision::Read(_)));
     // The old count's answer is nobody's; the new one's waits on its own.
     asking.counted("i1", Ok(sparse()));
     assert!(matches!(asking.decide(4, new, 10..30), Decision::Wait(_)));

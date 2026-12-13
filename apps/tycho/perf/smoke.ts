@@ -24,6 +24,13 @@
 // In either, the page must carry its state's mark (`data-remote` on the
 // root, or none), and no request may leave the page's origin in the whole
 // run: nothing is pressed, so nothing may reach another host.
+//
+// The paging switches (`crate/src/table.rs`, `CHECK_PAGING`), in Chromium:
+// the page opened with `?page=7&prefetch=0&budget_mib=1&drag_settle_ms=1`
+// in its address and the sample opened, its first page is the table's
+// default, never 7 rows: a link can't set the paging. Its control: the
+// same `page` set by an init script, as `remote-cost.ts` and `remote.ts`
+// set it, makes the first page 7 rows. Skipped with --control.
 // Usage: node apps/tycho/perf/smoke.ts [url] [--out <dir>] [--control] [--remote]
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -288,6 +295,72 @@ for (const engine of ENGINES) {
   results.push(await run(engine));
 }
 
+/** The paging switches a link could carry, which the app must not read
+ *  from its address (`crate/src/table.rs`, `CHECK_PAGING`). */
+const LINK_PAGING = 'page=7&prefetch=0&budget_mib=1&drag_settle_ms=1';
+/** The rows of the sample's first page read, in Chromium: the page opened
+ *  with the paging switches in its address, and `init`'s paging set by an
+ *  init script before the app starts (the control), its page SQL's
+ *  `file_row_number` range read off the bridge (`?bench`). */
+async function firstPageRows(init: Record<string, number> | null): Promise<number | string> {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: RESIZES[0] });
+    await context.addInitScript((init) => {
+      const g = globalThis as { __tychoPaging?: Record<string, number>; __checkPages?: string[] };
+      if (init) g.__tychoPaging = init;
+      g.__checkPages = [];
+      let bridge: { query: (sql: string, ...rest: unknown[]) => unknown } | undefined;
+      Object.defineProperty(globalThis, '__tychoBridge', {
+        configurable: true,
+        get: () => bridge,
+        set(value) {
+          const query = value.query.bind(value);
+          value.query = (sql: string, ...rest: unknown[]) => {
+            if (sql.includes('EXCLUDE (file_row_number)')) g.__checkPages!.push(sql);
+            return query(sql, ...rest);
+          };
+          bridge = value;
+        },
+      });
+    }, init);
+    const page = await context.newPage();
+    const target = new URL(url);
+    target.search = `?bench&${LINK_PAGING}`;
+    await page.goto(target.href);
+    await page.waitForFunction((mark) => performance.getEntriesByName(mark, 'mark').length > 0, FIRST_FRAME_MARK, { timeout: 60_000 });
+    await page.click('#first [data-action=sample]');
+    const handle = await page.waitForFunction(
+      () => (globalThis as { __checkPages?: string[] }).__checkPages!.find((sql) => /file_row_number >= 0 AND/.test(sql)),
+      null,
+      { timeout: 60_000 },
+    );
+    const sql = (await handle.jsonValue()) as string;
+    const range = /file_row_number >= (\d+) AND file_row_number < (\d+)/.exec(sql);
+    return range ? Number(range[2]) - Number(range[1]) : `no range in ${sql.slice(0, 160)}`;
+  } catch (error) {
+    return (error as Error).message.split('\n')[0]!;
+  } finally {
+    await browser.close();
+  }
+}
+
+// The paging switches refused from an address alone: the sample's first
+// page is the table's default whatever the link says, and its control, the
+// same switch set by an init script as a check sets it, is taken.
+let pagingFailed = false;
+if (!control) {
+  const linked = await firstPageRows(null);
+  const set = await firstPageRows({ page: 7 });
+  const refused = typeof linked === 'number' && linked !== 7;
+  const taken = set === 7;
+  pagingFailed = !refused || !taken;
+  console.log(
+    `${refused && taken ? 'PASS' : 'FAIL'} paging  the address's \`${LINK_PAGING}\` refused (first page ${linked} rows), ` +
+      `the init script's \`page: 7\` taken (first page ${set} rows)`,
+  );
+}
+
 let failed = false;
 for (const r of results) {
   // --control: a run fails only where the early-request check caught the
@@ -320,4 +393,4 @@ for (const r of results) {
   for (const request of r.earlyRequests ?? []) console.log(`    request before the first frame: ${request}`);
   for (const request of r.elsewhere) console.log(`    request to another origin: ${request}`);
 }
-process.exit(failed ? 1 : 0);
+process.exit(failed || pagingFailed ? 1 : 0);

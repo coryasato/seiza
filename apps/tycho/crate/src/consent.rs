@@ -52,9 +52,38 @@ use crate::views::ViewId;
 /// What reads the file: handed out only with [`Answer::Granted`],
 /// [`Consent::small`], or [`Consent::door`], so a reader that holds one
 /// went through the ledger.
+///
+/// **Held until its query is sent** (a page read's until its read
+/// answers, a task's from its turn until it ends): while one lives it's
+/// counted ([`live_reads`]), and while measuring the page's host counts
+/// a query that names the remote file sent while none does
+/// (`web/src/main.ts`, `__tychoUngranted`; `perf/remote.ts` fails on
+/// any).
 #[derive(Debug, PartialEq, Eq)]
 #[must_use]
 pub struct Read(());
+
+thread_local! {
+    static LIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Read {
+    fn new() -> Self {
+        LIVE.with(|live| live.set(live.get() + 1));
+        Read(())
+    }
+}
+
+impl Drop for Read {
+    fn drop(&mut self) {
+        LIVE.with(|live| live.set(live.get().saturating_sub(1)));
+    }
+}
+
+/// How many [`Read`]s live now: the probe of ungranted queries' count.
+pub fn live_reads() -> usize {
+    LIVE.with(std::cell::Cell::get)
+}
 
 /// The ledger one workbench keeps, shared with each of its tables' rows:
 /// a page read asks it from the table's own source.
@@ -377,13 +406,13 @@ impl Consent {
     /// granted where it fetches no more than the line, or the file is from
     /// the device; none past it, nothing asked.
     pub fn small(&self, bytes: u64) -> Option<Read> {
-        (self.remote.is_none() || bytes <= ASK_ABOVE).then_some(Read(()))
+        (self.remote.is_none() || bytes <= ASK_ABOVE).then(Read::new)
     }
 
     /// A reader's name for the file whose reads go through `door`.
     pub fn door(&self, door: Door) -> Read {
         let (Door::Turn | Door::Stage | Door::Footer) = door;
-        Read(())
+        Read::new()
     }
 
     /// Whether a remote file is open: none for one from the device.
@@ -409,7 +438,7 @@ impl Consent {
     /// Whether step `step` reads `bytes` now: granted, or asked.
     pub fn request(&mut self, step: Step, bytes: u64) -> Answer {
         if self.remote.is_none() {
-            return Answer::Granted(Read(()));
+            return Answer::Granted(Read::new());
         }
         let key = Key::Step(step);
         let covered = match &key {
@@ -423,7 +452,7 @@ impl Consent {
                 self.grants.retain(|(of, _)| *of != key);
             }
             self.asks.retain(|ask| ask.key != key);
-            return Answer::Granted(Read(()));
+            return Answer::Granted(Read::new());
         }
         if let Some(ask) = self.asks.iter().find(|ask| ask.key == key)
             && ask.figure == Figure::Bytes(bytes)
@@ -447,7 +476,7 @@ impl Consent {
     /// allows them), or held for its key's ask.
     pub fn request_page(&mut self, view: ViewId, filter: Option<&str>, page: Page) -> Answer {
         let Some(remote) = &self.remote else {
-            return Answer::Granted(Read(()));
+            return Answer::Granted(Read::new());
         };
         let key = Key::Pages {
             view,
@@ -460,7 +489,7 @@ impl Consent {
             && (*every || matches!(&page.groups, Groups::Of(of) if of.is_subset(groups)))
         {
             self.withdraw_page(view, filter, page.page);
-            return Answer::Granted(Read(()));
+            return Answer::Granted(Read::new());
         }
         if cost <= ASK_ABOVE {
             self.withdraw_page(view, filter, page.page);
@@ -473,7 +502,7 @@ impl Consent {
                 }
             };
             grant.allow(&page.groups);
-            return Answer::Granted(Read(()));
+            return Answer::Granted(Read::new());
         }
         let mut ask = match self.asks.iter().position(|ask| ask.key == key) {
             Some(at) => self.asks.remove(at),

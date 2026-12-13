@@ -1579,15 +1579,25 @@ impl Workbench {
                 // The footer's read asks the ledger first (URL 20): past
                 // the line, the open waits for the press.
                 let gate = async |size: u64, length: u64| {
+                    // A file of the device's read by range (a check's,
+                    // `perf/remote-cost.ts`): the ledger grants it at once.
                     let Some(address) = address else {
-                        return true;
+                        return this
+                            .update(cx, |this, _| this.consent.borrow().small(0))
+                            .ok()
+                            .flatten();
                     };
-                    let asked =
-                        this.update(cx, |this, cx| this.ask_footer(address, size, length, cx));
-                    match asked {
-                        Ok(None) => true,
-                        Ok(Some(press)) => press.await.is_ok(),
-                        Err(_) => false,
+                    let asked = this.update(cx, |this, cx| {
+                        this.ask_footer(address.clone(), size, length, cx)
+                    });
+                    match asked.ok()? {
+                        Ok(read) => Some(read),
+                        Err(press) => {
+                            press.await.ok()?;
+                            this.update(cx, |this, _| this.footer_read(address, length))
+                                .ok()
+                                .flatten()
+                        }
                     }
                 };
                 let result = crate::dataset::open(
@@ -4849,7 +4859,17 @@ impl Workbench {
         } else {
             crate::filter::Filters::new()
         };
-        self.find.sync(shown, &filters, cx);
+        // Find reads the file whole with nothing asked, refused past the
+        // line (`find_refusal`): what reads it is the ledger's, at the
+        // file's size.
+        let bytes = self
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.facts.as_ref())
+            .map_or(0, |(size, _)| *size);
+        let ledger = self.consent.clone();
+        let granted = move || ledger.borrow().small(bytes);
+        self.find.sync(shown, &filters, &granted, cx);
     }
 
     /// Find's bar's text, as typed: the table's highlight, and the counts

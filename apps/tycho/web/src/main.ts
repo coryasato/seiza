@@ -63,6 +63,7 @@ import init, {
   stop_read,
   read_whole,
   engine_stopped,
+  live_reads,
   row,
   row_let_go,
   row_text,
@@ -103,10 +104,26 @@ slotCanvas(document.getElementById('table-slot')!);
 // (`crate/src/workbench/recovering.rs`): the wasm is in by then, since
 // nothing starts the engine before `start`.
 const bridge = createBridge({ sliceMs: 10, stopped: () => engine_stopped() });
+const params = new URLSearchParams(location.search);
+// The probe of ungranted queries, while measuring (`?perf` or `?bench`, as
+// the crate's `targets::measuring`): a query that names a remote file
+// (`tycho/url-<n>…`) sent while none of the ledger's `Read`s lives
+// (`crate/src/consent.rs`, `Read`) is counted, its SQL's head kept, in
+// `__tychoUngranted`, which `perf/remote.ts` holds at zero (its init script
+// may set the list first, to hear each as it's pushed).
+if (params.has('perf') || params.has('bench')) {
+  const g = globalThis as { __tychoUngranted?: string[] };
+  const ungranted = (g.__tychoUngranted ??= []);
+  const query = bridge.query.bind(bridge);
+  bridge.query = (sql, requestId, options) => {
+    if (/tycho\/url-\d/.test(sql) && live_reads() === 0) ungranted.push(sql.slice(0, 200));
+    return query(sql, requestId, options);
+  };
+}
 // `?bench`: the perf scripts query the same engine the app uses (row counts,
 // paging experiments), and read the app's wasm memory to check the perf
 // panel's. The bridge loads nothing until its first call.
-const bench = new URLSearchParams(location.search).has('bench');
+const bench = params.has('bench');
 if (bench) {
   (globalThis as { __tychoBridge?: typeof bridge }).__tychoBridge = bridge;
   // The profiles a check asks for before the column list opens one.

@@ -453,3 +453,24 @@ fn ids_are_never_reused() {
     let b = asked(consent.request(task(1), PAST));
     assert!(b > a);
 }
+
+/// The probe of ungranted queries counts what reads the file while it
+/// lives: each way a `Read` is handed out, and none once it's dropped (an
+/// ask hands out none).
+#[test]
+fn a_read_is_counted_while_it_lives() {
+    let before = live_reads();
+    let mut consent = remote();
+    let Answer::Granted(step) = consent.request(task(1), 1) else {
+        panic!("a step under the line is granted");
+    };
+    let small = consent.small(1).expect("under the line");
+    let door = consent.door(Door::Turn);
+    assert_eq!(live_reads(), before + 3);
+    assert!(matches!(consent.request(task(2), PAST), Answer::Ask(_)));
+    assert_eq!(live_reads(), before + 3);
+    drop((step, small));
+    assert_eq!(live_reads(), before + 1);
+    drop(door);
+    assert_eq!(live_reads(), before);
+}

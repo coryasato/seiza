@@ -115,8 +115,9 @@ pub enum Unopened {
 /// that fails after it's registered, so nothing of it stays. Each query's
 /// id goes to `sent` as it's sent. A URL's footer is `gate`d before DuckDB
 /// reads it: given the file's size and the footer's length its tail
-/// claims, it answers whether the read may go on (the ledger's
-/// `Step::Open`), and the open ends [`Unopened::NotNow`] where it may not.
+/// claims, it answers what reads the file where the read may go on (the
+/// ledger's `Step::Open`), held until the open's last query answers, and
+/// the open ends [`Unopened::NotNow`] where it may not.
 #[cfg(target_family = "wasm")]
 pub async fn open(
     engine: &seiza_duckdb::Engine,
@@ -124,7 +125,7 @@ pub async fn open(
     display_name: &str,
     source: seiza_duckdb::FileSource,
     sent: impl Fn(seiza_duckdb::RequestId),
-    gate: impl AsyncFnOnce(u64, u64) -> bool,
+    gate: impl AsyncFnOnce(u64, u64) -> Option<crate::consent::Read>,
 ) -> Result<Opened, Unopened> {
     use seiza_duckdb::FileSource;
 
@@ -149,11 +150,13 @@ pub async fn open(
         };
         parquet.map_err(Unopened::Engine)?;
         // Nothing has read the footer yet: the probe read the file's ends.
-        if let Some((size, _, footer)) = &remote
-            && !gate(*size, *footer).await
-        {
-            return Err(Unopened::NotNow);
-        }
+        let _granted = match &remote {
+            Some((size, _, footer)) => match gate(*size, *footer).await {
+                Some(read) => Some(read),
+                None => return Err(Unopened::NotNow),
+            },
+            None => None,
+        };
         let remote = remote.map(|(size, facts, _)| (size, facts));
         let summary = seiza_duckdb::tall_table::read_parquet_summary(
             engine,

@@ -242,6 +242,9 @@ pub struct Out {
     id: seiza_duckdb::RequestId,
     /// None once it has answered: nothing to cancel.
     task: Option<gpui_kit::Task<()>>,
+    /// What the ledger handed out for it, held while it's out
+    /// (`crate::consent::Read`).
+    _granted: Option<crate::consent::Read>,
 }
 
 #[cfg(target_family = "wasm")]
@@ -276,11 +279,13 @@ mod web {
         /// show, a move, a sort, the current match, a CSV's growth, another
         /// file), cancelling what's out; with no term, nothing is out.
         /// `table`: the shown table and its shown columns in their drawn
-        /// order; none with no file or no term.
+        /// order; none with no file or no term. `granted`: what reads the
+        /// file for each query, the ledger's.
         pub fn sync(
             &mut self,
             table: Option<(Entity<RowTable>, Vec<usize>)>,
             filters: &crate::filter::Filters,
+            granted: &dyn Fn() -> Option<crate::consent::Read>,
             cx: &mut Context<Workbench>,
         ) {
             let (Some(term), Some((table, columns))) = (self.term.clone(), table) else {
@@ -352,7 +357,7 @@ mod web {
                 } else {
                     Count::Done(0)
                 };
-                self.count_out = count_sql.map(|sql| send(&sql, Which::Matches, cx));
+                self.count_out = count_sql.map(|sql| send(&sql, Which::Matches, granted(), cx));
                 self.count = Some((key, count));
             }
             if place_again {
@@ -361,7 +366,7 @@ mod web {
                 } else {
                     Count::Failed
                 };
-                self.place_out = place_sql.map(|sql| send(&sql, Which::Place, cx));
+                self.place_out = place_sql.map(|sql| send(&sql, Which::Place, granted(), cx));
                 self.place = place.map(|place| (place, count));
             }
         }
@@ -406,7 +411,12 @@ mod web {
     }
 
     /// Sends `sql`, a count's, and gives its answer to the workbench.
-    fn send(sql: &str, which: Which, cx: &mut Context<Workbench>) -> Out {
+    fn send(
+        sql: &str,
+        which: Which,
+        granted: Option<crate::consent::Read>,
+        cx: &mut Context<Workbench>,
+    ) -> Out {
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let (id, result) = engine.query(sql);
         let task = cx.spawn(async move |this, cx| {
@@ -449,6 +459,7 @@ mod web {
             engine,
             id,
             task: Some(task),
+            _granted: granted,
         }
     }
 }

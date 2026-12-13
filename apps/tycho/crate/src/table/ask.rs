@@ -41,7 +41,7 @@ use seiza_duckdb::arrow::{QueryResult, Value};
 use seiza_duckdb::sql::column;
 use seiza_duckdb::view::ROW;
 
-use crate::consent::{Answer, AskId, Figure, Groups, Key, Ledger, Page, Scope};
+use crate::consent::{Answer, AskId, Figure, Groups, Key, Ledger, Page, Read, Scope};
 use crate::fetch::Layout;
 use crate::views::ViewId;
 
@@ -187,8 +187,10 @@ impl Future for SlotWait {
 
 /// What a page read does next ([`Asking::decide`]).
 pub enum Decision {
-    /// Read it.
-    Read,
+    /// Read it, with what the ledger handed out, held until the read
+    /// answers; none where it reads with nothing granted (an index the
+    /// view no longer reads: the probe of ungranted queries judges it).
+    Read(Option<Read>),
     /// Cancelled: a page read answers cancelled (the engine's read does,
     /// before it's sent); a row view's read isn't made.
     Cancelled,
@@ -349,6 +351,12 @@ impl<K: Copy + PartialEq> Asking<K> {
         self.remote
     }
 
+    /// What reads `bytes` of the file with nothing asked (find, refused
+    /// whole past the line before it's sent): none past the line.
+    pub fn small(&self, bytes: u64) -> Option<Read> {
+        self.ledger.borrow().small(bytes)
+    }
+
     /// The view's filter is `filter` (its `WHERE`) now, read through index
     /// table `index`: another filter than before ends every grant of the
     /// view's filters, and the pages held under the old one let go.
@@ -383,12 +391,12 @@ impl<K: Copy + PartialEq> Asking<K> {
             return Decision::Cancelled;
         }
         if !self.remote {
-            return Decision::Read;
+            return Decision::Read(self.ledger.borrow().small(0));
         }
         let (groups, view) = match reading {
             Reading::Index(index) => {
                 if self.index.as_deref() != Some(index) {
-                    return Decision::Read;
+                    return Decision::Read(None);
                 }
                 let Some(layout) = self.layout.clone().filter(|layout| !layout.unplaced()) else {
                     // No footer, or one that can't place a row (the count
@@ -498,7 +506,7 @@ impl<K: Copy + PartialEq> Asking<K> {
             Page { page, groups, view },
         );
         match answer {
-            Answer::Granted(_) => Decision::Read,
+            Answer::Granted(read) => Decision::Read(Some(read)),
             Answer::Ask(_) => {
                 let slot = Slot::default();
                 self.held.push(Held {

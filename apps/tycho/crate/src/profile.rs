@@ -22,6 +22,7 @@
 //! background, so page reads go first (`Profiling`).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::{Bounds, Pixels};
 use seiza_duckdb::arrow::{QueryResult, Value};
@@ -837,9 +838,24 @@ pub struct ProfileFacts {
 /// Whether a stage of a column's profile, of rows read under the key
 /// given as text, may read a remote file now: its ask where the ledger
 /// holds it (`crate::consent`; its words `crate::remote::ask`'s,
-/// `Step::Sample` or `Step::Exact`), none where granted. Set by the
-/// workbench while the view in front reads a remote file.
-pub type Fetch = std::rc::Rc<dyn Fn(Reading, &str, &str) -> Option<crate::task::Asks>>;
+/// `Step::Sample` or `Step::Exact`), what reads it where granted (none
+/// where the ledger asks with no words to draw: read, and the probe of
+/// ungranted queries judges it). Set by the workbench while the view in
+/// front reads a remote file.
+/// A stage's answer ([`Fetch::stage`]): what reads it, or its ask.
+pub type Granted = Result<Option<Rc<crate::consent::Read>>, crate::task::Asks>;
+
+/// Asks the ledger for a stage of a column, of rows read under the key
+/// given as text ([`Fetch`]).
+pub type StageAsk = Rc<dyn Fn(Reading, &str, &str) -> Granted>;
+
+#[derive(Clone)]
+pub struct Fetch {
+    pub stage: StageAsk,
+    /// The footer's stage: the open's grant covers it
+    /// (`crate::consent::Door::Footer`).
+    pub footer: std::rc::Rc<dyn Fn() -> crate::consent::Read>,
+}
 
 /// What the panel's profiles are drawn from (`Profiling::panel_key`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -881,6 +897,9 @@ pub struct Due {
     pub column: Option<String>,
     pub key: Key,
     pub sql: String,
+    /// What the ledger handed out for it on a remote file, held until it's
+    /// answered (`crate::consent::Read`).
+    pub granted: Option<Rc<crate::consent::Read>>,
 }
 
 /// The footer's figures of every column, and what they were read of.
@@ -1395,10 +1414,12 @@ impl Profiling {
                         columns: None,
                         out: sql.is_some(),
                     });
+                    let granted = self.fetch.as_ref().map(|fetch| Rc::new((fetch.footer)()));
                     due.extend(sql.map(|sql| Due {
                         column: None,
                         key: footer_key,
                         sql,
+                        granted,
                     }));
                 }
             }
@@ -1449,11 +1470,15 @@ impl Profiling {
             };
             // On a remote file a stage the ledger holds waits for the
             // press; every row's figures allowed cover their bins.
-            let asks = match (&self.fetch, entry.next.reading()) {
-                (Some(fetch), Some(reading @ (Reading::Sample | Reading::Rows))) => {
-                    fetch(reading, &name, &format!("{key:?}"))
+            // Its bins too, under every row's grant.
+            let (asks, granted) = match (&self.fetch, entry.next.reading()) {
+                (Some(fetch), Some(reading)) => {
+                    match (fetch.stage)(reading, &name, &format!("{key:?}")) {
+                        Ok(granted) => (None, granted),
+                        Err(asks) => (Some(asks), None),
+                    }
                 }
-                _ => None,
+                _ => (None, None),
             };
             if entry.asks != asks {
                 entry.asks = asks;
@@ -1468,6 +1493,7 @@ impl Profiling {
                     column: Some(name),
                     key: key.clone(),
                     sql,
+                    granted,
                 });
             }
         }
@@ -1947,6 +1973,7 @@ mod tests {
             column: Some("H".into()),
             key: all,
             sql: String::new(),
+            granted: None,
         };
         profiling.answer(&stale, &columns, Ok(figures(10, 10, 0.0, 1.0)));
         assert_eq!(profiling.facts(400.0)[0].profile, None);
@@ -1968,34 +1995,37 @@ mod tests {
         let consent = std::rc::Rc::new(std::cell::RefCell::new(Consent::new()));
         consent.borrow_mut().file(Some(1_000_000_000));
         let ledger = consent.clone();
-        profiling.set_fetch(Some(std::rc::Rc::new(
-            move |reading, column: &str, rows: &str| {
-                let bytes = if column == "H" {
-                    116_000_000
-                } else {
-                    1_000_000
-                };
-                let stage = match reading {
-                    Reading::Sample => Stage::Sample,
-                    Reading::Rows | Reading::Shape => Stage::Exact,
-                };
-                let step = Step::Profile {
-                    view: 0,
-                    rows: rows.into(),
-                    column: column.into(),
-                    stage,
-                };
-                match ledger.borrow_mut().request(step, bytes) {
-                    Answer::Granted(_) => None,
-                    Answer::Ask(id) => Some(Asks {
-                        ask: id.0,
-                        bytes,
-                        line: format!("{reading:?} of {column}"),
-                        button: "Read 116 MB".into(),
-                    }),
-                }
-            },
-        )));
+        let footer = consent.clone();
+        let stage = std::rc::Rc::new(move |reading, column: &str, rows: &str| {
+            let bytes = if column == "H" {
+                116_000_000
+            } else {
+                1_000_000
+            };
+            let stage = match reading {
+                Reading::Sample => Stage::Sample,
+                Reading::Rows | Reading::Shape => Stage::Exact,
+            };
+            let step = Step::Profile {
+                view: 0,
+                rows: rows.into(),
+                column: column.into(),
+                stage,
+            };
+            match ledger.borrow_mut().request(step, bytes) {
+                Answer::Granted(read) => Ok(Some(std::rc::Rc::new(read))),
+                Answer::Ask(id) => Err(Asks {
+                    ask: id.0,
+                    bytes,
+                    line: format!("{reading:?} of {column}"),
+                    button: "Read 116 MB".into(),
+                }),
+            }
+        });
+        profiling.set_fetch(Some(Fetch {
+            stage,
+            footer: std::rc::Rc::new(move || footer.borrow().door(crate::consent::Door::Footer)),
+        }));
         // The panel's press: the ledger's ask answered, then the stage's.
         let allow = |profiling: &mut Profiling, at: f64| {
             let asks = profiling.facts(at)[0].asks.clone().expect("asks");

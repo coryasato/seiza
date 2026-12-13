@@ -2228,6 +2228,16 @@ mod web {
         }));
     }
 
+    /// How many of the ledger's `Read`s live now: the page's host asks it,
+    /// while measuring, as a query that names the remote file is sent
+    /// (`web/src/main.ts`, the probe of ungranted queries;
+    /// `crate::consent::Read`). Read at once, never queued: it answers for
+    /// the moment of the send.
+    #[wasm_bindgen]
+    pub fn live_reads() -> u32 {
+        u32::try_from(crate::consent::live_reads()).unwrap_or(u32::MAX)
+    }
+
     /// The page's theme changed (its toggle, or the system while it
     /// follows it).
     #[wasm_bindgen]

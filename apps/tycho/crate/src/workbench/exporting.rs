@@ -1053,9 +1053,14 @@ impl Workbench {
                 None => return,
             }
         };
+        // The footer's read, under the open's grant: what reads it held
+        // until it's sent.
         let footer = match (rows.query(), controller.of()) {
             (crate::table::Source::Parquet(parquet), None) => Some((
-                export::footer_sql(parquet.name(&self.door(crate::consent::Door::Footer))),
+                {
+                    let read = self.door(crate::consent::Door::Footer);
+                    (export::footer_sql(parquet.name(&read)), read)
+                },
                 parquet.rows,
                 controller
                     .sql_columns()
@@ -1091,7 +1096,7 @@ impl Workbench {
             };
             let csv = sample.map(|sample| sample.csv_bytes(header, asked.rows));
             let parquet = match (footer, csv) {
-                (Some((sql, source_rows, names)), _) => ask(sql)
+                (Some(((sql, _granted), source_rows, names)), _) => ask(sql)
                     .await
                     .ok()
                     .and_then(|read| export::Footer::read(&read).ok())
