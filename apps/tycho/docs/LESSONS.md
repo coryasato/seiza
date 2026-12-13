@@ -1511,3 +1511,10 @@ Results: no results note (Tycho records no measurements); the evidence is B1's a
 - **When the holder tells the machine decides what its end can start.** Told the file closed before the queue was cleared, an export stopped mid-make ends its turn at once, and the queue then starts one of the closing file's tasks. The model cleared its queue first without anyone deciding that, and the real `stop_tasks` has to do the same on purpose.
 
 Results: no results note (Tycho records no measurements); the evidence is C1's and C2's in `PLAN.md`.
+
+## M30 part D: the new reads and the question (2026-12-13)
+
+- **The check of the copied SQL globbed as the SQL did.** `export-check` built the view's rows by the file's own path, so with a file named `r[1].parquet` beside `r1.parquet` both sides would have read `r1.parquet` and agreed. What the view built now reads the file under a plain name, as the app reads every file under a name of its own, and only the copied SQL meets the name; unbracketed, the two new cases fail (3 rows against 7).
+- **A figure that can land in parts needs its key to say what it was read from.** Once a remote view's Parquet figure came from the footer before any page, its estimates landed with the CSV's unknown, and the key, the same when pages came in, said they were known: the CSV figure would never have been read. The key now carries whether the table held rows to sample, so pages arriving make it a new key.
+
+Results: no results note (Tycho records no measurements); the evidence is D1's in `PLAN.md`.

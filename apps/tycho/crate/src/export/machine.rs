@@ -529,7 +529,7 @@ impl Machine {
                 self.stage = Stage::Queuing;
                 out.push(Effect::Queue);
             }
-            Event::Threw(why) => self.drop_with(Said::Failed(why).words(), out),
+            Event::Threw(why) => self.drop_with(self.failed(why).words(), out),
             // Its view, its file, and DuckDB are read as it's queued.
             _ => {}
         }
@@ -551,7 +551,7 @@ impl Machine {
             }
             Event::SortHeld => self.stage = Stage::SortHeld,
             Event::Unqueued(gone) => self.drop_with(gone.words().into(), out),
-            Event::Threw(why) => self.drop_with(Said::Failed(why).words(), out),
+            Event::Threw(why) => self.drop_with(self.failed(why).words(), out),
             _ => {}
         }
     }
@@ -565,7 +565,7 @@ impl Machine {
             Event::ViewClosed => self.drop_with(Gone::ViewClosed.words().into(), out),
             Event::FileClosed => self.drop_with(Gone::FileChanged.words().into(), out),
             Event::Stop => self.drop_with(Gone::Stopped.words().into(), out),
-            Event::Threw(why) => self.drop_with(Said::Failed(why).words(), out),
+            Event::Threw(why) => self.drop_with(self.failed(why).words(), out),
             // DuckDB is read as it's queued.
             _ => {}
         }
@@ -627,6 +627,7 @@ impl Machine {
                         self.settle(
                             Said::Measuring {
                                 name: self.name.clone(),
+                                in_memory: !self.storage,
                             },
                             out,
                         );
@@ -795,7 +796,7 @@ impl Machine {
             }
             Event::Saved(Err(why)) => {
                 out.extend(self.stored.take().map(Effect::Remove));
-                self.close(Said::Failed(why), true, End::Failed, out);
+                self.close(self.failed(why), true, End::Failed, out);
             }
             // A save that throws fails as one that answers so.
             Event::Threw(why) => self.saving(Event::Saved(Err(why)), out),
@@ -905,15 +906,29 @@ impl Machine {
     fn end(&mut self, ending: Ending, out: &mut Out) {
         let (said, end) = match ending {
             Ending::Stopped => (Said::Stopped, End::Stopped),
-            Ending::Failed(why) => (Said::Failed(why), End::Failed),
-            Ending::Unmeasured(why) => (Said::Unmeasured(why), End::Failed),
+            Ending::Failed(why) => (self.failed(why), End::Failed),
+            Ending::Unmeasured(why) => (
+                Said::Unmeasured {
+                    name: self.name.clone(),
+                    why,
+                },
+                End::Failed,
+            ),
             Ending::Down => {
                 self.down = true;
-                (Said::Failed(DUCKDB_STOPPED.into()), End::Failed)
+                (self.failed(DUCKDB_STOPPED.into()), End::Failed)
             }
         };
         let error = end == End::Failed;
         self.close(said, error, end, out);
+    }
+
+    /// Its failure, `why`, said of its file.
+    fn failed(&self, why: String) -> Said {
+        Said::Failed {
+            name: self.name.clone(),
+            why,
+        }
     }
 
     /// Its end, said: its entry, the news, the notice over its file (none
@@ -924,7 +939,7 @@ impl Machine {
         out.extend(said.news().map(Effect::News));
         if self.file_open
             && !self.down
-            && let Some(text) = said.notice(&self.name)
+            && let Some(text) = said.notice()
         {
             out.push(Effect::Notice { text, error });
         }
@@ -941,7 +956,7 @@ impl Machine {
     }
 }
 
-/// `why` with its first letter lowered, after "Couldn't write the file:".
+/// `why` with its first letter lowered, after "Couldn't write x.csv:".
 fn lowered(why: &str) -> String {
     let mut chars = why.chars();
     match chars.next() {
@@ -1252,3 +1267,57 @@ impl<K: PartialEq> Estimating<K> {
 mod model;
 #[cfg(test)]
 mod tests;
+
+/// Where a view's CSV figure takes its sample from
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-11 and 2026-12-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sample {
+    /// The rows the table holds (a remote file's, where it holds some).
+    Held,
+    /// A query of the view's first rows: a file from the device, or an
+    /// export measuring at its turn under its own ask.
+    Read,
+    /// None yet: Share's menu over a remote file whose table holds no
+    /// rows, which reads none of them.
+    None,
+}
+
+impl Sample {
+    /// Of a `remote` file's view or not, its table `holding` rows or
+    /// not, for an export `measuring` at its turn or for Share's menu.
+    pub fn of(remote: bool, holding: bool, measuring: bool) -> Self {
+        match (remote, holding, measuring) {
+            (true, true, _) => Sample::Held,
+            (true, false, false) => Sample::None,
+            (false, _, _) | (true, false, true) => Sample::Read,
+        }
+    }
+}
+
+/// Whether an export at its turn measures its size by reading its view's
+/// first rows from a remote file, a read its ask counts: no figure
+/// `known` for its rows in its `format`, its table `holding` none to
+/// sample, and the `footer` unable to give a Parquet file's figure (a view
+/// of rows not the file's own).
+pub fn reads_first(
+    format: Format,
+    remote: bool,
+    holding: bool,
+    footer: bool,
+    known: Option<Estimates>,
+) -> bool {
+    if !remote || !samples(format, footer) || Sample::of(remote, holding, true) != Sample::Read {
+        return false;
+    }
+    match format {
+        Format::Csv => known.and_then(|estimates| estimates.csv).is_none(),
+        Format::Parquet => known.and_then(|estimates| estimates.parquet).is_none(),
+    }
+}
+
+/// Whether measuring an export in `format` takes a sample of its rows:
+/// a CSV's always, a Parquet file's only where the `footer` can't give its
+/// figure (rows not the file's own), which it's then judged by.
+pub fn samples(format: Format, footer: bool) -> bool {
+    format == Format::Csv || !footer
+}

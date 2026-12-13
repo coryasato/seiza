@@ -39,9 +39,22 @@ const ROW: &str = seiza_duckdb::view::ROW;
 
 #[derive(Deserialize)]
 struct File {
+    /// Its name, as the copied SQL reads it.
     path: String,
+    /// Where what the view built reads it, where that isn't `path`: the
+    /// app reads a file under a name of its own, so a name DuckDB would
+    /// read as a pattern (`r[1].parquet`) meets only the copied SQL.
+    #[serde(default)]
+    read: Option<String>,
     columns: Vec<(String, String)>,
     rows: u64,
+}
+
+impl File {
+    /// Where what the view built reads it.
+    fn read(&self) -> &str {
+        self.read.as_deref().unwrap_or(&self.path)
+    }
 }
 
 /// How a case's source is read: a Parquet file where it lies, or a CSV
@@ -147,6 +160,7 @@ fn grouped_view(
 fn cases(files: &BTreeMap<String, File>) -> Vec<Case> {
     let gcat = &files["gcat"];
     let odd = &files["odd"];
+    let bracketed = &files["bracketed"];
     let parquet = |name, file: &'static str, view, total| Case {
         name,
         file,
@@ -295,6 +309,25 @@ fn cases(files: &BTreeMap<String, File>) -> Vec<Case> {
             rows_view(odd, SourceKind::Parquet, Vec::new(), None, |_| {}),
             true,
         ),
+        // Named `r[1].parquet` beside an `r1.parquet` of fewer rows: the
+        // copied SQL reads the file named, not the other.
+        parquet(
+            "r[1].parquet, all rows, beside r1.parquet",
+            "bracketed",
+            rows_view(bracketed, SourceKind::Parquet, Vec::new(), None, |_| {}),
+            true,
+        ),
+        parquet(
+            "r[1].parquet, grouped by its day, beside r1.parquet",
+            "bracketed",
+            grouped_view(
+                bracketed,
+                Grouping::new(vec![Key::column("day")], Vec::new(), Vec::<Filter>::new()),
+                Vec::new(),
+                None,
+            ),
+            false,
+        ),
     ];
     // The CSVs, each read as Tycho ended with it: its dialect and types.
     let csv = |name, file: &'static str, dialect: Dialect, sort| {
@@ -340,7 +373,7 @@ fn built(at: usize, case: &Case, file: &File) -> (Vec<String>, String) {
     // The source's rows, numbered.
     let numbered = match (&case.source, view.of()) {
         (_, Some(Of::Grouping(grouping))) => {
-            let scan = crate::profile::Scan::parquet(&file.path, file.rows);
+            let scan = crate::profile::Scan::parquet(file.read(), file.rows);
             let table = format!("export_g{at}");
             setup.push(format!(
                 "CREATE TABLE {table} AS {}",
@@ -352,7 +385,7 @@ fn built(at: usize, case: &Case, file: &File) -> (Vec<String>, String) {
             let table = format!("export_c{at}");
             setup.push(format!(
                 "CREATE TABLE {table} AS SELECT * FROM read_csv({}, {})",
-                string_literal(&file.path),
+                string_literal(file.read()),
                 dialect.read_options(&infos(file), true)
             ));
             format!("SELECT rowid AS {ROW}, * FROM {table}")
@@ -360,7 +393,7 @@ fn built(at: usize, case: &Case, file: &File) -> (Vec<String>, String) {
         (Source::Parquet, _) => format!(
             "SELECT file_row_number AS {ROW}, * EXCLUDE (file_row_number) \
              FROM read_parquet({}, file_row_number = true)",
-            string_literal(&file.path)
+            string_literal(file.read())
         ),
     };
     // A filter's rows, by its `CASE`, as the engine's `kept_sql`.
@@ -368,7 +401,7 @@ fn built(at: usize, case: &Case, file: &File) -> (Vec<String>, String) {
         Some(Of::AllRows { grouping, filters }) => {
             let groups = grouping
                 .all_rows_sql(
-                    crate::profile::Scan::parquet(&file.path, file.rows),
+                    crate::profile::Scan::parquet(file.read(), file.rows),
                     view.columns(),
                     filters,
                 )
@@ -435,7 +468,7 @@ fn print_export_checks() {
             .collect();
         // The footer goes by a Parquet source of the file's own rows.
         let footer = (matches!(case.source, Source::Parquet) && case.view.of().is_none())
-            .then(|| footer_sql(&file.path));
+            .then(|| footer_sql(file.read()));
         let kept: Vec<&str> = columns.iter().map(|(sql, _)| sql.as_str()).collect();
         println!(
             "{}",

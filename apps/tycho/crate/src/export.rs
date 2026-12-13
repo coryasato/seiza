@@ -592,7 +592,8 @@ pub fn as_sql(
     file: &[ColumnInfo],
     read: &FileRead,
 ) -> Result<String, Unwritten> {
-    let name = &view.source().name;
+    let (name, note) = bracketed(&view.source().name);
+    let name = &name;
     let from = match read {
         FileRead::Parquet => format!("read_parquet({})", string_literal(name)),
         FileRead::Csv { options } => format!("read_csv({}, {options})", string_literal(name)),
@@ -668,7 +669,8 @@ pub fn as_sql(
     } else {
         (relation, String::new())
     };
-    let mut sql = format!("SELECT {} FROM {relation}", select_list(&columns));
+    let mut sql = note.map(|note| format!("{note}\n")).unwrap_or_default();
+    sql.push_str(&format!("SELECT {} FROM {relation}", select_list(&columns)));
     if let Some(condition) = condition {
         sql.push_str(&format!(" WHERE {condition}"));
     }
@@ -680,6 +682,36 @@ pub fn as_sql(
         sql.push_str(&format!(" ORDER BY {}", terms.join(", ")));
     }
     Ok(sql)
+}
+
+/// A file's name as the copied SQL reads it, with the line above the SQL
+/// that says why where it changed: each `[`, `*`, and `?`, which DuckDB
+/// reads in a path as a pattern (`r[1].parquet` reads `r1.parquet`),
+/// written in brackets so it reads as itself (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-13, "The copied SQL brackets…"). Tycho's own SQL names
+/// the file by a name of its own and holds none.
+pub fn bracketed(name: &str) -> (String, Option<String>) {
+    const PATTERN: [char; 3] = ['[', '*', '?'];
+    let mut written = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '[' => written.push_str("[[]"),
+            '*' => written.push_str("[*]"),
+            '?' => written.push_str("[?]"),
+            c => written.push(c),
+        }
+    }
+    let said: Vec<String> = PATTERN
+        .iter()
+        .filter(|c| name.contains(**c))
+        .map(|c| match c {
+            '[' => "[ is written [[]".to_owned(),
+            c => format!("{c} is written [{c}]"),
+        })
+        .collect();
+    let note = (!said.is_empty())
+        .then(|| format!("-- {} so DuckDB reads the name as itself", said.join(", ")));
+    (written, note)
 }
 
 /// `bytes` scaled to a decimal unit, two figures: its value and the unit's
@@ -792,11 +824,19 @@ pub enum Said {
         copy: Copy,
     },
     Stopped,
-    Failed(String),
+    /// It failed, `why`; the entry names its file as the notice does
+    /// (Export 12).
+    Failed {
+        name: String,
+        why: String,
+    },
     /// Measuring its size at its turn, before anything is written
     /// (Export 11; `crate::export::machine`).
     Measuring {
         name: String,
+        /// Built in DuckDB's memory (a window with no storage), not in the
+        /// browser's storage: what its task's line says it's judged by.
+        in_memory: bool,
     },
     /// Past DuckDB, copied to the file picked, `bytes` where they were
     /// counted: no Stop (Export 10).
@@ -813,7 +853,10 @@ pub enum Said {
         copy: Copy,
     },
     /// Its size couldn't be measured: nothing was written.
-    Unmeasured(String),
+    Unmeasured {
+        name: String,
+        why: String,
+    },
 }
 
 /// A downloaded export's stored copy, which "Save again" saves from.
@@ -869,11 +912,11 @@ impl Said {
                 }
             }
             Said::Stopped => "Stopped. Nothing was saved.".into(),
-            Said::Failed(why) => format!(
-                "Couldn't write the file: {}. Nothing was saved.",
+            Said::Failed { name, why } => format!(
+                "Couldn't write {name}: {}. Nothing was saved.",
                 why.trim_end_matches('.')
             ),
-            Said::Measuring { name } => format!("Measuring {name} before it's written"),
+            Said::Measuring { name, .. } => format!("Measuring {name} before it's written"),
             Said::Saving {
                 name,
                 bytes: Some(bytes),
@@ -891,29 +934,42 @@ impl Said {
                     Copy::None | Copy::Kept => sent,
                 }
             }
-            Said::Unmeasured(why) => format!(
-                "Couldn't measure its size: {}. Nothing was saved.",
+            Said::Unmeasured { name, why } => format!(
+                "Couldn't measure the size of {name}: {}. Nothing was saved.",
                 why.trim_end_matches('.')
             ),
         }
     }
 
-    /// What the notice over the table's foot says of its end, `name` the
-    /// file's (`docs/DECISIONS.md`, "Scope", 2026-12-09, "An export's end
-    /// is said in the notice"): a save as its entry says it, a failure
-    /// with the file's name; nothing for a Stop, whose press was the
-    /// answer, or while it goes.
-    pub fn notice(&self, name: &str) -> Option<String> {
+    /// What its task's line says, where it isn't its entry's words: while
+    /// it measures, what it's measured for (Export 11).
+    pub fn task_line(&self) -> String {
         match self {
-            Said::Saved { .. } | Said::Sent { .. } => Some(self.words()),
-            Said::Failed(why) => Some(format!(
-                "Couldn't write {name}: {}. Nothing was saved.",
-                why.trim_end_matches('.')
-            )),
-            Said::Unmeasured(why) => Some(format!(
-                "Couldn't measure the size of {name}: {}. Nothing was saved.",
-                why.trim_end_matches('.')
-            )),
+            Said::Measuring {
+                in_memory: true, ..
+            } => format!(
+                "Measuring its size first: a file built in memory is kept under {}",
+                size(MEMORY_CAP)
+            ),
+            Said::Measuring {
+                in_memory: false, ..
+            } => "Measuring its size first: it's written only if it fits in this browser's storage"
+                .into(),
+            _ => self.words(),
+        }
+    }
+
+    /// What the notice over the table's foot says of its end
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-09, "An export's end is said
+    /// in the notice"): as its entry says it, a failure with the file's
+    /// name; nothing for a Stop, whose press was the answer, or while it
+    /// goes.
+    pub fn notice(&self) -> Option<String> {
+        match self {
+            Said::Saved { .. }
+            | Said::Sent { .. }
+            | Said::Failed { .. }
+            | Said::Unmeasured { .. } => Some(self.words()),
             Said::Waiting { .. }
             | Said::Writing { .. }
             | Said::Measuring { .. }
@@ -944,8 +1000,8 @@ impl Said {
             Said::Saved { .. }
             | Said::Sent { .. }
             | Said::Stopped
-            | Said::Failed(_)
-            | Said::Unmeasured(_) => Some(self.words()),
+            | Said::Failed { .. }
+            | Said::Unmeasured { .. } => Some(self.words()),
         }
     }
 }

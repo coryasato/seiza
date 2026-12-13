@@ -601,8 +601,12 @@ fn an_exports_entry_says_each_turn() {
     assert_eq!(picked.words(), "Saved launches.csv · 8.1 MB");
     assert_eq!(Said::Stopped.words(), "Stopped. Nothing was saved.");
     assert_eq!(
-        Said::Failed("DuckDB stopped.".into()).words(),
-        "Couldn't write the file: DuckDB stopped. Nothing was saved."
+        Said::Failed {
+            name: "gcat-all-rows.csv".into(),
+            why: "DuckDB stopped.".into(),
+        }
+        .words(),
+        "Couldn't write gcat-all-rows.csv: DuckDB stopped. Nothing was saved."
     );
     assert_eq!(
         Said::Waiting {
@@ -799,7 +803,7 @@ fn an_exports_end_is_said_in_the_notice_but_for_a_stop() {
         copy: Copy::Kept,
     };
     assert_eq!(
-        saved.notice("gcat-all-rows.csv").as_deref(),
+        saved.notice().as_deref(),
         Some("Sent gcat-all-rows.csv to your downloads · 21 MB")
     );
     let picked = Said::Saved {
@@ -809,23 +813,26 @@ fn an_exports_end_is_said_in_the_notice_but_for_a_stop() {
         copy: Copy::None,
     };
     assert_eq!(
-        picked.notice("gcat-all-rows.csv").as_deref(),
+        picked.notice().as_deref(),
         Some("Saved launches.csv · 1.2 kB")
     );
     assert_eq!(
-        Said::Failed("DuckDB stopped.".into())
-            .notice("gcat-all-rows.csv")
-            .as_deref(),
+        Said::Failed {
+            name: "gcat-all-rows.csv".into(),
+            why: "DuckDB stopped.".into(),
+        }
+        .notice()
+        .as_deref(),
         Some("Couldn't write gcat-all-rows.csv: DuckDB stopped. Nothing was saved.")
     );
-    assert_eq!(Said::Stopped.notice("gcat-all-rows.csv"), None);
+    assert_eq!(Said::Stopped.notice(), None);
     assert_eq!(
         Said::Writing {
             name: "gcat-all-rows.csv".into(),
             done: Some(0),
             estimate: None
         }
-        .notice("gcat-all-rows.csv"),
+        .notice(),
         None
     );
 }
@@ -895,4 +902,92 @@ fn a_samples_text_is_measured_from_rows_held_as_the_sql_counts_it() {
         Sample::of_rows(std::iter::empty::<(&Held, std::ops::Range<usize>)>(), &[0]),
         Sample { rows: 0, bytes: 0 }
     );
+}
+
+#[test]
+fn a_measuring_tasks_line_says_what_it_is_measured_for() {
+    let measuring = |in_memory| Said::Measuring {
+        name: "gcat-all-rows.csv".into(),
+        in_memory,
+    };
+    assert_eq!(
+        measuring(true).task_line(),
+        "Measuring its size first: a file built in memory is kept under 100 MB"
+    );
+    assert_eq!(
+        measuring(false).task_line(),
+        "Measuring its size first: it's written only if it fits in this browser's storage"
+    );
+    assert_eq!(
+        measuring(true).words(),
+        "Measuring gcat-all-rows.csv before it's written"
+    );
+    assert_eq!(Said::Stopped.task_line(), Said::Stopped.words());
+}
+
+#[test]
+fn a_name_duckdb_would_read_as_a_pattern_is_bracketed_with_a_line_saying_why() {
+    // `r[1].parquet` reads `r1.parquet` unbracketed, another file.
+    assert_eq!(bracketed("gcat.parquet"), ("gcat.parquet".into(), None));
+    assert_eq!(
+        bracketed("r[1]*?.csv"),
+        (
+            "r[[]1][*][?].csv".into(),
+            Some(
+                "-- [ is written [[], * is written [*], ? is written [?] so DuckDB reads the \
+                 name as itself"
+                    .into()
+            )
+        )
+    );
+    // `{` and `!` are no pattern in a path.
+    assert_eq!(bracketed("a{b}!.csv"), ("a{b}!.csv".into(), None));
+    let named = |name: &str, of: Option<Of>| match of {
+        None => Controller::of_file(source(SourceKind::Parquet, name), &file()),
+        Some(of) => Controller::made_of(source(SourceKind::Parquet, name), &file(), of),
+    };
+    let note = "-- [ is written [[] so DuckDB reads the name as itself\n";
+    assert_eq!(
+        as_sql(&named("r[1].parquet", None), &file(), &FileRead::Parquet).unwrap(),
+        format!(
+            "{note}SELECT \"name\", \"launch_date\", \"mass_kg\", \"orbit\" \
+             FROM read_parquet('r[[]1].parquet')"
+        )
+    );
+    let csv = Controller::of_file(source(SourceKind::Csv, "s*.csv"), &file());
+    assert_eq!(
+        as_sql(
+            &csv,
+            &file(),
+            &FileRead::Csv {
+                options: "O".into()
+            }
+        )
+        .unwrap(),
+        "-- * is written [*] so DuckDB reads the name as itself\n\
+         SELECT \"name\", \"launch_date\", \"mass_kg\", \"orbit\" FROM read_csv('s[*].csv', O)"
+    );
+    // A grouping's scan, and "Show all rows"', name it bracketed too.
+    let grouping = Grouping::new(vec![Key::column("orbit")], Vec::new(), Vec::<Filter>::new());
+    let columns = grouping.columns(&file()).unwrap();
+    let grouped = Controller::made_of(
+        source(SourceKind::Parquet, "r[1].parquet"),
+        &columns,
+        Of::Grouping(grouping.clone()),
+    );
+    let sql = as_sql(&grouped, &file(), &FileRead::Parquet).unwrap();
+    assert!(sql.starts_with(note), "{sql}");
+    assert!(sql.contains("read_parquet('r[[]1].parquet')"), "{sql}");
+    assert!(!sql.contains("'r[1].parquet'"), "{sql}");
+    let all = named(
+        "r[1].parquet",
+        Some(Of::AllRows {
+            grouping,
+            filters: vec![gt("count", 5)].into(),
+        }),
+    );
+    let sql = as_sql(&all, &file(), &FileRead::Parquet).unwrap();
+    assert!(sql.starts_with(note), "{sql}");
+    assert_eq!(sql.matches("'r[[]1].parquet'").count(), 2, "{sql}");
+    assert!(!sql.contains("'r[1].parquet'"), "{sql}");
 }

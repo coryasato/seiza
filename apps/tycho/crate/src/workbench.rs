@@ -1452,7 +1452,7 @@ impl Workbench {
                 // Its exports hear the file closed (a kept copy goes with
                 // it), and a question held for an export goes too.
                 self.stop_tasks(exporting::Closing::File, cx);
-                self.forget_export_question();
+                self.forget_export_question(cx);
                 table.update(cx, |table, cx| {
                     table.delegate().forget_all();
                     table.delegate_mut().view_mut().close();
@@ -4072,12 +4072,17 @@ impl Workbench {
             let Some(step) = plan.steps.pop() else {
                 return;
             };
+            let replaced = self
+                .notice
+                .clone()
+                .filter(|notice| notice.about == About::ReadStopped);
             self.clear_notice_about(&[About::ReadStopped]);
             let asked = recovering::ReadAsked {
                 corrections,
                 step: Some((Some(step.line), step.words, origin, at)),
                 undo: None,
                 ask: self.asking,
+                replaced,
             };
             self.read_file_again(asked, window, cx);
             return;

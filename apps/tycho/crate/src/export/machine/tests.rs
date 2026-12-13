@@ -6,6 +6,14 @@ use super::*;
 
 const VIEW: ViewId = 0;
 const NAME: &str = "gcat-all-rows.csv";
+
+/// Its failure, `why`, as its entry says it.
+fn failure(why: String) -> Said {
+    Said::Failed {
+        name: NAME.into(),
+        why,
+    }
+}
 const ROOM: Storage = Storage::Room {
     free: 1_000_000_000,
     kept: 0,
@@ -307,7 +315,7 @@ fn a_save_that_fails_removes_its_stored_copy_and_says_so() {
         Event::Saved(Err("the disk is full".into())),
     );
     assert_eq!(failed.first(), Some(&Effect::Remove(Stored(1))));
-    assert_eq!(settled(&failed), [Said::Failed("the disk is full".into())]);
+    assert_eq!(settled(&failed), [failure("the disk is full".into())]);
     assert!(failed.contains(&Effect::EndTurn));
 }
 
@@ -367,7 +375,7 @@ fn a_save_that_throws_fails_and_ends_its_turn() {
     on(&mut exports, id, Event::ReadOut(Ok(())));
     on(&mut exports, id, Event::Released(Ok(())));
     let failed = on(&mut exports, id, Event::Threw("no Blob".into()));
-    assert_eq!(settled(&failed), [Said::Failed("no Blob".into())]);
+    assert_eq!(settled(&failed), [failure("no Blob".into())]);
     assert!(failed.contains(&Effect::EndTurn));
     assert_eq!(failed.last(), Some(&Effect::Writing(false)));
     assert!(exports.get(id).is_none());
@@ -439,7 +447,7 @@ fn a_failure_with_duckdb_down_ends_nothing_and_its_stop_ends_it() {
     let down = only(exports.engine_down());
     assert!(!down.contains(&Effect::EndTurn));
     assert_eq!(down.first(), Some(&Effect::Remove(Stored(1))));
-    assert_eq!(settled(&down), [Said::Failed(DUCKDB_STOPPED.into())]);
+    assert_eq!(settled(&down), [failure(DUCKDB_STOPPED.into())]);
     assert!(down.contains(&Effect::StoppedNotice(
         "Couldn't write gcat-all-rows.csv: DuckDB stopped. Nothing was saved.".into()
     )));
@@ -521,7 +529,7 @@ fn a_throw_stops_it_and_fails_it() {
     );
     on(&mut exports, id, Event::Copied(Err(Failure::Canceled)));
     let ended = on(&mut exports, id, Event::Released(Ok(())));
-    assert_eq!(settled(&ended), [Said::Failed("no Blob".into())]);
+    assert_eq!(settled(&ended), [failure("no Blob".into())]);
     assert!(ended.contains(&Effect::Notice {
         text: "Couldn't write gcat-all-rows.csv: no Blob. Nothing was saved.".into(),
         error: true
@@ -580,7 +588,10 @@ fn in_memory_with_no_size_known_it_measures_first_and_is_refused_past_the_cap() 
         [
             Effect::Settle {
                 entry: 7,
-                said: Said::Measuring { name: NAME.into() }
+                said: Said::Measuring {
+                    name: NAME.into(),
+                    in_memory: true
+                }
             },
             Effect::Measure
         ]
@@ -593,7 +604,7 @@ fn in_memory_with_no_size_known_it_measures_first_and_is_refused_past_the_cap() 
     assert!(!sends(&over));
     assert_eq!(
         settled(&over)[0].words(),
-        "Couldn't write the file: a private window keeps no files, and a file built in memory \
+        "Couldn't write gcat-all-rows.csv: a private window keeps no files, and a file built in memory \
          is kept under 100 MB: this one is about 480 MB. Nothing was saved."
     );
     assert!(over.contains(&Effect::EndTurn));
@@ -663,7 +674,7 @@ fn a_measuring_read_that_fails_fails_the_export_in_its_words() {
     );
     assert_eq!(
         settled(&failed)[0].words(),
-        "Couldn't measure its size: Out of memory. Nothing was saved."
+        "Couldn't measure the size of gcat-all-rows.csv: Out of memory. Nothing was saved."
     );
 }
 
@@ -674,7 +685,7 @@ fn no_storage_at_its_turn_fails_a_storage_export() {
     queued(&mut exports, id, 7);
     on(&mut exports, id, Event::Turn);
     let failed = on(&mut exports, id, admitted(Some(5_000), Storage::None));
-    assert_eq!(settled(&failed), [Said::Failed(NO_STORAGE.into())]);
+    assert_eq!(settled(&failed), [failure(NO_STORAGE.into())]);
     assert!(!sends(&failed));
 }
 
@@ -808,4 +819,56 @@ fn found_an_export_ended_while_it_waits_leaves_the_queue() {
     let failed = on(&mut exports, id, Event::Threw("no lock".into()));
     assert!(failed.contains(&Effect::Dequeue));
     assert!(!failed.contains(&Effect::EndTurn));
+}
+
+#[test]
+fn a_remote_views_csv_figure_waits_for_rows_in_the_menu_and_reads_them_at_a_turn() {
+    // A file from the device reads its first rows either way.
+    assert_eq!(Sample::of(false, false, false), Sample::Read);
+    // A remote file samples the rows its table holds.
+    assert_eq!(Sample::of(true, true, false), Sample::Held);
+    assert_eq!(Sample::of(true, true, true), Sample::Held);
+    // Holding none, Share's menu reads nothing; an export at its turn
+    // reads its first rows under its own ask.
+    assert_eq!(Sample::of(true, false, false), Sample::None);
+    assert_eq!(Sample::of(true, false, true), Sample::Read);
+}
+
+#[test]
+fn an_exports_ask_counts_a_read_of_its_first_rows_only_where_it_makes_one() {
+    let csv = Estimate::Bytes(8_000_000);
+    let known = |csv, parquet| {
+        Some(Estimates {
+            csv: Some(csv),
+            parquet,
+        })
+    };
+    // A remote CSV export with no figure, holding no rows: it reads.
+    assert!(reads_first(Format::Csv, true, false, true, None));
+    // Its figure known, rows held to sample, or a file from the device:
+    // no read of the file's rows counted.
+    assert!(!reads_first(
+        Format::Csv,
+        true,
+        false,
+        true,
+        known(csv, None)
+    ));
+    assert!(!reads_first(Format::Csv, true, true, true, None));
+    assert!(!reads_first(Format::Csv, false, false, true, None));
+    // Parquet reads its footer, unasked, where it gives the figure, and
+    // takes no sample of its rows then.
+    assert!(!reads_first(Format::Parquet, true, false, true, None));
+    assert!(!samples(Format::Parquet, true));
+    assert!(samples(Format::Parquet, false));
+    assert!(samples(Format::Csv, true));
+    // Of rows not the file's own, it's judged on the CSV's sample.
+    assert!(reads_first(Format::Parquet, true, false, false, None));
+    assert!(!reads_first(
+        Format::Parquet,
+        true,
+        false,
+        false,
+        known(csv, Some(Estimate::Unknown { csv: 8_000_000 }))
+    ));
 }

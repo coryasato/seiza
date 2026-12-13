@@ -756,8 +756,8 @@ impl Model {
                     Said::Saved { .. }
                         | Said::Sent { .. }
                         | Said::Stopped
-                        | Said::Failed(_)
-                        | Said::Unmeasured(_)
+                        | Said::Failed { .. }
+                        | Said::Unmeasured { .. }
                 );
                 if seen.finals > 0 {
                     assert!(
@@ -785,7 +785,7 @@ impl Model {
                             "a save that answered ends {said:?}"
                         ),
                         Some(false) => assert!(
-                            matches!(said, Said::Failed(_)),
+                            matches!(said, Said::Failed { .. }),
                             "a save that failed ends {said:?}"
                         ),
                     }

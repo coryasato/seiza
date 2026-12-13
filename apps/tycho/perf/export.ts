@@ -240,7 +240,7 @@ const log = (page: Page): Promise<Entry[]> =>
     }),
   );
 const exportEntries = async (page: Page) => (await log(page)).filter((entry) => /^export /.test(entry.command ?? ''));
-const ENDED = /^(Saved |Stopped\.|Couldn't write the file)/;
+const ENDED = /^(Saved |Sent |Stopped\.|Couldn't write |Couldn't measure )/;
 /** The newest export entry once it has ended (saved, stopped, failed). */
 async function ended(page: Page, count: number, timeout = LONG): Promise<Entry> {
   const entries = await until(`an export's entry ending (the ${count}th)`, () => exportEntries(page), (e) => e.length >= count && ENDED.test(e[count - 1]!.reply), timeout);
@@ -267,7 +267,7 @@ const noticeNow = (page: Page) =>
     return el ? { tone: el.getAttribute('data-notice') ?? '', text: el.querySelector('[data-notice-text]')?.textContent ?? '' } : null;
   });
 /** An export's end as the notice says it. */
-const EXPORT_NOTICE = /^(Saved |Couldn't write )/;
+const EXPORT_NOTICE = /^(Saved |Sent |Couldn't write |Couldn't measure )/;
 
 async function openBar(page: Page): Promise<void> {
   for (let tries = 0; ; tries++) {
@@ -879,7 +879,7 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   check('a failure said in the notice, the log closed', failNotice?.tone === 'error' && /^Couldn't write changing-[\w-]+\.csv: .+ Nothing was saved\.$/.test(failNotice.text), `${failNotice?.tone}: "${(failNotice?.text ?? '').slice(0, 160)}"`);
   await ensureLog(page);
   const failed = await ended(page, count).catch((error: Error) => ({ reply: error.message }) as Entry);
-  check('a source changed on disk fails the export', /^Couldn't write the file: .+ Nothing was saved\.$/.test(failed.reply), failed.reply.slice(0, 160));
+  check('a source changed on disk fails the export', /^Couldn't write [^:]+: .+ Nothing was saved\.$/.test(failed.reply), failed.reply.slice(0, 160));
   await nothingHeld(page, check, 'after a failed write');
 }
 
@@ -1043,7 +1043,7 @@ async function long(ctx: Ctx): Promise<void> {
   check('DuckDB stopped mid-write: the failure in the notice, through the recovery', /started again\. Couldn't write [^:]+\.csv: DuckDB stopped\. Nothing was saved\.$/.test(downNotice?.text ?? ''), `${downNotice?.tone}: "${downNotice?.text}"`);
   await ensureLog(page);
   const down = await ended(page, before, TIMEOUT);
-  check('DuckDB stopped mid-write: the export fails', down.reply === "Couldn't write the file: DuckDB stopped. Nothing was saved.", down.reply);
+  check('DuckDB stopped mid-write: the export fails', /^Couldn't write [^:]+\.csv: DuckDB stopped\. Nothing was saved\.$/.test(down.reply), down.reply);
   check('an export asked while DuckDB restarts refused', /DuckDB is starting again/.test(restarting), restarting.trim().slice(0, 120));
   // Back once Share's items take a press again.
   await until('DuckDB back', async () => {

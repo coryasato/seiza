@@ -220,14 +220,28 @@ impl Workbench {
                 (Step::Totals, Some(vec![reads]))
             }
             // The view's rows as they stand at its turn: a sorted view's
-            // copy, once landed, is in DuckDB's memory.
-            (Kind::Export, _) if self.reads_file_rows(view, cx) => {
-                let reads = controller
+            // copy, once landed, is in DuckDB's memory. One that measures
+            // its size first by reading its first rows counts that read
+            // too, as one more of its columns and its filters'
+            // (`Workbench::export_reads_first`): a figure that leans high.
+            (Kind::Export, work) if self.reads_file_rows(view, cx) => {
+                let reads: Vec<String> = controller
                     .sql_columns()
                     .iter()
                     .map(|column| column.name.clone())
                     .collect();
-                (Step::Export, Some(vec![reads]))
+                let measures = match work {
+                    Work::Export(export) => self.export_reads_first(*export, cx),
+                    _ => false,
+                };
+                let mut queries = vec![reads.clone()];
+                if measures {
+                    let mut first = reads;
+                    first.extend(owned(controller.filters().columns()));
+                    condition(&mut first);
+                    queries.push(first);
+                }
+                (Step::Export, Some(queries))
             }
             _ => return None,
         };

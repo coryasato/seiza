@@ -156,6 +156,9 @@ pub(super) struct ReadAsked {
     /// The command it answers in the bar (`Workbench::asking`; 0: none),
     /// once the file's bytes are checked.
     pub(super) ask: u32,
+    /// The stopped read's notice it cleared ("Read the whole file"), put
+    /// back where an export's question holds it and it's dropped.
+    pub(super) replaced: Option<Notice>,
 }
 
 /// A Parquet file registered again: its summary, its read counter, and a
@@ -1129,6 +1132,20 @@ impl Workbench {
             let refused = self.recovering.refused_words().to_owned();
             return self.say("refused", refused, Vec::new(), false, cx);
         }
+        // It stops every task: an export that would stop asks first, as
+        // an open does, the bar pointed at the question.
+        if self.exporting() {
+            if asked.ask != 0 {
+                let ask = asked.ask;
+                self.say_for(ask, "answer", super::exporting::STOP_IT.into(), false, cx);
+            }
+            return self.hold_for_export(
+                super::exporting::Held::Read {
+                    asked: Box::new(asked),
+                },
+                cx,
+            );
+        }
         let Some(kept) = self.recovering.kept.clone() else {
             return;
         };
@@ -1609,6 +1626,7 @@ impl Workbench {
         if !stopped || self.refused_down(cx) {
             return;
         }
+        let replaced = self.notice.clone();
         self.clear_notice_about(&[About::ReadStopped]);
         let asked = ReadAsked {
             corrections: self.recovering.corrections(),
@@ -1620,6 +1638,7 @@ impl Workbench {
             )),
             undo: None,
             ask: 0,
+            replaced: replaced.filter(|notice| notice.about == About::ReadStopped),
         };
         self.read_file_again(asked, window, cx);
     }

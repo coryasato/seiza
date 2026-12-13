@@ -23,8 +23,9 @@
 // directory, listed at the end and never deleted): `odd.parquet`, values a
 // CSV writes oddly (NULL beside an empty string, a cell that starts with
 // `=`, a quote, a comma, a line end, a decimal's zeros, a zoned time, an
-// infinite date, NaN and infinity), and `odd.csv`, NULL beside an empty
-// string in a CSV. The CSV fixtures are `fixtures-src/read/`'s.
+// infinite date, NaN and infinity), `odd.csv`, NULL beside an empty
+// string in a CSV, and `r[1].parquet`, `odd.parquet`'s rows under a name
+// DuckDB would read as a pattern, beside `r1.parquet`, which it matches. The CSV fixtures are `fixtures-src/read/`'s.
 //
 // Run: just tycho export-check (needs data/gcat.parquet: `just tycho data`).
 
@@ -67,6 +68,15 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   ) AS t(id, "text, quoted", amount, "at", "day", ratio)
 ) TO ${literal(ODD)} (FORMAT parquet)`);
 writeFileSync(ODD_CSV, 'a,b\n1,\n2,""\n3,x\n');
+// A name DuckDB reads as a pattern, `r[1].parquet`, beside `r1.parquet`,
+// which the pattern matches, of fewer rows: the copied SQL must read the
+// first. What the view built reads the same rows under a plain name
+// (`own.parquet`), as the app reads a file under a name of its own.
+const BRACKETED = join(dir, 'r[1].parquet');
+const OWN = join(dir, 'own.parquet');
+await connection.run(`COPY (SELECT * FROM read_parquet(${literal(ODD)})) TO ${literal(OWN)} (FORMAT parquet)`);
+await connection.run(`COPY (SELECT * FROM read_parquet(${literal(ODD)})) TO ${literal(BRACKETED)} (FORMAT parquet)`);
+await connection.run(`COPY (SELECT * FROM read_parquet(${literal(ODD)}) WHERE id < 4) TO ${literal(join(dir, 'r1.parquet'))} (FORMAT parquet)`);
 
 /** A file's columns and rows, as `DESCRIBE` and a count read them. */
 async function describe(from: string): Promise<{ columns: [string, string][]; rows: number }> {
@@ -84,6 +94,7 @@ async function csvFile(path: string, columns: [string, string][]): Promise<{ pat
 const files = {
   gcat: { path: GCAT, ...(await describe(`read_parquet(${literal(GCAT)})`)) },
   odd: { path: ODD, ...(await describe(`read_parquet(${literal(ODD)})`)) },
+  bracketed: { path: BRACKETED, read: OWN, ...(await describe(`read_parquet(${literal(OWN)})`)) },
   // Its zeros kept as text: a postal code, a delta, a serial.
   zeros: await csvFile(join(READ, 'zeros.csv'), [
     ['order_id', 'VARCHAR'], ['postal_code', 'VARCHAR'], ['amount', 'DOUBLE'], ['city', 'VARCHAR'], ['units', 'BIGINT'],

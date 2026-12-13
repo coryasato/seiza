@@ -852,6 +852,7 @@ impl Workbench {
                     step: None,
                     undo: Some(*target),
                     ask: self.asking,
+                    replaced: None,
                 };
                 self.read_file_again(asked, window, cx);
             }

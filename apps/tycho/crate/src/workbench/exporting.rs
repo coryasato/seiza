@@ -42,7 +42,7 @@ use super::{Load, Workbench};
 use crate::command::plan::ExportFacts;
 use crate::export::machine::{
     self, Admission, Answer, Effect, Effects, Estimates, Estimating, Event, ExportId, Failure,
-    Machine, Name, Pick, Press, Save, Stage, Stored,
+    Machine, Name, Pick, Press, Sample, Save, Stage, Stored,
 };
 use crate::export::{self, Estimate, Format, Said, Storage, Target};
 use crate::log::{Origin, Reply};
@@ -167,6 +167,32 @@ pub(super) enum Held {
         from: Origin,
         at: f64,
     },
+    /// A correction of how the CSV is read (`read`, `undo` of one, "Read
+    /// the whole file"), which stops every task (`docs/DECISIONS.md`,
+    /// "Scope", 2026-12-13, "A correction … asks \"Stop it?\" first").
+    Read {
+        asked: Box<super::recovering::ReadAsked>,
+    },
+}
+
+/// The bar's answer to a correction the question's other answer dropped.
+const NOT_READ: &str = "Not read again: the export goes on.";
+
+/// The bar's answer to a correction whose question went unanswered: its
+/// notice replaced, another step held in its place, or its file closed.
+const NOT_READ_UNANSWERED: &str = "Not read again: its question went unanswered.";
+
+/// Why a held step is dropped, unasked or answered "keep it".
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dropped {
+    /// The question's other answer: the export goes on.
+    Kept,
+    /// Every export it would stop ended first: the step goes ahead.
+    Ended,
+    /// Its notice replaced, or another step held in its place.
+    Unanswered,
+    /// Its file closed.
+    FileClosed,
 }
 
 /// What a change of the shown view's estimates is looked for by, cheaply:
@@ -184,13 +210,16 @@ struct Gate {
 }
 
 /// What the estimates are of, and what an export writes: the view, the
-/// relation of its rows, the columns written, and its rows.
+/// relation of its rows, the columns written, and its rows; and, of a
+/// remote file, whether the table holds rows to sample, so the CSV's
+/// figure is read once it does.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Key {
     view: ViewId,
     whole: String,
     columns: Vec<(String, String)>,
     rows: u64,
+    held: bool,
 }
 
 /// Where a CSV's estimate takes its sample from.
@@ -199,6 +228,10 @@ enum Sampled {
     Held(export::Sample),
     /// Read by a query of the view's first rows.
     Read(seiza_duckdb::view::RangeRows),
+    /// None: a remote file whose table holds no rows yet, for Share's
+    /// menu, which reads none of its rows (an export measuring reads them
+    /// under its own ask).
+    None,
 }
 
 /// The estimates' reads, once started.
@@ -682,16 +715,7 @@ impl Workbench {
         room: Option<Storage>,
         cx: &mut Context<Self>,
     ) -> Result<Admission, Failure> {
-        let (whole, columns) = self.export_rows(view, cx).map_err(Failure::Error)?;
-        let rows = self
-            .view_parts(view)
-            .map_or(0, |(table, _)| table.read(cx).rows());
-        let key = Key {
-            view,
-            whole,
-            columns,
-            rows,
-        };
+        let key = self.export_key(view, cx).map_err(Failure::Error)?;
         let storage = room.unwrap_or(Storage::None);
         self.exports.storage = Some(storage);
         let run = self
@@ -723,7 +747,7 @@ impl Workbench {
         let (format, request) = (run.format, run.request.clone());
         let sending = (request.clone(), run.canceled.clone());
         let reads = match run.rows.clone() {
-            Some(key) => self.estimate_reads(&key, Some(sending), cx),
+            Some(key) => self.estimate_reads(&key, Some(sending), Some(format), cx),
             None => None,
         };
         let Some(reads) = reads else {
@@ -923,12 +947,12 @@ impl Workbench {
                     );
                 }
                 Said::Measuring { .. } | Said::Saving { .. } => {
-                    self.tasks.set_progress(task, None, said.words());
+                    self.tasks.set_progress(task, None, said.task_line());
                 }
                 _ => {}
             }
         }
-        let error = matches!(said, Said::Failed(_) | Said::Unmeasured(_));
+        let error = matches!(said, Said::Failed { .. } | Said::Unmeasured { .. });
         let words = said.words();
         self.log.settle(
             entry,
@@ -1039,6 +1063,67 @@ impl Workbench {
         Ok((whole, export::columns(controller)))
     }
 
+    /// What export of view `view` writes now, as its estimates are keyed.
+    fn export_key(&self, view: ViewId, cx: &App) -> Result<Key, String> {
+        let (whole, columns) = self.export_rows(view, cx)?;
+        let (table, _) = self
+            .view_parts(view)
+            .ok_or_else(|| "its view was closed".to_owned())?;
+        let table = table.read(cx);
+        // As `estimate_reads` samples them: a page of no rows holds none.
+        let held = self.reads_remote(view, cx)
+            && !table
+                .delegate()
+                .held(export::SAMPLE_ROWS as usize)
+                .is_empty();
+        Ok(Key {
+            view,
+            whole,
+            columns,
+            rows: table.rows(),
+            held,
+        })
+    }
+
+    /// Whether view `view`'s rows are a remote file's own, its CSV
+    /// figure sampled from the rows its table holds, or read.
+    fn reads_remote(&self, view: ViewId, cx: &App) -> bool {
+        self.view_parts(view).is_some_and(|(table, _)| {
+            matches!(
+                table.read(cx).delegate().view().query(),
+                crate::table::Source::Parquet(parquet) if parquet.remote
+            )
+        })
+    }
+
+    /// Whether export `export`, at its turn now, would measure its size
+    /// by reading its view's first rows: no figure known for its rows, a
+    /// remote file's whose table holds none to sample, and a figure the
+    /// footer can't give (a CSV, or a Parquet file of rows not the file's
+    /// own). That read is counted in its ask (`Workbench::task_fetches`).
+    pub(super) fn export_reads_first(&self, export: ExportId, cx: &App) -> bool {
+        let (Some(machine), Some(run)) = (
+            self.exports.machines.get(export),
+            self.exports.runs.get(&export),
+        ) else {
+            return false;
+        };
+        let view = machine.view();
+        let Ok(key) = self.export_key(view, cx) else {
+            return false;
+        };
+        let footer = self
+            .view_parts(view)
+            .is_some_and(|(_, controller)| controller.of().is_none());
+        machine::reads_first(
+            run.format,
+            self.reads_remote(view, cx),
+            key.held,
+            footer,
+            self.exports.estimating.known(&key),
+        )
+    }
+
     /// Whether `file` is still the file open.
     fn is_open(&self, file: u64) -> bool {
         file == self.file_open && matches!(self.load, Load::Open { .. })
@@ -1117,14 +1202,23 @@ impl Workbench {
             self.notice
                 .take_if(|notice| notice.about == super::About::StopExport);
         }
-        if self.exports.held.is_some()
-            && (!self.exporting()
-                || self
-                    .notice
-                    .as_ref()
-                    .is_none_or(|notice| notice.about != super::About::StopExport))
-        {
-            self.exports.held = None;
+        if self.exports.held.is_some() {
+            let why = if !self.exporting() {
+                Some(Dropped::Ended)
+            } else if self
+                .notice
+                .as_ref()
+                .is_none_or(|notice| notice.about != super::About::StopExport)
+            {
+                Some(Dropped::Unanswered)
+            } else {
+                None
+            };
+            if let Some(why) = why
+                && let Some(held) = self.exports.held.take()
+            {
+                self.held_dropped(held, why, cx);
+            }
         }
         self.sort_holds_ended(cx);
         let Load::Open { table, .. } = &self.load else {
@@ -1155,16 +1249,10 @@ impl Workbench {
         }
         // Estimates of rows no longer the view's are never said: they're
         // read again, unknown meanwhile.
-        let Ok((whole, columns)) = self.export_rows(view, cx) else {
+        let Ok(key) = self.export_key(view, cx) else {
             self.exports.estimating.unread();
             self.exports.reading = None;
             return;
-        };
-        let key = Key {
-            view,
-            whole,
-            columns,
-            rows,
         };
         if self.exports.estimating.ask(key.clone()) {
             self.estimate(key, cx);
@@ -1175,7 +1263,7 @@ impl Workbench {
     /// one that can't start leaves them unknown.
     fn estimate(&mut self, key: Key, cx: &mut Context<Self>) {
         self.exports.reading = None;
-        let Some(reads) = self.estimate_reads(&key, None, cx) else {
+        let Some(reads) = self.estimate_reads(&key, None, None, cx) else {
             self.exports.estimating.unread();
             return;
         };
@@ -1199,12 +1287,17 @@ impl Workbench {
     /// CSV's is the text of the rows the table already holds, measured
     /// here with no query, since a read of a filter's first rows fetches
     /// every row group between them (`docs/DECISIONS.md`, "Scope",
-    /// 2026-12-11); until it holds some, none can start, and the gate's
-    /// `held` asks again.
+    /// 2026-12-11); until it holds some, the CSV's is unknown, and the
+    /// key's `held` reads it again once it does, but where an export
+    /// `measuring` its format at its turn, its figure a sample's, reads the
+    /// view's first rows under its own ask (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-13, "An export whose size isn't known…"). The Parquet file's
+    /// footer needs no page.
     fn estimate_reads(
         &mut self,
         key: &Key,
         sending: Option<Sending>,
+        measuring: Option<Format>,
         cx: &mut Context<Self>,
     ) -> Option<Reads> {
         use seiza_duckdb::view::RangeRows;
@@ -1214,19 +1307,28 @@ impl Workbench {
         let rows = held.view();
         let remote =
             matches!(rows.query(), crate::table::Source::Parquet(parquet) if parquet.remote);
-        let first = if remote {
-            let pages = held.held(export::SAMPLE_ROWS as usize);
-            if pages.is_empty() {
-                return None;
-            }
-            let shown = export::shown(controller);
-            let sample = export::Sample::of_rows(
-                pages.iter().map(|(page, places)| (&**page, places.clone())),
-                &shown,
-            );
-            Sampled::Held(sample)
+        let pages = if remote {
+            held.held(export::SAMPLE_ROWS as usize)
         } else {
-            Sampled::Read(rows.range_rows(0..export::SAMPLE_ROWS)?)
+            Vec::new()
+        };
+        // An export measuring reads its first rows only where its figure
+        // is a sample's, as its ask counted (`machine::reads_first`).
+        let own = matches!(
+            (rows.query(), controller.of()),
+            (crate::table::Source::Parquet(_), None)
+        );
+        let reads = measuring.is_some_and(|format| machine::samples(format, own));
+        let first = match Sample::of(remote, !pages.is_empty(), reads) {
+            Sample::Held => {
+                let shown = export::shown(controller);
+                Sampled::Held(export::Sample::of_rows(
+                    pages.iter().map(|(page, places)| (&**page, places.clone())),
+                    &shown,
+                ))
+            }
+            Sample::None => Sampled::None,
+            Sample::Read => Sampled::Read(rows.range_rows(0..export::SAMPLE_ROWS)?),
         };
         // The footer's read, under the open's grant: what reads it held
         // until it's sent.
@@ -1266,6 +1368,7 @@ impl Workbench {
             let header = export::header_bytes(&asked.columns);
             let sample = match first {
                 Sampled::Held(sample) => Some(sample),
+                Sampled::None => None,
                 Sampled::Read(first) => {
                     let relation = match first {
                         RangeRows::Ready(sql) => Some(sql),
@@ -1429,12 +1532,47 @@ impl Workbench {
     }
 
     /// The question held for an export, dropped: its file closed.
-    pub(super) fn forget_export_question(&mut self) {
-        self.exports.held = None;
+    pub(super) fn forget_export_question(&mut self, cx: &mut Context<Self>) {
+        if let Some(held) = self.exports.held.take() {
+            self.held_dropped(held, Dropped::FileClosed, cx);
+        }
+    }
+
+    /// A held step dropped: a correction is said in the bar under its
+    /// command and gives back the stopped read's notice it cleared, or,
+    /// every export it would stop ended first, goes ahead. Another held
+    /// step goes with nothing said, its press the visitor's to make again.
+    fn held_dropped(&mut self, held: Held, why: Dropped, cx: &mut Context<Self>) {
+        let Held::Read { asked } = held else {
+            return;
+        };
+        if why == Dropped::Ended {
+            let (window, this) = (self.window, cx.entity().downgrade());
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.read_file_again(*asked, window, cx));
+                });
+            });
+            return;
+        }
+        if asked.ask != 0 {
+            let words = match why {
+                Dropped::Kept => NOT_READ,
+                _ => NOT_READ_UNANSWERED,
+            };
+            self.say_for(asked.ask, "refused", words.into(), false, cx);
+        }
+        if why != Dropped::FileClosed && self.notice.is_none() {
+            self.notice = asked.replaced;
+        }
+        cx.notify();
     }
 
     /// Holds `held` until the question is answered, asked in the notice.
     pub(super) fn hold_for_export(&mut self, held: Held, cx: &mut Context<Self>) {
+        if let Some(earlier) = self.exports.held.take() {
+            self.held_dropped(earlier, Dropped::Unanswered, cx);
+        }
         self.exports.held = Some(held);
         self.notice = Some(super::Notice::new(
             STOP_IT.into(),
@@ -1484,7 +1622,13 @@ impl Workbench {
                     self.stop_exports_of(None, cx);
                     self.open_address(address, from, at, false, window, cx);
                 }
+                Held::Read { asked } => {
+                    self.stop_exports_of(None, cx);
+                    self.read_file_again(*asked, window, cx);
+                }
             }
+        } else {
+            self.held_dropped(held, Dropped::Kept, cx);
         }
         cx.notify();
     }
