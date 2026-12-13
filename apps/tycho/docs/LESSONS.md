@@ -1473,3 +1473,19 @@ Results: no results note (Tycho records no measurements); the evidence is F1's i
 - **A check that fails before its fix needs the bug put back, not reasoned about.** The paging switches' check passed on the fixed build; only a build that read the address again (first page 7 rows from a link) showed the check could fail.
 
 Results: no results note (Tycho records no measurements); the evidence is G1's in `PLAN.md`.
+
+## M29 part H: the checks through the page (2026-12-12 to 2026-12-13)
+
+- **A press and a view's switch in one task was the one race the native tests couldn't reach.** `question`, written to show a held question asked of its own view, found that a press landing as the view switched ran nothing and left its grant behind, so the question asked again there later ran with no ask. The ledger's model test had held every press against a live ask; a press that ran nothing was outside what it modeled. A press now gives back what it allowed when it runs nothing (`Consent::revoke`).
+- **A scope the probe doesn't name is a reader the probe can't see.** A URL's reopen after DuckDB's stop registered as `tycho/file-<n>-s<m>`, so the probe's `tycho/url-<n>` pattern passed it whatever it read. The probe is only as wide as the names it matches.
+- **The three-browser run passed whole on its first try,** 790 checks in about 40 minutes: everything the ledger moved had been checked in Chromium part by part, and no browser read the asks differently.
+
+Results: no results note (Tycho records no measurements); the evidence is H1's in `PLAN.md`.
+
+## M29: one ledger for what a remote read was allowed (closed 2026-12-13)
+
+- **Reading every reader found more than the audit had,** and even the one ask that was a pure, tested type (`Asking`) had readers around it (an unfiltered page, the row view's row). A type that decides is only as good as the doors into it: what held was making the file unreachable but through the ledger, not testing each ask.
+- **Hiding the file's SQL name behind a token was the change that held the rest.** Once `table::Parquet::name` took a `Read`, a reader without one didn't compile, and the probe at the bridge (G) then checked when each was spent. The two together found the readers a list had missed (find's count).
+- **The parts tripled as they opened, the spec didn't move.** The wiring split from its new code, the footer from those, and the probe, the checks through the page, and the docs from one another, each when a session found it couldn't check all it built. Nine sessions, one spec, written whole in A1 and changed only where a decision said.
+
+Results: no results note (Tycho records no measurements); each part's evidence is in `docs/milestones.md`, M29.
