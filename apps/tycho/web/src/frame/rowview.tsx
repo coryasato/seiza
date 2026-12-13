@@ -24,7 +24,7 @@
  */
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { copyRowText, dropRowFocus, getFieldCopy, getRowFocusAsks, rowValues, selectCell, subscribeFieldCopy, subscribeRowFocus, takeRowFocus } from './core.ts';
+import { copyRowText, dropRowFocus, getFieldCopy, getRowFocusAsks, letGoRow, rowValues, selectCell, subscribeFieldCopy, subscribeRowFocus, takeRowFocus } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { closeFieldMenuOff, openFieldMenu, useFieldMenu } from './menus.tsx';
 import type { FrameState, RowValues } from './state.ts';
@@ -198,6 +198,10 @@ export function RowView({ state }: { state: FrameState }) {
     });
     return () => {
       live = false;
+      // Its read, if a remote file's held for the press, isn't wanted
+      // now (the row left, or the tab closed): the ask in the table's
+      // place no longer counts it.
+      letGoRow();
     };
   }, [active?.row, viewKey, opening]);
   // The field Enter asked for, once its row is drawn: now if it is, or

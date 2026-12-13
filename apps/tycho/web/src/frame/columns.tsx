@@ -39,6 +39,7 @@ import {
   subscribeOpenProfile,
   takeProfileFocus,
 } from './core.ts';
+import { usePressable } from './hold.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { openColumnMenu, openSortMenu } from './menus.tsx';
 import type { ColumnFacts, ColumnType, FrameState, PanelProfile } from './state.ts';
@@ -245,6 +246,9 @@ const fitsHalf = (figure: { label: string; value: string }): boolean => figure.l
  *  shape, the figures, and the foot. */
 function Profile({ id, column, profile, unsortable, row }: { id: string; column: ColumnFacts; profile: PanelProfile | undefined; unsortable: string | null; row: () => HTMLElement | null }) {
   const text = column.type === 'text' || column.type === 'boolean';
+  // A stage's ask drawn in another's place (the next stage's) takes no
+  // press for a moment (`hold.ts`); the press names the ask it answers.
+  const pressable = usePressable(profile?.ask?.ask ?? null);
   return (
     <div id={id} role="region" aria-label={`${column.name}'s profile`} aria-busy={profile?.reading ?? true} data-profile={column.name} data-stage={profile?.stage ?? 'none'} className="flex flex-col gap-2.5 border-b border-border bg-surface-raised px-3 pt-2.5 pb-3">
       <div className="flex items-baseline justify-between gap-2 text-[10.5px] text-foreground-subtle">
@@ -264,7 +268,8 @@ function Profile({ id, column, profile, unsortable, row }: { id: string; column:
           </span>
           <button
             type="button"
-            onClick={() => profileFetch(profile.column)}
+            aria-disabled={pressable ? undefined : true}
+            onClick={() => pressable && profile.ask && profileFetch(profile.column, profile.ask)}
             className="ml-[21px] h-[26px] shrink-0 cursor-pointer rounded-[5px] border border-border-strong px-2 text-[11.5px] text-foreground outline-none hover:bg-surface-active focus-visible:shadow-[0_0_0_2px_var(--accent)]"
           >
             {profile.ask.button}

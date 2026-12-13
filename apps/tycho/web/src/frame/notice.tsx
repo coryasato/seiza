@@ -18,6 +18,7 @@
 
 import { useState } from 'react';
 import { exportCalls, fetchAnswer, openEngine, tryNow } from './core.ts';
+import { usePressable } from './hold.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState } from './state.ts';
 
@@ -31,7 +32,13 @@ export function Notice({ state }: { state: FrameState }) {
   const { notice } = state;
   // The number of the one dismissed: the next one said has another.
   const [dismissed, setDismissed] = useState(0);
+  // A notice drawn in another's place (any other, a refusal's button where
+  // a fetch's now is) takes no press for a moment (`hold.ts`); each fetch's
+  // press names the ask it answers.
+  const shown = state.file && notice && notice.id !== dismissed ? notice : null;
+  const pressable = usePressable(shown?.id ?? null);
   if (!state.file || !notice || notice.id === dismissed) return null;
+  const asked = notice.asked;
   return (
     // Over the table's foot, clear of its sideways scrollbar's ends; only
     // the notice itself takes a press.
@@ -58,11 +65,12 @@ export function Notice({ state }: { state: FrameState }) {
             data-try-now={notice.try_now ? '' : undefined}
             // A try is out: a press would do nothing until it lands.
             disabled={notice.trying}
+            aria-disabled={asked && !pressable ? true : undefined}
             onClick={
               notice.button === 'Read the whole file'
                 ? undefined
                 : notice.fetch
-                  ? () => fetchAnswer(true)
+                  ? () => asked && pressable && fetchAnswer(asked, true)
                   : notice.try_now
                     ? tryNow
                     : notice.button === STOP_IT
@@ -79,9 +87,11 @@ export function Notice({ state }: { state: FrameState }) {
           aria-label="Dismiss"
           title="Dismiss"
           onClick={() => {
+            // A fetch's ask just drawn in another's place: not yet.
+            if (asked && !pressable) return;
             setDismissed(notice.id);
             // The export's question dismissed: the step it held is dropped.
-            if (notice.fetch) fetchAnswer(false);
+            if (notice.fetch && asked) fetchAnswer(asked, false);
             else if (notice.button === STOP_IT) exportCalls.stopAnswer(false);
           }}
           className="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-subtle outline-none hover:bg-surface-active hover:text-foreground focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"

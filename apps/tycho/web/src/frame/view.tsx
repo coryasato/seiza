@@ -384,7 +384,9 @@ function FirstScreen({ state }: { state: FrameState }) {
             </span>
           </div>
         )}
-        {line && !refused && (
+        {/* The footer's ask (URL 20) says what the open waits on in the
+            box: no line above it. */}
+        {line && !refused && !state.footer && (
           <div data-first-line="" role={line.error ? 'alert' : 'status'} className={`flex w-full max-w-[560px] items-start gap-2.5 rounded-[10px] border bg-surface px-3.5 py-3 text-[13px] ${line.error ? 'border-error text-foreground' : 'border-border text-foreground-muted'}`}>
             {line.error && <Icon name="x" size={16} className="mt-px text-error" />}
             {!answered && state.reopen && <Icon name="info" size={16} className="mt-px text-foreground-muted" />}
@@ -413,7 +415,7 @@ function FirstScreen({ state }: { state: FrameState }) {
           <CommandBox place="first" state={state} />
           {/* The ask has its own foot (URL 1, 14); a refusal at a phone
               leaves the one way on (URL 15). */}
-          <div hidden={state.ask !== null} className={`${state.refused ? 'max-sm:hidden' : ''} flex items-center justify-between gap-3 border-t border-border px-3.5 py-2 text-[11.5px] text-foreground-subtle`}>
+          <div hidden={state.ask !== null || state.footer !== null} className={`${state.refused ? 'max-sm:hidden' : ''} flex items-center justify-between gap-3 border-t border-border px-3.5 py-2 text-[11.5px] text-foreground-subtle`}>
             <span className="flex items-center gap-3 max-sm:hidden">
               <span className="flex items-center gap-[5px]">
                 <kbd className="kbd">↑↓</kbd>move

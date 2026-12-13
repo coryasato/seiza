@@ -53,6 +53,18 @@ export interface RemoteState {
   /** The address as the page's own carries it, its `#` first: written
    *  there once the file is open (`core.ts`, `keepAddress`). */
   fragment: string;
+  /** The footer's bytes this tab allowed for the address past the line
+   *  (URL 20), kept beside it in the tab's note so its reload asks
+   *  nothing again; null where nothing was asked. */
+  footer: number | null;
+}
+
+/** An ask as its press names it (`crate/src/task.rs`, `AskRef`): the
+ *  ledger's id and the bytes drawn. A press on one that's gone, or whose
+ *  bytes changed, does nothing. */
+export interface AskRef {
+  ask: number;
+  bytes: number;
 }
 
 /** The strict page's ask before it reads from another site
@@ -273,6 +285,8 @@ export interface TaskFacts {
   /** The press that lets a task asking before it fetches go ("Read 318
    *  MB"); null for any other. */
   asks: string | null;
+  /** What that press names (`App.task_allow`). */
+  asked: AskRef | null;
 }
 
 /** One of `top`'s values, its count and its share of the rows in view
@@ -532,8 +546,9 @@ export interface PanelProfile {
    *  view is read: the filter editor's checklist; null for the typed list. */
   values: { value: string; count: number; words: string }[] | null;
   /** Its next stage, on a remote file past the line, waits for the
-   *  visitor's press (`App.profile_fetch`): its sentence and its button. */
-  ask: { bytes: number; line: string; button: string } | null;
+   *  visitor's press (`App.profile_fetch`): the ask, its sentence, and
+   *  its button. */
+  ask: { ask: number; bytes: number; line: string; button: string } | null;
 }
 
 export interface FrameState {
@@ -567,8 +582,10 @@ export interface FrameState {
     tone: 'error' | 'accent' | 'plain';
     button: string | null;
     /** It asks before a remote file's step fetches past the line: its
-     *  button is `App.fetch_answer(true)`, its × `fetch_answer(false)`. */
+     *  button is `App.fetch_answer(…, true)`, its × `fetch_answer(…,
+     *  false)`, each naming `asked`. */
     fetch: boolean;
+    asked: AskRef | null;
     /** A remote file's host stopped answering, tried again by itself: its
      *  button, "Try now", is `App.try_now()`. */
     try_now: boolean;
@@ -637,11 +654,16 @@ export interface FrameState {
 
 /** The ask in the table's place (`rowsask.tsx`). */
 export interface RowsAsk {
+  /** The ledger's ask, which each press names with its button's bytes. */
+  ask: number;
   line: string;
-  /** "This screen (about 70 MB)". */
-  screen: string;
+  /** "This screen (about 70 MB)"; null where a screen allows no less than
+   *  the whole (URL 21): "Scroll freely" alone. */
+  screen: string | null;
+  screenBytes: number;
   /** "Scroll freely (up to about 980 MB)". */
   view: string;
+  viewBytes: number;
   /** Where the rows not read start, in px from the canvas's top. */
   top: number;
   /** Where the ask sits, in px from the canvas's top. */
@@ -706,8 +728,8 @@ export interface Readout {
   /** Why a range has no figures yet: a CSV loading, a read that failed. */
   wait: string | null;
   /** Its read of a remote file past the line waits for the press
-   *  (`App.summary_fetch`): its sentence and its button. */
-  ask: { bytes: number; line: string; button: string } | null;
+   *  (`App.summary_fetch`): the ask, its sentence, and its button. */
+  ask: { ask: number; bytes: number; line: string; button: string } | null;
 }
 
 /** One figure, written as its cells are; `exact` where `text` rounds. */

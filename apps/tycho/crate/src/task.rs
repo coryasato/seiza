@@ -165,6 +165,41 @@ pub struct Asks {
     pub button: String,
 }
 
+impl Asks {
+    /// What a press on it carries back.
+    pub fn named(&self) -> AskRef {
+        AskRef {
+            ask: self.ask,
+            bytes: self.bytes,
+        }
+    }
+
+    /// Whether a press carrying `pressed` answers this ask: its id, and
+    /// the bytes it showed.
+    pub fn answered_by(&self, pressed: AskRef) -> bool {
+        self.named() == pressed
+    }
+}
+
+/// Whether the notice says `now`, the ask asking now, afresh: where its
+/// asker is new (`asker_changed`), or where the notice draws an ask of the
+/// same asker (`said`) that isn't `now` (asked again under a new id, or for
+/// other bytes), so its press names the ask that asks. A notice said over
+/// it since (`said` none, the same asker) keeps its place: each ask is said
+/// once, as it comes.
+pub fn notice_says(said: Option<&Asks>, now: &Asks, asker_changed: bool) -> bool {
+    asker_changed || said.is_some_and(|said| said != now)
+}
+
+/// An ask as a press names it: the ledger's id, and the bytes the page drew
+/// (`crate::consent::Consent::answer`). A press on one that is gone, or
+/// whose bytes changed under the pointer, changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AskRef {
+    pub ask: u64,
+    pub bytes: u64,
+}
+
 /// The queue: the running task first, then the waiting, in the order
 /// asked.
 #[derive(Debug, Clone, Default)]
@@ -486,6 +521,7 @@ impl Tasks {
                 },
                 progress: task.progress.filter(|_| !task.stopping),
                 asks: task.asks.as_ref().map(|asks| asks.button.clone()),
+                asked: task.asks.as_ref().map(Asks::named),
                 making: task.kind.makes_rows() && !task.stopping,
                 stoppable: !task.stopping,
                 stopping: task.stopping,
@@ -602,11 +638,33 @@ pub struct TaskFacts {
     /// The press that lets a task asking before it starts go ("Read 318
     /// MB"); none for any other.
     pub asks: Option<String>,
+    /// What that press names (`App.task_allow`).
+    pub asked: Option<AskRef>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notice_drawing_an_ask_asked_again_says_the_new_one() {
+        let asks = |ask, bytes| Asks {
+            ask,
+            bytes,
+            line: "This filter reads e whole.".into(),
+            button: "Read about 74 MB".into(),
+        };
+        // The same task asked again under a new id: said again, so its
+        // press names ask 9, not 5.
+        assert!(notice_says(Some(&asks(5, 74)), &asks(9, 74), false));
+        // Or for other bytes under its id.
+        assert!(notice_says(Some(&asks(5, 74)), &asks(5, 80), false));
+        // The ask it draws: nothing to say.
+        assert!(!notice_says(Some(&asks(5, 74)), &asks(5, 74), false));
+        // A notice said over it keeps its place; a new asker is said.
+        assert!(!notice_says(None, &asks(9, 74), false));
+        assert!(notice_says(None, &asks(9, 74), true));
+    }
 
     fn add(tasks: &mut Tasks, kind: Kind, view: ViewId, noun: &str) -> (TaskId, Option<TaskId>) {
         tasks.add(

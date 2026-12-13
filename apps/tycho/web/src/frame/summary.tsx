@@ -11,6 +11,7 @@
 import { Menu } from '@base-ui/react/menu';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { canvasKeys, getDensity, setDensity, subscribeDensity, summaryFetch, type Density } from './core.ts';
+import { usePressable } from './hold.ts';
 import { Icon } from './icons.tsx';
 import type { Readout as ReadoutState } from './state.ts';
 import { Ring, useShownAfter } from './tasks.tsx';
@@ -33,6 +34,9 @@ function said(readout: ReadoutState): string {
  *  another view's read starts its own wait. */
 export function Readout({ readout, view }: { readout: ReadoutState; view: string }) {
   const ring = useShownAfter('summary', view, readout.reading);
+  // A new selection's ask drawn in another's place takes no press for a
+  // moment (`hold.ts`); the press names the ask it answers.
+  const pressable = usePressable(readout.ask?.ask ?? null);
   const lead = [readout.head, ...readout.counts, ...(readout.wait ? [readout.wait] : []), ...(ring ? ['reading…'] : [])].join(' · ');
   const figures = (
     <span data-readout aria-hidden="true" className="flex min-w-0 items-center gap-3 text-foreground-muted">
@@ -50,23 +54,25 @@ export function Readout({ readout, view }: { readout: ReadoutState; view: string
   // A whole column's read of a remote file past the line waits for its
   // press (the crate's `ReadoutView.ask`), as the notice asks (URL 8): its
   // icon, its sentence, its button, in the status bar's size.
-  if (!readout.ask) return figures;
+  const ask = readout.ask;
+  if (!ask) return figures;
   return (
     <span className="flex min-w-0 items-center gap-2">
       {figures}
       <span data-readout-ask aria-hidden="true" className="flex min-w-0 items-center gap-[5px] text-foreground">
         <Icon name="info" size={12} className="shrink-0 text-accent" />
-        <span className="min-w-0 truncate" title={readout.ask.line}>
-          {readout.ask.line}
+        <span className="min-w-0 truncate" title={ask.line}>
+          {ask.line}
         </span>
       </span>
       <button
         type="button"
         data-readout-fetch
-        onClick={() => summaryFetch()}
+        aria-disabled={pressable ? undefined : true}
+        onClick={() => pressable && summaryFetch(ask)}
         className="h-5 shrink-0 cursor-pointer rounded border border-border-strong px-[7px] text-[11.5px] text-foreground outline-none hover:bg-surface-raised focus-visible:shadow-[0_0_0_1px_var(--accent)]"
       >
-        {readout.ask.button}
+        {ask.button}
       </button>
     </span>
   );

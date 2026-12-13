@@ -1,5 +1,5 @@
 import { leavingPrompts } from './export.ts';
-import { type CellRows, type Completion, getState, type GroupWords, type PeriodWords, type RowValues, type SpreadLine, subscribe } from './state.ts';
+import { type AskRef, type CellRows, type Completion, getState, type GroupWords, type PeriodWords, type RowValues, type SpreadLine, subscribe } from './state.ts';
 
 /**
  * What the frame does before React and without it: plain TypeScript in the
@@ -16,8 +16,9 @@ export interface App {
   open_sample(at: number): void;
   /** A file from a URL, its address as the page's own carries it after
    *  its `#`, once the visitor has pressed: asked about on the strict page,
-   *  opened on the remote one (`crate/src/remote.rs`). */
-  open_url(fragment: string, at: number, noted: boolean): void;
+   *  opened on the remote one (`crate/src/remote.rs`); `footer`, with
+   *  `noted`, the footer's bytes this tab allowed it (URL 20). */
+  open_url(fragment: string, at: number, noted: boolean, footer?: number): void;
   /** A link's "Open the file", on the page in its remote state. */
   ask_open(): void;
   /** Cancel while a file from a URL opens. */
@@ -119,20 +120,24 @@ export interface App {
   export_save_again(entry: number): void;
   export_stop_answer(stop: boolean): void;
   export_room(): void;
-  /** The answer to a remote file's step asked before it fetches past the
+  /** Every press on an ask names it: the ledger's id (`ask`) and the
+   *  bytes it showed (`shown`); a press on an ask that's gone, or whose
+   *  bytes changed, does nothing.
+   *
+   *  The answer to a remote file's step asked before it fetches past the
    *  line (the notice's "Read 318 MB"): run, or stopped as its Stop does. */
-  fetch_answer(read: boolean): void;
+  fetch_answer(ask: number, shown: number, read: boolean): void;
   /** A press in the ask in the table's place: "Scroll freely" (`view`) or
    *  "This screen". */
-  allow_rows(view: boolean): void;
+  allow_rows(ask: number, shown: number, view: boolean): void;
   /** The profile's press on a column's stage asked before it fetches of
    *  a remote file. */
-  profile_fetch(column: string): void;
-  /** The readout's press on a whole column's summary asked before it
-   *  fetches of a remote file. */
-  summary_fetch(): void;
+  profile_fetch(column: string, ask: number, shown: number): void;
+  /** The readout's press on a summary asked before it fetches of a
+   *  remote file. */
+  summary_fetch(ask: number, shown: number): void;
   /** A task's own press in the task list, asked before it fetches. */
-  task_allow(id: number): void;
+  task_allow(id: number, ask: number, shown: number): void;
   /** At once, in the press's task: Share's "Copy as SQL", the shown view
    *  as SQL text, or why it can't be written so; null before the first
    *  frame. */
@@ -152,6 +157,9 @@ export interface App {
   /** A row's values (0-based) for the Row tab; null with no file open, no
    *  such row, or a read that failed. */
   row(row: number): Promise<RowValues | null>;
+  /** The Row tab's last read no longer wanted: one held for the press
+   *  lets go, unread. */
+  row_let_go(): void;
   /** A column's menu's Fit: column `column` (its index) fitted to its
    *  values, as a double-click on its header's edge fits it. */
   fit(column: number): void;
@@ -425,16 +433,21 @@ function openFromAddress(): void {
   const hash = location.hash;
   if (hash.length < 2) return;
   let noted = false;
+  let footer: number | undefined;
   try {
     noted = isRemote() && sessionStorage.getItem(OPENS_NOTE) === hash;
+    // The footer this tab allowed it, past the line (URL 20).
+    const allowed = Number(sessionStorage.getItem(FOOTER_NOTE));
+    if (noted && Number.isFinite(allowed) && allowed > 0) footer = allowed;
     // Spent: written again once the file is open, so a reload after a
     // refusal asks rather than fetching again by itself.
     sessionStorage.removeItem(OPENS_NOTE);
+    sessionStorage.removeItem(FOOTER_NOTE);
   } catch {
     // No storage: asked with one press.
   }
   const at = performance.now();
-  call((app) => app.open_url(hash, at, noted));
+  call((app) => app.open_url(hash, at, noted, footer));
 }
 
 /** The open file's address in the page's own, without a history entry
@@ -442,13 +455,19 @@ function openFromAddress(): void {
  *  reader…"), and the tab's note, so its reload opens it at once; taken
  *  off once a file from elsewhere, or none, replaces it. */
 let keptAddress: string | null = null;
-function keepAddress(fragment: string | null): void {
-  if (fragment === keptAddress) return;
+let keptFooter: number | null = null;
+function keepAddress(fragment: string | null, footer: number | null = null): void {
+  if (fragment === keptAddress && footer === keptFooter) return;
   const had = keptAddress;
   keptAddress = fragment;
+  keptFooter = fragment ? footer : null;
   try {
     if (fragment) sessionStorage.setItem(OPENS_NOTE, fragment);
     else sessionStorage.removeItem(OPENS_NOTE);
+    // The footer's allowance beside it (URL 20), so the reload asks
+    // nothing again for it.
+    if (fragment && footer !== null) sessionStorage.setItem(FOOTER_NOTE, String(footer));
+    else sessionStorage.removeItem(FOOTER_NOTE);
   } catch {
     // No storage: the tab's reload asks with one press.
   }
@@ -494,6 +513,9 @@ export function stopExportsAndAllow(fragment: string): void {
 }
 
 export const OPENS_NOTE = 'tycho-opens';
+/** The footer's bytes allowed for the address in `OPENS_NOTE`, past the
+ *  line (URL 20; `crate/src/frame.rs`, `RemoteView::footer`). */
+export const FOOTER_NOTE = 'tycho-opens-footer';
 export function allowRemote(fragment: string): void {
   try {
     sessionStorage.setItem(OPENS_NOTE, fragment);
@@ -755,6 +777,11 @@ export function rowValues(row: number): Promise<RowValues | null> {
   return new Promise((resolve) => call((app) => app.row(row).then(resolve, () => resolve(null))));
 }
 
+/** The Row tab's read no longer wanted (`App.row_let_go`). */
+export function letGoRow(): void {
+  call((app) => app.row_let_go());
+}
+
 /** A grouped view's cell as its "Show rows" (`App.group_rows`). */
 export function groupRows(row: number, column: number): Promise<CellRows | null> {
   return new Promise((resolve) => call((app) => app.group_rows(row, column).then(resolve, () => resolve(null))));
@@ -870,13 +897,19 @@ export const exportCalls = {
 
 /** The answer to a remote file's step asked before it fetches
  *  (`crate/src/workbench/remoting.rs`): its press reads, its × stops it. */
-export function fetchAnswer(read: boolean): void {
-  call((app) => app.fetch_answer(read));
+export function fetchAnswer(asked: AskRef, read: boolean): void {
+  call((app) => app.fetch_answer(asked.ask, asked.bytes, read));
 }
 
-/** A press in the ask in the table's place (`rowsask.tsx`). */
-export function allowRows(view: boolean): void {
-  call((app) => app.allow_rows(view));
+/** A press in the ask in the table's place (`rowsask.tsx`): ask `ask`,
+ *  its button showing `shown` bytes. */
+export function allowRows(ask: number, shown: number, view: boolean): void {
+  call((app) => app.allow_rows(ask, shown, view));
+}
+
+/** The footer's box (URL 20): "Read about N MB" (`allow`) or "Not now". */
+export function footerAnswer(asked: AskRef, allow: boolean): void {
+  call((app) => app.footer_answer(asked.ask, asked.bytes, allow));
 }
 
 /** "Try now": a remote file's host that stopped answering, asked again
@@ -887,18 +920,18 @@ export function tryNow(): void {
 
 /** A task asking before it fetches of a remote file, allowed from its
  *  row in the task list. */
-export function taskAllow(id: number): void {
-  call((app) => app.task_allow(id));
+export function taskAllow(id: number, asked: AskRef): void {
+  call((app) => app.task_allow(id, asked.ask, asked.bytes));
 }
 
-/** The readout's whole column's summary asked before it fetches, allowed. */
-export function summaryFetch(): void {
-  call((app) => app.summary_fetch());
+/** The readout's summary asked before it fetches, allowed. */
+export function summaryFetch(asked: AskRef): void {
+  call((app) => app.summary_fetch(asked.ask, asked.bytes));
 }
 
 /** A column's profile's stage asked before it fetches, allowed. */
-export function profileFetch(column: string): void {
-  call((app) => app.profile_fetch(column));
+export function profileFetch(column: string, asked: AskRef): void {
+  call((app) => app.profile_fetch(column, asked.ask, asked.bytes));
 }
 
 /** The sort chip's × while it waits (`crate/src/frame.rs`, `stop_chip`):
@@ -1054,7 +1087,7 @@ export function bindFrame(): void {
     // Once a file from a URL is open its address is the page's; replaced,
     // it's taken off (a file still opening changes nothing).
     const state = getState();
-    if (state.busy === null) keepAddress(state.file?.remote?.fragment ?? null);
+    if (state.busy === null) keepAddress(state.file?.remote?.fragment ?? null, state.file?.remote?.footer ?? null);
   });
   openFromAddress();
   document.addEventListener('click', (event) => {

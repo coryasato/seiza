@@ -124,12 +124,21 @@ pub struct FrameView {
     pub rows_ask: Option<RowsAskView>,
 }
 
-/// The ask in the table's place (URL 16 to 19): its words, said once by
-/// the live region as it shows, and its two presses (`allow_rows`).
+/// The ask in the table's place (URL 16 to 19, 21, and 22): its words,
+/// said once by the live region as it shows, and its presses
+/// (`allow_rows`), each naming the ask and the figure on its button.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RowsAskView {
+    /// The ledger's ask (`crate::consent::AskId`).
+    pub ask: u64,
     pub line: String,
-    pub screen: String,
+    /// "This screen (about 70 MB)"; none where a screen allows no less
+    /// than the whole (URL 21): "Scroll freely" alone.
+    pub screen: Option<String>,
+    /// The bytes "This screen" and "Scroll freely" show.
+    pub screen_bytes: u64,
+    pub view_bytes: u64,
     pub view: String,
     /// Where the rows not read start, in px from the canvas's top: under
     /// the header, or under the rows on screen that were read. The table
@@ -737,6 +746,11 @@ pub struct RemoteView {
     pub fragment: String,
     /// What the host learns, the file's menu's.
     pub learns: String,
+    /// The footer's bytes allowed for this address in this tab, past the
+    /// line (URL 20): kept beside the address in the tab's note, so its
+    /// reload hands them back (`open_url`) and opens with no ask. None
+    /// where nothing was asked.
+    pub footer: Option<u64>,
 }
 
 impl RemoteView {
@@ -747,6 +761,7 @@ impl RemoteView {
             so_far: crate::remote::read_so_far(&host, read, size),
             fragment: address.fragment(),
             learns: crate::remote::learns(&host),
+            footer: None,
             shown: address.shown(),
             host,
             read,
@@ -917,8 +932,10 @@ pub struct NoticeView {
     /// opens the Engine tab.
     pub button: Option<String>,
     /// It asks before a remote file's step fetches past the line: its
-    /// button is `App.fetch_answer(true)`, its × `fetch_answer(false)`.
+    /// button is `App.fetch_answer(ask, bytes, true)`, its ×
+    /// `fetch_answer(ask, bytes, false)`, `asked` naming the ask.
     pub fetch: bool,
+    pub asked: Option<crate::task::AskRef>,
     /// A remote file's host stopped answering, and is tried again by
     /// itself: its button, "Try now", is `App.try_now()`.
     pub try_now: bool,
@@ -1332,6 +1349,7 @@ mod web {
             ("file", file),
             ("busy", text(view.busy)),
             ("ask", view.ask.as_ref().map_or(JsValue::NULL, json)),
+            ("footer", view.footer.as_ref().map_or(JsValue::NULL, json)),
             ("opening", text(view.opening.as_deref())),
             ("refused", view.refused.as_ref().map_or(JsValue::NULL, json)),
             ("message", view.message.as_ref().map_or(JsValue::NULL, line)),
@@ -1413,11 +1431,14 @@ mod web {
     /// ([`FrameView::ask`](super::FrameView)); one in its remote state
     /// opens at once if this tab opened it before (`noted`: its reload, or
     /// the one Allow led to), and otherwise waits for "Open the file". An
-    /// address that doesn't read is said on the first screen.
+    /// address that doesn't read is said on the first screen. `footer`,
+    /// with `noted`, is the footer's bytes this tab allowed it
+    /// ([`RemoteView::footer`](super::RemoteView)), allowed again.
     #[wasm_bindgen]
-    pub fn open_url(fragment: String, at: f64, noted: bool) {
+    pub fn open_url(fragment: String, at: f64, noted: bool, footer: Option<f64>) {
+        let footer = footer.filter(|_| noted).map(|bytes| bytes as u64);
         send(on_workbench(move |workbench, window, cx| {
-            workbench.open_link(&fragment, at, noted, window, cx)
+            workbench.open_link(&fragment, at, noted, footer, window, cx)
         }));
     }
 
@@ -1693,6 +1714,13 @@ mod web {
             let keeps = crate::preview::keeps(info, &op, &values, span)?;
             Some(keeps.into_iter().map(u8::from).collect())
         })
+    }
+
+    /// The Row tab's last read no longer wanted (its row left, or the tab
+    /// closed): one held for the press lets go, unread.
+    #[wasm_bindgen]
+    pub fn row_let_go() {
+        send(on_workbench(|workbench, _, cx| workbench.let_go_row(cx)));
     }
 
     /// Row `row`'s values (0-based), for the Row tab: a promise of
@@ -2037,49 +2065,70 @@ mod web {
         }));
     }
 
-    /// A press in the ask in the table's place: "Scroll freely" (`view`)
-    /// or "This screen" (`crate::table::Allow`).
+    /// An ask's press names it: the ledger's id, and the bytes drawn
+    /// (whole numbers, as the frame published them; `u64::MAX`, past
+    /// what a number holds exactly, comes back as itself).
+    fn named(ask: f64, shown: f64) -> crate::task::AskRef {
+        crate::task::AskRef {
+            ask: ask as u64,
+            bytes: shown as u64,
+        }
+    }
+
+    /// A press in the ask in the table's place on ask `ask`, drawn with
+    /// `shown` bytes: "Scroll freely" (`view`) or "This screen". A press
+    /// on an ask that's gone, or whose figure changed, changes nothing.
     #[wasm_bindgen]
-    pub fn allow_rows(view: bool) {
+    pub fn allow_rows(ask: f64, shown: f64, view: bool) {
+        let pressed = named(ask, shown);
         send(on_workbench(move |workbench, _, cx| {
-            workbench.allow_rows(view, cx)
+            workbench.allow_rows(pressed, view, cx)
         }));
     }
 
     /// The answer to a remote file's step asked before it fetches past the
-    /// line (the notice's "Read 318 MB"): `read` runs it; else it's
-    /// stopped, as its task's Stop does, or a question dropped.
+    /// line (the notice's "Read 318 MB") on ask `ask`, drawn with `shown`
+    /// bytes: `read` runs it; else it's stopped, as its task's Stop does,
+    /// or a question dropped. A press on an ask the notice no longer
+    /// draws changes nothing.
     #[wasm_bindgen]
-    pub fn fetch_answer(read: bool) {
+    pub fn fetch_answer(ask: f64, shown: f64, read: bool) {
+        let pressed = named(ask, shown);
         send(on_workbench(move |workbench, window, cx| {
-            workbench.fetch_answer(read, window, cx)
+            workbench.fetch_answer(pressed, read, window, cx)
         }));
     }
 
     /// The profile's press on column `column`'s stage asked before it
-    /// fetches of a remote file ("Read 116 MB", in its panel).
+    /// fetches of a remote file ("Read 116 MB", in its panel), on ask
+    /// `ask` drawn with `shown` bytes.
     #[wasm_bindgen]
-    pub fn profile_fetch(column: String) {
+    pub fn profile_fetch(column: String, ask: f64, shown: f64) {
+        let pressed = named(ask, shown);
         send(on_workbench(move |workbench, _, cx| {
-            workbench.profile_allow(&column, cx)
+            workbench.profile_allow(&column, pressed, cx)
         }));
     }
 
-    /// The readout's press on a summary asked before it
-    /// fetches of a remote file ("Read 116 MB", at the status bar's end).
+    /// The readout's press on a summary asked before it fetches of a
+    /// remote file ("Read 116 MB", at the status bar's end), on ask `ask`
+    /// drawn with `shown` bytes.
     #[wasm_bindgen]
-    pub fn summary_fetch() {
+    pub fn summary_fetch(ask: f64, shown: f64) {
+        let pressed = named(ask, shown);
         send(on_workbench(move |workbench, _, cx| {
-            workbench.summary_allow(cx)
+            workbench.summary_allow(pressed, cx)
         }));
     }
 
     /// A task's own press in the task list, asked before it fetches of a
-    /// remote file ("Read about 74 MB"): it takes its turn.
+    /// remote file ("Read about 74 MB"), on ask `ask` drawn with `shown`
+    /// bytes: it takes its turn.
     #[wasm_bindgen]
-    pub fn task_allow(id: u32) {
+    pub fn task_allow(id: u32, ask: f64, shown: f64) {
+        let pressed = named(ask, shown);
         send(on_workbench(move |workbench, _, cx| {
-            workbench.allow_task(id, cx)
+            workbench.task_pressed(id, pressed, cx)
         }));
     }
 

@@ -1,26 +1,32 @@
 /**
- * The ask in the table's place (the design canvas's URL 16 to 19): a remote
- * file's filtered view whose next page would fetch past 32 MB, its rows far
- * apart in the file, holds that page until a press
+ * The ask in the table's place (the design canvas's URL 16 to 19, 21, and
+ * 22): a remote file's view whose next page would fetch past 32 MB (a
+ * filter's rows far apart in the file, or an unfiltered view's large row
+ * groups) holds that page until a press
  * (`crate/src/table/ask.rs`; `docs/DECISIONS.md`, "Scope", 2026-12-11 and
  * 2026-12-12). It sits where the rows not read would be, under the header
  * or under the rows read, so nothing on screen moves; its words and its
  * place are the app's (the frame's `rowsAsk`). "This screen" and "Scroll
  * freely" each allow an amount and fetch nothing by themselves: the pages
- * are read as the table asks for them. Its words are said once by the live
- * region as it shows, and again as it's asked again past an allowance;
- * focus stays with the table. At a phone its presses stack.
+ * are read as the table asks for them. Where the view's rows can't be placed
+ * in the file (a count that failed), "Scroll freely" is its one press (URL
+ * 21). Each press names its ask and its button's bytes, and one drawn in
+ * another's place takes no press for a moment (`hold.ts`). Its words are
+ * said once by the live region as it shows, and again as it's asked again
+ * past an allowance; focus stays with the table. At a phone its presses
+ * stack.
  */
 
 import { useEffect, useState } from 'react';
 import { allowRows, canvasKeys } from './core.ts';
+import { usePressable } from './hold.ts';
 import { Icon } from './icons.tsx';
-import type { FrameState } from './state.ts';
+import type { FrameState, RowsAsk as Ask } from './state.ts';
 
 /** A press allows, and the ask goes with the focus on it: the table
  *  takes the keys back. */
-const allow = (view: boolean) => {
-  allowRows(view);
+const allow = (ask: Ask, view: boolean) => {
+  allowRows(ask.ask, view ? ask.viewBytes : ask.screenBytes, view);
   canvasKeys()?.focus({ preventScroll: true });
 };
 
@@ -34,6 +40,10 @@ export function RowsAsk({ state }: { state: FrameState }) {
   const kind = ask ? ask.line.split('.')[0] : null;
   const [said, setSaid] = useState('');
   useEffect(() => setSaid(kind && ask ? ask.line : ''), [kind]);
+  const pressable = usePressable(ask?.ask ?? null);
+  const press = (view: boolean) => () => {
+    if (ask && pressable) allow(ask, view);
+  };
   return (
     <>
       <span role="status" data-rows-ask-said="" className="sr-only">
@@ -59,10 +69,12 @@ export function RowsAsk({ state }: { state: FrameState }) {
               </span>
             </div>
             <div className="flex gap-2 pl-6 max-sm:flex-col max-sm:pl-0">
-              <button type="button" data-rows-allow="screen" onClick={() => allow(false)} className={PRESS}>
-                {ask.screen}
-              </button>
-              <button type="button" data-rows-allow="view" onClick={() => allow(true)} className={PRESS}>
+              {ask.screen !== null && (
+                <button type="button" data-rows-allow="screen" aria-disabled={pressable ? undefined : true} onClick={press(false)} className={PRESS}>
+                  {ask.screen}
+                </button>
+              )}
+              <button type="button" data-rows-allow="view" aria-disabled={pressable ? undefined : true} onClick={press(true)} className={PRESS}>
                 {ask.view}
               </button>
             </div>

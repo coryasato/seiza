@@ -234,6 +234,9 @@ pub struct Asked {
     /// every page reads the whole figure and "This screen" allows no less
     /// than "Scroll freely" (URL 21).
     pub placed: bool,
+    /// The view is filtered: its rows far apart in the file (URL 16), not
+    /// a file's large row groups (URL 22).
+    pub filtered: bool,
 }
 
 enum Counting {
@@ -656,6 +659,7 @@ impl<K: Copy + PartialEq> Asking<K> {
             rest_rows,
             first_row,
             placed,
+            filtered: self.filter.is_some(),
         })
     }
 }

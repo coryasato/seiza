@@ -495,9 +495,9 @@ struct Notice {
     /// same refusal again after it was dismissed
     /// (`crate::frame::NoticeView::id`).
     id: u32,
-    /// A remote file's step asked before it fetches (`About::Fetch`): its
-    /// press, "Read 318 MB".
-    fetch: Option<String>,
+    /// A remote file's step asked before it fetches (`About::Fetch`): the
+    /// ask, its press "Read 318 MB".
+    fetch: Option<crate::task::Asks>,
 }
 
 impl Notice {
@@ -525,7 +525,7 @@ impl Notice {
     #[cfg(target_family = "wasm")]
     fn fetch(asks: &crate::task::Asks) -> Self {
         Self {
-            fetch: Some(asks.button.clone()),
+            fetch: Some(asks.clone()),
             ..Self::new(asks.line.clone().into(), false, About::Fetch)
         }
     }
@@ -559,13 +559,14 @@ impl Notice {
             } else if self.about == About::StopExport {
                 Some(STOP_EXPORT.into())
             } else if let Some(fetch) = &self.fetch {
-                Some(fetch.clone())
+                Some(fetch.button.clone())
             } else if self.about == About::Unanswered {
                 Some(crate::remote::TRY_NOW.into())
             } else {
                 full.then(|| "What it holds".into())
             },
             fetch: self.fetch.is_some(),
+            asked: self.fetch.as_ref().map(crate::task::Asks::named),
             try_now: self.about == About::Unanswered,
             trying: false,
         }
@@ -1217,10 +1218,17 @@ impl Workbench {
         fragment: &str,
         at: f64,
         noted: bool,
+        footer: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match crate::remote::Address::from_fragment(fragment) {
+        let address = crate::remote::Address::from_fragment(fragment);
+        // The tab's note: the footer this tab allowed for the address
+        // asks nothing again at its reload (URL 20).
+        if let (Some(address), Some(bytes)) = (&address, footer) {
+            self.consent.borrow_mut().restore(&address.href(), bytes);
+        }
+        match address {
             // On the page in its remote state, a link's address waits for
             // one press, unless this tab opened it before.
             Some(address) if crate::remote::served_remote() && !noted => {
@@ -2641,7 +2649,10 @@ impl Workbench {
             return;
         }
         if let Some((page, at)) = rows.loaded(row) {
-            let _ = answer.send(Some(crate::row::read(view, &*page, at, row, most)));
+            let values = crate::row::read(view, &*page, at, row, most);
+            // A row read held before it is no longer wanted.
+            table.update(cx, |table, cx| table.delegate_mut().let_go_row(cx));
+            let _ = answer.send(Some(values));
             return;
         }
         // Asked of the ledger as the table's pages are.
@@ -2667,6 +2678,15 @@ impl Workbench {
             let _ = answer.send(values);
         })
         .detach();
+    }
+
+    /// The Row tab's read no longer wanted (its row left, or the tab
+    /// closed): one still held for the press lets go, unread.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn let_go_row(&mut self, cx: &mut Context<Self>) {
+        if let Load::Open { table, .. } = &self.load {
+            table.update(cx, |table, cx| table.delegate_mut().let_go_row(cx));
+        }
     }
 
     /// The open file's own columns (All rows' view's, shown or parked):
@@ -3321,8 +3341,9 @@ impl Workbench {
                 }),
                 credit: summary.credit.clone(),
                 #[cfg(target_family = "wasm")]
-                remote: self.remote.as_ref().map(|remote| {
-                    crate::frame::RemoteView::of(
+                remote: self.remote.as_ref().map(|remote| crate::frame::RemoteView {
+                    footer: self.consent.borrow().opened(&remote.address.href()),
+                    ..crate::frame::RemoteView::of(
                         &remote.address,
                         self.read_counter
                             .as_ref()

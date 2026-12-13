@@ -148,11 +148,12 @@ export function TaskLine({ task, big = false, progress, stoppable = task.stoppab
   );
   // A task asking before it fetches of a remote file: its press here too,
   // beside the notice's, so it's never left with none.
-  const allow = task.asks && (
+  const asked = task.asked;
+  const allow = task.asks && asked && (
     <button
       type="button"
       data-task-allow={task.id}
-      onClick={() => taskAllow(task.id)}
+      onClick={() => taskAllow(task.id, asked)}
       className={`shrink-0 cursor-pointer border outline-none focus-visible:shadow-[0_0_0_1px_var(--accent)] ${
         big
           ? 'h-[30px] rounded-md border-accent bg-surface px-3 text-[13px] text-foreground hover:bg-surface-active'

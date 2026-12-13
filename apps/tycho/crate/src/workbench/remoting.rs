@@ -397,8 +397,23 @@ impl Workbench {
                 About::StopExport | About::Down | About::Recovered
             )
         });
+        // What the notice draws now, if it's a fetch's: an ask of the same
+        // asker under a new id (asked again at its turn, or after DuckDB's
+        // stop) is said again, or its press would name the old one.
+        let said = self
+            .notice
+            .as_ref()
+            .filter(|notice| notice.about == About::Fetch)
+            .and_then(|notice| notice.fetch.as_ref());
         match now {
-            Some((asked, asks)) if !held_by && self.fetching.asked != Some(asked) => {
+            Some((asked, asks))
+                if !held_by
+                    && crate::task::notice_says(
+                        said,
+                        &asks,
+                        self.fetching.asked != Some(asked),
+                    ) =>
+            {
                 self.fetching.asked = Some(asked);
                 self.notice = Some(Notice::fetch(&asks));
                 cx.notify();
@@ -414,10 +429,26 @@ impl Workbench {
         }
     }
 
-    /// The notice's answer (`App.fetch_answer`): its press answers the
-    /// ledger's ask and runs what it asked for, its × stops it (a task as
-    /// its own Stop does) or lets the question go.
-    pub(crate) fn fetch_answer(&mut self, read: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// The notice's answer (`App.fetch_answer`) to the ask `pressed`
+    /// names: its press answers the ledger's ask and runs what it asked
+    /// for, its × stops it (a task as its own Stop does) or lets the
+    /// question go. A press on an ask the notice no longer draws (a double
+    /// press, a notice that changed under the pointer) changes nothing.
+    pub(crate) fn fetch_answer(
+        &mut self,
+        pressed: crate::task::AskRef,
+        read: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drawn = match self.fetching.asked {
+            Some(Asked::Question) => self.fetching.question.as_ref().map(|held| &held.asks),
+            Some(Asked::Task(id)) => self.tasks.get(id).and_then(|task| task.asks.as_ref()),
+            None => None,
+        };
+        if !drawn.is_some_and(|asks| asks.answered_by(pressed)) {
+            return;
+        }
         let asked = self.fetching.asked.take();
         self.notice.take_if(|notice| notice.about == About::Fetch);
         match asked {
@@ -485,6 +516,21 @@ impl Workbench {
         self.publish_views();
         self.sync_fetch(cx);
         cx.notify();
+    }
+
+    /// Task `id`'s own press in the task list (`App.task_allow`), naming
+    /// the ask its row drew: a press on an ask the task no longer has
+    /// changes nothing.
+    pub(crate) fn task_pressed(
+        &mut self,
+        id: TaskId,
+        pressed: crate::task::AskRef,
+        cx: &mut Context<Self>,
+    ) {
+        let drawn = self.tasks.get(id).and_then(|task| task.asks.as_ref());
+        if drawn.is_some_and(|asks| asks.answered_by(pressed)) {
+            self.allow_task(id, cx);
+        }
     }
 
     /// A held question is dropped: the next command was run.
@@ -557,14 +603,25 @@ impl Workbench {
     }
 
     /// A profile's stage asked before it fetched, allowed (the panel's
-    /// press, `App.profile_fetch`): the ledger's ask the column's entry
-    /// draws answered, and the stage asked again, and read where granted,
-    /// at the next sync.
-    pub(crate) fn profile_allow(&mut self, column: &str, cx: &mut Context<Self>) {
+    /// press, `App.profile_fetch`, naming the ask it drew): the ledger's
+    /// ask the column's entry draws answered, and the stage asked again,
+    /// and read where granted, at the next sync. A press on an ask the
+    /// entry no longer draws changes nothing.
+    pub(crate) fn profile_allow(
+        &mut self,
+        column: &str,
+        pressed: crate::task::AskRef,
+        cx: &mut Context<Self>,
+    ) {
         // The ask the panel draws: its id and its bytes. Its stage asks
         // again at the next sync, and the ledger decides: an ask gone
         // since (DuckDB's stop) asks anew.
-        let Some(asks) = self.profiling.asks_of(column).cloned() else {
+        let Some(asks) = self
+            .profiling
+            .asks_of(column)
+            .filter(|asks| asks.answered_by(pressed))
+            .cloned()
+        else {
             return;
         };
         self.consent
@@ -651,18 +708,19 @@ impl Workbench {
         self.request(step, bytes, asks)
     }
 
-    /// The readout's press on the shown view's summary,
-    /// asked before it fetched (`App.summary_fetch`): the ledger's ask the
-    /// readout draws answered, and its read asked again, sent where
-    /// granted.
-    pub(crate) fn summary_allow(&mut self, cx: &mut Context<Self>) {
+    /// The readout's press on the shown view's summary, asked before it
+    /// fetched (`App.summary_fetch`, naming the ask it drew): the ledger's
+    /// ask the readout draws answered, and its read asked again, sent
+    /// where granted. A press on an ask the readout no longer draws (a new
+    /// selection's) changes nothing.
+    pub(crate) fn summary_allow(&mut self, pressed: crate::task::AskRef, cx: &mut Context<Self>) {
         let Some(current) = self.views().map(crate::views::Views::current) else {
             return;
         };
         // The ask the readout draws: its id and its bytes. Its read asks
         // again, and the ledger decides: an ask gone since asks anew.
         let asks = self.view_readout_asks(current);
-        let Some(asks) = asks else {
+        let Some(asks) = asks.filter(|asks| asks.answered_by(pressed)) else {
             return;
         };
         self.consent
@@ -897,31 +955,38 @@ impl Workbench {
         let gap = if above > 0 { 16.0 } else { 40.0 };
         let top = row * (1 + above) as f32;
         Some(crate::frame::RowsAskView {
+            ask: asked.id.0,
             line: words.line,
             screen: words.screen,
+            screen_bytes: asked.screen,
+            view_bytes: asked.rest,
             view: words.view,
             top,
             at: top + gap,
         })
     }
 
-    /// A press in the ask in the table's place: the ledger's ask of the
-    /// shown table's pages answered ("This screen": the held pages'
-    /// groups; "Scroll freely": every group of the view), and the held
-    /// pages it allows read.
-    pub fn allow_rows(&mut self, view: bool, cx: &mut Context<Self>) {
+    /// A press in the ask in the table's place, naming the ask it drew
+    /// and the figure on its button: the ledger's ask of the shown table's
+    /// pages answered ("This screen": the held pages' groups; "Scroll
+    /// freely": every group of the view), and the held pages it allows
+    /// read. A press on an ask that's gone, or another table's, or whose
+    /// figure changed under the pointer, changes nothing.
+    pub fn allow_rows(&mut self, pressed: crate::task::AskRef, view: bool, cx: &mut Context<Self>) {
         let Load::Open { table, .. } = &self.load else {
             return;
         };
         let Some(asked) = table.read(cx).delegate().asked() else {
             return;
         };
-        let (press, shown) = if view {
-            (Press::View, asked.rest)
-        } else {
-            (Press::Screen, asked.screen)
-        };
-        let answered = self.consent.borrow_mut().answer(asked.id, shown, press);
+        if asked.id != AskId(pressed.ask) {
+            return;
+        }
+        let press = if view { Press::View } else { Press::Screen };
+        let answered = self
+            .consent
+            .borrow_mut()
+            .answer(asked.id, pressed.bytes, press);
         if answered.is_some() {
             self.consent_changed(cx);
         }

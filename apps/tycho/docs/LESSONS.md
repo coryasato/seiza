@@ -1454,3 +1454,14 @@ Results: no results note (Tycho records no measurements); the evidence is D1's i
 - **An open that waits for a press needs its gate inside the open, not around it.** `dataset::open` drops the file's name on any failure after it's registered; a gate passed in keeps that one place, so "Not now", Cancel, and a reopen that won't ask all leave nothing registered.
 
 Results: no results note (Tycho records no measurements); the evidence is E1's in `PLAN.md`, the raw runs in `perf/results/raw/`.
+
+## M29 part F: the page's presses carry their ask (2026-12-12)
+
+- **A field typed on both sides can still reach no page.** E1 put the footer's ask in `FrameView` and `FrameState`, and the native tests and the type-check passed, but `frame.rs` publishes the frame field by field and never named it: the box had nothing to draw. A new frame field is three edits (the struct, the publish list, the state type), and only the page shows the third is missing.
+- **A double press passes through an empty place.** The first press takes its ask away before the next is drawn, so a hold that only watches one ask replacing another misses it. The hold counts an ask drawn within 400 ms of one leaving as drawn in its place.
+- **A figure in bytes crosses to the page as a float and back.** The asks' bytes are `u64`, the page's numbers doubles; every figure is a file's size or less, exact under 2^53, and the one past it (`u64::MAX`, a question with no figure) comes back as itself, since a float past `u64`'s range casts to its maximum. The press's bytes compare equal because both ends round the same way.
+
+- **Naming the ask made a stale notice a dead one.** Before, the notice's press answered whatever asked; once it named its ask, a notice drawn once per asker kept naming an ask the ledger had replaced, and its button did nothing. Whatever a press names has to be redrawn whenever that name changes, not only when the thing behind it does.
+- **A place that takes another's content takes its presses too.** The hold watched one ask replacing another, but the footer's box replaces the first screen's list, and a fetch's notice a refusal's notice: the visitor's next Enter or click was meant for what was there. The hold is keyed on whatever was drawn in the place, not on asks alone.
+
+Results: no results note (Tycho records no measurements); the evidence is F1's in `PLAN.md`.

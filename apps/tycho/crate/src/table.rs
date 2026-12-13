@@ -798,14 +798,7 @@ impl<R: Runner> Rows<R> {
         // A request of its own, never one the table's pages use; the row
         // view reads one row at a time, so the last one, if still held,
         // lets go and is never read.
-        if self.reading > 0 {
-            let last = Asker::Row(self.reading);
-            if self.asking.borrow_mut().cancel(last)
-                && let Some(listener) = self.on_asking.clone()
-            {
-                cx.defer(move |cx| listener(cx));
-            }
-        }
+        self.let_go_row(cx);
         self.reading += 1;
         let request = Asker::Row(self.reading);
         self.asking.borrow_mut().enter(request);
@@ -824,6 +817,22 @@ impl<R: Runner> Rows<R> {
             }
             read.await
         })
+    }
+
+    /// The row view's last read ([`Rows::read`]), if still held for the
+    /// press, lets go and is never read: its row is no longer wanted (the
+    /// next row is one the table holds, or the Row tab closed). The ask
+    /// in the table's place no longer counts it.
+    pub fn let_go_row(&mut self, cx: &mut App) {
+        if self.reading == 0 {
+            return;
+        }
+        let last = Asker::Row(self.reading);
+        if self.asking.borrow_mut().cancel(last)
+            && let Some(listener) = self.on_asking.clone()
+        {
+            cx.defer(move |cx| listener(cx));
+        }
     }
 
     /// What a page of the view reads of the file now, where it's a remote
@@ -2208,6 +2217,23 @@ mod tests {
         assert_eq!(pages, Some(300_000_100));
         // The table's own first page is held too, with no footer read.
         assert_eq!(held, 2);
+        // The row no longer wanted (the Row tab closed, or the next row is
+        // one the table holds): let go, never read, the ask holding the
+        // table's own page alone.
+        bench
+            .table
+            .update(cx, |table, cx| table.delegate_mut().let_go_row(cx));
+        cx.run_until_parked();
+        assert_eq!(*second.borrow(), Some(Err(super::PageError::Cancelled)));
+        assert_eq!(named(&bench), before);
+        let held = bench
+            .ledger
+            .borrow()
+            .asking()
+            .iter()
+            .map(|ask| ask.pages().count())
+            .sum::<usize>();
+        assert_eq!(held, 1);
     }
 
     /// A remote file's filtered page that would fetch past the line waits

@@ -16,7 +16,7 @@
 import { Autocomplete } from '@base-ui/react/autocomplete';
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import sample from 'virtual:tycho-sample';
-import { AskPanel } from './ask.tsx';
+import { AskPanel, FooterAskPanel } from './ask.tsx';
 import { appNow, boxHydrated, closeBar, dismissAsk, focusTable, getOpenAsked, isBarOpen, modKey, openBar, setFirstAsk, subscribeBar, subscribeBarSeed, subscribeOpenAsked, takeBarSeed } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { TopValues } from './log.tsx';
@@ -439,6 +439,8 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
   };
 
   const asking = place === 'first' && state.ask !== null && state.file === null;
+  // An open waiting on its footer's ask (URL 20) takes the rows' place too.
+  const footer = place === 'first' && state.footer !== null && state.file === null ? state.footer : null;
   // A link's address shows in the box, as if pasted (URL 6).
   const linked = asking && (state.ask!.kind === 'link' || state.ask!.kind === 'open') ? state.ask!.shown : null;
   const wasLinked = useRef<string | null>(null);
@@ -551,7 +553,8 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
       {/* The first box's answer is the first screen's line, above it
           (Start 3's place); the ask takes the rows' place (URL 1, 14). */}
       {asking && <AskPanel ask={state.ask!} foot back={() => input.current?.focus({ preventScroll: true })} />}
-      <Autocomplete.List hidden={asking} className={place === 'first' ? 'flex flex-col gap-0.5 p-1.5' : 'max-h-[min(55dvh,360px)] overflow-y-auto px-1.5 pt-1 pb-1.5 empty:hidden max-sm:max-h-none max-sm:px-0'}>
+      {footer && !asking && <FooterAskPanel ask={footer} back={() => input.current?.focus({ preventScroll: true })} />}
+      <Autocomplete.List hidden={asking || footer !== null} className={place === 'first' ? 'flex flex-col gap-0.5 p-1.5' : 'max-h-[min(55dvh,360px)] overflow-y-auto px-1.5 pt-1 pb-1.5 empty:hidden max-sm:max-h-none max-sm:px-0'}>
         {(group: Group) => (
           <Autocomplete.Group key={group.value} items={group.items}>
             {place === 'bar' && <Autocomplete.GroupLabel className="px-2.5 pt-2 pb-1 text-[11px] text-foreground-subtle max-sm:px-3">{group.value}</Autocomplete.GroupLabel>}

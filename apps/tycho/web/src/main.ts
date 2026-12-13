@@ -64,6 +64,7 @@ import init, {
   read_whole,
   engine_stopped,
   row,
+  row_let_go,
   row_text,
   group_rows,
   select,
@@ -193,6 +194,7 @@ const hydrate = () => {
     cancel_question,
     // Typed by the crate (`row::RowValues`).
     row: (index) => row(index) as Promise<RowValues | null>,
+    row_let_go,
     fit,
     set_shade,
     copy,

@@ -1022,13 +1022,14 @@ fn the_ask_in_the_tables_place_says_the_screen_and_the_rest() {
         rest_rows: 3_726,
         first_row: 0,
         placed: true,
+        filtered: true,
     };
     let said = rows_ask(&first, 3_726, "huggingface.co");
     assert_eq!(
         said.line,
         "These rows are far apart in the file. This screen reads about 73 MB; all 3,726 rows about 964 MB from huggingface.co."
     );
-    assert_eq!(said.screen, "This screen (about 73 MB)");
+    assert_eq!(said.screen.as_deref(), Some("This screen (about 73 MB)"));
     assert_eq!(said.view, "Scroll freely (up to about 964 MB)");
     // Asked again: the rows not yet allowed, not the view's.
     let again = Asked {
@@ -1039,9 +1040,54 @@ fn the_ask_in_the_tables_place_says_the_screen_and_the_rest() {
         rest_rows: 2_140,
         first_row: 512,
         placed: true,
+        filtered: true,
     };
     assert_eq!(
         rows_ask(&again, 3_726, "huggingface.co").line,
         "The rows below are past what you allowed. The next screen reads about 38 MB; the rest of the 2,140 rows about 311 MB from huggingface.co."
     );
+}
+
+#[test]
+fn an_unfiltered_views_ask_says_its_row_groups_are_large() {
+    use crate::table::ask::Asked;
+    let asked = Asked {
+        id: crate::consent::AskId(1),
+        again: false,
+        screen: 47_000_000,
+        rest: 412_000_000,
+        rest_rows: 1_204_566,
+        first_row: 0,
+        placed: true,
+        filtered: false,
+    };
+    let said = rows_ask(&asked, 1_204_566, "huggingface.co");
+    assert_eq!(
+        said.line,
+        "This file's row groups are large. The next screen reads about 47 MB; all 1,204,566 rows about 412 MB from huggingface.co."
+    );
+    assert_eq!(said.screen.as_deref(), Some("This screen (about 47 MB)"));
+    assert_eq!(said.view, "Scroll freely (up to about 412 MB)");
+}
+
+#[test]
+fn a_view_whose_rows_cant_be_placed_asks_with_one_press() {
+    use crate::table::ask::Asked;
+    let asked = Asked {
+        id: crate::consent::AskId(1),
+        again: false,
+        screen: 412_000_000,
+        rest: 412_000_000,
+        rest_rows: 3_726,
+        first_row: 0,
+        placed: false,
+        filtered: true,
+    };
+    let said = rows_ask(&asked, 3_726, "huggingface.co");
+    assert_eq!(
+        said.line,
+        "Tycho couldn't work out where these 3,726 rows lie in the file, so it can't tell what a screen reads. Reading them may read the whole file: up to 412 MB from huggingface.co."
+    );
+    assert_eq!(said.screen, None);
+    assert_eq!(said.view, "Scroll freely (up to 412 MB)");
 }
