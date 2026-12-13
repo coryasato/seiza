@@ -48,6 +48,17 @@
 // columns to summarize: `x`, a DOUBLE, and `n`, a BIGINT, both from `hash`.
 // Built from nothing: the same bytes from the same DuckDB.
 //
+// Large footers: footer-600x1000.parquet and footer-1000x2400.parquet,
+// generated: 600 INTEGER columns in 1,000 row groups and 1,000 in 2,400, of
+// 2,048 rows each (the least DuckDB's writer keeps to a group), every value
+// its column's number, so the data is small and the footer is most of the
+// file: about 45 MB and 182 MB of footer, a row of `fetch::layout_sql` per
+// column chunk (600,000 and 2.4 million). The first is past the 32 MB line,
+// so a URL's open asks before it reads the footer; the two together measure
+// what a footer costs the tab, for the ceiling behind the ask
+// (`remote::FOOTER_CEILING`, `perf/remote-cost.ts`'s `open` pass). Built from
+// nothing: the same bytes from the same DuckDB, in about 10 and 45 s.
+//
 // Each file's rows, bytes, row groups, and SHA-256 go into MANIFEST.json,
 // the fixture's under `fixtures/`, the rest under `drop/`.
 //
@@ -55,7 +66,7 @@
 // (the CSV files build the fixture first when it's missing)
 
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -317,6 +328,39 @@ if (wanted(GROUPINGS)) {
     writer: `${writer}, ZSTD, ROW_GROUP_SIZE 122880`,
   };
   console.log(`${GROUPINGS}: ${(statSync(path).size / 2 ** 20).toFixed(1)} MiB, ${meta[0]} rows, ${meta[1]} row groups (${((performance.now() - started) / 1000).toFixed(1)} s)`);
+}
+/** Name → (columns, row groups) of a file whose footer is most of it. */
+const FOOTERS: Record<string, [number, number]> = {
+  'drop/footer-600x1000.parquet': [600, 1_000],
+  'drop/footer-1000x2400.parquet': [1_000, 2_400],
+};
+for (const [name, [columns, groups]] of Object.entries(FOOTERS)) {
+  if (!wanted(name)) continue;
+  const path = join(dataDir, name);
+  const started = performance.now();
+  const rowsPerGroup = 2_048;
+  const select = Array.from({ length: columns }, (_, k) => `${k}::INTEGER AS c${k}`).join(', ');
+  // One thread, in order: each row group exactly its 2,048 rows.
+  await conn.run('SET threads = 1');
+  await conn.run(`COPY (SELECT ${select} FROM range(${groups * rowsPerGroup})) TO '${sql(path)}' (FORMAT parquet, ROW_GROUP_SIZE ${rowsPerGroup})`);
+  await conn.run('RESET threads');
+  const meta = (await conn.runAndReadAll(`SELECT num_rows, num_row_groups FROM parquet_file_metadata('${sql(path)}')`)).getRows()[0]!;
+  if (Number(meta[1]) !== groups) throw new Error(`${name}: ${meta[1]} row groups, not ${groups}`);
+  const bytes = statSync(path).size;
+  const fd = openSync(path, 'r');
+  const tail = Buffer.alloc(8);
+  readSync(fd, tail, 0, 8, bytes - 8);
+  closeSync(fd);
+  const footer = tail.readUInt32LE(0);
+  manifest[name] = {
+    rows: Number(meta[0]),
+    bytes,
+    sha256: await sha256(path),
+    source: `drop_files.ts: ${columns} INTEGER columns, each value its column's number, a footer of ${footer} bytes`,
+    rowGroups: groups,
+    writer: `${writer}, ROW_GROUP_SIZE ${rowsPerGroup}, one thread`,
+  };
+  console.log(`${name}: ${(bytes / 1e6).toFixed(1)} MB, footer ${(footer / 1e6).toFixed(1)} MB, ${meta[0]} rows, ${groups} row groups (${((performance.now() - started) / 1000).toFixed(1)} s)`);
 }
 conn.closeSync();
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);

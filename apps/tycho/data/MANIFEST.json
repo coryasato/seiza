@@ -308,5 +308,21 @@
     "bytes": 353,
     "sha256": "15563477186d335b1df172a05511f805a39b89a885a88b57f5afde19d06eff9c",
     "source": "written by hand: a ZIP code and a serial among numbers: what the sniffer keeps as text"
+  },
+  "drop/footer-600x1000.parquet": {
+    "rows": 2048000,
+    "bytes": 103076469,
+    "sha256": "90ea15277f3f8c39ac6a71770c8e280f9e8a1902aa1d0be2a3f42e0eb352ce90",
+    "source": "drop_files.ts: 600 INTEGER columns, each value its column's number, a footer of 44876457 bytes",
+    "rowGroups": 1000,
+    "writer": "DuckDB v1.4.5, ROW_GROUP_SIZE 2048, one thread"
+  },
+  "drop/footer-1000x2400.parquet": {
+    "rows": 4915200,
+    "bytes": 414654578,
+    "sha256": "ceb896b839fdaa4757f49d2fa4fa814916b62554b30a9d4d2af08f8ccee631ca",
+    "source": "drop_files.ts: 1000 INTEGER columns, each value its column's number, a footer of 181854566 bytes",
+    "rowGroups": 2400,
+    "writer": "DuckDB v1.4.5, ROW_GROUP_SIZE 2048, one thread"
   }
 }

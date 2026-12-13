@@ -74,6 +74,19 @@ export interface AskState {
   fragment: string;
 }
 
+/** A file's footer past the line, asked before the open reads it
+ *  (`crate/src/frame.rs`, `FooterAskView`; URL 20): the ledger's ask by
+ *  its id, and the bytes it shows. */
+export interface FooterAskState {
+  ask: number;
+  bytes: number;
+  title: string;
+  detail: string;
+  allow: string;
+  notNow: string;
+  foot: string;
+}
+
 /** A file from a URL refused, as the first screen's alert draws it (URL 12
  *  and 15). */
 export interface RefusedState {
@@ -534,6 +547,9 @@ export interface FrameState {
   busy: 'file' | 'sample' | 'url' | null;
   /** The strict page's ask; null otherwise. */
   ask: AskState | null;
+  /** The first screen's box while an open waits on its footer's ask (URL
+   *  20); its presses go to `App.footer_answer` with `ask` and `bytes`. */
+  footer: FooterAskState | null;
   /** What a screen reader hears of a file from a URL as it opens, and
    *  once it's open. */
   opening: string | null;
@@ -854,6 +870,7 @@ export const INITIAL: FrameState = {
   file: null,
   busy: null,
   ask: null,
+  footer: null,
   opening: null,
   refused: null,
   message: null,

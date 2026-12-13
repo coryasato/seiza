@@ -73,6 +73,18 @@ pub fn ramp(bytes: u64) -> u64 {
     fetched.saturating_add((bytes - fetched).div_ceil(WINDOW).saturating_mul(WINDOW))
 }
 
+/// What the open fetches of a footer of `length` bytes, as its last 8
+/// bytes claim it (`crate::remote::footer_length`), before any figure of
+/// the file's rows exists: the file's last block (at most the read-ahead's
+/// first step), then the footer read through to the file's end, where the
+/// read-ahead's steps stop. Measured on a 44.88 MB footer
+/// (`perf/remote-cost.ts --files footer --only open`): 4,725 bytes, then
+/// the footer and its 8 bytes; 44.97 MB in all with the probe's and the
+/// first page's.
+pub fn footer(length: u64) -> u64 {
+    length.saturating_add(8).saturating_add(STEPS[0])
+}
+
 /// The footer of Parquet file `name`, a row a column chunk in file order:
 /// its row group, the group's rows, its path, where it starts, and its
 /// compressed bytes. Read by [`Layout::read`]; the footer is held by

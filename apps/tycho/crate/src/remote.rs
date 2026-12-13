@@ -672,16 +672,27 @@ pub enum Refused {
     Spreadsheet,
     Empty,
     NotParquet,
+    /// Its last bytes claim a footer that can't fit in the file.
+    BadFooter,
+    /// Its footer, of these bytes, is past [`FOOTER_CEILING`].
+    FooterTooLarge(u64),
 }
 
 /// What a remote file's first and last bytes (the engine's `RemoteFacts`)
-/// and its name say it is: Ok for a Parquet file, else why it's refused,
-/// in the words a dropped file of the kind gets.
-pub fn told(name: &str, size: u64, head: &[u8], tail: &[u8]) -> Result<(), Refused> {
-    let head = &head[..head.len().min(4)];
-    let tail = &tail[tail.len().saturating_sub(4)..];
-    match kind_of(name, "", size, head, tail) {
-        Kind::Parquet => Ok(()),
+/// and its name say it is: for a Parquet file, its footer's length as its
+/// last 8 bytes claim it ([`footer_length`]), else why it's refused, in the
+/// words a dropped file of the kind gets. A footer that can't fit in the
+/// file, or past [`FOOTER_CEILING`], is refused before anything of it is
+/// fetched (`docs/DECISIONS.md`, "Scope", 2026-12-12, "A footer past 32
+/// MB asks…").
+pub fn told(name: &str, size: u64, head: &[u8], tail: &[u8]) -> Result<u64, Refused> {
+    let marker = &tail[tail.len().saturating_sub(4)..];
+    match kind_of(name, "", size, &head[..head.len().min(4)], marker) {
+        Kind::Parquet => match footer_length(size, tail) {
+            None => Err(Refused::BadFooter),
+            Some(length) if length > FOOTER_CEILING => Err(Refused::FooterTooLarge(length)),
+            Some(length) => Ok(length),
+        },
         Kind::EncryptedParquet => Err(Refused::Encrypted),
         Kind::Csv | Kind::CompressedCsv | Kind::Utf16Csv | Kind::Utf32Csv => Err(Refused::Csv),
         Kind::Spreadsheet => Err(Refused::Spreadsheet),
@@ -689,6 +700,24 @@ pub fn told(name: &str, size: u64, head: &[u8], tail: &[u8]) -> Result<(), Refus
         Kind::Other => Err(Refused::NotParquet),
     }
 }
+
+/// The footer's length a Parquet file's last 8 bytes claim (a 4-byte
+/// little-endian length, then `PAR1`): the host's word, so none where it
+/// can't fit between the file's leading `PAR1` and those 8 bytes, or is
+/// nothing at all.
+pub fn footer_length(size: u64, tail: &[u8]) -> Option<u64> {
+    let at = tail.len().checked_sub(8)?;
+    let length = u64::from(u32::from_le_bytes(tail[at..at + 4].try_into().ok()?));
+    (length > 0 && length.saturating_add(12) <= size).then_some(length)
+}
+
+/// The largest footer Tycho reads, past which the open is refused whatever
+/// is allowed: what DuckDB's worker can hold of it beside its budget for
+/// work. A footer costs the worker's heap about 16 times its bytes (its
+/// parse, then the layout's row a column chunk), measured on the test
+/// files' 44.9 and 181.9 MB footers (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-12, "The footer's ceiling is 128 MB…").
+pub const FOOTER_CEILING: u64 = 128_000_000;
 
 /// The way on, where a file can be dropped and where it is chosen (a
 /// phone's page takes no drop).
@@ -791,6 +820,17 @@ pub fn refusal(why: Refused, host: &str, name: &str, phone: bool) -> Line {
                 "Its ends hold no Parquet marker (PAR1), and Tycho opens Parquet files from a URL. {way}"
             ),
         ),
+        Refused::BadFooter => line(
+            format!("{name} isn't a Parquet file Tycho can read"),
+            "Its last bytes give its footer a length the file can't hold: it may be cut short or damaged. Check the address, then paste it again.".into(),
+        ),
+        Refused::FooterTooLarge(length) => line(
+            format!("{name}'s footer is too large to read here"),
+            format!(
+                "Its footer alone is {}, more than a browser tab can hold once it's read. Open it with a tool on your computer.",
+                mb(length)
+            ),
+        ),
     }
 }
 
@@ -831,6 +871,29 @@ pub const ASK_TITLE: &str = "Let this page read files from other sites?";
 /// Its buttons.
 pub const ALLOW: &str = "Allow, and open the file";
 pub const NOT_NOW: &str = "Not now";
+/// The first screen's box when a file's footer is past [`ASK_ABOVE`]
+/// (URL 20): asked before the open reads it, `bytes` what reading it
+/// fetches (`crate::fetch::footer`).
+pub struct FooterAsk {
+    pub title: &'static str,
+    pub detail: String,
+    pub allow: String,
+    pub foot: String,
+}
+
+/// [`FooterAsk`]'s words for `name` from `host`.
+pub fn footer_ask(name: &str, bytes: u64, host: &str) -> FooterAsk {
+    let size = mb(bytes);
+    FooterAsk {
+        title: "This file's footer is large",
+        detail: format!(
+            "Opening {name} reads its footer first: about {size} from {host}. It says where each column of each row group lies; Tycho reads nothing else of the file until you scroll or take a step."
+        ),
+        allow: format!("Read about {size}"),
+        foot: format!("Nothing more is read from {host} until you allow it"),
+    }
+}
+
 /// The one press a link's file waits for on a page already in its remote
 /// state.
 pub const OPEN_FILE: &str = "Open the file";

@@ -35,6 +35,9 @@ pub struct FrameView {
     /// The strict page's ask before it reads from another site, or a
     /// link's one press on the page in its remote state.
     pub ask: Option<AskView>,
+    /// The first screen's box while an open waits on its footer's ask
+    /// (URL 20); its presses are `footer_answer`'s.
+    pub footer: Option<FooterAskView>,
     /// What a screen reader hears of a file from a URL: "Opening <name>
     /// from <host>" while it opens, its name and facts once it's open.
     pub opening: Option<String>,
@@ -752,6 +755,20 @@ impl RemoteView {
     }
 }
 
+/// A file's footer past the line, asked before the open reads it (URL
+/// 20): the ledger's ask, its id and bytes what a press carries back.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FooterAskView {
+    pub ask: u64,
+    pub bytes: u64,
+    pub title: &'static str,
+    pub detail: String,
+    pub allow: String,
+    pub not_now: &'static str,
+    pub foot: String,
+}
+
 /// The strict page's ask (URL 1, 4, 6, and 14): its words, the file it
 /// asks about, and the address the reload carries after the page's `#`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -867,7 +884,7 @@ impl RefusedView {
                     detail_phone: String::new(),
                 });
             }
-            Unopened::Engine(_) => return None,
+            Unopened::Engine(_) | Unopened::NotNow => return None,
         };
         Some(Self::from_refused(why, &address.host(), name))
     }
@@ -1417,6 +1434,17 @@ mod web {
     #[wasm_bindgen]
     pub fn cancel_open() {
         send(on_workbench(|workbench, _, cx| workbench.cancel_open(cx)));
+    }
+
+    /// The footer's box pressed (URL 20) on ask `ask`, drawn with `shown`
+    /// bytes: "Read about N MB" (`allow`) or "Not now". A press on an ask
+    /// that's gone changes nothing.
+    #[wasm_bindgen]
+    pub fn footer_answer(ask: f64, shown: f64, allow: bool) {
+        let (ask, shown) = (ask as u64, shown as u64);
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.answer_footer(ask, shown, allow, cx)
+        }));
     }
 
     /// The ask's "Not now": the address let go, the page as it was.

@@ -417,12 +417,12 @@ fn a_remote_file_is_told_by_its_ends() {
     let par = b"PAR1\x15\x00\x15\x00\x00\x00\x00\x00\x00\x00\x00\x00";
     assert_eq!(
         told("a.parquet", 1_000, par, b"\x10\x00\x00\x00PAR1"),
-        Ok(())
+        Ok(16)
     );
     // The name decides nothing for a Parquet file.
     assert_eq!(
         told("download", 1_000, par, b"\x10\x00\x00\x00PAR1"),
-        Ok(())
+        Ok(16)
     );
     assert_eq!(
         told("a.parquet", 1_000, b"PARE", b"\x10\x00\x00\x00PARE"),
@@ -454,6 +454,82 @@ fn a_remote_file_is_told_by_its_ends() {
     assert_eq!(
         told("a.parquet", 1_000, b"<!doctype html>\n", b"</html>\n"),
         Err(Refused::NotParquet)
+    );
+}
+
+/// The footer's length is the host's word: read from the probe's last 8
+/// bytes before anything of it is fetched, refused where it can't fit in
+/// the file or is past the ceiling, whatever the file's two `PAR1`s say.
+#[test]
+fn a_footer_is_measured_before_it_is_read() {
+    let par = b"PAR1\x15\x00";
+    let tail = |length: u32| {
+        let mut tail = length.to_le_bytes().to_vec();
+        tail.extend_from_slice(b"PAR1");
+        tail
+    };
+    // It fits: the file's leading PAR1, the footer, its length and PAR1.
+    assert_eq!(told("a.parquet", 1_000, par, &tail(988)), Ok(988));
+    assert_eq!(footer_length(1_000, &tail(988)), Some(988));
+    // A longer tail is read at its end.
+    let mut longer = b"xxxxxxxx".to_vec();
+    longer.extend(tail(40));
+    assert_eq!(told("a.parquet", 1_000, par, &longer), Ok(40));
+    // One byte too long, nothing at all, and the largest a host can claim.
+    for claimed in [989, 0, u32::MAX] {
+        assert_eq!(
+            told("a.parquet", 1_000, par, &tail(claimed)),
+            Err(Refused::BadFooter),
+            "{claimed}"
+        );
+    }
+    // A tail too short to hold a length.
+    assert_eq!(footer_length(1_000, b"PAR1"), None);
+    // Past the ceiling, in a file large enough to hold it.
+    let past = u32::try_from(FOOTER_CEILING + 1).unwrap();
+    assert_eq!(
+        told("a.parquet", 5_000_000_000, par, &tail(past)),
+        Err(Refused::FooterTooLarge(FOOTER_CEILING + 1))
+    );
+    let at = u32::try_from(FOOTER_CEILING).unwrap();
+    assert_eq!(
+        told("a.parquet", 5_000_000_000, par, &tail(at)),
+        Ok(FOOTER_CEILING)
+    );
+    // The test files' own: the 44.9 MB footer asks, the 181.9 MB one is
+    // refused (`data/drop_files.ts`, "Large footers").
+    let file = |size: u64, footer: u32| told("f.parquet", size, par, &tail(footer));
+    assert_eq!(file(103_076_469, 44_876_457), Ok(44_876_457));
+    assert_eq!(
+        file(414_654_578, 181_854_566),
+        Err(Refused::FooterTooLarge(181_854_566))
+    );
+    assert_eq!(
+        refusal(Refused::FooterTooLarge(181_854_566), "example.com", "f.parquet", false),
+        Line {
+            title: "f.parquet's footer is too large to read here".into(),
+            detail: "Its footer alone is 182 MB, more than a browser tab can hold once it's read. Open it with a tool on your computer.".into(),
+        }
+    );
+    assert_eq!(
+        refusal(Refused::BadFooter, "example.com", "a.parquet", false).title,
+        "a.parquet isn't a Parquet file Tycho can read"
+    );
+}
+
+/// URL 20's words, its figure the footer's fetch.
+#[test]
+fn a_large_footer_asks_in_its_words() {
+    let ask = footer_ask("support-replies.parquet", 41_200_000, "huggingface.co");
+    assert_eq!(ask.title, "This file's footer is large");
+    assert_eq!(
+        ask.detail,
+        "Opening support-replies.parquet reads its footer first: about 41 MB from huggingface.co. It says where each column of each row group lies; Tycho reads nothing else of the file until you scroll or take a step."
+    );
+    assert_eq!(ask.allow, "Read about 41 MB");
+    assert_eq!(
+        ask.foot,
+        "Nothing more is read from huggingface.co until you allow it"
     );
 }
 

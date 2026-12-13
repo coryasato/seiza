@@ -788,6 +788,10 @@ pub struct Workbench {
     /// of it asks (`crate::consent`), shared with every table it makes
     /// (`crate::table::Ledgers`).
     consent: crate::consent::Ledger,
+    /// The open waiting on its footer's ask (URL 20): its id, and what the
+    /// press sends the open (`remoting`'s `ask_footer`).
+    #[cfg(target_family = "wasm")]
+    footer_wait: Option<(crate::consent::AskId, futures::channel::oneshot::Sender<()>)>,
     /// The command being run is the group editor's with its shade's
     /// switch off (`crate::frame::pivot`): the pivot it opens opens
     /// unshaded (`Workbench::open_view`).
@@ -1004,6 +1008,8 @@ impl Workbench {
             #[cfg(target_family = "wasm")]
             fetching: Default::default(),
             consent,
+            #[cfg(target_family = "wasm")]
+            footer_wait: None,
             unshaded: false,
             #[cfg(target_family = "wasm")]
             spread_ask: None,
@@ -1392,6 +1398,8 @@ impl Workbench {
         self.recovering.forget_news_begun();
         self.stop_reopening(&engine);
         self.ask = None;
+        // The open its footer's ask held ends with it.
+        self.footer_wait = None;
         // A file from a URL is dropped from the engine once replaced: its
         // name and the worker's handle (`docs/DECISIONS.md`, "Scope",
         // 2026-12-10, "What a remote read holds…"), with every name a
@@ -1556,14 +1564,40 @@ impl Workbench {
         let task = {
             let (sent, name) = (sent.clone(), name.clone());
             let kept = lasting(&source);
+            let address = address_of(&source);
             cx.spawn_in(window, async move |this, cx| {
                 use crate::dataset::Unopened;
 
-                let result = crate::dataset::open(&engine, &sql_name, &name, source, |id| {
-                    sent.borrow_mut().push(id)
-                })
+                // The footer's read asks the ledger first (URL 20): past
+                // the line, the open waits for the press.
+                let gate = async |size: u64, length: u64| {
+                    let Some(address) = address else {
+                        return true;
+                    };
+                    let asked =
+                        this.update(cx, |this, cx| this.ask_footer(address, size, length, cx));
+                    match asked {
+                        Ok(None) => true,
+                        Ok(Some(press)) => press.await.is_ok(),
+                        Err(_) => false,
+                    }
+                };
+                let result = crate::dataset::open(
+                    &engine,
+                    &sql_name,
+                    &name,
+                    source,
+                    |id| sent.borrow_mut().push(id),
+                    gate,
+                )
                 .await;
                 let _ = this.update_in(cx, |this, window, cx| {
+                    // The footer's "Not now" took the open back already;
+                    // an ask let go otherwise does the same.
+                    if let Err(Unopened::NotNow) = &result {
+                        this.cancel_open(cx);
+                        return;
+                    }
                     // The engine stopped under it: the recovery's to say.
                     if let Err(Unopened::Engine(error)) = &result
                         && this.failed_by_stop(error, cx)
@@ -1671,7 +1705,7 @@ impl Workbench {
                                 message: match error {
                                     Unopened::Engine(error) => error.to_string(),
                                     Unopened::TooLarge(words) => words,
-                                    Unopened::Told(_) => String::new(),
+                                    Unopened::Told(_) | Unopened::NotNow => String::new(),
                                 }
                                 .into(),
                                 refused,
@@ -3389,6 +3423,10 @@ impl Workbench {
             file,
             busy,
             ask: self.ask.clone(),
+            #[cfg(target_family = "wasm")]
+            footer: self.footer_view(),
+            #[cfg(not(target_family = "wasm"))]
+            footer: None,
             refused: match &self.load {
                 Load::Failed { refused, .. } => refused.clone(),
                 _ => None,
@@ -5145,5 +5183,17 @@ mod line_tests {
         assert!(outlives_switch(About::Refused, None, 0));
         // Lines not about a view's rows aren't the switch's.
         assert!(outlives_switch(About::Click, Some(1), 0));
+    }
+}
+
+/// The address a remote source's open is allowed by in the ledger
+/// (`crate::consent::Step::Open`): the URL it fetches. None for a file
+/// from the device.
+#[cfg(target_family = "wasm")]
+pub(super) fn address_of(source: &seiza_duckdb::FileSource) -> Option<String> {
+    match source {
+        seiza_duckdb::FileSource::Url(url) => Some(url.clone()),
+        seiza_duckdb::FileSource::Remote(remote) => Some(remote.url.clone()),
+        seiza_duckdb::FileSource::File(_) => None,
     }
 }

@@ -1445,3 +1445,12 @@ Results: no results note (Tycho records no measurements); the evidence is C1 and
 - **Splitting the part when it opened kept it to one session.** Five of D1's six findings were figures and gates in the crate. The footer at the open needs a test file, a measurement, and a new door before DuckDB's first query, so it became a part of its own (E).
 
 Results: no results note (Tycho records no measurements); the evidence is D1's in `PLAN.md`.
+
+## M29 part E: the footer at the open (2026-12-12)
+
+- **A footer costs the tab about 16 times its bytes, not its bytes.** DuckDB's parse took the worker's heap to 8.6 times the footer, and Tycho's layout query (a row a column chunk) added about as much again. Memory binds long before the 32 MB line's bytes do, so the ceiling is set from the heap (128 MB of footer), where the plan had guessed a bound by bytes.
+- **The read-ahead stops at the file's end.** The model of a sequential read rounds up to 16 MiB windows, but a footer is read to the file's last byte, so a figure from `ramp` overstated it by up to 16 MiB. The footer's figure is its length and one small read.
+- **A run through the whole app measures the app, not the footer.** The first measurement of the 182 MB footer opened it as a visitor would and gave no answer in 20 minutes, its time spent in the profile's and the size estimate's queries over the footer. A pass through the bridge alone (`remote-cost --only footers`) separated what the footer costs from what the app does with it, and found the slow queries as a bug of their own.
+- **An open that waits for a press needs its gate inside the open, not around it.** `dataset::open` drops the file's name on any failure after it's registered; a gate passed in keeps that one place, so "Not now", Cancel, and a reopen that won't ask all leave nothing registered.
+
+Results: no results note (Tycho records no measurements); the evidence is E1's in `PLAN.md`, the raw runs in `perf/results/raw/`.

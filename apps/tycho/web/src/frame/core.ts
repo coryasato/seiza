@@ -24,6 +24,9 @@ export interface App {
   cancel_open(): void;
   /** The ask's "Not now". */
   ask_dismiss(): void;
+  /** The footer's box (URL 20): its ask's id, the bytes it showed, and
+   *  whether "Read about N MB" (or "Not now") was pressed. */
+  footer_answer(ask: number, shown: number, allow: boolean): void;
   retry_engine(): void;
   /** When DuckDB stops (`crate/src/recovery.rs`): the Engine tab's
    *  "Restart DuckDB", the offer's "Read it again" and "Close the file",

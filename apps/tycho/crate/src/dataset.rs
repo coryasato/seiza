@@ -103,6 +103,9 @@ pub enum Unopened {
     Told(crate::remote::Refused),
     /// A URL's file is past the limit (`crate::limits`), in its words.
     TooLarge(String),
+    /// A URL's footer was asked about, and not allowed: "Not now", or an
+    /// open with no press to ask for it (DuckDB's reopen).
+    NotNow,
 }
 
 /// Registers `source` under the SQL name `name` and reads its summary
@@ -110,7 +113,10 @@ pub enum Unopened {
 /// A URL's two ends and its size are read before DuckDB is asked anything
 /// of it: a file they refuse is dropped from the engine, and so is a URL's
 /// that fails after it's registered, so nothing of it stays. Each query's
-/// id goes to `sent` as it's sent.
+/// id goes to `sent` as it's sent. A URL's footer is `gate`d before DuckDB
+/// reads it: given the file's size and the footer's length its tail
+/// claims, it answers whether the read may go on (the ledger's
+/// `Step::Open`), and the open ends [`Unopened::NotNow`] where it may not.
 #[cfg(target_family = "wasm")]
 pub async fn open(
     engine: &seiza_duckdb::Engine,
@@ -118,6 +124,7 @@ pub async fn open(
     display_name: &str,
     source: seiza_duckdb::FileSource,
     sent: impl Fn(seiza_duckdb::RequestId),
+    gate: impl AsyncFnOnce(u64, u64) -> bool,
 ) -> Result<Opened, Unopened> {
     use seiza_duckdb::FileSource;
 
@@ -131,16 +138,23 @@ pub async fn open(
         let remote = match &info.remote {
             Some(facts) => {
                 let size = info.size.unwrap_or(0);
-                crate::remote::told(display_name, size, &facts.head, &facts.tail)
+                let footer = crate::remote::told(display_name, size, &facts.head, &facts.tail)
                     .map_err(Unopened::Told)?;
                 if let Some(words) = crate::limits::too_large(display_name, size, false) {
                     return Err(Unopened::TooLarge(words));
                 }
-                Some((size, facts.clone()))
+                Some((size, facts.clone(), footer))
             }
             None => None,
         };
         parquet.map_err(Unopened::Engine)?;
+        // Nothing has read the footer yet: the probe read the file's ends.
+        if let Some((size, _, footer)) = &remote
+            && !gate(*size, *footer).await
+        {
+            return Err(Unopened::NotNow);
+        }
+        let remote = remote.map(|(size, facts, _)| (size, facts));
         let summary = seiza_duckdb::tall_table::read_parquet_summary(
             engine,
             name,

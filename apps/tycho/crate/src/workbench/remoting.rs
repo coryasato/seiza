@@ -692,6 +692,110 @@ impl Workbench {
         }
     }
 
+    /// The open of `address`, a file of `size` bytes whose tail claims a
+    /// footer of `length`, asks the ledger before DuckDB reads the footer
+    /// (URL 20): none where it's granted (under the line, or no larger
+    /// than the footer allowed this address in this tab), else what the
+    /// open awaits, sent at the box's press ([`Workbench::answer_footer`]).
+    #[cfg(target_family = "wasm")]
+    pub(super) fn ask_footer(
+        &mut self,
+        address: String,
+        size: u64,
+        length: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<futures::channel::oneshot::Receiver<()>> {
+        let bytes = crate::fetch::footer(length);
+        let mut consent = self.consent.borrow_mut();
+        // The file it opens is the ledger's from here: what was open
+        // closed before the open began.
+        consent.file(Some(size));
+        match consent.request(consent::Step::Open { address }, bytes) {
+            Answer::Granted(_) => None,
+            Answer::Ask(id) => {
+                let (send, press) = futures::channel::oneshot::channel();
+                self.footer_wait = Some((id, send));
+                cx.notify();
+                Some(press)
+            }
+        }
+    }
+
+    /// DuckDB's reopen of `address` after a stop, its tail claiming a
+    /// footer of `length`: it goes on where the footer is no larger than
+    /// the one allowed, and is never asked (no box is drawn in the
+    /// recovery's place), so a larger one closes the file as changed, with
+    /// "Open it as it is now", which asks.
+    #[cfg(target_family = "wasm")]
+    pub(super) fn reopen_footer(&mut self, address: String, size: u64, length: u64) -> bool {
+        let mut consent = self.consent.borrow_mut();
+        if !consent.remote() {
+            consent.file(Some(size));
+        }
+        let step = consent::Step::Open { address };
+        match consent.request(step.clone(), crate::fetch::footer(length)) {
+            Answer::Granted(_) => true,
+            Answer::Ask(_) => {
+                consent.withdraw(step);
+                false
+            }
+        }
+    }
+
+    /// The footer's box pressed (URL 20): "Read about N MB" (`allow`) or
+    /// "Not now", on ask `id` drawn with `shown` bytes. A press on an ask
+    /// that's gone, or isn't the open's, changes nothing; "Not now" takes
+    /// the open back, as Cancel does.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn answer_footer(
+        &mut self,
+        id: u64,
+        shown: u64,
+        allow: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let id = AskId(id);
+        let opens =
+            self.consent.borrow().asking().iter().any(|ask| {
+                ask.id == id && matches!(ask.key, Key::Step(consent::Step::Open { .. }))
+            });
+        let press = if allow { Press::Allow } else { Press::NotNow };
+        if !opens || self.consent.borrow_mut().answer(id, shown, press).is_none() {
+            return;
+        }
+        match self.footer_wait.take() {
+            Some((waiting, send)) if waiting == id && allow => {
+                let _ = send.send(());
+                cx.notify();
+            }
+            _ => self.cancel_open(cx),
+        }
+    }
+
+    /// The footer's ask, as the first screen's box draws it (URL 20).
+    #[cfg(target_family = "wasm")]
+    pub(super) fn footer_view(&self) -> Option<crate::frame::FooterAskView> {
+        let consent = self.consent.borrow();
+        let ask = consent
+            .asking()
+            .iter()
+            .find(|ask| matches!(ask.key, Key::Step(consent::Step::Open { .. })))?;
+        let consent::Figure::Bytes(bytes) = ask.figure else {
+            return None;
+        };
+        let address = &self.remote.as_ref()?.address;
+        let words = crate::remote::footer_ask(&address.name(), bytes, &address.host());
+        Some(crate::frame::FooterAskView {
+            ask: ask.id.0,
+            bytes,
+            title: words.title,
+            detail: words.detail,
+            allow: words.allow,
+            not_now: crate::remote::NOT_NOW,
+            foot: words.foot,
+        })
+    }
+
     /// `scope` ended (a view closed, DuckDB stopped): its grants and asks
     /// go, and every table's held pages the ledger let go decide again.
     pub(super) fn end_consent(&mut self, scope: Scope, cx: &mut Context<Self>) {

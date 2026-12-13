@@ -46,6 +46,17 @@ fn a_run_costs_the_read_aheads_steps_that_cover_it() {
     assert_eq!(ramp(steps + WINDOW + 1), steps + 2 * WINDOW);
 }
 
+/// The open's read of a footer: the file's last block, then the footer
+/// and its 8 bytes to the file's end, never wrapping on a length a host
+/// claims. The measured 44.88 MB footer's reads: 4,725 bytes, then
+/// 44,876,465 (`perf/remote-cost.ts --files footer --only open`).
+#[test]
+fn a_footers_read_is_its_length_to_the_files_end() {
+    assert_eq!(footer(44_876_457), 44_876_465 + (16 << 10));
+    assert!(footer(44_876_457) >= 44_876_465 + 4_725);
+    assert_eq!(footer(u64::MAX), u64::MAX);
+}
+
 #[test]
 fn a_whole_column_step_reads_its_chunks_in_every_group() {
     let layout = file(10, &[4_000, 41_000, 1_000_000]);

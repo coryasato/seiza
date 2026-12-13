@@ -945,7 +945,17 @@ impl Workbench {
                 Handle::Parquet(source) => {
                     let name = crate::engine::path(&format!("file-{file_open}-s{reopens}.parquet"));
                     let kept_source = super::lasting(&source);
-                    let sent = crate::dataset::open(&engine, &name, &kept.name, source, |_| {});
+                    // A footer no larger than the one allowed reads unasked;
+                    // a larger one is the file changed (`reopen_footer`).
+                    let address = super::address_of(&source);
+                    let gate = async |size: u64, length: u64| match address {
+                        Some(address) => this
+                            .update(cx, |this, _| this.reopen_footer(address, size, length))
+                            .unwrap_or(false),
+                        None => true,
+                    };
+                    let sent =
+                        crate::dataset::open(&engine, &name, &kept.name, source, |_| {}, gate);
                     crate::targets::gate("open-file:sent");
                     let opened = sent.await.map(|opened| {
                         let summary = crate::dataset::FileSummary::parquet(
@@ -983,12 +993,15 @@ impl Workbench {
         self.recovering.reopening_url = None;
         let (summary, counter, facts) = match opened {
             Ok(opened) => opened,
+            // A footer larger than the one allowed: the file changed.
+            Err(Unopened::NotNow) => return self.recover(recovery::Event::Changed, cx),
             Err(error) => {
                 if !self.engine_went_down(cx) {
                     let why = match error {
                         Unopened::Engine(error) => error.to_string(),
                         Unopened::Told(_) => "it isn't the Parquet file it was".to_owned(),
                         Unopened::TooLarge(words) => words,
+                        Unopened::NotNow => "its footer is larger than the one allowed".to_owned(),
                     };
                     self.recover(recovery::Event::Unopened(why), cx);
                 }
@@ -1747,6 +1760,17 @@ impl Workbench {
     /// new open. A file from the device is chosen again in the dialog.
     pub(crate) fn open_now(&mut self, cx: &mut Context<Self>) {
         if self.reopen_offer() == Some("fetch") {
+            // It exists for a file that changed: its footer asks again
+            // past the line (`docs/DECISIONS.md`, "Scope", 2026-12-12, "A
+            // footer's allowance covers the same file…").
+            if let Some(Handle::Parquet(source)) =
+                self.recovering.kept.as_ref().map(|kept| &kept.handle)
+                && let Some(address) = super::address_of(source)
+            {
+                self.consent
+                    .borrow_mut()
+                    .end(crate::consent::Scope::Open(address));
+            }
             self.open_afresh(cx);
             // The offer goes with its press: a second press finds none.
             self.recover(recovery::Event::Replaced, cx);

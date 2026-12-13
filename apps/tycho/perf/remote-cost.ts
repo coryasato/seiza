@@ -70,6 +70,14 @@
 //   its address in the dropped `File`'s place, so the app takes it for a
 //   dropped file: no ask holds the filter.
 //
+// - `footers` (not in the default): what a footer costs the tab, through
+//   the bridge alone, in a fresh page a file: the file registered by its
+//   address, then the open's reads of its footer one at a time (its
+//   columns, its rows, the layout's row a column chunk, the profile's
+//   footer stage), each with its time, its bytes, DuckDB's memory, and the
+//   worker's heap, for the ceiling behind the footer's ask
+//   (`remote::FOOTER_CEILING`; `--files footer,footer4`).
+//
 // `--drag-settle ms` opens the page with the `drag_settle_ms` switch: the table's
 // wait before a dragged thumb's rows load, for the `fling` pass's drag;
 // `--drag-pause ms` rests the thumb that long at each third of the drag, as
@@ -79,8 +87,8 @@
 // Each line is printed and appended to a JSON Lines file in the gitignored
 // `perf/results/raw/` (`--out` names another).
 //
-// Usage: node apps/tycho/perf/remote-cost.ts [url] [--files gcat,x3,rg,x27,big]
-//        [--net file,local,4g] [--only open,pages,fling,features,stop,holds,filtered,screens]
+// Usage: node apps/tycho/perf/remote-cost.ts [url] [--files gcat,x3,rg,x27,big,footer,footer4]
+//        [--net file,local,4g] [--only open,pages,fling,features,stop,holds,filtered,screens,footers]
 //        [--step <regex>] [--stop-after ms] [--wheel px] [--port n] [--out file]
 //        [--page-rows 1024,256,64] [--variants …] [--paging default,64/0,256/0]
 
@@ -141,12 +149,17 @@ interface Target {
   pivot: string;
 }
 const ASTEROIDS = { number: 'H', text: 'full_name', few: 'class', filter: 'filter H > 15', find: 'find Ceres', pivot: 'group class across first_obs by year median(H)' };
+const WIDE = { number: 'c1', text: 'c1', few: 'c1', filter: 'filter c1 > 0', find: 'find 1', pivot: 'group c1 across c2' };
 const TARGETS: Record<string, Target> = {
   gcat: { path: join(DATA, 'gcat.parquet'), rows: 71_431, number: 'mass_kg', text: 'name', few: 'orbit', filter: 'filter object_type = Payload', find: 'find Starlink', pivot: 'group country across orbit' },
   x3: { path: join(DATA, 'drop/asteroids-x3.parquet'), rows: 4_702_569, ...ASTEROIDS },
   rg: { path: join(DATA, 'drop/asteroids-x27-rg122880.parquet'), rows: 42_323_121, ...ASTEROIDS },
   big: { path: join(DATA, 'drop/asteroids-x27-rg1048576.parquet'), rows: 42_323_121, ...ASTEROIDS },
   x27: { path: join(DATA, 'drop/asteroids-x27.parquet'), rows: 42_323_121, ...ASTEROIDS },
+  // Footers past the 32 MB line, for `open` alone (`data/drop_files.ts`,
+  // "Large footers"): what a footer costs the tab, for its ceiling.
+  footer: { path: join(DATA, 'drop/footer-600x1000.parquet'), rows: 2_048_000, ...WIDE },
+  footer4: { path: join(DATA, 'drop/footer-1000x2400.parquet'), rows: 4_915_200, ...WIDE },
 };
 const files = list('files') ?? ['gcat', 'x3', 'rg', 'x27'];
 
@@ -1050,6 +1063,66 @@ async function holds(net: string): Promise<void> {
   }
 }
 
+/** What a footer costs the tab, through the bridge alone (`footers`): the
+ *  file registered by its address in a fresh page, then the open's reads
+ *  of its footer one at a time, each with its time, its bytes at the host,
+ *  and the worker's heap after it. */
+async function footers(net: string, which: string) {
+  const origin = ORIGINS[net];
+  if (!origin) return void console.log(`${net} footers: needs a host (--net local or 4g)`);
+  context = { net, file: which, size: statSync(TARGETS[which]!.path).size };
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  try {
+    await page.addInitScript(wrapBridge);
+    await page.goto(url.href);
+    await waitMark(page, 'tycho:engine-locked', 0, 60_000);
+    duckdb = await catchModule(page);
+    const call = (what: 'register' | 'query', name: string, arg: string) =>
+      page.evaluate(
+        async ([what, name, arg, id]) => {
+          const bridge = (globalThis as unknown as { __tychoBridge: { registerFile(name: string, source: string): Promise<unknown>; query(sql: string, id: number): Promise<Uint8Array> } }).__tychoBridge;
+          try {
+            if (what === 'register') await bridge.registerFile(name, arg);
+            else return /<<(.*?)>>/.exec(new TextDecoder().decode(await bridge.query(`SELECT '<<' || (${arg})::VARCHAR || '>>' AS v`, id)))?.[1] ?? 'no value';
+            return 'ok';
+          } catch (error) {
+            return `FAILED: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200);
+          }
+        },
+        [what, name, arg, nextId++] as const,
+      );
+    const did = async (what: string, run: () => Promise<string>) => {
+      const since = asked.length;
+      const start = Date.now();
+      const said = await run().catch((error: unknown) => `STOPPED: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}`);
+      const seen = asked.slice(since);
+      const bytes = seen.reduce((sum, a) => sum + a.bytes, 0);
+      const line = `${String(Date.now() - start).padStart(7)} ms ${String(seen.length).padStart(5)} requests ${MB(bytes).padStart(9)} MB  → ${said}`;
+      const memory = `${await held(page)}; the worker's heap ${await heap()} MB`;
+      console.log(`${net.padEnd(6)}${which.padEnd(9)}${what.padEnd(44)}${line}\n${''.padEnd(59)}DuckDB holds (MB): ${memory}`);
+      record({ net, pass: 'footers', file: which, what, ms: Date.now() - start, requests: seen.length, bytes, said, memory });
+      return !said.startsWith('FAILED') && !said.startsWith('STOPPED');
+    };
+    const name = 'tycho/footer.parquet';
+    const from = (sql: string) => `(SELECT count(*) FROM (${sql}))`;
+    console.log(`${''.padEnd(59)}the file ${MB(context.size)} MB, its footer ${MB(footerBytes(TARGETS[which]!.path))} MB`);
+    const steps: [string, string][] = [
+      ['its columns (DESCRIBE): the footer read', from(`DESCRIBE SELECT * FROM read_parquet('${name}')`)],
+      ['its rows and row groups', `(SELECT num_rows FROM parquet_file_metadata('${name}'))`],
+      ['the layout: a row a column chunk', from(`SELECT row_group_id, row_group_num_rows, path_in_schema, data_page_offset, total_compressed_size FROM parquet_metadata('${name}')`)],
+      ["the profile's footer stage: every chunk's stats", from(`SELECT path_in_schema, min(stats_min), max(stats_max), sum(stats_null_count) FROM parquet_metadata('${name}') GROUP BY path_in_schema`)],
+    ];
+    if (await did('registered by its address', () => call('register', name, `${origin}${which}.parquet`))) {
+      for (const [what, sql] of steps) if (!(await did(what, () => call('query', name, sql)))) break;
+    }
+  } catch (error) {
+    console.log(`${net} footers: the run stopped: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}`);
+  } finally {
+    await browser.close();
+  }
+}
+
 for (const net of nets) {
   if (passes.includes('holds')) await holds(net);
   for (const which of files) {
@@ -1064,6 +1137,7 @@ for (const net of nets) {
     if (passes.includes('stop')) for (const [name, run] of Object.entries(STOPS)) if (!only || only.test(name)) await opened(net, which, run);
     if (passes.includes('filtered')) await filtered(net, which);
     if (passes.includes('screens')) await screens(net, which);
+    if (passes.includes('footers')) await footers(net, which);
   }
 }
 proxy?.close();
