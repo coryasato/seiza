@@ -1489,3 +1489,11 @@ Results: no results note (Tycho records no measurements); the evidence is H1's i
 - **The parts tripled as they opened, the spec didn't move.** The wiring split from its new code, the footer from those, and the probe, the checks through the page, and the docs from one another, each when a session found it couldn't check all it built. Nine sessions, one spec, written whole in A1 and changed only where a decision said.
 
 Results: no results note (Tycho records no measurements); each part's evidence is in `docs/milestones.md`, M29.
+
+## M30 part A: read and decide (2026-12-13)
+
+- **A queue's `clear` doesn't clear a task that holds its turn, and a reading that took the name at its word found a gap that isn't there.** A1 first wrote that a correction or a file's close leaves a running export unsettled, its entry "Writing…" and the prompt on leaving on; `Tasks::clear` keeps a started task that holds its turn, marked stopping (its own test says so), so the export ends as stopped. The cross-check of the plan, a fresh session reading the code, found it before anything was built on it. Item 9's branch stays unreachable, as the audit thought.
+- **The footer predicts a Parquet file and says nothing of a CSV.** Its compressed bytes came within 0.93 to 1.18 of the Parquet file written past 10 MB, but a CSV's size ran 0.73 to 5.3 times its uncompressed bytes over eight real files and 170 times on a synthetic one: text size is the values' digits, which no footer counts.
+- **A name DuckDB reads as a pattern reads another file, not nothing.** The audit's "a name that globs" looked like an error the visitor would see; on native DuckDB `r[1].parquet` read `r1.parquet` silently. Bracketing the character is DuckDB's own escape, and the only one it takes (a backslash finds no file).
+
+Results: no results note (Tycho records no measurements); the ratios are in `docs/DECISIONS.md`, "Scope", 2026-12-13, and A1's evidence in `PLAN.md`.
