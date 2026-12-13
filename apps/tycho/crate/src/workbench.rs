@@ -1449,10 +1449,9 @@ impl Workbench {
                 // The columns asked were this file's (an ask made while the
                 // next opens is kept).
                 self.profiling.forget();
-                self.stop_tasks();
-                // A kept export's copy goes with its file, and a question
-                // held for its export with it.
-                self.drop_kept();
+                // Its exports hear the file closed (a kept copy goes with
+                // it), and a question held for an export goes too.
+                self.stop_tasks(exporting::Closing::File, cx);
                 self.forget_export_question();
                 table.update(cx, |table, cx| {
                     table.delegate().forget_all();
@@ -4315,7 +4314,12 @@ impl Workbench {
         self.sync_sort_tasks(None, cx);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SORT_HOLD).await;
-            let queued = this.update(cx, |this, cx| this.queue_sort(asked.clone(), cx));
+            let queued = this.update(cx, |this, cx| {
+                this.queue_sort(asked.clone(), cx);
+                // An export waiting for the hold queues now, behind the
+                // sort's copy it writes, or waits for the next hold.
+                this.sort_holds_ended(cx);
+            });
             if queued.is_err() {
                 asked.turn.end();
             }

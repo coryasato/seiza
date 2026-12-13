@@ -1504,3 +1504,10 @@ Results: no results note (Tycho records no measurements); the ratios are in `doc
 - **Two planted bugs passed a model that checked everything it was told to.** A kept copy left through the next make and a measuring read not canceled at a Stop broke no invariant written: the room's reason for dropping the copy, and the cancel as the thing a Stop does first, were in the spec's words but not the model's. Plant one bug per rule the spec gives a reason for, not only per invariant.
 
 Results: no results note (Tycho records no measurements); the evidence is B1's and B2's in `PLAN.md`.
+
+## M30 part C: the workbench through the machine (2026-12-13)
+
+- **A queue that starts what it's given gave the machine its turn before it heard it was queued.** `queue_task` started the next task in the same call, so an export with nothing ahead of it was handed `Turn` while its machine still waited to be told it was queued, which a machine rightly ignores, and the export would have held the queue for good. The model's fake queue never did this, because it answered the queue's effect before starting anything. Carrying out a pure machine means finding each place the real holder does two things in one call that the model kept apart.
+- **When the holder tells the machine decides what its end can start.** Told the file closed before the queue was cleared, an export stopped mid-make ends its turn at once, and the queue then starts one of the closing file's tasks. The model cleared its queue first without anyone deciding that, and the real `stop_tasks` has to do the same on purpose.
+
+Results: no results note (Tycho records no measurements); the evidence is C1's and C2's in `PLAN.md`.

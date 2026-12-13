@@ -574,25 +574,23 @@ fn an_exports_entry_says_each_turn() {
         writing.news().as_deref(),
         Some("Writing gcat-all-rows.csv.")
     );
-    let downloaded = Said::Saved {
+    let downloaded = Said::Sent {
         name: name.clone(),
-        to: Saved::Downloaded,
         bytes: 8_100_000,
         copy: Copy::Kept,
     };
     assert_eq!(
         downloaded.words(),
-        "Saved gcat-all-rows.csv to Downloads · 8.1 MB"
+        "Sent gcat-all-rows.csv to your downloads · 8.1 MB"
     );
-    let gone = Said::Saved {
+    let gone = Said::Sent {
         name: name.clone(),
-        to: Saved::Downloaded,
         bytes: 8_100_000,
         copy: Copy::Gone,
     };
     assert_eq!(
         gone.words(),
-        "Saved gcat-all-rows.csv to Downloads · 8.1 MB. The copy for Save again is no longer kept."
+        "Sent gcat-all-rows.csv to your downloads · 8.1 MB. The copy for Save again is no longer kept."
     );
     let picked = Said::Saved {
         name,
@@ -795,15 +793,14 @@ fn a_refused_item_opens_a_panel_with_its_facts_and_the_ways_around_it() {
 
 #[test]
 fn an_exports_end_is_said_in_the_notice_but_for_a_stop() {
-    let saved = Said::Saved {
+    let saved = Said::Sent {
         name: "gcat-all-rows.csv".into(),
-        to: Saved::Downloaded,
         bytes: 20_606_496,
         copy: Copy::Kept,
     };
     assert_eq!(
         saved.notice("gcat-all-rows.csv").as_deref(),
-        Some("Saved gcat-all-rows.csv to Downloads · 21 MB")
+        Some("Sent gcat-all-rows.csv to your downloads · 21 MB")
     );
     let picked = Said::Saved {
         name: "gcat-all-rows.csv".into(),

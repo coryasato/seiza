@@ -36,9 +36,9 @@
 //!   removed at once, and the page removes it as it lands. A page call
 //!   that throws stops it the same way and fails it.
 //! - **In `Saving` nothing stops it:** a Stop isn't offered, its view's
-//!   close, another file, or a correction leave it to its end, and DuckDB's
-//!   stop ends its turn with every task's, the save going on outside the
-//!   queue (`docs/DECISIONS.md`, "Scope", 2026-12-13, "Once DuckDB has let
+//!   close, another file, or a correction leave it to its end, and its
+//!   file's close or DuckDB's stop ends its turn, the save going on outside
+//!   the queue (`docs/DECISIONS.md`, "Scope", 2026-12-13, "Once DuckDB has let
 //!   go…").
 //! - **Its ends:** `Saved` (to the file picked), `HandedOver` (a download:
 //!   the page can't follow it further), `Stopped`, `Failed`, `Dropped`.
@@ -799,7 +799,14 @@ impl Machine {
             }
             // A save that throws fails as one that answers so.
             Event::Threw(why) => self.saving(Event::Saved(Err(why)), out),
-            Event::FileClosed => self.file_open = false,
+            // Its file closed: its turn ends, so the next file's tasks
+            // don't wait for a save of the last one, which goes on.
+            Event::FileClosed => {
+                self.file_open = false;
+                if std::mem::take(&mut self.turn) {
+                    out.push(Effect::EndTurn);
+                }
+            }
             // Its turn ended with every task's; the save goes on.
             Event::EngineDown => self.turn = false,
             _ => {}

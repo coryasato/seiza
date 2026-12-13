@@ -761,13 +761,12 @@ pub fn task_reads(name: &str, done: Option<u64>, estimate: Option<Estimate>) -> 
     }
 }
 
-/// Where a saved file went.
+/// Where a saved file went: a download is handed over, never saved
+/// ([`Said::Sent`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Saved {
     /// To the place picked in the save dialog, under the name picked.
     Picked(String),
-    /// Downloaded by itself, under its name.
-    Downloaded,
 }
 
 /// An export's log entry, as it goes (`docs/DECISIONS.md`, "Scope",
@@ -860,15 +859,10 @@ impl Said {
                 None => format!("Writing {name} in memory"),
             },
             Said::Saved {
-                name,
-                to,
-                bytes,
-                copy,
+                to, bytes, copy, ..
             } => {
-                let saved = match to {
-                    Saved::Downloaded => format!("Saved {name} to Downloads · {}", size(*bytes)),
-                    Saved::Picked(picked) => format!("Saved {picked} · {}", size(*bytes)),
-                };
+                let Saved::Picked(picked) = to;
+                let saved = format!("Saved {picked} · {}", size(*bytes));
                 match copy {
                     Copy::Gone => format!("{saved}. {COPY_GONE}"),
                     Copy::None | Copy::Kept => saved,

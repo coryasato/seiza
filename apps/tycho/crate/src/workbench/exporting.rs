@@ -1,44 +1,50 @@
 //! The workbench's exports (`crate::export`; `docs/DECISIONS.md`, "Scope",
-//! 2026-12-09): the view in front written as a file, as a task of the
-//! queue (`crate::task::Kind::Export`), and saved by the page
+//! 2026-12-09 and 2026-12-13): the view in front written as a file, as a
+//! task of the queue (`crate::task::Kind::Export`), and saved by the page
 //! (`web/src/frame/export.ts`), which alone touches the browser's storage,
 //! its locks, the save dialog, and the download.
 //!
+//! **Every export's life is its machine's** (`crate::export::machine`):
+//! this module sends it what happened, one event at a time, and carries
+//! out what it answers, in order, answering each step it starts with its
+//! event ([`Workbench::export_event`], [`Workbench::carry_exports`]). It
+//! decides nothing of an export: what it keeps is what the machine can't
+//! hold (the place picked, the command it answers, its task, the rows it
+//! writes, DuckDB's request in flight, the stored files' names on the
+//! page, the bytes read out of DuckDB's memory).
+//!
 //! - **The press** (`export csv`, `export parquet`, and Share's items, one
-//!   path): where the browser has a save dialog it opens at once, before
-//!   anything is written, and a cancel writes and logs nothing. Then the
-//!   log's entry, and the task, which waits its turn behind its view's
-//!   build and any other task, an export of the same view included.
-//! - **At its turn** it's admitted by its peak (`peak::Build::Export`),
-//!   writes the view's rows as they stand then (`export::copy_sql` over
-//!   `ViewRows::whole_sql`) in the engine's background lane, so the rows
-//!   stay in use: to a file of the browser's storage the page made and
-//!   DuckDB holds registered (its bytes read through the page's own handle
-//!   as it grows, the bar), or, in a window with no storage, to DuckDB's
-//!   own file system, read out whole after (the ring). Then the save: the
-//!   copy to the place picked and the stored copy removed, or the download
-//!   and the copy kept for "Save again" until the next export, the file's
-//!   close, or the next start.
-//! - **Stop, a failure, a refusal, or DuckDB stopping** ends it with
-//!   nothing left: the name DuckDB held dropped, the stored file removed,
-//!   the entry saying so. One running holds its turn until DuckDB answers
-//!   its cancel.
+//!   path): the storage read if it isn't yet (the route), then the machine
+//!   pressed: the save dialog where the browser has one, then its entry
+//!   and its task, which waits its turn behind its view's build and any
+//!   other task, an export of the same view included.
+//! - **The queue tells it:** its turn (`start_tasks`), a Stop of its task
+//!   (`drop_work`), its view closed (`stop_view_tasks`), the file closed or
+//!   a correction (`stop_tasks`), DuckDB stopped (`forget_tasks`); its end
+//!   of turn and its leaving the queue are its effects.
 //! - **The estimates** of the shown view (each item's line, the bar's
-//!   preview, the room) are read whenever what they'd write changed: a CSV's
+//!   preview, the room) are read whenever what they'd write changed, kept
+//!   only for the key they were read for (`machine::Estimating`): a CSV's
 //!   from its first rows' text, a Parquet file's from the source's footer,
 //!   never more than a page of rows; and the storage's room from the page.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 
 use gpui_kit::*;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
-use super::tasks::Work;
 use super::{Load, Workbench};
 use crate::command::plan::ExportFacts;
-use crate::export::{self, Copy, Estimate, Format, Said, Saved, Storage, Target};
+use crate::export::machine::{
+    self, Admission, Answer, Effect, Effects, Estimates, Estimating, Event, ExportId, Failure,
+    Machine, Name, Pick, Press, Save, Stage, Stored,
+};
+use crate::export::{self, Estimate, Format, Said, Storage, Target};
 use crate::log::{Origin, Reply};
 use crate::task::{Kind, Progress, TaskId};
 use crate::views::ViewId;
@@ -46,23 +52,36 @@ use crate::views::ViewId;
 /// How often a write's bytes are read through the page's handle.
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// Why an export's size couldn't be measured: no rows to sample.
+const UNREAD: &str = "its first rows couldn't be read";
+
 /// What the workbench keeps of exports.
 #[derive(Default)]
 pub(super) struct Exports {
     /// The storage as the page last read it: none before it's read;
     /// `Storage::None` in a window that gives none.
     storage: Option<Storage>,
-    /// The shown view's estimates, and what they were read for.
-    estimated: Option<(Key, Estimates)>,
+    /// Every export's machine, by its id, and what spans them: the copy
+    /// kept for "Save again", the page's `writing`.
+    machines: machine::Exports,
+    /// What only the workbench holds of each export not ended.
+    runs: BTreeMap<ExportId, Run>,
+    /// Each stored file named by a machine, by its number: the page's
+    /// name for it once made.
+    files: BTreeMap<Stored, File>,
+    /// Effects being carried: an event sent while effects are carried out
+    /// carries its own first, and the outermost call ends the turn.
+    depth: u32,
+    /// An export's turn ended while effects were carried: the next task
+    /// starts once they're all carried out.
+    turn_ended: bool,
+    /// The shown view's estimates, by what they were read for.
+    estimating: Estimating<Key>,
+    /// The estimates' read under way.
+    reading: Option<Task<()>>,
     /// What the shown view's estimates were last looked at for
     /// ([`Gate`]): a render with nothing new reads nothing.
     gate: Option<Gate>,
-    /// The estimates' read out, for the key it reads.
-    estimating: Option<(Key, Task<()>)>,
-    /// The stored copy kept for "Save again".
-    kept: Option<Kept>,
-    /// Counts the files built in DuckDB's memory, which name them.
-    built: u32,
     /// The facts the menu and the bar read, written again as they change.
     view: RefCell<Rc<ExportView>>,
     /// What the live region says, a new number each time.
@@ -75,6 +94,60 @@ pub(super) struct Exports {
     /// What the notice said of the exports DuckDB's last stop failed,
     /// said again with the recovery's notice, which replaces it.
     stopped: Option<String>,
+}
+
+/// What only the workbench holds of an export.
+struct Run {
+    format: Format,
+    /// The file it was pressed over.
+    file: u64,
+    /// The place picked in the save dialog.
+    picked: Option<web_sys::FileSystemFileHandle>,
+    /// The command it answers: its number, line, words, origin, and time.
+    ask: u32,
+    line: String,
+    words: String,
+    origin: Origin,
+    at: f64,
+    /// Its task, once queued.
+    task: Option<TaskId>,
+    /// The view's rows as they stood at its turn: what it writes.
+    rows: Option<Key>,
+    /// DuckDB's request in flight, for its cancel.
+    request: Rc<Cell<Option<seiza_duckdb::RequestId>>>,
+    /// Canceled by its Stop: a read of several queries sends no more.
+    canceled: Rc<Cell<bool>>,
+    /// The file read out of DuckDB's memory, for its save.
+    bytes: Option<js_sys::Uint8Array>,
+    /// Its bytes read as it copies, until it's dropped as the `COPY`
+    /// answers: a read landing after the last would say fewer bytes.
+    watching: Option<Task<()>>,
+}
+
+/// A stored file, as the page holds it.
+enum File {
+    /// The page is making it.
+    Making,
+    /// Given up before the page answered: removed as it lands.
+    GivenUp,
+    Made {
+        /// Its name in the storage (the page's), and its path from the
+        /// storage's root, which DuckDB's worker opens it by.
+        name: String,
+        path: String,
+        /// The name it's saved under, and whether a CSV's mark goes first.
+        save_as: String,
+        mark: bool,
+    },
+}
+
+/// Which stop the file's tasks take as they all go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Closing {
+    /// The file closed: another opened, or closed by the visitor.
+    File,
+    /// A correction of how a CSV is read: the file stays.
+    Correction,
 }
 
 /// What would stop an export, held for its question's answer.
@@ -106,14 +179,14 @@ struct Gate {
     rows: u64,
     file: u64,
     /// Whether the shown table holds a page: a remote file's estimate
-    /// waits for one ([`Workbench::estimate`]).
+    /// waits for one ([`Workbench::estimate_reads`]).
     held: bool,
 }
 
-/// What the estimates are of: the view, the relation of its rows, the
-/// columns written, and its rows.
+/// What the estimates are of, and what an export writes: the view, the
+/// relation of its rows, the columns written, and its rows.
 #[derive(Debug, Clone, PartialEq)]
-struct Key {
+pub(super) struct Key {
     view: ViewId,
     whole: String,
     columns: Vec<(String, String)>,
@@ -128,76 +201,12 @@ enum Sampled {
     Read(seiza_duckdb::view::RangeRows),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-struct Estimates {
-    csv: Option<Estimate>,
-    parquet: Option<Estimate>,
-}
+/// The estimates' reads, once started.
+type Reads = Pin<Box<dyn Future<Output = Estimates>>>;
 
-/// A downloaded export's stored copy.
-struct Kept {
-    /// Its name in the storage (the page's).
-    stored: String,
-    /// The name it's saved under.
-    save_as: String,
-    mark: bool,
-    /// Its log entry, and what the entry says.
-    entry: u32,
-    said: Said,
-}
-
-/// What a waiting export will do at its turn.
-pub(super) struct Exporting {
-    pub(super) view: ViewId,
-    pub(super) entry: u32,
-    format: Format,
-    /// The file's name.
-    name: String,
-    /// The place picked in the save dialog; none to download.
-    picked: Option<web_sys::FileSystemFileHandle>,
-    /// None: in DuckDB's memory (a window with no storage).
-    storage: bool,
-    estimate: Option<Estimate>,
-}
-
-/// What's held while an export runs, for its cleanup however it ends,
-/// the engine's stop included (its future is then dropped).
-pub(super) struct Written {
-    pub(super) entry: u32,
-    /// The file's name, for the notice if it fails.
-    pub(super) name: String,
-    /// The stored file's name, the page's, once it's made.
-    stored: RefCell<Option<String>>,
-}
-
-impl Exporting {
-    /// The file's name.
-    pub(super) fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl Written {
-    /// The engine stopped under it: its stored file goes (DuckDB's name
-    /// went with the worker).
-    pub(super) fn forget(&self) {
-        if let Some(stored) = self.stored.take() {
-            page::remove(&stored);
-        }
-        page::writing(false);
-    }
-}
-
-/// How an export ended.
-enum Ended {
-    Saved {
-        to: Saved,
-        bytes: u64,
-        kept: Option<String>,
-    },
-    Stopped,
-    Failed(String),
-}
+/// An export's measuring read: DuckDB's request in flight, and whether
+/// its Stop canceled it.
+type Sending = (Rc<Cell<Option<seiza_duckdb::RequestId>>>, Rc<Cell<bool>>);
 
 /// The menu's and the bar's facts of the shown view (`web/src/frame/
 /// state.ts`, `ExportView`).
@@ -220,17 +229,10 @@ pub struct ExportView {
 /// The question before a step that would stop an export.
 pub(super) const STOP_IT: &str = "An export is being written. Stop it?";
 
-/// Why an export bound for the browser's storage found none at its turn.
-const NO_STORAGE: &str = "the browser's storage isn't available in this window";
-
-/// The bar's answer to a save dialog canceled: no entry is logged.
-const CANCELED: &str = "Canceled: nothing was saved.";
-
 impl Workbench {
     /// `export csv` or `export parquet`, checked (`Plan::export`), command
     /// `ask`'s: the storage read if it isn't yet (which says the route),
-    /// the save dialog first where there is one, then the entry and the
-    /// task, and the bar's answer once it's queued.
+    /// then the export pressed.
     #[expect(clippy::too_many_arguments, reason = "an export's every part")]
     pub(super) fn export(
         &mut self,
@@ -246,146 +248,728 @@ impl Workbench {
             return;
         };
         let name = self.export_name(view, format, cx);
-        let known = self.exports.storage;
-        // The last export's end goes as the next is pressed.
-        self.notice
-            .take_if(|notice| notice.about == super::About::Export);
-        // The file pressed on: another opened during the awaits below has
-        // a view of the same id (All rows is always 0), and its rows aren't
-        // this name's.
-        let file = self.file_open;
+        let run = Run {
+            format,
+            file: self.file_open,
+            picked: None,
+            ask,
+            line,
+            words,
+            origin,
+            at,
+            task: None,
+            rows: None,
+            request: Rc::new(Cell::new(None)),
+            canceled: Rc::new(Cell::new(false)),
+            bytes: None,
+            watching: None,
+        };
+        if let Some(storage) = self.exports.storage {
+            return self.press_export(view, name, storage, run, cx);
+        }
         cx.spawn(async move |this, cx| {
-            let storage = match known {
-                Some(storage) => storage,
-                None => page::room().await.unwrap_or(Storage::None),
-            };
-            let stored = storage != Storage::None;
-            // The dialog opens on the press, before anything is written
-            // (`docs/DECISIONS.md`, "Scope", 2026-12-09, "The save"); one
-            // the browser won't open (no press it still counts) is the
-            // download's way instead.
-            let picked = if stored && page::pickable() {
-                match page::pick(&name, format).await {
-                    page::Picked::File(file) => Some(file),
-                    page::Picked::Refused => None,
-                    // A cancel writes nothing and logs nothing.
-                    page::Picked::Canceled => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.say_for(ask, "answer", CANCELED.into(), false, cx);
-                        });
-                        return;
+            let storage = page::room().await.unwrap_or(Storage::None);
+            let _ = this.update(cx, |this, cx| {
+                let storage = *this.exports.storage.get_or_insert(storage);
+                this.press_export(view, name, storage, run, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The export pressed, its route known: the machine takes it from here.
+    fn press_export(
+        &mut self,
+        view: ViewId,
+        name: String,
+        storage: Storage,
+        run: Run,
+        cx: &mut Context<Self>,
+    ) {
+        let stored = storage != Storage::None;
+        let press = Press {
+            view,
+            name,
+            format: run.format,
+            storage: stored,
+            pickable: stored && page::pickable(),
+        };
+        let (id, effects) = self.exports.machines.press(press);
+        self.exports.runs.insert(id, run);
+        self.carry_exports(effects, cx);
+    }
+
+    /// Export `id`'s event, and its effects carried out.
+    pub(super) fn export_event(&mut self, id: ExportId, event: Event, cx: &mut Context<Self>) {
+        let effects = self.exports.machines.handle(id, event);
+        self.carry_exports(effects, cx);
+    }
+
+    /// The machine's effects, carried out in order. The outermost call
+    /// then lets go of what ended exports held, marks their tasks
+    /// stopping or past their Stop, and starts the next task if a turn
+    /// ended.
+    fn carry_exports(&mut self, effects: Effects, cx: &mut Context<Self>) {
+        if effects.is_empty() {
+            return;
+        }
+        self.exports.depth += 1;
+        for (id, effect) in effects {
+            self.export_effect(id, effect, cx);
+        }
+        self.exports.depth -= 1;
+        if self.exports.depth > 0 {
+            return;
+        }
+        let machines = &self.exports.machines;
+        self.exports
+            .runs
+            .retain(|id, _| machines.get(*id).is_some());
+        self.sync_export_tasks();
+        if std::mem::take(&mut self.exports.turn_ended) {
+            self.start_tasks(cx);
+        }
+        self.publish_views();
+        cx.notify();
+    }
+
+    /// An export's task is listed as its machine stands: stopping while it
+    /// lets go, with no Stop while it saves.
+    fn sync_export_tasks(&mut self) {
+        let marks: Vec<(TaskId, bool)> = self
+            .exports
+            .machines
+            .list()
+            .filter_map(|(id, machine)| {
+                let task = self.exports.runs.get(&id)?.task?;
+                match machine.stage() {
+                    Stage::Stopping { .. } => Some((task, true)),
+                    Stage::Saving => Some((task, false)),
+                    _ => None,
+                }
+            })
+            .collect();
+        for (task, stopping) in marks {
+            if stopping {
+                self.tasks.stop(task);
+            } else {
+                self.tasks.past_stop(task);
+            }
+        }
+    }
+
+    /// One effect of export `id`'s.
+    fn export_effect(&mut self, id: ExportId, effect: Effect, cx: &mut Context<Self>) {
+        match effect {
+            Effect::Pick => self.pick_export(id, cx),
+            Effect::Queue => self.queue_export(id, cx),
+            Effect::Admit => self.admit_export(id, cx),
+            Effect::Measure => self.measure_export(id, cx),
+            Effect::Make(stored) => self.make_export(id, stored, cx),
+            Effect::Register(stored) => {
+                let Some((db, path)) = self.stored_db(stored) else {
+                    let failed = Failure::Error("the stored file is gone".into());
+                    return self.export_event(id, Event::Registered(Err(failed)), cx);
+                };
+                let engine = cx.global::<seiza_duckdb::Engine>().clone();
+                let registered = engine.register_writable(&db, &path);
+                self.export_answer(
+                    id,
+                    registered,
+                    |this, answer, cx| {
+                        Event::Registered(answer.map_err(|error| this.engine_failure(error, cx)))
+                    },
+                    cx,
+                );
+            }
+            Effect::Copy(name) => self.copy_export(id, name, cx),
+            Effect::Watch(stored) => self.watch_export(id, stored, cx),
+            Effect::ReadOut(built) => {
+                let Some(db) = self.duckdb_name(id, Name::Built(built)) else {
+                    return;
+                };
+                let engine = cx.global::<seiza_duckdb::Engine>().clone();
+                let read = engine.read_file(&db);
+                self.export_answer(
+                    id,
+                    read,
+                    move |this, answer, cx| match answer {
+                        Ok(bytes) => {
+                            if let Some(run) = this.exports.runs.get_mut(&id) {
+                                run.bytes = Some(bytes);
+                            }
+                            Event::ReadOut(Ok(()))
+                        }
+                        Err(error) => Event::ReadOut(Err(this.engine_failure(error, cx))),
+                    },
+                    cx,
+                );
+            }
+            Effect::Release(name) => {
+                let Some(db) = self.duckdb_name(id, name) else {
+                    return self.export_event(id, Event::Released(Ok(())), cx);
+                };
+                let engine = cx.global::<seiza_duckdb::Engine>().clone();
+                let released = engine.drop_file(&db);
+                self.export_answer(
+                    id,
+                    released,
+                    |this, answer, cx| {
+                        Event::Released(answer.map_err(|error| this.engine_failure(error, cx)))
+                    },
+                    cx,
+                );
+            }
+            Effect::Save(save) => self.save_export(id, save, cx),
+            Effect::Cancel => {
+                if let Some(run) = self.exports.runs.get(&id) {
+                    run.canceled.set(true);
+                    if let Some(request) = run.request.take() {
+                        cx.global::<seiza_duckdb::Engine>().cancel(request);
                     }
                 }
-            } else {
-                None
-            };
-            // A sort asked of the view and still held before it's queued:
-            // the export waits until it is, so it queues behind that copy,
-            // whose rows it writes.
-            let held = this
-                .update(cx, |this, _| this.sort_held(view))
-                .unwrap_or(false);
-            if held {
-                cx.background_executor()
-                    .timer(super::SORT_HOLD + std::time::Duration::from_millis(150))
-                    .await;
             }
-            let _ = this.update(cx, |this, cx| {
-                if this.file_open != file || !matches!(this.load, Load::Open { .. }) {
-                    return;
+            Effect::Remove(stored) => match self.exports.files.remove(&stored) {
+                Some(File::Made { name, .. }) => page::remove(&name),
+                Some(File::Making) => {
+                    self.exports.files.insert(stored, File::GivenUp);
                 }
-                this.exports.storage.get_or_insert(storage);
-                let estimate = this.estimate_of(view, format);
-                if this.queue_export(
-                    view,
-                    format,
-                    name,
-                    picked,
-                    stored,
-                    estimate,
-                    (line, words.clone(), origin, at),
-                    cx,
-                ) {
-                    this.say_for(ask, "answer", words, false, cx);
+                Some(File::GivenUp) | None => {}
+            },
+            Effect::Keep { entry, .. } => self.log.keep(Some(entry)),
+            Effect::Unkeep => self.log.keep(None),
+            Effect::Settle { entry, said } => self.settle_export(id, entry, said),
+            Effect::News(news) => self.say_export(Some(news)),
+            Effect::Notice { text, error } => self.notice_export_text(text, error),
+            Effect::ClearNotice => {
+                self.notice
+                    .take_if(|notice| notice.about == super::About::Export);
+            }
+            Effect::StoppedNotice(text) => {
+                self.exports.stopped = Some(text.clone());
+                self.notice_export_text(text, true);
+            }
+            Effect::Writing(on) => page::writing(on),
+            Effect::EndTurn => {
+                if let Some(task) = self.exports.runs.get(&id).and_then(|run| run.task) {
+                    self.exports.turn_ended |= self.task_gone(task);
+                }
+            }
+            Effect::Dequeue => {
+                if let Some(task) = self.exports.runs.get(&id).and_then(|run| run.task) {
+                    self.task_gone(task);
+                }
+            }
+            Effect::ReadRoom => self.read_room(cx),
+            Effect::Answer(answer) => {
+                let Some(run) = self.exports.runs.get(&id) else {
+                    return;
+                };
+                let ask = run.ask;
+                let words = match answer {
+                    Answer::Queued => run.words.clone(),
+                    Answer::Said(words) => words,
+                };
+                self.say_for(ask, "answer", words, false, cx);
+            }
+        }
+    }
+
+    /// `answered`, awaited, then what `event` makes of its answer sent to
+    /// export `id`.
+    fn export_answer<T: 'static>(
+        &mut self,
+        id: ExportId,
+        answered: impl Future<Output = T> + 'static,
+        event: impl FnOnce(&mut Self, T, &mut Context<Self>) -> Event + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let answer = answered.await;
+            let _ = this.update(cx, |this, cx| {
+                let event = event(this, answer, cx);
+                this.export_event(id, event, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A failed answer of DuckDB's, asked first whether DuckDB went down
+    /// (its stop heard if it wasn't yet): down, it's the stop's.
+    fn engine_failure(
+        &mut self,
+        error: seiza_duckdb::EngineError,
+        cx: &mut Context<Self>,
+    ) -> Failure {
+        if self.engine_went_down(cx) {
+            Failure::Down
+        } else if matches!(error, seiza_duckdb::EngineError::Cancelled) {
+            Failure::Canceled
+        } else {
+            Failure::Error(error.to_string())
+        }
+    }
+
+    /// The save dialog, answered.
+    fn pick_export(&mut self, id: ExportId, cx: &mut Context<Self>) {
+        let (Some(machine), Some(run)) =
+            (self.exports.machines.get(id), self.exports.runs.get(&id))
+        else {
+            return;
+        };
+        let picking = page::pick(machine.name(), run.format);
+        self.export_answer(
+            id,
+            picking,
+            move |this, picked, _| {
+                Event::Picked(match picked {
+                    page::Picked::File(file) => {
+                        let name = file.name();
+                        if let Some(run) = this.exports.runs.get_mut(&id) {
+                            run.picked = Some(file);
+                        }
+                        Pick::File(name)
+                    }
+                    // The browser wouldn't open it: the download's way.
+                    page::Picked::Refused => Pick::Download,
+                    page::Picked::Canceled => Pick::Canceled,
+                })
+            },
+            cx,
+        );
+    }
+
+    /// Its entry logged and its task queued, or why not: another file
+    /// opened since its press, DuckDB starting again, its view closed, or
+    /// its view's sort still held before it's queued, whose copy it writes.
+    fn queue_export(&mut self, id: ExportId, cx: &mut Context<Self>) {
+        let (Some(machine), Some(run)) =
+            (self.exports.machines.get(id), self.exports.runs.get(&id))
+        else {
+            return;
+        };
+        let (view, name, file, format) = (
+            machine.view(),
+            machine.name().to_owned(),
+            run.file,
+            run.format,
+        );
+        // The file pressed on: another opened since has a view of the same
+        // id (All rows is always 0), and its rows aren't this name's.
+        let event = if !self.is_open(file) {
+            Event::Unqueued(machine::Gone::FileChanged)
+        } else if self.export_refused(cx).is_some() {
+            Event::Unqueued(machine::Gone::Restarting)
+        } else if self.view_parts(view).is_none() {
+            Event::Unqueued(machine::Gone::ViewClosed)
+        } else if self.sort_held(view, cx) {
+            Event::SortHeld
+        } else {
+            let Some((table, controller)) = self.view_parts(view) else {
+                return;
+            };
+            let rows = table.read(cx).rows();
+            let build = self.export_build(view, format, controller, cx);
+            let waiting = Said::Waiting { name: name.clone() };
+            let run = &self.exports.runs[&id];
+            let entry = self.log.note(
+                Some(run.line.clone()),
+                run.words.clone(),
+                Reply::Answer(waiting.words()),
+                run.origin,
+                run.at,
+            );
+            let task = self.enqueue_task(
+                Kind::Export,
+                view,
+                export::task_label(&name),
+                export::task_noun(&name),
+                Some(rows),
+                build,
+                super::tasks::Work::Export(id),
+                cx,
+            );
+            if let Some(run) = self.exports.runs.get_mut(&id) {
+                run.task = Some(task);
+            }
+            Event::Queued {
+                entry,
+                waiting: self.tasks.running().is_some(),
+            }
+        };
+        let queued = matches!(event, Event::Queued { .. });
+        self.export_event(id, event, cx);
+        if queued {
+            self.start_tasks(cx);
+        }
+    }
+
+    /// Whether view `view` has a sort asked and held before it's queued
+    /// (`Workbench::queue_sort`'s hold): its rows wait for a copy no task
+    /// is building yet. A copy views share is the first reader's task
+    /// (`Workbench::sync_sort_tasks`), so a task of another view's building
+    /// a copy this view reads counts too.
+    fn sort_held(&self, view: ViewId, cx: &App) -> bool {
+        self.machine(view)
+            .is_some_and(crate::rows::Machine::sort_waits)
+            && !self.tasks.list().iter().any(|task| {
+                task.kind == Kind::Sort
+                    && (task.view == view
+                        || task.table.as_deref().is_some_and(|table| {
+                            self.copy_readers(table, None, cx).contains(&view)
+                        }))
+            })
+    }
+
+    /// The exports waiting for their view's sort to be queued, told its
+    /// hold ended where it has: at a hold's end, and as the workbench
+    /// renders (a sort replaced or cleared).
+    pub(super) fn sort_holds_ended(&mut self, cx: &mut Context<Self>) {
+        let mut views: Vec<ViewId> = self
+            .exports
+            .machines
+            .list()
+            .filter(|(_, machine)| *machine.stage() == Stage::SortHeld)
+            .map(|(_, machine)| machine.view())
+            .collect();
+        views.dedup();
+        for view in views {
+            if !self.sort_held(view, cx) {
+                let effects = self.exports.machines.sort_settled(view);
+                self.carry_exports(effects, cx);
+            }
+        }
+    }
+
+    /// Its admission at its turn: by its peak, then its rows as they stand
+    /// now, its estimate where one is known for them, and the storage as
+    /// it is.
+    fn admit_export(&mut self, id: ExportId, cx: &mut Context<Self>) {
+        let (Some(machine), Some(task)) = (
+            self.exports.machines.get(id),
+            self.exports.runs.get(&id).and_then(|run| run.task),
+        ) else {
+            return;
+        };
+        let view = machine.view();
+        let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        let estimate = self.tasks.get(task).map_or(0, |task| task.estimate);
+        cx.spawn(async move |this, cx| {
+            let admitted = Workbench::admit(this.clone(), engine, task, estimate, cx).await;
+            let room = match admitted {
+                Ok(()) => page::room().await,
+                Err(_) => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                let event = Event::Admitted(match admitted {
+                    // DuckDB went down under it: its stop ends it.
+                    Err(_) if this.engine_went_down(cx) => Err(Failure::Down),
+                    Err(why) => Err(Failure::Error(why)),
+                    Ok(()) => this.admission(id, view, room, cx),
+                });
+                this.export_event(id, event, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// What export `id`'s admission found: the rows it writes, kept for
+    /// its `COPY`, and its estimate for them where it's known.
+    fn admission(
+        &mut self,
+        id: ExportId,
+        view: ViewId,
+        room: Option<Storage>,
+        cx: &mut Context<Self>,
+    ) -> Result<Admission, Failure> {
+        let (whole, columns) = self.export_rows(view, cx).map_err(Failure::Error)?;
+        let rows = self
+            .view_parts(view)
+            .map_or(0, |(table, _)| table.read(cx).rows());
+        let key = Key {
+            view,
+            whole,
+            columns,
+            rows,
+        };
+        let storage = room.unwrap_or(Storage::None);
+        self.exports.storage = Some(storage);
+        let run = self
+            .exports
+            .runs
+            .get_mut(&id)
+            .ok_or_else(|| Failure::Error("its view was closed".into()))?;
+        let estimate = self
+            .exports
+            .estimating
+            .known(&key)
+            .and_then(|estimates| match run.format {
+                Format::Csv => estimates.csv,
+                Format::Parquet => estimates.parquet,
+            });
+        run.rows = Some(key);
+        Ok(Admission {
+            estimate,
+            room: storage,
+        })
+    }
+
+    /// Its size read, for its rows as they stood at its turn, as the shown
+    /// view's estimates are read; canceled by its Stop.
+    fn measure_export(&mut self, id: ExportId, cx: &mut Context<Self>) {
+        let Some(run) = self.exports.runs.get(&id) else {
+            return;
+        };
+        let (format, request) = (run.format, run.request.clone());
+        let sending = (request.clone(), run.canceled.clone());
+        let reads = match run.rows.clone() {
+            Some(key) => self.estimate_reads(&key, Some(sending), cx),
+            None => None,
+        };
+        let Some(reads) = reads else {
+            let unread = Failure::Error(UNREAD.into());
+            return self.export_event(id, Event::Measured(Err(unread)), cx);
+        };
+        self.export_answer(
+            id,
+            reads,
+            move |this, estimates, cx| {
+                request.set(None);
+                let estimate = match format {
+                    Format::Csv => estimates.csv,
+                    Format::Parquet => estimates.parquet,
+                };
+                Event::Measured(match estimate {
+                    Some(estimate) => Ok(estimate),
+                    None if this.engine_went_down(cx) => Err(Failure::Down),
+                    None => Err(Failure::Error(UNREAD.into())),
+                })
+            },
+            cx,
+        );
+    }
+
+    /// The page makes stored file `stored`; one given up meanwhile is
+    /// removed as it lands.
+    fn make_export(&mut self, id: ExportId, stored: Stored, cx: &mut Context<Self>) {
+        let (Some(machine), Some(run)) =
+            (self.exports.machines.get(id), self.exports.runs.get(&id))
+        else {
+            return;
+        };
+        let (format, save_as) = (run.format, machine.name().to_owned());
+        crate::targets::gate("build");
+        self.exports.files.insert(stored, File::Making);
+        cx.spawn(async move |this, cx| {
+            let made = page::make(format).await;
+            let _ = this.update(cx, |this, cx| {
+                let given_up = matches!(this.exports.files.get(&stored), Some(File::GivenUp));
+                match made {
+                    Ok((name, _)) if given_up => {
+                        this.exports.files.remove(&stored);
+                        page::remove(&name);
+                    }
+                    Err(_) if given_up => {
+                        this.exports.files.remove(&stored);
+                    }
+                    Ok((name, path)) => {
+                        this.exports.files.insert(
+                            stored,
+                            File::Made {
+                                name,
+                                path,
+                                save_as,
+                                mark: format == Format::Csv,
+                            },
+                        );
+                        this.export_event(id, Event::Made(Ok(())), cx);
+                    }
+                    Err(why) => {
+                        this.exports.files.remove(&stored);
+                        this.export_event(id, Event::Made(Err(why)), cx);
+                    }
                 }
             });
         })
         .detach();
     }
 
-    /// Whether view `view` has a sort asked and held before it's queued
-    /// (`Workbench::queue_sort`'s hold): its rows wait for a copy no task
-    /// is building yet.
-    fn sort_held(&self, view: ViewId) -> bool {
-        self.machine(view)
-            .is_some_and(crate::rows::Machine::sort_waits)
-            && !self
-                .tasks
-                .list()
-                .iter()
-                .any(|task| task.view == view && task.kind == Kind::Sort)
+    /// The `COPY` of its rows as they stood at its turn, in the engine's
+    /// background lane, so the rows stay in use; through the storage, its
+    /// bytes read once more as it answers, for the save's words.
+    fn copy_export(&mut self, id: ExportId, name: Name, cx: &mut Context<Self>) {
+        let (Some(run), Some(db)) = (self.exports.runs.get(&id), self.duckdb_name(id, name)) else {
+            let failed = Failure::Error("its file has no name".into());
+            return self.export_event(id, Event::Copied(Err(failed)), cx);
+        };
+        let Some(Key { whole, columns, .. }) = &run.rows else {
+            let failed = Failure::Error("the view's rows aren't ready".into());
+            return self.export_event(id, Event::Copied(Err(failed)), cx);
+        };
+        let (target, stored) = match name {
+            Name::Stored(stored) => (Target::Storage, self.stored_name(stored)),
+            Name::Built(_) => {
+                crate::targets::gate("build");
+                (Target::Memory, None)
+            }
+        };
+        let sql = export::copy_sql(whole, columns, run.format, &db, target);
+        let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        let (sent, answer) = engine.query_background(&sql);
+        let request = run.request.clone();
+        request.set(Some(sent));
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            request.set(None);
+            // The watcher goes first: a read of its landing after the last
+            // would say fewer bytes.
+            let _ = this.update(cx, |this, _| {
+                if let Some(run) = this.exports.runs.get_mut(&id) {
+                    run.watching = None;
+                }
+            });
+            let wrote = match (&answer, stored) {
+                (Ok(_), Some(stored)) => Some(page::size(&stored).await),
+                _ => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(bytes) = wrote {
+                    this.export_event(id, Event::Wrote(bytes), cx);
+                }
+                let copied = answer
+                    .map(drop)
+                    .map_err(|error| this.engine_failure(error, cx));
+                this.export_event(id, Event::Copied(copied), cx);
+            });
+        })
+        .detach();
     }
 
-    #[expect(clippy::too_many_arguments, reason = "an export's every part")]
-    fn queue_export(
-        &mut self,
-        view: ViewId,
-        format: Format,
-        name: String,
-        picked: Option<web_sys::FileSystemFileHandle>,
-        storage: bool,
-        estimate: Option<Estimate>,
-        (line, words, origin, at): (String, String, Origin, f64),
-        cx: &mut Context<Self>,
-    ) -> bool {
-        // The view may have closed while the dialog was open.
-        let Some((table, controller)) = self.view_parts(view) else {
-            return false;
+    /// Reads its stored file's bytes through the page's handle every
+    /// [`PROGRESS_EVERY`] while it copies.
+    fn watch_export(&mut self, id: ExportId, stored: Stored, cx: &mut Context<Self>) {
+        let Some(name) = self.stored_name(stored) else {
+            return;
         };
-        let rows = table.read(cx).rows();
-        let build = self.export_build(view, format, controller, cx);
-        let said = match self.tasks.running() {
-            Some(_) => Said::Waiting { name: name.clone() },
-            None => Said::Writing {
-                name: name.clone(),
-                done: storage.then_some(0),
-                estimate,
-            },
-        };
-        let entry = self
-            .log
-            .note(Some(line), words, Reply::Answer(said.words()), origin, at);
-        let waiting = Said::Waiting { name: name.clone() };
-        self.queue_task(
-            Kind::Export,
-            view,
-            export::task_label(&name),
-            export::task_noun(&name),
-            Some(rows),
-            build,
-            Work::Export(Exporting {
-                view,
-                entry,
-                format,
-                name,
-                picked,
-                storage,
-                estimate,
-            }),
-            cx,
-        );
-        // A remote file's export past the line waits for the press, and
-        // one behind it in its view waits too.
-        let asks = self
-            .tasks
-            .list()
-            .iter()
-            .any(|task| task.kind == Kind::Export && task.view == view && task.asks.is_some());
-        if asks {
-            self.log.settle(entry, Reply::Answer(waiting.words()));
+        let watching = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PROGRESS_EVERY).await;
+                let copying = this
+                    .update(cx, |this, _| {
+                        this.exports.machines.get(id).is_some_and(Machine::copying)
+                    })
+                    .unwrap_or(false);
+                if !copying {
+                    return;
+                }
+                let done = page::size(&name).await;
+                let _ = this.update(cx, |this, cx| this.export_event(id, Event::Wrote(done), cx));
+            }
+        });
+        if let Some(run) = self.exports.runs.get_mut(&id) {
+            run.watching = Some(watching);
         }
-        cx.notify();
-        true
+    }
+
+    /// The page saves it: the stored file copied to the file picked or
+    /// downloaded, or the bytes read out of DuckDB's memory downloaded.
+    fn save_export(&mut self, id: ExportId, save: Save, cx: &mut Context<Self>) {
+        let (Some(machine), Some(run)) = (
+            self.exports.machines.get(id),
+            self.exports.runs.get_mut(&id),
+        ) else {
+            return;
+        };
+        let (save_as, mark) = (machine.name().to_owned(), run.format == Format::Csv);
+        let stored = match save {
+            Save::Picked(stored) | Save::Download(stored) => stored,
+            Save::Bytes => {
+                let saved = match run.bytes.take() {
+                    Some(bytes) => Ok(page::save_bytes(&bytes, &save_as, mark)),
+                    None => Err("its bytes are gone".to_owned()),
+                };
+                return self.export_event(id, Event::Saved(saved), cx);
+            }
+        };
+        let picked = match save {
+            Save::Picked(_) => run.picked.clone(),
+            _ => None,
+        };
+        let Some(name) = self.stored_name(stored) else {
+            let gone = Err("the stored file is gone".to_owned());
+            return self.export_event(id, Event::Saved(gone), cx);
+        };
+        let saving = async move { page::save(&name, picked.as_ref(), &save_as, mark).await };
+        self.export_answer(id, saving, |_, saved, _| Event::Saved(saved), cx);
+    }
+
+    /// Its entry says `said`, and its task's line with it.
+    fn settle_export(&mut self, id: ExportId, entry: u32, said: Said) {
+        if let Some(task) = self.exports.runs.get(&id).and_then(|run| run.task) {
+            match &said {
+                Said::Writing {
+                    name,
+                    done,
+                    estimate,
+                } => {
+                    let progress = done.zip(*estimate).map(|(done, estimate)| Progress {
+                        done,
+                        whole: estimate.bar(),
+                    });
+                    self.tasks.set_progress(
+                        task,
+                        progress,
+                        export::task_reads(name, *done, *estimate),
+                    );
+                }
+                Said::Measuring { .. } | Said::Saving { .. } => {
+                    self.tasks.set_progress(task, None, said.words());
+                }
+                _ => {}
+            }
+        }
+        let error = matches!(said, Said::Failed(_) | Said::Unmeasured(_));
+        let words = said.words();
+        self.log.settle(
+            entry,
+            if error {
+                Reply::Error(words)
+            } else {
+                Reply::Answer(words)
+            },
+        );
+    }
+
+    /// Stored file `stored`'s name on the page, once made.
+    fn stored_name(&self, stored: Stored) -> Option<String> {
+        match self.exports.files.get(&stored)? {
+            File::Made { name, .. } => Some(name.clone()),
+            File::Making | File::GivenUp => None,
+        }
+    }
+
+    /// Stored file `stored` as DuckDB names it, and its path.
+    fn stored_db(&self, stored: Stored) -> Option<(String, String)> {
+        match self.exports.files.get(&stored)? {
+            File::Made { name, path, .. } => {
+                Some((crate::engine::path(&format!("export-{name}")), path.clone()))
+            }
+            File::Making | File::GivenUp => None,
+        }
+    }
+
+    /// Export `id`'s file as DuckDB names it.
+    fn duckdb_name(&self, id: ExportId, name: Name) -> Option<String> {
+        match name {
+            Name::Stored(stored) => self.stored_db(stored).map(|(db, _)| db),
+            Name::Built(built) => {
+                let format = self.exports.runs.get(&id)?.format;
+                Some(crate::engine::path(&format!(
+                    "export-m{built}.{}",
+                    format.as_str()
+                )))
+            }
+        }
     }
 
     /// An export's peak (`peak::Build::Export`): a Parquet file's row
@@ -433,199 +1017,6 @@ impl Workbench {
         export::file_name(&file, &named, format)
     }
 
-    /// View `view`'s estimate for `format`, where it's been read.
-    fn estimate_of(&self, view: ViewId, format: Format) -> Option<Estimate> {
-        let (key, estimates) = self.exports.estimated.as_ref()?;
-        if key.view != view {
-            return None;
-        }
-        match format {
-            Format::Csv => estimates.csv,
-            Format::Parquet => estimates.parquet,
-        }
-    }
-
-    /// Starts export `id`'s work at its turn: what cancels it, and its
-    /// future.
-    pub(super) fn run_export(
-        &mut self,
-        id: TaskId,
-        work: Exporting,
-        request: Rc<Cell<Option<seiza_duckdb::RequestId>>>,
-        cx: &mut Context<Self>,
-    ) -> (Rc<Written>, Task<()>) {
-        let engine = cx.global::<seiza_duckdb::Engine>().clone();
-        let estimate = self.tasks.get(id).map_or(0, |task| task.estimate);
-        let written = Rc::new(Written {
-            entry: work.entry,
-            name: work.name.clone(),
-            stored: RefCell::new(None),
-        });
-        let held = written.clone();
-        let file = self.file_open;
-        let Exporting {
-            view,
-            entry,
-            format,
-            name,
-            picked,
-            storage,
-            estimate: size,
-        } = work;
-        let writing = Said::Writing {
-            name: name.clone(),
-            done: storage.then_some(0),
-            estimate: size,
-        };
-        // Said once, as it starts.
-        self.say_export(writing.news());
-        self.export_said(id, entry, writing);
-        page::writing(true);
-        let task = cx.spawn(async move |this, cx| {
-            let ended = async {
-                let still = |this: &WeakEntity<Workbench>, cx: &mut AsyncApp| {
-                    this.update(cx, |this, _| {
-                        this.tasks.get(id).is_some_and(|task| !task.stopping)
-                    })
-                    .unwrap_or(false)
-                };
-                Workbench::admit(this.clone(), engine.clone(), id, estimate, cx)
-                    .await
-                    .map_err(Ended::Failed)?;
-                if !still(&this, cx) {
-                    return Err(Ended::Stopped);
-                }
-                // The view's rows as they stand now, and the room judged
-                // again on the storage as it is.
-                let read = this
-                    .update(cx, |this, cx| this.export_rows(view, cx))
-                    .map_err(|_| Ended::Stopped)?;
-                let (whole, columns) = read.map_err(Ended::Failed)?;
-                let room = page::room().await.unwrap_or(Storage::None);
-                if storage && room == Storage::None {
-                    return Err(Ended::Failed(NO_STORAGE.into()));
-                }
-                if let Some(why) = size.and_then(|size| export::room(size, room).refusal()) {
-                    return Err(Ended::Failed(why));
-                }
-                crate::targets::gate("build");
-                if storage {
-                    // A kept copy goes first: the room counted it as free.
-                    let _ = this.update(cx, |this, _| this.drop_kept());
-                    let (stored, path) = page::make(format).await.map_err(Ended::Failed)?;
-                    held.stored.replace(Some(stored.clone()));
-                    let db = crate::engine::path(&format!("export-{stored}"));
-                    if !still(&this, cx) {
-                        return Err(Ended::Stopped);
-                    }
-                    engine
-                        .register_writable(&db, &path)
-                        .await
-                        .map_err(|error| Ended::Failed(error.to_string()))?;
-                    let watching = Workbench::watch_bytes(
-                        this.clone(),
-                        id,
-                        entry,
-                        stored.clone(),
-                        name.clone(),
-                        size,
-                        cx,
-                    );
-                    let sql = export::copy_sql(&whole, &columns, format, &db, Target::Storage);
-                    let written = if still(&this, cx) {
-                        let (sent, answer) = engine.query_background(&sql);
-                        request.set(Some(sent));
-                        let answer = answer.await;
-                        request.set(None);
-                        answer.map(drop).map_err(Some)
-                    } else {
-                        Err(None)
-                    };
-                    drop(watching);
-                    // However it ended, DuckDB lets go of the file.
-                    let _ = engine.drop_file(&db).await;
-                    match written {
-                        Ok(()) => {}
-                        Err(None) => return Err(Ended::Stopped),
-                        Err(Some(seiza_duckdb::EngineError::Cancelled)) => {
-                            return Err(Ended::Stopped);
-                        }
-                        Err(Some(error)) => return Err(Ended::Failed(error.to_string())),
-                    }
-                    // Stopped (or its view or file closed) as DuckDB
-                    // answered: nothing is saved.
-                    if !still(&this, cx) {
-                        return Err(Ended::Stopped);
-                    }
-                    let bytes = page::save(&stored, picked.as_ref(), &name, format == Format::Csv)
-                        .await
-                        .map_err(Ended::Failed)?;
-                    held.stored.replace(None);
-                    Ok(match picked {
-                        Some(picked) => Ended::Saved {
-                            to: Saved::Picked(picked.name()),
-                            bytes,
-                            kept: None,
-                        },
-                        None => Ended::Saved {
-                            to: Saved::Downloaded,
-                            bytes,
-                            kept: Some(stored),
-                        },
-                    })
-                } else {
-                    let built = this
-                        .update(cx, |this, _| {
-                            this.exports.built += 1;
-                            this.exports.built
-                        })
-                        .map_err(|_| Ended::Stopped)?;
-                    let db = crate::engine::path(&format!("export-m{built}.{}", format.as_str()));
-                    let sql = export::copy_sql(&whole, &columns, format, &db, Target::Memory);
-                    let (sent, answer) = engine.query_background(&sql);
-                    request.set(Some(sent));
-                    let answer = answer.await;
-                    request.set(None);
-                    let read = match answer {
-                        Ok(_) if !still(&this, cx) => Err(None),
-                        Ok(_) => engine.read_file(&db).await.map_err(Some),
-                        Err(error) => Err(Some(error)),
-                    };
-                    let _ = engine.drop_file(&db).await;
-                    let bytes = match read {
-                        Ok(bytes) => bytes,
-                        Err(Some(seiza_duckdb::EngineError::Cancelled)) | Err(None) => {
-                            return Err(Ended::Stopped);
-                        }
-                        Err(Some(error)) => return Err(Ended::Failed(error.to_string())),
-                    };
-                    if !still(&this, cx) {
-                        return Err(Ended::Stopped);
-                    }
-                    let saved = page::save_bytes(&bytes, &name, format == Format::Csv);
-                    Ok(Ended::Saved {
-                        to: Saved::Downloaded,
-                        bytes: saved,
-                        kept: None,
-                    })
-                }
-            }
-            .await;
-            let ended = match ended {
-                Ok(ended) | Err(ended) => ended,
-            };
-            // Nothing left behind: the stored file of a write that didn't
-            // save goes.
-            if let Some(stored) = held.stored.take() {
-                page::remove(&stored);
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.export_ended(id, entry, name, format, file, ended, cx);
-            });
-        });
-        (written, task)
-    }
-
     /// The view's rows as one relation, and the columns written: what
     /// `export::copy_sql` writes. Why not, while its sort's copy is built.
     pub(super) fn export_rows(
@@ -648,223 +1039,9 @@ impl Workbench {
         Ok((whole, export::columns(controller)))
     }
 
-    /// Reads a running export's bytes through the page's handle every
-    /// [`PROGRESS_EVERY`], into its task's bar and its entry, until the
-    /// returned task is dropped.
-    fn watch_bytes(
-        this: WeakEntity<Self>,
-        id: TaskId,
-        entry: u32,
-        stored: String,
-        name: String,
-        estimate: Option<Estimate>,
-        cx: &mut AsyncApp,
-    ) -> Task<()> {
-        cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor().timer(PROGRESS_EVERY).await;
-                let done = page::size(&stored).await;
-                let going = this
-                    .update(cx, |this, cx| {
-                        if this.tasks.get(id).is_none_or(|task| task.stopping) {
-                            return false;
-                        }
-                        this.export_said(
-                            id,
-                            entry,
-                            Said::Writing {
-                                name: name.clone(),
-                                done: Some(done),
-                                estimate,
-                            },
-                        );
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !going {
-                    return;
-                }
-            }
-        })
-    }
-
-    /// Export `id`'s entry and task say `said`.
-    fn export_said(&mut self, id: TaskId, entry: u32, said: Said) {
-        if let Said::Writing {
-            name,
-            done,
-            estimate,
-        } = &said
-        {
-            let progress = done.zip(*estimate).map(|(done, estimate)| Progress {
-                done,
-                whole: estimate.bar(),
-            });
-            self.tasks
-                .set_progress(id, progress, export::task_reads(name, *done, *estimate));
-        }
-        self.log.settle(entry, Reply::Answer(said.words()));
-    }
-
-    /// Export `id` ended: its entry says how, a downloaded file's copy is
-    /// kept, and the next task starts.
-    #[expect(clippy::too_many_arguments, reason = "an export's every part")]
-    fn export_ended(
-        &mut self,
-        id: TaskId,
-        entry: u32,
-        name: String,
-        format: Format,
-        file: u64,
-        ended: Ended,
-        cx: &mut Context<Self>,
-    ) {
-        // One the engine's stop forgot has said so already, but one whose
-        // file was saved before the stop was heard: its entry says so
-        // after all, and its stored copy, which the forgetting no longer
-        // held, goes.
-        if !self.task_ended(id, cx) {
-            if let Ended::Saved { to, bytes, kept } = ended {
-                if let Some(stored) = kept {
-                    page::remove(&stored);
-                }
-                let said = Said::Saved {
-                    name: name.clone(),
-                    to,
-                    bytes,
-                    copy: Copy::None,
-                };
-                self.log.settle(entry, Reply::Answer(said.words()));
-                self.say_export(said.news());
-                if self.is_open(file) {
-                    self.notice_export(&name, &said);
-                }
-                cx.notify();
-            }
-            return;
-        }
-        if !self.exports_running() {
-            page::writing(false);
-        }
-        let ended = match ended {
-            Ended::Failed(_) if self.engine_went_down(cx) => Ended::Failed("DuckDB stopped".into()),
-            ended => ended,
-        };
-        // A copy kept for a file closed since goes with it.
-        let ended = match ended {
-            Ended::Saved {
-                to,
-                bytes,
-                kept: Some(stored),
-            } if file != self.file_open || !matches!(self.load, Load::Open { .. }) => {
-                page::remove(&stored);
-                Ended::Saved {
-                    to,
-                    bytes,
-                    kept: None,
-                }
-            }
-            ended => ended,
-        };
-        let said = match ended {
-            Ended::Saved { to, bytes, kept } => {
-                let copy = if kept.is_some() {
-                    Copy::Kept
-                } else {
-                    Copy::None
-                };
-                let said = Said::Saved {
-                    name: name.clone(),
-                    to,
-                    bytes,
-                    copy,
-                };
-                if let Some(stored) = kept {
-                    // One copy is kept at a time.
-                    self.drop_kept();
-                    self.exports.kept = Some(Kept {
-                        stored,
-                        save_as: name.clone(),
-                        mark: format == Format::Csv,
-                        entry,
-                        said: said.clone(),
-                    });
-                    self.log.keep(Some(entry));
-                }
-                said
-            }
-            Ended::Stopped => Said::Stopped,
-            Ended::Failed(why) => Said::Failed(why),
-        };
-        let error = matches!(said, Said::Failed(_));
-        self.log.settle(
-            entry,
-            if error {
-                Reply::Error(said.words())
-            } else {
-                Reply::Answer(said.words())
-            },
-        );
-        self.say_export(said.news());
-        // Said over the file it was written from, not another opened since.
-        if self.is_open(file) {
-            self.notice_export(&name, &said);
-        }
-        // The room is read again: the file took some, a kept copy holds it.
-        self.read_room(cx);
-        cx.notify();
-    }
-
-    /// Whether an export is running.
-    fn exports_running(&self) -> bool {
-        self.tasks
-            .list()
-            .iter()
-            .any(|task| task.kind == Kind::Export && task.started.is_some())
-    }
-
-    /// A waiting export dropped (its Stop, its view or the file closed):
-    /// its entry says it stopped.
-    pub(super) fn export_dropped(&mut self, work: &Exporting) {
-        self.log
-            .settle(work.entry, Reply::Answer(Said::Stopped.words()));
-        self.say_export(Said::Stopped.news());
-    }
-
-    /// DuckDB stopped under export `entry`, waiting or running: it fails.
-    /// The notice is the caller's, one for them all
-    /// ([`Workbench::exports_stopped`]).
-    pub(super) fn export_forgotten(&mut self, entry: u32) {
-        let said = Said::Failed("DuckDB stopped".into());
-        self.log.settle(entry, Reply::Error(said.words()));
-        self.say_export(said.news());
-        if !self.exports_running() {
-            page::writing(false);
-        }
-    }
-
     /// Whether `file` is still the file open.
     fn is_open(&self, file: u64) -> bool {
         file == self.file_open && matches!(self.load, Load::Open { .. })
-    }
-
-    /// An export's end in the notice, with the log closed or open: a save
-    /// plain, a failure in the error's tone, a Stop nothing.
-    fn notice_export(&mut self, name: &str, said: &Said) {
-        if let Some(text) = said.notice(name) {
-            self.notice_export_text(text, matches!(said, Said::Failed(_)));
-        }
-    }
-
-    /// The exports DuckDB's stop failed (`names`, the running one first),
-    /// one notice for them all, said again with the recovery's notice
-    /// ([`Workbench::exports_stopped_words`]).
-    pub(super) fn exports_stopped(&mut self, names: &[String]) {
-        self.exports.stopped = Said::stopped_notice(names);
-        if let Some(text) = self.exports.stopped.clone() {
-            self.notice_export_text(text, true);
-        }
     }
 
     /// What the notice said of the exports DuckDB's last stop failed,
@@ -901,34 +1078,19 @@ impl Workbench {
         }
     }
 
-    /// The kept copy, removed (the next export, the file's close): its
-    /// entry loses "Save again" and says the copy is no longer kept.
-    pub(super) fn drop_kept(&mut self) {
-        if let Some(kept) = self.exports.kept.take() {
-            page::remove(&kept.stored);
-            let said = match kept.said {
-                Said::Saved {
-                    name, to, bytes, ..
-                } => Said::Saved {
-                    name,
-                    to,
-                    bytes,
-                    copy: Copy::Gone,
-                },
-                said => said,
-            };
-            self.log.settle(kept.entry, Reply::Answer(said.words()));
-            self.log.keep(None);
-        }
-    }
-
     /// The log's "Save again" on entry `entry`: its kept copy downloaded
     /// once more.
     pub(crate) fn export_save_again(&mut self, entry: u32) {
-        if let Some(kept) = &self.exports.kept
+        if let Some(kept) = self.exports.machines.kept()
             && kept.entry == entry
+            && let Some(File::Made {
+                name,
+                save_as,
+                mark,
+                ..
+            }) = self.exports.files.get(&kept.stored)
         {
-            page::save_again(&kept.stored, &kept.save_as, kept.mark);
+            page::save_again(name, save_as, *mark);
         }
     }
 
@@ -964,10 +1126,11 @@ impl Workbench {
         {
             self.exports.held = None;
         }
+        self.sort_holds_ended(cx);
         let Load::Open { table, .. } = &self.load else {
             if self.exports.gate.take().is_some() {
-                self.exports.estimated = None;
-                self.exports.estimating = None;
+                self.exports.estimating.unread();
+                self.exports.reading = None;
             }
             return;
         };
@@ -993,7 +1156,8 @@ impl Workbench {
         // Estimates of rows no longer the view's are never said: they're
         // read again, unknown meanwhile.
         let Ok((whole, columns)) = self.export_rows(view, cx) else {
-            self.exports.estimated = None;
+            self.exports.estimating.unread();
+            self.exports.reading = None;
             return;
         };
         let key = Key {
@@ -1002,36 +1166,50 @@ impl Workbench {
             columns,
             rows,
         };
-        if self
-            .exports
-            .estimated
-            .as_ref()
-            .is_some_and(|(estimated, _)| *estimated != key)
-        {
-            self.exports.estimated = None;
+        if self.exports.estimating.ask(key.clone()) {
+            self.estimate(key, cx);
         }
-        let current = self.exports.estimated.as_ref().map(|(key, _)| key);
-        let asked = self.exports.estimating.as_ref().map(|(key, _)| key);
-        if current == Some(&key) || asked == Some(&key) {
-            return;
-        }
-        self.estimate(key, cx);
     }
 
-    /// Reads `key`'s estimates: the CSV's from its first rows' text, the
-    /// Parquet file's from the source's footer where its rows are the
-    /// file's own Parquet rows; none for Parquet otherwise (judged on the
-    /// CSV's). On a remote file the CSV's is the text of the rows the
-    /// table already holds, measured here with no query, since a read of
-    /// a filter's first rows fetches every row group between them
-    /// (`docs/DECISIONS.md`, "Scope", 2026-12-11); until it holds some,
-    /// nothing is read, and the gate's `held` asks again.
+    /// Reads `key`'s estimates, the read under way for another dropped;
+    /// one that can't start leaves them unknown.
     fn estimate(&mut self, key: Key, cx: &mut Context<Self>) {
-        use seiza_duckdb::view::RangeRows;
-
-        let Some((table, controller)) = self.view_parts(key.view) else {
+        self.exports.reading = None;
+        let Some(reads) = self.estimate_reads(&key, None, cx) else {
+            self.exports.estimating.unread();
             return;
         };
+        let task = cx.spawn(async move |this, cx| {
+            let estimates = reads.await;
+            let room = page::room().await;
+            let _ = this.update(cx, |this, cx| {
+                this.exports.storage = Some(room.unwrap_or(Storage::None));
+                this.exports.estimating.landed(key, estimates);
+                cx.notify();
+            });
+        });
+        self.exports.reading = Some(task);
+    }
+
+    /// The reads of `key`'s estimates, `sending`'s request set as each query
+    /// is sent, and none sent once it's canceled:
+    /// the CSV's from its first rows' text, the Parquet file's from the
+    /// source's footer where its rows are the file's own Parquet rows; none
+    /// for Parquet otherwise (judged on the CSV's). On a remote file the
+    /// CSV's is the text of the rows the table already holds, measured
+    /// here with no query, since a read of a filter's first rows fetches
+    /// every row group between them (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-11); until it holds some, none can start, and the gate's
+    /// `held` asks again.
+    fn estimate_reads(
+        &mut self,
+        key: &Key,
+        sending: Option<Sending>,
+        cx: &mut Context<Self>,
+    ) -> Option<Reads> {
+        use seiza_duckdb::view::RangeRows;
+
+        let (table, controller) = self.view_parts(key.view)?;
         let held = table.read(cx).delegate();
         let rows = held.view();
         let remote =
@@ -1039,7 +1217,7 @@ impl Workbench {
         let first = if remote {
             let pages = held.held(export::SAMPLE_ROWS as usize);
             if pages.is_empty() {
-                return;
+                return None;
             }
             let shown = export::shown(controller);
             let sample = export::Sample::of_rows(
@@ -1048,10 +1226,7 @@ impl Workbench {
             );
             Sampled::Held(sample)
         } else {
-            match rows.range_rows(0..export::SAMPLE_ROWS) {
-                Some(first) => Sampled::Read(first),
-                None => return,
-            }
+            Sampled::Read(rows.range_rows(0..export::SAMPLE_ROWS)?)
         };
         // The footer's read, under the open's grant: what reads it held
         // until it's sent.
@@ -1072,8 +1247,22 @@ impl Workbench {
         };
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let asked = key.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let ask = |sql: String| engine.query_background(&sql).1;
+        Some(Box::pin(async move {
+            let ask = |sql: String| {
+                let sent = match &sending {
+                    Some((_, canceled)) if canceled.get() => None,
+                    _ => Some(engine.query_background(&sql)),
+                };
+                if let (Some((request, _)), Some((id, _))) = (&sending, &sent) {
+                    request.set(Some(*id));
+                }
+                async move {
+                    match sent {
+                        Some((_, answer)) => answer.await,
+                        None => Err(seiza_duckdb::EngineError::Cancelled),
+                    }
+                }
+            };
             let header = export::header_bytes(&asked.columns);
             let sample = match first {
                 Sampled::Held(sample) => Some(sample),
@@ -1114,28 +1303,11 @@ impl Workbench {
                 (None, Some(csv)) => Some(Estimate::Unknown { csv }),
                 (None, None) => None,
             };
-            let room = page::room().await;
-            let _ = this.update(cx, |this, cx| {
-                if this
-                    .exports
-                    .estimating
-                    .as_ref()
-                    .is_some_and(|(key, _)| *key == asked)
-                {
-                    this.exports.estimating = None;
-                }
-                this.exports.storage = Some(room.unwrap_or(Storage::None));
-                this.exports.estimated = Some((
-                    asked,
-                    Estimates {
-                        csv: csv.map(Estimate::Bytes),
-                        parquet,
-                    },
-                ));
-                cx.notify();
-            });
-        });
-        self.exports.estimating = Some((key, task));
+            Estimates {
+                csv: csv.map(Estimate::Bytes),
+                parquet,
+            }
+        }))
     }
 
     /// What `export` is checked against and says, of the shown view.
@@ -1143,13 +1315,12 @@ impl Workbench {
         let Some(view) = self.views().map(crate::views::Views::current) else {
             return ExportFacts::default();
         };
-        let estimates = self
-            .exports
-            .estimated
-            .as_ref()
-            .filter(|(key, _)| key.view == view)
-            .map(|(_, estimates)| *estimates)
-            .unwrap_or_default();
+        // The estimates known are the last key asked's: `sync_export` asks
+        // again as soon as what they'd write changes.
+        let estimates = match &self.exports.estimating {
+            Estimating::Known(key, estimates) if key.view == view => *estimates,
+            _ => Estimates::default(),
+        };
         ExportFacts {
             view: self
                 .views()
@@ -1175,7 +1346,7 @@ impl Workbench {
                 self.recovering.state(),
                 State::Running | State::Rereading(_)
             );
-        down.then(|| "DuckDB is starting again: export once it's back.".to_owned())
+        down.then(|| machine::RESTARTING.to_owned())
     }
 
     /// The menu's facts, written again only when they changed.
@@ -1228,13 +1399,7 @@ impl Workbench {
                 csv: Some(item(Format::Csv)),
                 parquet: Some(item(Format::Parquet)),
                 refused: facts.refused,
-                writing: self
-                    .tasks
-                    .list()
-                    .iter()
-                    .filter(|task| task.kind == Kind::Export && !task.stopping)
-                    .map(|task| task.view)
-                    .collect(),
+                writing: self.exports.machines.writing_views(),
                 asking: self.exports.held.as_ref().map(|_| STOP_IT.to_owned()),
                 news: self.exports.news.clone(),
             }
@@ -1251,20 +1416,16 @@ impl Workbench {
         written.clone()
     }
 
-    /// Whether an export is being written of view `view`.
+    /// Whether a Stop would stop an export of view `view`: closing it asks
+    /// first.
     pub(super) fn exports_of(&self, view: ViewId) -> bool {
-        self.tasks
-            .list()
-            .iter()
-            .any(|task| task.kind == Kind::Export && task.view == view && !task.stopping)
+        self.exports.machines.asks(Some(view))
     }
 
-    /// Whether any export is being written or waits.
+    /// Whether a Stop would stop any export: opening another file asks
+    /// first.
     pub(super) fn exporting(&self) -> bool {
-        self.tasks
-            .list()
-            .iter()
-            .any(|task| task.kind == Kind::Export && !task.stopping)
+        self.exports.machines.asks(None)
     }
 
     /// The question held for an export, dropped: its file closed.
@@ -1330,33 +1491,56 @@ impl Workbench {
 
     /// Stops every export of view `view`, or every export.
     pub(super) fn stop_exports_of(&mut self, view: Option<ViewId>, cx: &mut Context<Self>) {
-        let ids: Vec<TaskId> = self
-            .tasks
-            .list()
-            .iter()
-            .filter(|task| task.kind == Kind::Export && view.is_none_or(|view| task.view == view))
-            .map(|task| task.id)
-            .collect();
-        for id in ids {
-            self.stop_export(id, cx);
+        let effects = self.exports.machines.stop(view);
+        self.carry_exports(effects, cx);
+    }
+
+    /// Task `task`'s Stop, an export's: its machine stops it, or leaves it
+    /// to its save.
+    pub(super) fn stop_export(&mut self, task: TaskId, cx: &mut Context<Self>) {
+        if let Some(export) = self.export_of_task(task) {
+            self.export_event(export, Event::Stop, cx);
         }
     }
 
-    /// Export `id`'s Stop: canceled in DuckDB if it runs, holding its turn
-    /// until DuckDB answers; dropped if it waits.
-    pub(super) fn stop_export(&mut self, id: TaskId, cx: &mut Context<Self>) {
-        let Some(task) = self.tasks.get(id).cloned() else {
-            return;
+    /// Export `export`'s view, while it hasn't ended.
+    pub(super) fn export_view_of(&self, export: ExportId) -> Option<ViewId> {
+        self.exports.machines.get(export).map(Machine::view)
+    }
+
+    /// The export whose task is `task`.
+    fn export_of_task(&self, task: TaskId) -> Option<ExportId> {
+        self.exports
+            .runs
+            .iter()
+            .find(|(_, run)| run.task == Some(task))
+            .map(|(id, _)| *id)
+    }
+
+    /// View `view` closed: its exports stop, but one past DuckDB, and one
+    /// waiting for its sort's hold is dropped.
+    pub(super) fn exports_view_closed(&mut self, view: ViewId, cx: &mut Context<Self>) {
+        let effects = self.exports.machines.view_closed(view);
+        self.carry_exports(effects, cx);
+    }
+
+    /// Every export, as the file's tasks all go: the file closed (its kept
+    /// copy with it) or a correction.
+    pub(super) fn exports_closing(&mut self, closing: Closing, cx: &mut Context<Self>) {
+        let effects = match closing {
+            Closing::File => self.exports.machines.file_closed(),
+            Closing::Correction => self.exports.machines.stop(None),
         };
-        self.drop_work(id, cx);
-        if task.started.is_some() {
-            self.tasks.stop(id);
-        } else {
-            self.tasks.remove(id);
-        }
-        self.start_tasks(cx);
-        self.publish_views();
-        cx.notify();
+        self.carry_exports(effects, cx);
+    }
+
+    /// DuckDB stopped: every export it fails, one notice for them all
+    /// ([`Workbench::exports_stopped_words`]), but one past DuckDB, whose
+    /// save goes on.
+    pub(super) fn exports_down(&mut self, cx: &mut Context<Self>) {
+        self.exports.stopped = None;
+        let effects = self.exports.machines.engine_down();
+        self.carry_exports(effects, cx);
     }
 }
 

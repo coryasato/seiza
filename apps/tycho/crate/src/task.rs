@@ -147,6 +147,9 @@ pub struct Task {
     /// What it would fetch of a remote file, asked before it starts; none
     /// once allowed, and for any task under the line.
     pub asks: Option<Asks>,
+    /// Past its Stop: an export saving past DuckDB, which nothing stops
+    /// (`crate::export::machine`); it keeps its turn to its end.
+    pub past_stop: bool,
 }
 
 /// A task's ask before it reads past the line of a remote file
@@ -270,6 +273,7 @@ impl Tasks {
             progress: None,
             reads: None,
             asks: None,
+            past_stop: false,
         });
         self.revision += 1;
         (id, replaced)
@@ -323,6 +327,18 @@ impl Tasks {
         {
             task.progress = progress;
             task.reads = Some(reads);
+            self.revision += 1;
+        }
+    }
+
+    /// Task `id`, running, is past its Stop (an export saving): its Stop
+    /// isn't offered.
+    pub fn past_stop(&mut self, id: TaskId) {
+        if let Some(task) = self.list.iter_mut().find(|task| task.id == id)
+            && task.started.is_some()
+            && !task.past_stop
+        {
+            task.past_stop = true;
             self.revision += 1;
         }
     }
@@ -440,8 +456,11 @@ impl Tasks {
             if !gone(&task) {
                 kept.push(task);
             } else if task.kind.holds_turn() && task.started.is_some() {
-                marked |= !task.stopping;
-                task.stopping = true;
+                // An export past its Stop goes on to its end, not stopping.
+                if !task.past_stop {
+                    marked |= !task.stopping;
+                    task.stopping = true;
+                }
                 kept.push(task);
             } else {
                 taken.push(task);
@@ -523,7 +542,7 @@ impl Tasks {
                 asks: task.asks.as_ref().map(|asks| asks.button.clone()),
                 asked: task.asks.as_ref().map(Asks::named),
                 making: task.kind.makes_rows() && !task.stopping,
-                stoppable: !task.stopping,
+                stoppable: !task.stopping && !task.past_stop,
                 stopping: task.stopping,
             })
             .collect()
@@ -1107,6 +1126,25 @@ mod tests {
         assert_eq!(tasks.start_next(4.0), Some(a));
     }
 
+    /// An export past DuckDB goes on to its end when its view or the file
+    /// closes (`crate::export::machine`, Saving): kept, holding the queue,
+    /// never listed as stopping; one still writing is.
+    #[test]
+    fn an_export_past_its_stop_is_not_stopped_by_a_close() {
+        let mut tasks = Tasks::default();
+        let (saving, _) = add(&mut tasks, Kind::Export, 0, "as CSV");
+        assert_eq!(tasks.start_next(0.0), Some(saving));
+        tasks.past_stop(saving);
+        assert!(tasks.remove_view(0).is_empty());
+        let facts = tasks.facts();
+        assert!(!facts[0].stopping && !facts[0].stoppable);
+        tasks.remove(saving);
+        let (writing, _) = add(&mut tasks, Kind::Export, 0, "as CSV");
+        assert_eq!(tasks.start_next(1.0), Some(writing));
+        assert!(tasks.clear().is_empty());
+        assert!(tasks.facts()[0].stopping);
+    }
+
     #[test]
     fn an_export_is_never_replaced_and_shows_its_bytes() {
         let mut tasks = Tasks::default();
@@ -1159,6 +1197,14 @@ mod tests {
             "Writes gcat-all-rows.csv · 3.4 of about 8 MB".into(),
         );
         assert_eq!(tasks.revision(), revision);
+        // Past DuckDB, saving, it has no Stop, and still holds the queue;
+        // one waiting is never past its Stop.
+        assert!(tasks.facts()[0].stoppable);
+        tasks.past_stop(second);
+        tasks.past_stop(first);
+        let facts = tasks.facts();
+        assert!(!facts[0].stoppable && !facts[0].stopping && facts[1].stoppable);
+        assert_eq!(tasks.start_next(0.5), None);
         // Stopped, it holds the queue until DuckDB answers, its bar gone.
         tasks.stop(first);
         assert_eq!(tasks.facts()[0].progress, None);

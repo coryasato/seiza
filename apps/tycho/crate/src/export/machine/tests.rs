@@ -373,6 +373,38 @@ fn a_save_that_throws_fails_and_ends_its_turn() {
     assert!(exports.get(id).is_none());
 }
 
+/// A save past DuckDB doesn't hold the queue for the next file: its
+/// file's close ends its turn, and the save goes on to its own end; its
+/// view's close leaves it holding its turn.
+#[test]
+fn a_file_closed_under_a_save_ends_its_turn_and_leaves_the_save() {
+    let mut exports = Exports::new();
+    let (id, _) = press(&mut exports, true, true);
+    on(
+        &mut exports,
+        id,
+        Event::Picked(Pick::File("mine.csv".into())),
+    );
+    queued(&mut exports, id, 7);
+    on(&mut exports, id, Event::Turn);
+    on(&mut exports, id, admitted(Some(5_000), ROOM));
+    on(&mut exports, id, Event::Made(Ok(())));
+    on(&mut exports, id, Event::Registered(Ok(())));
+    on(&mut exports, id, Event::Copied(Ok(())));
+    on(&mut exports, id, Event::Released(Ok(())));
+    assert!(only(exports.view_closed(VIEW)).is_empty());
+    assert_eq!(only(exports.file_closed()), [Effect::EndTurn]);
+    assert!(exports.writing());
+    let saved = on(&mut exports, id, Event::Saved(Ok(5_003)));
+    assert!(matches!(settled(&saved)[..], [Said::Saved { .. }]));
+    assert!(!saved.contains(&Effect::EndTurn));
+    assert!(
+        !saved
+            .iter()
+            .any(|effect| matches!(effect, Effect::Notice { .. }))
+    );
+}
+
 #[test]
 fn duckdb_stopping_leaves_a_save_past_it_alone() {
     let mut exports = Exports::new();
@@ -702,7 +734,7 @@ fn a_download_saving_as_its_file_closes_keeps_no_copy_and_says_no_notice() {
     let id = copying(&mut exports);
     on(&mut exports, id, Event::Copied(Ok(())));
     on(&mut exports, id, Event::Released(Ok(())));
-    assert!(only(exports.file_closed()).is_empty());
+    assert_eq!(only(exports.file_closed()), [Effect::EndTurn]);
     let saved = on(&mut exports, id, Event::Saved(Ok(10)));
     assert_eq!(saved.first(), Some(&Effect::Remove(Stored(1))));
     assert!(

@@ -102,8 +102,8 @@ pub(super) enum Work {
         asked: crate::totals::Asked,
         sql: Result<String, String>,
     },
-    /// The view written as a file (`super::exporting`).
-    Export(super::exporting::Exporting),
+    /// The view written as a file: its machine's (`super::exporting`).
+    Export(crate::export::machine::ExportId),
 }
 
 /// The task running: what cancels it in DuckDB, and its future.
@@ -138,12 +138,10 @@ enum Cancel {
         engine: seiza_duckdb::Engine,
         request: Rc<Cell<Option<seiza_duckdb::RequestId>>>,
     },
-    /// An export's `COPY`: canceled in DuckDB, it keeps its place until
-    /// DuckDB answers, then lets go of its file and removes it itself.
+    /// An export: its machine holds its turn to its end, a Stop told to
+    /// it (`super::exporting`).
     Export {
-        engine: seiza_duckdb::Engine,
-        request: Rc<Cell<Option<seiza_duckdb::RequestId>>>,
-        written: Rc<super::exporting::Written>,
+        export: crate::export::machine::ExportId,
     },
 }
 
@@ -157,13 +155,9 @@ impl Cancel {
         )
     }
 
-    /// Cancels a totals' read or an export's `COPY` in DuckDB; nothing for
-    /// any other here.
+    /// Cancels a totals' read in DuckDB; nothing for any other here.
     fn cancel_totals(&self) {
-        if let Cancel::Totals { engine, request }
-        | Cancel::Export {
-            engine, request, ..
-        } = self
+        if let Cancel::Totals { engine, request } = self
             && let Some(id) = request.take()
         {
             engine.cancel(id);
@@ -178,7 +172,7 @@ impl Work {
             Work::Group { entry, ask, .. }
             | Work::AllRows { entry, ask, .. }
             | Work::Duplicates { entry, ask, .. } => Some((*entry, *ask)),
-            // Its entry says its own end (`Workbench::export_dropped`).
+            // Its entry says its own end (its machine's).
             Work::Turn(_) | Work::Totals { .. } | Work::Export(_) => None,
         }
     }
@@ -199,23 +193,16 @@ impl Running {
     /// answer is never heard. A build the engine ran is left to end its
     /// own turn, as the stop fails it.
     fn forget(self) {
-        if let Cancel::Export { written, .. } = &self.cancel {
-            written.forget();
-        }
         if let (Cancel::Turn, Some(task)) = (&self.cancel, self.task) {
             task.detach();
         }
     }
 
-    /// Whether it is view `view`'s totals' read, or, with `export`, its
-    /// export: each keeps its place once canceled.
-    fn held_of(&self, view: ViewId, tasks: &crate::task::Tasks, export: bool) -> bool {
-        let kind = match self.cancel {
-            Cancel::Totals { .. } => true,
-            Cancel::Export { .. } => export,
-            _ => false,
-        };
-        kind && tasks.get(self.id).is_some_and(|task| task.view == view)
+    /// Whether it is view `view`'s totals' read, which keeps its place
+    /// once canceled.
+    fn held_of(&self, view: ViewId, tasks: &crate::task::Tasks) -> bool {
+        matches!(self.cancel, Cancel::Totals { .. })
+            && tasks.get(self.id).is_some_and(|task| task.view == view)
     }
 
     /// Cancels it in DuckDB: what it stored is dropped once DuckDB is done
@@ -250,8 +237,9 @@ impl Running {
             }
             // Its view's sort cleared, its filter replaced, or its table
             // closed has cancelled it in DuckDB already.
-            Cancel::Turn => {}
-            Cancel::Totals { .. } | Cancel::Export { .. } => {
+            // Its machine's: it holds its turn, so it never comes here.
+            Cancel::Turn | Cancel::Export { .. } => {}
+            Cancel::Totals { .. } => {
                 self.cancel.cancel_totals();
                 if let Some(task) = self.task {
                     task.detach();
@@ -769,6 +757,25 @@ impl Workbench {
         work: Work,
         cx: &mut Context<Self>,
     ) {
+        self.enqueue_task(kind, view, label, noun, rows, build, work, cx);
+        self.start_tasks(cx);
+        self.publish_views();
+    }
+
+    /// A task queued, and not started: its id. An export's machine hears
+    /// it's queued before its turn can come.
+    #[expect(clippy::too_many_arguments, reason = "a task's every part")]
+    pub(super) fn enqueue_task(
+        &mut self,
+        kind: Kind,
+        view: ViewId,
+        label: String,
+        noun: String,
+        rows: Option<u64>,
+        build: crate::peak::Build,
+        work: Work,
+        cx: &mut Context<Self>,
+    ) -> TaskId {
         let (id, replaced) = self
             .tasks
             .add(kind, view, label, noun, rows, build.estimate());
@@ -777,8 +784,18 @@ impl Workbench {
         }
         self.fetches(id, kind, view, &work, cx);
         self.works.pending.push((id, work));
-        self.start_tasks(cx);
-        self.publish_views();
+        id
+    }
+
+    /// Task `task`, an export's, ended or left the queue: whether it was
+    /// the one running, whose turn ended.
+    pub(super) fn task_gone(&mut self, task: TaskId) -> bool {
+        self.tasks.remove(task);
+        self.works.pending.retain(|(id, _)| *id != task);
+        self.works
+            .running
+            .take_if(|running| running.id == task)
+            .is_some()
     }
 
     /// Asks for a build the engine runs once `turn` is given (a sort's
@@ -868,15 +885,23 @@ impl Workbench {
             // answered its cancel: the next waits, so it never meets the
             // canceled one's memory or its open transaction. Its turn's
             // end (`queue_turn`'s watcher) starts the next; a totals'
-            // read's answer ends it.
-            if let Some(running) = &self.works.running {
-                running.cancel.cancel_totals();
+            // read's answer ends it; an export's machine ends it.
+            let export = match self.works.running.as_ref().map(|running| &running.cancel) {
+                Some(Cancel::Export { export }) => Some(*export),
+                Some(cancel) => {
+                    cancel.cancel_totals();
+                    None
+                }
+                None => None,
+            };
+            if let Some(export) = export {
+                self.export_event(export, crate::export::machine::Event::Stop, cx);
             }
             None
         } else if let Some(at) = self.works.pending.iter().position(|(task, _)| *task == id) {
             let (_, work) = self.works.pending.remove(at);
-            if let Work::Export(exporting) = &work {
-                self.export_dropped(exporting);
+            if let Work::Export(export) = &work {
+                self.export_event(*export, crate::export::machine::Event::Stop, cx);
             }
             let asked = work.asked();
             work.drop_waiting();
@@ -961,6 +986,9 @@ impl Workbench {
         self.works
             .fetches
             .retain(|(task, _)| self.tasks.get(*task).is_some());
+        if let Work::Export(export) = work {
+            return self.start_export(id, export, granted, cx);
+        }
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let request = Rc::new(Cell::new(None));
         // Each starts only once its peak fits beside what's held
@@ -1131,29 +1159,7 @@ impl Workbench {
                 });
                 (Cancel::Totals { engine, request }, Some(task))
             }
-            // Its view's rows not ready (a sort asked after it, its copy
-            // behind it in the queue): it waits behind that build.
-            Work::Export(exporting)
-                if self.export_rows(exporting.view, cx).is_err()
-                    && self.tasks.list().iter().any(|task| {
-                        task.view == exporting.view && task.id != id && task.kind != Kind::Export
-                    }) =>
-            {
-                self.tasks.to_back(id);
-                self.works.pending.push((id, Work::Export(exporting)));
-                return self.start_tasks(cx);
-            }
-            Work::Export(exporting) => {
-                let (written, task) = self.run_export(id, exporting, request.clone(), cx);
-                (
-                    Cancel::Export {
-                        engine,
-                        request,
-                        written,
-                    },
-                    Some(task),
-                )
-            }
+            Work::Export(_) => unreachable!("an export starts above"),
             Work::Turn(turn) => {
                 // Ended while it waited (its watcher's update still to
                 // come): the next goes instead.
@@ -1182,6 +1188,44 @@ impl Workbench {
             task,
             _granted: granted,
         });
+        self.publish_views();
+        cx.notify();
+    }
+
+    /// Export `export`'s turn, task `task`: held, its machine told.
+    fn start_export(
+        &mut self,
+        task: TaskId,
+        export: crate::export::machine::ExportId,
+        granted: Option<crate::consent::Read>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.export_view_of(export) else {
+            // Its machine ended while it waited: the next goes instead.
+            self.tasks.remove(task);
+            return self.start_tasks(cx);
+        };
+        // Its view's rows not ready (a sort asked after it, its copy
+        // behind it in the queue): it waits behind that build.
+        if self.export_rows(view, cx).is_err()
+            && self
+                .tasks
+                .list()
+                .iter()
+                .any(|other| other.view == view && other.id != task && other.kind != Kind::Export)
+        {
+            self.tasks.to_back(task);
+            self.works.pending.push((task, Work::Export(export)));
+            return self.start_tasks(cx);
+        }
+        self.works.running = Some(Running {
+            id: task,
+            asked: None,
+            cancel: Cancel::Export { export },
+            task: None,
+            _granted: granted,
+        });
+        self.export_event(export, crate::export::machine::Event::Turn, cx);
         self.publish_views();
         cx.notify();
     }
@@ -2022,33 +2066,21 @@ impl Workbench {
 
     /// The engine stopped: every task goes, waiting or running, with no
     /// word to DuckDB, and none of their answers is heard
-    /// (`Workbench::task_ended` finds none). Read what the queue ran
-    /// first (`recovering`).
-    pub(super) fn forget_tasks(&mut self) {
+    /// (`Workbench::task_ended` finds none); every export fails, but one
+    /// past DuckDB, its machine's. Read what the queue ran first
+    /// (`recovering`).
+    pub(super) fn forget_tasks(&mut self, cx: &mut Context<Self>) {
         let tasks: Vec<TaskId> = self.tasks.list().iter().map(|task| task.id).collect();
         for task in tasks {
             self.tasks.remove(task);
         }
-        // An export, waiting or running, fails: DuckDB stopped under it.
-        // The running one first: the notice names it.
-        let mut failed = Vec::new();
         if let Some(running) = self.works.running.take() {
-            if let Cancel::Export { written, .. } = &running.cancel {
-                failed.push((written.entry, written.name.clone()));
-            }
             running.forget();
         }
         for (_, work) in self.works.pending.drain(..) {
-            if let Work::Export(exporting) = &work {
-                failed.push((exporting.entry, exporting.name().to_owned()));
-            }
             work.drop_waiting();
         }
-        for (entry, _) in &failed {
-            self.export_forgotten(*entry);
-        }
-        let names: Vec<String> = failed.into_iter().map(|(_, name)| name).collect();
-        self.exports_stopped(&names);
+        self.exports_down(cx);
     }
 
     /// The bar's answer under command `ask`'s number, as a question's
@@ -2116,12 +2148,13 @@ impl Workbench {
     /// copy another view reads, whose task is that view's from now on.
     pub(super) fn stop_view_tasks(&mut self, view: ViewId, cx: &mut Context<Self>) {
         self.sync_sort_tasks(Some(view), cx);
-        // Its totals' read or export, running, stays until DuckDB answers
-        // its cancel.
+        // Its totals' read, running, stays until DuckDB answers its
+        // cancel; its exports are their machines'.
         self.cancel_held_of(view);
         for task in self.tasks.remove_view(view) {
             self.drop_work(task.id, cx);
         }
+        self.exports_view_closed(view, cx);
         self.start_tasks(cx);
     }
 
@@ -2129,28 +2162,31 @@ impl Workbench {
     /// DuckDB: it keeps its place, stopping, until DuckDB answers.
     pub(super) fn cancel_totals_of(&mut self, view: ViewId) {
         if let Some(running) = &self.works.running
-            && running.held_of(view, &self.tasks, false)
+            && running.held_of(view, &self.tasks)
         {
             running.cancel.cancel_totals();
         }
     }
 
-    /// View `view`'s totals' read or export, if it's the one running,
-    /// canceled in DuckDB: its view is closing.
+    /// View `view`'s totals' read, if it's the one running, canceled in
+    /// DuckDB: its view is closing.
     fn cancel_held_of(&mut self, view: ViewId) {
-        if let Some(running) = &self.works.running
-            && running.held_of(view, &self.tasks, true)
-        {
-            running.cancel.cancel_totals();
-        }
+        self.cancel_totals_of(view);
     }
 
-    /// Every task: the file is closing.
-    pub(super) fn stop_tasks(&mut self) {
+    /// Every task: the file is closing, or a correction reads it again.
+    /// The exports hear it once the queue is cleared, so an export's turn
+    /// ending starts none of the file's tasks.
+    pub(super) fn stop_tasks(
+        &mut self,
+        closing: super::exporting::Closing,
+        cx: &mut Context<Self>,
+    ) {
         self.tasks.clear();
         for (_, work) in self.works.pending.drain(..) {
             work.drop_waiting();
         }
+        self.exports_closing(closing, cx);
         // A build the engine runs stays running until DuckDB answers its
         // cancel (`drop_work`): the next file's first build waits for it.
         if let Some(running) = &self.works.running {

@@ -519,7 +519,7 @@ impl Workbench {
         let file = self.file_now();
         let blamed = self.blamed_now(cx);
         let task = blamed.as_ref().map(|(task, ..)| *task);
-        self.forget_tasks();
+        self.forget_tasks(cx);
         // The next worker holds no read-ahead until it registers a URL.
         self.read_ahead = false;
         // The file being opened again was on the engine that stopped: its
@@ -1307,7 +1307,7 @@ impl Workbench {
         self.cancel_question();
         self.spread_ask = None;
         self.summing = None;
-        self.stop_tasks();
+        self.stop_tasks(super::exporting::Closing::Correction, cx);
         for table in self.tables() {
             table.update(cx, |table, _| {
                 table.delegate().forget_all();
