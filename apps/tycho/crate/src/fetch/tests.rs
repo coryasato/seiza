@@ -288,3 +288,32 @@ fn rows_past_the_footers_groups_cost_the_whole_file() {
     assert_eq!(layout.range(rows..rows + 10), size);
     assert_eq!(layout.range(0..rows + 1), size);
 }
+
+#[test]
+fn rows_of_a_group_whose_rows_the_footer_cant_say_cost_the_whole_file() {
+    // Group 0's rows unknown (`Layout::read`'s null or negative `n`):
+    // its rows could be anywhere, so no row is placed.
+    let chunk = |group, rows, at| ChunkRow {
+        group,
+        rows,
+        path: "a".into(),
+        at,
+        bytes: 40_000,
+    };
+    let size = 4 + 3 * 40_000;
+    let layout = Layout::from_chunks(
+        &[
+            chunk(0, u64::MAX, 4),
+            chunk(1, 1_000, 40_004),
+            chunk(2, 1_000, 80_004),
+        ],
+        &["a"],
+        size,
+    );
+    assert_eq!(layout.rows(&[500]), size);
+    assert_eq!(layout.rows(&[1_500]), size);
+    assert_eq!(layout.range(0..10), size);
+    assert!(layout.unplaced());
+    // Groups by place still cost as they are.
+    assert!(layout.groups(&[1]) < size);
+}

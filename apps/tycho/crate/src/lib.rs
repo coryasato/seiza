@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod command;
+pub mod consent;
 pub mod csv;
 pub mod dataset;
 pub mod engine;

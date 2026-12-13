@@ -1418,3 +1418,11 @@ Results: no results note (Tycho records no measurements); the runs are F2's evid
 - **Real footers are far from the line:** 0.07 to 2.2 MB across the test files, 9 GB included, so a footer's ask is for wide files with many row groups, and its ceiling may be memory (a row a column chunk) before it's bytes.
 
 Results: no results note (Tycho records no measurements); the evidence is A1 to A3's in `PLAN.md`.
+
+## M29 part B: the ledger and its model test (2026-12-12)
+
+- **A model test that passes at once proves its generator, not the code.** Every invariant held on the first run, so bugs were planted in the ledger one at a time: eight of nine failed it, and the ninth (a summary's grant not spent by its one read) passed 3,000 seeds. The model caught it in a test written by hand; the generator never sent the same read twice with a press between. The workbench does exactly that (a read decides again after its press), so the generator now sends the last read again, most often right after a press, and the ninth fails at seed 307, shortened to five events.
+- **The model held what it was told, and the footer's arrival was one thing it wasn't.** It checked that the figures were refigured when the footer came, not that a page whose figure fell under the line went: the code review found that, and the model now holds both ways at the footer. A pure machine's events include the facts arriving late, not only the visitor's.
+- **A shortened sequence printed as a test has to compile.** `Debug` prints a nested enum's variant without its type (`Summary(0, 2)`, `Allow`), so the pasted test now opens with the enums' `use`.
+
+Results: no results note (Tycho records no measurements); the evidence is B1 and B2's in `PLAN.md`.

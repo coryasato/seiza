@@ -143,6 +143,10 @@ fn claimed(value: Option<Value<'_>>) -> Option<u64> {
     }
 }
 
+/// A [`ChunkRow`]'s rows where the footer can't say them: the layout's
+/// rows are then [`Layout::unplaced`].
+pub const UNKNOWN_ROWS: u64 = u64::MAX;
+
 /// `numbers` added up, stopping at the largest.
 fn sum(numbers: impl IntoIterator<Item = u64>) -> u64 {
     numbers.into_iter().fold(0, u64::saturating_add)
@@ -160,6 +164,9 @@ pub struct Layout {
     /// The file's size: what a chunk past it, or a row group the footer
     /// doesn't hold, costs.
     size: u64,
+    /// A row group's rows the footer can't say: no row is placed, so a
+    /// read by rows costs the file's size.
+    unplaced: bool,
 }
 
 impl Layout {
@@ -169,8 +176,8 @@ impl Layout {
     /// A number the footer can't say (negative, null, not a whole
     /// number) reads as where it leans high: a chunk's start or bytes past
     /// the file, so it costs the whole file ([`Layout::from_chunks`]); a
-    /// group's rows none, so its rows cost the whole file too
-    /// ([`Layout::rows`]); a chunk with no path, owned by no column, read
+    /// group's rows [`UNKNOWN_ROWS`], so no row is placed and every read by
+    /// rows costs the whole file ([`Layout::unplaced`]); a chunk with no path, owned by no column, read
     /// by every step ([`Layout::columns`]).
     pub fn read(result: &QueryResult, names: &[&str], size: u64) -> Result<Self, String> {
         let at = |name: &str| column(result, name);
@@ -180,7 +187,7 @@ impl Layout {
         let chunks = (0..result.num_rows())
             .map(|row| ChunkRow {
                 group: number(row, g).unwrap_or(0),
-                rows: number(row, n).unwrap_or(0),
+                rows: number(row, n).unwrap_or(UNKNOWN_ROWS),
                 path: match result.value(row, path) {
                     Some(Value::Str(path)) => path.to_owned(),
                     _ => String::new(),
@@ -230,6 +237,7 @@ impl Layout {
     }
 
     fn of(mut groups: Vec<Group>, names: &[&str], size: u64) -> Self {
+        let unplaced = groups.iter().any(|group| group.rows == UNKNOWN_ROWS);
         let mut first = 0;
         for group in &mut groups {
             group.first = first;
@@ -242,6 +250,7 @@ impl Layout {
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             end,
             size: size.max(end),
+            unplaced,
         }
     }
 
@@ -254,6 +263,12 @@ impl Layout {
             .max(floor)
             .min(self.end.saturating_sub(start))
             .max(bytes)
+    }
+
+    /// Whether a row group's rows are ones the footer can't say: then no
+    /// row is placed in a group, and a read by rows costs the file.
+    pub fn unplaced(&self) -> bool {
+        self.unplaced
     }
 
     /// Its row groups.
@@ -347,7 +362,7 @@ impl Layout {
     /// row groups that hold them ([`Layout::groups`]); a row past the
     /// footer's groups, the file's size.
     pub fn rows(&self, rows: &[u64]) -> u64 {
-        if rows.iter().any(|&row| row >= self.row_count()) {
+        if self.unplaced && !rows.is_empty() || rows.iter().any(|&row| row >= self.row_count()) {
             return self.size;
         }
         self.groups(&self.groups_of(rows))
@@ -398,7 +413,7 @@ impl Layout {
         }
         // Rows the footer's groups don't hold: the whole file, as a group
         // it doesn't hold costs.
-        if rows.end > self.row_count() {
+        if self.unplaced || rows.end > self.row_count() {
             return self.size;
         }
         let ends = self.groups_of(&[rows.start, rows.end - 1]);
