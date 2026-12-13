@@ -408,22 +408,30 @@ impl Layout {
     /// row group between its first row's and its last's, as one run; rows
     /// past the footer's groups, the file's size.
     pub fn range(&self, rows: std::ops::Range<u64>) -> u64 {
-        if rows.is_empty() {
-            return 0;
+        match self.range_groups(rows) {
+            Some(groups) => self.groups(&groups),
+            // Rows the footer's groups don't hold: the whole file, as a
+            // group it doesn't hold costs.
+            None => self.size,
         }
-        // Rows the footer's groups don't hold: the whole file, as a group
-        // it doesn't hold costs.
+    }
+
+    /// The row groups a read of rows `rows` (a range) reads: every one
+    /// between its first row's and its last's. None where the footer can't
+    /// place them (a group's rows it can't say, or rows past its groups):
+    /// such a read costs the file.
+    pub fn range_groups(&self, rows: std::ops::Range<u64>) -> Option<Vec<usize>> {
+        if rows.is_empty() {
+            return Some(Vec::new());
+        }
         if self.unplaced || rows.end > self.row_count() {
-            return self.size;
+            return None;
         }
         let ends = self.groups_of(&[rows.start, rows.end - 1]);
-        match (ends.first(), ends.last()) {
-            (Some(&first), Some(&last)) => {
-                let groups: Vec<usize> = (first..=last).collect();
-                self.groups(&groups)
-            }
-            _ => 0,
-        }
+        Some(match (ends.first(), ends.last()) {
+            (Some(&first), Some(&last)) => (first..=last).collect(),
+            _ => Vec::new(),
+        })
     }
 
     /// The footer's own compressed bytes of `columns`, every row group,

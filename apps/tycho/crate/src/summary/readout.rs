@@ -243,6 +243,15 @@ impl Readout {
         }
     }
 
+    /// What its read asks before it fetches, while it waits for the press:
+    /// the ask the readout draws.
+    pub fn asking(&self) -> Option<&crate::task::Asks> {
+        match &self.state {
+            State::Asking(_, asks) => Some(asks),
+            _ => None,
+        }
+    }
+
     /// The summary read, if it's in.
     pub fn summary(&self) -> Option<&Summary> {
         match &self.state {

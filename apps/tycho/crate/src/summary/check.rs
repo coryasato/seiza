@@ -31,7 +31,6 @@ use arrow::ipc::writer::StreamWriter;
 use arrow::record_batch::RecordBatch;
 use seiza_duckdb::arrow::{QueryResult, Value};
 use seiza_duckdb::sql::{ColumnInfo, quote_identifier, string_literal};
-use seiza_duckdb::tall_table::ParquetFile;
 use seiza_duckdb::view::{NoEngine, ROW, RangeRows, RowSource, ViewRows};
 use seiza_tall_table::TallTableSelection;
 use serde_json::json;
@@ -303,13 +302,7 @@ fn cases(file: &str) -> (Vec<String>, Vec<Case>) {
     let columns = gcat();
     let names: Vec<String> = columns.iter().map(|column| column.name.clone()).collect();
     let mut setup = vec![table::VIEW_ATTACH_SQL.to_owned()];
-    let parquet = Source::Parquet(Parquet {
-        file: ParquetFile::new(file),
-        rows: ROWS,
-        bytes: None,
-        remote: false,
-        layout: None,
-    });
+    let parquet = Source::Parquet(Parquet::new(file, ROWS, None, false, None));
 
     // A CSV's chunk tables: the file in three, by its rows' order.
     let mut chunks = Chunks::new("rowid");

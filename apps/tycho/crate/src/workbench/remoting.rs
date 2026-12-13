@@ -1,15 +1,20 @@
 //! A remote file's steps (`docs/DECISIONS.md`, "Scope", 2026-12-10, "A
-//! step that would read more than 32 MB…"): what each task would fetch,
-//! from the footer's column bytes; a task past the line held in the queue
-//! until the visitor's press, asked in the notice (`About::Fetch`), its ×
-//! the task's own Stop; a catalog question held the same way; and a
-//! running task's line counting the bytes fetched, a bar of its figure.
-//! The words are `crate::remote`'s; the queue's hold is `crate::task`'s.
+//! step that would read more than 32 MB…"), every ask the ledger's
+//! (`crate::consent`; 2026-12-12, "What a remote read was allowed is one
+//! ledger…"): what each task would fetch, from the footer's column bytes,
+//! asked of the ledger as it's queued and again at its turn; a task the
+//! ledger holds waits in the queue until the visitor's press, asked in the
+//! notice (`About::Fetch`), its × the task's own Stop; a catalog question,
+//! a profile's stage, and a whole column's summary asked the same way; the
+//! table's held pages answered from the ledger; and a running task's line
+//! counting the bytes fetched, a bar of its figure. The words are
+//! `crate::remote`'s; the queue's hold is `crate::task`'s.
 
 use gpui_kit::*;
 
 use super::tasks::Work;
 use super::{About, Load, Notice, Workbench};
+use crate::consent::{self, Answer, AskId, Key, Press, Scope};
 use crate::log::Origin;
 use crate::remote::Step;
 use crate::task::{Asks, Kind, Progress, TaskId};
@@ -19,21 +24,17 @@ use crate::views::ViewId;
 /// How often a running task's fetched bytes are read.
 const FETCH_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// What the notice asks about, and what the asks remember.
+/// What the notice asks about, and the tasks' keys in the ledger.
 #[derive(Default)]
 pub(super) struct Fetching {
     /// What the notice asks for now.
     asked: Option<Asked>,
-    /// Grouped views whose grouping the visitor allowed: their totals
-    /// read asks nothing while no filter is typed in them (the owner's,
-    /// 2026-12-10: a grouping's press covers its totals, and a filter
-    /// typed after asks on its own). A view's totals are queued again as
-    /// its rows land, so this is kept by the view's filters, not used up.
-    totals_allowed: Vec<ViewId>,
     /// A catalog question held for the press.
     question: Option<HeldQuestion>,
-    /// A held question being run on its press: it asks nothing.
-    pass: bool,
+    /// Each task asked of the ledger, and the key it was asked under: its
+    /// own, or its view's totals'. Its grant or ask ends as it leaves the
+    /// queue ([`Workbench::sweep_consent`]).
+    keyed: Vec<(TaskId, consent::Step)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,13 +54,14 @@ pub(super) struct HeldQuestion {
     origin: Origin,
     at: f64,
     asks: Asks,
+    /// Its step in the ledger.
+    step: consent::Step,
 }
 
 impl Workbench {
     /// What a step whose `queries` each read those columns of every row
     /// (the whole file: `None`) of the remote file open would fetch: its
-    /// ask past the line, and its figure either way. None with no remote
-    /// file open.
+    /// figure, and its words past the line. None with no remote file open.
     fn remote_figure(
         &self,
         step: Step,
@@ -74,9 +76,39 @@ impl Workbench {
         Some((bytes, asks))
     }
 
+    /// What one query reading `columns` of every row of the remote file
+    /// open fetches: none with no remote file open (or its size unknown:
+    /// the most a figure can be).
+    pub(super) fn figure_of(&self, step: Step, columns: &[&str]) -> u64 {
+        match self.remote_figure(step, Some(&[columns])) {
+            Some((bytes, _)) => bytes,
+            None if self.remote.is_some() => u64::MAX,
+            None => 0,
+        }
+    }
+
+    /// Asks the ledger whether `step` reads `bytes` now, `asks` its words
+    /// past the line: none where it's granted, else its words under the
+    /// ledger's ask.
+    fn request(&self, step: consent::Step, bytes: u64, asks: Option<Asks>) -> Option<Asks> {
+        match self.consent.borrow_mut().request(step, bytes) {
+            Answer::Granted(_) => None,
+            Answer::Ask(id) => Some(Asks {
+                ask: id.0,
+                ..asks.unwrap_or_else(|| Asks {
+                    ask: 0,
+                    bytes,
+                    line: String::new(),
+                    button: String::new(),
+                })
+            }),
+        }
+    }
+
     /// Whether view `view`'s rows are read from the file, not a
-    /// grouping's stored table.
-    fn reads_file(&self, view: ViewId, cx: &App) -> bool {
+    /// grouping's stored table: what a question or a profile, which read
+    /// the view's source whatever its sort, reads.
+    pub(super) fn reads_file(&self, view: ViewId, cx: &App) -> bool {
         self.view_parts(view).is_some_and(|(table, _)| {
             matches!(
                 table.read(cx).delegate().view().query(),
@@ -97,12 +129,11 @@ impl Workbench {
                 .is_some_and(|(table, _)| table.read(cx).delegate().view().built().copy.is_none())
     }
 
-    /// Task `kind` of view `view`, sending `work`, on a remote file: what
-    /// it fetches, and its ask past the line. None for a file from the
+    /// Task `kind` of view `view`, sending `work`, on a remote file: its
+    /// words' step and what it fetches now. None for a file from the
     /// device, and for a task that reads no file (a grouped view's sort,
-    /// filter, or export reads its stored table). A grouped view's totals
-    /// read asks nothing while its grouping was allowed and no filter is
-    /// typed in it.
+    /// filter, or export reads its stored table; a sorted view's export,
+    /// its copy, once it has landed).
     pub(super) fn task_fetches(
         &self,
         kind: Kind,
@@ -112,9 +143,6 @@ impl Workbench {
     ) -> Option<(u64, Option<Asks>)> {
         self.remote.as_ref()?;
         let (_, controller) = self.view_parts(view)?;
-        let covered = kind == Kind::Totals
-            && controller.filters().is_empty()
-            && self.fetching.totals_allowed.contains(&view);
         let owned = |columns: Vec<&str>| -> Vec<String> {
             columns.into_iter().map(str::to_owned).collect()
         };
@@ -146,13 +174,10 @@ impl Workbench {
                 let mut reads = owned(grouping.reads());
                 reads.extend(owned(grouping.filters.columns()));
                 match &grouping.across {
-                    Some(across) => {
-                        let mut values: Vec<String> =
-                            grouping.keys.iter().map(|key| key.column.clone()).collect();
-                        values.push(across.column.clone());
-                        values.extend(owned(grouping.filters.columns()));
-                        (Step::Pivot, Some(vec![values, reads]))
-                    }
+                    Some(across) => (
+                        Step::Pivot,
+                        Some(vec![spread_reads(grouping, across), reads]),
+                    ),
                     None => (Step::Grouping, Some(vec![reads])),
                 }
             }
@@ -164,8 +189,9 @@ impl Workbench {
                 reads.extend(owned(grouping.filters.columns()));
                 (Step::Totals, Some(vec![reads]))
             }
-            // A sorted view's rows are its copy's, in DuckDB's memory.
-            (Kind::Export, _) if self.reads_file(view, cx) && controller.sort().is_none() => {
+            // The view's rows as they stand at its turn: a sorted view's
+            // copy, once landed, is in DuckDB's memory.
+            (Kind::Export, _) if self.reads_file_rows(view, cx) => {
                 let reads = controller
                     .sql_columns()
                     .iter()
@@ -184,40 +210,100 @@ impl Workbench {
         let queries: Option<Vec<&[&str]>> = reads
             .as_ref()
             .map(|queries| queries.iter().map(Vec::as_slice).collect());
-        let (bytes, asks) = self.remote_figure(step, queries.as_deref())?;
-        Some((bytes, asks.filter(|_| !covered)))
+        self.remote_figure(step, queries.as_deref())
     }
 
-    /// A catalog question of the rows in view on a remote file: held for
-    /// the press if it would fetch past the line (its column whole, and
-    /// the filters' it reads them under), said in the notice; whether it
-    /// was held. A question of a grouped view reads its stored table.
-    pub(super) fn hold_question(
+    /// Task `id` of kind `kind`, of view `view`, fetching `bytes` (`asks`
+    /// its words past the line), asked of the ledger: its words under the
+    /// ledger's ask where it holds it, none where granted. A grouped
+    /// view's totals ask under their view's key while no filter is typed
+    /// in it, which its grouping's press covers.
+    pub(super) fn ask_task(
+        &mut self,
+        id: TaskId,
+        kind: Kind,
+        view: ViewId,
+        (bytes, asks): (u64, Option<Asks>),
+    ) -> Option<Asks> {
+        // Covered by its grouping's press only while no filter is typed
+        // in the view: with one, the totals ask on their own.
+        let unfiltered = self
+            .view_parts(view)
+            .is_some_and(|(_, controller)| controller.filters().is_empty());
+        let step = match kind {
+            Kind::Totals if unfiltered => consent::Step::Totals(view),
+            _ => consent::Step::Task(id),
+        };
+        if !self.fetching.keyed.iter().any(|(task, _)| *task == id) {
+            self.fetching.keyed.push((id, step.clone()));
+        }
+        self.request(step, bytes, asks)
+    }
+
+    /// The tasks that left the queue: their grants and asks end, a
+    /// view's totals' ask with its task (its grant stays its view's).
+    pub(super) fn sweep_consent(&mut self) {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.fetching.keyed)
+            .into_iter()
+            .partition(|(task, _)| self.tasks.get(*task).is_none());
+        self.fetching.keyed = kept;
+        let mut consent = self.consent.borrow_mut();
+        for (task, step) in gone {
+            match step {
+                consent::Step::Task(_) => consent.end(Scope::Task(task)),
+                step => consent.withdraw(step),
+            }
+        }
+    }
+
+    /// A catalog question of the rows in view, asked of the ledger on a
+    /// remote file: its column whole and the filters' it reads them under
+    /// (of the file, whatever the view's sort: its scan is the source's).
+    /// What reads it where granted; none where held for the press, said in
+    /// the notice. A question of a grouped view reads its stored table.
+    pub(super) fn question_read(
         &mut self,
         ask: &crate::command::plan::Ask,
         (line, words, origin, at): (&str, &str, Origin, f64),
         cx: &mut Context<Self>,
-    ) -> bool {
-        if std::mem::take(&mut self.fetching.pass) || self.remote.is_none() {
-            return false;
-        }
+    ) -> Option<consent::Read> {
+        // Its scan names no remote file: nothing to ask.
+        let unasked = || self.consent.borrow().small(0);
         let Some(current) = self.views().map(crate::views::Views::current) else {
-            return false;
+            return unasked();
         };
-        if !self.reads_file_rows(current, cx) {
-            return false;
+        if self.remote.is_none() || !self.reads_file(current, cx) {
+            return unasked();
         }
         let Load::Open { view, .. } = &self.load else {
-            return false;
+            return unasked();
         };
         let filters = view.filters().clone();
         let Some(column) = view.sql_columns().get(ask.column).map(|c| c.name.clone()) else {
-            return false;
+            return unasked();
         };
         let mut reads = vec![column.as_str()];
         reads.extend(view.filters().columns());
-        let Some((_, Some(asks))) = self.remote_figure(Step::Summary, Some(&[&reads])) else {
-            return false;
+        // With no figure (the file's size unknown), the file's size.
+        let (bytes, asks) = self
+            .remote_figure(Step::Summary, Some(&[&reads]))
+            .unwrap_or((u64::MAX, None));
+        let step = consent::Step::Question {
+            view: current,
+            filters: Some(format!("{filters:?}")),
+            column,
+        };
+        let asks = match self.consent.borrow_mut().request(step.clone(), bytes) {
+            Answer::Granted(read) => return Some(read),
+            Answer::Ask(id) => Asks {
+                ask: id.0,
+                ..asks.unwrap_or_else(|| Asks {
+                    ask: 0,
+                    bytes,
+                    line: String::new(),
+                    button: String::new(),
+                })
+            },
         };
         // "This summary" is the readout's: a question is "This question".
         let asks = Asks {
@@ -234,11 +320,23 @@ impl Workbench {
             origin,
             at,
             asks,
+            step,
         });
         // Said at once, over what the notice said.
         self.fetching.asked = None;
         self.sync_fetch(cx);
-        true
+        None
+    }
+
+    /// Whether `held` was asked of the view shown, under the filters it
+    /// has now.
+    fn question_stands(&self, held: &HeldQuestion) -> bool {
+        let current = self.views().map(crate::views::Views::current);
+        let filters = match &self.load {
+            Load::Open { view, .. } => Some(view.filters()),
+            _ => None,
+        };
+        current == Some(held.view) && filters == Some(&held.filters)
     }
 
     /// The notice asks for what asks now: a held question first (dropped
@@ -248,16 +346,14 @@ impl Workbench {
     /// keeps the press), and the export's question and the recovery's line
     /// are waited for.
     pub(super) fn sync_fetch(&mut self, cx: &mut Context<Self>) {
-        let outlived = self.fetching.question.as_ref().is_some_and(|held| {
-            let current = self.views().map(crate::views::Views::current);
-            let filters = match &self.load {
-                Load::Open { view, .. } => Some(view.filters()),
-                _ => None,
-            };
-            current != Some(held.view) || filters != Some(&held.filters)
-        });
+        self.sweep_consent();
+        let outlived = self
+            .fetching
+            .question
+            .as_ref()
+            .is_some_and(|held| !self.question_stands(held));
         if outlived {
-            self.fetching.question = None;
+            self.drop_held_question();
         }
         let now = match (&self.fetching.question, self.tasks.asking()) {
             (Some(held), _) => Some((Asked::Question, held.asks.clone())),
@@ -291,20 +387,31 @@ impl Workbench {
         }
     }
 
-    /// The notice's answer (`App.fetch_answer`): its press runs what it
-    /// asked for, its × stops it (a task as its own Stop does) or drops
-    /// the question.
+    /// The notice's answer (`App.fetch_answer`): its press answers the
+    /// ledger's ask and runs what it asked for, its × stops it (a task as
+    /// its own Stop does) or lets the question go.
     pub(crate) fn fetch_answer(&mut self, read: bool, window: &mut Window, cx: &mut Context<Self>) {
         let asked = self.fetching.asked.take();
         self.notice.take_if(|notice| notice.about == About::Fetch);
         match asked {
             Some(Asked::Question) => {
-                if let Some(held) = self.fetching.question.take()
-                    && read
-                {
-                    self.fetching.pass = true;
-                    self.ask(held.ask, held.line, held.words, held.origin, held.at, cx);
-                    self.fetching.pass = false;
+                if let Some(held) = self.fetching.question.take() {
+                    let press = if read { Press::Allow } else { Press::NotNow };
+                    let answered = self.consent.borrow_mut().answer(
+                        AskId(held.asks.ask),
+                        held.asks.bytes,
+                        press,
+                    );
+                    if !read && answered.is_none() {
+                        self.consent.borrow_mut().withdraw(question_step(&held));
+                    }
+                    // Asked again of the view it was held for, under its
+                    // filters (never of another view's column), and the
+                    // ledger decides: its ask gone since (DuckDB's stop
+                    // ends every ask), it asks anew.
+                    if read && self.question_stands(&held) {
+                        self.ask(held.ask, held.line, held.words, held.origin, held.at, cx);
+                    }
                 }
             }
             Some(Asked::Task(id)) if read => self.allow_task(id, cx),
@@ -317,15 +424,35 @@ impl Workbench {
     }
 
     /// Task `id`, asking before it fetches, allowed: the notice's press, or
-    /// its own row's in the task list (`App.task_allow`). A grouping's
-    /// covers its view's totals while no filter is typed in it.
+    /// its own row's in the task list (`App.task_allow`), answering the
+    /// ledger's ask. A grouping's covers its view's totals while no filter
+    /// is typed in it.
     pub(crate) fn allow_task(&mut self, id: TaskId, cx: &mut Context<Self>) {
-        let task = self.tasks.get(id).cloned();
-        if self.tasks.allow(id)
-            && let Some(task) = task
-            && matches!(task.kind, Kind::Group | Kind::Duplicates)
-        {
-            self.fetching.totals_allowed.push(task.view);
+        let Some(task) = self.tasks.get(id).cloned() else {
+            return;
+        };
+        let Some(asks) = &task.asks else {
+            return;
+        };
+        let answered = self
+            .consent
+            .borrow_mut()
+            .answer(AskId(asks.ask), asks.bytes, Press::Allow);
+        if answered.is_some_and(|answered| answered.allowed) && self.tasks.allow(id) {
+            if matches!(task.kind, Kind::Group | Kind::Duplicates) {
+                self.consent
+                    .borrow_mut()
+                    .cover(&consent::Step::Task(id), consent::Step::Totals(task.view));
+            }
+        } else if let Some(figure) = self.pending_figure(id, cx) {
+            // Its ask is gone from the ledger (it changed meanwhile): asked
+            // again as it stands now.
+            match self.ask_task(id, task.kind, task.view, figure) {
+                Some(asks) => self.tasks.ask(id, asks),
+                None => {
+                    self.tasks.allow(id);
+                }
+            }
         }
         self.start_tasks(cx);
         self.publish_views();
@@ -335,17 +462,21 @@ impl Workbench {
 
     /// A held question is dropped: the next command was run.
     pub(super) fn drop_held_question(&mut self) {
-        self.fetching.question = None;
+        if let Some(held) = self.fetching.question.take() {
+            self.consent.borrow_mut().withdraw(question_step(&held));
+        }
     }
 
     /// What a profile's stage would fetch of the remote file the view in
-    /// front reads: its column whole, and the filters' it's read under
-    /// (`crate::profile::Fetch`). None for any other source.
+    /// front reads, asked of the ledger: its column whole, and the
+    /// filters' it's read under (`crate::profile::Fetch`), of the file
+    /// whatever the view's sort (a profile's scan is the source's). None
+    /// for any other source.
     pub(super) fn profile_fetch(&self, cx: &App) -> Option<crate::profile::Fetch> {
         let remote = self.remote.as_ref()?;
         let (size, _) = remote.facts.as_ref()?;
         let current = self.views()?.current();
-        if !self.reads_file_rows(current, cx) {
+        if !self.reads_file(current, cx) {
             return None;
         }
         let Load::Open { view, .. } = &self.load else {
@@ -358,37 +489,64 @@ impl Workbench {
             .map(str::to_owned)
             .collect();
         let (footer, size, host) = (remote.footer.clone(), *size, remote.address.host());
-        Some(std::rc::Rc::new(move |reading, column: &str| {
-            use crate::profile::Reading;
-            let step = match reading {
-                Reading::Sample => Step::Sample,
-                Reading::Rows | Reading::Shape => Step::Exact,
-            };
-            let mut reads = vec![column];
-            reads.extend(filters.iter().map(String::as_str));
-            crate::remote::ask(step, Some(&[&reads]), footer.as_ref(), size, &host)
-        }))
+        let consent = self.consent.clone();
+        Some(std::rc::Rc::new(
+            move |reading, column: &str, rows: &str| {
+                use crate::profile::Reading;
+                let (step, stage) = match reading {
+                    Reading::Sample => (Step::Sample, consent::Stage::Sample),
+                    Reading::Rows | Reading::Shape => (Step::Exact, consent::Stage::Exact),
+                };
+                let mut reads = vec![column];
+                reads.extend(filters.iter().map(String::as_str));
+                let queries: &[&[&str]] = &[&reads];
+                let bytes = crate::remote::figure(Some(queries), footer.as_ref(), size);
+                let asks = crate::remote::ask(step, Some(queries), footer.as_ref(), size, &host);
+                let step = consent::Step::Profile {
+                    view: current,
+                    rows: rows.to_owned(),
+                    column: column.to_owned(),
+                    stage,
+                };
+                match consent.borrow_mut().request(step, bytes) {
+                    Answer::Granted(_) => None,
+                    Answer::Ask(id) => asks.map(|asks| Asks { ask: id.0, ..asks }),
+                }
+            },
+        ))
     }
 
     /// A profile's stage asked before it fetched, allowed (the panel's
-    /// press, `App.profile_fetch`).
+    /// press, `App.profile_fetch`): the ledger's ask the column's entry
+    /// draws answered, and the stage asked again, and read where granted,
+    /// at the next sync.
     pub(crate) fn profile_allow(&mut self, column: &str, cx: &mut Context<Self>) {
+        // The ask the panel draws: its id and its bytes. Its stage asks
+        // again at the next sync, and the ledger decides: an ask gone
+        // since (DuckDB's stop) asks anew.
+        let Some(asks) = self.profiling.asks_of(column).cloned() else {
+            return;
+        };
+        self.consent
+            .borrow_mut()
+            .answer(AskId(asks.ask), asks.bytes, Press::Allow);
         self.profiling.allow(column);
         cx.notify();
     }
 
-    /// A selection's figures of view `view` on a remote file: asked first
-    /// past the line where it covers every row of its columns (a whole
-    /// column's summary), its columns whole and the filters' it's read
-    /// under; none once `allowed`, and for any smaller range.
+    /// A selection's figures of view `view` on a remote file, read `ask`
+    /// of its readout: asked of the ledger past the line where it covers
+    /// every row of its columns (a whole column's summary), its columns
+    /// whole and the filters' it's read under; none where granted (a
+    /// press's grant is spent by the one read), and for any smaller range.
     pub(super) fn summary_asks(
         &self,
         view: ViewId,
+        ask: u32,
         selected: &crate::summary::Selected,
-        allowed: bool,
         cx: &App,
     ) -> Option<Asks> {
-        if allowed || self.remote.is_none() || !self.reads_file_rows(view, cx) {
+        if self.remote.is_none() || !self.reads_file_rows(view, cx) {
             return None;
         }
         let (table, controller) = self.view_parts(view)?;
@@ -403,20 +561,93 @@ impl Workbench {
             .filter_map(|&index| columns.get(index).map(|column| column.name.as_str()))
             .collect();
         reads.extend(controller.filters().columns());
-        self.remote_figure(Step::Summary, Some(&[&reads]))?.1
+        let (bytes, asks) = self.remote_figure(Step::Summary, Some(&[&reads]))?;
+        let step = consent::Step::Summary {
+            view,
+            ask: u64::from(ask),
+        };
+        // One summary asks a view: an older read's ask goes.
+        let older: Vec<consent::Step> = self
+            .consent
+            .borrow()
+            .asking()
+            .iter()
+            .filter_map(|asked| match &asked.key {
+                Key::Step(older @ consent::Step::Summary { view: of, .. })
+                    if *of == view && *older != step =>
+                {
+                    Some(older.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for older in older {
+            self.consent.borrow_mut().withdraw(older);
+        }
+        self.request(step, bytes, asks)
     }
 
-    /// The readout's press on view `view`'s whole column's summary, asked
-    /// before it fetched (`App.summary_fetch`).
+    /// The readout's press on the shown view's whole column's summary,
+    /// asked before it fetched (`App.summary_fetch`): the ledger's ask the
+    /// readout draws answered, and its read asked again, sent where
+    /// granted.
     pub(crate) fn summary_allow(&mut self, cx: &mut Context<Self>) {
-        if let Some(current) = self.views().map(crate::views::Views::current) {
-            self.readout_event(current, crate::summary::readout::Event::Allow, cx);
+        let Some(current) = self.views().map(crate::views::Views::current) else {
+            return;
+        };
+        // The ask the readout draws: its id and its bytes. Its read asks
+        // again, and the ledger decides: an ask gone since asks anew.
+        let asks = self.view_readout_asks(current);
+        let Some(asks) = asks else {
+            return;
+        };
+        self.consent
+            .borrow_mut()
+            .answer(AskId(asks.ask), asks.bytes, Press::Allow);
+        self.readout_event(current, crate::summary::readout::Event::Allow, cx);
+    }
+
+    /// The file closed: nothing it asked is held, nor allowed.
+    pub(super) fn forget_fetching(&mut self) {
+        self.fetching = Fetching::default();
+        self.consent.borrow_mut().end(Scope::File);
+    }
+
+    /// A remote file of `size` bytes is open, its footer `layout` if read:
+    /// the ledger's from now on.
+    pub(super) fn consent_to(
+        &mut self,
+        size: u64,
+        layout: Option<std::rc::Rc<crate::fetch::Layout>>,
+    ) {
+        let mut consent = self.consent.borrow_mut();
+        consent.file(Some(size));
+        if let Some(layout) = layout {
+            // No table is open yet: nothing it lets go is held.
+            let _ = consent.footer(layout);
         }
     }
 
-    /// The file closed: nothing it asked is held.
-    pub(super) fn forget_fetching(&mut self) {
-        self.fetching = Fetching::default();
+    /// `scope` ended (a view closed, DuckDB stopped): its grants and asks
+    /// go, and every table's held pages the ledger let go decide again.
+    pub(super) fn end_consent(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.consent.borrow_mut().end(scope);
+        self.consent_changed(cx);
+    }
+
+    /// The ledger changed: every table's held pages it let go decide
+    /// again, and the frame's ask is drawn anew.
+    pub(super) fn consent_changed(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<ViewId> = self
+            .views()
+            .map(|views| views.list().iter().map(|view| view.id).collect())
+            .unwrap_or_default();
+        for id in ids {
+            if let Some((table, _)) = self.view_parts(id) {
+                table.read(cx).delegate().resync();
+            }
+        }
+        cx.notify();
     }
 
     /// Task `id`, just started, fetches about `whole` bytes of the remote
@@ -506,19 +737,42 @@ impl Workbench {
         })
     }
 
-    /// A press in the ask in the table's place: the shown table's held
-    /// pages it covers are read.
+    /// A press in the ask in the table's place: the ledger's ask of the
+    /// shown table's pages answered ("This screen": the held pages'
+    /// groups; "Scroll freely": every group of the view), and the held
+    /// pages it allows read.
     pub fn allow_rows(&mut self, view: bool, cx: &mut Context<Self>) {
         let Load::Open { table, .. } = &self.load else {
             return;
         };
-        let allow = if view {
-            crate::table::Allow::View
-        } else {
-            crate::table::Allow::Screen
+        let Some(asked) = table.read(cx).delegate().asked() else {
+            return;
         };
-        if table.read(cx).delegate().allow(allow) {
-            cx.notify();
+        let (press, shown) = if view {
+            (Press::View, asked.rest)
+        } else {
+            (Press::Screen, asked.screen)
+        };
+        let answered = self.consent.borrow_mut().answer(asked.id, shown, press);
+        if answered.is_some() {
+            self.consent_changed(cx);
         }
     }
+}
+
+/// A held question's step in the ledger.
+fn question_step(held: &HeldQuestion) -> consent::Step {
+    held.step.clone()
+}
+
+/// What a pivot's values read reads: its keys, its spread, and its
+/// grouping's filters (`Grouping::across_values_sql`).
+pub(super) fn spread_reads(
+    grouping: &crate::group::Grouping,
+    across: &crate::group::Across,
+) -> Vec<String> {
+    let mut values: Vec<String> = grouping.keys.iter().map(|key| key.column.clone()).collect();
+    values.push(across.column.clone());
+    values.extend(grouping.filters.columns().into_iter().map(str::to_owned));
+    values
 }

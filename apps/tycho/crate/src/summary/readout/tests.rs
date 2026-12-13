@@ -580,6 +580,7 @@ fn an_unsigned_128_bit_columns_least_and_greatest_are_written_as_its_cells() {
 fn a_remote_read_past_the_line_waits_for_its_press() {
     use crate::task::Asks;
     let asks = Asks {
+        ask: 0,
         bytes: 116_000_000,
         line: "This summary reads H whole: 116 MB from example.com.".into(),
         button: "Read 116 MB".into(),

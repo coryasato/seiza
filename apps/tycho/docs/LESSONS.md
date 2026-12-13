@@ -1426,3 +1426,13 @@ Results: no results note (Tycho records no measurements); the evidence is A1 to 
 - **A shortened sequence printed as a test has to compile.** `Debug` prints a nested enum's variant without its type (`Summary(0, 2)`, `Allow`), so the pasted test now opens with the enums' `use`.
 
 Results: no results note (Tycho records no measurements); the evidence is B1 and B2's in `PLAN.md`.
+
+## M29 part C: the workbench through the ledger (2026-12-12)
+
+- **Keying a grant by its filter's text isn't enough to end it.** The ledger keeps a view's pages by the filter's `WHERE`, so a grant under the old text is never read again, but "an undo back to earlier filters asks again" needs it ended: the table's source ends every grant of the view's filters when it first reads under another (`Asking::follow`). A grouping's cover of its totals hung on the same end, which comes only at the grouped table's next read, so a totals task queued in between would ride the old cover; it asks under its own key while a filter is typed.
+- **A press that releases a held page lets it decide again, never read.** The table's ask released its pages straight into their reads; through the ledger, a page let go asks again, and reads only if its groups are now allowed. So a press on an ask redrawn under the pointer, which the ledger refuses, leaves the pages held instead of reading them.
+- **A `Read` token can gate where a name is made, not where a query is sent.** Tasks build their scan as they're queued, before they're asked, and the profile its scan at a sync, so each takes a door's `Read` and is gated where its query goes out (the queue's turn, a stage's ask). Whether every query that names the file went out under a grant can only be seen where queries are sent, the engine's bridge, which is why the probe moved to F.
+- **A press found by its key, not its id, answers whichever ask is first.** The readout's and the profile's presses carry no id yet (Part E's), so they looked the ask up in the ledger by view and column, and a view's older summary ask, never withdrawn, took the press. Until a press carries its id, the workbench answers the ask the page draws, which holds it.
+- **A rewrite of a test can change what it claims.** One case of the held pages, rewritten for the ledger, asserted that a group "was read under the line" when it never had been; the old test had it right. Read the old assertion's reason before changing its number.
+
+Results: no results note (Tycho records no measurements); the evidence is C1 and C2's in `PLAN.md`.

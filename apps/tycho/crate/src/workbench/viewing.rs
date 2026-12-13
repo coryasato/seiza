@@ -861,6 +861,7 @@ impl Workbench {
             });
         }
         self.log.close_view(id);
+        self.end_consent(crate::consent::Scope::View(id), cx);
         self.publish_views();
         cx.notify();
     }

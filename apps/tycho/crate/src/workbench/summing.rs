@@ -96,6 +96,15 @@ impl Workbench {
         self.readout_event(view, Event::Down, cx);
     }
 
+    /// What view `view`'s readout asks before its read fetches, while it
+    /// waits for the press.
+    pub(super) fn view_readout_asks(&self, view: ViewId) -> Option<crate::task::Asks> {
+        let Load::Open { views, .. } = &self.load else {
+            return None;
+        };
+        views.get(view)?.payload.readout.asking().cloned()
+    }
+
     /// `event` to view `view`'s readout, and what it answers carried out.
     pub(super) fn readout_event(&mut self, view: ViewId, event: Event, cx: &mut Context<Self>) {
         let Load::Open { views, .. } = &mut self.load else {
@@ -116,14 +125,10 @@ impl Workbench {
                     })
                     .detach();
                 }
-                Effect::Read {
-                    ask,
-                    selected,
-                    allowed,
-                } => {
+                Effect::Read { ask, selected, .. } => {
                     // On a remote file past the line, a whole column's
-                    // read waits for the press.
-                    match self.summary_asks(view, &selected, allowed, cx) {
+                    // read waits for the press: the ledger's.
+                    match self.summary_asks(view, ask, &selected, cx) {
                         Some(asks) => self.readout_event(view, Event::Asks { ask, asks }, cx),
                         None => self.read_summary(view, ask, selected, cx),
                     }

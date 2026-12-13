@@ -366,7 +366,7 @@ impl Workbench {
         let (source, _) = self.file_parts(cx).ok_or("the file is closed")?;
         let groups = grouping
             .all_rows_sql(
-                super::tasks::scan_of(&source),
+                super::tasks::scan_of(&source, &self.door(crate::consent::Door::Turn)),
                 controller.columns(),
                 grouped,
             )

@@ -49,11 +49,33 @@ use crate::remote::ASK_ABOVE;
 use crate::task::TaskId;
 use crate::views::ViewId;
 
-/// What reads the file: handed out only with [`Answer::Granted`], so a
-/// reader that holds one went through the ledger.
+/// What reads the file: handed out only with [`Answer::Granted`],
+/// [`Consent::small`], or [`Consent::door`], so a reader that holds one
+/// went through the ledger.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use]
 pub struct Read(());
+
+/// The ledger one workbench keeps, shared with each of its tables' rows:
+/// a page read asks it from the table's own source.
+pub type Ledger = std::rc::Rc<std::cell::RefCell<Consent>>;
+
+/// A reader whose name for the file is made before its reads are asked,
+/// and the door each of its reads goes through instead
+/// ([`Consent::door`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Door {
+    /// A task's work, built as it's queued: the queue starts it only once
+    /// [`Consent::request`] grants it again at its turn.
+    Turn,
+    /// A profile's scan, made at a sync: each stage's query is asked as
+    /// it's due (the workbench's `Profiling::set_fetch`).
+    Stage,
+    /// The footer alone (`parquet_file_metadata`: the export's estimate,
+    /// the profile's footer stage), which the open read and its grant
+    /// covers.
+    Footer,
+}
 
 /// An ask's id: never one an earlier ask had, in any key or file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -349,6 +371,39 @@ impl Consent {
     /// The ask of `key`, if it asks.
     pub fn ask_of(&self, key: &Key) -> Option<&Ask> {
         self.asks.iter().find(|ask| ask.key == *key)
+    }
+
+    /// A read no ask can draw (the group editor's Pivot field's values):
+    /// granted where it fetches no more than the line, or the file is from
+    /// the device; none past it, nothing asked.
+    pub fn small(&self, bytes: u64) -> Option<Read> {
+        (self.remote.is_none() || bytes <= ASK_ABOVE).then_some(Read(()))
+    }
+
+    /// A reader's name for the file whose reads go through `door`.
+    pub fn door(&self, door: Door) -> Read {
+        let (Door::Turn | Door::Stage | Door::Footer) = door;
+        Read(())
+    }
+
+    /// Whether a remote file is open: none for one from the device.
+    pub fn remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// Whether `step` has a live grant: what a grouping's press covers its
+    /// totals from ([`Consent::cover`]).
+    pub fn granted(&self, step: &Step) -> bool {
+        self.grant(&Key::Step(step.clone())).is_some()
+    }
+
+    /// The row groups `key`'s pages may read unasked: every group
+    /// (`true`), or these. None where nothing was allowed or read.
+    pub fn allowed(&self, key: &Key) -> Option<(bool, &BTreeSet<usize>)> {
+        match self.grant(key)? {
+            Grant::Groups { every, groups, .. } => Some((*every, groups)),
+            Grant::Bytes(_) => None,
+        }
     }
 
     /// Whether step `step` reads `bytes` now: granted, or asked.

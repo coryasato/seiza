@@ -20,16 +20,16 @@ use seiza_duckdb::view::{
     ViewSettings,
 };
 use seiza_tall_table::{
-    CellValue, ColumnKind, HeaderIcon, PageLoad, TallTableDelegate, TallTableEvent, TallTablePage,
-    TallTableState,
+    CellValue, ColumnKind, HeaderIcon, PageError, PageLoad, TallTableDelegate, TallTableEvent,
+    TallTablePage, TallTableState,
 };
 
 pub use seiza_tall_table::init;
 
+use crate::consent::Ledger;
 use crate::rows::JobId;
 
 pub mod ask;
-pub use ask::Allow;
 
 /// Where the table's rows come from.
 #[derive(Debug, Clone, PartialEq)]
@@ -188,10 +188,14 @@ impl Stored {
     }
 }
 
-/// A registered Parquet file, with what its footer said.
+/// A registered Parquet file, with what its footer said. Its SQL name is
+/// reached only through a [`crate::consent::Read`] ([`Parquet::name`]):
+/// a reader that names the file went through the ledger, and the engine's
+/// own reads, a page's and a build's, through its two doors
+/// (`crate::consent`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parquet {
-    pub file: ParquetFile,
+    file: ParquetFile,
     pub rows: u64,
     pub bytes: Option<u64>,
     /// Read from another site by range: a dragged thumb rests longer
@@ -201,6 +205,39 @@ pub struct Parquet {
     /// filtered view's page past the line is held for the visitor's press
     /// ([`ask`]). None for any other file, or where the footer wasn't read.
     pub layout: Option<Rc<crate::fetch::Layout>>,
+}
+
+impl Parquet {
+    pub fn new(
+        name: impl Into<String>,
+        rows: u64,
+        bytes: Option<u64>,
+        remote: bool,
+        layout: Option<Rc<crate::fetch::Layout>>,
+    ) -> Self {
+        Self {
+            file: ParquetFile::new(name),
+            rows,
+            bytes,
+            remote,
+            layout,
+        }
+    }
+
+    /// Its SQL name, for a read the ledger granted.
+    pub fn name(&self, _: &crate::consent::Read) -> &str {
+        self.file.name()
+    }
+
+    /// Registered again under `name` (a failed read's, a recovery's).
+    pub fn set_name(&mut self, name: String) {
+        self.file.set_name(name);
+    }
+
+    /// Whether `other` is registered under the same name: no read.
+    pub fn same_file(&self, other: &Parquet) -> bool {
+        self.file.name() == other.file.name()
+    }
 }
 
 /// How long a dragged thumb rests before a remote file's pages are read
@@ -397,9 +434,25 @@ pub struct Rows<R: Runner = EngineRunner> {
     shade: Rc<Cell<bool>>,
     /// A remote file's filtered pages held for the press, and what was
     /// allowed ([`ask`]).
-    asking: Rc<RefCell<ask::Asking<ViewRequest>>>,
+    asking: Rc<RefCell<ask::Asking<Asker>>>,
     /// Told after a page is held or lets go: the frame's ask changed.
     on_asking: Option<AskingChanged>,
+    /// The row view's reads made ([`Rows::read`]): each one's name.
+    reading: u64,
+}
+
+/// The workbench's ledger, which every table it makes asks
+/// (`crate::consent`): set as the workbench is made.
+pub struct Ledgers(pub Ledger);
+
+impl gpui_kit::Global for Ledgers {}
+
+/// A read the ledger is asked for: a page the table asked for, or one
+/// row the row view did ([`Rows::read`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asker {
+    Page(ViewRequest),
+    Row(u64),
 }
 
 /// What a job holds.
@@ -471,11 +524,21 @@ impl TallTablePage for Page {
 }
 
 impl<R: Runner> Rows<R> {
-    pub fn new(query: ViewRows<Source, R>) -> Self {
-        let layout = match query.query() {
-            Source::Parquet(parquet) => parquet.layout.clone(),
-            _ => None,
+    /// View `view`'s rows over `query`, each page of a remote file asked
+    /// of `ledger` before it's read.
+    pub fn new(query: ViewRows<Source, R>, ledger: Ledger, view: crate::views::ViewId) -> Self {
+        let (remote, layout) = match query.query() {
+            Source::Parquet(parquet) => (parquet.remote, parquet.layout.clone()),
+            _ => (false, None),
         };
+        let asking = ask::Asking::new(
+            ledger,
+            view,
+            remote,
+            layout,
+            query.query().rows(),
+            query.filter_sql(),
+        );
         Self {
             query,
             loaded: Rc::default(),
@@ -484,8 +547,9 @@ impl<R: Runner> Rows<R> {
             on_arrow: None,
             reads: Vec::new(),
             shade: Rc::new(Cell::new(true)),
-            asking: Rc::new(RefCell::new(ask::Asking::new(layout))),
+            asking: Rc::new(RefCell::new(asking)),
             on_asking: None,
+            reading: 0,
         }
     }
 
@@ -500,10 +564,10 @@ impl<R: Runner> Rows<R> {
         self.asking.borrow().asked()
     }
 
-    /// A press in the ask: the pages it covers are read. Whether anything
-    /// changed.
-    pub fn allow(&self, allow: Allow) -> bool {
-        self.asking.borrow_mut().allow(allow)
+    /// The ledger changed (a press answered, a scope ended): the held
+    /// pages it no longer holds decide again. Whether any did.
+    pub fn resync(&self) -> bool {
+        self.asking.borrow_mut().resync()
     }
 
     /// Hears each job's copy come out (never one forgotten first).
@@ -706,8 +770,75 @@ impl<R: Runner> Rows<R> {
 
     /// Reads `rows` of the view as a page does: a row the table doesn't
     /// hold is read with it, one row and never more.
-    pub fn read(&self, rows: Range<u64>) -> PageLoad<QueryResult> {
-        self.query.read(rows)
+    /// Asked of the ledger as a page is: held with the table's own pages
+    /// past the line, read once a press allows it.
+    pub fn read(&mut self, rows: Range<u64>, cx: &mut App) -> PageLoad<QueryResult> {
+        let reads = self.reads_file();
+        let read = self.query.read(rows.clone());
+        let Some(reads) = reads else {
+            return read;
+        };
+        // A request of its own, never one the table's pages use; the row
+        // view reads one row at a time, so the last one, if still held,
+        // lets go and is never read.
+        if self.reading > 0 {
+            let last = Asker::Row(self.reading);
+            if self.asking.borrow_mut().cancel(last)
+                && let Some(listener) = self.on_asking.clone()
+            {
+                cx.defer(move |cx| listener(cx));
+            }
+        }
+        self.reading += 1;
+        let request = Asker::Row(self.reading);
+        self.asking.borrow_mut().enter(request);
+        let told = self.told(cx);
+        let admit = admit(
+            self.asking.clone(),
+            self.query.runner().clone(),
+            request,
+            reads,
+            rows,
+            told,
+        );
+        Box::pin(async move {
+            if !admit.await {
+                return Err(PageError::Cancelled);
+            }
+            read.await
+        })
+    }
+
+    /// What a page of the view reads of the file now, where it's a remote
+    /// file's: its filter's index, or the file's own rows. None where it
+    /// reads a sort's copy (held in DuckDB's memory) or another source.
+    /// The view's filter followed first: another ends its grants.
+    fn reads_file(&self) -> Option<Reads> {
+        let mut asking = self.asking.borrow_mut();
+        asking.follow(self.query.filter_sql(), self.query.built().index);
+        if !asking.asks() || self.query.copy_table().is_some() {
+            return None;
+        }
+        Some(match self.query.built().index {
+            Some(index) => Reads::Index(index.to_owned()),
+            None => Reads::File,
+        })
+    }
+
+    /// Tells the workbench a page was held, on the next turn: never inside
+    /// the table's update.
+    fn told(&self, cx: &mut App) -> Option<impl Fn() + 'static> {
+        self.on_asking.clone().map(|listener| {
+            let (executor, app) = (cx.foreground_executor().clone(), cx.to_async());
+            move || {
+                let (listener, app) = (listener.clone(), app.clone());
+                executor
+                    .spawn(async move {
+                        app.update(|cx| listener(cx));
+                    })
+                    .detach();
+            }
+        })
     }
 
     /// The loaded page holding `row`, and the row's place in it, if the
@@ -779,44 +910,31 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
             Source::Stored(stored) => stored.paint.clone(),
             _ => None,
         };
-        // The view's filter: another than the allowance's ends it.
-        self.asking
-            .borrow_mut()
-            .follow(self.query.filter_sql(), self.query.built().index);
-        // Held for the press where it may be: a remote file's filtered
-        // view read from the file, not a sort's copy.
-        let held = match (self.query.built().index, self.query.copy_table()) {
-            (Some(index), None) if self.asking.borrow().asks() => Some(index.to_owned()),
-            _ => None,
-        };
+        let reads = self.reads_file();
         let places = rows.clone();
         let (request, page) = self.query.load_page(rows, cx);
         // Heard from now: the table may cancel it before it first runs.
-        if held.is_some() {
-            self.asking.borrow_mut().enter(request);
+        if reads.is_some() {
+            self.asking.borrow_mut().enter(Asker::Page(request));
         }
         let loaded = self.loaded.clone();
         let shade = self.shade.clone();
-        let admit = held.map(|index| {
-            let asking = self.asking.clone();
-            let runner = self.query.runner().clone();
-            let told = self.on_asking.clone().map(|listener| {
-                let (executor, app) = (cx.foreground_executor().clone(), cx.to_async());
-                move || {
-                    let (listener, app) = (listener.clone(), app.clone());
-                    // Never inside the table's update: on the next turn.
-                    executor
-                        .spawn(async move {
-                            app.update(|cx| listener(cx));
-                        })
-                        .detach();
-                }
-            });
-            admit(asking, runner, request, index, places, told)
+        let admit = reads.map(|reads| {
+            let told = self.told(cx);
+            admit(
+                self.asking.clone(),
+                self.query.runner().clone(),
+                Asker::Page(request),
+                reads,
+                places,
+                told,
+            )
         });
         (
             request,
             Box::pin(async move {
+                // A page cancelled reads anyway: the engine's read answers
+                // it cancelled before it's sent.
                 if let Some(admit) = admit {
                     admit.await;
                 }
@@ -834,7 +952,7 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
     }
 
     fn cancel(&mut self, request: Self::Request, cx: &mut App) {
-        let let_go = self.asking.borrow_mut().cancel(request);
+        let let_go = self.asking.borrow_mut().cancel(Asker::Page(request));
         self.query.cancel(request, cx);
         if let_go && let Some(listener) = self.on_asking.clone() {
             cx.defer(move |cx| listener(cx));
@@ -882,41 +1000,58 @@ impl<R: Runner> TallTableDelegate for Rows<R> {
     }
 }
 
-/// Waits until page read `request` of the view's places `rows` (index
-/// `index`'s) may read ([`ask::Asking::decide`]): its row groups counted
-/// first if they aren't, then held for the press if it would fetch past
-/// the line, `told` as it's held.
+/// What a page reads of a remote file ([`Rows::reads_file`]).
+enum Reads {
+    Index(String),
+    File,
+}
+
+/// Waits until page read `request` of the view's places `rows` may read
+/// ([`ask::Asking::decide`]): a filter's rows' groups counted first if
+/// they aren't, then asked of the ledger, and held for the press where it
+/// asks, `told` as it's held. Whether it reads: not where it was
+/// cancelled.
 async fn admit<R: Runner>(
-    asking: Rc<RefCell<ask::Asking<ViewRequest>>>,
+    asking: Rc<RefCell<ask::Asking<Asker>>>,
     runner: R,
-    request: ViewRequest,
-    index: String,
+    request: Asker,
+    reads: Reads,
     rows: Range<u64>,
     told: Option<impl Fn()>,
-) {
-    loop {
-        let decision = asking.borrow_mut().decide(request, &index, rows.clone());
+) -> bool {
+    let read = loop {
+        let reading = match &reads {
+            Reads::Index(index) => ask::Reading::Index(index),
+            Reads::File => ask::Reading::File,
+        };
+        let decision = asking.borrow_mut().decide(request, reading, rows.clone());
         match decision {
-            ask::Decision::Read => break,
+            ask::Decision::Read => break true,
+            ask::Decision::Cancelled => break false,
             ask::Decision::Count(sql) => {
+                let Reads::Index(index) = &reads else {
+                    break true;
+                };
                 let (_, answer) = runner.query(&sql);
                 let kept = answer
                     .await
                     .ok()
                     .and_then(|kept| ask::Kept::read(&kept).ok());
-                asking.borrow_mut().counted(&index, kept);
+                asking.borrow_mut().counted(index, kept);
             }
             ask::Decision::Wait(slot) => slot.wait().await,
+            // Released by a press (it decides again, and reads) or the
+            // table's cancel (it reads, answered cancelled).
             ask::Decision::Held(slot) => {
                 if let Some(told) = &told {
                     told();
                 }
                 slot.wait().await;
-                break;
             }
         }
-    }
+    };
     asking.borrow_mut().done(request);
+    read
 }
 
 /// The engine is gone (`crate::rows::Effect::Forgotten`): everything the
@@ -1094,12 +1229,15 @@ pub fn new(
     // The engine's view names a column by its table's own name (a
     // pivot's `c0`, never its label), and the pages take the view's shade
     // from the start: a duplicate of a pivot is made here too.
-    let mut delegate = Rows::new(ViewRows::new(
-        engine,
-        source,
-        sql,
-        view_settings(open, view_id),
-    ));
+    let ledger = cx
+        .try_global::<Ledgers>()
+        .map(|ledgers| ledgers.0.clone())
+        .unwrap_or_default();
+    let mut delegate = Rows::new(
+        ViewRows::new(engine, source, sql, view_settings(open, view_id)),
+        ledger,
+        view_id,
+    );
     Shaded::set_shade(&mut delegate, shade);
     let filtered = delegate.view().filtered();
     let mut table = RowTable::new(delegate, columns, rows, paging_for(remote, filtered), cx)
@@ -1443,7 +1581,7 @@ pub fn widen(
 /// registered again), and loads the pages whose reads failed again.
 pub fn read_from(table: &mut RowTable, name: String, cx: &mut gpui_kit::Context<RowTable>) {
     if let Source::Parquet(parquet) = table.delegate_mut().query_mut() {
-        parquet.file.set_name(name);
+        parquet.set_name(name);
     }
     table.retry_failed(cx);
 }
@@ -1643,6 +1781,8 @@ mod tests {
         pressed: Rc<RefCell<Vec<Option<Sort>>>>,
         /// The sorts the table took (`Sorted`).
         sorted: Rc<RefCell<Vec<Vec<Sort>>>>,
+        /// The ledger its pages ask: a remote file's open in it.
+        ledger: crate::consent::Ledger,
     }
 
     /// A table of 100 rows over a stored table whose count is column
@@ -1675,7 +1815,17 @@ mod tests {
             },
         );
         view.share_copies(Copies::default());
-        let mut rows = Rows::new(view);
+        let ledger = crate::consent::Ledger::default();
+        if let Source::Parquet(parquet) = view.query()
+            && parquet.remote
+        {
+            let mut consent = ledger.borrow_mut();
+            consent.file(parquet.bytes);
+            if let Some(layout) = parquet.layout.clone() {
+                let _ = consent.footer(layout);
+            }
+        }
+        let mut rows = Rows::new(view, ledger.clone(), 0);
         let told = Rc::new(RefCell::new(Vec::new()));
         let telling = told.clone();
         rows.on_built(move |job, result, _| telling.borrow_mut().push((job, result)));
@@ -1704,6 +1854,7 @@ mod tests {
             told,
             pressed,
             sorted,
+            ledger,
         }
     }
 
@@ -1867,19 +2018,19 @@ mod tests {
     /// as the table's defaults either way.
     #[gpui_kit::test]
     fn a_remote_files_paging_follows_its_filter(cx: &mut TestAppContext) {
-        use super::{Parquet, ParquetFile, REMOTE_FILTERED_PAGE_ROWS};
+        use super::{Parquet, REMOTE_FILTERED_PAGE_ROWS};
         use seiza_duckdb::view::RowSource as _;
 
         for remote in [true, false] {
             let bench = bench_over(
                 cx,
-                Source::Parquet(Parquet {
-                    file: ParquetFile::new("tycho/file-1.parquet"),
-                    rows: 100,
-                    bytes: Some(1 << 30),
+                Source::Parquet(Parquet::new(
+                    "tycho/file-1.parquet",
+                    100,
+                    Some(1 << 30),
                     remote,
-                    layout: None,
-                }),
+                    None,
+                )),
             );
             let paging = |cx: &mut TestAppContext| {
                 bench.table.read_with(cx, |table, _| {
@@ -1910,13 +2061,78 @@ mod tests {
         }
     }
 
+    /// The row view's read of a remote file asks as a page does, one at a
+    /// time: held with no footer read (the file's size), and let go, never
+    /// read, once the next row is asked.
+    #[gpui_kit::test]
+    fn a_row_views_read_held_is_let_go_by_the_next(cx: &mut TestAppContext) {
+        use super::Parquet;
+
+        let bench = bench_over(
+            cx,
+            Source::Parquet(Parquet::new(
+                "tycho/file-1.parquet",
+                30_000,
+                Some(300_000_100),
+                true,
+                None,
+            )),
+        );
+        cx.run_until_parked();
+        let named = |bench: &Bench| {
+            bench
+                .fake
+                .sent
+                .borrow()
+                .iter()
+                .filter(|sql| sql.contains("tycho/file-1.parquet"))
+                .count()
+        };
+        let before = named(&bench);
+        let row = |at: u64, cx: &mut TestAppContext| {
+            let load = bench
+                .table
+                .update(cx, |table, cx| table.delegate_mut().read(at..at + 1, cx));
+            let answer = Rc::new(RefCell::new(None));
+            let setting = answer.clone();
+            cx.foreground_executor()
+                .spawn(async move {
+                    let read = load.await;
+                    *setting.borrow_mut() = Some(read.map(|_| ()));
+                })
+                .detach();
+            cx.run_until_parked();
+            answer
+        };
+        let first = row(10, cx);
+        assert!(first.borrow().is_none(), "held for the press");
+        let second = row(20_000, cx);
+        assert_eq!(*first.borrow(), Some(Err(super::PageError::Cancelled)));
+        assert!(second.borrow().is_none(), "held for the press");
+        // Neither was read, and the ask holds the second alone.
+        assert_eq!(named(&bench), before);
+        let held = bench
+            .ledger
+            .borrow()
+            .asking()
+            .iter()
+            .map(|ask| ask.pages().count())
+            .sum::<usize>();
+        let pages = bench.table.read_with(cx, |table, _| {
+            table.delegate().asked().map(|asked| asked.screen)
+        });
+        assert_eq!(pages, Some(300_000_100));
+        // The table's own first page is held too, with no footer read.
+        assert_eq!(held, 2);
+    }
+
     /// A remote file's filtered page that would fetch past the line waits
     /// for the press, its rows' groups counted first, and a press reads it;
     /// one under the line, or a sorted view's, reads at once
     /// (`super::ask`).
     #[gpui_kit::test]
     fn a_remote_files_far_page_waits_for_the_press(cx: &mut TestAppContext) {
-        use super::{Allow, Parquet, ParquetFile};
+        use super::Parquet;
         use crate::fetch::{ChunkRow, Layout};
         use seiza_tall_table::{PageLoad, TallTableDelegate as _};
 
@@ -1932,17 +2148,17 @@ mod tests {
             .collect();
         let bench = bench_over(
             cx,
-            Source::Parquet(Parquet {
-                file: ParquetFile::new("tycho/file-1.parquet"),
-                rows: 30_000,
-                bytes: Some(300_000_000),
-                remote: true,
-                layout: Some(Rc::new(Layout::from_chunks(
+            Source::Parquet(Parquet::new(
+                "tycho/file-1.parquet",
+                30_000,
+                Some(300_000_100),
+                true,
+                Some(Rc::new(Layout::from_chunks(
                     &chunks,
                     &["name"],
                     300_000_100,
                 ))),
-            }),
+            )),
         );
         // 10 rows kept in every third group.
         *bench.fake.kept.borrow_mut() = (0..10).map(|n| (n * 3, 10)).collect();
@@ -1982,11 +2198,18 @@ mod tests {
             .expect("asked");
         assert_eq!((asked.first_row, asked.again), (0, false));
         assert_eq!(slices(&bench), 0);
-        // "Scroll freely": it reads, and so does any page of the view.
+        // "Scroll freely": the ledger's ask answered, it reads, and so
+        // does any page of the view.
+        let answered =
+            bench
+                .ledger
+                .borrow_mut()
+                .answer(asked.id, asked.rest, crate::consent::Press::View);
+        assert!(answered.is_some());
         assert!(
             bench
                 .table
-                .read_with(cx, |table, _| table.delegate().allow(Allow::View))
+                .read_with(cx, |table, _| table.delegate().resync())
         );
         cx.run_until_parked();
         assert_eq!(slices(&bench), 1);

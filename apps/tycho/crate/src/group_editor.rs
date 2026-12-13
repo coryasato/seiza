@@ -383,6 +383,22 @@ pub fn spread_held(name: &str) -> SpreadLine {
     }
 }
 
+/// The line where reading the values would fetch past the line of a
+/// remote file (`Workbench::spread_values`): nothing is read, and the
+/// press's task asks first.
+pub fn spread_asked(name: &str) -> SpreadLine {
+    SpreadLine {
+        text: format!(
+            "{name}'s values are read when Pivot is pressed, which asks first: they're far into this remote file."
+        ),
+        over: false,
+        reading: false,
+        read: false,
+        // Asked again, it would say the same: a pick or the filters ask.
+        held: false,
+    }
+}
+
 /// The line where the values' read failed: Pivot still reads them itself.
 pub fn spread_unread(name: &str) -> SpreadLine {
     SpreadLine {
@@ -648,6 +664,13 @@ mod tests {
         assert_eq!(
             spread_held("orbit").text,
             "orbit's values are read when Pivot is pressed: another build is running."
+        );
+        // Past the line of a remote file: nothing read, the press asks.
+        let asked = spread_asked("orbit");
+        assert!(!asked.read && !asked.held);
+        assert_eq!(
+            asked.text,
+            "orbit's values are read when Pivot is pressed, which asks first: they're far into this remote file."
         );
         assert_eq!(
             EditorWords::of(None, "All rows").one_value,

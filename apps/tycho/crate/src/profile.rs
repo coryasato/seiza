@@ -808,9 +808,6 @@ struct Entry {
     /// Its next stage, on a remote file past the line, waits for the
     /// visitor's press (`Profiling::set_fetch`): what it asks.
     asks: Option<crate::task::Asks>,
-    /// The stages the visitor allowed of its rows ([`Profiling::allow`]):
-    /// every row's covers its bins.
-    allowed: Vec<Reading>,
 }
 
 /// What the frame and the probe read of one column's profile.
@@ -830,11 +827,12 @@ pub struct ProfileFacts {
     pub asks: Option<crate::task::Asks>,
 }
 
-/// What a stage of a column's profile would fetch of a remote file, past
-/// the line: its ask (`crate::remote::ask`, `Step::Sample` or
-/// `Step::Exact`), none under it. Set by the workbench while the view in
-/// front reads a remote file.
-pub type Fetch = std::rc::Rc<dyn Fn(Reading, &str) -> Option<crate::task::Asks>>;
+/// Whether a stage of a column's profile, of rows read under the key
+/// given as text, may read a remote file now: its ask where the ledger
+/// holds it (`crate::consent`; its words `crate::remote::ask`'s,
+/// `Step::Sample` or `Step::Exact`), none where granted. Set by the
+/// workbench while the view in front reads a remote file.
+pub type Fetch = std::rc::Rc<dyn Fn(Reading, &str, &str) -> Option<crate::task::Asks>>;
 
 /// What the panel's profiles are drawn from (`Profiling::panel_key`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -974,17 +972,22 @@ impl Profiling {
         self.fetch = fetch;
     }
 
-    /// The visitor allowed `column`'s next stage, asked before it fetched:
-    /// it's read at the next sync.
+    /// The visitor allowed `column`'s next stage, asked before it fetched
+    /// (the ledger's ask answered): it's asked again, and read, at the
+    /// next sync.
     pub fn allow(&mut self, column: &str) {
         if let Some(entry) = self.entries.get_mut(column)
             && entry.asks.take().is_some()
-            && let Some(reading) = entry.next.reading()
         {
-            entry.allowed.push(reading);
             self.changed = true;
             self.revision += 1;
         }
+    }
+
+    /// What `column`'s next stage asks, while it waits for the press: the
+    /// ask the panel draws.
+    pub fn asks_of(&self, column: &str) -> Option<&crate::task::Asks> {
+        self.entries.get(column)?.asks.as_ref()
     }
 
     /// The file the columns were asked of is closed or replaced: they
@@ -1418,7 +1421,6 @@ impl Profiling {
                         out: false,
                         failed: None,
                         asks: None,
-                        allowed: Vec::new(),
                     },
                 );
             }
@@ -1438,13 +1440,11 @@ impl Profiling {
                 }
                 None => column,
             };
-            // On a remote file a stage past the line waits for the press;
-            // every row's figures allowed cover their bins.
+            // On a remote file a stage the ledger holds waits for the
+            // press; every row's figures allowed cover their bins.
             let asks = match (&self.fetch, entry.next.reading()) {
-                (Some(fetch), Some(reading @ (Reading::Sample | Reading::Rows)))
-                    if !entry.allowed.contains(&reading) =>
-                {
-                    fetch(reading, &name)
+                (Some(fetch), Some(reading @ (Reading::Sample | Reading::Rows))) => {
+                    fetch(reading, &name, &format!("{key:?}"))
                 }
                 _ => None,
             };
@@ -1951,18 +1951,53 @@ mod tests {
 
     #[test]
     fn a_remote_files_stage_past_the_line_waits_for_its_press() {
+        use crate::consent::{Answer, AskId, Consent, Press, Stage, Step};
         use crate::task::Asks;
         let columns = [column("H", "DOUBLE"), column("name", "VARCHAR")];
         let mut profiling = Profiling::default();
         profiling.ask(vec!["H".into(), "name".into()]);
-        // H's stages each fetch past the line; name's under it.
-        profiling.set_fetch(Some(std::rc::Rc::new(|reading, column: &str| {
-            (column == "H").then(|| Asks {
-                bytes: 116_000_000,
-                line: format!("{reading:?} of {column}"),
-                button: "Read 116 MB".into(),
-            })
-        })));
+        // H's stages each fetch past the line; name's under it. The
+        // ledger decides, as the workbench's does.
+        let consent = std::rc::Rc::new(std::cell::RefCell::new(Consent::new()));
+        consent.borrow_mut().file(Some(1_000_000_000));
+        let ledger = consent.clone();
+        profiling.set_fetch(Some(std::rc::Rc::new(
+            move |reading, column: &str, rows: &str| {
+                let bytes = if column == "H" {
+                    116_000_000
+                } else {
+                    1_000_000
+                };
+                let stage = match reading {
+                    Reading::Sample => Stage::Sample,
+                    Reading::Rows | Reading::Shape => Stage::Exact,
+                };
+                let step = Step::Profile {
+                    view: 0,
+                    rows: rows.into(),
+                    column: column.into(),
+                    stage,
+                };
+                match ledger.borrow_mut().request(step, bytes) {
+                    Answer::Granted(_) => None,
+                    Answer::Ask(id) => Some(Asks {
+                        ask: id.0,
+                        bytes,
+                        line: format!("{reading:?} of {column}"),
+                        button: "Read 116 MB".into(),
+                    }),
+                }
+            },
+        )));
+        // The panel's press: the ledger's ask answered, then the stage's.
+        let allow = |profiling: &mut Profiling, at: f64| {
+            let asks = profiling.facts(at)[0].asks.clone().expect("asks");
+            let answered = consent
+                .borrow_mut()
+                .answer(AskId(asks.ask), asks.bytes, Press::Allow);
+            assert!(answered.is_some_and(|answered| answered.allowed));
+            profiling.allow("H");
+        };
         let all = key(1, 42_323_121, None);
         let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 0.0);
         // The footer and name's sample go; H's sample asks.
@@ -1977,7 +2012,7 @@ mod tests {
         let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 2.0);
         assert_eq!(sql_of(&due, Some("H")), "");
         // Allowed: its sample is read, and every row's asks next.
-        profiling.allow("H");
+        allow(&mut profiling, 2.0);
         assert_eq!(profiling.facts(3.0)[0].asks, None);
         let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 3.0);
         let sample = due
@@ -2002,7 +2037,7 @@ mod tests {
             "{facts:?}"
         );
         // Every row's allowed covers its bins.
-        profiling.allow("H");
+        allow(&mut profiling, 4.0);
         let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 5.0);
         let exact = due
             .iter()

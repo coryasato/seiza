@@ -547,6 +547,9 @@ impl Workbench {
             by_visitor: false,
             mark: None,
         });
+        // Every ask outstanding goes (a rebuild asks again), and every
+        // step's grant; the pages' and the opens' stay.
+        self.end_consent(crate::consent::Scope::Stop, cx);
         self.recover(recovery::Event::Stopped { blamed: task, file }, cx);
         // After the views heard it: a blamed build is named from the jobs
         // out (`Workbench::rows_heard`).
@@ -1016,7 +1019,7 @@ impl Workbench {
         for table in self.tables() {
             table.update(cx, |table, _| {
                 if let crate::table::Source::Parquet(parquet) = table.delegate_mut().query_mut() {
-                    parquet.file.set_name(name.clone());
+                    parquet.set_name(name.clone());
                 }
             });
         }

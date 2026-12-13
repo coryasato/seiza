@@ -261,7 +261,11 @@ impl Workbench {
         };
         let kept_table = (!kept.is_empty()).then_some((asked.table.as_str(), kept));
         let sql = grouping
-            .totals_sql(scan_of(&source), file.columns(), kept_table)
+            .totals_sql(
+                scan_of(&source, &self.door(crate::consent::Door::Turn)),
+                file.columns(),
+                kept_table,
+            )
             .map_err(|why| why.to_string());
         let name = self
             .views()

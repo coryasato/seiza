@@ -939,6 +939,7 @@ fn a_links_one_press_and_what_a_screen_reader_hears() {
 fn the_ask_in_the_tables_place_says_the_screen_and_the_rest() {
     use crate::table::ask::Asked;
     let first = Asked {
+        id: crate::consent::AskId(1),
         again: false,
         screen: 73_000_000,
         rest: 964_000_000,
@@ -954,6 +955,7 @@ fn the_ask_in_the_tables_place_says_the_screen_and_the_rest() {
     assert_eq!(said.view, "Scroll freely (up to about 964 MB)");
     // Asked again: the rows not yet allowed, not the view's.
     let again = Asked {
+        id: crate::consent::AskId(2),
         again: true,
         screen: 38_000_000,
         rest: 311_000_000,

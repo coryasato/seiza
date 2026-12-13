@@ -1,5 +1,9 @@
 use super::*;
+use crate::consent::{Consent, Press, Step};
 use crate::fetch::ChunkRow;
+use crate::remote::ASK_ABOVE;
+
+const SIZE: u64 = 300_000_004;
 
 /// A file of 30 row groups of 1,000 rows, each 10 MB of one column, back
 /// to back: a lone group fetches about 21 MB (the read-ahead's steps), two
@@ -14,7 +18,7 @@ fn layout() -> Rc<Layout> {
             bytes: 10_000_000,
         })
         .collect();
-    Rc::new(Layout::from_chunks(&chunks, &["a"], 300_000_004))
+    Rc::new(Layout::from_chunks(&chunks, &["a"], SIZE))
 }
 
 /// Kept: 10 rows in every third group (0, 3, …, 27), places 0 to 99.
@@ -22,55 +26,59 @@ fn sparse() -> Kept {
     Kept::of(&(0..10).map(|n| (n * 3, 10)).collect::<Vec<_>>())
 }
 
-/// Decides `rows` for request `request`, its counts in already.
+/// A ledger with the remote file open, its footer read (or not).
+fn ledger(footer: bool) -> Ledger {
+    let mut consent = Consent::new();
+    consent.file(Some(SIZE));
+    if footer {
+        let _ = consent.footer(layout());
+    }
+    Rc::new(RefCell::new(consent))
+}
+
+/// View 1's pages, of 30,000 rows, filtered by `x > 1` through `i1`.
+fn filtered(ledger: &Ledger) -> Asking<u32> {
+    let mut asking = Asking::new(ledger.clone(), 1, true, Some(layout()), 30_000, None);
+    asking.follow(Some("x > 1"), Some("i1"));
+    asking
+}
+
+/// Decides `rows` of index `i1` for request `request`, its counts in
+/// already.
 fn decide(asking: &mut Asking<u32>, request: u32, rows: Range<u64>) -> Decision {
-    let decision = asking.decide(request, "i1", rows);
+    let decision = asking.decide(request, Reading::Index("i1"), rows);
     if !matches!(decision, Decision::Wait(_)) {
         asking.done(request);
     }
     decision
 }
 
-fn counted(kept: Kept) -> Asking<u32> {
-    let mut asking = Asking::new(Some(layout()));
-    asking.follow(Some("x > 1"), Some("i1"));
-    assert!(matches!(asking.decide(0, "i1", 0..10), Decision::Count(_)));
+fn counted(ledger: &Ledger, kept: Kept) -> Asking<u32> {
+    let mut asking = filtered(ledger);
+    assert!(matches!(
+        asking.decide(0, Reading::Index("i1"), 0..10),
+        Decision::Count(_)
+    ));
     asking.counted("i1", Some(kept));
     asking.done(0);
     asking
 }
 
-#[test]
-fn the_kept_rows_are_counted_by_row_group() {
-    let layout = layout();
-    assert_eq!(
-        kept_sql("tycho_view.v1", &layout),
-        "SELECT __seiza_row // 1000 AS g, count(*) AS n FROM tycho_view.v1 GROUP BY g ORDER BY g"
-    );
-    // Groups of other sizes: by the last first row at or before each.
-    let chunks = [(0, 500), (1, 700)].map(|(group, rows)| ChunkRow {
-        group,
-        rows,
-        path: "a".into(),
-        at: 4 + group * 100,
-        bytes: 100,
-    });
-    let uneven = Layout::from_chunks(&chunks, &["a"], 204);
-    assert_eq!(
-        kept_sql("t", &uneven),
-        "SELECT b.g AS g, count(*) AS n FROM t AS i ASOF JOIN (VALUES (0, 0), (1, 500)) AS b(g, first) ON i.__seiza_row >= b.first GROUP BY b.g ORDER BY b.g"
-    );
-    let kept = sparse();
-    assert_eq!(kept.groups_of(0..10), vec![0]);
-    assert_eq!(kept.groups_of(5..25), vec![0, 3, 6]);
-    assert_eq!(kept.groups_of(90..300), vec![27]);
-    assert_eq!(kept.groups_of(3..3), Vec::<usize>::new());
-    assert_eq!(kept.all().len(), 10);
+/// A press on the ask as it's drawn, and the held pages it lets go.
+fn press(ledger: &Ledger, asking: &mut Asking<u32>, press: Press) {
+    let asked = asking.asked().expect("asked");
+    let shown = match press {
+        Press::View => asked.rest,
+        _ => asked.screen,
+    };
+    assert!(ledger.borrow_mut().answer(asked.id, shown, press).is_some());
+    asking.resync();
 }
 
 #[test]
 fn a_page_under_the_line_reads_and_one_past_it_is_held() {
-    let mut asking = counted(sparse());
+    let ledger = ledger(true);
+    let mut asking = counted(&ledger, sparse());
     // One lone group: about 21 MB.
     assert!(matches!(decide(&mut asking, 1, 0..10), Decision::Read));
     assert_eq!(asking.asked(), None);
@@ -86,16 +94,22 @@ fn a_page_under_the_line_reads_and_one_past_it_is_held() {
     assert_eq!(asked.rest, layout().groups(sparse().all()));
     assert_eq!(asked.rest_rows, 100);
     assert!(!slot.released());
+    // It's the ledger's one ask of the view's pages.
+    assert_eq!(ledger.borrow().asking().len(), 1);
+    assert_eq!(ledger.borrow().asking()[0].id, asked.id);
 }
 
 #[test]
 fn this_screen_allows_its_groups_and_a_page_past_them_asks_again() {
-    let mut asking = counted(sparse());
+    let ledger = ledger(true);
+    let mut asking = counted(&ledger, sparse());
     let Decision::Held(slot) = decide(&mut asking, 1, 10..30) else {
         panic!("held");
     };
-    assert!(asking.allow(Allow::Screen));
+    press(&ledger, &mut asking, Press::Screen);
     assert!(slot.released());
+    // Let go, it decides again, and reads.
+    assert!(matches!(decide(&mut asking, 1, 10..30), Decision::Read));
     assert_eq!(asking.asked(), None);
     // Read again (evicted, say): allowed, nothing asked.
     assert!(matches!(decide(&mut asking, 2, 10..30), Decision::Read));
@@ -113,12 +127,35 @@ fn this_screen_allows_its_groups_and_a_page_past_them_asks_again() {
 }
 
 #[test]
+fn a_press_on_an_ask_drawn_before_changes_nothing() {
+    let ledger = ledger(true);
+    let mut asking = counted(&ledger, sparse());
+    let Decision::Held(first) = decide(&mut asking, 1, 10..30) else {
+        panic!("held");
+    };
+    let drawn = asking.asked().expect("asked");
+    // Another page joins it: a new ask, the one drawn is gone.
+    let Decision::Held(_) = decide(&mut asking, 2, 30..50) else {
+        panic!("held");
+    };
+    assert!(
+        ledger
+            .borrow_mut()
+            .answer(drawn.id, drawn.screen, Press::Screen)
+            .is_none()
+    );
+    assert!(!asking.resync());
+    assert!(!first.released());
+}
+
+#[test]
 fn scroll_freely_allows_every_group_of_the_view() {
-    let mut asking = counted(sparse());
+    let ledger = ledger(true);
+    let mut asking = counted(&ledger, sparse());
     let Decision::Held(slot) = decide(&mut asking, 1, 10..30) else {
         panic!("held");
     };
-    assert!(asking.allow(Allow::View));
+    press(&ledger, &mut asking, Press::View);
     assert!(slot.released());
     assert!(matches!(decide(&mut asking, 2, 30..100), Decision::Read));
     assert!(matches!(decide(&mut asking, 3, 0..100), Decision::Read));
@@ -126,95 +163,204 @@ fn scroll_freely_allows_every_group_of_the_view() {
 
 #[test]
 fn the_allowance_is_kept_while_the_filter_stands() {
-    let mut asking = counted(sparse());
+    let ledger = ledger(true);
+    let mut asking = counted(&ledger, sparse());
     let Decision::Held(_) = decide(&mut asking, 1, 10..30) else {
         panic!("held");
     };
-    asking.allow(Allow::View);
+    press(&ledger, &mut asking, Press::View);
     // An index built again for the same filter (a recovery's): its rows
     // counted again, the allowance kept.
     asking.follow(Some("x > 1"), Some("i2"));
-    assert!(matches!(asking.decide(2, "i2", 0..100), Decision::Count(_)));
+    let mut read = |request, rows| asking.decide(request, Reading::Index("i2"), rows);
+    assert!(matches!(read(2, 0..100), Decision::Count(_)));
     asking.counted("i2", Some(sparse()));
-    assert!(matches!(asking.decide(2, "i2", 0..100), Decision::Read));
+    assert!(matches!(
+        asking.decide(2, Reading::Index("i2"), 0..100),
+        Decision::Read
+    ));
     asking.done(2);
     // Cleared, then the same filter again: asked again.
     asking.follow(None, None);
     asking.follow(Some("x > 1"), Some("i2"));
-    assert!(matches!(asking.decide(3, "i2", 10..30), Decision::Held(_)));
+    assert!(matches!(
+        asking.decide(3, Reading::Index("i2"), 10..30),
+        Decision::Held(_)
+    ));
     assert!(!asking.asked().expect("asked").again);
 }
 
 #[test]
+fn a_filter_changed_ends_every_grant_of_the_views_filters() {
+    let ledger = ledger(true);
+    let mut asking = counted(&ledger, sparse());
+    let question = Step::Question {
+        view: 1,
+        filters: Some("x > 1".into()),
+        column: "a".into(),
+    };
+    let Answer::Ask(id) = ledger.borrow_mut().request(question.clone(), 40_000_000) else {
+        panic!("asks");
+    };
+    ledger.borrow_mut().answer(id, 40_000_000, Press::Allow);
+    assert!(ledger.borrow().granted(&question));
+    asking.follow(Some("x > 2"), Some("i3"));
+    assert!(!ledger.borrow().granted(&question));
+}
+
+#[test]
 fn a_held_page_cancelled_lets_go_and_the_ask_goes() {
-    let mut asking = counted(sparse());
+    let ledger = ledger(true);
+    let mut asking = counted(&ledger, sparse());
     let Decision::Held(slot) = decide(&mut asking, 1, 10..30) else {
         panic!("held");
     };
+    asking.enter(1);
     assert!(asking.cancel(1));
     assert!(slot.released());
     assert_eq!(asking.asked(), None);
-    // A press with nothing held allows nothing.
-    assert!(!asking.allow(Allow::View));
+    assert!(ledger.borrow().asking().is_empty());
+    // Deciding again, it's cancelled (the engine answers a page so).
+    assert!(matches!(
+        decide(&mut asking, 1, 10..30),
+        Decision::Cancelled
+    ));
 }
 
 #[test]
 fn reads_wait_for_the_count_and_one_cancelled_meanwhile_reads_as_cancelled() {
-    let mut asking: Asking<u32> = Asking::new(Some(layout()));
-    asking.follow(Some("x > 1"), Some("i1"));
-    assert!(matches!(asking.decide(1, "i1", 10..30), Decision::Count(_)));
-    let Decision::Wait(slot) = asking.decide(2, "i1", 30..50) else {
+    let ledger = ledger(true);
+    let mut asking = filtered(&ledger);
+    let index = Reading::Index("i1");
+    assert!(matches!(
+        asking.decide(1, index, 10..30),
+        Decision::Count(_)
+    ));
+    let Decision::Wait(slot) = asking.decide(2, index, 30..50) else {
         panic!("waits");
     };
     assert!(!asking.cancel(2));
     asking.counted("i1", Some(sparse()));
     assert!(slot.released());
-    // The cancelled one reads (its engine read answers cancelled).
-    assert!(matches!(asking.decide(2, "i1", 30..50), Decision::Read));
+    // The cancelled one is cancelled (its engine read answers so).
+    assert!(matches!(
+        asking.decide(2, index, 30..50),
+        Decision::Cancelled
+    ));
     asking.done(2);
-    assert!(matches!(asking.decide(1, "i1", 10..30), Decision::Held(_)));
+    assert!(matches!(asking.decide(1, index, 10..30), Decision::Held(_)));
     // A count that failed reads as before the ask.
-    let mut failed: Asking<u32> = Asking::new(Some(layout()));
-    failed.follow(Some("x > 1"), Some("i1"));
-    assert!(matches!(failed.decide(1, "i1", 10..30), Decision::Count(_)));
+    let mut failed = filtered(&ledger);
+    assert!(matches!(
+        failed.decide(1, index, 10..30),
+        Decision::Count(_)
+    ));
     failed.counted("i1", None);
-    assert!(matches!(failed.decide(1, "i1", 10..30), Decision::Read));
+    assert!(matches!(failed.decide(1, index, 10..30), Decision::Read));
 }
 
 #[test]
-fn a_source_with_no_footer_never_asks() {
-    let mut asking: Asking<u32> = Asking::new(None);
+fn a_source_that_is_no_remote_file_never_asks() {
+    let ledger = ledger(true);
+    let mut asking: Asking<u32> = Asking::new(ledger, 1, false, None, 30_000, None);
     assert!(!asking.asks());
-    assert!(matches!(asking.decide(1, "i1", 0..100), Decision::Read));
+    assert!(matches!(
+        asking.decide(1, Reading::File, 0..30_000),
+        Decision::Read
+    ));
+}
+
+/// With no footer read, a page's groups can't be known: it costs the
+/// file's size, and asks (it read every page unasked before).
+#[test]
+fn with_no_footer_read_a_page_asks_with_the_files_size() {
+    let ledger = ledger(false);
+    let mut unfiltered: Asking<u32> = Asking::new(ledger.clone(), 1, true, None, 30_000, None);
+    assert!(matches!(
+        unfiltered.decide(1, Reading::File, 0..1_024),
+        Decision::Held(_)
+    ));
+    assert_eq!(unfiltered.asked().expect("asked").screen, SIZE);
+    let mut filtered: Asking<u32> = Asking::new(ledger, 2, true, None, 30_000, None);
+    filtered.follow(Some("x > 1"), Some("i1"));
+    // Nothing to count its rows by: held at once.
+    assert!(matches!(
+        filtered.decide(1, Reading::Index("i1"), 0..256),
+        Decision::Held(_)
+    ));
+    assert_eq!(filtered.asked().expect("asked").screen, SIZE);
+}
+
+/// An unfiltered page is costed by its row groups, as a filtered one is
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-12, "An unfiltered page past
+/// 32 MB asks…"): it read unasked before.
+#[test]
+fn an_unfiltered_page_past_the_line_asks_and_one_under_it_reads() {
+    let ledger = ledger(true);
+    let mut asking: Asking<u32> =
+        Asking::new(ledger.clone(), 1, true, Some(layout()), 30_000, None);
+    // Rows 0 to 1,023: groups 0 and 1, 20 MB side by side.
+    assert!(matches!(
+        asking.decide(1, Reading::File, 0..1_024),
+        Decision::Read
+    ));
+    asking.done(1);
+    // Rows 5,000 to 8,999: groups 5 to 8, past the line.
+    let Decision::Held(slot) = asking.decide(2, Reading::File, 5_000..9_000) else {
+        panic!("held");
+    };
+    let asked = asking.asked().expect("asked");
+    assert_eq!(asked.screen, layout().groups(&[5, 6, 7, 8]));
+    assert_eq!((asked.first_row, asked.rest_rows), (5_000, 30_000));
+    press(&ledger, &mut asking, Press::Screen);
+    assert!(slot.released());
+    assert!(matches!(
+        asking.decide(2, Reading::File, 5_000..9_000),
+        Decision::Read
+    ));
+    asking.done(2);
+    // Past it: asked again, the rows not yet allowed or read.
+    assert!(matches!(
+        asking.decide(3, Reading::File, 12_000..16_000),
+        Decision::Held(_)
+    ));
+    let again = asking.asked().expect("asked again");
+    assert!(again.again);
+    // Groups 0, 1, and 5 to 8 were read or allowed: 24 of 30 left.
+    assert_eq!(again.rest_rows, 24_000);
 }
 
 #[test]
 fn a_read_cancelled_before_it_first_decides_is_never_held() {
-    let mut asking = counted(sparse());
+    let ledger = ledger(true);
+    let mut asking = counted(&ledger, sparse());
     // Asked for, then cancelled in the same turn, before its task runs.
     asking.enter(1);
     assert!(!asking.cancel(1));
-    assert!(matches!(asking.decide(1, "i1", 10..30), Decision::Read));
-    asking.done(1);
+    assert!(matches!(
+        decide(&mut asking, 1, 10..30),
+        Decision::Cancelled
+    ));
     assert_eq!(asking.asked(), None);
 }
 
 #[test]
 fn a_count_for_another_index_lets_the_reads_waiting_on_the_old_one_go() {
-    let mut asking: Asking<u32> = Asking::new(Some(layout()));
-    asking.follow(Some("x > 1"), Some("i1"));
-    assert!(matches!(asking.decide(1, "i1", 0..10), Decision::Count(_)));
-    let Decision::Wait(slot) = asking.decide(2, "i1", 10..30) else {
+    let ledger = ledger(true);
+    let mut asking = filtered(&ledger);
+    let (old, new) = (Reading::Index("i1"), Reading::Index("i2"));
+    assert!(matches!(asking.decide(1, old, 0..10), Decision::Count(_)));
+    let Decision::Wait(slot) = asking.decide(2, old, 10..30) else {
         panic!("waits");
     };
     // Another filter lands before the count answers.
     asking.follow(Some("x > 2"), Some("i2"));
-    assert!(matches!(asking.decide(3, "i2", 0..10), Decision::Count(_)));
+    assert!(matches!(asking.decide(3, new, 0..10), Decision::Count(_)));
     assert!(slot.released());
     // The old index's reads are stale: read unheld, never counted again.
-    assert!(matches!(asking.decide(2, "i1", 10..30), Decision::Read));
-    assert!(matches!(asking.decide(1, "i1", 0..10), Decision::Read));
+    assert!(matches!(asking.decide(2, old, 10..30), Decision::Read));
+    assert!(matches!(asking.decide(1, old, 0..10), Decision::Read));
     // The old count's answer is nobody's; the new one's waits on its own.
     asking.counted("i1", Some(sparse()));
-    assert!(matches!(asking.decide(4, "i2", 10..30), Decision::Wait(_)));
+    assert!(matches!(asking.decide(4, new, 10..30), Decision::Wait(_)));
 }

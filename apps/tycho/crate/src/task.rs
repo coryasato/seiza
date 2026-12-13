@@ -154,6 +154,9 @@ pub struct Task {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Asks {
+    /// The ledger's ask (`crate::consent::AskId`): what a press answers.
+    /// Zero until the ledger has asked.
+    pub ask: u64,
     /// What it fetches, in bytes.
     pub bytes: u64,
     /// "This filter reads response whole: 318 MB from huggingface.co."
@@ -243,6 +246,17 @@ impl Tasks {
         if let Some(task) = self.list.iter_mut().find(|task| task.id == id)
             && task.started.is_none()
         {
+            task.asks = Some(asks);
+            self.revision += 1;
+        }
+    }
+
+    /// Task `id`, just started, asks again at its turn (its figure
+    /// reckoned again passed what was allowed): it waits as one asking,
+    /// in its place, the tasks behind it starting meanwhile.
+    pub fn ask_again(&mut self, id: TaskId, asks: Asks) {
+        if let Some(task) = self.list.iter_mut().find(|task| task.id == id) {
+            task.started = None;
             task.asks = Some(asks);
             self.revision += 1;
         }
@@ -947,6 +961,7 @@ mod tests {
         tasks.ask(
             a,
             Asks {
+                ask: 0,
                 bytes: 318_000_000,
                 line: "This filter reads size whole: 318 MB from example.com.".into(),
                 button: "Read 318 MB".into(),
@@ -981,6 +996,7 @@ mod tests {
         tasks.ask(
             e,
             Asks {
+                ask: 0,
                 bytes: 1,
                 line: String::new(),
                 button: String::new(),
@@ -993,6 +1009,7 @@ mod tests {
         alone.ask(
             c,
             Asks {
+                ask: 0,
                 bytes: 1,
                 line: String::new(),
                 button: String::new(),
@@ -1005,6 +1022,31 @@ mod tests {
         assert_eq!(replaced, Some(c));
         assert_eq!(alone.asking(), None);
         assert_eq!(alone.start_next(2.0), Some(d));
+    }
+
+    #[test]
+    fn a_task_started_asks_again_in_its_place_and_the_rest_go_ahead() {
+        let mut tasks = Tasks::default();
+        let (a, _) = add(&mut tasks, Kind::Export, 1, "as CSV");
+        let (b, _) = add(&mut tasks, Kind::Group, 2, "by orbit");
+        assert_eq!(tasks.start_next(1.0), Some(a));
+        // Its figure at its turn passed what was allowed: it asks again.
+        tasks.ask_again(
+            a,
+            Asks {
+                ask: 7,
+                bytes: 318_000_000,
+                line: "This export reads every column: 318 MB from example.com.".into(),
+                button: "Read 318 MB".into(),
+            },
+        );
+        assert_eq!(tasks.running(), None);
+        assert_eq!(tasks.asking().map(|task| task.id), Some(a));
+        assert_eq!(tasks.start_next(2.0), Some(b));
+        tasks.remove(b);
+        assert_eq!(tasks.start_next(3.0), None);
+        assert!(tasks.allow(a));
+        assert_eq!(tasks.start_next(4.0), Some(a));
     }
 
     #[test]

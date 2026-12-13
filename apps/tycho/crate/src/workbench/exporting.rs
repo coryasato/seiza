@@ -1055,7 +1055,7 @@ impl Workbench {
         };
         let footer = match (rows.query(), controller.of()) {
             (crate::table::Source::Parquet(parquet), None) => Some((
-                export::footer_sql(parquet.file.name()),
+                export::footer_sql(parquet.name(&self.door(crate::consent::Door::Footer))),
                 parquet.rows,
                 controller
                     .sql_columns()

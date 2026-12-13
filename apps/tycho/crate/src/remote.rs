@@ -988,6 +988,7 @@ pub fn ask(
     let columns = once(&named);
     let bytes = figure(queries, layout, size);
     asks_first(bytes).then(|| crate::task::Asks {
+        ask: 0,
         bytes,
         line: cost(step, &columns, bytes, host),
         button: cost_button(step, bytes),

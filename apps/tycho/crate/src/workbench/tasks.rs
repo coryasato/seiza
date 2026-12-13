@@ -342,7 +342,9 @@ impl Workbench {
         };
         let file_columns = file.columns().to_vec();
         let file_rows = file.view().source.rows;
-        let scan = scan_of(&source);
+        // Its work is asked of the ledger as it's queued, and again at its
+        // turn, before it's sent.
+        let scan = scan_of(&source, &self.door(crate::consent::Door::Turn));
         // The rows the shown view keeps, once its filters' index is built,
         // whatever its sort waits for. Unknown while an action's filter is
         // still being built: counted by the task then.
@@ -818,14 +820,26 @@ impl Workbench {
     }
 
     /// Task `id`, just queued, on a remote file: what it fetches kept for
-    /// its line, and asked first past the line (`remoting`).
+    /// its line, and asked of the ledger (`remoting`).
     fn fetches(&mut self, id: TaskId, kind: Kind, view: ViewId, work: &Work, cx: &App) {
-        if let Some((bytes, asks)) = self.task_fetches(kind, view, work, cx) {
-            self.works.fetches.push((id, bytes));
-            if let Some(asks) = asks {
+        if let Some(figure) = self.task_fetches(kind, view, work, cx) {
+            self.works.fetches.push((id, figure.0));
+            if let Some(asks) = self.ask_task(id, kind, view, figure) {
                 self.tasks.ask(id, asks);
             }
         }
+    }
+
+    /// What waiting task `id` fetches as it stands now, where it reads a
+    /// remote file.
+    pub(super) fn pending_figure(
+        &self,
+        id: TaskId,
+        cx: &App,
+    ) -> Option<(u64, Option<crate::task::Asks>)> {
+        let task = self.tasks.get(id)?;
+        let (_, work) = self.works.pending.iter().find(|(task, _)| *task == id)?;
+        self.task_fetches(task.kind, task.view, work, cx)
     }
 
     /// Task `id`'s work dropped, waiting or running (canceled in DuckDB):
@@ -888,6 +902,25 @@ impl Workbench {
         let Some(id) = self.tasks.start_next(seiza::marks::now()) else {
             return;
         };
+        // Its figure reckoned again at its turn (an export's rows are the
+        // view's as they stand now): past what was allowed, it asks again
+        // and the next goes ahead.
+        if let Some(figure) = self.pending_figure(id, cx)
+            && let Some(task) = self.tasks.get(id)
+        {
+            let (kind, view, bytes) = (task.kind, task.view, figure.0);
+            if let Some(asks) = self.ask_task(id, kind, view, figure) {
+                self.tasks.ask_again(id, asks);
+                if let Some(fetch) = self.works.fetches.iter_mut().find(|(task, _)| *task == id) {
+                    fetch.1 = bytes;
+                }
+                self.sync_fetch(cx);
+                return self.start_tasks(cx);
+            }
+            if let Some(fetch) = self.works.fetches.iter_mut().find(|(task, _)| *task == id) {
+                fetch.1 = bytes;
+            }
+        }
         // The group editor's read of a spread's values is counted in no
         // build's admission: canceled as one starts, its line held, so the
         // editor asks again as the builds end.
@@ -1323,6 +1356,8 @@ impl Workbench {
         // One at a time: the last asked is the one the editor shows.
         self.spread_ask = None;
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
+        // Its column and the read, or past the line of a remote file the
+        // field's name alone: nothing read.
         let asked = (|| {
             if engine.is_down() {
                 return None;
@@ -1341,14 +1376,34 @@ impl Workbench {
                 .iter()
                 .find(|column| column.name == across.column)?
                 .clone();
+            // Asked of nothing: under the line it reads, past it the
+            // press's task asks (`crate::consent::Consent::small`).
+            let bytes = match &source {
+                crate::table::Source::Parquet(_) => {
+                    let reads = super::remoting::spread_reads(&grouping, &across);
+                    let reads: Vec<&str> = reads.iter().map(String::as_str).collect();
+                    self.figure_of(crate::remote::Step::Pivot, &reads)
+                }
+                _ => 0,
+            };
+            let Some(read) = self.consent.borrow().small(bytes) else {
+                return Some(Err(crate::group::spread_name(&column, across.period)));
+            };
             let sql = grouping
-                .across_values_sql(scan_of(&source), file.columns())
+                .across_values_sql(scan_of(&source, &read), file.columns())
                 .ok()?;
-            Some((sql, across, column))
+            Some(Ok((sql, across, column)))
         })();
-        let Some((sql, mut across, column)) = asked else {
-            let _ = answer.send(None);
-            return;
+        let (sql, mut across, column) = match asked {
+            Some(Ok(asked)) => asked,
+            Some(Err(name)) => {
+                let _ = answer.send(Some(crate::group_editor::spread_asked(&name)));
+                return;
+            }
+            None => {
+                let _ = answer.send(None);
+                return;
+            }
         };
         // It groups every row in view, and no admission counts it: never
         // beside a build, whose peak was admitted without it. The press
@@ -1799,7 +1854,7 @@ impl Workbench {
     /// None for a view of the file's rows.
     pub(super) fn unwritable(&self, view: ViewId, cx: &App) -> Option<String> {
         let (source, file) = self.file_parts(cx)?;
-        let scan = scan_of(&source);
+        let scan = scan_of(&source, &self.door(crate::consent::Door::Turn));
         let (_, controller) = self.view_parts(view)?;
         match controller.of()? {
             Of::Grouping(grouping) => grouping.sql(scan, file.columns()).err(),
@@ -1866,7 +1921,9 @@ impl Workbench {
         };
         let file_columns = file.columns().to_vec();
         let file_rows = file.view().source.rows;
-        let scan = scan_of(&source);
+        // Its work is asked of the ledger as it's queued, and again at its
+        // turn, before it's sent.
+        let scan = scan_of(&source, &self.door(crate::consent::Door::Turn));
         let Some((table, controller)) = self.view_parts(view) else {
             return;
         };
@@ -2116,15 +2173,19 @@ fn groups_words(groups: u64, spread: Option<usize>, rows: u64) -> String {
 }
 
 /// The source's rows as the profile and the grouping read them: a Parquet
-/// file by its SQL name, a CSV's tables, a stored table.
-pub(super) fn scan_of(source: &crate::table::Source) -> crate::profile::Scan {
+/// file by its SQL name, which `read` names (`crate::consent`), a CSV's
+/// tables, a stored table.
+pub(super) fn scan_of(
+    source: &crate::table::Source,
+    read: &crate::consent::Read,
+) -> crate::profile::Scan {
     use seiza_duckdb::view::RowSource as _;
 
     use crate::profile::Scan;
     use crate::table::Source;
 
     match source {
-        Source::Parquet(parquet) => Scan::parquet(parquet.file.name(), parquet.rows),
+        Source::Parquet(parquet) => Scan::parquet(parquet.name(read), parquet.rows),
         Source::Csv(chunks) => Scan::relation(&chunks.numbered_sql(None), chunks.rows()),
         Source::Stored(stored) => Scan::relation(&source.numbered_sql(None), stored.rows),
     }

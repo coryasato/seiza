@@ -784,6 +784,10 @@ pub struct Workbench {
     /// (`workbench/remoting.rs`).
     #[cfg(target_family = "wasm")]
     fetching: remoting::Fetching,
+    /// What a remote file's reads were allowed: the one ledger every read
+    /// of it asks (`crate::consent`), shared with every table it makes
+    /// (`crate::table::Ledgers`).
+    consent: crate::consent::Ledger,
     /// The command being run is the group editor's with its shade's
     /// switch off (`crate::frame::pivot`): the pivot it opens opens
     /// unshaded (`Workbench::open_view`).
@@ -897,6 +901,8 @@ struct Question {
 
 impl Workbench {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let consent = crate::consent::Ledger::default();
+        cx.set_global(crate::table::Ledgers(consent.clone()));
         #[cfg(target_family = "wasm")]
         crate::frame::connect(cx.entity().downgrade(), window.window_handle(), cx);
         #[cfg(target_family = "wasm")]
@@ -994,6 +1000,7 @@ impl Workbench {
             question: None,
             #[cfg(target_family = "wasm")]
             fetching: Default::default(),
+            consent,
             unshaded: false,
             #[cfg(target_family = "wasm")]
             spread_ask: None,
@@ -1572,6 +1579,8 @@ impl Workbench {
                                 remote.facts = Some((size, facts.modified));
                                 remote.footer = opened.footer;
                                 this.read_ahead = true;
+                                let layout = remote.footer.clone().map(Rc::new);
+                                this.consent_to(size, layout);
                             }
                             let mut view = Controller::of_file(
                                 SourceView {
@@ -1600,17 +1609,16 @@ impl Workbench {
                             this.parquet_source = Some((sql_name.clone(), kept));
                             let table = cx.new(|cx| {
                                 crate::table::new(
-                                    crate::table::Source::Parquet(crate::table::Parquet {
-                                        file: seiza_duckdb::tall_table::ParquetFile::new(sql_name),
-                                        rows: summary.rows,
-                                        bytes: summary.bytes,
-                                        remote: this.remote.is_some(),
-                                        layout: this
-                                            .remote
+                                    crate::table::Source::Parquet(crate::table::Parquet::new(
+                                        sql_name,
+                                        summary.rows,
+                                        summary.bytes,
+                                        this.remote.is_some(),
+                                        this.remote
                                             .as_ref()
                                             .and_then(|remote| remote.footer.clone())
                                             .map(Rc::new),
-                                    }),
+                                    )),
                                     open,
                                     crate::views::ALL_ROWS,
                                     summary.rows,
@@ -2597,7 +2605,8 @@ impl Workbench {
             let _ = answer.send(Some(crate::row::read(view, &*page, at, row, most)));
             return;
         }
-        let read = rows.read(row..row + 1);
+        // Asked of the ledger as the table's pages are.
+        let read = table.update(cx, |table, cx| table.delegate_mut().read(row..row + 1, cx));
         let table = table.clone();
         cx.spawn(async move |this, cx| {
             let page = read.await;
@@ -4415,11 +4424,12 @@ impl Workbench {
     ) {
         use crate::log::Reply;
 
-        // On a remote file, held for the press past the line.
-        if self.hold_question(&ask, (&line, &words, origin, at), cx) {
+        // On a remote file, asked of the ledger: held for the press where
+        // it asks.
+        let Some(read) = self.question_read(&ask, (&line, &words, origin, at), cx) else {
             return;
-        }
-        let Some(scan) = self.source_scan(cx) else {
+        };
+        let Some(scan) = self.source_scan(&read, cx) else {
             return;
         };
         let Load::Open { view, .. } = &self.load else {
@@ -4438,7 +4448,11 @@ impl Workbench {
                 return;
             }
         };
-        let sql = ask.entry.sql(&scan, &columns[ask.column], ask.count);
+        // The column it was asked of, or nothing: never another's.
+        let Some(column) = columns.get(ask.column) else {
+            return;
+        };
+        let sql = ask.entry.sql(&scan, column, ask.count);
         let asking = ask.entry.asking(&ask.shown);
         // One question at a time: another still out is canceled, and said.
         self.cancel_question();
@@ -4556,11 +4570,21 @@ impl Workbench {
     /// unfiltered: a Parquet file by its SQL name, a CSV's tables, a
     /// grouping's table.
     #[cfg(target_family = "wasm")]
-    fn source_scan(&self, cx: &App) -> Option<crate::profile::Scan> {
+    fn source_scan(&self, read: &crate::consent::Read, cx: &App) -> Option<crate::profile::Scan> {
         let Load::Open { table, .. } = &self.load else {
             return None;
         };
-        Some(tasks::scan_of(table.read(cx).delegate().view().query()))
+        Some(tasks::scan_of(
+            table.read(cx).delegate().view().query(),
+            read,
+        ))
+    }
+
+    /// A reader's name for the file whose reads go through `door`
+    /// (`crate::consent::Door`).
+    #[cfg(target_family = "wasm")]
+    pub(super) fn door(&self, door: crate::consent::Door) -> crate::consent::Read {
+        self.consent.borrow().door(door)
     }
 
     /// Publishes the open file's view to `globalThis.__tychoView` when it
@@ -4658,7 +4682,11 @@ impl Workbench {
                 Some(ProfileSeen {
                     table: table.entity_id().as_u64(),
                     file: match source {
-                        Source::Parquet(parquet) => Some(parquet.file.name().to_string()),
+                        Source::Parquet(parquet) => Some(
+                            parquet
+                                .name(&self.door(crate::consent::Door::Footer))
+                                .to_string(),
+                        ),
                         Source::Stored(stored) => Some(stored.table.clone()),
                         Source::Csv(_) => None,
                     },
@@ -4685,11 +4713,17 @@ impl Workbench {
         self.profiling.set_sql_names(&columns, &view.sql_columns());
         let source = table.read(cx).delegate().view().query();
         let loading = source.busy().is_some();
+        // The footer's stage reads the footer alone; every other stage is
+        // asked as it's due (`Profiling::set_fetch`).
         let parquet = match source {
-            Source::Parquet(parquet) => Some(parquet.file.name().to_string()),
+            Source::Parquet(parquet) => Some(
+                parquet
+                    .name(&self.door(crate::consent::Door::Footer))
+                    .to_string(),
+            ),
             Source::Csv(_) | Source::Stored(_) => None,
         };
-        let Some(scan) = self.source_scan(cx) else {
+        let Some(scan) = self.source_scan(&self.door(crate::consent::Door::Stage), cx) else {
             return;
         };
         // The filters applied, as the table's rows are: written by the one
