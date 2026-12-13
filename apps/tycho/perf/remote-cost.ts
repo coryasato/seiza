@@ -64,13 +64,13 @@
 //   footer says its row groups hold.
 // - `screens` (not in the default): each spread typed through the page, in
 //   a fresh page at each `--paging` (`default`, or `<page rows>/<prefetch>`,
-//   the URL's `?page=` and `?prefetch=`; a prefetch of 0 is dropped by the
-//   app's reader), and what follows it with nothing pressed: the bytes
+//   the app's `page` and `prefetch` paging switches, `__tychoPaging`, set by
+//   an init script: the app reads no paging from the address), and what follows it with nothing pressed: the bytes
 //   until the filter's index answered and after. The file is registered by
 //   its address in the dropped `File`'s place, so the app takes it for a
 //   dropped file: no ask holds the filter.
 //
-// `--drag-settle ms` opens the page with `?drag_settle_ms=`: the table's
+// `--drag-settle ms` opens the page with the `drag_settle_ms` switch: the table's
 // wait before a dragged thumb's rows load, for the `fling` pass's drag;
 // `--drag-pause ms` rests the thumb that long at each third of the drag, as
 // a hand does (a rest longer than the settle starts a read that can't be
@@ -95,7 +95,13 @@ import { SPREADS } from './spreads.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
-if (process.argv.includes('--drag-settle')) url.searchParams.set('drag_settle_ms', process.argv[process.argv.indexOf('--drag-settle') + 1]!);
+/** The table's paging switches every page opens with (`table::CHECK_PAGING`),
+ *  set by an init script before the app starts: never the address. */
+const PAGING: Record<string, number> = {};
+if (process.argv.includes('--drag-settle')) PAGING.drag_settle_ms = Number(process.argv[process.argv.indexOf('--drag-settle') + 1]);
+/** Sets the paging switches `paging` in `page` before the app starts. */
+const setPaging = (page: Page, paging: Record<string, number>) =>
+  page.addInitScript((set) => void ((globalThis as { __tychoPaging?: Record<string, number> }).__tychoPaging = set), paging);
 const flag = (name: string) => {
   const at = process.argv.indexOf(`--${name}`);
   return at < 0 ? undefined : process.argv[at + 1];
@@ -423,7 +429,7 @@ const viewNames = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal
 const toolbarCount = async (page: Page) => ((await page.locator('#toolbar [data-count]').first().textContent({ timeout: 2000 }).catch(() => null)) ?? '').replace(/\s+/g, ' ').trim();
 
 /** A fresh page with `which` dropped and registered by its address. */
-async function opened(net: string, which: string, run: (page: Page, target: Target) => Promise<void>, report = false, search: Record<string, string> = {}): Promise<void> {
+async function opened(net: string, which: string, run: (page: Page, target: Target) => Promise<void>, report = false, paging: Record<string, number> = {}): Promise<void> {
   const target = TARGETS[which]!;
   const size = statSync(target.path).size;
   context = { net, file: which, size };
@@ -436,9 +442,8 @@ async function opened(net: string, which: string, run: (page: Page, target: Targ
   });
   try {
     await page.addInitScript(wrapBridge);
-    const href = new URL(url);
-    for (const [key, value] of Object.entries(search)) href.searchParams.set(key, value);
-    await page.goto(href.href);
+    await setPaging(page, { ...PAGING, ...paging });
+    await page.goto(url.href);
     await waitMark(page, 'tycho:engine-locked', 0, 60_000);
     duckdb = await catchModule(page);
     if (ORIGINS[net]) await page.evaluate((address) => void ((globalThis as CheckGlobal).__remoteAddress = address), `${ORIGINS[net]}${which}.parquet`);
@@ -759,6 +764,7 @@ async function filtered(net: string, which: string): Promise<void> {
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   try {
     await page.addInitScript(wrapBridge);
+    await setPaging(page, PAGING);
     await page.goto(url.href);
     await waitMark(page, 'tycho:engine-locked', 0, 60_000);
     duckdb = await catchModule(page);
@@ -913,7 +919,7 @@ async function screens(net: string, which: string): Promise<void> {
   for (const paging of pagings) {
     for (const spread of spreads()) {
       const [rows, prefetch] = paging === 'default' ? [] : paging.split('/');
-      const search: Record<string, string> = paging === 'default' ? {} : { page: rows!, prefetch: prefetch! };
+      const switches: Record<string, number> = paging === 'default' ? {} : { page: Number(rows), prefetch: Number(prefetch) };
       await opened(
         net,
         which,
@@ -936,7 +942,7 @@ async function screens(net: string, which: string): Promise<void> {
           console.log(`${''.padEnd(55)}${await left(page)}`);
         },
         false,
-        search,
+        switches,
       );
     }
   }
@@ -953,6 +959,7 @@ async function holds(net: string): Promise<void> {
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   try {
     await page.addInitScript(wrapBridge);
+    await setPaging(page, PAGING);
     await page.goto(url.href);
     await waitMark(page, 'tycho:engine-locked', 0, 60_000);
     duckdb = await catchModule(page);

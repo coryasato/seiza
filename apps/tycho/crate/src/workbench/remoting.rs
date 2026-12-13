@@ -5,7 +5,7 @@
 //! asked of the ledger as it's queued and again at its turn; a task the
 //! ledger holds waits in the queue until the visitor's press, asked in the
 //! notice (`About::Fetch`), its × the task's own Stop; a catalog question,
-//! a profile's stage, and a whole column's summary asked the same way; the
+//! a profile's stage, and the selection's summary asked the same way; the
 //! table's held pages answered from the ledger; and a running task's line
 //! counting the bytes fetched, a bar of its figure. The words are
 //! `crate::remote`'s; the queue's hold is `crate::task`'s.
@@ -147,11 +147,15 @@ impl Workbench {
             columns.into_iter().map(str::to_owned).collect()
         };
         // Every group's rows read through their grouping's condition.
-        let condition = |reads: &mut Vec<String>| {
-            if let Some(Of::AllRows { grouping, filters }) = controller.of() {
-                reads.extend(owned(grouping.reads()));
-                reads.extend(owned(grouping.filters.columns()));
-                reads.extend(owned(filters.columns()));
+        let condition = |reads: &mut Vec<String>| reads.extend(condition_reads(controller));
+        // A filter's index that stores no rows with DuckDB past half its
+        // budget is counted again, its columns read a second time
+        // (`FilterJob`): counted where the last reading is past half.
+        let recount = |reads: Vec<String>| {
+            if self.memory_past_half() {
+                vec![reads.clone(), reads]
+            } else {
+                vec![reads]
             }
         };
         // Each query's columns: a pivot reads its keys and spread for
@@ -162,24 +166,45 @@ impl Workbench {
             (Kind::Filter, _) if self.reads_file(view, cx) => {
                 let mut reads = owned(controller.filters().columns());
                 condition(&mut reads);
-                (Step::Filter, Some(vec![reads]))
+                (Step::Filter, Some(recount(reads)))
             }
             (Kind::AllRows, _) => {
                 let mut reads = Vec::new();
                 condition(&mut reads);
-                (Step::Filter, Some(vec![reads]))
+                (Step::Filter, Some(recount(reads)))
             }
-            (Kind::Group, Work::Group { grouping, .. })
-            | (Kind::Duplicates, Work::Duplicates { grouping, .. }) => {
+            (
+                Kind::Group,
+                Work::Group {
+                    grouping, expected, ..
+                },
+            )
+            | (
+                Kind::Duplicates,
+                Work::Duplicates {
+                    grouping, expected, ..
+                },
+            ) => {
                 let mut reads = owned(grouping.reads());
                 reads.extend(owned(grouping.filters.columns()));
-                match &grouping.across {
-                    Some(across) => (
-                        Step::Pivot,
-                        Some(vec![spread_reads(grouping, across), reads]),
-                    ),
-                    None => (Step::Grouping, Some(vec![reads])),
+                let mut queries = match &grouping.across {
+                    Some(across) => vec![spread_reads(grouping, across), reads],
+                    None => vec![reads],
+                };
+                // Where the rows in view weren't counted as it was queued,
+                // it counts them first (`Grouping::rows_sql`): its filters'
+                // columns, and the condition's.
+                if expected.is_none() {
+                    let mut count = owned(grouping.filters.columns());
+                    condition(&mut count);
+                    queries.insert(0, count);
                 }
+                let step = if grouping.across.is_some() {
+                    Step::Pivot
+                } else {
+                    Step::Grouping
+                };
+                (step, Some(queries))
             }
             (Kind::Totals, _) => {
                 let Some(Of::Grouping(grouping)) = controller.of() else {
@@ -282,8 +307,10 @@ impl Workbench {
         let Some(column) = view.sql_columns().get(ask.column).map(|c| c.name.clone()) else {
             return unasked();
         };
+        let condition = condition_reads(view);
         let mut reads = vec![column.as_str()];
         reads.extend(view.filters().columns());
+        reads.extend(condition.iter().map(String::as_str));
         // With no figure (the file's size unknown), the file's size.
         let (bytes, asks) = self
             .remote_figure(Step::Summary, Some(&[&reads]))
@@ -482,11 +509,21 @@ impl Workbench {
         let Load::Open { view, .. } = &self.load else {
             return None;
         };
-        let filters: Vec<String> = view
+        // The filters' columns, and "Show all rows"' condition's.
+        let mut filters: Vec<String> = view
             .filters()
             .columns()
             .into_iter()
             .map(str::to_owned)
+            .collect();
+        filters.extend(condition_reads(view));
+        // The columns whose every row's stage reads them twice, its bins
+        // after its figures.
+        let binned: Vec<String> = view
+            .sql_columns()
+            .iter()
+            .filter(|column| crate::profile::reads_bins(column))
+            .map(|column| column.name.clone())
             .collect();
         let (footer, size, host) = (remote.footer.clone(), *size, remote.address.host());
         let consent = self.consent.clone();
@@ -499,7 +536,10 @@ impl Workbench {
                 };
                 let mut reads = vec![column];
                 reads.extend(filters.iter().map(String::as_str));
-                let queries: &[&[&str]] = &[&reads];
+                // Every row's figures, then its bins: two queries, one
+                // allowance (the bins' own query asks under it, covered).
+                let twice = reading == Reading::Rows && binned.iter().any(|name| name == column);
+                let queries: &[&[&str]] = if twice { &[&reads, &reads] } else { &[&reads] };
                 let bytes = crate::remote::figure(Some(queries), footer.as_ref(), size);
                 let asks = crate::remote::ask(step, Some(queries), footer.as_ref(), size, &host);
                 let step = consent::Step::Profile {
@@ -534,34 +574,58 @@ impl Workbench {
         cx.notify();
     }
 
-    /// A selection's figures of view `view` on a remote file, read `ask`
-    /// of its readout: asked of the ledger past the line where it covers
-    /// every row of its columns (a whole column's summary), its columns
-    /// whole and the filters' it's read under; none where granted (a
-    /// press's grant is spent by the one read), and for any smaller range.
-    pub(super) fn summary_asks(
+    /// What a read of `selected`'s figures of view `view` fetches of the
+    /// remote file: its columns, the filters' it's read under, and "Show
+    /// all rows"' condition's, over the row groups its range's rows lie in
+    /// (`Rows::range_groups`: a filter's by its counted groups); its words
+    /// past the line. None where it reads no remote file (one from the
+    /// device, a sort's copy, a stored table).
+    pub(super) fn summary_figure(
         &self,
         view: ViewId,
-        ask: u32,
         selected: &crate::summary::Selected,
         cx: &App,
-    ) -> Option<Asks> {
-        if self.remote.is_none() || !self.reads_file_rows(view, cx) {
+    ) -> Option<(u64, Option<Asks>)> {
+        let remote = self.remote.as_ref()?;
+        if !self.reads_file_rows(view, cx) {
             return None;
         }
         let (table, controller) = self.view_parts(view)?;
-        let rows = table.read(cx).rows();
-        if selected.rows.start > 0 || selected.rows.end < rows {
-            return None;
-        }
+        let groups = table
+            .read(cx)
+            .delegate()
+            .range_groups(selected.rows.clone())?;
         let columns = controller.sql_columns();
+        let condition = condition_reads(controller);
         let mut reads: Vec<&str> = selected
             .columns
             .iter()
             .filter_map(|&index| columns.get(index).map(|column| column.name.as_str()))
             .collect();
         reads.extend(controller.filters().columns());
-        let (bytes, asks) = self.remote_figure(Step::Summary, Some(&[&reads]))?;
+        reads.extend(condition.iter().map(String::as_str));
+        let (size, _) = remote.facts.as_ref()?;
+        let bytes = match (&remote.footer, groups) {
+            (Some(layout), consent::Groups::Of(groups)) => layout
+                .columns_in(&reads, &groups.into_iter().collect::<Vec<_>>())
+                .min(*size),
+            (Some(layout), consent::Groups::Every) => layout.columns(&reads).min(*size),
+            (None, _) => *size,
+        };
+        let asks = crate::remote::asks_for(Step::Summary, &reads, bytes, &remote.address.host());
+        Some((bytes, asks))
+    }
+
+    /// A selection's figures of view `view` on a remote file, read `ask`
+    /// of its readout, fetching `bytes` (`asks` its words past the line,
+    /// [`Workbench::summary_figure`]), asked of the ledger at any range:
+    /// none where granted (a press's grant is spent by the one read).
+    pub(super) fn summary_asks(
+        &self,
+        view: ViewId,
+        ask: u32,
+        (bytes, asks): (u64, Option<Asks>),
+    ) -> Option<Asks> {
         let step = consent::Step::Summary {
             view,
             ask: u64::from(ask),
@@ -587,7 +651,7 @@ impl Workbench {
         self.request(step, bytes, asks)
     }
 
-    /// The readout's press on the shown view's whole column's summary,
+    /// The readout's press on the shown view's summary,
     /// asked before it fetched (`App.summary_fetch`): the ledger's ask the
     /// readout draws answered, and its read asked again, sent where
     /// granted.
@@ -775,4 +839,21 @@ pub(super) fn spread_reads(
     values.push(across.column.clone());
     values.extend(grouping.filters.columns().into_iter().map(str::to_owned));
     values
+}
+
+/// The columns "Show all rows"' condition reads of every row, where view
+/// `controller`'s rows are every group's (`Of::AllRows`): its grouping's
+/// keys and summaries, its filters', and the view's filters' under it.
+/// None for any other view. Every query over its rows reads them.
+pub(super) fn condition_reads(controller: &crate::view::Controller) -> Vec<String> {
+    let Some(Of::AllRows { grouping, filters }) = controller.of() else {
+        return Vec::new();
+    };
+    grouping
+        .reads()
+        .into_iter()
+        .chain(grouping.filters.columns())
+        .chain(filters.columns())
+        .map(str::to_owned)
+        .collect()
 }

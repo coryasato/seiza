@@ -945,6 +945,7 @@ fn the_ask_in_the_tables_place_says_the_screen_and_the_rest() {
         rest: 964_000_000,
         rest_rows: 3_726,
         first_row: 0,
+        placed: true,
     };
     let said = rows_ask(&first, 3_726, "huggingface.co");
     assert_eq!(
@@ -961,6 +962,7 @@ fn the_ask_in_the_tables_place_says_the_screen_and_the_rest() {
         rest: 311_000_000,
         rest_rows: 2_140,
         first_row: 512,
+        placed: true,
     };
     assert_eq!(
         rows_ask(&again, 3_726, "huggingface.co").line,

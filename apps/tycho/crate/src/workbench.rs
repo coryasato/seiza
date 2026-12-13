@@ -803,6 +803,9 @@ pub struct Workbench {
     /// (`workbench/summing.rs`): canceled in DuckDB when dropped.
     #[cfg(target_family = "wasm")]
     summing: Option<summing::Out>,
+    /// The summary read an overflow asked again for, by its view and its
+    /// readout's ask: read in doubles once allowed.
+    doubles: Option<(crate::views::ViewId, u32)>,
     /// The table that has been laid out at a width (its scrollbar's track
     /// reported with a height): until then its pinned run in effect reads
     /// 0, which says nothing of what it will draw.
@@ -1008,6 +1011,7 @@ impl Workbench {
             spread_asks: 0,
             #[cfg(target_family = "wasm")]
             summing: None,
+            doubles: None,
             laid_out: None,
             #[cfg(target_family = "wasm")]
             unloading: Vec::new(),
@@ -1383,6 +1387,7 @@ impl Workbench {
         self.held = None;
         self.forget_fetching();
         self.summing = None;
+        self.doubles = None;
         // A read again of this file has no end to say from here.
         self.recovering.forget_news_begun();
         self.stop_reopening(&engine);

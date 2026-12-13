@@ -38,7 +38,24 @@ impl Drop for Out {
 }
 
 /// The summary's read failed.
-struct Unread;
+/// Why a summary wasn't read.
+enum Unread {
+    /// Its query failed (or DuckDB stopped: the workbench asks).
+    Failed,
+    /// Its exact sum passed 38 digits where its read in doubles may not be
+    /// sent unasked: it asks again for it.
+    Overflowed,
+}
+
+/// How a summary's sums are read ([`summarize`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sums {
+    /// Exactly, and where they overflow, in doubles at once (`retry`) or
+    /// not ([`Unread::Overflowed`]).
+    Exact { retry: bool },
+    /// In doubles: the read an overflow asked again for.
+    Doubles,
+}
 
 impl Workbench {
     /// What view `view`'s table has selected now, its hidden columns
@@ -126,11 +143,16 @@ impl Workbench {
                     .detach();
                 }
                 Effect::Read { ask, selected, .. } => {
-                    // On a remote file past the line, a whole column's
-                    // read waits for the press: the ledger's.
-                    match self.summary_asks(view, ask, &selected, cx) {
+                    // On a remote file past the line, a read waits for the
+                    // press: the ledger's. Its read in doubles, should its
+                    // sum overflow, is sent unasked only under the line.
+                    let figure = self.summary_figure(view, &selected, cx);
+                    let retry = figure
+                        .as_ref()
+                        .is_none_or(|(bytes, _)| *bytes <= crate::remote::ASK_ABOVE);
+                    match figure.and_then(|figure| self.summary_asks(view, ask, figure)) {
                         Some(asks) => self.readout_event(view, Event::Asks { ask, asks }, cx),
-                        None => self.read_summary(view, ask, selected, cx),
+                        None => self.read_summary(view, ask, selected, retry, cx),
                     }
                 }
                 Effect::Cancel => {
@@ -147,7 +169,20 @@ impl Workbench {
     /// table addresses them (`Rows::range_rows`: a filter's bounds first,
     /// then its rows), in the engine's background; the query a range's
     /// exact sum overflowed sent again in doubles.
-    fn read_summary(&mut self, view: ViewId, ask: u32, selected: Selected, cx: &mut Context<Self>) {
+    fn read_summary(
+        &mut self,
+        view: ViewId,
+        ask: u32,
+        selected: Selected,
+        retry: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // The read an overflow asked again for is in doubles.
+        let sums = if self.doubles.take_if(|of| *of == (view, ask)).is_some() {
+            Sums::Doubles
+        } else {
+            Sums::Exact { retry }
+        };
         // Every read asked is answered, or the readout keeps its ring.
         let Some((table, controller)) = self.view_parts(view) else {
             return self.readout_event(view, Event::Unready(ask), cx);
@@ -169,7 +204,7 @@ impl Workbench {
             let engine = engine.clone();
             let sent = sent.clone();
             async move |this, cx| {
-                let read = summarize(&engine, &sent, range, &selected, &columns).await;
+                let read = summarize(&engine, &sent, range, &selected, &columns, sums).await;
                 let _ = this.update(cx, |this, cx| this.summary_answered(view, ask, read, cx));
             }
         });
@@ -205,10 +240,37 @@ impl Workbench {
             Ok(summary) => Event::Read { ask, summary },
             // The stop's: the figures go here too, as a view whose rows
             // have nothing to lose hears no `readout_down`.
-            Err(Unread) if self.engine_went_down(cx) => Event::Down,
-            Err(Unread) => Event::Failed(ask),
+            Err(Unread::Failed) if self.engine_went_down(cx) => Event::Down,
+            Err(Unread::Failed) => Event::Failed(ask),
+            Err(Unread::Overflowed) => return self.ask_in_doubles(view, ask, cx),
         };
         self.readout_event(view, event, cx);
+    }
+
+    /// View `view`'s summary `ask` overflowed where its read in doubles may
+    /// not be sent unasked (a remote file past the line, the grant spent by
+    /// the exact read): asked again for it, its read in doubles once
+    /// allowed (`docs/DECISIONS.md`, "Scope", 2026-12-12, "On a remote
+    /// file past the line, a summary whose exact sum overflows asks
+    /// again…").
+    fn ask_in_doubles(&mut self, view: ViewId, ask: u32, cx: &mut Context<Self>) {
+        let selected = match &self.load {
+            Load::Open { views, .. } => views
+                .get(view)
+                .and_then(|slot| slot.payload.readout.shape())
+                .map(|shape| shape.selected.clone()),
+            _ => None,
+        };
+        let Some(selected) = selected else {
+            return self.readout_event(view, Event::Failed(ask), cx);
+        };
+        self.doubles = Some((view, ask));
+        let figure = self.summary_figure(view, &selected, cx);
+        match figure.and_then(|figure| self.summary_asks(view, ask, figure)) {
+            Some(asks) => self.readout_event(view, Event::Asks { ask, asks }, cx),
+            // Granted since (its figure under the line now): read at once.
+            None => self.read_summary(view, ask, selected, false, cx),
+        }
     }
 
     /// The shown view's readout as the status bar draws it.
@@ -224,14 +286,17 @@ impl Workbench {
     }
 }
 
-/// The summary of `selected` over `range`'s rows: a filter's bounds read
-/// first, then the summary; again in doubles past an exact sum's 38 digits.
+/// The summary of `selected` over `range`'s rows, its sums as `sums` says:
+/// a filter's bounds read first, then the summary; past an exact sum's 38
+/// digits, again in doubles where `sums` lets it be sent unasked, else
+/// [`Unread::Overflowed`].
 async fn summarize(
     engine: &seiza_duckdb::Engine,
     sent: &Cell<Option<seiza_duckdb::RequestId>>,
     range: seiza_duckdb::view::RangeRows,
     selected: &Selected,
     columns: &[seiza_duckdb::sql::ColumnInfo],
+    sums: Sums,
 ) -> Result<Summary, Unread> {
     use seiza_duckdb::view::RangeRows;
 
@@ -245,20 +310,27 @@ async fn summarize(
         RangeRows::Filtered(filtered) => {
             let bounds = ask(filtered.slice_sql().to_owned())
                 .await
-                .map_err(|_| Unread)?;
+                .map_err(|_| Unread::Failed)?;
             filtered.rows_sql(&bounds)
         }
     };
-    let sql = selected.sql(&relation, columns).map_err(|_| Unread)?;
+    let sql = match sums {
+        Sums::Doubles => selected.sql_in_doubles(&relation, columns),
+        Sums::Exact { .. } => selected.sql(&relation, columns),
+    };
+    let sql = sql.map_err(|_| Unread::Failed)?;
     let answer = match ask(sql).await {
-        Err(error) if overflowed(&error.to_string()) => {
+        Err(error) if overflowed(&error.to_string()) && sums == (Sums::Exact { retry: false }) => {
+            return Err(Unread::Overflowed);
+        }
+        Err(error) if overflowed(&error.to_string()) && sums != Sums::Doubles => {
             let sql = selected
                 .sql_in_doubles(&relation, columns)
-                .map_err(|_| Unread)?;
+                .map_err(|_| Unread::Failed)?;
             ask(sql).await
         }
         answer => answer,
     };
-    let answer = answer.map_err(|_| Unread)?;
-    selected.read(&answer, columns).map_err(|_| Unread)
+    let answer = answer.map_err(|_| Unread::Failed)?;
+    selected.read(&answer, columns).map_err(|_| Unread::Failed)
 }

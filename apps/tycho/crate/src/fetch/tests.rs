@@ -317,3 +317,34 @@ fn rows_of_a_group_whose_rows_the_footer_cant_say_cost_the_whole_file() {
     // Groups by place still cost as they are.
     assert!(layout.groups(&[1]) < size);
 }
+
+/// A step over a range of row groups reads their chunks alone: a group's
+/// column a run of its own, the step's start once; every group, as a
+/// whole column's step; a group the footer doesn't hold, the file.
+#[test]
+fn a_step_over_some_row_groups_reads_their_chunks_alone() {
+    let layout = file(10, &[1 << 20, 2 << 20, 4 << 20]);
+    let every: Vec<usize> = (0..10).collect();
+    assert_eq!(layout.columns_in(&["b"], &every), layout.columns(&["b"]));
+    // Two groups' `b` chunks, apart: each a run.
+    assert_eq!(
+        layout.columns_in(&["b"], &[3, 7]),
+        STEP_START + 2 * ramp(2 << 20)
+    );
+    assert!(layout.columns_in(&["b"], &[3, 7]) < layout.columns(&["b"]));
+    assert_eq!(layout.columns_in(&["b"], &[]), STEP_START);
+    assert_eq!(layout.columns_in(&["b"], &[10]), layout.size);
+}
+
+/// A read by rows reads across a gap under the read-ahead's window: the
+/// groups between two near ones count, a far pair's don't.
+#[test]
+fn a_read_by_rows_bridges_near_gaps() {
+    // 1 MB a group: groups 2 and 6 are 3 MB apart, under the window.
+    let near = file(40, &[1 << 20]);
+    assert_eq!(near.bridged(&[2, 6]), vec![2, 3, 4, 5, 6]);
+    // 32 MB a group: two apart is past it.
+    let far = file(10, &[32 << 20]);
+    assert_eq!(far.bridged(&[2, 4]), vec![2, 4]);
+    assert_eq!(far.bridged(&[2, 3]), vec![2, 3]);
+}

@@ -564,6 +564,23 @@ impl<R: Runner> Rows<R> {
         self.asking.borrow().asked()
     }
 
+    /// The row groups of the file a read of the view's places `rows`
+    /// reads (`ask::Asking::groups_of`): none where the view's rows aren't
+    /// the file's (a sort's copy, a stored table, a CSV).
+    pub fn range_groups(&self, rows: Range<u64>) -> Option<crate::consent::Groups> {
+        let reading = match self.reads_file()? {
+            Reads::Index(index) => {
+                return Some(
+                    self.asking
+                        .borrow()
+                        .groups_of(ask::Reading::Index(&index), rows),
+                );
+            }
+            Reads::File => ask::Reading::File,
+        };
+        Some(self.asking.borrow().groups_of(reading, rows))
+    }
+
     /// The ledger changed (a press answered, a scope ended): the held
     /// pages it no longer holds decide again. Whether any did.
     pub fn resync(&self) -> bool {
@@ -1033,10 +1050,10 @@ async fn admit<R: Runner>(
                     break true;
                 };
                 let (_, answer) = runner.query(&sql);
-                let kept = answer
-                    .await
-                    .ok()
-                    .and_then(|kept| ask::Kept::read(&kept).ok());
+                let kept = match answer.await {
+                    Ok(kept) => ask::Kept::read(&kept).map_err(|_| ask::Uncounted::Failed),
+                    Err(error) => Err(ask::Uncounted::of(&error)),
+                };
                 asking.borrow_mut().counted(index, kept);
             }
             ask::Decision::Wait(slot) => slot.wait().await,
@@ -1166,15 +1183,56 @@ pub const FIRST_ROWS_MARK: &str = "tycho:first-rows";
 pub const REMOTE_FILTERED_PAGE_ROWS: u64 = 256;
 
 /// The table's paging for a view of a source `remote` (a file read from
-/// another site) `filtered` or not: the table's defaults; a remote file's
-/// filtered view [`REMOTE_FILTERED_PAGE_ROWS`] rows a page with no
-/// prefetch, and a remote file's dragged thumb resting
-/// [`REMOTE_DRAG_SETTLE`]; then the URL's `?page=`, `?prefetch=` (zero
-/// too), `?budget_mib=`, and `?drag_settle_ms=` over either (a check's
-/// switches: the page-size sweep and `perf/remote-cost.ts` set them).
+/// another site) `filtered` or not: [`paging_with`] a check's switches,
+/// read from [`CHECK_PAGING`] alone, never the page's address.
 pub fn paging_for(remote: bool, filtered: bool) -> seiza_tall_table::Paging {
-    let number = |key: &str| seiza::url::param(key).and_then(|value| value.parse::<u64>().ok());
-    let positive = |key: &str| number(key).filter(|value| *value > 0);
+    paging_with(remote, filtered, check_paging)
+}
+
+/// The global a check's init script sets before the app starts to change
+/// the table's paging (`perf/remote-cost.ts`, `perf/remote.ts`): an
+/// object of whole numbers by key, `page`, `prefetch` (zero too),
+/// `budget_mib`, and `drag_settle_ms`. Never read from the address: a link
+/// could set a remote file's paging (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-12, "A check's paging switches are set by its init script…").
+pub const CHECK_PAGING: &str = "__tychoPaging";
+
+/// A check's paging switch `key` from [`CHECK_PAGING`]: a whole number of
+/// zero or more; none where it isn't set, or isn't one.
+fn check_paging(key: &str) -> Option<u64> {
+    #[cfg(target_family = "wasm")]
+    {
+        use wasm_bindgen::JsValue;
+        let set = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str(CHECK_PAGING)).ok()?;
+        if !set.is_object() {
+            return None;
+        }
+        let value = js_sys::Reflect::get(&set, &JsValue::from_str(key))
+            .ok()?
+            .as_f64()?;
+        // Whole, and within what a double holds exactly.
+        (value >= 0.0 && value.fract() == 0.0 && value <= 9_007_199_254_740_991.0)
+            .then_some(value as u64)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let _ = key;
+        None
+    }
+}
+
+/// The table's paging for a view of a source `remote` `filtered` or not:
+/// the table's defaults; a remote file's filtered view
+/// [`REMOTE_FILTERED_PAGE_ROWS`] rows a page with no prefetch, and a
+/// remote file's dragged thumb resting [`REMOTE_DRAG_SETTLE`]; then a
+/// check's `page`, `prefetch` (zero too), `budget_mib`, and
+/// `drag_settle_ms` from `switch` over either.
+pub fn paging_with(
+    remote: bool,
+    filtered: bool,
+    switch: impl Fn(&str) -> Option<u64>,
+) -> seiza_tall_table::Paging {
+    let positive = |key: &str| switch(key).filter(|value| *value > 0);
     let mut paging = seiza_tall_table::Paging::default();
     if remote {
         paging.drag_settle = REMOTE_DRAG_SETTLE;
@@ -1186,7 +1244,7 @@ pub fn paging_for(remote: bool, filtered: bool) -> seiza_tall_table::Paging {
     if let Some(rows) = positive("page") {
         paging.page_rows = rows;
     }
-    if let Some(pages) = number("prefetch") {
+    if let Some(pages) = switch("prefetch") {
         paging.prefetch = pages;
     }
     // Checked: `usize` is 32 bits on wasm32, and 4096 MiB would wrap to 0.
@@ -2011,6 +2069,32 @@ mod tests {
         assert_eq!(bench.sort(cx), []);
         assert_eq!(bench.rows(cx), 100);
         assert_eq!(bench.index_in_effect(cx), None);
+    }
+
+    /// A check's paging switches are what its init script set, never the
+    /// address (the native build has neither): `paging_for` reads none, and
+    /// `paging_with` takes each switch over the remote file's paging, a
+    /// prefetch of zero too, and no page or budget of zero.
+    #[test]
+    fn a_checks_paging_switches_are_its_own() {
+        use super::{REMOTE_DRAG_SETTLE, REMOTE_FILTERED_PAGE_ROWS, paging_for, paging_with};
+        let remote = paging_for(true, true);
+        assert_eq!(
+            (remote.page_rows, remote.prefetch),
+            (REMOTE_FILTERED_PAGE_ROWS, 0)
+        );
+        assert_eq!(remote.drag_settle, REMOTE_DRAG_SETTLE);
+        let set = |key: &str| match key {
+            "page" => Some(64),
+            "prefetch" => Some(0),
+            "budget_mib" => Some(0),
+            "drag_settle_ms" => Some(1000),
+            _ => None,
+        };
+        let paging = paging_with(false, false, set);
+        assert_eq!((paging.page_rows, paging.prefetch), (64, 0));
+        assert_eq!(paging.budget_bytes, Paging::default().budget_bytes);
+        assert_eq!(paging.drag_settle, std::time::Duration::from_millis(1000));
     }
 
     /// A remote file's filtered view pages 256 rows with no prefetch, and

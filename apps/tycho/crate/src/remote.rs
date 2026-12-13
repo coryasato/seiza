@@ -938,7 +938,7 @@ pub enum Step {
     /// The profile's sample stage, and its exact one.
     Sample,
     Exact,
-    /// A whole column's summary, in the selection's readout.
+    /// The selection's summary, in its readout.
     Summary,
     /// A sort's copy: the whole file.
     Sort,
@@ -985,8 +985,14 @@ pub fn ask(
         .iter()
         .flat_map(|q| q.iter().copied())
         .collect();
-    let columns = once(&named);
-    let bytes = figure(queries, layout, size);
+    asks_for(step, &named, figure(queries, layout, size), host)
+}
+
+/// [`ask`]'s words for a step reading `columns` that fetches `bytes`, a
+/// figure reckoned elsewhere (the selection's summary over its range's
+/// row groups): none under the line.
+pub fn asks_for(step: Step, columns: &[&str], bytes: u64, host: &str) -> Option<crate::task::Asks> {
+    let columns = once(columns);
     asks_first(bytes).then(|| crate::task::Asks {
         ask: 0,
         bytes,

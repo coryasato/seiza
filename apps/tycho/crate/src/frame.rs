@@ -2037,7 +2037,7 @@ mod web {
         }));
     }
 
-    /// The readout's press on a whole column's summary asked before it
+    /// The readout's press on a summary asked before it
     /// fetches of a remote file ("Read 116 MB", at the status bar's end).
     #[wasm_bindgen]
     pub fn summary_fetch() {

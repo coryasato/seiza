@@ -220,6 +220,17 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Whether DuckDB's memory, at its last reading (a build's admission or
+    /// its poll, or the Engine tab's), is at or past half the budget: where
+    /// a filter's index that stores no rows is counted again by the engine
+    /// (`seiza_duckdb::view::FilterJob`), a second read of its columns that
+    /// a remote file's figure counts.
+    pub(super) fn memory_past_half(&self) -> bool {
+        self.holding
+            .reading
+            .is_some_and(|reading| reading.counted >= crate::csv::MEMORY_BUDGET / 2)
+    }
+
     /// Task `id`'s admission at its turn (`crate::peak`): DuckDB read, after
     /// a checkpoint (a table dropped while nothing built gives its memory
     /// back at one), that reading taken for the views' sizes, and whether

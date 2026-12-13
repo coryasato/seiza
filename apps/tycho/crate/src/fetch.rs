@@ -298,6 +298,22 @@ impl Layout {
     /// once. A name the file
     /// doesn't have reads nothing; none at all, nothing.
     pub fn columns(&self, columns: &[&str]) -> u64 {
+        self.columns_of(columns, None)
+    }
+
+    /// What a step that reads `columns` of the rows in row groups `groups`
+    /// (by place, ascending) fetches, as [`Layout::columns`] reckons a
+    /// step over every row: the chunks of those groups alone. A group the
+    /// footer doesn't hold costs the file's size, as it does a page
+    /// ([`Layout::groups`]).
+    pub fn columns_in(&self, columns: &[&str], groups: &[usize]) -> u64 {
+        if groups.iter().any(|&at| at >= self.groups.len()) {
+            return self.size;
+        }
+        self.columns_of(columns, Some(groups))
+    }
+
+    fn columns_of(&self, columns: &[&str], groups: Option<&[usize]>) -> u64 {
         let wanted: Vec<usize> = columns
             .iter()
             .filter_map(|name| self.names.iter().position(|n| n == name))
@@ -310,7 +326,13 @@ impl Layout {
         // whole file, one sequential read).
         let mut fetched = STEP_START;
         let mut run: Option<(u64, u64)> = None;
-        for chunk in self.groups.iter().flat_map(|group| &group.chunks) {
+        let read_groups = self
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| groups.is_none_or(|groups| groups.contains(at)))
+            .map(|(_, group)| group);
+        for chunk in read_groups.flat_map(|group| &group.chunks) {
             // A chunk owned by no column (a path the footer didn't give)
             // could be any column's: every step reads it.
             let read = chunk.column.is_none_or(|column| wanted.contains(&column));
@@ -402,6 +424,24 @@ impl Layout {
             fetched = sum([fetched, self.run(first, last, 0)]);
         }
         fetched
+    }
+
+    /// Row groups `groups` (ascending, by place) and every group between
+    /// two of them whose gap is under [`WINDOW`]: what a read by rows
+    /// fetches across ([`Layout::groups`] reads such a gap as one run).
+    /// A group the footer doesn't hold is kept, as given.
+    pub fn bridged(&self, groups: &[usize]) -> Vec<usize> {
+        let mut read: Vec<usize> = Vec::new();
+        for &at in groups {
+            if let Some(&last) = read.last()
+                && let (Some(before), Some(group)) = (self.groups.get(last), self.groups.get(at))
+                && group.start().saturating_sub(before.end()) < WINDOW
+            {
+                read.extend(last + 1..at);
+            }
+            read.push(at);
+        }
+        read
     }
 
     /// What a read of rows `rows` (a range, every column) fetches: every

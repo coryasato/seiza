@@ -1436,3 +1436,12 @@ Results: no results note (Tycho records no measurements); the evidence is B1 and
 - **A rewrite of a test can change what it claims.** One case of the held pages, rewritten for the ledger, asserted that a group "was read under the line" when it never had been; the old test had it right. Read the old assertion's reason before changing its number.
 
 Results: no results note (Tycho records no measurements); the evidence is C1 and C2's in `PLAN.md`.
+
+## M29 part D: the findings that need new code (2026-12-12)
+
+- **The queries no figure counted hid on error paths and in the engine.** A summary's read in doubles runs only after an exact sum fails, and a filter's count again only when its index stored nothing with DuckDB half full: neither shows in the code that writes a step's SQL, and both read the same columns a second time. "Count every query it sends" meant reading each reader to its last `await`, not its first query.
+- **A figure can depend on the engine's state, not only on the file.** A filter's count again turns on DuckDB's memory at its turn, which no pure function of the footer knows; the figure reads the workbench's last memory reading, so it's as fresh as that reading.
+- **A fix whose cause is the address has no native test that fails before it.** The native build reads no address, so `paging_with`'s test passes either way. Its fail-before check is the browser's (the address's `?page=` refused, `smoke`, in Part G). A change a native test can't see needs its browser check named in the plan.
+- **Splitting the part when it opened kept it to one session.** Five of D1's six findings were figures and gates in the crate. The footer at the open needs a test file, a measurement, and a new door before DuckDB's first query, so it became a part of its own (E).
+
+Results: no results note (Tycho records no measurements); the evidence is D1's in `PLAN.md`.

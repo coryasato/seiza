@@ -24,7 +24,7 @@
 //!   selection changed while parked, or its read was cut short by the park.
 //! - **DuckDB down** drops the figures and keeps the count
 //!   ([`Event::Down`]) until the view's rows are back.
-//! - **On a remote file past the line** a whole column's read waits for
+//! - **On a remote file past the line** a read, of any range, waits for
 //!   the visitor's press ([`Event::Asks`], then [`Event::Allow`];
 //!   `docs/DECISIONS.md`, "Scope", 2026-12-10, "A step that would read more
 //!   than 32 MB…"): the workbench, which knows the file, tells it, and the

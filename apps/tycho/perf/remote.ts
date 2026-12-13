@@ -1307,7 +1307,10 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
     async run({ page, say, size }) {
       fileOr('x27.parquet');
       await turnOn(page);
-      await go(page, pageWith('?bench&drag_settle_ms=1000'));
+      // The table's settle as a check sets it (`table::CHECK_PAGING`),
+      // never by the address.
+      await page.addInitScript(() => void ((globalThis as { __tychoPaging?: Record<string, number> }).__tychoPaging = { drag_settle_ms: 1000 }));
+      await go(page, BENCH);
       const bound = new Bound(say);
       await openRemote(page, 'x27.parquet');
       await bound.settled(page);

@@ -12,8 +12,14 @@
 //!   ([`kept_sql`], [`Kept`]), and since an index holds its rows in the
 //!   file's order, a page's places say which row groups hold its rows
 //!   ([`Kept::groups_of`]); an unfiltered page's are the footer's
-//!   (`Layout::range_groups`). With no footer, or rows it can't place, a
-//!   page reads every group: the file's size.
+//!   (`Layout::range_groups`). With no footer, rows it can't place (a row
+//!   group's rows it can't say, `Layout::unplaced`), or a count that
+//!   failed, a page reads every group: the file's size.
+//! - **A count that fails holds its pages** (`docs/DECISIONS.md`, "Scope",
+//!   2026-12-12, "A filtered view's count that fails holds its pages…"):
+//!   counted again at the next page after a cancel, once more after an
+//!   error, and failing again every page is the view's whole figure
+//!   ([`Groups::Every`]) until the filters change.
 //! - **The ledger decides** (`Consent::request_page`): a page reads where
 //!   its groups were allowed or it fetches the line or less; any other is
 //!   held under its key's one ask ([`Asking::decide`]) until a press (the
@@ -223,16 +229,52 @@ pub struct Asked {
     pub rest_rows: u64,
     /// The first held row, by its place in the view.
     pub first_row: u64,
+    /// Whether the held pages' row groups are known: not where the footer
+    /// wasn't read, can't place a row, or the view's count failed, so
+    /// every page reads the whole figure and "This screen" allows no less
+    /// than "Scroll freely" (URL 21).
+    pub placed: bool,
 }
 
 enum Counting {
     /// Of no index yet.
     None,
-    /// Being read for `index`; these wait for it.
-    Reading(String, Vec<Slot>),
+    /// To be counted again for `index` (a cancel, or its first error),
+    /// with the errors so far.
+    Again(String, u8),
+    /// Being read for `index`, with the errors before it; these wait for
+    /// it.
+    Reading(String, Vec<Slot>, u8),
     Read(String, Kept),
-    /// Its read failed: pages of `index` read unasked, as before the ask.
+    /// Its count failed twice: every page of `index` reads every group.
     Failed(String),
+}
+
+/// The errors after which a count isn't asked again: the first is
+/// counted again once.
+const COUNT_ERRORS: u8 = 2;
+
+/// Why a count wasn't read ([`Asking::counted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uncounted {
+    /// Its query was canceled: counted again at the next page.
+    Cancelled,
+    /// Its query failed, or its answer couldn't be read.
+    Failed,
+}
+
+impl Uncounted {
+    /// Why a count's query answered `error`: a cancel, or DuckDB's stop,
+    /// which is no error of the count's (counted again once the file is
+    /// back, never spending its errors: a stop reaches nothing as an
+    /// ordinary failure); any other, failed.
+    pub fn of(error: &seiza_duckdb::EngineError) -> Self {
+        use seiza_duckdb::EngineError;
+        match error {
+            EngineError::Cancelled | EngineError::Stopped(_) => Self::Cancelled,
+            _ => Self::Failed,
+        }
+    }
 }
 
 struct Held<K> {
@@ -345,27 +387,35 @@ impl<K: Copy + PartialEq> Asking<K> {
                 if self.index.as_deref() != Some(index) {
                     return Decision::Read;
                 }
-                let Some(layout) = self.layout.clone() else {
-                    // No footer: no row is placed, a page costs the file.
+                let Some(layout) = self.layout.clone().filter(|layout| !layout.unplaced()) else {
+                    // No footer, or one that can't place a row (the count
+                    // places rows by its groups' first rows): a page costs
+                    // the file.
                     return self.request(request, rows, Groups::Every, Groups::Every);
                 };
                 let kept = match &mut self.counting {
                     Counting::Read(of, kept) if of == index => kept,
-                    Counting::Failed(of) if of == index => return Decision::Read,
-                    Counting::Reading(of, waiting) if of == index => {
+                    Counting::Failed(of) if of == index => {
+                        return self.request(request, rows, Groups::Every, Groups::Every);
+                    }
+                    Counting::Reading(of, waiting, _) if of == index => {
                         let slot = Slot::default();
                         waiting.push(slot.clone());
                         return Decision::Wait(slot);
                     }
                     counting => {
-                        // Another index's count, read or reading: the reads
-                        // that wait on it decide again (and read, being
-                        // stale).
+                        // Counted again (its errors kept), or another
+                        // index's count, read or reading: the reads that
+                        // wait on it decide again (and read, being stale).
+                        let errors = match counting {
+                            Counting::Again(of, errors) if of == index => *errors,
+                            _ => 0,
+                        };
                         let old = std::mem::replace(
                             counting,
-                            Counting::Reading(index.to_owned(), Vec::new()),
+                            Counting::Reading(index.to_owned(), Vec::new(), errors),
                         );
-                        if let Counting::Reading(_, waiting) = old {
+                        if let Counting::Reading(_, waiting, _) = old {
                             for slot in waiting {
                                 slot.release();
                             }
@@ -381,6 +431,43 @@ impl<K: Copy + PartialEq> Asking<K> {
             Reading::File => (self.file_groups(rows.clone()), Groups::Every),
         };
         self.request(request, rows, groups, view)
+    }
+
+    /// The row groups a read of the view's places `rows`, reading
+    /// `reading`, reads, asking nothing: what the selection's summary over
+    /// them is costed by. A filter's: by its rows' numbers up to
+    /// `LISTED_MOST` rows, their groups and the near gaps between; past it
+    /// by its bounds, every group between them. Every group where they can't be placed (no
+    /// footer, rows it can't place, an index not counted or whose count
+    /// failed).
+    pub fn groups_of(&self, reading: Reading<'_>, rows: Range<u64>) -> Groups {
+        let placed = self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| !layout.unplaced());
+        match reading {
+            Reading::Index(index) if placed => match (&self.counting, &self.layout) {
+                (Counting::Read(of, kept), Some(layout)) if of == index => {
+                    let held = kept.groups_of(rows.clone());
+                    match (held.first(), held.last()) {
+                        // Read by its bounds (`seiza_duckdb::view::LISTED_MOST`):
+                        // every group between its first kept row's and its
+                        // last's.
+                        (Some(&first), Some(&last))
+                            if rows.end - rows.start > seiza_duckdb::view::LISTED_MOST =>
+                        {
+                            Groups::of(first..=last)
+                        }
+                        // Listed: its groups, and those across the gaps the
+                        // read-ahead reads, as a page's.
+                        _ => Groups::of(layout.bridged(&held)),
+                    }
+                }
+                _ => Groups::Every,
+            },
+            Reading::Index(_) => Groups::Every,
+            Reading::File => self.file_groups(rows),
+        }
     }
 
     /// The row groups holding the file's rows `rows`: every one between
@@ -428,17 +515,25 @@ impl<K: Copy + PartialEq> Asking<K> {
         self.cancelled.retain(|k| *k != request);
     }
 
-    /// The kept rows of index `index`, read (none: the read failed); the
-    /// reads waiting on them decide again.
-    pub fn counted(&mut self, index: &str, kept: Option<Kept>) {
-        let waiting = match &mut self.counting {
-            Counting::Reading(of, waiting) if of == index => std::mem::take(waiting),
+    /// The kept rows of index `index`, read, or why not: canceled, it's
+    /// counted again at the next page; failed, once more, then every page
+    /// reads the view's whole figure. The reads waiting on it decide again.
+    pub fn counted(&mut self, index: &str, kept: Result<Kept, Uncounted>) {
+        let (waiting, errors) = match &mut self.counting {
+            Counting::Reading(of, waiting, errors) if of == index => {
+                (std::mem::take(waiting), *errors)
+            }
             // Another index's since: this one's answer is nobody's.
             _ => return,
         };
+        let index = index.to_owned();
         self.counting = match kept {
-            Some(kept) => Counting::Read(index.to_owned(), kept),
-            None => Counting::Failed(index.to_owned()),
+            Ok(kept) => Counting::Read(index, kept),
+            Err(Uncounted::Cancelled) => Counting::Again(index, errors),
+            Err(Uncounted::Failed) if errors + 1 < COUNT_ERRORS => {
+                Counting::Again(index, errors + 1)
+            }
+            Err(Uncounted::Failed) => Counting::Failed(index),
         };
         for slot in waiting {
             slot.release();
@@ -545,6 +640,14 @@ impl<K: Copy + PartialEq> Asking<K> {
             },
             _ => 0,
         };
+        let placed = self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| !layout.unplaced())
+            && !matches!(
+                (&self.counting, &self.index),
+                (Counting::Failed(of), Some(index)) if of == index
+            );
         Some(Asked {
             id: ask.id,
             again,
@@ -552,6 +655,7 @@ impl<K: Copy + PartialEq> Asking<K> {
             rest,
             rest_rows,
             first_row,
+            placed,
         })
     }
 }

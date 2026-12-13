@@ -59,7 +59,7 @@ fn counted(ledger: &Ledger, kept: Kept) -> Asking<u32> {
         asking.decide(0, Reading::Index("i1"), 0..10),
         Decision::Count(_)
     ));
-    asking.counted("i1", Some(kept));
+    asking.counted("i1", Ok(kept));
     asking.done(0);
     asking
 }
@@ -174,7 +174,7 @@ fn the_allowance_is_kept_while_the_filter_stands() {
     asking.follow(Some("x > 1"), Some("i2"));
     let mut read = |request, rows| asking.decide(request, Reading::Index("i2"), rows);
     assert!(matches!(read(2, 0..100), Decision::Count(_)));
-    asking.counted("i2", Some(sparse()));
+    asking.counted("i2", Ok(sparse()));
     assert!(matches!(
         asking.decide(2, Reading::Index("i2"), 0..100),
         Decision::Read
@@ -240,7 +240,7 @@ fn reads_wait_for_the_count_and_one_cancelled_meanwhile_reads_as_cancelled() {
         panic!("waits");
     };
     assert!(!asking.cancel(2));
-    asking.counted("i1", Some(sparse()));
+    asking.counted("i1", Ok(sparse()));
     assert!(slot.released());
     // The cancelled one is cancelled (its engine read answers so).
     assert!(matches!(
@@ -249,14 +249,74 @@ fn reads_wait_for_the_count_and_one_cancelled_meanwhile_reads_as_cancelled() {
     ));
     asking.done(2);
     assert!(matches!(asking.decide(1, index, 10..30), Decision::Held(_)));
-    // A count that failed reads as before the ask.
-    let mut failed = filtered(&ledger);
+}
+
+/// A count canceled is counted again at the next page, one failed once
+/// more, and failing again every page is held with the view's whole
+/// figure until the filters change (it read every page unasked before).
+#[test]
+fn a_count_that_fails_holds_its_pages() {
+    let ledger = ledger(true);
+    let index = Reading::Index("i1");
+    let mut asking = filtered(&ledger);
+    let count = |asking: &mut Asking<u32>| {
+        let decision = asking.decide(1, index, 10..30);
+        asking.done(1);
+        matches!(decision, Decision::Count(_))
+    };
+    assert!(count(&mut asking));
+    asking.counted("i1", Err(Uncounted::Cancelled));
+    assert!(count(&mut asking), "a cancel is counted again");
+    asking.counted("i1", Err(Uncounted::Cancelled));
+    assert!(count(&mut asking), "and again: a cancel is no error");
+    asking.counted("i1", Err(Uncounted::Failed));
+    assert!(count(&mut asking), "an error is counted once more");
+    asking.counted("i1", Err(Uncounted::Failed));
+    let Decision::Held(_) = asking.decide(1, index, 10..30) else {
+        panic!("held with the view's whole figure");
+    };
+    let asked = asking.asked().expect("asked");
+    assert!(!asked.placed);
+    let whole = layout().groups(&(0..30).collect::<Vec<_>>());
+    assert_eq!((asked.screen, asked.rest), (whole, whole));
+    // Another filter is counted afresh.
+    asking.follow(Some("x > 2"), Some("i2"));
+    asking.done(1);
+    assert!(asking.asked().is_none());
     assert!(matches!(
-        failed.decide(1, index, 10..30),
+        asking.decide(2, Reading::Index("i2"), 0..10),
         Decision::Count(_)
     ));
-    failed.counted("i1", None);
-    assert!(matches!(failed.decide(1, index, 10..30), Decision::Read));
+}
+
+/// A footer that can't say a row group's rows places no row: a filtered
+/// page isn't counted by groups (`kept_sql` reads the groups' first rows)
+/// but held with the view's whole figure (it was counted before).
+#[test]
+fn a_footer_that_cant_place_rows_holds_a_filtered_page_with_the_whole_figure() {
+    let chunks: Vec<ChunkRow> = (0..30u64)
+        .map(|group| ChunkRow {
+            group,
+            rows: if group == 7 {
+                crate::fetch::UNKNOWN_ROWS
+            } else {
+                1_000
+            },
+            path: "a".into(),
+            at: 4 + group * 10_000_000,
+            bytes: 10_000_000,
+        })
+        .collect();
+    let unplaced = Rc::new(Layout::from_chunks(&chunks, &["a"], SIZE));
+    assert!(unplaced.unplaced());
+    let ledger = ledger(false);
+    let _ = ledger.borrow_mut().footer(unplaced.clone());
+    let mut asking = Asking::new(ledger.clone(), 1, true, Some(unplaced), 30_000, None);
+    asking.follow(Some("x > 1"), Some("i1"));
+    let Decision::Held(_) = asking.decide(1, Reading::Index("i1"), 0..10) else {
+        panic!("held, not counted");
+    };
+    assert!(!asking.asked().expect("asked").placed);
 }
 
 #[test]
@@ -361,6 +421,75 @@ fn a_count_for_another_index_lets_the_reads_waiting_on_the_old_one_go() {
     assert!(matches!(asking.decide(2, old, 10..30), Decision::Read));
     assert!(matches!(asking.decide(1, old, 0..10), Decision::Read));
     // The old count's answer is nobody's; the new one's waits on its own.
-    asking.counted("i1", Some(sparse()));
+    asking.counted("i1", Ok(sparse()));
     assert!(matches!(asking.decide(4, new, 10..30), Decision::Wait(_)));
+}
+
+/// What a read of the view's places reads, asked nothing: a filter's by
+/// its counted groups, every group before its count; the file's rows by
+/// the footer's groups. The selection's summary is costed by it.
+#[test]
+fn a_ranges_groups_are_its_rows_groups() {
+    let ledger = ledger(true);
+    let mut asking = filtered(&ledger);
+    assert_eq!(
+        asking.groups_of(Reading::Index("i1"), 0..30),
+        Groups::Every,
+        "before its count"
+    );
+    assert!(matches!(
+        asking.decide(0, Reading::Index("i1"), 0..10),
+        Decision::Count(_)
+    ));
+    asking.counted("i1", Ok(sparse()));
+    asking.done(0);
+    // Places 10 to 29: the second and third groups kept, 3 and 6.
+    assert_eq!(
+        asking.groups_of(Reading::Index("i1"), 10..30),
+        Groups::of([3, 6])
+    );
+    assert_eq!(
+        asking.groups_of(Reading::File, 1_500..4_200),
+        Groups::of([1, 2, 3, 4])
+    );
+    assert!(ledger.borrow().asking().is_empty(), "nothing asked");
+}
+
+/// DuckDB's stop under a count is no error of the count's: counted again,
+/// as a cancel is, so two stops never leave the view's pages at the whole
+/// figure.
+#[test]
+fn a_stop_under_a_count_counts_it_again() {
+    use seiza_duckdb::EngineError;
+    assert_eq!(
+        Uncounted::of(&EngineError::Stopped("gone".into())),
+        Uncounted::Cancelled
+    );
+    assert_eq!(Uncounted::of(&EngineError::Cancelled), Uncounted::Cancelled);
+    assert_eq!(
+        Uncounted::of(&EngineError::Engine("no such table".into())),
+        Uncounted::Failed
+    );
+}
+
+/// A filtered range past `LISTED_MOST` rows is read by its bounds: every
+/// group between its first kept row's and its last's. Up to it, its rows'
+/// groups, and those across a gap the read-ahead reads.
+#[test]
+fn a_filtered_ranges_groups_are_those_its_read_fetches() {
+    let ledger = ledger(true);
+    // 5,000 kept rows in group 0 and 5,000 in group 29: a range of all
+    // 10,000 is past `LISTED_MOST`.
+    let ends = Kept::of(&[(0, 5_000), (29, 5_000)]);
+    let asking = counted(&ledger, ends);
+    assert_eq!(
+        asking.groups_of(Reading::Index("i1"), 0..10_000),
+        Groups::of(0..=29),
+        "read by its bounds"
+    );
+    // Listed: groups 0 and 29, 290 MB apart, read alone.
+    assert_eq!(
+        asking.groups_of(Reading::Index("i1"), 4_990..5_010),
+        Groups::of([0, 29])
+    );
 }

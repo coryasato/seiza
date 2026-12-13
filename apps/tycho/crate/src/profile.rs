@@ -389,6 +389,13 @@ pub fn exact_sql(scan: &Scan, column: &ColumnInfo) -> String {
     }
 }
 
+/// Whether every row's stage of `column` reads it twice: its figures,
+/// then its bins ([`bins_sql`], a number's or a time's), where a text
+/// column's reads it once. What a remote file's figure of the stage counts.
+pub fn reads_bins(column: &ColumnInfo) -> bool {
+    matches!(Read::of(column), Read::Numeric { .. })
+}
+
 /// Stage 3's bins for a number or a time, over the finite range
 /// [`exact_sql`] found (`lo_at` to `hi_at`): a row a bin with rows
 /// (`bin`, `c`). None for a text column.
