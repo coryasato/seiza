@@ -1,3 +1,4 @@
+import { Address, type GaveUp } from './address.ts';
 import { leavingPrompts } from './export.ts';
 import { type AskRef, type CellRows, type Completion, getState, type GroupWords, type PeriodWords, type RowValues, type SpreadLine, subscribe } from './state.ts';
 
@@ -416,119 +417,106 @@ export function setFirstAsk(ask: number | null): void {
 /** The first box's text came from a paste, not keys (before React). */
 let firstPasted = false;
 
-/** "Allow, and open the file": the switch's form (`worker/src/switch.ts`,
- *  a `POST`, never a `fetch`), the address after the `#`, which the
- *  browser carries through the Worker's redirect and the Worker never
- *  sees. The tab's note (its session storage) says this tab asked for it,
- *  so the remote page opens it at once rather than asking again. */
 /** "Open the file": a link's address, on the page in its remote state. */
 export const openLinked = (): void => call((app) => app.ask_open());
 
-/** The page's own address after its `#`, when the page loads: a link's,
- *  the reload Allow led to, or the tab's own reload. Nothing is asked of
- *  the file's host here: the app asks first, or, on the page in its
- *  remote state, waits for a press unless this tab opened it (its note).
- *  Sent with the first frame, as every call is. */
-function openFromAddress(): void {
-  const hash = location.hash;
-  if (hash.length < 2) return;
-  let noted = false;
-  let footer: number | undefined;
-  try {
-    noted = isRemote() && sessionStorage.getItem(OPENS_NOTE) === hash;
-    // The footer this tab allowed it, past the line (URL 20).
-    const allowed = Number(sessionStorage.getItem(FOOTER_NOTE));
-    if (noted && Number.isFinite(allowed) && allowed > 0) footer = allowed;
-    // Spent: written again once the file is open, so a reload after a
-    // refusal asks rather than fetching again by itself.
-    sessionStorage.removeItem(OPENS_NOTE);
-    sessionStorage.removeItem(FOOTER_NOTE);
-  } catch {
-    // No storage: asked with one press.
-  }
+/** The page's address after its `#` and the tab's note, and the one
+ *  pending allow (`address.ts`), over the page's own `location`, `history`,
+ *  and `sessionStorage`. Made at `bindFrame`: nothing touches the page as
+ *  the module loads. */
+let address: Address | null = null;
+function makeAddress(): Address {
+  const strip = () => `${location.pathname}${location.search}`;
+  return new Address({
+    place: {
+      hash: () => location.hash,
+      replace: (hash) => history.replaceState(history.state, '', `${strip()}${hash}`),
+    },
+    note: () => {
+      try {
+        return sessionStorage;
+      } catch {
+        return null;
+      }
+    },
+    remote: isRemote,
+    // The switch's form (`worker/src/switch.ts`), a `POST`, never a
+    // `fetch`; the browser carries the `#` through the Worker's redirect,
+    // and the Worker never sees it.
+    post: (action) => {
+      const form = document.createElement('form');
+      form.method = 'post';
+      form.action = action;
+      form.hidden = true;
+      document.body.append(form);
+      form.submit();
+    },
+    clock: {
+      every: (ms, run) => {
+        const id = setInterval(run, ms);
+        return () => clearInterval(id);
+      },
+      now: () => performance.now(),
+    },
+  });
+}
+
+/** The page's own address after its `#`, on load or as a link changes it:
+ *  asked about, or opened on the page in its remote state when this tab
+ *  opened it (its note). Nothing is asked of the file's host here. Sent
+ *  with the first frame, as every call is. */
+function openFromAddress(changed: boolean): void {
+  const arrival = address?.arrived(changed);
+  if (!arrival) return;
   const at = performance.now();
-  call((app) => app.open_url(hash, at, noted, footer));
+  call((app) => app.open_url(arrival.fragment, at, arrival.noted, arrival.footer));
 }
 
-/** The open file's address in the page's own, without a history entry
- *  (`docs/DECISIONS.md`, "Scope", 2026-12-11, "Back and a screen
- *  reader…"), and the tab's note, so its reload opens it at once; taken
- *  off once a file from elsewhere, or none, replaces it. */
-let keptAddress: string | null = null;
-let keptFooter: number | null = null;
-function keepAddress(fragment: string | null, footer: number | null = null): void {
-  if (fragment === keptAddress && footer === keptFooter) return;
-  const had = keptAddress;
-  keptAddress = fragment;
-  keptFooter = fragment ? footer : null;
-  try {
-    if (fragment) sessionStorage.setItem(OPENS_NOTE, fragment);
-    else sessionStorage.removeItem(OPENS_NOTE);
-    // The footer's allowance beside it (URL 20), so the reload asks
-    // nothing again for it.
-    if (fragment && footer !== null) sessionStorage.setItem(FOOTER_NOTE, String(footer));
-    else sessionStorage.removeItem(FOOTER_NOTE);
-  } catch {
-    // No storage: the tab's reload asks with one press.
-  }
-  if (fragment && location.hash !== fragment) history.replaceState(history.state, '', `${location.pathname}${location.search}${fragment}`);
-  else if (!fragment && had !== null && location.hash === had) history.replaceState(history.state, '', `${location.pathname}${location.search}`);
-}
+/** The pending allow and why the last one ended unallowed, for the ask. */
+export const getAllowing = (): string | null => address?.allowing() ?? null;
+export const getAllowGivenUp = (): GaveUp | null => address?.givenUp() ?? null;
+export const subscribeAddress = (listener: () => void): (() => void) => address?.subscribe(listener) ?? (() => {});
 
-/** "Turn off" in the globe's menu: the switch's other form. The address
- *  comes off the page's own first, so the strict page doesn't open on an
- *  ask for it. */
+/** "Turn off" in the globe's menu: the switch's other form, the address
+ *  off the page's own first, so the strict page doesn't open on an ask
+ *  for it. */
 export function turnOff(): void {
-  keepAddress(null);
-  history.replaceState(history.state, '', `${location.pathname}${location.search}`);
-  const form = document.createElement('form');
-  form.method = 'post';
-  form.action = '/remote/off';
-  form.hidden = true;
-  document.body.append(form);
-  form.submit();
+  address?.turnOff();
 }
 
-/** The ask's "Not now", or Escape in it. A link's address (`fragment`)
- *  comes off the page's own, so a reload doesn't ask again. */
+/** The ask's "Not now", or Escape in it: a pending allow taken back, and
+ *  a link's address (`fragment`) let go, the page's own back to the open
+ *  file's, so a reload asks nothing. */
 export function dismissAsk(fragment?: string): void {
-  if (fragment && location.hash === fragment) history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+  address?.dismiss(fragment);
   call((app) => app.ask_dismiss());
+}
+
+/** "Allow, and open the file": the tab's note says this tab asked for it,
+ *  so the remote page opens it at once rather than asking again. */
+export function allowRemote(fragment: string): void {
+  address?.allow(fragment);
 }
 
 /** Allow, with an export being written, once its question is answered
  *  (`ask.tsx`): each export stopped, and the switch's form posted once
- *  none is left, so the page's prompt on leaving never meets the reload. */
+ *  none is left, so the page's prompt on leaving never meets the reload.
+ *  One pending; taken back by "Not now", the ask leaving, DuckDB stopping
+ *  meanwhile, or a wait (`address.ts`). */
 export function stopExportsAndAllow(fragment: string): void {
+  if (address?.allowing()) return;
   for (const task of getState().tasks) if (task.kind === 'export' && task.stoppable && !task.stopping) stopTask(task.id);
   // A stopped export leaves the frame's list at once, and the prompt only
-  // once DuckDB answers its stop: the prompt's own flag is waited for.
-  const go = () => {
-    if (getState().export.writing.length > 0 || leavingPrompts()) return;
-    clearInterval(every);
-    allowRemote(fragment);
-  };
-  const every = setInterval(go, 100);
-  go();
-}
-
-export const OPENS_NOTE = 'tycho-opens';
-/** The footer's bytes allowed for the address in `OPENS_NOTE`, past the
- *  line (URL 20; `crate/src/frame.rs`, `RemoteView::footer`). */
-export const FOOTER_NOTE = 'tycho-opens-footer';
-export function allowRemote(fragment: string): void {
-  try {
-    sessionStorage.setItem(OPENS_NOTE, fragment);
-  } catch {
-    // No storage: the remote page asks once more, with one press.
-  }
-  const form = document.createElement('form');
-  form.method = 'post';
-  // The fragment carries its `#` (`crate/src/remote.rs`, `Address::fragment`).
-  form.action = `/remote/on${fragment}`;
-  form.hidden = true;
-  document.body.append(form);
-  form.submit();
+  // once DuckDB answers its stop: the prompt's own flag is waited for. A
+  // stop is waited on within a limit; a save past DuckDB, which holds the
+  // prompt and no stop ends (`export.writing` and its task's `stoppable`
+  // leave it out, and its row may be gone with its file), without one.
+  address?.allowWhen(fragment, () => {
+    const state = getState();
+    if (state.engine.state === 'stopped' || state.engine.state === 'failed') return 'stopped';
+    if (state.export.writing.length > 0 || state.tasks.some((task) => task.kind === 'export' && task.stopping)) return 'wait';
+    return leavingPrompts() ? 'saving' : 'go';
+  });
 }
 
 function highlight(rows: HTMLElement[], index: number): void {
@@ -1079,17 +1067,17 @@ export function bindFrame(): void {
   // A row's question goes once no export is left to stop.
   // A link pasted into this tab changes only the page's fragment: asked
   // or opened as on a load (an address the page wrote itself excepted).
-  addEventListener('hashchange', () => {
-    if (location.hash !== keptAddress) openFromAddress();
-  });
+  address = makeAddress();
+  addEventListener('hashchange', () => openFromAddress(true));
   subscribe(() => {
     if (openAsked && getState().export.writing.length === 0) setOpenAsked(null);
     // Once a file from a URL is open its address is the page's; replaced,
     // it's taken off (a file still opening changes nothing).
     const state = getState();
-    if (state.busy === null) keepAddress(state.file?.remote?.fragment ?? null, state.file?.remote?.footer ?? null);
+    address?.watch(state.ask?.fragment ?? null);
+    if (state.busy === null) address?.keep(state.file?.remote?.fragment ?? null, state.file?.remote?.footer ?? null);
   });
-  openFromAddress();
+  openFromAddress(false);
   document.addEventListener('click', (event) => {
     const control = (event.target as Element).closest<HTMLElement>('[data-action]');
     const run = control && !control.hasAttribute('aria-disabled') && ACTIONS[control.dataset.action!];

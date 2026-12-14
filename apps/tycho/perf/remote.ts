@@ -56,8 +56,13 @@
 //   neither it nor the remote copy; the status bar's spot empty with no
 //   file.
 // - `links`: an address after the `#` followed onto the strict page (the
-//   ask, nothing asked of the host) and onto the remote one (one press,
+//   ask, nothing asked of the host; Enter and a click on Allow as it
+//   draws answer nothing, focus on its group) and onto the remote one (one press,
 //   nothing asked before it, then open).
+// - `notnow`: the strict page, x3 dropped and an export of it written (its
+//   `COPY`'s answer held back): an address's Allow asks "Stop it?", a
+//   second press waits on the stop with Allow off, "Not now" then, and the
+//   stop answered: nothing allowed, the page still strict, the file open.
 // - `refusals` (phone): text that isn't an address, an `http://` address
 //   that isn't loopback, one with a password, each in its words with
 //   nothing asked of any host; a CSV and an encrypted file each refused in
@@ -356,6 +361,21 @@ function instrument(): void {
         const id = sent?.(Date.now(), text.slice(0, 240), reads, text.includes('file_row_number IN ('));
         const answer = query(sql, ...rest);
         void Promise.allSettled([answer, id]).then(([, id]) => id.status === 'fulfilled' && id.value !== undefined && done?.(id.value));
+        // A `COPY`'s answer, or its failure at a stop, held back while the
+        // check holds it (`notnow`), so an export's stop isn't answered.
+        const holding = g as unknown as { __checkHoldCopy?: boolean };
+        if (holding.__checkHoldCopy && /^COPY /.test(text)) {
+          const wait = async () => {
+            while (holding.__checkHoldCopy) await new Promise((resolve) => setTimeout(resolve, 50));
+          };
+          return answer.then(
+            async (value: unknown) => (await wait(), value),
+            async (error: unknown) => {
+              await wait();
+              throw error;
+            },
+          );
+        }
         return answer;
       };
       value.dropFile = async (name: unknown) => {
@@ -886,7 +906,19 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.goto(`${page0.href}#${address('x3.parquet')}`);
       await firstFrame(page);
       await page.waitForSelector('[data-ask=link]', { timeout: TIMEOUT });
-      await page.waitForTimeout(1000);
+      // Keys held from the link's page: Enter as the ask draws, and a click
+      // on Allow within its first half second, answer nothing; focus is on
+      // the ask's group, not its yes.
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.locator('[data-ask-allow]').click({ timeout: 300 }).catch(() => {});
+      await page.waitForTimeout(1500);
+      const held = await page.evaluate(() => ({ remote: document.documentElement.hasAttribute('data-remote'), ask: !!document.querySelector('[data-ask=link]'), group: document.activeElement?.matches('[data-ask=link]') ?? false }));
+      say("a link's ask: Enter and a click as it draws answer nothing", !held.remote && held.ask, held);
+      say("…focus on its group, not on Allow", held.group, held);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(500);
+      say('…and Enter there answers nothing', !(await page.evaluate(() => document.documentElement.hasAttribute('data-remote'))) && !!(await page.$('[data-ask=link]')));
       say('a link onto the strict page: the ask', (await text(page, '[data-ask=link]'))?.includes('x3.parquet') ?? false, await text(page, '[data-ask=link]'));
       say('…nothing asked of the host', asked.length === 0);
       await turnOn(page);
@@ -902,6 +934,40 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await opened(tab, 'x3.parquet');
       say('…then open', true);
       await tab.close();
+    },
+  },
+
+  notnow: {
+    strict: true,
+    async run({ page, say }) {
+      fileOr('x3.parquet');
+      await go(page, BENCH);
+      await locked(page);
+      await hydrated(page);
+      await dropFile(page, FILES['x3.parquet']!);
+      await opened(page, 'asteroids-x3.parquet');
+      await page.waitForTimeout(800);
+      // An export whose `COPY` isn't answered, its stop neither, while held.
+      await page.evaluate(() => ((globalThis as unknown as { __checkHoldCopy: boolean }).__checkHoldCopy = true));
+      await command(page, 'export csv');
+      await until('the export writing', () => tasksOf(page), (t) => t.some((x) => x.kind === 'export' && x.running), 30_000);
+      const before = asked.length;
+      await command(page, address('x3.parquet'));
+      await page.waitForSelector('#remote-ask [data-ask=over]', { timeout: 10_000 });
+      await page.locator('#remote-ask [data-ask-allow]').click();
+      await page.waitForSelector('#remote-ask [data-ask-export]', { timeout: 5000 });
+      say('Allow with an export writing: "Stop it?" first', true);
+      await page.locator('#remote-ask [data-ask-allow]').click();
+      await page.waitForTimeout(300);
+      say('…its stop waiting: Allow off', (await page.getAttribute('#remote-ask [data-ask-allow]', 'aria-disabled').catch(() => null)) === 'true');
+      await page.locator('#remote-ask [data-ask-not-now]').click();
+      await page.waitForTimeout(300);
+      await page.evaluate(() => ((globalThis as unknown as { __checkHoldCopy: boolean }).__checkHoldCopy = false));
+      await until('the export stopped', () => tasksOf(page), (t) => !t.some((x) => x.kind === 'export'), 30_000);
+      await page.waitForTimeout(3000);
+      const after = await page.evaluate(() => ({ remote: document.documentElement.hasAttribute('data-remote'), hash: location.hash, file: document.documentElement.hasAttribute('data-file') }));
+      say('"Not now" during the stop: nothing allowed once it ends, the file still open', !after.remote && after.hash === '' && after.file, after);
+      say('…nothing asked of the host', asked.length === before, { asked: asked.length - before });
     },
   },
 

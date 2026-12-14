@@ -15,15 +15,15 @@ import { useEffect, useRef, useState } from 'react';
 export const HELD_FOR = 400;
 
 /** Whether the ask `id` drawn in this place takes a press yet (null: none
- *  drawn). The first ask in an empty place takes one at once; one that
+ *  drawn; `heldFor`, how long it's held, `HELD_FOR` unless said). The first ask in an empty place takes one at once; one that
  *  replaced another, or came within `HELD_FOR` of one leaving, after
  *  `HELD_FOR`. `always`: every ask is held as it's drawn, for a place that
  *  takes what was there before (the footer's box takes the first screen's
  *  list, its press where the visitor's Enter or second click lands). A
  *  render is scheduled for then. */
-export function usePressable(id: number | null, always = false): boolean {
+export function usePressable(id: number | string | null, always = false, heldFor = HELD_FOR): boolean {
   const [, redraw] = useState(0);
-  const place = useRef({ id: null as number | null, gone: -Infinity, since: -Infinity });
+  const place = useRef({ id: null as number | string | null, gone: -Infinity, since: -Infinity });
   const now = typeof performance === 'undefined' ? 0 : performance.now();
   const at = place.current;
   if (id !== at.id) {
@@ -31,7 +31,7 @@ export function usePressable(id: number | null, always = false): boolean {
     at.since = id !== null && (always || now - at.gone < HELD_FOR) ? now : -Infinity;
     at.id = id;
   }
-  const left = at.since + HELD_FOR - now;
+  const left = at.since + heldFor - now;
   useEffect(() => {
     if (left <= 0) return;
     const timer = setTimeout(() => redraw((n) => n + 1), left + 1);

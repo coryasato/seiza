@@ -15,5 +15,10 @@ export const useWritingViews = (): number[] => useSyncExternalStore(subscribe, (
 
 export const STOP_IT = 'An export is being written. Stop it?';
 
+/** The strict page's Allow, pressed again to stop the export first, given
+ *  up (`address.ts`): DuckDB stopped meanwhile, or the stop never ended. */
+export const NOT_ALLOWED_STOPPED = 'DuckDB stopped, and the export with it. Nothing was allowed.';
+export const NOT_ALLOWED_WAIT = "The export didn't stop. Nothing was allowed.";
+
 /** Within Close all's own question. */
 export const CLOSING_STOPS = 'An export is being written: closing stops it.';

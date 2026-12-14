@@ -69,7 +69,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None open. M30, the export as one machine, closed 2026-12-13 (`docs/milestones.md`), and item 3's framing headers are done; next is the hardening's item 2 ("Before the next milestone", below).
+None open. M30, the export as one machine, closed 2026-12-13 (`docs/milestones.md`), and the hardening's item 2 and item 3's framing headers are done; next is item 3's last bullet, the lockdown read back (the engine's change or a session here, the owner's call), then item 5 ("Before the next milestone", below).
 
 ### Before the next milestone: hardening sessions
 
@@ -79,11 +79,7 @@ Found 2026-12-12 by an audit of the last milestones' code (the export, how a CSV
 
 1. **A remote file read with nothing asked:** done in M29 (`docs/milestones.md`), with item 2's second and third bullets and item 3's paging.
 
-2. **A press answers the ask it was made on, and "Not now" means it.**
-   - **"Not now" doesn't take back a pending "stop the export and allow"** (*read*). `web/src/frame/core.ts`'s `stopExportsAndAllow` (l.480) starts an interval that waits for the exports to end and then posts the switch's form; nothing holds its id, so `dismissAsk` can't clear it: Allow, "Stop it?" pressed, then "Not now" or Escape before DuckDB answers the stop, and the switch turns on and the file opens from its host after the visitor declined. A third press starts a second interval; a stop that fails leaves it polling until some later export ends. Proposed: one pending allow, held in the module, cleared by `dismissAsk`, by the ask leaving or its address changing, by DuckDB stopping meanwhile (the exports fail then, and nothing was allowed), and after a wait; both buttons off while it waits.
-   - **A link's ask puts the keys on its yes** (*likely*; not tried from another site). `web/src/frame/ask.tsx` focuses "Allow, and open the file" for every kind of ask, a link's among them, so a visitor brought by a link while pressing Enter or clicking gives the press that sets a 400-day switch. Proposed, a design question for the owner: for a link's ask (`link`, `open`) the keys start on "Not now" or the group, and a press within the first half second of the ask drawing does nothing, as a browser's own permission prompt does; a typed or pasted address keeps its focus on Allow, since the visitor's Enter asked for it.
-   - **The address and its note live in several functions of `core.ts`** (`openFromAddress`, `keepAddress`, `keptAddress`, `OPENS_NOTE`, `allowRemote`, `turnOff`, `dismissAsk`, the `hashchange` listener), which is where the first bullet came from, and two smaller ones (*read*): with file A open, link B's ask declined, the tab's reload lands on the first screen, not A (`keptAddress` still holds A, so `keepAddress` returns early); and the note is compared to `location.hash` as text, so an address a browser writes another way never matches (it fails safe: one more press). Proposed: one module (`web/src/frame/address.ts`) with the states named (`none`, `asked`, `allowing`, `open`), one place that writes and spends the note, tested with a fake `location`, `history`, and `sessionStorage`.
-   - **Its check:** `remote`'s switch and link scenarios, with "Not now" during a stop of an export, and a link's ask met with a key held down; the address module's native-style test under `tsc`. (A double press and a press on a replaced notice are the ledger's model's.)
+2. **A press answers the ask it was made on, and "Not now" means it:** done 2026-12-13 (`docs/DECISIONS.md`, "Scope", 2026-12-13, "A link's ask starts its keys on its group…"; the page's address and the pending allow are `web/src/frame/address.ts`).
 
 3. **What a link can switch on, and the headers every answer carries.**
    - **The table's paging set by a link:** done in M29.

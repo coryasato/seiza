@@ -1539,3 +1539,11 @@ Results: no results note (Tycho records no measurements).
 - **The six places an export lived became one machine and a short list of what it can't hold.** What's left in the workbench (`Run`, `File`, a carried notice) is what a pure type can't touch: the browser's handles, DuckDB's request, the bytes read out.
 
 Results: no results note (Tycho records no measurements); each part's evidence is in `docs/milestones.md`, M30.
+
+## The hardening's item 2: a press answers the ask it was made on (2026-12-13)
+
+- **The tab's note has two lives, and one rule for spending it broke the other.** With a file open, a link arriving by `hashchange` spent the open file's note, so the reload after "Not now" asked again; spending it only for its own address then let a stale note outlive a full load of another address, and a later return to the first one opened it with no press (the code review). A load spends whatever note it finds; a `hashchange` only its own.
+- **The leaving prompt's flag isn't "an export a stop can end".** It holds through a save past DuckDB, which no stop ends, so the allow's 15 s limit on a stop would have refused a visitor whose export did stop (the code review). The allow now waits on a save with no limit and on a stop within one.
+- **Node's type stripping refuses a constructor's parameter properties.** The first native test of a frame module failed to load (`ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`): a module `node --test` runs takes its fields as plain assignments.
+
+Results: no results note (Tycho records no measurements); the evidence is `remote`'s `links` and `notnow` failing on the build before the fix (Enter on a link's ask turned the switch on; "Not now" during the stop, then the switch on and the file opened from its host) and passing after in three browsers, with `switch`, `open` (and `footer` in Chromium), and `address.test.ts`'s 20 cases.

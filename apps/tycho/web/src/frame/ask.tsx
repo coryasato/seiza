@@ -10,10 +10,10 @@
  * The footer's ask (URL 20) takes the same place while an open waits on it.
  */
 
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
-import { allowRemote, dismissAsk, footerAnswer, openLinked, stopExportsAndAllow } from './core.ts';
+import { type KeyboardEvent, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { allowRemote, dismissAsk, footerAnswer, getAllowGivenUp, getAllowing, openLinked, stopExportsAndAllow, subscribeAddress } from './core.ts';
 import { usePressable } from './hold.ts';
-import { STOP_IT, useWritingViews } from './stop-ask.ts';
+import { NOT_ALLOWED_STOPPED, NOT_ALLOWED_WAIT, STOP_IT, useWritingViews } from './stop-ask.ts';
 import { Icon } from './icons.tsx';
 import type { AskState, FooterAskState } from './state.ts';
 
@@ -33,38 +33,61 @@ export function Address({ shown, host, size = 12 }: { shown: string; host: strin
 
 /** `foot`: the keys and what nothing is asked of until the press (the
  *  first screen's box, wide). `back`: where focus goes on "Not now". */
+/** ms a link's ask takes no press as it draws, as a browser's own
+ *  permission prompt holds its buttons: a key held or a click from the
+ *  page the link was on never answers it. */
+const LINK_HELD_FOR = 500;
+
 export function AskPanel({ ask, foot, back }: { ask: AskState; foot: boolean; back: () => void }) {
   const title = useId();
+  const group = useRef<HTMLDivElement>(null);
   const allow = useRef<HTMLButtonElement>(null);
+  // A link's ask (on either page) came with no press of the visitor's: the
+  // keys start on its group, never its yes, and both buttons are held a
+  // moment. A typed or pasted address keeps them on Allow: the visitor's
+  // Enter asked for it.
+  const linked = ask.kind === 'link' || ask.kind === 'open';
+  const pressable = usePressable(linked ? ask.fragment : null, true, LINK_HELD_FOR) || !linked;
   useEffect(() => {
-    allow.current?.focus({ preventScroll: true });
-  }, [ask.fragment]);
+    (linked ? group : allow).current?.focus({ preventScroll: true });
+  }, [ask.fragment, linked]);
+  // An allow waiting on an export's stop (`address.ts`): Allow is off
+  // meanwhile, "Not now" takes it back.
+  const allowing = useSyncExternalStore(subscribeAddress, getAllowing, () => null) !== null;
+  const givenUp = useSyncExternalStore(subscribeAddress, getAllowGivenUp, () => null);
   // Allow reloads the page: an export being written is asked about first,
   // where it was pressed, as a row of the bar asks (`stop-ask.ts`). A
   // link's one press on the remote page opens in place, and the app asks.
   const writing = useWritingViews().length > 0 && ask.kind !== 'open';
   const [stopAsked, setStopAsked] = useState(false);
   const asking = writing && stopAsked;
-  const notNow = () => {
-    dismissAsk(ask.kind === 'link' || ask.kind === 'open' ? ask.fragment : undefined);
+  // A pending allow given up: the question is asked again on the next press.
+  useEffect(() => {
+    if (givenUp) setStopAsked(false);
+  }, [givenUp]);
+  const letGo = () => {
+    dismissAsk(linked ? ask.fragment : undefined);
     back();
   };
+  // Escape is a no, so it's never held.
+  const notNow = () => pressable && letGo();
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
-    notNow();
+    letGo();
   };
   // A link's file is named first (URL 6); on the page in its remote state
   // its one press opens it, with no heading.
   const press = () => {
+    if (!pressable || allowing) return;
     if (ask.kind === 'open') openLinked();
     else if (!writing) allowRemote(ask.fragment);
     else if (!stopAsked) setStopAsked(true);
     else stopExportsAndAllow(ask.fragment);
   };
   return (
-    <div role="group" aria-labelledby={title} data-ask={ask.kind} onKeyDown={onKeyDown}>
+    <div ref={group} tabIndex={-1} role="group" aria-labelledby={title} data-ask={ask.kind} onKeyDown={onKeyDown} className="outline-none">
       <div className="flex flex-col gap-2 px-4 pt-3.5 pb-4 max-sm:px-3.5">
         {ask.lead && (
           <div className="flex flex-col gap-1 pb-1.5">
@@ -81,6 +104,12 @@ export function AskPanel({ ask, foot, back }: { ask: AskState; foot: boolean; ba
           </span>
         )}
         <span className="text-[13px] leading-[18px] text-pretty text-foreground-muted">{ask.detail}</span>
+        {givenUp && !asking && (
+          <span data-ask-given-up="" role="alert" className="flex items-start gap-2 pt-1 text-[12.5px] leading-[18px] text-foreground">
+            <Icon name="info" size={14} className="mt-0.5 shrink-0 text-error" />
+            {givenUp === 'stopped' ? NOT_ALLOWED_STOPPED : NOT_ALLOWED_WAIT}
+          </span>
+        )}
         {asking && (
           <span data-ask-export="" role="alert" className="flex items-start gap-2 pt-1 text-[12.5px] leading-[18px] text-foreground">
             <Icon name="info" size={14} className="mt-0.5 shrink-0 text-error" />
@@ -95,6 +124,7 @@ export function AskPanel({ ask, foot, back }: { ask: AskState; foot: boolean; ba
             ref={allow}
             type="button"
             data-ask-allow=""
+            aria-disabled={pressable && !allowing ? undefined : true}
             onClick={press}
             className="h-[34px] shrink-0 cursor-pointer rounded-[7px] bg-accent-fill px-4 text-[13.5px] font-semibold text-accent-on outline-none focus-visible:shadow-[0_0_0_2px_var(--surface),0_0_0_4px_var(--accent)] max-sm:h-11 max-sm:w-full"
           >
@@ -103,6 +133,7 @@ export function AskPanel({ ask, foot, back }: { ask: AskState; foot: boolean; ba
           <button
             type="button"
             data-ask-not-now=""
+            aria-disabled={pressable ? undefined : true}
             onClick={notNow}
             className="h-[34px] shrink-0 cursor-pointer rounded-[7px] border border-border-strong px-3 text-[13.5px] text-foreground outline-none hover:bg-surface-raised focus-visible:border-accent max-sm:h-11 max-sm:w-full"
           >
