@@ -182,6 +182,7 @@ function instrument() {
         if (g.__checkHoldRegister) {
           g.__checkHoldRegister = false;
           // Past `recovery::SLOW_OPEN_MS` (3 s) by itself.
+          // wait: fixed, past the slow open line
           await new Promise((resolve) => setTimeout(resolve, 3_500));
         }
         return registerFile.call(given, name, source);
@@ -239,6 +240,7 @@ async function command(page: Page, line: string): Promise<void> {
   }
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar closed or its answer shown)
   await page.waitForTimeout(250);
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
   await page.waitForSelector('#command-bar [role=combobox]', { state: 'detached', timeout: STEP }).catch(() => null);
@@ -257,6 +259,7 @@ async function idle(page: Page): Promise<void> {
     null,
     { timeout: TIMEOUT },
   );
+  // wait: to convert (the table drawn with the settled view)
   await page.waitForTimeout(300);
 }
 
@@ -372,6 +375,7 @@ const second = (step: string, state: string, never: string) => async (page: Page
   check('Retry is offered', await retry.isVisible(), 'the status bar');
   await retry.click();
   await waitProbe(page, "w.engine === 'ready' && w.recovery === 'running'");
+  // wait: fixed, nothing may open in this span
   await page.waitForTimeout(500);
   const up = await probe(page);
   check('Retry starts DuckDB and opens nothing', up?.state === 'idle' && up.engine === 'ready', `${up?.state}, ${up?.engine}`);
@@ -438,6 +442,7 @@ async function twoViews(page: Page, sort?: string): Promise<void> {
 
 const showView = async (page: Page, at: number) => {
   await page.locator('section[aria-label=Views] li').nth(at).locator('button').first().click();
+  // wait: to convert (the view shown: current in __tychoViews)
   await page.waitForTimeout(150);
 };
 
@@ -499,6 +504,7 @@ async function slow(page: Page, check: Check): Promise<void> {
   await idle(page);
   await stopWorker(page);
   await waitProbe(page, "w.recovery === 'stopped'", STEP);
+  // wait: to convert (the offer's haze drawn)
   await page.waitForTimeout(300);
   const offer = await haze(page);
   check('the page asks, as an alert, with the estimate', offer?.kind === 'asked' && offer.role === 'alert' && /^DuckDB stopped It stopped\. Reading asteroids\.csv again takes about \d+ s, as it did the first time\. Your view and the log are kept\. Read it again Close the file$/.test(offer.text), JSON.stringify(offer));
@@ -712,6 +718,7 @@ async function typing(page: Page, check: Check): Promise<void> {
   await page.evaluate(() => document.querySelectorAll<HTMLElement>('section[aria-label=Views] li')[1]?.querySelector<HTMLElement>('button')?.click());
   const rested = await page.waitForSelector('[data-task-haze=rest]', { timeout: STEP }).then(() => true).catch(() => false);
   check('the rebuild is refused while the bar is open', rested, JSON.stringify(await haze(page)));
+  // wait: fixed, a focus move would land in this span
   await page.waitForTimeout(200);
   await page.keyboard.type('me');
   const kept = await page.evaluate(() => {

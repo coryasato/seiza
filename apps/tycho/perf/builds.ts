@@ -161,6 +161,7 @@ async function open(page: Page): Promise<string> {
   await chooser.setFiles(file);
   await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(file), { timeout: TIMEOUT });
   await idle(page);
+  // wait: to convert (the read_parquet SQL in __tychoSql)
   await page.waitForTimeout(1500);
   const sent = await page.evaluate(() => (globalThis as CheckGlobal).__tychoSql!);
   const name = sent.map((sql) => /read_parquet\(('(?:[^']|'')+')/.exec(sql)?.[1]).find(Boolean);
@@ -178,6 +179,7 @@ async function command(page: Page, line: string): Promise<void> {
   }
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar closed or its answer shown)
   await page.waitForTimeout(200);
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
 }
@@ -198,6 +200,7 @@ const timed = (page: Page, sql: string, cancelMs: number | null) =>
         (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error)),
       );
       if (cancelMs === 0) bridge.cancel(id as number);
+      // wait: fixed, the cancel sent cancelMs into the query
       else if (cancelMs !== null) setTimeout(() => bridge.cancel(id as number), cancelMs as number);
       return answer.then((outcome) => ({ outcome, ms: performance.now() - start }));
     },
@@ -205,6 +208,7 @@ const timed = (page: Page, sql: string, cancelMs: number | null) =>
   );
 
 /** `base` dropped `ms` from now, timed. */
+// wait: fixed, the drop sent ms into the build
 const dropBaseIn = (page: Page, ms: number) => page.waitForTimeout(ms).then(() => timed(page, 'DROP TABLE IF EXISTS tycho_view.base', null));
 
 /** Reads `base`'s pages on connections of their own, one every 100 ms,
@@ -223,6 +227,7 @@ const startReader = (page: Page) =>
           () => state.reads++,
           (error: unknown) => state.failed.push(String((error as Error)?.message ?? error).slice(0, 80)),
         );
+        // wait: fixed, the reader's pace, a read every 100 ms
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     })();
@@ -326,6 +331,7 @@ async function readerJoin(page: Page, which: Case, source: string, check: Check)
         } catch (error) {
           state.failed.push(String((error as Error)?.message ?? error).slice(0, 80));
         }
+        // wait: fixed, the reader's pace between slices
         await new Promise((resolve) => setTimeout(resolve, 30));
       }
     })();
@@ -339,6 +345,7 @@ async function readerJoin(page: Page, which: Case, source: string, check: Check)
     void (async () => {
       while (g.__polling!.on) {
         await g.__tychoBridge!.query("SELECT sum(memory_usage_bytes) FROM duckdb_memory() WHERE tag <> 'EXTERNAL_FILE_CACHE'", id++).catch(() => {});
+        // wait: fixed, the 250 ms memory poll's pace
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
     })();
@@ -363,10 +370,12 @@ async function readerJoin(page: Page, which: Case, source: string, check: Check)
         ),
       [source, 980_000 + n] as const,
     );
+    // wait: fixed, the background read's first slice takes the index's lock
     await page.waitForTimeout(50);
     const copy = `CREATE TABLE tycho_view.after AS SELECT * FROM (${kept(source)}) ORDER BY "neo" ${n % 2 ? 'DESC' : 'ASC'} NULLS LAST, __seiza_row`;
     const built = await Promise.race([
       timed(page, copy, null),
+      // wait: deadline
       new Promise<{ outcome: string; ms: number }>((done) => setTimeout(() => done({ outcome: 'no answer', ms: 60_000 }), 60_000)),
     ]);
     if (built.outcome === 'no answer') {

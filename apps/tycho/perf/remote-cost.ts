@@ -421,6 +421,7 @@ async function command(page: Page, line: string): Promise<void> {
   }
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the command's reply)
   await page.waitForTimeout(250);
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
   await page.waitForSelector('#command-bar [role=combobox]', { state: 'detached', timeout: STEP }).catch(() => null);
@@ -492,6 +493,7 @@ async function opened(net: string, which: string, run: (page: Page, target: Targ
     }
     // The log's panel, for each command's reply.
     await page.click('header [data-action=log]').catch(() => null);
+    // wait: to convert (the log's panel open)
     await page.waitForTimeout(300);
     await run(page, target);
   } catch (error) {
@@ -528,6 +530,7 @@ async function fling(page: Page, target: Target): Promise<void> {
       const end = Date.now() + 3000;
       while (Date.now() < end) {
         await page.mouse.wheel(0, wheel);
+        // wait: fixed, the wheel's pace, a tick a frame
         await page.waitForTimeout(16);
       }
       last = Date.now();
@@ -551,7 +554,9 @@ async function fling(page: Page, target: Target): Promise<void> {
       const reach = (l.bottom - l.top - 60) * 0.9;
       for (let at = 1; at <= 90; at++) {
         await page.mouse.move(grab.x, grab.y + (reach * at) / 90);
+        // wait: fixed, the drag's pace, a step a frame
         await page.waitForTimeout(33);
+        // wait: fixed, the drag's pause the run asks for
         if (dragPause && (at === 30 || at === 60)) await page.waitForTimeout(dragPause);
       }
       await page.mouse.up();
@@ -572,6 +577,7 @@ async function selectColumn(page: Page, name: string): Promise<void> {
     await page.mouse.move(where.x, where.y);
     await frames(page);
     await page.mouse.click(where.x, where.y);
+    // wait: fixed, past the double press's window before a retry
     await page.waitForTimeout(450);
     if ((await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable?.selection?.kind)) === 'columns') return;
   }
@@ -656,6 +662,7 @@ async function profiled(page: Page, column: string): Promise<void> {
   };
   await step(page, 'features', `profile ${column}`, profile, () => note);
   await page.evaluate(() => (globalThis as CheckGlobal).__tychoProfileAsk!([]));
+  // wait: to convert (the profile cleared)
   await page.waitForTimeout(600);
   await step(page, 'features', `profile ${column}, again`, profile, () => note);
 }
@@ -680,6 +687,7 @@ const STOPS: Record<string, (page: Page, target: Target) => Promise<void>> = {
       async () => {
         await command(page, `group ${target.few} count median(${target.number})`);
         await page.waitForSelector('[data-task-haze] [data-task-stop]', { timeout: STEP });
+        // wait: fixed, the Stop pressed this far into the work
         await page.waitForTimeout(stopAfter);
         pressed = Date.now();
         await page.click('[data-task-haze] [data-task-stop]', { timeout: 2000 });
@@ -698,6 +706,7 @@ const STOPS: Record<string, (page: Page, target: Target) => Promise<void>> = {
       async () => {
         await command(page, `sort ${target.number} desc`);
         await page.waitForSelector('[data-tasks]', { timeout: STEP });
+        // wait: fixed, the Stop pressed this far into the work
         await page.waitForTimeout(stopAfter);
         await page.click('[data-tasks]');
         pressed = Date.now();
@@ -719,6 +728,7 @@ const STOPS: Record<string, (page: Page, target: Target) => Promise<void>> = {
       'find, a jump while it reads',
       async () => {
         await command(page, target.find);
+        // wait: fixed, the jump pressed this far into the read
         await page.waitForTimeout(stopAfter);
         pressed = Date.now();
         await command(page, `jump ${Math.floor(target.rows / 2)}`);
@@ -737,6 +747,7 @@ const STOPS: Record<string, (page: Page, target: Target) => Promise<void>> = {
       'find, cleared while it reads',
       async () => {
         await command(page, target.find);
+        // wait: fixed, the clear pressed this far into the read
         await page.waitForTimeout(stopAfter);
         pressed = Date.now();
         await command(page, 'clear all');

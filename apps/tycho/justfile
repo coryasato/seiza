@@ -153,6 +153,27 @@ check: lint build
 home-paths: build
     node {{root}}/shared-web/perf/home-paths.ts {{web}}/dist/assets/tycho_bg-*.wasm --control tycho
 
+# The machines' model tests run long, by hand when the machine is idle: the
+# rows' machine's, the remote reads' ledger's, and the export's, `count` seeds
+# each (an ordinary `cargo test` runs 3,000), niced. With no `first`, the
+# first seed is the day's (days since 1970 × count + 1), so each day's run
+# tries seeds no earlier day did; the seeds are printed first, and a failing
+# sequence is shortened and printed as a test to paste (each model's header).
+models count="100000" first="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{root}}
+    first="{{first}}"
+    if [ -z "$first" ]; then first=$(( $(date +%s) / 86400 * {{count}} + 1 )); fi
+    echo "seeds $first to $(( first + {{count}} - 1 )), each model"
+    for model in rows consent export; do
+      name=$(echo "$model" | tr a-z A-Z)
+      path="$model::model"; [ "$model" = export ] && path="export::machine::model"
+      echo "== $path"
+      env "${name}_MODEL_SEED=$first" "${name}_MODEL_COUNT={{count}}" \
+        nice -n 10 cargo test -q -p tycho --lib "$path::random_sequences_hold_what_must_always_hold" -- --exact
+    done
+
 # The dependencies' check's control: a floating version, a foreign source, a
 # lockfile out of step, a `*` crate, a crate missing from Cargo.lock, and an
 # advisory in each ecosystem, each planted in a temp directory (listed at the
@@ -160,13 +181,20 @@ home-paths: build
 deps-control:
     node {{root}}/shared-web/scripts/deps.ts --control
 
+# The wait lint's control: an untagged wait and a `fixed` with no reason,
+# planted in a temp directory (listed at the end), each refused, and a
+# tagged one passed, or it fails.
+waits-control:
+    node {{app_dir}}/perf/wait-rules.ts --control
+
 # The dependencies pinned (offline: every package.json exact, every lockfile
 # from the registry and in step, cargo deny's bans and sources over
-# Cargo.lock: shared-web/scripts/deps.ts), fmt, clippy (wasm target and native host; Tycho, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the DuckDB engine's lanes' tests, the page's address module's tests, plus no milestone references outside the history files (check-terms), the page's rules (web/scripts/page-rules.ts), and each CLAUDE.md's and rule's word count, a report that never fails.
+# Cargo.lock: shared-web/scripts/deps.ts), fmt, clippy (wasm target and native host; Tycho, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the DuckDB engine's lanes' tests, the page's address module's tests, plus no milestone references outside the history files (check-terms), the page's rules (web/scripts/page-rules.ts), every timer in perf/ tagged with what it waits for (perf/wait-rules.ts), and each CLAUDE.md's and rule's word count, a report that never fails.
 lint:
     node {{root}}/shared-web/scripts/deps.ts pins
     cd {{root}} && node shared-web/scripts/check-terms.ts
     node {{web}}/scripts/page-rules.ts
+    node {{app_dir}}/perf/wait-rules.ts
     cd {{root}} && node shared-web/scripts/word-counts.ts CLAUDE.md apps/tycho .claude/rules/tycho
     cargo fmt --all --check
     cargo clippy -p tycho -p seiza -p seiza-duckdb -p seiza-tall-table --target wasm32-unknown-unknown -- -D warnings

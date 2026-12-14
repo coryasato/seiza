@@ -401,7 +401,7 @@ function instrument(): void {
         const holding = g as unknown as { __checkHoldCopy?: boolean };
         if (holding.__checkHoldCopy && /^COPY /.test(text)) {
           const wait = async () => {
-            while (holding.__checkHoldCopy) await new Promise((resolve) => setTimeout(resolve, 50));
+            while (holding.__checkHoldCopy) await new Promise((resolve) => setTimeout(resolve, 50)); // wait: poll
           };
           return answer.then(
             async (value: unknown) => (await wait(), value),
@@ -451,7 +451,7 @@ async function until<T>(what: string, get: () => Promise<T>, test: (value: T) =>
     const value = await get();
     if (test(value)) return value;
     if (Date.now() > end) throw new Error(`timed out: ${what}; at ${JSON.stringify(value)?.slice(0, 300)}`);
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 150)); // wait: poll
   }
 }
 const wbUntil = (page: Page, what: string, test: (w: W) => boolean, timeout = TIMEOUT) => until(what, () => workbench(page), (w) => !!w && test(w), timeout) as Promise<W>;
@@ -517,7 +517,7 @@ async function command(page: Page, line: string): Promise<void> {
   }
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(300); // wait: to convert (the command bar closed)
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
 }
 
@@ -534,7 +534,7 @@ async function openRemote(page: Page, file: string): Promise<W> {
   await hydrated(page);
   await typeFirst(page, address(file));
   const w = await opened(page, file);
-  await page.waitForTimeout(800);
+  await page.waitForTimeout(800); // wait: to convert (the table's pending at 0, idle)
   return w;
 }
 
@@ -576,7 +576,7 @@ async function selectColumn(page: Page, name: string): Promise<void> {
     await page.mouse.move(where.x, where.y);
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await page.mouse.click(where.x, where.y);
-    await page.waitForTimeout(450);
+    await page.waitForTimeout(450); // wait: to convert (the selection probe's kind)
     const selected = await page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable?.selection as { kind?: string } | null);
     if (selected?.kind === 'columns') return;
   }
@@ -596,7 +596,7 @@ async function openProfile(page: Page, name: string): Promise<void> {
 /** Nothing fetched from the host for `ms`. */
 async function quiet(ms: number): Promise<number> {
   const before = asked.length;
-  await new Promise((r) => setTimeout(r, ms));
+  await new Promise((r) => setTimeout(r, ms)); // wait: fixed, nothing may be fetched in this span
   return asked.length - before;
 }
 
@@ -716,7 +716,7 @@ const readsRows = (q: Sent) => q.reads && !q.sql.includes('file_row_number') && 
 /** Bytes the host served for `ms`. */
 async function servedIn(ms: number): Promise<number> {
   const from = bytesAsked();
-  await new Promise((r) => setTimeout(r, ms));
+  await new Promise((r) => setTimeout(r, ms)); // wait: fixed, bytes counted over this span
   return bytesAsked() - from;
 }
 
@@ -743,7 +743,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.goto(page0.href);
       await firstFrame(page);
       await hydrated(page);
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(500); // wait: to convert (the first screen ready)
       const before = asked.length;
       await typeFirst(page, address('x3.parquet'));
       await page.waitForSelector('[data-ask=typed]', { timeout: 10_000 });
@@ -761,7 +761,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       say('Allow: reloaded remote at /, the address after the #', after.remote && after.path === '/' && after.hash === `#${address('x3.parquet')}`, after);
       await page.waitForFunction(() => document.documentElement.hasAttribute('data-file'), null, { timeout: TIMEOUT });
       say('Allow: the file opens', true);
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (the globe visible)
       say('the globe shown', await page.locator('[data-globe]').isVisible());
       await page.locator('[data-globe]').click();
       await page.waitForSelector('[data-globe-menu]', { timeout: 5000 });
@@ -777,7 +777,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await Promise.all([page.waitForURL(() => true, { waitUntil: 'load', timeout: TIMEOUT }), page.locator('[data-turn-off]').click()]);
       await firstFrame(page);
       await hydrated(page);
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(1000); // wait: to convert (the strict page's state after the reload)
       const off = await page.evaluate(() => ({ remote: document.documentElement.hasAttribute('data-remote'), hash: location.hash, ask: !!document.querySelector('[data-ask]'), file: document.documentElement.hasAttribute('data-file') }));
       say('"Turn off" with a file open: strict, its first screen, no ask', !off.remote && off.hash === '' && !off.ask && !off.file, off);
       const words = await whereFrom(page);
@@ -785,7 +785,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       // The ask over a file the visitor opened: the sample.
       await page.locator('#first [data-action=sample]').click();
       await page.waitForFunction(() => document.documentElement.hasAttribute('data-file'), null, { timeout: TIMEOUT });
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (the sample's first rows)
       const asking = asked.length;
       await command(page, address('x3.parquet'));
       await page.waitForSelector('#remote-ask [data-ask=over]', { timeout: 10_000 }).catch(() => null);
@@ -795,7 +795,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await Promise.all([page.waitForURL((u) => u.hash.length > 1, { timeout: TIMEOUT }), page.locator('[data-ask-allow]').click()]);
       await firstFrame(page);
       await page.waitForFunction(() => document.documentElement.hasAttribute('data-file'), null, { timeout: TIMEOUT });
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (the open said in the live region)
       // The live region names the file shown (the header doesn't at a phone).
       const name = await until('the open said', () => text(page, '[data-opening]'), (t) => !!t?.startsWith('x3.parquet is open'), 15_000).catch(() => text(page, '[data-opening]'));
       say('Allow: the reload closed the sample, the address opened', !!name?.startsWith('x3.parquet is open'), name);
@@ -860,7 +860,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await turnOn(page);
       await locked(page);
       await hydrated(page);
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(500); // wait: fixed, nothing may be said or asked in this span
       say('no file: the status bar says nothing', size.width < 640 || (await whereFrom(page)) === null, await whereFrom(page));
       say('nothing asked of the host before the press', asked.length === 0);
       const length = await page.evaluate(() => history.length);
@@ -869,7 +869,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       say('the live region: "Opening x3.parquet from <host>"', opening === `Opening x3.parquet from ${HOST}` || !!opening?.startsWith('x3.parquet is open'), opening);
       const w = await opened(page, 'x3.parquet');
       await page.waitForFunction(() => (globalThis as unknown as CheckGlobal).__tychoTable?.pending === 0, null, { timeout: TIMEOUT });
-      await page.waitForTimeout(1200);
+      await page.waitForTimeout(1200); // wait: to convert (the live region's open words)
       const said = await text(page, '[data-opening]');
       say('the live region: open, its facts', !!said?.startsWith('x3.parquet is open. Parquet'), said);
       say('its rows', (w.rows ?? 0) > 1_000_000, w.rows);
@@ -906,18 +906,18 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.reload();
       await opened(page, 'x3.parquet');
       say("the tab's reload opens at once", asked.length > beforeReload);
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (the reopened file's first rows)
       // A second address from the bar replaces it.
       await command(page, address('gcat.parquet'));
       await opened(page, 'gcat.parquet');
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (one remote file held)
       say('a second address replaces the first, one remote file held', (await heldRemote(page)) === 1, await heldRemote(page));
       say('…still no history entry', (await page.evaluate(() => history.length)) === length);
       const credit = await page.evaluate(() => document.body.innerText.includes('planet4589'));
       say("gcat from a URL: no credit shown", !credit);
       // The sample after it: no remote file held.
       await command(page, 'open sample');
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(300); // wait: to convert (the sample open, or the workbench unchanged)
       if ((await workbench(page))?.name !== 'gcat.parquet' || (await heldRemote(page)) > 0) {
         await go(page, BENCH);
         await hydrated(page);
@@ -926,7 +926,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await locked(page);
       await dropFile(page, FILES['gcat.parquet']!);
       await wbUntil(page, 'the dropped file open', (w) => w.state === 'open' && (w.name === 'gcat.parquet') && w.rows !== null);
-      await page.waitForTimeout(1200);
+      await page.waitForTimeout(1200); // wait: to convert (no remote file held, the status bar's words)
       say('a dropped file: no remote file held', (await heldRemote(page)) === 0, await heldRemote(page));
       if (size.width >= 640) say('a dropped file in the remote state: "Stays in this tab"', (await whereFrom(page)) === 'Stays in this tab', await whereFrom(page));
       say("a dropped file's metadata credit: shown none", !(await page.evaluate(() => document.body.innerText.includes('planet4589'))));
@@ -947,12 +947,12 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.keyboard.press('Enter');
       await page.keyboard.press('Enter');
       await page.locator('[data-ask-allow]').click({ timeout: 300 }).catch(() => {});
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, nothing may answer the ask in this span
       const held = await page.evaluate(() => ({ remote: document.documentElement.hasAttribute('data-remote'), ask: !!document.querySelector('[data-ask=link]'), group: document.activeElement?.matches('[data-ask=link]') ?? false }));
       say("a link's ask: Enter and a click as it draws answer nothing", !held.remote && held.ask, held);
       say("…focus on its group, not on Allow", held.group, held);
       await page.keyboard.press('Enter');
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(500); // wait: fixed, nothing may answer the ask in this span
       say('…and Enter there answers nothing', !(await page.evaluate(() => document.documentElement.hasAttribute('data-remote'))) && !!(await page.$('[data-ask=link]')));
       say('a link onto the strict page: the ask', (await text(page, '[data-ask=link]'))?.includes('x3.parquet') ?? false, await text(page, '[data-ask=link]'));
       say('…nothing asked of the host', asked.length === 0);
@@ -962,7 +962,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await tab.goto(`${BENCH}#${address('x3.parquet')}`);
       await firstFrame(tab);
       await tab.waitForSelector('[data-ask=open]', { timeout: TIMEOUT });
-      await tab.waitForTimeout(1000);
+      await tab.waitForTimeout(1000); // wait: fixed, nothing may be asked of the host in this span
       say('a link onto the remote page: one press', true);
       say('…nothing asked of the host before it', asked.length === 0, { asked: asked.length });
       await tab.locator('[data-ask-allow]').click();
@@ -981,7 +981,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await hydrated(page);
       await dropFile(page, FILES['x3.parquet']!);
       await opened(page, 'asteroids-x3.parquet');
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (the file's first rows)
       // An export whose `COPY` isn't answered, its stop neither, while held.
       await page.evaluate(() => ((globalThis as unknown as { __checkHoldCopy: boolean }).__checkHoldCopy = true));
       await command(page, 'export csv');
@@ -993,16 +993,16 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.waitForSelector('#remote-ask [data-ask-export]', { timeout: 5000 });
       say('Allow with an export writing: "Stop it?" first', true);
       await page.locator('#remote-ask [data-ask-allow]').click();
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(300); // wait: to convert (Allow's aria-disabled)
       say('…its stop waiting: Allow off', (await page.getAttribute('#remote-ask [data-ask-allow]', 'aria-disabled').catch(() => null)) === 'true');
       await page.locator('#remote-ask [data-ask-not-now]').click();
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(300); // wait: to convert (the ask gone)
       // The stop still out: the export stopping, nothing left to stop. Allow
       // waits on it, asking nothing and posting nothing.
       await command(page, address('x3.parquet'));
       await page.waitForSelector('#remote-ask [data-ask=over]', { timeout: 10_000 });
       await page.locator('#remote-ask [data-ask-allow]').click();
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(500); // wait: fixed, nothing may be posted in this span
       const stopping = await page.evaluate(() => ({
         remote: document.documentElement.hasAttribute('data-remote'),
         off: document.querySelector('#remote-ask [data-ask-allow]')?.getAttribute('aria-disabled') ?? null,
@@ -1012,10 +1012,10 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       // Reloaded into the remote state: nothing after this is the ask's.
       if (stopping.remote) return;
       await page.locator('#remote-ask [data-ask-not-now]').click();
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(300); // wait: to convert (the ask gone)
       await page.evaluate(() => ((globalThis as unknown as { __checkHoldCopy: boolean }).__checkHoldCopy = false));
       await until('the export stopped', () => tasksOf(page), (t) => !t.some((x) => x.kind === 'export'), 30_000);
-      await page.waitForTimeout(3000);
+      await page.waitForTimeout(3000); // wait: fixed, nothing may be allowed after the stop ends
       const after = await page.evaluate(() => ({ remote: document.documentElement.hasAttribute('data-remote'), hash: location.hash, file: document.documentElement.hasAttribute('data-file') }));
       say('"Not now" during the stop: nothing allowed once it ends, the file still open', !after.remote && after.hash === '' && after.file, after);
       say('…nothing asked of the host', asked.length === before, { asked: asked.length - before });
@@ -1073,7 +1073,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         await typeFirst(page, address('gcat.parquet', kind));
         await wbUntil(page, `${kind}: the open starts`, (w) => w.state === 'opening', 5_000).catch(() => null);
         await wbUntil(page, `${kind}: the open ends`, (w) => w.state !== 'opening', 30_000).catch(() => null);
-        await page.waitForTimeout(600);
+        await page.waitForTimeout(600); // wait: to convert (the first screen's words)
         const w = await workbench(page);
         const said = await firstScreen(page);
         say(`${kind}: said on the first screen`, w?.state !== 'open' && words.test(said), said.slice(0, 300));
@@ -1112,7 +1112,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       say(`its end at 20 s (${took.toFixed(1)} s) in its words`, took > 19 && took < 24 && said.includes(`${HOST} didn't answer in 20 s`), said.slice(0, 200));
       say('…nothing registered', (await heldRemote(page)) === 0);
       await typeFirst(page, address('gcat.parquet', 'stall'));
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: to convert (the stalled open under way)
       await typeFirst(page, address('gcat.parquet'));
       await opened(page, 'gcat.parquet', 30_000);
       say('one replaced by another address: it opens, one remote file held', (await heldRemote(page)) === 1, await heldRemote(page));
@@ -1154,7 +1154,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await hydrated(page);
       await typeFirst(page, address('footer.parquet'));
       await page.waitForSelector('[data-footer-ask]', { timeout: 30_000 });
-      await page.waitForTimeout(25_000);
+      await page.waitForTimeout(25_000); // wait: fixed, the ask held past the open's 20 s deadline
       await pressWhenPressable(page, '[data-footer-allow]');
       const w = await wbUntil(page, 'the footer read', (w) => w.state !== 'opening', 5 * TIMEOUT);
       say("a footer's ask answered after 25 s: the clock stopped meanwhile, the file opens", w.state === 'open' && w.name === 'footer.parquet', { state: w.state, said: (await firstScreen(page)).slice(0, 200) });
@@ -1181,7 +1181,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       say('the host stopped: said, with "Try now"', new RegExp(`^${HOST.replace('.', '\\.')} stopped answering\\. The rows already read stay; Tycho tries again in \\d+ s\\.$`).test(w.notice!) && (await text(page, '[data-notice-button]')) === 'Try now', w.notice);
       const before = asked.length;
       await page.locator('[data-try-now]').click();
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: to convert (a request heard at the host)
       say('"Try now" asks at once', asked.length > before);
       mode = 'up';
       w = await wbUntil(page, 'cleared by itself', (w) => w.notice === null, 90_000);
@@ -1244,7 +1244,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
           const said = await firstScreen(page);
           say('stopped, changed: closed in its words, offered', w.recovery === 'closed' && said.includes('DuckDB stopped, and x3.parquet has changed since it was opened') && (await page.locator('[data-action=open-now]').count()) === 1, said.slice(0, 200));
         } else {
-          await page.waitForTimeout(1000);
+          await page.waitForTimeout(1000); // wait: to convert (the recovery's notice published)
           w = (await workbench(page))!;
           say(`stopped, ${next === 'up' ? 'unchanged' : 'no date'}: back`, w.state === 'open' && w.recovery === 'running', w);
           say(`…${next === 'nodate' ? 'no date said' : 'nothing said of a date'}`, /gives no date/.test(w.notice ?? '') === (next === 'nodate'), w.notice);
@@ -1267,7 +1267,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         await bound.settled(page);
         bound.begin(what, null);
         await command(page, line);
-        await page.waitForTimeout(500);
+        await page.waitForTimeout(500); // wait: fixed, no ask may draw in this span
         const asking = await page.locator('[data-fetch]').count();
         const ran = await until(what, done, (v) => v, 30_000).then(() => true).catch(() => false);
         say(`${what}: runs with nothing asked`, asking === 0 && ran && !/reads|Find reads/.test((await notice(page)) ?? ''), { notice: await notice(page), shown: await page.evaluate(() => JSON.stringify({ t: (globalThis as unknown as CheckGlobal).__tychoTable, v: (globalThis as unknown as CheckGlobal).__tychoViews })).then((t) => t.slice(0, 600)) });
@@ -1299,7 +1299,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         const s = await shown();
         return s.idle && !!s.view?.pivot && (s.table?.rows ?? 0) > 0;
       });
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, no ask may draw in this span
       say('…its totals asking nothing', (await page.locator('[data-fetch]').count()) === 0);
       await command(page, 'clear all');
       await bound.settled(page);
@@ -1309,7 +1309,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await bound.settled(page);
       bound.begin('find, a profile, a summary, and an export', null);
       await command(page, 'find sputnik');
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: to convert (find's bar and its count)
       say('find: runs', !/Find reads/.test((await notice(page)) ?? '') && (await page.locator('#find').count()) > 0, await notice(page));
       await page.keyboard.press('Escape');
       await openProfile(page, 'mass_kg');
@@ -1318,7 +1318,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       say("a profile: to exact, nothing asked", fetchAsk === 0 && (await page.locator('#columns [data-profile="mass_kg"][data-stage=exact]').count()) === 1);
       await page.click('header [data-action=columns]');
       await selectColumn(page, 'satcat_no');
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: to convert (the Sum figure, waited on next)
       const sum = await page.waitForSelector('[data-readout] [data-figure=Sum]', { timeout: 15_000 }).then((e) => e.innerText()).catch(() => null);
       say("a whole column's summary: nothing asked", (await page.locator('[data-readout-ask]').count()) === 0 && !!sum, sum);
       // An export, downloaded.
@@ -1361,7 +1361,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         // read would be tens of megabytes.
         const from = bytesAsked();
         const firstAsked = asked.length;
-        await page.waitForTimeout(1500);
+        await page.waitForTimeout(1500); // wait: fixed, nothing may be fetched in this span
         const nothing = bytesAsked() - from < 1e6 ? 0 : bytesAsked() - from;
         if (nothing) {
           console.log(`     ${what}: asked meanwhile ${JSON.stringify(asked.slice(firstAsked).map((a) => [a.at - Date.now(), a.method, a.range, a.bytes]))}`);
@@ -1379,14 +1379,14 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       };
       const dismiss = async () => {
         await page.locator('[data-notice] button[aria-label=Dismiss]').click();
-        await page.waitForTimeout(500);
+        await page.waitForTimeout(500); // wait: to convert (the notice gone)
       };
       // A small column whole is past the line on x27's 1,378 row groups:
       // at least 32 KiB a chunk read alone (`crate/src/fetch.rs`), about
       // 49 MB, as measured. Under the line is `small`'s.
       await fetchAsk('a filter on a small column', 'filter class = MBA', /^This filter reads class whole: about 4\d MB/);
       await dismiss();
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (the host quiet, idle)
       // Past it: the ask, the press, the task's line, its end.
       await fetchAsk('a filter past the line', 'filter e > 0.5', new RegExp(`^This filter reads e whole: about \\d+ MB from ${HOST.replace('.', '\\.')}\\.$`));
       say('…its button', /^Read about \d+ MB$/.test((await text(page, '[data-fetch]')) ?? ''), await text(page, '[data-fetch]'));
@@ -1400,7 +1400,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       say('…then built, the column fetched', bytesAsked() - bytes > 20e6, { fetched: bytesAsked() - bytes });
       bound.begin('a filter past the line: its first screen', null);
       await command(page, 'clear filters');
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (the filters cleared, idle)
       // Stop mid-read.
       await fetchAsk('a filter on full_name', 'filter full_name contains ceres', /^This filter reads full_name whole/);
       const base = bytesAsked();
@@ -1410,21 +1410,21 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await until('a fetch under way', async () => bytesAsked() - base, (n) => n > 2e6, 15_000).catch(() => null);
       await page.locator('#tasks [data-task-stop]').first().click();
       await until('stopped', () => idle(page), (v) => v, 30_000);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: to convert (no query reading)
       const after = bytesAsked();
-      await page.waitForTimeout(3000);
+      await page.waitForTimeout(3000); // wait: fixed, nothing may be fetched in this span
       say('Stop mid-read: nothing fetched after it', bytesAsked() - after < 1e6, { after: bytesAsked() - after });
       // A grouping, a pivot, and an export asked; × drops each.
       await fetchAsk('a grouping past the line', 'group class avg(e)', /^This grouping reads class and e whole: about \d+ MB/);
       await dismiss();
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (the host quiet, idle)
       await fetchAsk('a pivot past the line', 'group class across neo avg(e)', /^This pivot reads class, neo, and e whole: about \d+ MB/);
       await dismiss();
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (the host quiet, idle)
       // Its values read and its build each count: two small columns twice.
       await fetchAsk('a pivot of small columns', 'group class across neo count', /^This pivot reads class and neo whole: about \d+ MB/);
       await dismiss();
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (the host quiet, idle)
       await reopen('x27.parquet');
       await fetchAsk('an export', 'export parquet', /^This export reads 18 columns whole: about \d+ MB/);
       await dismiss();
@@ -1432,7 +1432,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await fetchAsk('a grouping with a median', 'group class median(e)', /^This grouping reads class and e whole: about \d+ MB/);
       await pressFetch('a grouping with a median');
       await until('the grouping built', () => idle(page), (v) => v, 5 * TIMEOUT);
-      await page.waitForTimeout(2000);
+      await page.waitForTimeout(2000); // wait: fixed, no ask may draw in this span
       say('…its totals ask nothing after the press', (await page.locator('[data-fetch]').count()) === 0, await notice(page));
       await reopen('x27.parquet');
       await page.keyboard.press(`${MOD}+K`);
@@ -1444,7 +1444,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const seen = sorted ?? `${await page.locator('#command-bar').innerText().catch(() => '(closed)')} | ${(await notice(page)) ?? ''}`;
       say('the sort refused in its words', !!sorted, seen.slice(0, 400));
       await page.keyboard.press('Escape');
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(400); // wait: to convert (the command bar closed)
       // Find from the bar is refused in the bar's own line, and from the
       // toolbar in the notice.
       await page.keyboard.press(`${MOD}+K`);
@@ -1454,7 +1454,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const inBar = await until('find refused in the bar', () => page.locator('#command-bar').innerText(), (t) => t.includes('Find reads every column of every row'), 10_000).catch(() => page.locator('#command-bar').innerText());
       say("find from the bar: refused in its line", /Find reads every column of every row, (about )?[\d.]+ [MG]B from/.test(inBar) && inBar.includes(`from ${HOST}, and can't be stopped once it starts`), inBar.slice(0, 300));
       await page.keyboard.press('Escape');
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(400); // wait: to convert (the command bar closed)
       await page.locator('#toolbar [data-tool=find]').click();
       await page.locator('#find input').fill('ceres');
       await page.locator('#find input').press('Enter');
@@ -1472,7 +1472,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.click('header [data-action=columns]');
       // The readout's ask, and its press: e brought into view first.
       await command(page, 'hide full_name, pdes, name, neo, pha, H, diameter, albedo');
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(800); // wait: to convert (the columns hidden in the layout)
       await selectColumn(page, 'e');
       const readout = await page.waitForSelector('[data-readout-ask]', { timeout: 15_000 }).then((e) => e.innerText()).catch(() => null);
       say("the readout's ask for a whole column", !!readout, readout);
@@ -1504,7 +1504,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await command(page, 'sort e asc');
       // The sort reads the whole file, past the line: asked first.
       const sortAsk = await page.waitForSelector('[data-fetch]', { timeout: 15_000 }).then(() => true, () => false);
-      await page.waitForTimeout(2000);
+      await page.waitForTimeout(2000); // wait: fixed, nothing may be searched in this span
       const whileAsked = await sentSince(beforeSort);
       say('…a sort asked, not pressed: still refused, nothing searched', sortAsk && whileAsked.length === 0 && (await tableTerm()) === null, { sortAsk, searched: whileAsked.map((q) => q.slice(0, 120)), term: await tableTerm() });
       await pressFetch('a sort of x3');
@@ -1528,7 +1528,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const kept = await page.locator('#find input').inputValue().catch(() => null);
       const refusedNow = await until('find refused at the sort cleared', () => notice(page), refusal, 15_000).catch(() => notice(page));
       await page.locator('#find input').press('Enter');
-      await page.waitForTimeout(3000);
+      await page.waitForTimeout(3000); // wait: fixed, nothing may be searched in this span
       const searched = await sentSince(sentFrom);
       const highlighted = await tableTerm();
       say('…the sort cleared: refused in the notice, nothing searched', refusal(refusedNow) && searched.length === 0 && highlighted === null && kept === 'ceres', { kept, notice: refusedNow, searched: searched.map((q) => q.slice(0, 120)), highlighted });
@@ -1551,7 +1551,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         const said = await allowFilter(page, bound, line, column);
         // Its first screen, and what follows with nothing pressed: before the
         // cancel and the ask, `e > 0.95` fetched 1.34 GB in 22 s after its build.
-        await page.waitForTimeout(20_000);
+        await page.waitForTimeout(20_000); // wait: fixed, what follows with nothing pressed over 20 s
         const ask = await rowsAskText(page);
         const table = await page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable ?? null);
         console.log(`     ${line}: asked ${mb(said)}; its first screen ${ask ? `asks in the table: "${ask}"` : `read, ${table?.rows} rows`}`);
@@ -1582,12 +1582,12 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
         for (let i = 0; i < times; i++) {
           await page.mouse.wheel(0, dy);
-          await page.waitForTimeout(gap);
+          await page.waitForTimeout(gap); // wait: fixed, the wheel's pace between steps
         }
       };
       await allowFilter(page, bound, 'filter e > 0.95', 'e');
       const first = await until('the ask in the table', () => rowsAskText(page), (t) => !!t, 60_000).catch(() => null);
-      await page.waitForTimeout(3000);
+      await page.waitForTimeout(3000); // wait: to convert (the live region's words)
       const said = await page.locator('[data-rows-ask-said]').innerText();
       say("the ask in the table's place, its words said once", !!first?.startsWith('These rows are far apart in the file') && said === first, { first, said });
       await bound.settled(page);
@@ -1604,13 +1604,13 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         return until(what, () => rowsAskText(page), (t) => !!t, 30_000).catch(() => null);
       };
       const again = await down('asked again past "This screen"');
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: to convert (the ask's rows count)
       const rest = Number(/the rest of the ([\d,]+) rows/.exec(again ?? '')?.[1]?.replace(/,/g, '') ?? 'NaN');
       say('past its end: asked again, the rows read kept', !!again?.startsWith('The rows below are past what you allowed') && rest < 3726, { again, rest });
       await bound.settled(page);
       // Back over the rows allowed: nothing asked.
       await wheel(-400, 2 * 22);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, no ask may draw in this span
       say('back over the rows allowed: nothing asked', (await rowsAskText(page)) === null, await rowsAskText(page));
       await bound.settled(page);
       await down('asked again');
@@ -1626,7 +1626,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const from = (await table()).first;
       await wheel(400, 6);
       await until('the wheel landed', async () => (await pending()) === 0 && !reading(), (v) => v, 2 * TIMEOUT);
-      await page.waitForTimeout(3000);
+      await page.waitForTimeout(3000); // wait: fixed, no further page may be read in this span
       const rested = await table();
       const passed = pageOf(rested.end - 1) - pageOf(from) + 1;
       const wheelRead = sent.filter((q) => q.listed && q.at >= wheeled).length;
@@ -1635,7 +1635,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       // the URL, so a headless frame's 200 ms doesn't rest it mid-drag).
       await command(page, 'jump 1');
       await until('back at the top', async () => (await table()).first === 0 && (await pending()) === 0 && !reading(), (v) => v, 2 * TIMEOUT);
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(1000); // wait: to convert (already at the top, idle)
       const grab = await page.evaluate(() => {
         const l = (globalThis as unknown as CheckGlobal).__tychoTableLayout!;
         const canvas = document.querySelector('#table-slot canvas')!.getBoundingClientRect();
@@ -1649,7 +1649,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.mouse.up();
       const released = Date.now();
       await until('the drag landed', async () => (await pending()) === 0 && !reading(), (v) => v, 2 * TIMEOUT);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, no further page may be read in this span
       const landed = await table();
       const under = Math.floor((landed.end - 1) / rows) - Math.floor(landed.first / rows) + 1;
       const reads = sent.filter((q) => q.listed && q.at >= dragged);
@@ -1661,13 +1661,13 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         const t = await table();
         return t.end >= t.rows && t.pending === 0;
       }, (v) => v, 2 * TIMEOUT);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, no ask may draw in this span
       say('Scroll freely: the view to its end, nothing asked', (await rowsAskText(page)) === null, await rowsAskText(page));
       await bound.settled(page);
       // Ended by a filter's change: cleared, nothing asked; undone, asked
       // again, its own ask first.
       await command(page, 'clear filters');
-      await page.waitForTimeout(3000);
+      await page.waitForTimeout(3000); // wait: fixed, no ask may draw in this span
       say('the filter cleared: nothing asked', (await rowsAskText(page)) === null, await rowsAskText(page));
       await bound.settled(page);
       await command(page, 'undo');
@@ -1711,12 +1711,12 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
           watch.disconnect();
         });
         watch.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-disabled'] });
-        setTimeout(() => watch.disconnect(), 15_000);
+        setTimeout(() => watch.disconnect(), 15_000); // wait: deadline
       });
       const from = bytesAsked();
       await command(page, 'filter e > 0.6');
       const pressed = await until('a press on the replaced notice', () => page.evaluate(() => (globalThis as unknown as { __checkHeldPress?: number }).__checkHeldPress ?? 0), (n) => n > 0, 15_000).catch(() => 0);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, nothing may run in this span
       const replaced = await filterTask();
       say('a press on a notice drawn in another\'s place: nothing runs, its task still asks', pressed > 0 && !!replaced?.asks && !replaced.running && bytesAsked() - from < 1e6, { pressed, replaced, fetched: bytesAsked() - from });
       // A double press: the first answers the filter's ask; the second
@@ -1729,7 +1729,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       if (!said?.startsWith('This filter reads e whole')) throw new Error(`the notice isn't the filter's: ${JSON.stringify(said)}`);
       bound.begin('a double press on the filter\'s ask', figure(await text(page, '[data-fetch]')));
       await page.locator('[data-fetch]').dblclick();
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, the second press may start nothing in this span
       const after = await tasksOf(page);
       const filter = after.find((t) => t.kind === 'filter');
       const grouping = after.find((t) => t.kind === 'group');
@@ -1779,7 +1779,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       say('an export of a view whose sort is asked: it asks too, its rows the file\'s', queued.some((x) => x.kind === 'export' && !!x.asks && !x.running), queued);
       await page.locator('[data-notice] button[aria-label=Dismiss]').click();
       const exportAsk = await until("the export's ask", () => notice(page), (t) => !!t?.startsWith('This export reads 18 columns whole'), 15_000).catch(() => notice(page));
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, nothing may be read in this span
       const tasks = await tasksOf(page);
       say("the sort's ask closed: the export asks in the notice, nothing read", !!exportAsk?.startsWith('This export reads 18 columns whole') && !tasks.some((t) => t.kind === 'sort') && bytesAsked() - from < 1e6, { exportAsk, tasks, fetched: bytesAsked() - from });
       bound.begin('the export, pressed', figure(await text(page, '[data-fetch]')));
@@ -1794,7 +1794,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       from = bytesAsked();
       download = page.waitForEvent('download', { timeout: 5 * TIMEOUT });
       await command(page, 'export parquet');
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(1000); // wait: fixed, no ask may draw in this span
       const asking = await page.locator('[data-fetch]').count();
       file = await download.catch(() => null);
       say('an export of a sorted view whose copy is in: saved, nothing asked, nothing read', asking === 0 && !!file && bytesAsked() - from < 2e6, { asking, file: file?.suggestedFilename(), fetched: bytesAsked() - from });
@@ -1818,7 +1818,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       from = bytesAsked();
       await openProfile(page, 'full_name');
       const profileAsk = await page.waitForSelector('[data-profile-fetch]', { timeout: 15_000 }).then((e) => e.innerText(), () => null);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, nothing may be fetched in this span
       say("a sorted view's profile asks by what it reads (full_name and the filter's e, from the file)", !!profileAsk && bytesAsked() - from < 1e6, { profileAsk, fetched: bytesAsked() - from });
       await page.click('header [data-action=columns]');
       await bound.settled(page);
@@ -1826,7 +1826,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       from = bytesAsked();
       await command(page, 'distinct full_name');
       const question = await until("the question's ask", () => notice(page), (t) => !!t && /full_name/.test(t), 15_000).catch(() => notice(page));
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, nothing may be read in this span
       say('…and a question of it asks in the notice, nothing read', (await page.locator('[data-fetch]').count()) === 1 && bytesAsked() - from < 1e6, { question, fetched: bytesAsked() - from });
       await page.locator('[data-notice] button[aria-label=Dismiss]').click();
       await bound.settled(page);
@@ -1860,7 +1860,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const before = bytesAsked();
       await command(page, 'export csv');
       const asked = await until("the export's ask", () => notice(page), (t) => !!t?.startsWith('This export reads'), 15_000).catch(() => notice(page));
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, nothing may be read in this span
       say('its CSV export asks, nothing read', !!asked?.startsWith('This export reads') && bytesAsked() - before < 1e6, { asked, fetched: bytesAsked() - before });
       bound.begin('the export, pressed', figure(await text(page, '[data-fetch]')));
       const lines: string[] = [];
@@ -1893,12 +1893,12 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await pick(page, 'Key', /^class/);
       await pick(page, 'Pivot column', /^neo/);
       const line = await until("the Pivot field's line", () => text(page, '[data-group-editor] [data-spread]'), (t) => !!t?.includes('values are read when Pivot is pressed'), 10_000).catch(() => text(page, '[data-group-editor] [data-spread]'));
-      await page.waitForTimeout(2000);
+      await page.waitForTimeout(2000); // wait: fixed, nothing may be read in this span
       const read = sent.slice(since).filter((q) => readsRows(q));
       say("the Pivot field past the line: its values unread, in its words", line === "neo's values are read when Pivot is pressed, which asks first: they're far into this remote file." && read.length === 0 && bytesAsked() - from < 1e6, { line, read: read.map((q) => q.sql.slice(0, 120)), fetched: bytesAsked() - from });
       await page.locator('[data-group-editor] button', { hasText: /^Pivot$/ }).click();
       const asked = await until("the pivot's ask", () => notice(page), (t) => !!t?.startsWith('This pivot reads class and neo whole'), 15_000).catch(() => notice(page));
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, nothing may be read in this span
       say('…Pivot pressed: its task asks, nothing read', !!asked?.startsWith('This pivot reads class and neo whole') && bytesAsked() - from < 1e6, { asked, fetched: bytesAsked() - from });
       await page.locator('[data-notice] button[aria-label=Dismiss]').click();
       await bound.settled(page);
@@ -1919,7 +1919,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await until("the filter's ask", () => tasksOf(page), (t) => t.some((x) => x.kind === 'filter' && !!x.asks), 15_000);
       mode = 'down';
       await command(page, 'jump 900000');
-      await page.waitForTimeout(3000);
+      await page.waitForTimeout(3000); // wait: to convert (the host's failure heard: the notice)
       await command(page, 'group class avg(e)');
       await until("the grouping's ask", () => tasksOf(page), (t) => t.some((x) => x.kind === 'group' && !!x.asks), 15_000);
       mode = 'up';
@@ -1972,7 +1972,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await command(page, 'distinct full_name');
       await page.waitForSelector('[data-fetch]:not([aria-disabled])', { timeout: 15_000 });
       const asked = await notice(page);
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(600); // wait: to convert (the ask pressable, already waited on)
       const from = bytesAsked();
       const at = Date.now();
       await page.evaluate(() => {
@@ -1980,7 +1980,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         document.querySelector<HTMLElement>('[data-fetch]')!.click();
       });
       await until('the second view shown', () => currentView(page), (v) => v === 1, 10_000);
-      await page.waitForTimeout(3000);
+      await page.waitForTimeout(3000); // wait: fixed, nothing may be read in this span
       const after = await notice(page);
       const read = sent.filter((q) => q.at >= at && readsRows(q));
       say('a question pressed as the view switches: nothing read, its ask gone', read.length === 0 && bytesAsked() - from < 20e6 && (await page.locator('[data-fetch]').count()) === 0, { asked, after, read: read.map((q) => q.sql.slice(0, 120)), fetched: bytesAsked() - from });
@@ -2027,7 +2027,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       bound.begin('"This screen", pressed', figure(await page.locator('[data-rows-allow=screen]').innerText()));
       await pressWhenPressable(page, '[data-rows-allow=screen]');
       await until('the screen read', pending, (n) => n === 0, 2 * TIMEOUT);
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(1000); // wait: to convert (the ask gone)
       say('"This screen": read, the ask gone', (await rowsAskText(page)) === null, await rowsAskText(page));
       await bound.settled(page);
     },
@@ -2054,7 +2054,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       bound.begin('"Scroll freely", pressed', figure(await page.locator('[data-rows-allow=view]').innerText()));
       await pressWhenPressable(page, '[data-rows-allow=view]');
       await until('its screen read', () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__tychoTable?.pending ?? -1), (n) => n === 0, 2 * TIMEOUT);
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(1000); // wait: to convert (the ask gone)
       say('…its press reads the screen, the ask gone', (await rowsAskText(page)) === null, await rowsAskText(page));
       await bound.settled(page);
     },
@@ -2072,7 +2072,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       // which is held as it's drawn.
       const held = (await page.locator('[data-footer-allow][aria-disabled]').count()) === 1;
       if (held) await page.keyboard.press('Enter');
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1500); // wait: fixed, the Enter may answer nothing in this span
       const box = (await page.locator('[data-footer-ask]').innerText()).replace(/\s+/g, ' ');
       say("a footer past the line: the open asks in the first screen's box, nothing read of it", box.includes("This file's footer is large") && /Read about [\d.]+ MB/.test(box) && bytesAsked() < 1e6 && (await page.locator('[data-footer-ask]').count()) === 1, { box, served: bytesAsked() });
       say('…an Enter as it was drawn did nothing', held, { held });
@@ -2114,7 +2114,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await other.waitForSelector('[data-footer-ask]', { timeout: 30_000 });
       await stopWorker(other);
       const back = await wbUntil(other, 'the open taken back', (w) => w.state !== 'opening', 20_000).catch(() => workbench(other));
-      await other.waitForTimeout(1000);
+      await other.waitForTimeout(1000); // wait: to convert (the footer's box detached)
       say("DuckDB stopped as the footer's box asks: the box gone, the open taken back", back?.state !== 'opening' && (await other.locator('[data-footer-ask]').count()) === 0, back);
       await other.close();
     },

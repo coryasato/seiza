@@ -136,6 +136,7 @@ async function until<T>(page: Page, get: (page: Page) => Promise<T>, test: (valu
   const end = Date.now() + timeout;
   let value = await get(page);
   while (!test(value) && Date.now() < end) {
+    // wait: poll
     await page.waitForTimeout(50);
     value = await get(page);
   }
@@ -183,6 +184,7 @@ async function pressAt(page: Page, at: { x: number; y: number }, options: { butt
   else await page.mouse.click(at.x, at.y, { button: options.button ?? 'left' });
   if (options.shift) await page.keyboard.up('Shift');
   // Past the double press's 400 ms, so the next press is a first.
+  // wait: fixed, past the double press's 400 ms
   await page.waitForTimeout(450);
 }
 
@@ -387,6 +389,7 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await page.mouse.down();
   for (let step = 1; step <= DRAG_MOVES; step++) await page.mouse.move(name.edge.x - (120 * step) / DRAG_MOVES, name.edge.y);
   await page.mouse.up();
+  // wait: fixed, past the double press's 400 ms after the drag's release
   await page.waitForTimeout(450);
   const narrowed = await place(page, 'name');
   // Row 1's name, a rocket stage's 24 characters, is cut at 80 px.
@@ -501,6 +504,7 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await page.keyboard.press('Enter');
   const last = await until(page, rowTab, (t) => t.head === `Row ${total.toLocaleString('en-US')}`);
   await page.keyboard.press('Enter');
+  // wait: fixed, nothing may change in this span
   await page.waitForTimeout(300);
   const atEnd = await page.evaluate(() => ({ step: document.activeElement?.getAttribute('data-row-step') ?? document.activeElement?.tagName, off: document.activeElement?.getAttribute('aria-disabled') }));
   const still = await rowTab(page);
@@ -568,6 +572,7 @@ async function phone(page: Page, browser: string, check: Check): Promise<void> {
   // WebKit sends no click after a scripted tap: DOM controls are clicked.
   await page.click('#first [data-action=sample]');
   await until(page, view, (v) => v?.source.kind === 'sample', TIMEOUT);
+  // wait: to convert (the sample's rows drawn)
   await page.waitForTimeout(500);
   // A column whose header is on a phone's screen.
   const satcat = await place(page, 'satcat_no');

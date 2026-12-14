@@ -214,6 +214,7 @@ async function runCase(browser: Browser, test: Printed, heldMib: number, run: nu
         const reading = await counted(page).catch(() => null);
         if (reading !== null) readings.push(reading);
         const wait = every - (Date.now() - sent);
+        // wait: poll
         if (wait > 0) await new Promise((done) => setTimeout(done, wait));
       }
     })();
@@ -222,6 +223,7 @@ async function runCase(browser: Browser, test: Printed, heldMib: number, run: nu
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const failed = await Promise.race([
       send(page, test.create, true),
+      // wait: deadline
       new Promise<typeof HUNG>((done) => (deadline = setTimeout(() => done(HUNG), LONG))),
     ]);
     clearTimeout(deadline);

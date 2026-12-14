@@ -47,6 +47,7 @@ const busy = () => {
   return g.__tychoViews!.tasks.length > 0 || /Counting|Filtering|Reading/.test(count) || /Filtering|Sorting/.test(g.__tychoWorkbench?.status ?? '');
 };
 async function idle(page: Page): Promise<void> {
+  // wait: to convert (the asked work under way: its task listed)
   await page.waitForTimeout(500);
   await page.waitForFunction(`!(${busy.toString()})()`, null, { timeout: 120_000, polling: 100 }).catch(async (error: unknown) => {
     const state = await page.evaluate(() => {
@@ -56,6 +57,7 @@ async function idle(page: Page): Promise<void> {
     console.log(`  not idle: ${state}`);
     throw error;
   });
+  // wait: to convert (what is read next: the table drawn at rest)
   await page.waitForTimeout(1000);
 }
 
@@ -75,6 +77,7 @@ async function command(page: Page, line: string): Promise<{ at: number; full: nu
   await page.keyboard.type(line);
   const at = await askedAt(page);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar detached, or the command's answer shown)
   await page.waitForTimeout(200);
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
   return at;

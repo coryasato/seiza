@@ -190,6 +190,7 @@ async function until<T>(
   const end = Date.now() + timeout;
   let value = await get(page);
   while (!test(value) && Date.now() < end) {
+    // wait: poll
     await page.waitForTimeout(50);
     value = await get(page);
   }
@@ -251,6 +252,7 @@ async function press(
   if (shift) await page.keyboard.down("Shift");
   await page.mouse.click(where.x, where.y);
   if (shift) await page.keyboard.up("Shift");
+  // wait: fixed, past the double press's 400 ms
   await page.waitForTimeout(450);
 }
 /** `file` dropped on the canvas, as a visitor drops one over an open file. */
@@ -319,6 +321,7 @@ async function command(page: Page, line: string): Promise<void> {
   }
   await page.keyboard.type(line);
   await page.keyboard.press("Enter");
+  // wait: to convert (the bar closed or its answer shown)
   await page.waitForTimeout(200);
   if (await page.$("#command-bar [role=combobox]"))
     await page.keyboard.press("Escape");
@@ -334,11 +337,13 @@ const busy = () => {
   );
 };
 async function idle(page: Page): Promise<void> {
+  // wait: to convert (the step's work begun: a task queued or a status)
   await page.waitForTimeout(500);
   await page.waitForFunction(`!(${busy.toString()})()`, null, {
     timeout: TIMEOUT,
     polling: 100,
   });
+  // wait: to convert (the table drawn with the settled view)
   await page.waitForTimeout(1000);
 }
 
@@ -400,6 +405,7 @@ async function settled(
         `${what}: the readout never settled (${text}; the bar: ${bar})`,
       );
     }
+    // wait: poll
     await page.waitForTimeout(100);
   }
 }
@@ -956,6 +962,7 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
       await frames(page);
       await page.mouse.down();
       await page.mouse.move(far.x, far.y, { steps: DRAG_MOVES });
+      // wait: fixed, a drag's pause before it turns back
       await page.waitForTimeout(60);
       await page.mouse.move(back.x, back.y, { steps: DRAG_MOVES });
       await page.mouse.up();
@@ -1049,6 +1056,7 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
       };
       await page.mouse.move(before.left + 200, before.top + 200);
       await page.mouse.wheel(0, 3000);
+      // wait: to convert (the table's top at rest)
       await page.waitForTimeout(800);
       const scrolled = await table(page);
       const top = Math.floor(scrolled!.top);
@@ -1091,6 +1099,7 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
       const heights: string[] = [];
       for (const id of ids) {
         await page.click(`#views li[data-view="${id}"] button`);
+        // wait: to convert (the view shown: current in __tychoViews)
         await page.waitForTimeout(600);
         heights.push(
           `${id}: ${(await until(page, layout, (l) => l.rowHeight === COMPACT, 5000)).rowHeight}`,
@@ -1209,6 +1218,7 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
                   ?.replaceAll(",", "") ?? NaN,
               );
             const first = await until(page, drawn, (d) => count(d) > 0, 2000);
+            // wait: fixed, a span the live region must hold through
             await page.waitForTimeout(250);
             const said = first?.said;
             const later = await until(

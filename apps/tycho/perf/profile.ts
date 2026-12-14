@@ -121,6 +121,7 @@ async function until<T>(page: Page, get: (page: Page) => Promise<T>, test: (valu
   const end = Date.now() + timeout;
   let value = await get(page);
   while (!test(value) && Date.now() < end) {
+    // wait: poll
     await page.waitForTimeout(50);
     value = await get(page);
   }

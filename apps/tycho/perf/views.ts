@@ -83,6 +83,7 @@ async function entryWith(page: Page, test: RegExp): Promise<string> {
   const end = Date.now() + STEP;
   let entry = await entryText(page);
   while (!test.test(entry) && Date.now() < end) {
+    // wait: poll
     await page.waitForTimeout(50);
     entry = await entryText(page);
   }
@@ -104,6 +105,7 @@ async function type(page: Page, line: string): Promise<void> {
 async function command(page: Page, line: string): Promise<void> {
   await type(page, line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar detached, or the command's answer shown)
   await page.waitForTimeout(250);
   // An answer keeps the bar open.
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
@@ -121,6 +123,7 @@ async function idle(page: Page): Promise<void> {
     null,
     { timeout: TIMEOUT },
   );
+  // wait: to convert (what is read next: the table drawn at rest)
   await page.waitForTimeout(300);
 }
 

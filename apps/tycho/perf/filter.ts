@@ -150,6 +150,7 @@ async function until<T>(page: Page, get: (page: Page) => Promise<T>, test: (valu
   const end = Date.now() + timeout;
   let value = await get(page);
   while (!test(value) && Date.now() < end) {
+    // wait: poll
     await page.waitForTimeout(50);
     value = await get(page);
   }
@@ -200,6 +201,7 @@ async function pressAt(page: Page, at: { x: number; y: number }, options: { butt
   await frames(page);
   await page.mouse.click(at.x, at.y, { button: options.button ?? 'left' });
   // Past the double press's 400 ms, so the next press is a first.
+  // wait: fixed, past the double press's 400 ms
   await page.waitForTimeout(450);
 }
 
@@ -643,6 +645,7 @@ const large = (file: string, setup: string[]) => async (page: Page, _browser: st
   const setupFilters = showFilters(await view(page));
   await page.click('header [data-action=log]');
   await page.waitForSelector('#log li[data-entry]', { timeout: STEP });
+  // wait: to convert (the log's cells drawn: `__tychoCells` filled)
   await page.waitForTimeout(1000);
   const full = await page.evaluate(() => ((globalThis as unknown as { __tychoCells?: unknown[] }).__tychoCells ?? []).length);
   const now = () => page.evaluate(() => performance.now());
@@ -739,6 +742,7 @@ const large = (file: string, setup: string[]) => async (page: Page, _browser: st
     // Moved to first (WebKit's hover), pressed with no wait after.
     await page.mouse.move(at.x, at.y);
     await frames(page);
+    // wait: fixed, past the double press's 400 ms
     await page.waitForTimeout(450);
     await stopped(`${other.name}'s arrow`, () => page.mouse.click(at.x, at.y), landed?.sort ?? null, new RegExp(`^Sorting by ${other.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, `));
   }

@@ -93,6 +93,7 @@ async function scroll(page: Page): Promise<void> {
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   for (let fling = 0; fling < FLINGS; fling++) {
     await page.mouse.wheel(0, 40_000);
+    // wait: to convert (the fling applied: the table's top moved)
     await page.waitForTimeout(120);
     await settled(page);
   }
@@ -148,6 +149,7 @@ async function run(page: Page, outcomes: Outcome[]): Promise<void> {
   );
 
   // 2. What they hold once another is shown.
+  // wait: to convert (each parked view down to `PARKED_PAGES`)
   await page.waitForTimeout(4000);
   const last = await current(page);
   const parked = (await cache(page)).filter((view) => view.id !== last);

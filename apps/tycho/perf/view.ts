@@ -189,6 +189,7 @@ async function selectAt(page: Page, at: { x: number; y: number }): Promise<void>
   await hoverCanvas(page, at);
   await page.mouse.down();
   await page.mouse.up();
+  // wait: fixed, past the double press's 400 ms
   await page.waitForTimeout(450);
 }
 

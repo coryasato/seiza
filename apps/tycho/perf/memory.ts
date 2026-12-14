@@ -106,6 +106,7 @@ async function command(page: Page, line: string): Promise<void> {
   }
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar closed or its answer shown)
   await page.waitForTimeout(200);
   // An answer keeps the bar open.
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
@@ -123,6 +124,7 @@ async function idle(page: Page): Promise<void> {
     { timeout: LONG },
   );
   // Past the drops the app sends as a view or a task ends.
+  // wait: to convert (the drops sent: the log quiet)
   await page.waitForTimeout(1000);
 }
 
@@ -196,6 +198,7 @@ async function run(page: Page, outcomes: Outcome[]): Promise<void> {
   await command(page, 'group class count');
   await idle(page);
   await command(page, 'rows all');
+  // wait: to convert (the allRows task running)
   await page.waitForTimeout(1500);
   const indexing = await page.evaluate(() => (globalThis as unknown as { __tychoViews: { tasks: { kind: string; label: string; running: boolean }[] } }).__tychoViews.tasks);
   await closeViews(page);
@@ -206,6 +209,7 @@ async function run(page: Page, outcomes: Outcome[]): Promise<void> {
     `tasks when it was stopped: ${indexing.map((task) => `${task.label} (${task.kind}, ${task.running ? 'running' : 'waiting'})`).join('; ')}`,
   );
   await command(page, 'group class count median(H)');
+  // wait: to convert (the grouping's task running)
   await page.waitForTimeout(1500);
   const stopping = await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.tasks.length);
   await closeViews(page);
@@ -234,10 +238,12 @@ async function run(page: Page, outcomes: Outcome[]): Promise<void> {
   const deadline = Date.now() + PARKED_MS;
   let parkedTables = await read(page, TABLES);
   while (parkedTables !== 1 && Date.now() < deadline) {
+    // wait: poll
     await page.waitForTimeout(500);
     parkedTables = await read(page, TABLES);
   }
   // Past its `CREATE`'s answer reaching the app.
+  // wait: to convert (the CREATE's answer in the app's state)
   await page.waitForTimeout(2000);
   // What the app said and was doing, for a run where it isn't there.
   const meanwhile = parkedTables === 1 ? '' : `; notice: ${await notice(page) || 'none'}; tasks: ${await page.evaluate(() => JSON.stringify((globalThis as unknown as { __tychoViews: { tasks: unknown[] } }).__tychoViews.tasks))}`;

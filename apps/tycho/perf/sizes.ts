@@ -67,10 +67,12 @@ async function command(page: Page, line: string): Promise<void> {
   }
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar detached, or the command's answer shown)
   await page.waitForTimeout(200);
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
 }
 async function idle(page: Page): Promise<void> {
+  // wait: to convert (the asked work under way: its task listed)
   await page.waitForTimeout(500);
   await page.waitForFunction(
     () => {
@@ -81,6 +83,7 @@ async function idle(page: Page): Promise<void> {
     null,
     { timeout: LONG },
   );
+  // wait: to convert (what is read next: the table drawn at rest)
   await page.waitForTimeout(1500);
 }
 const both = async (page: Page) => ({ counted: (await read(page, COUNTED)) / MIB, tables: (await read(page, IN_TABLES)) / MIB });

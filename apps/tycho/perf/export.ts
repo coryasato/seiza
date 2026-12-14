@@ -249,6 +249,7 @@ function stubs(noStorage: boolean): void {
       const write = async (chunk: BufferSource) => {
         seen += chunk.byteLength;
         if (g.__xWriteFailAt != null && seen > g.__xWriteFailAt) throw new DOMException('The disk is full.', 'QuotaExceededError');
+        // wait: fixed, the slow disk's delay per chunk
         if (g.__xWriteSlow) await new Promise((resolve) => setTimeout(resolve, g.__xWriteSlow));
         await real.write(chunk);
       };
@@ -270,6 +271,7 @@ function stubs(noStorage: boolean): void {
   g.__xSlowChunks = 0;
   type Bridge = { query(sql: string, ...rest: unknown[]): Promise<unknown> };
   let bridge: Bridge | undefined;
+  // wait: fixed, the fixture's held-back delay
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   Object.defineProperty(globalThis, '__tychoBridge', {
     configurable: true,
@@ -318,6 +320,7 @@ async function until<T>(what: string, get: () => Promise<T>, test: (value: T) =>
   let value = await get();
   while (!test(value)) {
     if (Date.now() > end) throw new Error(`${what}: still ${JSON.stringify(value)?.slice(0, 300)}`);
+    // wait: poll
     await new Promise((resolve) => setTimeout(resolve, 100));
     value = await get();
   }
@@ -389,6 +392,7 @@ async function command(page: Page, line: string, { keep = false } = {}): Promise
   await openBar(page);
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar's answer)
   await page.waitForTimeout(300);
   const said = await barText(page);
   if (!keep && (await page.$('#command-bar [role=combobox]'))) await page.keyboard.press('Escape');
@@ -405,6 +409,7 @@ async function paste(page: Page, text: string): Promise<string> {
     input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: text }));
   }, text);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar's answer)
   await page.waitForTimeout(400);
   const said = await barText(page);
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
@@ -510,11 +515,13 @@ async function open(page: Page, file: string, { loading = false } = {}): Promise
   await dropFile(page, file);
   await page.waitForFunction((before) => performance.getEntriesByName('tycho:file-shown', 'mark').length > before, before, { timeout: TIMEOUT });
   if (!loading) await page.waitForFunction(() => (globalThis as unknown as G).__tychoWorkbench?.ingest !== 'loading', null, { timeout: LONG });
+  // wait: to convert (the file's table drawn)
   await page.waitForTimeout(500);
 }
 async function openSample(page: Page): Promise<void> {
   await page.click('#first [data-action=sample]');
   await page.waitForFunction(() => (globalThis as unknown as G).__tychoView?.source.kind === 'sample', null, { timeout: TIMEOUT });
+  // wait: to convert (the sample's table drawn)
   await page.waitForTimeout(500);
 }
 
@@ -548,6 +555,7 @@ async function moveColumn(page: Page, from: number, to: number): Promise<void> {
   await frames();
   await page.mouse.down();
   await page.mouse.up();
+  // wait: fixed, past the double press's window
   await page.waitForTimeout(450);
   await page.mouse.move(at.x, at.y);
   await frames();
@@ -730,6 +738,7 @@ async function shapes(ctx: Ctx): Promise<void> {
   await command(page, 'sort launch_date desc');
   await command(page, 'hide jcat, cospar');
   await noTasks(page);
+  // wait: to convert (the table drawn with its filter, sort, and hidden columns)
   await page.waitForTimeout(1500);
   const before = await drawn(page);
   await page.locator('#table-slot canvas').click({ position: { x: 300, y: 300 } });
@@ -777,6 +786,7 @@ async function shapes(ctx: Ctx): Promise<void> {
     await command(page, 'clear all');
     await command(page, line);
     await noTasks(page);
+    // wait: to convert (the grouped view drawn)
     await page.waitForTimeout(500);
     const csvSaved = await saved(ctx, `${what} as CSV`, 'csv', () => command(page, 'export csv'), files, keyColumn);
     const parquetSaved = await saved(ctx, `${what} as Parquet`, 'parquet', () => command(page, 'export parquet'), files, keyColumn);
@@ -815,6 +825,7 @@ async function shapes(ctx: Ctx): Promise<void> {
   await page.evaluate(() => ((globalThis as unknown as G).__xPicker = 'cancel'));
   const entries = (await log(page)).length;
   await command(page, 'export csv');
+  // wait: fixed, nothing may be logged in this span
   await page.waitForTimeout(1500);
   check('a canceled dialog logs nothing', (await log(page)).length === entries && (await exportTasks(page)).length === 0, `${(await log(page)).length - entries} new entries`);
   await nothingHeld(page, check, 'after a cancel');
@@ -929,6 +940,7 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   name = await g(page, (x) => x.__tychoView!.source.name);
   await command(page, 'group k across cat sum(v)');
   await noTasks(page);
+  // wait: to convert (the pivot drawn)
   await page.waitForTimeout(500);
   const heads = await drawn(page);
   const pivot = await saved(ctx, 'a pivot with odd values as CSV', 'csv', () => command(page, 'export csv'), { [name]: pivotFile }, 'none');
@@ -945,6 +957,7 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   await command(page, 'read code as text');
   await page.waitForFunction(() => (globalThis as unknown as G).__tychoWorkbench?.ingest !== 'loading', null, { timeout: LONG });
   await noTasks(page);
+  // wait: to convert (Share's estimates answered)
   await page.waitForTimeout(800);
   const corrected = await shareLines(page);
   await shareClose(page);
@@ -1003,6 +1016,7 @@ async function long(ctx: Ctx): Promise<void> {
   await page.click('section[aria-label=Views] [data-new-view]');
   await page.locator('[data-plus-menu] [role=menuitem]').nth(2).click();
   const second = await until('a second view', () => views(page), (v) => v.length === 2).then((v) => v.find((view) => !view.fixed)!);
+  // wait: to convert (the second view shown and drawn)
   await page.waitForTimeout(800);
   await command(page, 'export csv');
   const task = await writing(page, 20_000_000);
@@ -1067,6 +1081,7 @@ async function long(ctx: Ctx): Promise<void> {
   await dropFile(page, small);
   const dropAsk = await until('the notice', () => page.textContent('[data-notice-text]').catch(() => ''), (t) => t === 'An export is being written. Stop it?').catch(() => '');
   await page.click('[data-notice] button[aria-label=Dismiss]');
+  // wait: fixed, the held drop may not show in this span
   await page.waitForTimeout(800);
   check('a drop held and asked; dismissed, it goes on', dropAsk === 'An export is being written. Stop it?' && (await shownCount(page)) === shown && (await grows('dismissed')), `${dropAsk}`);
   // Stop it and close.
@@ -1114,6 +1129,7 @@ async function long(ctx: Ctx): Promise<void> {
   await openBar(page);
   await page.keyboard.type('sort H asc');
   await page.keyboard.press('Enter');
+  // wait: to convert (the sort listed in the tasks)
   await page.waitForTimeout(100);
   const sortedFile = download(page, dir, () => command(page, 'export parquet'));
   const queue = await until('the sort and the export', () => tasks(page), (t) => t.some((x) => x.kind === 'sort' && x.running) && t.some((x) => x.kind === 'export' && !x.running), TIMEOUT).catch(() => tasks(page));
@@ -1166,6 +1182,7 @@ async function long(ctx: Ctx): Promise<void> {
   // A view under a haze; a failed grouping.
   await command(page, 'clear');
   await command(page, 'group full_name count');
+  // wait: to convert (the grouping listed in the tasks)
   await page.waitForTimeout(300);
   const hazed = await command(page, 'export csv');
   const making = (await tasks(page)).find((t) => t.kind === 'group');
@@ -1279,6 +1296,7 @@ async function failEstimates(page: Page, step: () => Promise<unknown>): Promise<
   await set(page, { __xEstimate: 'fail', __xEstimateFails: 100, __xEstimateSeen: 0 });
   await step();
   await until('the estimates failed', () => g(page, (x) => x.__xEstimateSeen!), (n) => n > 0, TIMEOUT);
+  // wait: to convert (the step's estimates all answered)
   await page.waitForTimeout(500);
   await set(page, { __xEstimate: null, __xEstimateFails: 0 });
 }
@@ -1303,6 +1321,7 @@ async function secondView(page: Page): Promise<number> {
   await page.click('section[aria-label=Views] [data-new-view]');
   await page.locator('[data-plus-menu] [role=menuitem]').nth(2).click();
   const listed = await until('a new view', () => views(page), (v) => v.length === before + 1);
+  // wait: to convert (the new view shown and drawn)
   await page.waitForTimeout(800);
   return listed.find((view) => view.current)!.id;
 }
@@ -1344,6 +1363,7 @@ async function ends(ctx: Ctx): Promise<void> {
   const entries = (await log(page)).length;
   await set(page, { __xPicker: 'cancel' });
   const canceled = await command(page, 'export csv');
+  // wait: fixed, nothing may be logged in this span
   await page.waitForTimeout(800);
   const kept = await noticeNow(page);
   check('a canceled dialog keeps the last export\'s notice', /Canceled: nothing was saved\./.test(canceled) && kept?.text === sent?.text && (await log(page)).length === entries, `bar "${canceled.trim().slice(0, 80)}"; notice "${kept?.text}"; ${(await log(page)).length - entries} new entries`);
@@ -1388,6 +1408,7 @@ async function ends(ctx: Ctx): Promise<void> {
   // Its measuring read failing too (Export 12's words).
   await set(page, { __xEstimate: 'fail', __xEstimateFails: 100 });
   await command(page, 'show name');
+  // wait: to convert (__xEstimateSeen rising)
   await page.waitForTimeout(500);
   count = (await exportEntries(page)).length + 1;
   await command(page, 'export csv');
@@ -1406,6 +1427,7 @@ async function ends(ctx: Ctx): Promise<void> {
   // entry aside, which isn't an export's).
   const newest = Math.max(0, ...(await log(page)).map((entry) => entry.id));
   await typeKept(page, 'export csv');
+  // wait: to convert (the picker held: __xPickRelease set)
   await page.waitForTimeout(500);
   await pressInPage(page, `#engine [data-engine-view="${second}"] button[aria-label^="Close "]`);
   await until('its view closed', () => views(page), (v) => v.length === 1);
@@ -1413,6 +1435,7 @@ async function ends(ctx: Ctx): Promise<void> {
   await page.evaluate(() => (globalThis as unknown as G).__xPickRelease?.());
   const closed = await barSays(page, 'the bar answering', /Nothing was saved: its view was closed\./);
   await page.keyboard.press('Escape');
+  // wait: fixed, nothing may be logged in this span
   await page.waitForTimeout(800);
   check('a view closed during its dialog answers its command', /Nothing was saved: its view was closed\./.test(closed) && (await exportTasks(page)).length === 0 && !(await exportEntries(page)).some((entry) => entry.id > newest), `bar "${closed.trim().slice(0, 100)}"; ${(await exportEntries(page)).filter((entry) => entry.id > newest).length} new export entries`);
   await set(page, { __xPicker: 'absent' });
@@ -1462,6 +1485,7 @@ async function stops(ctx: Ctx): Promise<void> {
   check('its saving row (Export 10): no Stop', /^Saving [^ ]+\.parquet · copying .+ to the file you picked$/.test(saving?.reply ?? '') && !!task && !stopButton, `"${saving?.reply}"; ${task ? `task ${task.reads}` : 'no task'}${stopButton ? ', a Stop' : ''}`);
   await page.click(`#views li[data-view="${second}"] [data-view-menu]`);
   await page.locator('[data-row-menu] [role=menuitem]', { hasText: /^Close/ }).first().click();
+  // wait: to convert (the row menu's export ask, or the view closed)
   await page.waitForTimeout(400);
   const asked = await page.$('[data-row-menu] [data-export-ask]');
   if (asked) await page.keyboard.press('Escape');
@@ -1569,6 +1593,7 @@ async function correct(ctx: Ctx): Promise<void> {
   await command(page, 'read spkid as text');
   await until('reading again', () => g(page, (x) => x.__tychoWorkbench?.recovery), (r) => r === 'rereading', TIMEOUT);
   await page.waitForSelector('[data-task-haze] [data-action=stop-read]', { timeout: STEP });
+  // wait: to convert (some chunks read past the haze's Stop)
   await page.waitForTimeout(600);
   await page.click('[data-task-haze] [data-action=stop-read]');
   await set(page, { __xSlowChunks: 0 });
@@ -1589,6 +1614,7 @@ async function correct(ctx: Ctx): Promise<void> {
   await until('the question', () => noticeNow(page), (n) => n?.text === 'An export is being written. Stop it?');
   const shown = await shownCount(page);
   await dropFile(page, join(dir, 'drop.csv'));
+  // wait: to convert (the drop's question in the notice)
   await page.waitForTimeout(800);
   await page.click('[data-notice] button[aria-label=Dismiss]');
   const backAgain = await until('its notice back', () => noticeNow(page), (n) => n?.text === stoppedRead?.text).catch(() => noticeNow(page));

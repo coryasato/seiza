@@ -299,6 +299,7 @@ function instrument() {
     set(given: NonNullable<CheckGlobal['__tychoBridge']>) {
       const { query } = given;
       given.query = async (...args) => {
+        // wait: fixed, a chunk's CREATE slowed on ask
         if (g.__checkSlowChunks && /^CREATE TABLE tycho_csv\./.test(args[0])) await new Promise((resolve) => setTimeout(resolve, g.__checkSlowChunks));
         return query.apply(given, args);
       };
@@ -356,6 +357,7 @@ async function openLog(page: Page): Promise<void> {
 /** Waits until no task runs, nothing is counted or read, and the table
  *  has its viewport. */
 async function idle(page: Page): Promise<void> {
+  // wait: to convert (the step's work begun: a task queued or a status)
   await page.waitForTimeout(300);
   await page.waitForFunction(
     () => {
@@ -377,6 +379,7 @@ async function idle(page: Page): Promise<void> {
     null,
     { timeout: LONG, polling: 100 },
   );
+  // wait: to convert (the table drawn with the settled view)
   await page.waitForTimeout(400);
 }
 
@@ -389,8 +392,10 @@ async function command(page: Page, line: string): Promise<string> {
   }
   await page.keyboard.type(line);
   // The completion's list is open: Enter runs the line, never a choice.
+  // wait: to convert (the completion's list in the DOM)
   await page.waitForTimeout(150);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar closed or its answer shown)
   await page.waitForTimeout(250);
   let answer = '';
   if (await page.$('#command-bar [role=combobox]')) {
@@ -553,6 +558,7 @@ async function pressAt(page: Page, x: number, y: number, shift = false): Promise
   if (shift) await page.keyboard.down('Shift');
   await page.mouse.click(x, y);
   if (shift) await page.keyboard.up('Shift');
+  // wait: fixed, past the double press's 400 ms
   await page.waitForTimeout(450);
 }
 /** A column's menu, opened by its header's icon; its items' text. */
@@ -819,6 +825,7 @@ async function viewsKept(page: Page, check: Check): Promise<void> {
   await page.mouse.down();
   for (let step = 1; step <= 8; step++) await page.mouse.move(city.edge + (60 * step) / 8, city.y);
   await page.mouse.up();
+  // wait: to convert (city's new width in the view probe)
   await page.waitForTimeout(500);
   const widthBefore = (await view(page))!.columns.find((c) => c.name === 'city')!.width ?? null;
   // A selection: two cells of amount, its readout.
@@ -1015,6 +1022,7 @@ async function changed(page: Page, check: Check): Promise<void> {
   await open(page, file);
   writeFileSync(file, 'order_id,postal_code\n1,2\n');
   const answer = await command(page, 'read postal_code as numbers');
+  // wait: to convert (the refusal in the notice or status)
   await page.waitForTimeout(1000);
   await idle(page);
   const said = `${answer} ${(await probe(page)).notice ?? ''} ${(await probe(page)).status ?? ''}`;

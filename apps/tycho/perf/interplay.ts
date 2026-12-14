@@ -199,6 +199,7 @@ async function stuckStack(page: Page): Promise<string> {
     await cdp.send('Debugger.resume').catch(() => {});
     return `    stuck at:\n${frames.join('\n')}`;
   };
+  // wait: deadline
   return Promise.race([read(), new Promise<string>((done) => setTimeout(() => done('    stuck at: the debugger never paused it'), 20_000))]).catch((error: unknown) => `    stuck at: ${String(error)}`);
 }
 
@@ -238,6 +239,7 @@ async function workerStacks(page: Page, times = 3): Promise<string> {
           waiting.set(id, done);
           void cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method, params }) }).catch(() => done(null));
         }),
+        // wait: deadline
         new Promise<null>((done) => setTimeout(() => done(null), 5_000)),
       ]);
     // Whatever happens, the worker is left running and the debugger gone.
@@ -254,15 +256,18 @@ async function workerStacks(page: Page, times = 3): Promise<string> {
     for (let time = 0; time < times && !stopped; time++) {
       const paused = new Promise<Frame[]>((done) => events.push((method, params) => method === 'Debugger.paused' && done((params as { callFrames: Frame[] }).callFrames)));
       void send('Debugger.pause');
+      // wait: deadline
       const frames = await Promise.race([paused, new Promise<null>((done) => setTimeout(() => done(null), 5_000))]);
       lines.push(`    the worker, pause ${time + 1}:`);
       if (!frames) lines.push('      never paused');
       else for (const frame of frames.slice(0, 30)) lines.push(`      ${frame.functionName || '(anonymous)'} ${basename(frame.url).slice(0, 40)}:${frame.location.lineNumber}:${frame.location.columnNumber ?? 0}`);
       await send('Debugger.resume');
+      // wait: fixed, a gap between stack samples
       await new Promise((done) => setTimeout(done, 1000));
     }
   };
   try {
+    // wait: deadline
     await Promise.race([read(), new Promise<void>((done) => setTimeout(() => (lines.push('    the worker: its stack stopped coming'), done()), 40_000))]);
   } catch (error) {
     lines.push(`    the worker: ${String(error)}`);
@@ -339,6 +344,7 @@ async function drawnAtSize(page: Page): Promise<void> {
     const now = await width();
     if (now === last) break;
     last = now;
+    // wait: poll
     await page.waitForTimeout(300);
   }
   const since = await pageNow(page);
@@ -379,6 +385,7 @@ async function until(page: Page, test: () => Promise<boolean>, timeout = TIMEOUT
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     if (await test()) return true;
+    // wait: poll
     await page.waitForTimeout(100);
   }
   return false;
@@ -401,6 +408,7 @@ async function stopFilterRow(page: Page, column: string): Promise<boolean | 'rem
     return false;
   }
   await stop.click();
+  // wait: to convert (the menu closed, the filter row gone)
   await page.waitForTimeout(300);
   if (await page.$('[data-menu]')) await page.keyboard.press('Escape');
   return (await clears()) > before ? 'removed' : true;
@@ -515,6 +523,7 @@ async function stopSort(run: Run, what: string, ask: () => Promise<void>): Promi
   const from = await pageNow(page);
   await ask();
   const waiting = await until(page, () => sortWaits(page), 3000);
+  // wait: to convert (the sort's task still waiting past its hold)
   await page.waitForTimeout(1200);
   if (!waiting || !(await sortWaits(page))) {
     const sorted = (await marksSince(page, 'tycho:sorted', from)).map((t) => Math.round(t - from));
@@ -541,6 +550,7 @@ async function burstScenario(run: Run): Promise<void> {
     const count = (await views(page)).length;
     await command(page, first);
     // A sort is held before it's queued: the second asked once it's listed.
+    // wait: to convert (the sort listed in the tasks)
     if (first.startsWith('sort')) await page.waitForTimeout(HOLD_MS + 300);
     await command(page, second);
     await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, count + 1, { timeout: TIMEOUT });
@@ -568,6 +578,7 @@ async function burstScenario(run: Run): Promise<void> {
     for (let n = 0; n < 4; n++) {
       const line = `sort ${pickOne(columns)}${next() < 0.5 ? ' desc' : ''}`;
       await command(page, line);
+      // wait: fixed, a random gap in the fuzz
       await page.waitForTimeout(Math.floor(next() * pace));
       const loose = await namedLoose(page);
       run.loose.push(...loose);
@@ -614,6 +625,7 @@ async function chipsScenario(run: Run): Promise<void> {
   const start = await pageNow(page);
   await command(page, 'filter H > 15');
   await command(page, 'sort spkid desc');
+  // wait: to convert (the sort waiting on its filter's index)
   await page.waitForTimeout(800);
   let stoppedAt = await pageNow(page);
   if (await sortWaits(page)) {
@@ -629,6 +641,7 @@ async function chipsScenario(run: Run): Promise<void> {
   await settle(page);
   const landedFilters = await filterColumns(page);
   await command(page, 'filter full_name contains a');
+  // wait: to convert (the filter's row listed with its Stop)
   await page.waitForTimeout(400);
   const stoppedFilter = await stopFilterRow(page, 'full_name');
   if (stoppedFilter === true) {
@@ -657,11 +670,13 @@ async function chipsScenario(run: Run): Promise<void> {
   const backBefore = await saidBack();
   await command(page, 'undo');
   const waits = await until(page, () => sortWaits(page), 3000);
+  // wait: to convert (the sort's task still waiting past its hold)
   await page.waitForTimeout(600);
   if (!waits || !(await sortWaits(page))) run.skip(undone, `the first sort's copy, asked again, ${waits ? 'landed before its ×' : 'never waited'}`, true);
   else {
     await page.click('#toolbar [aria-label="Stop the sort"]');
     await until(page, async () => !(await sortWaits(page)), TIMEOUT);
+    // wait: to convert (the first sort's step and the going-back step written)
     await page.waitForTimeout(500);
     const [sort, first, back] = [await viewSort(page), await replyOf(page, 'sort diameter desc'), (await saidBack()) - backBefore];
     check(`${undone}: the rows keep their sort, a step says the going back stopped, the first sort's step as it was`, sort === second && first === landed && back === 1, `sort ${sort}, was ${second}; the first sort's step ${JSON.stringify(first)}, was ${JSON.stringify(landed)}; ${back} step(s) saying the going back stopped`);
@@ -763,6 +778,7 @@ async function filtersScenario(run: Run): Promise<void> {
   await show(page, 0);
   await command(page, 'filter H > 15');
   await command(page, 'filter class = MBA');
+  // wait: to convert (the filter's row listed with its Stop)
   await page.waitForTimeout(600);
   const later = await stopFilterRow(page, 'class');
   if (later === true) {
@@ -784,6 +800,7 @@ async function filtersScenario(run: Run): Promise<void> {
   await command(page, 'filter H > 15');
   await command(page, 'hide pdes');
   await command(page, 'filter class = MBA');
+  // wait: to convert (the filter's row listed with its Stop)
   await page.waitForTimeout(600);
   const between = await stopFilterRow(page, 'class');
   if (between === true) {
@@ -814,6 +831,7 @@ async function filtersScenario(run: Run): Promise<void> {
     await behind(what, other.id);
     await show(page, 0);
     for (const line of current ? ['clear filter class', 'filter H > 15'] : ['filter H > 15', 'clear filter class']) await command(page, line);
+    // wait: to convert (the filter's row listed with its Stop)
     await page.waitForTimeout(600);
     const alone = await stopFilterRow(page, 'H');
     if (alone === true) {
@@ -1148,6 +1166,7 @@ async function closesScenario(run: Run): Promise<void> {
   const a = await newView(page, 'all rows');
   await command(page, 'sort spkid');
   const building = await taskOf(page, 'sort', a.id, 5000);
+  // wait: to convert (the sort's CREATE in the build log)
   await page.waitForTimeout(1500);
   await closeView(page, a.id);
   await settle(page);
@@ -1209,6 +1228,7 @@ async function closesScenario(run: Run): Promise<void> {
     await command(page, `sort ${by}`);
   }
   await command(page, 'group class count');
+  // wait: to convert (each sort and the grouping listed in the tasks)
   await page.waitForTimeout(1500);
   const before = await tasks(page);
   console.log(`  before Close all: ${before.map((task) => `${task.label} (${task.running ? 'running' : 'waiting'})`).join('; ')}`);
@@ -1231,6 +1251,7 @@ async function replaceScenario(run: Run): Promise<void> {
   await newView(page, 'all rows');
   await command(page, 'filter H > 15');
   await command(page, 'group class count');
+  // wait: to convert (the CREATE awaited on the next lines)
   await page.waitForTimeout(800);
   // A build of the first file sent before the replace, so its tables'
   // prefix is known: else nothing here could fail.
@@ -1265,6 +1286,7 @@ async function csvScenario(run: Run): Promise<void> {
   const wasLoading = await loading(page);
   const schemas = (await read(page, "SELECT string_agg(DISTINCT schema_name, ',') FROM duckdb_tables() WHERE regexp_matches(schema_name, '^f\\d+$')")).split(',').filter(Boolean);
   await pick(page, CSV);
+  // wait: to convert (the CSV shown, the fixture's schemas dropped)
   await page.waitForTimeout(2000);
   const listing = schemas.map((schema) => `'${schema}'`).join(',') || "''";
   const fixtureLeft = Number(await read(page, `SELECT count(*) FROM duckdb_tables() WHERE schema_name IN (${listing})`));
@@ -1283,6 +1305,7 @@ async function csvScenario(run: Run): Promise<void> {
       await openBar(page, `"${line}"`);
       await page.keyboard.type(line);
       await page.keyboard.press('Enter');
+      // wait: to convert (the bar's answer)
       await page.waitForTimeout(400);
       const answer = await page.evaluate(() => document.querySelector('#command-bar')?.textContent ?? '');
       if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
@@ -1291,9 +1314,11 @@ async function csvScenario(run: Run): Promise<void> {
     }
     const before = (await views(page)).length;
     await page.click(`${LIST} [data-new-view]`);
+    // wait: to convert (the plus menu open)
     await page.waitForTimeout(300);
     await page.locator('[data-plus-menu] [role=menuitem]').nth(3).click({ timeout: 2000 }).catch(() => {});
     if (await page.$('[data-plus-menu]')) await page.keyboard.press('Escape');
+    // wait: to convert (the notice)
     await page.waitForTimeout(400);
     const viewSaid = await notice(page);
     refused.push(['New view of all rows', viewSaid.includes(words)]);
@@ -1302,8 +1327,10 @@ async function csvScenario(run: Run): Promise<void> {
     const arrow = (await arrows(page))[0];
     if (arrow) {
       await page.mouse.move(arrow.x, arrow.y);
+      // wait: to convert (the arrow's hover drawn)
       await page.waitForTimeout(50);
       await page.mouse.click(arrow.x, arrow.y);
+      // wait: to convert (the notice)
       await page.waitForTimeout(400);
       const arrowSaid = await notice(page);
       refused.push([`${arrow.name}'s arrow`, arrowSaid.includes(words)]);
@@ -1357,6 +1384,7 @@ async function randomSession(run: Run): Promise<void> {
       const view = pickOne(all);
       name = view.name;
       if (!view.current) await show(page, view.id);
+      // wait: fixed, a random gap in the fuzz
       await page.waitForTimeout(Math.floor(next() * Math.min(800, pace)));
       const grouped = view.kind === 'group';
       const roll = next();
@@ -1383,10 +1411,12 @@ async function randomSession(run: Run): Promise<void> {
         line = target ? `${target.name}'s arrow ×${presses}` : 'no arrow drawn';
         if (target) {
           await page.mouse.move(target.x, target.y);
+          // wait: to convert (the arrow's hover drawn)
           await page.waitForTimeout(50);
           if (!grouped) await measure();
           for (let n = 0; n < presses; n++) {
             await page.mouse.click(target.x, target.y);
+            // wait: fixed, past the double press's window plus a fuzz gap
             await page.waitForTimeout(450 + Math.floor(next() * Math.min(600, pace)));
           }
         }
@@ -1436,6 +1466,7 @@ async function randomSession(run: Run): Promise<void> {
         await measure();
         await command(page, line);
       }
+      // wait: fixed, a random gap in the fuzz
       await page.waitForTimeout(Math.floor(next() * pace));
       if (watch) {
         const w = watch as { full: number; from: number };
@@ -1460,6 +1491,7 @@ async function randomSession(run: Run): Promise<void> {
     // A turn takes seconds: one that takes a minute is a page that stopped
     // answering, whose stack is read before the run gives up on it.
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // wait: deadline
     const ended = await Promise.race([body().then(() => true), new Promise<false>((done) => (timer = setTimeout(() => done(false), TURN_LIMIT_MS)))]);
     clearTimeout(timer);
     if (!ended) {
@@ -1469,11 +1501,13 @@ async function randomSession(run: Run): Promise<void> {
       // A page waiting on DuckDB: the queries it has out, oldest first.
       const out = await Promise.race([
         page.evaluate(() => [...(globalThis as unknown as { __inflight: Map<number, { at: number; sql: string }> }).__inflight].map(([id, call]) => ({ id, ...call, now: performance.now() }))),
+        // wait: deadline
         new Promise<null>((done) => setTimeout(() => done(null), 10_000)),
       ]).catch(() => null);
       if (!out) console.log('    queries out: the page never answered');
       for (const call of out ?? []) console.log(`    query #${call.id} out for ${((call.now - call.at) / 1000).toFixed(1)} s: ${call.sql.replace(/\s+/g, ' ')}`);
       // And the builds, drops, and cancels that led to it.
+      // wait: deadline
       const builds = await Promise.race([buildLog(page), new Promise<null>((done) => setTimeout(() => done(null), 10_000))]).catch(() => null);
       for (const call of (builds ?? []).slice(-16)) console.log(`    ${(call.at / 1000).toFixed(2)} s  ${call.what}${call.id !== undefined && !call.what.startsWith('cancel') ? ` #${call.id}` : ''}${call.done ? ` → ${call.outcome} at ${(call.done / 1000).toFixed(2)} s` : ' (no answer)'}`);
       throw new Error(`turn ${turn + 1} (${line}) never ended: the page stopped answering`);

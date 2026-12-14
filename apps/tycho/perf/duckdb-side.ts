@@ -178,12 +178,14 @@ export async function command(page: Page, line: string): Promise<void> {
   await openBar(page, `"${line}"`);
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar closed or its answer shown)
   await page.waitForTimeout(200);
   // An answer keeps the bar open.
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
 }
 /** Until no task runs, no index is counted, and nothing filters or sorts. */
 export async function idle(page: Page): Promise<void> {
+  // wait: to convert (the step's work begun: a task queued or a status)
   await page.waitForTimeout(500);
   await page.waitForFunction(
     () => {
@@ -194,12 +196,14 @@ export async function idle(page: Page): Promise<void> {
     null,
     { timeout: LONG },
   );
+  // wait: to convert (the drops after a task sent: the log quiet)
   await page.waitForTimeout(1500);
 }
 /** Idle, and every view's sort settled, parked ones too. */
 export async function settle(page: Page): Promise<void> {
   await idle(page);
   await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoBuilt!.views.every((view) => !view.sorting), null, { timeout: LONG, polling: 500 });
+  // wait: to convert (the drops after a sort sent: the log quiet)
   await page.waitForTimeout(2000);
 }
 export const notice = (page: Page) => page.evaluate(() => document.querySelector('[data-notice-text]')?.textContent ?? '');
@@ -327,6 +331,7 @@ export async function arrows(page: Page): Promise<{ name: string; x: number; y: 
     const { mine, at, seen } = await read();
     if (mine) return at;
     if (Date.now() > until) throw new Error(`the layout probe isn't the shown view's 10 s on: ${seen}`);
+    // wait: poll
     await page.waitForTimeout(100);
   }
 }
@@ -367,6 +372,7 @@ export function watchMemory(page: Page): () => Promise<{ most: number; at: numbe
         }
       }
       const wait = 250 - (Date.now() - sent);
+      // wait: fixed, a reading every 250 ms, as the app polls
       if (wait > 0) await new Promise((done) => setTimeout(done, wait));
     }
   })();
@@ -669,6 +675,7 @@ export async function checkWords(page: Page, check: Check, errors: string[]): Pr
   if (said.length) console.log(`  notices: ${[...new Set(said)].map((text) => text.slice(0, 100)).join(' | ')}`);
   if (!(await page.$('#log'))) await page.click('header [data-action=log]');
   await page.waitForSelector('#log', { timeout: TIMEOUT }).catch(() => {});
+  // wait: to convert (the log's entries listed)
   await page.waitForTimeout(500);
   const entries = await page.evaluate(() => [...document.querySelectorAll('#log li[data-entry]')].map((entry) => entry.textContent ?? ''));
   const raw = entries.filter((text) => DUCKDB_WORDS.test(text));

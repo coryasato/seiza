@@ -199,6 +199,7 @@ function wrapBridge(fault: Fault): void {
         const [sql] = args;
         g.__lockCalls!.push({ at: performance.now(), kind: 'query', what: sql });
         if (sql === 'LOAD parquet' && g.__lockFailLoad) {
+          // wait: fixed, a failure made late on purpose
           await new Promise((resolve) => setTimeout(resolve, 2000));
           throw new Error('LOAD parquet failed on purpose (the lockdown check)');
         }
@@ -356,6 +357,7 @@ function write(page: Page, given: Write): Promise<Written> {
           out.grown = true;
           break;
         }
+        // wait: poll
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       if (given.midway === 'cancel') bridge.cancel(id);
@@ -395,6 +397,7 @@ function write(page: Page, given: Write): Promise<Written> {
         } catch (error) {
           out.removed = said(error);
           if (tries === 20) break;
+          // wait: poll
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
       }

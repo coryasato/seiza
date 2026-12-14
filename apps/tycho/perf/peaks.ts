@@ -192,6 +192,7 @@ async function command(page: Page, line: string): Promise<void> {
   }
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar detached, or the command's answer shown)
   await page.waitForTimeout(200);
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
 }
@@ -204,6 +205,7 @@ const busy = () => {
   return g.__tychoViews!.tasks.length > 0 || /Counting|Filtering|Reading/.test(count) || /Filtering|Sorting/.test(g.__tychoWorkbench?.status ?? '');
 };
 async function idle(page: Page): Promise<void> {
+  // wait: to convert (the asked work under way: its task listed)
   await page.waitForTimeout(500);
   await page.waitForFunction(`!(${busy.toString()})()`, null, { timeout: LONG, polling: 100 }).catch(async (error: unknown) => {
     // What still looks busy, so a wait that never ends says why.
@@ -213,6 +215,7 @@ async function idle(page: Page): Promise<void> {
     });
     throw new Error(`${error instanceof Error ? error.message.split('\n')[0] : String(error)}; still busy: ${state.slice(0, 400)}`);
   });
+  // wait: to convert (what is read next: the table drawn at rest)
   await page.waitForTimeout(1500);
 }
 const f = (n: number) => n.toFixed(0).padStart(6);
@@ -334,6 +337,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
         const reading = await both(page).catch(() => null);
         if (reading) readings.push({ at: (Date.now() - start) / 1000, ...reading, totals: totals && (!test.totals || (await totalsRunning().catch(() => false))) });
         const wait = every - (Date.now() - sent);
+        // wait: poll
         if (wait > 0) await new Promise((done) => setTimeout(done, wait));
       }
     })();

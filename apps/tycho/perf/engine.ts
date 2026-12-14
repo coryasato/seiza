@@ -254,6 +254,7 @@ async function stoppedRun(page: Page): Promise<Outcome[]> {
   const locks = (await marks(page, LOCKED_MARK)).length;
   const thrownAt = await forgetSelftest(page);
   await worker.evaluate(() => {
+    // wait: fixed, thrown in a later task, outside the evaluate
     setTimeout(() => {
       throw new Error('test: the worker stopped');
     });
@@ -290,6 +291,7 @@ async function askStop(page: Page, times: number): Promise<void> {
  *  engine started since `since` until Retry, then the new engine. */
 async function afterStop(page: Page, since: number): Promise<Outcome[]> {
   const outcomes: Outcome[] = [await retryShown(page, 'stopped')];
+  // wait: fixed, no engine may start in this span
   await page.waitForTimeout(1_000);
   const unasked = (await marks(page, ENGINE_START_MARK)).filter((at) => at >= since).length;
   outcomes.push({ what: 'no engine starts before Retry', ok: unasked === 0, detail: `${unasked} started` });
@@ -323,6 +325,7 @@ async function askedRun(page: Page): Promise<Outcome[]> {
 
 /** The new engine stays up past a second: no late report of the old stop. */
 async function stillUp(page: Page): Promise<Outcome> {
+  // wait: fixed, no late report may arrive in this span
   await page.waitForTimeout(1_000);
   const w = await workbench(page);
   return { what: 'the new engine stays up', ok: w?.engine === 'ready' && w.state === 'open', detail: `${w?.engine}, ${w?.state}` };

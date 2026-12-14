@@ -114,6 +114,7 @@ async function twoCommands(page: Page, first: string, second: string): Promise<n
   await page.fill(bar, second);
   await page.keyboard.press('Enter');
   const apart = Date.now() - at;
+  // wait: to convert (the bar closed or its answer shown)
   await page.waitForTimeout(200);
   if (await page.$(bar)) await page.keyboard.press('Escape');
   return apart;
@@ -214,8 +215,10 @@ async function sharedSession(page: Page, columns: string[], errors: string[]): P
   } else {
     const pressed = await pageNow(page);
     await page.mouse.move(arrow.x, arrow.y);
+    // wait: to convert (the hover drawn: a frame)
     await page.waitForTimeout(50);
     await page.mouse.click(arrow.x, arrow.y);
+    // wait: fixed, the second press inside the double press's window
     await page.waitForTimeout(150);
     await page.mouse.click(arrow.x, arrow.y);
     await settle(page);
@@ -336,6 +339,7 @@ try {
     await page.click(`${LIST} [data-new-view]`);
     await page.locator('[data-plus-menu] [role=menuitem]').nth(2).click();
     await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, n + 1, { timeout: TIMEOUT });
+    // wait: to convert (the new view's table drawn)
     await page.waitForTimeout(300);
     await command(page, `sort ${columns[n]}`);
     if (wait) await idle(page);
@@ -356,6 +360,7 @@ try {
   // What DuckDB holds, against what the tab lists.
   await page.click(`${LIST} [data-memory]`);
   await page.waitForSelector('#engine', { timeout: TIMEOUT });
+  // wait: to convert (the engine tab's rows listed)
   await page.waitForTimeout(2000);
   const open = (await read(page, "SELECT string_agg(table_name, ',') FROM duckdb_tables() WHERE database_name = 'tycho_view'")).split(',').filter(Boolean);
   const byView = new Map<number, string[]>();
@@ -405,6 +410,7 @@ try {
   for (const view of all) {
     await page.click(`#views li[data-view="${view.id}"] button`);
     await page.waitForFunction((id) => (globalThis as CheckGlobal).__tychoViews!.views.find((v) => v.current)?.id === id, view.id, { timeout: TIMEOUT });
+    // wait: to convert (the shown view's sort in the layout)
     await page.waitForTimeout(1500);
     await idle(page);
     const sort = await shownSort(page);
@@ -440,6 +446,7 @@ try {
     await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.views.find((v) => v.current)?.id === 0, null, { timeout: TIMEOUT });
     await idle(page);
     await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoBuilt!.views.every((view) => !view.sorting), null, { timeout: LONG, polling: 500 });
+    // wait: to convert (the build log quiet)
     await page.waitForTimeout(1500);
     const built = await page.evaluate(() => (globalThis as CheckGlobal).__tychoBuilt!.views);
     const first = built.find((view) => view.id === last.id);
@@ -453,6 +460,7 @@ try {
     await page.click(`#views li[data-view="${copy.id}"] [data-view-menu]`);
     await page.locator('[data-row-menu] [role=menuitem]', { hasText: 'Duplicate' }).click();
     await page.waitForFunction((count) => (globalThis as CheckGlobal).__tychoViews!.views.length === count, count + 1, { timeout: TIMEOUT });
+    // wait: to convert (the duplicate's sort in the layout)
     await page.waitForTimeout(1000);
     const twin = await shownSort(page);
     check(`a duplicate of it starts with the sort it went back to, ${columns[1]}`, twin === columns[1], `sort ${twin ?? 'none'}`);
@@ -461,6 +469,7 @@ try {
     await page.waitForSelector('[data-notice]', { state: 'detached', timeout: TIMEOUT });
     await page.click(`#views li[data-view="${copy.id}"] button`);
     await page.waitForFunction((id) => (globalThis as CheckGlobal).__tychoViews!.views.find((v) => v.current)?.id === id, copy.id, { timeout: TIMEOUT });
+    // wait: to convert (the notice shown)
     await page.waitForTimeout(1000);
     const sort = await shownSort(page);
     const said = await notice(page);

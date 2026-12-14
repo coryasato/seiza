@@ -130,6 +130,7 @@ async function logWhere(page: Page, test: (entries: Entry[]) => boolean): Promis
   const until = Date.now() + STEP;
   let entries = await log(page);
   while (!test(entries) && Date.now() < until) {
+    // wait: poll
     await page.waitForTimeout(100);
     entries = await log(page);
   }
@@ -222,6 +223,7 @@ async function selectAt(page: Page, at: { x: number; y: number }): Promise<void>
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.mouse.down();
   await page.mouse.up();
+  // wait: fixed, past the double press's 400 ms
   await page.waitForTimeout(450);
 }
 

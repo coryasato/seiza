@@ -165,6 +165,7 @@ const firstPaintRequest = (url: string) => FIRST_PAINT_REQUESTS.some((pattern) =
 /** Requests outside the first-paint set that started before the first frame,
  *  or null on a page that isn't a release build (no hashed entry script). */
 async function earlyRequests(page: Page, network: Map<Request, { url: string; wallMs: number }>, firstFrameMs: number): Promise<string[] | null> {
+  // wait: fixed, a span to hear late-reported requests
   await page.waitForTimeout(SETTLE_MS);
   const { timeOrigin, resources } = await page.evaluate(() => ({
     timeOrigin: performance.timeOrigin,

@@ -446,6 +446,7 @@ async function open(browser: Browser, path: string): Promise<Opened> {
   await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(path), { timeout: TIMEOUT });
   await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest !== 'loading', null, { timeout: LONG, polling: 100 });
   const seconds = (Date.now() - start) / 1000;
+  // wait: to convert (the read log holding every chunk's CREATE)
   await page.waitForTimeout(2000);
   const creates = await page.evaluate(() => (globalThis as CheckGlobal).__readLog!.creates);
   const chunks = creates.map((sql) => {
@@ -545,6 +546,7 @@ async function again(browser: Browser, name: string, path: string): Promise<void
           const reading = await counted(page).catch(() => null);
           if (reading !== null) readings.push(reading);
           const wait = every - (Date.now() - at);
+          // wait: poll
           if (wait > 0) await new Promise((done) => setTimeout(done, wait));
         }
       })();

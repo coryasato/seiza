@@ -180,6 +180,7 @@ function hookWorker(): void {
       if (!worker) return resolve({ error: "DuckDB's worker wasn't caught", ms: 0 });
       const id = next++;
       const start = performance.now();
+      // wait: deadline
       const timer = setTimeout(() => {
         worker.removeEventListener('message', on);
         resolve({ error: 'no answer in 10 minutes', ms: performance.now() - start });
@@ -350,6 +351,7 @@ async function open(type: BrowserType, path: string): Promise<Opened> {
   await page.waitForFunction((name) => (globalThis as CheckGlobal).__tychoView?.source.name === name, basename(path), { timeout: TIMEOUT });
   await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoWorkbench?.ingest !== 'loading', null, { timeout: LONG, polling: 250 });
   const seconds = (Date.now() - start) / 1000;
+  // wait: to convert (the export log holding the open's entries)
   await page.waitForTimeout(1500);
   const log = await page.evaluate(() => (globalThis as CheckGlobal).__exportLog!);
   let rows: string;
@@ -552,9 +554,11 @@ async function write(opened: Opened, sql: string, route: Route, name: string, mi
     copy = await page.evaluate(() => (globalThis as CheckGlobal).__exportCopy!).catch(() => null);
     if (copy?.done || Date.now() - started > LONG) break;
     if (!poll) {
+      // wait: poll
       await new Promise((resolve) => setTimeout(resolve, 20));
       continue;
     }
+    // wait: deadline
     const now = await Promise.race([counted(page).catch(() => null), new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000))]);
     if (now !== null) peakCounted = Math.max(peakCounted, now);
     const heap = await heapMib(worker);
@@ -570,6 +574,7 @@ async function write(opened: Opened, sql: string, route: Route, name: string, mi
       called = true;
       await midway(id);
     }
+    // wait: poll
     await new Promise((resolve) => setTimeout(resolve, every));
   }
   const ended: Written['ended'] = opened.crashed() ? 'crashed' : page.isClosed() ? 'closed' : copy?.done ? 'answered' : 'no answer';

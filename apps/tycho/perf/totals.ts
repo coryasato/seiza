@@ -263,6 +263,7 @@ interface Sent {
 }
 const send = (page: Page, sql: string, background = false): Promise<Sent> => {
   let deadline: ReturnType<typeof setTimeout> | undefined;
+  // wait: deadline
   const hung = new Promise<Sent>((done) => (deadline = setTimeout(() => done({ ms: LONG, error: { name: 'Hung', message: `no answer in ${LONG / 1000} s` } }), LONG)));
   return Promise.race([sent(page, sql, background), hung]).finally(() => clearTimeout(deadline));
 };
@@ -308,6 +309,7 @@ async function command(page: Page, line: string): Promise<void> {
   }
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar detached, or the command's answer shown)
   await page.waitForTimeout(200);
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
 }
@@ -318,8 +320,10 @@ const busy = () => {
   return g.__tychoViews!.tasks.length > 0 || /Counting|Filtering|Reading/.test(count) || /Filtering|Sorting/.test(g.__tychoWorkbench?.status ?? '');
 };
 async function idle(page: Page): Promise<void> {
+  // wait: to convert (the asked work under way: its task listed)
   await page.waitForTimeout(500);
   await page.waitForFunction(`!(${busy.toString()})()`, null, { timeout: LONG, polling: 100 });
+  // wait: to convert (what is read next: the table drawn at rest)
   await page.waitForTimeout(1500);
 }
 
@@ -385,6 +389,7 @@ async function timed(page: Page, sql: string, times: number, cleanup?: () => Pro
       const reading = await counted(page).catch(() => null);
       if (reading !== null) readings.push(reading);
       const wait = every - (Date.now() - at);
+      // wait: poll
       if (wait > 0) await new Promise((done) => setTimeout(done, wait));
     }
   })();

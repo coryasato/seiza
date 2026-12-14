@@ -191,6 +191,7 @@ async function until<T>(page: Page, get: (page: Page) => Promise<T>, test: (valu
   const end = Date.now() + timeout;
   let value = await get(page);
   while (!test(value) && Date.now() < end) {
+    // wait: poll
     await page.waitForTimeout(50);
     value = await get(page);
   }
@@ -236,6 +237,7 @@ async function command(page: Page, line: string, how: 'typed' | 'pasted' = 'type
       input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: text }));
     }, line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar detached, or the command's answer shown)
   await page.waitForTimeout(250);
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
   await page.waitForSelector('#command-bar [role=combobox]', { state: 'detached', timeout: STEP }).catch(() => null);
@@ -252,6 +254,7 @@ async function idle(page: Page): Promise<void> {
     null,
     { timeout: TIMEOUT },
   );
+  // wait: to convert (what is read next: the table drawn at rest)
   await page.waitForTimeout(300);
 }
 
@@ -870,6 +873,7 @@ async function pivotCell(page: Page, column: string, row: number): Promise<{ exa
   await page.waitForSelector('[data-menu]', { timeout: STEP });
   // The head is drawn at once; the item once the cell's rows are read.
   await page.waitForSelector('[data-menu] [data-place]', { timeout: STEP });
+  // wait: to convert (the menu's item read in)
   await page.waitForTimeout(300);
   const item = page.locator('[data-menu] [role=menuitem]', { hasText: /^Show (these [\d,]+ rows?|this cell's rows|[\d,]+ rows?)$/ }).first();
   const label = (await item.count()) ? ((await item.textContent()) ?? '').trim() : null;

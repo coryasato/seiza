@@ -265,6 +265,7 @@ async function held(run: () => Promise<Omit<Step, 'ms'>>): Promise<Step> {
   const start = performance.now();
   const answer = await Promise.race([
     run(),
+    // wait: deadline
     new Promise<Omit<Step, 'ms'>>((resolve) => setTimeout(() => resolve({ ok: false, said: `no answer in ${HOLD / 1000} s` }), HOLD)),
   ]);
   return { ...answer, ms: Math.round(performance.now() - start) };
@@ -277,6 +278,7 @@ const register = (page: Page, name: string, source: string, wait?: number, giveU
     page.evaluate(
       ([name, source, wait, giveUp]) => {
         const controller = new AbortController();
+        // wait: fixed, the open given up at a set time
         if (giveUp !== undefined) setTimeout(() => controller.abort(), giveUp);
         const text = (bytes: Uint8Array) => JSON.stringify(String.fromCharCode(...bytes));
         return (globalThis as CheckGlobal).__tychoBridge!.registerFile(name, wait === undefined && giveUp === undefined ? source : { url: source, waitMs: wait, signal: controller.signal }).then(

@@ -215,6 +215,7 @@ interface Sent {
 }
 const send = (page: Page, sql: string, background = false): Promise<Sent> => {
   let deadline: ReturnType<typeof setTimeout> | undefined;
+  // wait: deadline
   const hung = new Promise<Sent>((done) => (deadline = setTimeout(() => done({ ms: LONG, error: { name: 'Hung', message: `no answer in ${LONG / 1000} s` } }), LONG)));
   return Promise.race([sent(page, sql, background), hung]).finally(() => clearTimeout(deadline));
 };
@@ -256,6 +257,7 @@ async function command(page: Page, line: string): Promise<void> {
   }
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
+  // wait: to convert (the bar closed or its answer shown)
   await page.waitForTimeout(200);
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
 }
@@ -266,8 +268,10 @@ const busy = () => {
   return g.__tychoViews!.tasks.length > 0 || /Counting|Filtering|Reading/.test(count) || /Filtering|Sorting/.test(g.__tychoWorkbench?.status ?? '');
 };
 async function idle(page: Page): Promise<void> {
+  // wait: to convert (the step's work begun: a task queued or a status)
   await page.waitForTimeout(500);
   await page.waitForFunction(`!(${busy.toString()})()`, null, { timeout: LONG, polling: 100 });
+  // wait: to convert (the drops after a task sent: the log quiet)
   await page.waitForTimeout(1500);
 }
 const log = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__summaryLog!);
@@ -392,6 +396,7 @@ async function timed(page: Page, sql: string, times: number): Promise<Timed> {
       const reading = await counted(page).catch(() => null);
       if (reading !== null) readings.push(reading);
       const wait = every - (Date.now() - at);
+      // wait: fixed, a reading every `every` ms
       if (wait > 0) await new Promise((done) => setTimeout(done, wait));
     }
   })();
@@ -404,6 +409,7 @@ async function timed(page: Page, sql: string, times: number): Promise<Timed> {
 /** A page read sent in the foreground 200 ms into `sql`, in the background: the page read's ms. */
 async function beside(page: Page, sql: string, pageSql: string): Promise<{ page: number; summary: number }> {
   const summary = send(page, sql, true);
+  // wait: fixed, the page read sent 200 ms into the summary
   await new Promise((done) => setTimeout(done, 200));
   const read = await send(page, pageSql);
   if (read.error) throw new Error(`the page read: ${errorText(read)}`);

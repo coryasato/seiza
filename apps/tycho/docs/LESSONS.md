@@ -1632,3 +1632,20 @@ Results: no results note (Tycho records no measurements); the evidence is a nati
 - **"Pinned" means two things:** npm's `package.json` ranges are the request, so each is exact; Cargo's caret specs aren't loosened by a committed lock that `--frozen` refuses to change, and writing `=` on every spec would fight the toolchain rule's way of bumping the gpui family.
 
 Results: no results note (Tycho records no measurements); the evidence is `deps.ts pins` and `advisories` passing on the repo, `--control` catching all seven planted faults (a floating `^1.3.0`, a package from example.com, a `package.json` ahead of its lock, minimist 1.2.5's GHSA-xvch-5gv4-984h, a `*` crate, a crate missing from `Cargo.lock`, smallvec 1.6.0's RUSTSEC-2021-0003), `just tycho check` passing at 3,306.8 KiB brotli, and `just tycho worker-check` on wrangler 4.173.1.
+
+## The hardening's item 11: tests that find old faults sooner (2026-12-14)
+
+- **Most of the checks' timers weren't polls.** The item expected most of about 240 to poll a condition; of 272, 23 do and 16 bound one. 87 wait on time itself, and 146, more than half, sleep where a condition could be waited on, most in the copies of `command()` and `idle()` each script keeps (a sleep after Enter, one before and after the busy test). Converting them is a handful of helpers, not 146 edits.
+- **The model test of the ledger is nine tenths of the crate's test time,** so a mutation run that keeps the whole suite for every module costs twice what it needs: the ledger's model runs only for the ledger's mutants.
+- **A mutation run stopped mid-mutant leaves the mutant in the source.** `cargo mutants --in-place` restores the file after each mutant, not when it's killed: stopped by its task, `rows.rs` kept `|| /* ~ changed by cargo-mutants ~ */`, found by `git status` and restored from git. Grep for the marker after any run that didn't finish.
+- **`recovery.rs` had no gap,** the one module run whole: its seven survivors of the build were `Default` states its types don't have.
+
+Results: no results note (Tycho records no measurements); the evidence is `just tycho waits-control` refusing a planted untagged wait and a `fixed` with no reason and passing a tagged one, `wait-rules.ts` passing over every timer with the diff showing only comments added, `just tycho models 200` passing all three models, and `cargo mutants` over `recovery.rs` (35 caught, 7 unviable, none missed).
+
+## The hardening sessions (closed 2026-12-14)
+
+- **An audit read at one commit stayed true for two days of fixes.** Each session read its item against the code first, and every finding stood as written; where one was wrong it was narrower or wider than said (7a's deadline, 7b's queued work reaching the engine), never absent.
+- **Structures closed more than fixes did.** Items 1 and 4 became two milestones (the ledger, the export's machine), and the findings they took stopped being possible rather than being patched; the items fixed in place (7's open, 8's frame) each needed a review to find where its guard stopped one step short.
+- **Every fix had a check that failed before it,** and most sessions' code reviews found a second fault in the first fix (items 2, 7a, 7b, 8, 9): a fix's own review is part of the item, not after it.
+
+Results: no results note (Tycho records no measurements); each item's evidence is in its own entry above and in `docs/milestones.md`, "The hardening sessions".
