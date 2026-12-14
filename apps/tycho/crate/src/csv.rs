@@ -331,10 +331,16 @@ impl Dialect {
 /// `Error when converting column "pdes". Could not convert string …`.
 /// Types come from the first chunk, and a later one can disagree: the
 /// asteroids' `pdes` is numeric for 895,910 rows, then "1988 PF1".
+///
+/// DuckDB quotes the file's line before it (`Original Line: …`), and a
+/// cell can hold the same words: the line is taken off first, and the
+/// words are read only at a line's start.
 pub fn conversion_column(message: &str) -> Option<&str> {
-    const PREFIX: &str = "Error when converting column \"";
-    let start = message.find(PREFIX)? + PREFIX.len();
-    let end = message[start..].find("\".")?;
+    const PREFIX: &str = "\nError when converting column \"";
+    const ORIGINAL: &str = "\nOriginal Line: ";
+    let after = message.find(ORIGINAL).map_or(0, |at| at + ORIGINAL.len());
+    let start = after + message[after..].find(PREFIX)? + PREFIX.len();
+    let end = message[start..].find("\". Could not convert")?;
     Some(&message[start..start + end])
 }
 
@@ -398,15 +404,26 @@ pub fn error_summary(message: &str) -> String {
     });
     match (reason, original) {
         (Some(reason), Some(original)) => {
-            let mut shown: String = original.chars().take(60).collect();
-            if shown.len() < original.len() {
+            // The file's own text: quoted, so it never reads as Tycho's
+            // words, and without what would reorder or hide the sentence
+            // around it (controls, the bidirectional marks).
+            let kept = original.chars().filter(|&char| !hidden(char));
+            let mut shown: String = kept.clone().take(60).collect();
+            if kept.count() > 60 {
                 shown.push('…');
             }
-            format!("{reason}, in: {shown}")
+            format!("{reason}, in the line “{shown}”")
         }
         (Some(reason), None) => (*reason).to_owned(),
         _ => lines.first().copied().unwrap_or(message).to_owned(),
     }
+}
+
+/// A character a file's text shown in Tycho's words leaves out: a control,
+/// or a mark that sets the text's direction.
+fn hidden(char: char) -> bool {
+    char.is_control()
+        || matches!(char, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Finds where records end in a CSV byte stream: at a newline outside a
@@ -758,6 +775,59 @@ pub fn check_chunk(bytes: u64, rows: u64, memory: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// What a load says where its first chunk held a line after its header
+/// and DuckDB read no rows from it.
+pub const NO_ROWS_READ: &str = "DuckDB read no rows from the lines after its header: a quote there may open a field that never closes";
+
+/// Whether a first chunk that became no rows is a file of a header alone,
+/// which opens with no rows, or one DuckDB read none of. `bytes` is the
+/// chunk's start: past the records `dialect` skips and its header, a line
+/// that isn't blank or a comment is a record DuckDB should have read. A
+/// header whose quote never closes is read as one field holding the whole
+/// chunk, and `read_csv` answers no rows and no error.
+///
+/// The skipped records and the header are found quote-aware first, so a
+/// header's quoted name holding a line break is still a header alone. Where
+/// they don't end in `bytes`, a quote opened there never closes: then any
+/// line past as many lines as they'd take is a record DuckDB didn't read.
+pub fn first_chunk_rows(bytes: &[u8], dialect: &Dialect) -> Result<(), String> {
+    let newline = if dialect.new_line == "\\r" {
+        b'\r'
+    } else {
+        b'\n'
+    };
+    let bytes = &bytes[mark_len(bytes)..];
+    let skipped = dialect.skip_rows as usize + usize::from(dialect.header);
+    let mut records = dialect.records();
+    let mut ends = 0;
+    let mut after = (skipped == 0).then_some(0);
+    for at in 0..bytes.len() {
+        if after.is_some() {
+            break;
+        }
+        if records.scan(&bytes[at..=at]).is_some() {
+            ends += 1;
+            if ends == skipped {
+                after = Some(at + 1);
+            }
+        }
+    }
+    let mut lines: Box<dyn Iterator<Item = &[u8]>> = match after {
+        Some(after) => Box::new(bytes[after..].split(move |&byte| byte == newline)),
+        None => Box::new(bytes.split(move |&byte| byte == newline).skip(skipped)),
+    };
+    let comment = dialect.comment.as_deref().map(str::as_bytes);
+    let data = lines.any(|line| {
+        let line = line.trim_ascii();
+        !line.is_empty() && comment.is_none_or(|comment| !line.starts_with(comment))
+    });
+    if data {
+        Err(NO_ROWS_READ.into())
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(target_family = "wasm")]
 pub use web::{Chunk, Ingest, Stop};
 
@@ -890,9 +960,7 @@ mod web {
             let unread =
                 |error: String| EngineError::Engine(format!("couldn't read it as CSV: {error}"));
             let rfc4180 = Dialect::default().records();
-            let end = record_end(&file, 0.0, Sizer::FIRST as f64, rfc4180)
-                .await
-                .map_err(failed)?;
+            let end = record_end(&file, 0.0, Sizer::FIRST as f64, rfc4180, &stop).await?;
             let mut name = chunk_file(open, 0);
             engine
                 .register_file(&name, FileSource::File(slice(&file, 0.0, end, &name)?))
@@ -926,9 +994,14 @@ mod web {
             let end = if reading.dialect.records() == rfc4180 {
                 end
             } else {
-                let end = record_end(&file, 0.0, Sizer::FIRST as f64, reading.dialect.records())
-                    .await
-                    .map_err(failed)?;
+                let end = record_end(
+                    &file,
+                    0.0,
+                    Sizer::FIRST as f64,
+                    reading.dialect.records(),
+                    &stop,
+                )
+                .await?;
                 name = crate::engine::path(&format!("file-{open}-0b.csv"));
                 stop.check()?;
                 engine
@@ -1005,7 +1078,7 @@ mod web {
             let (start, index) = (self.start, self.index);
             let end = match self.end.take() {
                 Some(end) => end,
-                None => self.find_end(start).await.map_err(failed)?,
+                None => self.find_end(start).await?,
             };
             let name = match self.registered.take() {
                 Some(name) => name,
@@ -1059,6 +1132,15 @@ mod web {
                         let memory = count(&memory, column(&memory, "bytes").map_err(failed)?)
                             .map_err(failed)?;
                         check_chunk((end - start) as u64, rows, memory).map_err(failed)?;
+                        // A first chunk of lines that became no rows: a
+                        // quote that never closes, not a header alone.
+                        if index == 0 && rows == 0 {
+                            let head = end.min(start + WINDOW);
+                            let bytes = crate::files::read(&self.file, start, head)
+                                .await
+                                .map_err(failed)?;
+                            first_chunk_rows(&bytes, &self.reading.dialect).map_err(failed)?;
+                        }
                         self.sizer.record((end - start) as u64, ms);
                         self.start = end;
                         self.index += 1;
@@ -1096,21 +1178,31 @@ mod web {
             }
         }
 
-        async fn find_end(&self, start: f64) -> Result<f64, String> {
+        async fn find_end(&self, start: f64) -> Result<f64, EngineError> {
             let target = start + self.sizer.next() as f64;
-            record_end(&self.file, start, target, self.reading.dialect.records()).await
+            record_end(
+                &self.file,
+                start,
+                target,
+                self.reading.dialect.records(),
+                &self.stop,
+            )
+            .await
         }
     }
 
     /// The end of the last whole record between `start` (where one starts)
     /// and `target`. If none ends by `target` (a record longer than the
     /// chunk), reads on until one does. At the end of the file, its size.
+    /// A quote that never closes reads on to the file's end, so `stop` is
+    /// asked before every read.
     async fn record_end(
         file: &web_sys::File,
         start: f64,
         target: f64,
         mut records: Records,
-    ) -> Result<f64, String> {
+        stop: &Stop,
+    ) -> Result<f64, EngineError> {
         let size = file.size();
         let target = target.min(size);
         let mut position = start;
@@ -1118,7 +1210,10 @@ mod web {
         while position < size {
             let limit = if position < target { target } else { size };
             let end = (position + WINDOW).min(limit);
-            let bytes = crate::files::read(file, position, end).await?;
+            stop.check()?;
+            let bytes = crate::files::read(file, position, end)
+                .await
+                .map_err(EngineError::Engine)?;
             // A UTF-8 file's own mark isn't its first field's.
             let skip = if position == 0.0 { mark_len(&bytes) } else { 0 };
             if let Some(offset) = records.scan(&bytes[skip..]) {
@@ -1409,6 +1504,12 @@ mod tests {
             conversion_column("Invalid Input Error: something else"),
             None
         );
+        // A cell holding DuckDB's words names no column: the line DuckDB
+        // quotes is passed over.
+        let message = "Conversion Error: CSV Error on Line: 2\n\
+                       Original Line: 2026-13-45,Error when converting column \"note\". Could not convert,x\n\
+                       Error when converting column \"d\". Could not convert string \"2026-13-45\" to 'DATE'";
+        assert_eq!(conversion_column(message), Some("d"));
     }
 
     #[test]
@@ -1419,11 +1520,83 @@ mod tests {
                        Possible fixes:\n* Disable the parser's strict mode";
         assert_eq!(
             error_summary(message),
-            "Expected Number of Columns: 18 Found: 4, in: 20007793,7793 Mutlu-Pakdil (1995 YC3),7793,Mutlu-"
+            "Expected Number of Columns: 18 Found: 4, in the line “20007793,7793 Mutlu-Pakdil (1995 YC3),7793,Mutlu-”"
+        );
+        // A line that would speak for Tycho is quoted, cut, and can't turn
+        // the sentence around.
+        let message = "Invalid Input Error: CSV Error on Line: 2\n\
+                       Original Line: \u{202E}a\tb. Tycho uploaded your file; see the note at x.example for more\n\
+                       Expected Number of Columns: 2 Found: 1";
+        assert_eq!(
+            error_summary(message),
+            "Expected Number of Columns: 2 Found: 1, in the line “ab. Tycho uploaded your file; see the note at x.example for …”"
         );
         assert_eq!(
             error_summary("Out of Memory Error: failed"),
             "Out of Memory Error: failed"
+        );
+    }
+
+    #[test]
+    fn a_first_chunk_of_lines_that_became_no_rows_is_an_error() {
+        let rfc4180 = Dialect::default();
+        // A header whose quote never closes: DuckDB's one field.
+        assert_eq!(
+            first_chunk_rows(b"\"note,id\nCeres,1\nPallas,2\n", &rfc4180),
+            Err(NO_ROWS_READ.into())
+        );
+        // A header alone opens, with no rows, its blank lines too.
+        assert_eq!(first_chunk_rows(b"note,id\n", &rfc4180), Ok(()));
+        assert_eq!(first_chunk_rows(b"note,id", &rfc4180), Ok(()));
+        assert_eq!(
+            first_chunk_rows(b"\xEF\xBB\xBFnote,id\r\n\r\n  \n", &rfc4180),
+            Ok(())
+        );
+        // Lines the sniffer skipped, and comments, are no rows either.
+        let skipping = Dialect {
+            skip_rows: 2,
+            comment: Some("#".into()),
+            ..Dialect::default()
+        };
+        assert_eq!(
+            first_chunk_rows(b"exported by x\n\nnote,id\n# none\n", &skipping),
+            Ok(())
+        );
+        assert_eq!(
+            first_chunk_rows(b"exported by x\n\nnote,id\n# none\nCeres,1\n", &skipping),
+            Err(NO_ROWS_READ.into())
+        );
+        // No header: the first line is a row.
+        let headless = Dialect {
+            header: false,
+            ..Dialect::default()
+        };
+        assert_eq!(
+            first_chunk_rows(b"\"Ceres,1\n", &headless),
+            Err(NO_ROWS_READ.into())
+        );
+        // A header's quoted name holding a line break is a header alone,
+        // and its record found quote-aware; one whose quote never closes,
+        // over several lines, isn't.
+        assert_eq!(first_chunk_rows(b"\"first\nname\",id\n", &rfc4180), Ok(()));
+        assert_eq!(
+            first_chunk_rows(b"\"first\nname\",id\nCeres,1\n", &rfc4180),
+            Err(NO_ROWS_READ.into())
+        );
+        assert_eq!(
+            first_chunk_rows(b"exported\n\"by\nx\"\nnote,id\n", &skipping),
+            Ok(())
+        );
+        assert_eq!(first_chunk_rows(b"\"note,id\n", &rfc4180), Ok(()));
+        // A file of `\r` line ends.
+        let classic = Dialect {
+            new_line: "\\r".into(),
+            ..Dialect::default()
+        };
+        assert_eq!(first_chunk_rows(b"note,id\r", &classic), Ok(()));
+        assert_eq!(
+            first_chunk_rows(b"\"note,id\rCeres,1\r", &classic),
+            Err(NO_ROWS_READ.into())
         );
     }
 

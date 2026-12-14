@@ -869,16 +869,72 @@ pub enum Parsed {
     Error(String),
 }
 
-/// Reads `text`: JSON if it opens with `{`, else a typed line.
+/// The most characters a line holds, typed, pasted, or an agent's JSON:
+/// every key reads it whole (`complete`), so a longer one is refused as
+/// it comes in, never read.
+pub const LINE_MOST: usize = 10_000;
+
+/// The answer to a line longer than [`LINE_MOST`].
+pub const TOO_LONG: &str =
+    "That line is too long: Tycho reads a command of at most 10,000 characters.";
+
+/// Whether `text` is longer than [`LINE_MOST`] characters.
+pub fn too_long(text: &str) -> bool {
+    text.len() > LINE_MOST && text.chars().nth(LINE_MOST).is_some()
+}
+
+/// The most characters of one word a refusal says back: a name or a value
+/// typed or pasted, cut with "…" past it.
+const WORD_MOST: usize = 60;
+
+/// `text`, a refusal, with each word longer than [`WORD_MOST`] cut: only
+/// what was typed is that long, and the sentence around it is kept.
+pub(crate) fn cut_words(text: &str) -> String {
+    if !text
+        .split_whitespace()
+        .any(|word| word.chars().nth(WORD_MOST).is_some())
+    {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len().min(4096));
+    let mut run = 0;
+    let mut cut = false;
+    for char in text.chars() {
+        if char.is_whitespace() {
+            run = 0;
+            cut = false;
+            out.push(char);
+        } else if cut {
+        } else if run == WORD_MOST {
+            out.push('…');
+            cut = true;
+        } else {
+            run += 1;
+            out.push(char);
+        }
+    }
+    out
+}
+
+/// Reads `text`: JSON if it opens with `{`, else a typed line. A line past
+/// [`LINE_MOST`] is refused unread, and a refusal's long words are cut.
 pub fn parse(text: &str) -> Parsed {
+    if too_long(text) {
+        return Parsed::Error(TOO_LONG.into());
+    }
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Parsed::Empty;
     }
-    if trimmed.starts_with('{') {
-        return parse_json(trimmed);
+    let parsed = if trimmed.starts_with('{') {
+        parse_json(trimmed)
+    } else {
+        parse_line(trimmed)
+    };
+    match parsed {
+        Parsed::Error(why) => Parsed::Error(cut_words(&why)),
+        parsed => parsed,
     }
-    parse_line(trimmed)
 }
 
 // --- the typed line ---
@@ -1920,8 +1976,9 @@ fn no_verb(word: &str, tokens: &[Token]) -> Parsed {
     let lower = word.to_lowercase();
     let near = runs()
         .chain(LATER.iter().map(|(verb, _)| *verb))
-        .filter(|verb| distance(verb, &lower) <= 1 + verb.len() / 5)
-        .min_by_key(|verb| distance(verb, &lower));
+        .filter_map(|verb| Some((near(verb, &lower, 1 + verb.len() / 5)?, verb)))
+        .min_by_key(|(edits, _)| *edits)
+        .map(|(_, verb)| verb);
     if let Some(verb) = near {
         return Parsed::Error(format!("Tycho has no command {word}. Did you mean {verb}?"));
     }
@@ -2576,31 +2633,42 @@ pub fn list<'a>(items: impl IntoIterator<Item = &'a str>, and: &str) -> String {
     }
 }
 
-/// Edit distance, by characters, a swap of two neighbors one edit (`pni`
-/// is one from `pin`).
-pub(crate) fn distance(a: &str, b: &str) -> usize {
+/// The longest name "did you mean" compares, in characters: past it, a
+/// typo's suggestion helps no one, and the distance's cost is the product
+/// of the two lengths.
+const NEAR_MOST: usize = 256;
+
+/// The edit distance from `a` to `b`, by characters, a swap of two
+/// neighbors one edit (`pni` is one from `pin`), where it's at most
+/// `most`; else None. Nothing is computed for lengths further apart than
+/// `most`, or for a name past [`NEAR_MOST`], and three rows are kept,
+/// never a table.
+pub(crate) fn near(a: &str, b: &str, most: usize) -> Option<usize> {
+    if a.len() > NEAR_MOST * 4 || b.len() > NEAR_MOST * 4 {
+        return None;
+    }
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let width = b.len() + 1;
-    let mut d = vec![0; (a.len() + 1) * width];
-    for i in 0..=a.len() {
-        d[i * width] = i;
+    if a.len() > NEAR_MOST || b.len() > NEAR_MOST || a.len().abs_diff(b.len()) > most {
+        return None;
     }
-    for (j, cell) in d.iter_mut().enumerate().take(width) {
-        *cell = j;
-    }
+    // The rows before last, last, and this one, over `b`.
+    let mut before: Vec<usize> = vec![0; b.len() + 1];
+    let mut last: Vec<usize> = (0..=b.len()).collect();
+    let mut row: Vec<usize> = vec![0; b.len() + 1];
     for i in 1..=a.len() {
+        row[0] = i;
         for j in 1..=b.len() {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            let mut best = (d[(i - 1) * width + j] + 1)
-                .min(d[i * width + j - 1] + 1)
-                .min(d[(i - 1) * width + j - 1] + cost);
+            let mut best = (last[j] + 1).min(row[j - 1] + 1).min(last[j - 1] + cost);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                best = best.min(d[(i - 2) * width + j - 2] + 1);
+                best = best.min(before[j - 2] + 1);
             }
-            d[i * width + j] = best;
+            row[j] = best;
         }
+        std::mem::swap(&mut before, &mut last);
+        std::mem::swap(&mut last, &mut row);
     }
-    d[a.len() * width + b.len()]
+    Some(last[b.len()]).filter(|&edits| edits <= most)
 }
 
 #[cfg(test)]
@@ -3744,10 +3812,49 @@ mod tests {
         assert_eq!(list(["a"], "and"), "a");
         assert_eq!(list(["a", "b"], "or"), "a or b");
         assert_eq!(list(["a", "b", "c"], "and"), "a, b, and c");
-        assert_eq!(distance("mag", "mag"), 0);
-        assert_eq!(distance("mag", "nag"), 1);
-        assert_eq!(distance("magtype", "mag"), 4);
-        assert_eq!(distance("pni", "pin"), 1);
+        assert_eq!(near("mag", "mag", 9), Some(0));
+        assert_eq!(near("mag", "nag", 9), Some(1));
+        assert_eq!(near("magtype", "mag", 9), Some(4));
+        assert_eq!(near("pni", "pin", 9), Some(1));
+        assert_eq!(near("ab", "ba", 9), Some(1));
+        assert_eq!(near("kitten", "sitting", 9), Some(3));
+        assert_eq!(near("kitten", "sitting", 2), None);
+        // Lengths further apart than asked: nothing computed.
+        assert_eq!(near("magtype", "mag", 3), None);
+    }
+
+    /// A long line costs a key nothing it shouldn't: the distance past its
+    /// names' cap, and the line past its own (each took seconds, or the
+    /// app's memory on wasm32, uncapped).
+    #[test]
+    fn a_long_line_is_cheap_and_cut() {
+        let long = "x".repeat(1 << 20);
+        let started = std::time::Instant::now();
+        assert_eq!(near(&long, &long, usize::MAX), None);
+        let name = "y".repeat(NEAR_MOST);
+        assert_eq!(near(&name, &name, 1), Some(0));
+        assert_eq!(
+            parse(&format!("pin {long}")),
+            Parsed::Error(TOO_LONG.into())
+        );
+        assert!(!too_long(&"é".repeat(LINE_MOST)));
+        assert!(too_long(&"é".repeat(LINE_MOST + 1)));
+        // A line under the cap: a typo's word, long, is cut where it's said.
+        let word = format!("{}{}", "q".repeat(5_000), "z".repeat(4_000));
+        let Parsed::Error(why) = parse(&word) else {
+            panic!("a long word is no command");
+        };
+        assert!(why.chars().count() < 400, "{why}");
+        assert!(
+            why.contains(&format!("{}…", "q".repeat(WORD_MOST))),
+            "{why}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(cut_words("No column a b."), "No column a b.");
+        assert_eq!(
+            cut_words(&format!("No column {}. Did you mean x?", "a".repeat(70))),
+            format!("No column {}…. Did you mean x?", "a".repeat(WORD_MOST)).replace("….", "…")
+        );
     }
 
     #[test]

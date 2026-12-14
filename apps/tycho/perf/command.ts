@@ -22,6 +22,9 @@
 //    own view.
 // 8. Escape in the log puts focus on the table and leaves it open; select-all
 //    there takes its entries and none of its chrome.
+// 8b. A pasted line past the bar's cap (20,000 characters) is refused at
+//    once as too long, its log entry cut and the view unchanged; one under
+//    the cap naming a 9,000-character column is refused with the name cut.
 // 9. Another file, chosen from the bar's list, starts the log again: one
 //    entry, its opening, from a pick.
 // No console errors, in each browser.
@@ -170,6 +173,22 @@ async function barSays(page: Page, pattern: RegExp): Promise<string> {
     // Reported by the caller.
   }
   return (await page.textContent('#command-bar').catch(() => null)) ?? '(the bar is closed)';
+}
+
+/** Opens the bar from wherever focus is and pastes `text` into it, as the
+ *  browser delivers a paste: the event, then the text as one input. Not
+ *  `keyboard.insertText`, which Firefox's Playwright types as an IME's
+ *  composition, as no paste is. */
+async function pasteCommand(page: Page, text: string): Promise<void> {
+  await page.keyboard.press(`${MOD}+K`);
+  await focusWhere(page, 'bar');
+  await page.evaluate((text) => {
+    const input = document.activeElement as HTMLInputElement;
+    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
+    input.setSelectionRange(text.length, text.length);
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: text }));
+  }, text);
 }
 
 /** Opens the bar from wherever focus is and types `text` into it. */
@@ -360,6 +379,31 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
   await page.keyboard.press('Escape');
   const escaped = await focusWhere(page, 'table');
   check('Escape in the log: focus on the table, the log open', escaped === 'table' && (await page.isVisible('#log')), `focus on ${escaped}`);
+
+  // 8b. A line past the cap, and a long name under it.
+  const before = await view(page);
+  const entries = (await logWhere(page, () => true)).length;
+  const started = Date.now();
+  await pasteCommand(page, `pin ${'x'.repeat(20_000)}`);
+  await page.keyboard.press('Enter');
+  const tooLong = await barSays(page, /That line is too long/);
+  const answeredIn = Date.now() - started;
+  const longEntry = (await logWhere(page, (all) => all.length === entries + 1)).at(-1);
+  check(
+    'a line past the cap refused at once, its entry cut',
+    /That line is too long: Tycho reads a command of at most 10,000 characters\./.test(tooLong) && answeredIn < STEP && (longEntry?.command?.length ?? Infinity) <= 201 && longEntry?.replyKind === 'error' && same(names(await view(page)), names(before)),
+    `${tooLong.trim().slice(0, 120)}; ${answeredIn} ms; entry ${longEntry?.command?.length ?? 'none'} characters`,
+  );
+  await page.keyboard.press('Escape');
+  await pasteCommand(page, `pin ${'y'.repeat(9_000)}`);
+  await page.keyboard.press('Enter');
+  const cutName = await barSays(page, /No column/);
+  check(
+    'a long name refused, cut where it is said',
+    cutName.includes(`${'y'.repeat(60)}…`) && !cutName.includes('y'.repeat(61)),
+    cutName.trim().slice(0, 120),
+  );
+  await page.keyboard.press('Escape');
 
   // 9. Another file, from the bar's list.
   await page.keyboard.press(`${MOD}+K`);

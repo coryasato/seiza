@@ -264,6 +264,16 @@
     "sha256": "450d49ec67f5f25cb498104303e283d342f835a4cd1f543c6768a9414c16a702",
     "source": "written by hand: no header, every column text: the sniffer takes the first row as names"
   },
+  "fixtures-src/read/guard-words-later.csv": {
+    "bytes": 108,
+    "sha256": "62e46c0aa02137e0d2f976f8f495a54af6619843bdbfaca039cdb1aac8374a27",
+    "source": "written by hand: guard-words.csv's later chunk, no header: a date that doesn't read on a line holding the guard's words and DuckDB's own"
+  },
+  "fixtures-src/read/guard-words.csv": {
+    "bytes": 104,
+    "sha256": "f6eeee6d652a0db4fbcfdb1defcf26eb6ecacd8cbb7dd3cd030aaf73c2d6f096",
+    "source": "written by hand: cells holding the guard's words, beside a date and a number column"
+  },
   "fixtures-src/read/header.csv": {
     "bytes": 78,
     "sha256": "6f28253dd2be8f1c53234eed18c5fa2dbc5e3ea867d7b30d3bb611570f6a2c79",
@@ -273,6 +283,11 @@
     "bytes": 125,
     "sha256": "a03083f832087a18d469a3519a8bf4ad512f247a779d2641ecf0a0306be7664b",
     "source": "written by hand: pipes"
+  },
+  "fixtures-src/read/quote-opens.csv": {
+    "bytes": 81,
+    "sha256": "ccea00104b6cab94afcced361fcb956fc90f3035f92ecf448dccddba3bd3d2db",
+    "source": "written by hand: a header that opens a quote it never closes, which DuckDB reads as no rows with no error"
   },
   "fixtures-src/read/semicolon-missed.csv": {
     "bytes": 125,

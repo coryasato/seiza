@@ -166,6 +166,18 @@ fn cases() -> Vec<Case> {
                 ..none()
             },
         ),
+        // A header whose quote never closes: DuckDB reads no rows and says
+        // nothing, so the open is refused.
+        case("a quote that never closes", "quote-opens.csv", None, none()),
+        // Cells holding the guard's words and DuckDB's, and a later chunk's
+        // date that doesn't read on a line holding both: the date's column
+        // widens, never the one the words name.
+        case(
+            "the guard's words in a cell",
+            "guard-words.csv",
+            Some("guard-words-later.csv"),
+            none(),
+        ),
         case(
             "a header as data",
             "header.csv",
@@ -277,7 +289,8 @@ fn order_word(order: DateOrder) -> String {
 /// One case as the ingest reads a file (`csv.rs`, `Ingest`): the sniff
 /// with the corrections, the dates' candidates, the numbers' types, the
 /// opening's read, then each chunk's guarded `CREATE`, going again while a
-/// failure widens a column, and the page of every row.
+/// failure widens a column, and the page of every row. A first chunk of
+/// lines that became no rows ends it refused (`csv::first_chunk_rows`).
 fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask> {
     let file = format!("{dir}/{}", case.file);
     let corrections = &case.corrections;
@@ -321,6 +334,8 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
             let sql = reading.create_sql(&table, &file, &columns, index == 0, names.number());
             match answers.get(&format!("chunk {index}, try {attempt}"), sql)? {
                 Ok(created) => break csv::created_rows(&created).expect("a chunk's rows"),
+                // The guard's words or DuckDB's in a cell widen nothing but
+                // the column DuckDB's own error names.
                 Err(error) => {
                     let found = widen(&mut columns, &error)
                         .unwrap_or_else(|| panic!("{}: chunk {index} failed: {error}", case.name));
@@ -338,6 +353,12 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
                 }
             }
         };
+        if index == 0 && rows == 0 {
+            let bytes = std::fs::read(&file).expect("the test file");
+            if let Err(why) = csv::first_chunk_rows(&bytes, &reading.dialect) {
+                return Ok(json!({ "refused": why }));
+            }
+        }
         chunks.push(table, rows);
     }
     chunks.finish();

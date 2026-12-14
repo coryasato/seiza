@@ -1565,3 +1565,11 @@ Results: no results note (Tycho records no measurements); the evidence is `lockd
 - **A clashing CSV column isn't refused by DuckDB; it's renamed.** `CREATE TABLE … AS` beside a column named alike gives `__TYCHO_ROW_1` and reads the other under the name, with no error, as a grouping's `count` became `count_1`.
 
 Results: no results note (Tycho records no measurements); the evidence is the native tests failing on the build before each fix (`same_name` comparing exactly: seven tests across the grouping, the CSV, and the engine; the old `read`, plan, and tokenizer: three) and passing after, `read-check` and `group-check` on native DuckDB, and `command` and `group` passing in three browsers on the release build.
+
+## The hardening's item 6: a CSV read wrongly with nothing said, and a line or a file that ends the tab (2026-12-13)
+
+- **DuckDB's sniffer and the guard disagreed on what starts with zeros.** The sniffer keeps any value that starts with a zero and then a digit as text (`01.5`, `01,234` under a decimal comma, `01.234` with thousands marks); the guard refused only all-digit ones, so the same value was text in the first chunk and a number in the next. The guard now takes the sniffer's rule; the opening's line about zeros stays all-digit.
+- **The audit's file sniffed as "skip 0", not "skip 1".** A header that opens a quote it never closes reads as no rows either way, so the check looks for any line past the sniffer's skipped lines and its header, whatever the sniffer counted.
+- **Cutting a value in SQL is safe only where nothing writes it back.** The profile's values are also the filter editor's checklist and a pivot's values become its columns' literals, so a value read cut had to be marked (`left(v, 1001)`, one character past the cap) and kept out of both, not just shown with "…".
+
+Results: no results note (Tycho records no measurements); the evidence is `read-check`'s new case failing with the old `misfit` and `conversion_column` (the crate's side stopping at the chunk it can't widen) and every case passing after, the native tests of the first chunk, the parsers, the distance, the list, and the cut refusal, `group-check`, and `read`'s `refusals` and `command` passing in three browsers on the release build.

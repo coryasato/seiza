@@ -149,7 +149,8 @@ pub fn verdict(text: &str, catalog: Option<&Catalog>) -> Preview {
 /// the open file (`None`: none is open).
 pub fn complete(text: &str, caret: usize, catalog: Option<&Catalog>) -> Completion {
     let caret = byte_of(text, caret);
-    let (part, span, items) = if text.trim_start().starts_with('{') {
+    // A line past the cap is refused unread, its parts too.
+    let (part, span, items) = if text.trim_start().starts_with('{') || super::too_long(text) {
         (Part::None, caret..caret, Vec::new())
     } else {
         part_at(text, caret, catalog)

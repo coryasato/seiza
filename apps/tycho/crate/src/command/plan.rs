@@ -224,10 +224,19 @@ impl fmt::Display for Refusal {
     }
 }
 
-/// Runs `steps` on a copy of `catalog`'s view, or says which can't run.
+/// Runs `steps` on a copy of `catalog`'s view, or says which can't run,
+/// each long word of what it says cut (`super::cut_words`).
 /// `undo` runs on its own (the workbench takes it from the log), so here
 /// it's refused in an action of several and a no-op alone.
 pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
+    planned(steps, catalog).map_err(|refusal| Refusal {
+        written: super::cut_words(&refusal.written),
+        why: super::cut_words(&refusal.why),
+        ..refusal
+    })
+}
+
+fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
     let mut view = catalog.view.clone();
     let mut jump = None;
     let mut find = None;
@@ -1483,9 +1492,14 @@ pub fn nearest(name: &str, columns: &[ColumnInfo]) -> Vec<String> {
         .filter_map(|(index, info)| {
             let candidate = info.name.to_lowercase();
             let holds = length >= 2 && (candidate.contains(&needle) || needle.contains(&candidate));
-            let edits = super::distance(&needle, &candidate);
-            let near = edits <= 1 + length / 4;
-            (holds || near).then_some((!holds, edits, index))
+            // One holding the other is as many edits as their lengths
+            // differ by.
+            let edits = if holds {
+                Some(length.abs_diff(candidate.chars().count()))
+            } else {
+                super::near(&needle, &candidate, 1 + length / 4)
+            };
+            Some((!holds, edits?, index))
         })
         .collect();
     scored.sort();

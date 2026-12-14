@@ -20,6 +20,9 @@
 // - a day-first date's day and a month-first one's, the order said, an
 //   order that doesn't fit, and a column both orders read (said, and
 //   widened by a later chunk's 25th month);
+// - a header whose quote never closes refused, never opened as no rows;
+// - cells holding the guard's words and DuckDB's widening nothing but the
+//   column DuckDB's error names;
 // - a decimal comma's number with and without thousands marks, and commas
 //   as thousands marks;
 // - each delimiter's columns, and a first row as data.
@@ -28,7 +31,8 @@
 // settings and each family of number, a file a value read by `read_csv`
 // with the column's type and by the guard (the column as text, cast as the
 // crate writes `read_csv`'s rule): the same number or both refused, but a
-// value that starts with zeros, which the guard alone refuses. A DuckDB
+// value that starts with a zero, then a digit, which the guard alone
+// refuses, as the sniffer keeps one as text (`01,234`, `01.5`). A DuckDB
 // bump that changes how `read_csv` reads the marks fails here.
 //
 // Run: just tycho read-check (needs `just tycho data-deps`).
@@ -90,6 +94,8 @@ const check = (name: string, ok: boolean, detail: string) => {
 // ------------------------------------------------ the cases, run to their end
 
 interface Done {
+  /** Why the open was refused, where it was: nothing else is said. */
+  refused?: string;
   delimiter: string;
   header: boolean;
   dates: string | null;
@@ -124,6 +130,8 @@ const done = new Map(lines.filter((line) => 'done' in line).map((line) => [Strin
 // ------------------------------------------------ what each must read, by hand
 
 interface Expected {
+  /** The open refused, saying this. */
+  refused?: string;
   delimiter?: string;
   header?: boolean;
   dates?: string | null;
@@ -293,6 +301,22 @@ const EXPECTED: Record<string, Expected> = {
     names: ['column0', 'column1', 'column2'],
     cells: { '0.column0': 'Ceres', '0.column1': 'dwarf planet', '3.column2': 'Olbers' },
   },
+  // `"name,…` opens a field the file never closes: DuckDB reads the whole
+  // file as one header field and answers no rows, which isn't a header
+  // alone.
+  'a quote that never closes': {
+    rows: 0,
+    refused: 'DuckDB read no rows from the lines after its header: a quote there may open a field that never closes',
+  },
+  // The later chunk's `not a date` fails `issued` on a line that also
+  // holds the guard's words and DuckDB's own naming `amount`: `issued`
+  // widens, `amount` stays a number, and the words are the note's text.
+  "the guard's words in a cell": {
+    rows: 5,
+    types: { issued: 'VARCHAR', note: 'VARCHAR', amount: 'BIGINT' },
+    cells: { '0.issued': '2026-01-02', '3.issued': 'not a date', '1.note': 'tycho-guard zeros 2', '2.note': 'tycho-guard value 0', '3.amount': '8', '4.amount': '9' },
+    widened: ['issued in chunk 1: value'],
+  },
   // A real header read as data: its words are the first row, so the
   // numbers' column is text.
   'a header as data': {
@@ -312,6 +336,11 @@ for (const [name, read] of done) {
     continue;
   }
   const before = failed;
+  if (expected.refused !== undefined || read.refused !== undefined) {
+    check(name, read.refused === expected.refused, `refused ${JSON.stringify(read.refused ?? null)}, not ${JSON.stringify(expected.refused ?? null)}`);
+    if (failed === before) console.log(`ok    ${name}`);
+    continue;
+  }
   for (const key of ['delimiter', 'header', 'dates', 'rows'] as const) {
     if (expected[key] !== undefined) check(name, read[key] === expected[key], `${key} is ${JSON.stringify(read[key])}, not ${JSON.stringify(expected[key])}`);
   }
@@ -358,9 +387,10 @@ for (const name of Object.keys(EXPECTED)) {
 const VALUES = [
   '12', '0', '1.0', '1.5', '1e2', ' 12', '12 ', '+5', '-5', '-05', '+05', '0.5', '00.5', '0x10', '1_000', '1,000', '1.000', '1.234,5', '12,5', '.5', '5.', ',5', 'inf', 'nan', 'true', 'abc',
   '9223372036854775807', '9223372036854775808', '1.000.000', '1,000,000', '1,234.56', '1.234,56', '1,2', '0,5', '00,5', '1.2.3', '1,2,3', '-1.000', '-1,5', '1e2,5', '1 000',
-  '02134', '007', '00', '000123', ' 012', '012 ',
+  '02134', '007', '00', '000123', ' 012', '012 ', '01,234', '01.234', '01.5', '0,05', '-012',
 ];
-const ZEROS = /^0[0-9]+$/;
+// Read as the guard reads them: a zero, then a digit, whatever follows.
+const ZEROS = /^0[0-9]/;
 const valueFile = join(dir, 'value.csv');
 let compared = 0;
 for (const form of marks) {
@@ -377,7 +407,8 @@ for (const form of marks) {
     const plain = await read(form.plain, 'marks_plain');
     const guarded = await read(form.guarded, 'marks_guarded');
     compared++;
-    // The guard alone refuses a value that starts with zeros, padded or not.
+    // The guard alone refuses a value that starts with a zero, then a
+    // digit, padded or not.
     const wanted = ZEROS.test(value.trim()) ? 'zeros' : plain;
     if (guarded !== wanted) differ.push(`${JSON.stringify(value)}: read_csv ${plain}, the guard ${guarded}`);
   }

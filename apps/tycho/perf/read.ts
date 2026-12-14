@@ -67,7 +67,8 @@
 //     spreadsheet by its name and a workbook named `.csv`, each refused on
 //     the first screen; a UTF-8 file with its mark read; and a Latin-1
 //     byte past the first chunk stopping the read there, the rows before
-//     it kept.
+//     it kept; a header whose quote never closes refused as it opens,
+//     never shown as no rows, and a header alone opened with none.
 // 12. `phone`: at 390 px, the facts in the views list's head, the editor
 //     as a sheet, and its Close changing nothing, focus on the table.
 // 13. `gcat`: GCAT as a CSV (written here from `data/gcat.parquet` with
@@ -160,6 +161,7 @@ function refusalFiles(): Record<string, string> {
     'budget_2026.xlsx': Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(60, 1)]),
     'workbook.csv': Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(60, 1)]),
     'marked.csv': Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('id,name\n1,Ceres\n2,Pallas\n')]),
+    'header-only.csv': Buffer.from('id,name\n'),
   };
   const paths: Record<string, string> = {};
   for (const [name, bytes] of Object.entries(files)) {
@@ -1034,6 +1036,15 @@ async function refusals(page: Page, check: Check): Promise<void> {
   const line = await fileMenu(page);
   check('a byte past the first chunk that isn\'t UTF-8 stops the read there', w.ingest === 'stopped' && (w.rows ?? 0) > 0 && (w.rows ?? 0) < 100_000 && /Stopped reading after row [\d,]+: the file isn't UTF-8 from there\. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here\./.test(line), `${w.ingest}, ${w.rows} rows; ${line.slice(0, 400)}`);
   await nothingHeld(page, check, 'after a late refusal');
+  // DuckDB answers no rows and no error for it: the first chunk's lines
+  // say it isn't a header alone.
+  await open(page, join(READ, 'quote-opens.csv'), { wait: false });
+  await waitProbe(page, "w.state === 'failed' && w.name === 'quote-opens.csv'", LONG);
+  const failed = await probe(page);
+  check('a header whose quote never closes is refused as it opens, saying why', /a quote there may open a field that never closes/.test(failed.message ?? ''), `${failed.state}: ${failed.message}`);
+  await open(page, files['header-only.csv']!);
+  check('a header alone opens, with no rows', (await probe(page)).rows === 0 && Object.keys(await typesOf(page)).join(',') === 'id,name', `${(await probe(page)).rows} rows`);
+  await nothingHeld(page, check, 'after the quote and the header alone');
 }
 
 async function phone(page: Page, check: Check): Promise<void> {

@@ -181,7 +181,7 @@ impl PanelProfile {
                     .iter()
                     .take(TOP_SHOWN)
                     .map(|(value, count)| TopShown {
-                        value: value.clone(),
+                        value: crate::profile::shown_value(value),
                         count: *count,
                         words: format_count(*count),
                     })
@@ -232,6 +232,8 @@ impl PanelProfile {
             }) = profile
             && *n as usize == values.len()
             && values.len() <= crate::profile::TOP
+            // A value read cut isn't the value: no filter is written of it.
+            && !values.iter().any(|(value, _)| crate::profile::cut(value))
         {
             view.values = Some(
                 values
@@ -1073,6 +1075,17 @@ mod tests {
         };
         let few = of(profile(Stage::Exact, Distinct::Exact(9), values.clone()));
         assert_eq!(few.values.as_ref().map(Vec::len), Some(9));
+        // A value read cut is shown cut, and no checklist is offered: no
+        // filter is written of a value Tycho didn't read whole.
+        let long = "L".repeat(crate::profile::VALUE_MOST + 1);
+        let mut with_long = values.clone();
+        with_long[0].0 = long.clone();
+        let cut = of(profile(Stage::Exact, Distinct::Exact(9), with_long));
+        assert_eq!(cut.values, None);
+        assert_eq!(
+            cut.top.as_ref().unwrap()[0].value,
+            format!("{}…", &long[..crate::profile::VALUE_MOST])
+        );
         assert_eq!(few.values.as_ref().unwrap()[0].words, "100");
         assert_eq!(
             few.preview_line,

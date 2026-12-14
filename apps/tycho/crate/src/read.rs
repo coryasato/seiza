@@ -566,10 +566,17 @@ fn number(data_type: &str) -> Option<Number> {
     }
 }
 
-/// A value that starts with zeros: a zero, then digits, and nothing else
-/// (`02134`, `007`). A lone `0`, a decimal, a sign, and an exponent don't
-/// count. The opening's test and the guard's.
+/// A value of zeros, as the opening says one: a zero, then digits, and
+/// nothing else (`02134`, `007`). A lone `0`, a decimal, a sign, and an
+/// exponent don't count.
 pub const ZEROS: &str = "0[0-9]+";
+
+/// A value the guard refuses in a number column: one that starts with a
+/// zero, then a digit, whatever follows (`02134`, `01.5`, `01,234`), as
+/// DuckDB's sniffer keeps such a value as text in the first chunk
+/// (`docs/DECISIONS.md`, "Files and CSV", 2026-12-13). A lone `0`, `0.5`,
+/// and a sign don't count. Read with `regexp_matches`, anchored.
+pub const LEADING_ZERO: &str = "^0[0-9]";
 
 /// What the guard's errors start with.
 const GUARD: &str = "tycho-guard";
@@ -591,9 +598,17 @@ impl Misfit {
     }
 }
 
-/// The guard's misfit in DuckDB's error, if it's one.
+/// The guard's misfit in DuckDB's error, if it's one: its first line,
+/// `Invalid Input Error: tycho-guard zeros 3`. Only there: a CSV's error
+/// quotes the file's line after its first, and a cell can hold the
+/// guard's words.
 pub fn misfit(message: &str) -> Option<Misfit> {
-    let rest = &message[message.find(GUARD)? + GUARD.len()..];
+    let first = message.lines().next()?;
+    let rest = first.strip_prefix(GUARD).or_else(|| {
+        first
+            .split_once(": ")
+            .and_then(|(_, rest)| rest.strip_prefix(GUARD))
+    })?;
     let mut words = rest.split_whitespace();
     let kind = words.next()?;
     let digits: String = words
@@ -1586,7 +1601,8 @@ impl Reading {
     }
 
     /// One guarded column's value: an error naming the column where its
-    /// text starts with zeros or its type can't hold it ([`misfit`]), else
+    /// text starts with a zero, then a digit ([`LEADING_ZERO`]), or its
+    /// type can't hold it ([`misfit`]), else
     /// the text cast as `read_csv` reads it. `read_csv` and a cast read a
     /// number alike with no marks set; with them, `read_csv` drops the
     /// thousands' mark wherever it stands, takes the decimal comma for a
@@ -1606,7 +1622,7 @@ impl Reading {
         };
         format!(
             "CASE WHEN {name} IS NULL THEN NULL \
-             WHEN regexp_full_match(trim({name}), '{ZEROS}') THEN error('{GUARD} zeros {index}'){refused} \
+             WHEN regexp_matches(trim({name}), '{LEADING_ZERO}') THEN error('{GUARD} zeros {index}'){refused} \
              ELSE coalesce(TRY_CAST({text} AS {}), error('{GUARD} value {index}')) END AS {name}",
             column.data_type
         )
@@ -2661,10 +2677,10 @@ mod tests {
             reading.create_sql("t", "f.csv", &columns, false, None),
             "CREATE TABLE t AS SELECT * REPLACE (\
              CASE WHEN \"order_id\" IS NULL THEN NULL \
-             WHEN regexp_full_match(trim(\"order_id\"), '0[0-9]+') THEN error('tycho-guard zeros 0') \
+             WHEN regexp_matches(trim(\"order_id\"), '^0[0-9]') THEN error('tycho-guard zeros 0') \
              ELSE coalesce(TRY_CAST(\"order_id\" AS BIGINT), error('tycho-guard value 0')) END AS \"order_id\", \
              CASE WHEN \"amount\" IS NULL THEN NULL \
-             WHEN regexp_full_match(trim(\"amount\"), '0[0-9]+') THEN error('tycho-guard zeros 2') \
+             WHEN regexp_matches(trim(\"amount\"), '^0[0-9]') THEN error('tycho-guard zeros 2') \
              ELSE coalesce(TRY_CAST(\"amount\" AS DOUBLE), error('tycho-guard value 2')) END AS \"amount\") \
              FROM read_csv('f.csv', auto_detect = false, header = false, skip = 0, delim = ',', \
              quote = '\"', escape = '\"', new_line = '\\n', \
@@ -2704,6 +2720,15 @@ mod tests {
         assert_eq!(misfit("Conversion Error: CSV Error on Line: 2"), None);
         assert_eq!(misfit("tycho-guard other 1"), None);
         assert_eq!(misfit("tycho-guard zeros"), None);
+        // A cell holding the guard's words, quoted in a CSV error's line,
+        // is no misfit.
+        assert_eq!(
+            misfit(
+                "Conversion Error: CSV Error on Line: 2\nOriginal Line: x,tycho-guard zeros 0\n\
+                 Error when converting column \"d\". Could not convert string \"x\" to 'DATE'"
+            ),
+            None
+        );
         // Either error widens its column, once.
         let mut columns = reading.columns();
         assert_eq!(

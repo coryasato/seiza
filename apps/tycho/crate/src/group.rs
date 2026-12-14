@@ -773,7 +773,8 @@ impl Across {
     /// its rows, last where it ranks under every value shown, and last
     /// for a period, whose order has no place for it. "Other" where a
     /// value isn't shown. A value no literal can be written of exactly
-    /// ([`exact`]) is passed over: its rows are "Other"'s.
+    /// ([`exact`]), or one read cut ([`crate::profile::cut`]), is passed
+    /// over: its rows are "Other"'s.
     pub fn take(&mut self, read: &ValuesRead, column: &ColumnInfo) {
         let typed = self.typed(column);
         let mut picked: Vec<(Value, u64)> = Vec::new();
@@ -785,7 +786,8 @@ impl Across {
             // A value its literal wouldn't equal, or one read as a value
             // already taken (two decimals a double can't tell apart), is
             // passed over as one with no literal is.
-            if exact(&typed, text)
+            if !crate::profile::cut(text)
+                && exact(&typed, text)
                 && literal(&typed, &value).is_ok()
                 && !picked.iter().any(|(taken, _)| *taken == value)
             {
@@ -1428,7 +1430,7 @@ impl Grouping {
              WHERE place <= {ACROSS_READ} ORDER BY place",
             rows = spread_rows(&checked, spread, scan, true, false),
             keys = row_keys(checked.keys.len()),
-            text = spread.text("s"),
+            text = crate::profile::value_cut_sql(&spread.text("s")),
         ))
     }
 
@@ -2904,6 +2906,13 @@ mod tests {
         across.take(&read(&[("a\0b", 900), ("LEO", 40)], 0, 2), &orbit);
         assert_eq!(texts(&across), ["LEO"]);
         assert!(across.other);
+        // A value read cut (`left(v, 1001)`) isn't the value: never a
+        // column, its rows "Other"'s; one of the cap's length is whole.
+        let whole = "w".repeat(crate::profile::VALUE_MOST);
+        let cut = "c".repeat(crate::profile::VALUE_MOST + 1);
+        across.take(&read(&[(&cut, 900), (&whole, 40)], 0, 2), &orbit);
+        assert_eq!(texts(&across), [whole.as_str()]);
+        assert!(across.other);
         // A period's: chosen by rows, drawn in time order, NULL last.
         let date = column("launch_date", "DATE");
         let mut years = Across::new("launch_date", Some(Period::Year));
@@ -3359,7 +3368,7 @@ mod tests {
              (SELECT count(*) FROM d WHERE s IS NOT NULL) AS \"values\", \
              (SELECT count(DISTINCT hash(k0, k1)) FROM r) AS groups, 0 AS place \
              UNION ALL \
-             SELECT * FROM (SELECT CAST(CAST(s AS DATE) AS VARCHAR), n, CAST(NULL AS BIGINT), CAST(NULL AS BIGINT), \
+             SELECT * FROM (SELECT left(CAST(CAST(s AS DATE) AS VARCHAR), 1001), n, CAST(NULL AS BIGINT), CAST(NULL AS BIGINT), \
              row_number() OVER (ORDER BY n DESC, s) AS place FROM d WHERE s IS NOT NULL) \
              WHERE place <= 48 ORDER BY place"
         );

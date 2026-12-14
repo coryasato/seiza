@@ -69,7 +69,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None open. M30, the export as one machine, closed 2026-12-13 (`docs/milestones.md`), and the hardening's items 2, 3, and 5 are done; next is item 6 ("Before the next milestone", below).
+None open. M30, the export as one machine, closed 2026-12-13 (`docs/milestones.md`), and the hardening's items 2, 3, 5, and 6 are done; next is item 7 ("Before the next milestone", below).
 
 ### Before the next milestone: hardening sessions
 
@@ -91,12 +91,7 @@ Found 2026-12-12 by an audit of the last milestones' code (the export, how a CSV
 
 5. **Names that differ only by their case, and a summary's column that doesn't read back:** done 2026-12-13 (`docs/DECISIONS.md`, "Scope" and "Files and CSV", 2026-12-13; the engine's, "Table source", 2026-12-13).
 
-6. **A CSV read wrongly with nothing said, and a line or a file that ends the tab.**
-   - **A CSV whose first line opens a quote opens as no rows, with no error** (*run*): the sniffer answers "no quote, skip 1", `csv.rs` (l.191) sends `quote='"'` where the sniffer names none, and DuckDB answers 0 rows; `record_end` scans the whole file inside one quoted field with no stop asked. Proposed: no rows from a first chunk that held more than its header's line is an error whatever the memory (a CSV of a header alone still opens, with no rows), and `record_end` asks its stop.
-   - **A file's text chooses which column a failed chunk widens** (*run*): DuckDB's error quotes the raw line before its own "Error when converting column", and `read.rs`'s `misfit` (l.595) and `csv.rs`'s `conversion_column` (l.293) search the whole message, so a cell holding `tycho-guard zeros 0` widens column 0 and the load stops. Proposed: the guard matched at the message's start alone, the quoted line taken off before any search. With it: a stop's reason that can show a line of the file's text (`csv.rs`, l.347), and the zeros' guard under a decimal comma (`read.rs`, l.1609: `01,234`).
-   - **A long line in the bar costs seconds a key, or the app** (*run*, natively): the "did you mean" distance builds a whole table for any two lengths (`command/mod.rs`, l.2546: `pin <1 MB>` 5.6 s; on wasm32 two 20,000-character names are 1.6 GB), an `in` list is compared pair by pair with no cap (`filter.rs`'s `drop_repeats`, l.357: 20,000 values 5 s), and a refusal says the whole line back (`workbench.rs`, l.4211), each on every key through `complete`. The bar is the input an agent will drive. Proposed: one cap on a line's length and a list's size where the page's calls come in (`frame.rs`), the distance on two rows and only near lengths, the list through a set, a refused name cut in its refusal.
-   - **A cell's text is read whole into the app's memory** (*likely*): a pivot's values, a profile's top values, and the catalog's `top` cap their count in SQL and not each value's length (`group.rs`, l.1414; `profile.rs`, l.427; `catalog.rs`, l.258). Proposed: `left(v, N)` in the SQL.
-   - **Its checks:** `read-check` with the two files (a first line that opens a quote, a cell holding the guard's words); native tests of the distance, the list, and the cut refusal at their caps; `command` with a line past the cap.
+6. **A CSV read wrongly with nothing said, and a line or a file that ends the tab:** done 2026-12-13 (`docs/DECISIONS.md`, "Scope" and "Files and CSV", 2026-12-13).
 
 7. **The open: one number, one wait, and answers held to what asked.**
    - **An open's number is read from `self.opens` at two times** (*read*; a harmful collision not shown): `file_chosen` adds one before the sniff (`workbench.rs`, l.1276), `open()` reads it again (l.1534), and `open_afresh` and `open_now` (`workbench/recovering.rs`) open without adding, so a Parquet file held before the lock and a CSV chosen meanwhile both open as 2, and "Open it as it is now" makes the closed file's table names again; `file_open`'s guards (`holding.rs`, `exporting.rs`, `totaling.rs`'s "its answer names the table") and the recovery rule's "names never used again" rest on it. Proposed: the number given once at the choice and carried through `Held`, `open`, and an open afresh.

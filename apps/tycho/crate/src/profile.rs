@@ -47,6 +47,32 @@ pub const BINS: usize = 20;
 /// at most this many (`crate::panel::PanelProfile::values`).
 pub const TOP: usize = 20;
 
+/// The most characters of one value Tycho reads back of a column's values
+/// (the profile's top values, the catalog's `top`, a pivot's spread): each
+/// is read as `left(v, VALUE_MOST + 1)` ([`value_cut_sql`]), so a cell of
+/// a megabyte never crosses whole, and one that comes back longer than
+/// this was cut ([`cut`]).
+pub const VALUE_MOST: usize = 1_000;
+
+/// `value`, a text expression, cut to one character past [`VALUE_MOST`].
+pub fn value_cut_sql(value: &str) -> String {
+    format!("left({value}, {})", VALUE_MOST + 1)
+}
+
+/// Whether `value`, read through [`value_cut_sql`], was cut: it isn't the
+/// value, and no filter or literal may be written of it.
+pub fn cut(value: &str) -> bool {
+    value.chars().nth(VALUE_MOST).is_some()
+}
+
+/// `value` as it's shown: a cut one ends in "…".
+pub fn shown_value(value: &str) -> String {
+    match value.char_indices().nth(VALUE_MOST) {
+        Some((at, _)) => format!("{}…", &value[..at]),
+        None => value.to_owned(),
+    }
+}
+
 /// The sample's seed, so a stage read twice reads the same rows.
 const SEED: u32 = 42;
 
@@ -437,7 +463,8 @@ fn values_sql(rows: &str) -> String {
          CAST(coalesce(sum(c) FILTER (v IS NOT NULL), 0) AS BIGINT) AS present, count(v) AS distinct_values, \
          count(*) FILTER (c > 1) AS repeated FROM g), \
          t AS (SELECT v, c FROM g WHERE v IS NOT NULL ORDER BY c DESC, v LIMIT {TOP}) \
-         SELECT a.n, a.present, a.distinct_values, t.v, t.c, a.repeated FROM a LEFT JOIN t ON true ORDER BY t.c DESC, t.v"
+         SELECT a.n, a.present, a.distinct_values, {v}, t.c, a.repeated FROM a LEFT JOIN t ON true ORDER BY t.c DESC, t.v",
+        v = value_cut_sql("t.v"),
     )
 }
 

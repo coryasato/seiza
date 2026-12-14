@@ -359,13 +359,22 @@ impl Filter {
             return;
         }
         if let Values::Many(values) = &mut self.value {
-            let mut kept: Vec<Value> = Vec::with_capacity(values.len());
-            for value in values.drain(..) {
-                if !kept.iter().any(|seen| seen.fixed_cmp(&value).is_eq()) {
-                    kept.push(value);
+            // Through their order, not pair by pair: a pasted list of
+            // thousands took seconds a key. Equal values sort together,
+            // each after its first by place.
+            let mut order: Vec<usize> = (0..values.len()).collect();
+            order.sort_by(|&a, &b| values[a].fixed_cmp(&values[b]).then(a.cmp(&b)));
+            let mut repeat = vec![false; values.len()];
+            for pair in order.windows(2) {
+                if values[pair[0]].fixed_cmp(&values[pair[1]]).is_eq() {
+                    repeat[pair[1]] = true;
                 }
             }
-            *values = kept;
+            let mut at = 0;
+            values.retain(|_| {
+                at += 1;
+                !repeat[at - 1]
+            });
         }
     }
 
@@ -1541,6 +1550,21 @@ mod tests {
         );
         same_twice.drop_repeats();
         assert_eq!(same_twice.values().len(), 2);
+        // A list keeps each value's first place, and 20,000 values (5 s
+        // pair by pair) take no time.
+        let text = |value: &str| Value::Text(value.into());
+        let mut listed = list(
+            Op::In,
+            &[text("b"), n(1), text("a"), text("b"), n(1), text("c")],
+        );
+        listed.drop_repeats();
+        assert_eq!(listed.values(), [&text("b"), &n(1), &text("a"), &text("c")]);
+        let many: Vec<Value> = (0..20_000).map(|value| n(value % 10_000)).collect();
+        let mut long = list(Op::In, &many);
+        let started = std::time::Instant::now();
+        long.drop_repeats();
+        assert_eq!(long.values().len(), 10_000);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

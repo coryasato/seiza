@@ -258,7 +258,8 @@ impl Entry {
                  count(v) AS distinct_values FROM g), \
                  t AS (SELECT CAST(g.v AS VARCHAR) AS v, g.c AS c, row_number() OVER (ORDER BY g.c DESC, g.v) AS r \
                  FROM g WHERE g.v IS NOT NULL ORDER BY r LIMIT {count}) \
-                 SELECT a.n, a.present, a.distinct_values, t.v, t.c FROM a LEFT JOIN t ON true ORDER BY t.r"
+                 SELECT a.n, a.present, a.distinct_values, {v}, t.c FROM a LEFT JOIN t ON true ORDER BY t.r",
+                v = crate::profile::value_cut_sql("t.v"),
             ),
         }
     }
@@ -320,7 +321,7 @@ impl Entry {
                     .filter_map(|row| {
                         let value = text(result, row, 3)?;
                         Some(count(result, row, 4).map(|c| TopValue {
-                            value,
+                            value: crate::profile::shown_value(&value),
                             count: format_count(c),
                             share: percent(c, rows),
                         }))
