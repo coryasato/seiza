@@ -1,0 +1,53 @@
+# Tycho's machines' model tests, run long (`just tycho models`), every night
+# and by hand from the Actions tab. Native Rust only: no browser, no wasm, no
+# data files. Each run takes a random block of seeds and prints it first; a
+# failure prints its shortened sequence as a test to paste, and GitHub emails
+# a failed scheduled run to whoever last changed the schedule. To replay a
+# run's seeds: `just tycho models <count> <first>`.
+name: tycho models
+
+on:
+  schedule:
+    - cron: "17 11 * * *" # 03:17 Pacific (standard time)
+  workflow_dispatch:
+    inputs:
+      count:
+        description: Seeds per model
+        default: "100000"
+      first:
+        description: First seed (empty for a random block)
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      # Pinned by commit: v7.0.1.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # gpui's Linux platform links these, even in its tests.
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
+            libwayland-dev libfontconfig-dev libfreetype-dev libvulkan-dev
+
+      # The dated nightly from rust-toolchain.toml.
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - name: just
+        run: cd "$HOME" && cargo install just --locked --version 1.58.0
+
+      - name: Model tests
+        env:
+          COUNT: ${{ inputs.count || '100000' }}
+          FIRST: ${{ inputs.first }}
+        run: just tycho models "$COUNT" "$FIRST"

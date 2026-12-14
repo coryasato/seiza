@@ -80,6 +80,7 @@ seiza/
   tsconfig.base.json    # strict TS settings every host extends
   .claude/rules/        # the rules that span folders ("Where the detail is")
   .claude/skills/       # milestone (open, plan in parts, close), split-claude-md
+  .github/workflows/    # tycho-models.yml: Tycho's model tests, nightly (apps/tycho/perf/CLAUDE.md)
   shared/               # crate `seiza`: bootstrap, window root, perf panel, marks (shared/CLAUDE.md)
   shared-web/           # the JS hosts' shared half: bootstrap, Vite config (COOP/COEP, the fonts at `/fonts/`), the placeholder shell, prerender, fonts/, scripts/ (asset sizes, the report, check-terms, word counts), perf/ (the harness)
   site/ui/              # `@seiza/site-ui`, the apex site's shell (site/ui/CLAUDE.md)

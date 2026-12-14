@@ -156,15 +156,17 @@ home-paths: build
 # The machines' model tests run long, by hand when the machine is idle: the
 # rows' machine's, the remote reads' ledger's, and the export's, `count` seeds
 # each (an ordinary `cargo test` runs 3,000), niced. With no `first`, the
-# first seed is the day's (days since 1970 × count + 1), so each day's run
-# tries seeds no earlier day did; the seeds are printed first, and a failing
-# sequence is shortened and printed as a test to paste (each model's header).
+# first seed starts a random block of `count` (one of 2^32), so no two runs,
+# here or nightly in CI (.github/workflows/tycho-models.yml), try the same
+# seeds; the seeds are printed first, to replay a run with `first`, and a
+# failing sequence is shortened and printed as a test to paste (each model's
+# header).
 models count="100000" first="":
     #!/usr/bin/env bash
     set -euo pipefail
     cd {{root}}
     first="{{first}}"
-    if [ -z "$first" ]; then first=$(( $(date +%s) / 86400 * {{count}} + 1 )); fi
+    if [ -z "$first" ]; then first=$(( $(od -An -N4 -tu4 /dev/urandom | tr -d ' ') * {{count}} + 1 )); fi
     echo "seeds $first to $(( first + {{count}} - 1 )), each model"
     for model in rows consent export; do
       name=$(echo "$model" | tr a-z A-Z)
