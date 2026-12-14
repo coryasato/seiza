@@ -12,7 +12,8 @@
 //!   grant of its key covers it: a step's bytes up to what was allowed,
 //!   a page's row groups among those allowed. A page under the line reads
 //!   and its groups count as allowed, as before the ledger
-//!   (`crate::table::ask`). Any other **asks**: one ask a key, with an id
+//!   (`crate::table::ask`), so a page of the same key still held shows
+//!   less of the view left, under a new id. Any other **asks**: one ask a key, with an id
 //!   no other ask has had ([`AskId`]); a request with another figure
 //!   replaces it under a new id, the same figure keeps it, and a step
 //!   granted since drops it. A page held joins its key's ask (its figure
@@ -360,23 +361,8 @@ impl Consent {
         }
         self.asks
             .retain(|ask| !matches!(ask.key, Key::Pages { .. }) || !ask.held.is_empty());
-        let before: Vec<(AskId, Figure)> = self
-            .asks
-            .iter()
-            .map(|ask| (ask.id, ask.figure.clone()))
-            .collect();
-        self.refigure();
-        let changed: Vec<usize> = (0..self.asks.len())
-            .filter(|&at| {
-                let ask = &self.asks[at];
-                let was = before.iter().find(|(id, _)| *id == ask.id);
-                was.is_none_or(|(_, figure)| *figure != ask.figure)
-                    || released.iter().any(|(key, _)| *key == ask.key)
-            })
-            .collect();
-        for at in changed {
-            self.asks[at].id = self.id();
-        }
+        let let_go: Vec<Key> = released.iter().map(|(key, _)| key.clone()).collect();
+        self.refigure_renewing(&let_go);
         released
     }
 
@@ -502,6 +488,9 @@ impl Consent {
                 }
             };
             grant.allow(&page.groups);
+            // The key's ask, if a page of it is still held, now shows less
+            // of the view not yet allowed: a new figure, a new ask.
+            self.refigure_renewing(&[]);
             return Answer::Granted(Read::new());
         }
         let mut ask = match self.asks.iter().position(|ask| ask.key == key) {
@@ -656,6 +645,28 @@ impl Consent {
             _ => {}
         }
         self.refigure();
+    }
+
+    /// Refigures every ask of pages, and gives a new id to each whose
+    /// figure changed or whose key is in `renew`: a press on the figure
+    /// it showed before is a press on an ask that's gone.
+    fn refigure_renewing(&mut self, renew: &[Key]) {
+        let before: Vec<(AskId, Figure)> = self
+            .asks
+            .iter()
+            .map(|ask| (ask.id, ask.figure.clone()))
+            .collect();
+        self.refigure();
+        let changed: Vec<usize> = (0..self.asks.len())
+            .filter(|&at| {
+                let ask = &self.asks[at];
+                let was = before.iter().find(|(id, _)| *id == ask.id);
+                was.is_none_or(|(_, figure)| *figure != ask.figure) || renew.contains(&ask.key)
+            })
+            .collect();
+        for at in changed {
+            self.asks[at].id = self.id();
+        }
     }
 
     fn id(&mut self) -> AskId {

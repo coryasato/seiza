@@ -601,8 +601,12 @@ impl Model {
                 if !self.remote {
                     return;
                 }
-                self.drop_page(&named, page);
+                let renewed = self.drop_page(&named, page);
                 if !covered {
+                    let before = self
+                        .asked
+                        .get(&named)
+                        .map(|asked| self.pages_figure(&named, asked));
                     let mut allowed = match self.allowed.remove(&named) {
                         Some(allowed) => allowed,
                         None => Allowed::Groups {
@@ -612,7 +616,25 @@ impl Model {
                         },
                     };
                     grow(&mut allowed, &groups);
-                    self.allowed.insert(named, allowed);
+                    self.allowed.insert(named.clone(), allowed);
+                    // A page still held under the key shows less of the
+                    // view not yet allowed: a new figure, a new ask (one
+                    // new id, if the page's leaving gave it one already).
+                    if let Some(before) = before
+                        && !renewed
+                    {
+                        let asked = self.asked[&named].clone();
+                        if self.pages_figure(&named, &asked) != before {
+                            let id = self
+                                .consent
+                                .asking()
+                                .iter()
+                                .find(|ask| name(&ask.key) == named);
+                            let id = id.expect("the ask stays").id;
+                            self.asked.get_mut(&named).expect("asks").id = id;
+                            self.new_id(id, Some(asked.id));
+                        }
+                    }
                 }
             }
             Answer::Ask(id) => {
@@ -640,17 +662,18 @@ impl Model {
         }
     }
 
-    /// A page granted leaves its key's ask, which is new if any stays.
-    fn drop_page(&mut self, named: &str, page: u64) {
+    /// A page granted leaves its key's ask, which is new if any stays:
+    /// whether it was given a new id.
+    fn drop_page(&mut self, named: &str, page: u64) -> bool {
         let Some(asked) = self.asked.get_mut(named) else {
-            return;
+            return false;
         };
         if asked.held.remove(&page).is_none() {
-            return;
+            return false;
         }
         if asked.held.is_empty() {
             self.asked.remove(named);
-            return;
+            return false;
         }
         let was = asked.id;
         let id = self
@@ -661,6 +684,7 @@ impl Model {
         let id = id.expect("the ask stays").id;
         self.asked.get_mut(named).expect("asks").id = id;
         self.new_id(id, Some(was));
+        true
     }
 
     /// A press on `id`, shown `shown`: answered where the model has it as
@@ -1108,5 +1132,36 @@ fn found_file_request_press_again_again() {
         Do::Press(0, Allow, true),
         Do::Again,
         Do::Again,
+    ]);
+}
+
+/// The ask's figure is compared with the key's grant in place: taken out
+/// to grow, it read as never pressed (found by the long run, 325,408,546,925,716).
+#[test]
+fn found_file_footer_page_press_page_page() {
+    use {G::*, Press::*};
+    Model::always(&[
+        Do::File(true),
+        Do::Footer,
+        Do::Page(0, 2, 3, Run(7, 1)),
+        Do::Press(0, Screen, true),
+        Do::Page(0, 2, 2, Every),
+        Do::Page(0, 2, 1, Run(29, 2)),
+    ]);
+}
+
+/// A page under the line, granted beside a page still held, changes the
+/// held one's "rest of the view": its ask is refigured under a new id
+/// (found by the nightly's random seeds, 257,113,188,103,519).
+#[test]
+fn found_file_page_press_page_footer_page() {
+    use {G::*, Press::*};
+    Model::always(&[
+        Do::File(true),
+        Do::Page(0, 0, 0, Run(29, 0)),
+        Do::Press(0, Screen, true),
+        Do::Page(0, 0, 0, Spread(3)),
+        Do::Footer,
+        Do::Page(0, 0, 2, Run(4, 1)),
     ]);
 }
