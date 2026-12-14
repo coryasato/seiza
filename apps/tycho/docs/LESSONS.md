@@ -1604,3 +1604,11 @@ Results: no results note (Tycho records no measurements); the evidence is `remot
 - **A sort landing under a menu needed a way to send a command with the menu holding focus;** the bar takes focus and closes the menu, so the check sends it through a `?bench` probe (`__tychoCommand`).
 
 Results: no results note (Tycho records no measurements); the evidence is `filter`'s new step 7b failing with the crate's rows check off (its keep filtered `name = "uHETsat"`, the first row after the sort) and passing with it, `filter`, `table`, `group`, and `read`'s `zeros`, `dates`, `numbers`, and `anew` passing in Chromium on the dev build, the fixture's planted faults each failing `tsc`, the page rules' planted sink, `href`, and stale entry each failing `lint`, and the native tests.
+
+## The hardening's item 8, its addendum: the Row tab across a view switch (2026-12-14)
+
+- **The press that selected nothing came before the sort's land:** a land runs the table's reset, which clears the selection (the tall table's `reset_selection`), so a press on the sorted duplicate before its copy is in is undone a moment later. The check presses after `tycho:sort-built`.
+- **The fix re-read the row but drew the old one unfaded meanwhile** (the code review): the tab faded its fields only for another row number, so across a switch the other view's row showed at full strength until the read came, which on a remote file's held read is the ask's press. It fades for other rows too now (`rowview.tsx`'s `stale`), held by reading: locally the row comes from the held page within a task, too soon for a check to see.
+- **WebKit typed the sort into the canvas:** a duplicate's switch hands GPUI's input focus a frame late, and the bar opened before it closed under the typing (`.claude/rules/tycho/build-checks.md`'s race, met here outside a build). The check waits for focus on the table first.
+
+Results: no results note (Tycho records no measurements); the evidence is `table`'s new step 11 failing in Chromium with `state.rows` taken out of the Row tab's read keys (it read the duplicate's `uHETsat` on All rows) and passing with it, and `table` passing in Chromium, Firefox, and WebKit on the dev build (Firefox once logged "The operation was aborted" as its context closed, in one of four runs; not seen again).

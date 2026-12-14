@@ -29,6 +29,11 @@
 //    focus at the cell's field each time.
 // 9. A column's range (a header's press): the Row tab says no row.
 // 10. Next row at the last row keeps focus, the button off.
+// 11. All rows' row 1 selected, a duplicate from New view's menu sorted
+//     and its row 1 selected (once its copy is in: a press before the
+//     sort's land selects nothing that stays), then All rows shown again:
+//     the Row tab reads All rows' row 1, not the duplicate's, though the
+//     active cell's number is the same in both.
 // At 390×760 with touch: a tap on a header opens its menu as a sheet, and
 // the panels' sheet holds Columns and Row tabs (the list, and "No row
 // selected": the tap selected a column).
@@ -59,6 +64,7 @@ interface View {
   source: { kind: string; name: string };
   columns: ColumnView[];
   pinned?: number;
+  sort?: { column: string; direction: string } | null;
 }
 
 interface LayoutColumn {
@@ -101,6 +107,7 @@ type CheckGlobal = {
   __tychoTableLayout?: Layout;
   __tychoIconPress?: { column: number; count: number };
   __tychoCopy?: Copy;
+  __tychoViews?: { current: number };
 };
 
 interface Entry {
@@ -498,6 +505,62 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   const atEnd = await page.evaluate(() => ({ step: document.activeElement?.getAttribute('data-row-step') ?? document.activeElement?.tagName, off: document.activeElement?.getAttribute('aria-disabled') }));
   const still = await rowTab(page);
   check('Next row keeps focus at the last row', last.head === `Row ${total.toLocaleString('en-US')}` && still.head === last.head && atEnd.step === 'next' && atEnd.off === 'true', `${still.head}; focus on ${atEnd.step}, aria-disabled ${atEnd.off}`);
+
+  // 11. The Row tab across a view switch where the active cell's number
+  // stays: All rows' row 1, a sorted duplicate's row 1, then All rows again.
+  await otherViewsRow(page, check);
+}
+
+/** The Row tab's `name` field, once the tab is on row 1 and the field is
+ *  drawn ('' after the timeout). */
+async function nameAtRowOne(page: Page, index: number): Promise<string> {
+  await until(page, rowTab, (t) => t.head === 'Row 1');
+  const at = `#row-view [data-field="${index}"]`;
+  await page.waitForSelector(at, { timeout: STEP }).catch(() => null);
+  return (await page.textContent(at).catch(() => null)) ?? '';
+}
+
+/** Row 1's `satcat_no` cell pressed, once the shown table's first rows are
+ *  drawn: a press before the table under the pointer is the shown view's
+ *  selects nothing. */
+async function selectRowOne(page: Page): Promise<boolean> {
+  await page.waitForFunction(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('#table-slot') != null, null, { timeout: STEP });
+  await frames(page);
+  const satcat = await place(page, 'satcat_no');
+  await pressAt(page, satcat.cell(0));
+  const selected = await until(page, table, (t) => t?.selection?.anchor[0] === 0 && t.selection.anchor[1] === satcat.at);
+  return selected?.selection?.anchor[0] === 0;
+}
+
+async function otherViewsRow(page: Page, check: Check): Promise<void> {
+  // The views list is the left panel's top.
+  await page.click('header [data-action=columns]');
+  await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
+  await command(page, 'jump 1', 'typed');
+  await until(page, rowTab, (t) => t.head === 'Row 1');
+  const nameIndex = (await place(page, 'name')).column.index;
+  const allRows = await nameAtRowOne(page, nameIndex);
+  const before = (await page.$$eval('#views li[data-view]', (rows) => rows.length));
+  await page.click('section[aria-label=Views] [data-new-view]');
+  await page.locator('[data-plus-menu] [role=menuitem]').nth(2).click();
+  await until(page, (p) => p.$$eval('#views li[data-view]', (rows) => rows.length), (n) => n === before + 1);
+  // The switch gives GPUI's input focus at its next frame: a bar opened
+  // before then closes under its typing (`.claude/rules/tycho/build-checks.md`).
+  await focusIs(page, 'table');
+  await command(page, 'sort name desc', 'typed');
+  const sorted = await until(page, view, (v) => v?.sort?.column === 'name', TIMEOUT);
+  await waitMark(page, 'tycho:sort-built', 0, TIMEOUT);
+  const picked = await selectRowOne(page);
+  const duplicate = await nameAtRowOne(page, nameIndex);
+  check(
+    "a sorted duplicate's row 1 isn't All rows'",
+    sorted?.sort?.column === 'name' && picked && !!allRows && !!duplicate && duplicate !== allRows,
+    `selected ${picked}; All rows ${JSON.stringify(allRows.slice(0, 40))}, the duplicate ${JSON.stringify(duplicate.slice(0, 40))}`,
+  );
+  await page.click('#views li[data-view="0"] button');
+  await until(page, (p) => p.evaluate(() => (globalThis as CheckGlobal).__tychoViews?.current ?? null), (id) => id === 0);
+  const back = await until(page, (p) => nameAtRowOne(p, nameIndex), (text) => text === allRows);
+  check('All rows shown again: the Row tab reads its row 1', back === allRows, `read ${JSON.stringify(back.slice(0, 40))}, All rows' ${JSON.stringify(allRows.slice(0, 40))}`);
 }
 
 async function phone(page: Page, browser: string, check: Check): Promise<void> {

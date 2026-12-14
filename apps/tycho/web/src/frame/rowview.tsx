@@ -249,9 +249,10 @@ export function RowView({ state }: { state: FrameState }) {
     );
   }
   // The last row's fields stay, faded, until the next row's come; with
-  // none to show, a line says the row is reading, or that it failed.
+  // none to show, a line says the row is reading, or that it failed. Rows
+  // replaced, or another view's, under the same number are another row.
   const shown = values;
-  const stale = !!shown && shown.row !== active.row;
+  const stale = !!shown && (shown.row !== active.row || shown.rows !== state.rows);
   const failed = read?.row === active.row && read.failed;
   return (
     <>
