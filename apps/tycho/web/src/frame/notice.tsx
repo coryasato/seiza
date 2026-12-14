@@ -62,7 +62,7 @@ export function Notice({ state }: { state: FrameState }) {
             // asks the host again; any other button opens the Engine tab.
             data-action={notice.button === 'Read the whole file' ? 'read-whole' : undefined}
             data-fetch={notice.fetch ? '' : undefined}
-            data-try-now={notice.try_now ? '' : undefined}
+            data-try-now={notice.tryNow ? '' : undefined}
             // A try is out: a press would do nothing until it lands.
             disabled={notice.trying}
             aria-disabled={asked && !pressable ? true : undefined}
@@ -71,7 +71,7 @@ export function Notice({ state }: { state: FrameState }) {
                 ? undefined
                 : notice.fetch
                   ? () => asked && pressable && fetchAnswer(asked, true)
-                  : notice.try_now
+                  : notice.tryNow
                     ? tryNow
                     : notice.button === STOP_IT
                     ? () => exportCalls.stopAnswer(true)

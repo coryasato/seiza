@@ -220,11 +220,11 @@ const NUMBERS = [
 /** The fields the editor starts on: the reading now, with `ask`'s column
  *  added. */
 function startFrom(from: ReadSettings, ask: ReadAsk): ReadSettings {
-  const fields = { ...from, as_text: [...from.as_text], as_numbers: [...from.as_numbers] };
+  const fields = { ...from, asText: [...from.asText], asNumbers: [...from.asNumbers] };
   const add = ask.add;
   if (add) {
     // One list a column, as the corrections keep it (`Corrections::found`).
-    const [list, other] = add.as === 'text' ? [fields.as_text, fields.as_numbers] : [fields.as_numbers, fields.as_text];
+    const [list, other] = add.as === 'text' ? [fields.asText, fields.asNumbers] : [fields.asNumbers, fields.asText];
     other.splice(0, other.length, ...other.filter((name) => name !== add.column));
     if (!list.includes(add.column)) list.push(add.column);
   }
@@ -237,18 +237,18 @@ function Editor({ editor, ask, big, title, close }: { editor: ReadEditor; ask: R
   // back by Read again; the plan applies the line to the reading then.
   const [from] = useState(() => editor.settings);
   const [fields, setFields] = useState<ReadSettings>(() => startFrom(from, ask));
-  const anew = fields.delimiter !== from.delimiter || fields.first_row !== from.first_row;
+  const anew = fields.delimiter !== from.delimiter || fields.firstRow !== from.firstRow;
   // While the file would open anew, the columns are the reading's.
-  const shown = anew ? { ...fields, as_text: from.as_text, as_numbers: from.as_numbers } : fields;
+  const shown = anew ? { ...fields, asText: from.asText, asNumbers: from.asNumbers } : fields;
   const line = appNow()?.read_line(JSON.stringify(from), JSON.stringify(shown)) ?? null;
   const preview = line ? appNow()?.line_preview(line) : undefined;
   const ready = preview?.kind === 'command';
   const fault = line && !ready && preview?.text ? { text: preview.text, error: preview.error } : null;
-  const foot = fields.delimiter !== from.delimiter ? editor.anew_delimiter : fields.first_row !== from.first_row ? editor.anew_first_row : editor.cost;
+  const foot = fields.delimiter !== from.delimiter ? editor.anewDelimiter : fields.firstRow !== from.firstRow ? editor.anewFirstRow : editor.cost;
   // The file's columns, never the shown view's: a grouping's are its own.
   const typeOf = (name: string) => editor.columns.find((column) => column.name === name)?.kind ?? 'text';
   const set = (change: Partial<ReadSettings>) => setFields((was) => ({ ...was, ...change }));
-  const on = (name: string) => shown.as_text.includes(name) || shown.as_numbers.includes(name);
+  const on = (name: string) => shown.asText.includes(name) || shown.asNumbers.includes(name);
   const run = () => {
     if (!ready || !line) return;
     act(line);
@@ -262,36 +262,36 @@ function Editor({ editor, ask, big, title, close }: { editor: ReadEditor; ask: R
           <Choices label="Delimiter" big={big} value={fields.delimiter} items={[...DELIMITERS]} onChange={(delimiter) => set({ delimiter })} />
         </Field>
         <Field label="First row">
-          <Choices label="First row" big={big} value={fields.first_row} items={[...FIRST_ROWS]} onChange={(first_row) => set({ first_row })} />
+          <Choices label="First row" big={big} value={fields.firstRow} items={[...FIRST_ROWS]} onChange={(firstRow) => set({ firstRow })} />
         </Field>
-        <Field label="Dates" hint={editor.dates_hint}>
+        <Field label="Dates" hint={editor.datesHint}>
           <Choices label="Dates" big={big} value={fields.dates} items={[...DATES]} onChange={(dates) => set({ dates })} />
         </Field>
-        <Field label="Numbers" hint={editor.numbers_hint}>
+        <Field label="Numbers" hint={editor.numbersHint}>
           <Choices label="Numbers" big={big} value={fields.numbers ?? 'found'} items={[...NUMBERS]} onChange={(numbers) => set({ numbers: numbers === 'found' ? null : numbers })} />
         </Field>
-        <Field label="Read as text" hint={anew ? editor.anew_columns : editor.text_hint}>
+        <Field label="Read as text" hint={anew ? editor.anewColumns : editor.textHint}>
           <ColumnList
             label="Read as text"
             big={big}
             frozen={anew}
-            names={shown.as_text}
+            names={shown.asText}
             offered={editor.columns.filter((column) => !column.text && !on(column.name)).map((column) => column.name)}
             typeOf={typeOf}
-            onAdd={(name) => set({ as_text: [...fields.as_text, name] })}
-            onRemove={(name) => set({ as_text: fields.as_text.filter((each) => each !== name) })}
+            onAdd={(name) => set({ asText: [...fields.asText, name] })}
+            onRemove={(name) => set({ asText: fields.asText.filter((each) => each !== name) })}
           />
         </Field>
-        <Field label="Read as numbers" hint={anew ? editor.anew_columns : editor.as_numbers_hint}>
+        <Field label="Read as numbers" hint={anew ? editor.anewColumns : editor.asNumbersHint}>
           <ColumnList
             label="Read as numbers"
             big={big}
             frozen={anew}
-            names={shown.as_numbers}
+            names={shown.asNumbers}
             offered={editor.columns.filter((column) => column.text && !on(column.name)).map((column) => column.name)}
             typeOf={typeOf}
-            onAdd={(name) => set({ as_numbers: [...fields.as_numbers, name] })}
-            onRemove={(name) => set({ as_numbers: fields.as_numbers.filter((each) => each !== name) })}
+            onAdd={(name) => set({ asNumbers: [...fields.asNumbers, name] })}
+            onRemove={(name) => set({ asNumbers: fields.asNumbers.filter((each) => each !== name) })}
           />
         </Field>
       </div>

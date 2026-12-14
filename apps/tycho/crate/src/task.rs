@@ -218,10 +218,12 @@ pub struct Tasks {
 /// The tasks as the frame carries them: shared, so the frame's comparison
 /// every render (every frame of a scroll) is a pointer's while the queue
 /// is unchanged.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
 pub struct Written {
+    #[serde(rename = "tasks")]
     pub facts: std::rc::Rc<[TaskFacts]>,
     /// The top bar's list's head ([`Tasks::head`]).
+    #[serde(rename = "tasksHead")]
     pub head: std::rc::Rc<str>,
 }
 

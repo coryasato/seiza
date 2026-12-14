@@ -1,0 +1,652 @@
+// Written by the crate's fixture test (`crate/src/frame/fixture.rs`); never
+// edit it by hand. Every JSON value the app sends the page, each option
+// set and each Rust enum's every variant, held to the page's types by
+// `tsc` (`just tycho lint`). Written again with
+// `TYCHO_FIXTURE=write cargo test -p tycho --lib frame::fixture`.
+// Nothing imports it: it is read by the type check alone.
+
+import type { App } from './core.ts';
+import type { CellRows, Completion, Footing, FrameState, GroupWords, Origin, PeriodWords, ReadSettings, RowValues, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';
+
+export const frame = {
+  "engine": {
+    "state": "ready",
+    "text": "DuckDB ready",
+    "retry": true
+  },
+  "file": {
+    "name": "launches.parquet",
+    "sample": true,
+    "facts": "Parquet · 71,431 rows · 46 columns · 1.7 MiB",
+    "rows": 71431,
+    "load": "Read 3 of 9 chunks",
+    "credit": "GCAT, Jonathan McDowell",
+    "remote": {
+      "host": "example.com",
+      "shown": "example.com/data/launches.parquet",
+      "read": 6200000,
+      "size": 412000000,
+      "status": "Read from example.com · 6.2 of 412 MB",
+      "soFar": "6.2 of 412 MB so far",
+      "fragment": "#url=https://example.com/data/launches.parquet",
+      "learns": "example.com learns your address.",
+      "footer": 1200000
+    },
+    "notes": [
+      {
+        "text": "A column shown as text",
+        "error": true
+      }
+    ],
+    "read": {
+      "rows": [
+        {
+          "label": "Dates",
+          "value": "Day first · by you"
+        }
+      ],
+      "foot": "Read 71,431 rows."
+    },
+    "editor": {
+      "title": "Read orders.csv differently",
+      "settings": {
+        "delimiter": "semicolon",
+        "firstRow": "names",
+        "dates": "day first",
+        "numbers": "decimal comma",
+        "asText": [
+          "order_id"
+        ],
+        "asNumbers": [
+          "postal_code"
+        ]
+      },
+      "columns": [
+        {
+          "name": "order_id",
+          "text": true,
+          "kind": "text"
+        }
+      ],
+      "datesHint": "Day first reads 03/10/2026 as 3 October.",
+      "numbersHint": "1.234,5 is one thousand and more.",
+      "textHint": "For a column read as another type.",
+      "asNumbersHint": "For a column of numbers Tycho kept as text.",
+      "anewColumns": "Chosen again after the read.",
+      "cost": "Reads the whole file again.",
+      "anewDelimiter": "A new delimiter reads every column again.",
+      "anewFirstRow": "The first row read as data renames the columns."
+    }
+  },
+  "busy": "url",
+  "ask": {
+    "kind": "link",
+    "lead": "A link brought you here to open",
+    "title": "Let this page read files from other sites?",
+    "detail": "Tycho connects to nothing but itself until you allow it, and the page reloads when you do. Until you turn it off, the page can read from any site you open a file from. example.com will see your network address and which parts of the file are read.",
+    "foot": "Nothing is asked of example.com until you allow it",
+    "allow": "Allow, and open the file",
+    "notNow": "Not now",
+    "name": "launches.parquet",
+    "host": "example.com",
+    "shown": "https://example.com/data/launches.parquet",
+    "fragment": "#https://example.com/data/launches.parquet"
+  },
+  "footer": {
+    "ask": 2,
+    "bytes": 1200000,
+    "title": "Read its footer?",
+    "detail": "Its footer is 1.2 MB.",
+    "allow": "Read about 1.2 MB",
+    "notNow": "Not now",
+    "foot": "example.com learns your address."
+  },
+  "opening": "Opening launches.parquet from example.com",
+  "refused": {
+    "title": "Couldn't open it",
+    "detail": "The host refused.",
+    "detailPhone": "Refused.",
+    "restart": true
+  },
+  "message": {
+    "text": "Loading",
+    "error": true
+  },
+  "notice": {
+    "id": 3,
+    "text": "Not enough memory.",
+    "tone": "error",
+    "button": "What it holds",
+    "fetch": true,
+    "asked": {
+      "ask": 4,
+      "bytes": 318000000
+    },
+    "tryNow": true,
+    "trying": true
+  },
+  "panel": true,
+  "log": {
+    "entries": [
+      {
+        "id": 1,
+        "command": "filter mass_kg >= 1000",
+        "words": "Filter mass_kg to at least 1,000",
+        "reply": "29,118 rows",
+        "replyKind": "rows",
+        "values": [
+          {
+            "value": "Payload",
+            "count": "12,031",
+            "share": "16.8%"
+          }
+        ],
+        "origin": "typed",
+        "at": 1765000000000.0,
+        "back": true,
+        "view": 1,
+        "said": [
+          {
+            "column": "postal_code",
+            "text": "postal_code is a column of zeros read as text.",
+            "button": "Read as numbers",
+            "action": "numbers"
+          }
+        ],
+        "read": [
+          "postal_code read as numbers."
+        ],
+        "saveAgain": "Kept for this session."
+      }
+    ],
+    "current": 1
+  },
+  "answer": {
+    "seq": 1,
+    "ask": 1,
+    "kind": "answer",
+    "text": "The most common values",
+    "steps": [
+      "Filter"
+    ],
+    "error": true,
+    "values": [
+      {
+        "value": "Payload",
+        "count": "12,031",
+        "share": "16.8%"
+      }
+    ]
+  },
+  "active": {
+    "row": 5,
+    "column": 2
+  },
+  "rows": "4294967297.3",
+  "columns": [
+    {
+      "index": 2,
+      "name": "mass kg",
+      "typed": "\"mass kg\"",
+      "type": "number",
+      "dataType": "DOUBLE",
+      "pinned": true,
+      "hidden": false
+    }
+  ],
+  "tools": {
+    "filters": [
+      {
+        "column": 2,
+        "op": ">=",
+        "words": "is at least",
+        "period": "year",
+        "values": [
+          "1000"
+        ],
+        "line": "filter \"mass kg\" >= 1000",
+        "remove": "clear filter \"mass kg\"",
+        "waiting": true
+      }
+    ],
+    "sort": {
+      "column": 2,
+      "direction": "asc",
+      "words": "smallest first",
+      "waiting": true
+    },
+    "shown": 29118,
+    "counting": true,
+    "rebuilding": true,
+    "unsortable": "A file still loading can't be sorted.",
+    "grouped": {
+      "keys": "launch_date by year · country",
+      "keyCount": 2,
+      "values": "count · sum(mass_kg)",
+      "across": "orbit",
+      "shade": true,
+      "from": "from All rows, 1 filter",
+      "groups": 10,
+      "reading": true,
+      "showAll": true,
+      "behind": 71431
+    },
+    "groupable": true,
+    "failed": true,
+    "waiting": true,
+    "unbuilt": true,
+    "rest": {
+      "label": "Not rebuilt",
+      "note": "Try again"
+    },
+    "rebuild": {
+      "label": "Rebuilding",
+      "note": "DuckDB stopped"
+    }
+  },
+  "find": {
+    "term": "Soyuz",
+    "text": "3 of 18",
+    "error": true,
+    "stepping": true,
+    "landed": true,
+    "opens": 1
+  },
+  "profiles": [
+    {
+      "column": "mass kg",
+      "stage": "exact",
+      "line": "every row",
+      "error": true,
+      "reading": true,
+      "bins": [
+        3,
+        9,
+        4
+      ],
+      "sampled": true,
+      "range": [
+        "0",
+        "22,000"
+      ],
+      "top": [
+        {
+          "value": "Payload",
+          "count": 12031,
+          "words": "12,031 · 16.8%"
+        }
+      ],
+      "topLine": "the 6 most common of 1,985 values",
+      "figures": [
+        {
+          "label": "Nulls",
+          "value": "0.3%"
+        }
+      ],
+      "note": "Read from a sample.",
+      "lead": {
+        "text": "87 values repeat · find duplicates",
+        "repeats": true
+      },
+      "previewLine": "from the profile of the 29,118 rows in view",
+      "previewRange": [
+        "1957",
+        "2026"
+      ],
+      "values": [
+        {
+          "value": "Payload",
+          "count": 12031,
+          "words": "12,031 · 16.8%"
+        }
+      ],
+      "ask": {
+        "ask": 4,
+        "bytes": 318000000,
+        "line": "Reading every row fetches about 318 MB.",
+        "button": "Read 318 MB"
+      }
+    }
+  ],
+  "nullShares": {
+    "mass_kg": "0.3% null"
+  },
+  "views": [
+    {
+      "id": 1,
+      "name": "by orbit 2",
+      "number": 2,
+      "kind": "group",
+      "pivot": true,
+      "fixed": true,
+      "renamed": true,
+      "current": true,
+      "from": 0,
+      "error": "Couldn't make its rows.",
+      "reading": true,
+      "line": "10 groups · from object_type = Payload",
+      "rows": "1,364 rows",
+      "size": "948 MiB",
+      "answer": {
+        "head": "No value repeats",
+        "code": "duplicates name",
+        "text": "Every name is its own."
+      },
+      "waiting": true,
+      "clock": true
+    }
+  ],
+  "holds": {
+    "memory": {
+      "used": "1,204",
+      "of": "1,536 MiB",
+      "text": "1,204 of 1,536 MiB",
+      "share": 0.7799999713897705,
+      "full": true,
+      "note": "DuckDB's budget"
+    },
+    "built": [
+      {
+        "id": 1,
+        "name": "by orbit",
+        "kind": "rows",
+        "pivot": true,
+        "what": "its groups",
+        "size": "948 MiB",
+        "fixed": true
+      }
+    ],
+    "builtTotal": "948 MiB",
+    "rows": [
+      {
+        "label": "The file",
+        "value": "1.7 MiB",
+        "note": "Read where it lies."
+      }
+    ],
+    "freeing": "Close a view to free its memory.",
+    "freeingRestart": "Restarting DuckDB frees everything."
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "kind": "export",
+      "view": 1,
+      "label": "Export launches.csv",
+      "rows": 71431,
+      "estimate": 64000000,
+      "running": true,
+      "started": 1200.5,
+      "waiting": "Waits for the sort",
+      "reads": "Reads the 71,431 rows in view.",
+      "making": true,
+      "stoppable": true,
+      "stopping": true,
+      "progress": {
+        "done": 4,
+        "whole": 8
+      },
+      "asks": "Read 318 MB",
+      "asked": {
+        "ask": 4,
+        "bytes": 318000000
+      }
+    }
+  ],
+  "tasksHead": "1 running · 1 waiting, one at a time",
+  "recovery": {
+    "state": "reading",
+    "label": "Reading the file again",
+    "note": "DuckDB stopped.",
+    "progress": {
+      "share": 0.4000000059604645,
+      "read": "40 of 100 MB"
+    }
+  },
+  "readNews": {
+    "id": 2,
+    "text": "Reading the file again."
+  },
+  "reopen": "fetch",
+  "restart": {
+    "asks": "Restart DuckDB?",
+    "starting": "Starting DuckDB",
+    "unanswered": "The sort hasn't answered for 30 s."
+  },
+  "totals": [
+    {
+      "text": "1.2e9",
+      "exact": "1234567890.5",
+      "rounded": true,
+      "end": true,
+      "muted": true
+    }
+  ],
+  "rowHeight": 30.0,
+  "readout": {
+    "head": "3 rows · 99 cells",
+    "steady": "3 rows",
+    "counts": [
+      "16 numbers"
+    ],
+    "figures": [
+      {
+        "name": "Sum",
+        "text": "1.2e9",
+        "exact": "1234567890.5"
+      }
+    ],
+    "reading": true,
+    "wait": "Read once the file is loaded",
+    "ask": {
+      "ask": 4,
+      "bytes": 318000000,
+      "line": "Reading every row fetches about 318 MB.",
+      "button": "Read 318 MB"
+    }
+  },
+  "export": {
+    "csv": {
+      "name": "launches.csv",
+      "line": "29,118 rows · about 8 MB · A spreadsheet opens it",
+      "refused": "Not enough room on this device.",
+      "facts": [
+        "29,118 rows"
+      ],
+      "refusal": {
+        "line": "Too large for this window",
+        "title": "Too large to save here",
+        "body": "A private window keeps at most 1 GB."
+      }
+    },
+    "parquet": {
+      "name": "launches.parquet",
+      "line": "29,118 rows · about 8 MB · A spreadsheet opens it",
+      "refused": "Not enough room on this device.",
+      "facts": [
+        "29,118 rows"
+      ],
+      "refusal": {
+        "line": "Too large for this window",
+        "title": "Too large to save here",
+        "body": "A private window keeps at most 1 GB."
+      }
+    },
+    "refused": "DuckDB is restarting.",
+    "writing": [
+      1
+    ],
+    "asking": "An export is being written. Stop it?",
+    "news": [
+      1,
+      "Saved launches.csv"
+    ]
+  },
+  "rowsAsk": {
+    "ask": 5,
+    "line": "Showing these rows fetches about 70 MB.",
+    "screen": "This screen (about 70 MB)",
+    "screenBytes": 70000000,
+    "viewBytes": 980000000,
+    "view": "Scroll freely (up to about 980 MB)",
+    "top": 120.0,
+    "at": 160.0
+  }
+} satisfies FrameState;
+
+export const press = {
+  "kind": "cell",
+  "rows": "4294967297.3",
+  "column": {
+    "index": 2,
+    "name": "mass kg",
+    "typed": "\"mass kg\"",
+    "type": "number",
+    "dataType": "DOUBLE",
+    "pinned": true,
+    "hidden": false
+  },
+  "row": 5,
+  "value": "Soyuz",
+  "at": {
+    "x": 10.0,
+    "y": 20.0,
+    "width": 30.0,
+    "height": 40.0
+  }
+} satisfies TablePress;
+
+export const footing = {
+  "left": 48.0,
+  "cellsWidth": 900.0,
+  "rowHeight": 30.0,
+  "pad": 8.0,
+  "textSize": 13.0,
+  "pinned": 1,
+  "columns": [
+    {
+      "index": 2,
+      "x": 0.0,
+      "width": 120.0
+    }
+  ]
+} satisfies Footing;
+
+export const completion = {
+  "part": "column",
+  "from": 7,
+  "to": 9,
+  "items": [
+    {
+      "text": "\"mass kg\"",
+      "label": "mass kg",
+      "detail": "DOUBLE",
+      "later": true,
+      "kind": "number",
+      "space": true
+    }
+  ],
+  "preview": {
+    "kind": "command",
+    "steps": [
+      "Filter"
+    ],
+    "text": "Filter mass kg",
+    "error": true,
+    "json": "{\"filter\":{}}",
+    "opens": true
+  },
+  "slots": [
+    {
+      "text": "column",
+      "state": "now"
+    }
+  ]
+} satisfies Completion;
+
+export const rowValues = {
+  "rows": "4294967297.3",
+  "row": 5,
+  "fields": [
+    {
+      "index": 2,
+      "name": "launch_date",
+      "type": "time",
+      "dataType": "DATE",
+      "hidden": true,
+      "value": "2025-01-01",
+      "length": 10,
+      "shown": "2025"
+    }
+  ]
+} satisfies RowValues;
+
+export const cellRows = {
+  "line": "rows country = China",
+  "label": "Show 1,964 rows",
+  "head": "country = China · orbit = Low Earth",
+  "value": "1,964",
+  "foot": "Opens a view of its own."
+} satisfies CellRows;
+
+export const spreadLine = {
+  "text": "24 of 402 values",
+  "over": true,
+  "reading": true,
+  "read": true,
+  "held": true
+} satisfies SpreadLine;
+
+export const periodWords = [
+  {
+    "period": "year",
+    "label": "by year",
+    "detail": "1957 to 2026",
+    "cyclic": true,
+    "suggested": true
+  }
+] satisfies PeriodWords[];
+
+export const groupWords = {
+  "count": "count of rows",
+  "functions": [
+    {
+      "function": "sum",
+      "label": "sum",
+      "takes": [
+        "number"
+      ]
+    }
+  ],
+  "reads": {
+    "before": "Reads the 1,364 rows of ",
+    "view": "All rows",
+    "after": ", and opens as a view of its own."
+  },
+  "repeats": {
+    "before": "Reads ",
+    "view": "All rows",
+    "after": "; the values that repeat open as a view of their own."
+  },
+  "oneValue": "A pivot takes one value."
+} satisfies GroupWords;
+
+export const viewSql = [
+  {
+    "sql": "SELECT 1"
+  },
+  {
+    "refused": "DuckDB is restarting."
+  }
+] satisfies ReturnType<App['view_sql']>[];
+
+export const variants = {
+  delimiter: ["comma","semicolon","tab","pipe"] satisfies NonNullable<ReadSettings['delimiter']>[],
+  firstRow: ["names","data"] satisfies ReadSettings['firstRow'][],
+  dates: ["day first","month first","year first"] satisfies NonNullable<ReadSettings['dates']>[],
+  numbers: ["decimal point","decimal comma"] satisfies NonNullable<ReadSettings['numbers']>[],
+  origin: ["drop","pick","sample","typed","pasted","click","tycho","link"] satisfies Origin[],
+  taskKind: ["group","allRows","duplicates","sort","filter","totals","export"] satisfies TaskFacts['kind'][],
+  viewKind: ["rows","group"] satisfies ViewFacts['kind'][],
+  part: ["none","verb","column","row","operator","value","direction","clear","text","count","period","summary"] satisfies Completion['part'][],
+};

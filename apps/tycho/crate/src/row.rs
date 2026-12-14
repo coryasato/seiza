@@ -26,6 +26,9 @@ pub const PRESS_CHARS: usize = 200;
 /// A row, as the page reads it (`web/src/frame/state.ts`, `RowValues`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RowValues {
+    /// The rows `row` counts (`Workbench::rows_name`): a call that names
+    /// the row again carries it back, refused once the rows changed.
+    pub rows: String,
     /// 0-based.
     pub row: u64,
     /// In the view's order.
@@ -84,6 +87,7 @@ pub fn read(
     most: usize,
 ) -> RowValues {
     RowValues {
+        rows: String::new(),
         row,
         fields: view
             .order()

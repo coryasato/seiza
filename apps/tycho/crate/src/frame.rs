@@ -23,8 +23,10 @@ use crate::dataset::{FileSummary, format_bytes, format_count};
 use crate::log::LogView;
 
 /// What the frame shows, as the page reads it (`web/src/frame/state.ts`,
-/// `FrameState`, spells the same fields).
-#[derive(Debug, Clone, PartialEq, Default)]
+/// `FrameState`, spells the same fields; the fixture test holds the two
+/// together, `tests::fixture`). Crossed as its JSON, every key camelCase.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FrameView {
     pub engine: EngineView,
     /// The file whose rows are shown; none on the first screen.
@@ -61,6 +63,10 @@ pub struct FrameView {
     /// tab shows the row of; none with nothing selected, or a range of
     /// columns (it picks no row).
     pub active: Option<ActiveCell>,
+    /// The name of the rows the table shows (`Workbench::rows_name`), which
+    /// the Row tab reads its row again on: another view shown, or its rows
+    /// replaced, at the same row number. None with no file open.
+    pub rows: Option<String>,
     /// The open file's columns in the view's order, hidden ones included:
     /// the left panel's list. Empty with none open. Shared, so the frame's
     /// comparison every render is a pointer's while it's unchanged.
@@ -86,6 +92,8 @@ pub struct FrameView {
     /// The slow tasks, the running one first (`crate::task`).
     /// And the top bar's list's head: "1 running · 1 waiting, one at a
     /// time". Shared, compared by pointer while the queue is unchanged.
+    /// Crossed as two fields, `tasks` and `tasksHead`.
+    #[serde(flatten)]
     pub tasks: crate::task::Written,
     /// DuckDB stopped under the open file and isn't back: what the shown
     /// view's haze says (`crate::recovery::words`). None while it runs.
@@ -117,8 +125,7 @@ pub struct FrameView {
     /// Share's export items and what an export's write asks and says
     /// (`crate::workbench::exporting`). Shared, compared by pointer while
     /// it's unchanged.
-    #[cfg(target_family = "wasm")]
-    pub export: std::rc::Rc<crate::workbench::ExportView>,
+    pub export: std::rc::Rc<crate::export::ExportView>,
     /// A remote file's filtered page held for the press: the ask in the
     /// table's place (`crate::table::ask`); none while nothing is held.
     pub rows_ask: Option<RowsAskView>,
@@ -607,6 +614,9 @@ pub struct Press {
     /// no popover), or `open` (the popover's "Focus row in panel", pressed
     /// or by Enter).
     pub kind: &'static str,
+    /// The rows `row` counts (`Workbench::rows_name`), which a call naming
+    /// the row carries back: `keep_value`, `open_row`, `group_rows`.
+    pub rows: String,
     pub column: ColumnFacts,
     /// A cell's row, 0-based; none on a header.
     pub row: Option<u64>,
@@ -661,6 +671,15 @@ impl ColumnFacts {
     }
 }
 
+/// Share's "Copy as SQL" answered (`web::view_sql`): `{ sql }`, or
+/// `{ refused }` with the reason.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ViewSql {
+    Sql(String),
+    Refused(String),
+}
+
 /// What the bar answered on Enter (`web/src/frame/state.ts`, `Answer`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Answer {
@@ -674,8 +693,10 @@ pub struct Answer {
     /// `done` (the steps that ran, `text` the reply), `asking` (a
     /// catalog entry's question out, its words in `steps`), `answer` (its
     /// answer, `top`'s values in `values`), `refused`, `sentence`,
-    /// `later`, `open`, `undone`, or `nothing` (no step to
-    /// undo).
+    /// `later`, `open`, `undone`, `nothing` (no step to undo), `ask` (a
+    /// question held for its answer: an export's "Stop it?", a remote
+    /// file's fetch past the line), `url` (an address opening), or
+    /// `switch` (an address on the strict page, its ask published).
     pub kind: &'static str,
     pub text: String,
     /// The steps that ran, in plain words.
@@ -686,7 +707,7 @@ pub struct Answer {
     pub values: Vec<crate::catalog::TopValue>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct EngineView {
     /// `loading`, `ready`, `failed`, or `stopped`.
     pub state: &'static str,
@@ -697,7 +718,7 @@ pub struct EngineView {
     pub retry: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FileView {
     pub name: String,
     pub sample: bool,
@@ -926,6 +947,7 @@ pub struct ReadNews {
 /// The notice over the table's foot (`web/src/frame/notice.tsx`, Review 14
 /// and 15): a refused step's answer, apart from a line of progress.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NoticeView {
     /// A new number each time one is said, the same words or not: the page
     /// shows a dismissed refusal again when it's said again.
@@ -948,7 +970,7 @@ pub struct NoticeView {
     pub trying: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Line {
     pub text: String,
     pub error: bool,
@@ -1028,10 +1050,10 @@ mod web {
     use std::cell::{Cell, RefCell};
 
     use gpui_kit::{AnyWindowHandle, App, AsyncApp, WeakEntity, Window};
-    use js_sys::{Array, Object, Reflect};
+    use js_sys::Reflect;
     use wasm_bindgen::prelude::*;
 
-    use super::{FrameView, Line};
+    use super::FrameView;
     use crate::Workbench;
     use crate::command::Catalog;
     use crate::log::Origin;
@@ -1264,6 +1286,15 @@ mod web {
         DISTINCTS.set(distincts);
     }
 
+    /// A page's call given a word it doesn't know for `argument`: nothing
+    /// done, never a default read in its place, and said in the console
+    /// for whoever wrote the call (the page's types name each word).
+    fn refuse(call: &str, argument: &str, word: &str) {
+        web_sys::console::error_1(&JsValue::from_str(&format!(
+            "tycho: {call} refused its {argument} {word:?}: not a word it knows"
+        )));
+    }
+
     /// `value` as the page reads it: through JSON, as `globalThis.__tychoView`.
     fn json(value: &impl serde::Serialize) -> JsValue {
         serde_json::to_string(value)
@@ -1276,7 +1307,7 @@ mod web {
     pub fn publish(view: &FrameView) {
         SINK.with_borrow(|sink| {
             if let Some(sink) = sink {
-                sink.update(&to_js(view));
+                sink.update(&json(view));
             }
         });
     }
@@ -1316,103 +1347,6 @@ mod web {
         });
     }
 
-    fn to_js(view: &FrameView) -> JsValue {
-        let object = |entries: &[(&str, JsValue)]| {
-            let object = Object::new();
-            for (key, value) in entries {
-                let _ = Reflect::set(&object, &JsValue::from_str(key), value);
-            }
-            JsValue::from(object)
-        };
-        let text = |value: Option<&str>| value.map_or(JsValue::NULL, JsValue::from_str);
-        let line = |line: &Line| {
-            object(&[
-                ("text", JsValue::from_str(&line.text)),
-                ("error", JsValue::from_bool(line.error)),
-            ])
-        };
-        let file = view.file.as_ref().map_or(JsValue::NULL, |file| {
-            object(&[
-                ("name", JsValue::from_str(&file.name)),
-                ("sample", JsValue::from_bool(file.sample)),
-                ("facts", JsValue::from_str(&file.facts)),
-                ("rows", JsValue::from_f64(file.rows as f64)),
-                ("load", text(file.load.as_deref())),
-                ("credit", text(file.credit.as_deref())),
-                ("remote", file.remote.as_ref().map_or(JsValue::NULL, json)),
-                (
-                    "notes",
-                    file.notes.iter().map(line).collect::<Array>().into(),
-                ),
-                ("read", file.read.as_ref().map_or(JsValue::NULL, json)),
-                ("editor", file.editor.as_ref().map_or(JsValue::NULL, json)),
-            ])
-        });
-        object(&[
-            (
-                "engine",
-                object(&[
-                    ("state", JsValue::from_str(view.engine.state)),
-                    ("text", JsValue::from_str(&view.engine.text)),
-                    ("retry", JsValue::from_bool(view.engine.retry)),
-                ]),
-            ),
-            ("file", file),
-            ("busy", text(view.busy)),
-            ("ask", view.ask.as_ref().map_or(JsValue::NULL, json)),
-            ("footer", view.footer.as_ref().map_or(JsValue::NULL, json)),
-            ("opening", text(view.opening.as_deref())),
-            ("refused", view.refused.as_ref().map_or(JsValue::NULL, json)),
-            ("message", view.message.as_ref().map_or(JsValue::NULL, line)),
-            ("notice", view.notice.as_ref().map_or(JsValue::NULL, json)),
-            ("panel", JsValue::from_bool(view.panel)),
-            (
-                "log",
-                object(&[
-                    ("entries", json(&*view.log.entries)),
-                    (
-                        "current",
-                        view.log.current.map_or(JsValue::NULL, JsValue::from),
-                    ),
-                ]),
-            ),
-            ("answer", view.answer.as_ref().map_or(JsValue::NULL, json)),
-            ("active", view.active.as_ref().map_or(JsValue::NULL, json)),
-            ("columns", json(&view.columns.as_ref())),
-            ("tools", json(&view.tools)),
-            ("find", json(&view.find)),
-            ("profiles", json(&view.profiles.as_ref())),
-            ("nullShares", json(&*view.null_shares)),
-            ("views", json(&view.views)),
-            ("holds", json(&*view.holds)),
-            ("tasks", json(&view.tasks.facts.as_ref())),
-            ("tasksHead", JsValue::from_str(&view.tasks.head)),
-            (
-                "recovery",
-                view.recovery.as_ref().map_or(JsValue::NULL, json),
-            ),
-            (
-                "readNews",
-                view.read_news.as_ref().map_or(JsValue::NULL, json),
-            ),
-            ("reopen", text(view.reopen)),
-            ("restart", view.restart.as_ref().map_or(JsValue::NULL, json)),
-            (
-                "totals",
-                view.totals
-                    .as_ref()
-                    .map_or(JsValue::NULL, |totals| json(&totals.as_ref())),
-            ),
-            ("rowHeight", JsValue::from_f64(f64::from(view.row_height))),
-            ("readout", view.readout.as_ref().map_or(JsValue::NULL, json)),
-            ("export", json(&*view.export)),
-            (
-                "rowsAsk",
-                view.rows_ask.as_ref().map_or(JsValue::NULL, json),
-            ),
-        ])
-    }
-
     /// The first theme, before the first frame: from `start`.
     pub fn first_theme(dark: bool, cx: &mut App) {
         // The page decides from here on: it follows the system until the
@@ -1428,7 +1362,8 @@ mod web {
     pub fn open_file(file: web_sys::File, at: f64, more: u32, from: String) {
         let from = match from.as_str() {
             "drop" => Origin::Drop,
-            _ => Origin::Pick,
+            "pick" => Origin::Pick,
+            _ => return refuse("open_file", "from", &from),
         };
         send(on_workbench(move |workbench, window, cx| {
             workbench.file_chosen(file, at, more, from, window, cx)
@@ -1486,12 +1421,18 @@ mod web {
     }
 
     /// The command bar's Enter: `text` typed or pasted (`source`: `typed`,
-    /// `pasted`, or `click`, an item of the bar's list). Its answer comes
-    /// in the frame's state, carrying the number this returns
-    /// (`Answer::ask`), and its entry in the log.
+    /// `pasted`, or `click`, an item of the bar's list; any other word is
+    /// refused, 0 returned). Its answer comes in the frame's state,
+    /// carrying the number this returns (`Answer::ask`), and its entry in
+    /// the log.
     #[wasm_bindgen]
     pub fn command(text: String, source: String) -> u32 {
-        let origin = Origin::named(&source);
+        let Some(origin) = Origin::named(&source)
+            .filter(|origin| matches!(origin, Origin::Typed | Origin::Pasted | Origin::Click))
+        else {
+            refuse("command", "source", &source);
+            return 0;
+        };
         let ask = ASKS.get() + 1;
         ASKS.set(ask);
         send(on_workbench(move |workbench, window, cx| {
@@ -1763,18 +1704,20 @@ mod web {
         })
     }
 
-    /// A grouped view's row `row` (0-based) as its cell menu's "Show
-    /// rows", pressed on column `column` (its index): a promise of
+    /// A grouped view's row `row` (0-based) of the rows named `rows` (the
+    /// press's, `Press::rows`) as its cell menu's "Show rows", pressed on
+    /// column `column` (its index): a promise of
     /// `crate::group::CellRows` (the command a click runs, the item's
     /// words, and for a pivot's spread cell its head and what the click
     /// opens or shows, `Workbench::say_opens`), or null in a view of
-    /// rows, past its rows, or its read failed.
+    /// rows, past its rows, on rows changed since the press, or its read
+    /// failed.
     #[wasm_bindgen]
-    pub fn group_rows(row: f64, column: Option<u32>) -> js_sys::Promise {
+    pub fn group_rows(rows: String, row: f64, column: u32) -> js_sys::Promise {
         let (answer, answered) = futures::channel::oneshot::channel();
         if row.is_finite() && row >= 0.0 && row.fract() == 0.0 {
             send(on_workbench(move |workbench, _, cx| {
-                workbench.group_rows(row as u64, column.map(|column| column as usize), answer, cx)
+                workbench.group_rows(rows, row as u64, column as usize, answer, cx)
             }));
         } else {
             let _ = answer.send(None);
@@ -1789,15 +1732,21 @@ mod web {
 
     /// What the Row tab's copy buttons write (`crate::row::copy_text`):
     /// column `column`'s whole value (its index), or with none the whole
-    /// row as a header line and a line of values. A promise of the text, or
-    /// null with no file open, no such row or column, or its read failed.
+    /// row as a header line and a line of values, of row `row` of the rows
+    /// named `rows` (the Row tab's values', `RowValues::rows`). A promise
+    /// of the text, or null with no file open, no such row or column, rows
+    /// changed since, or its read failed.
     /// The page opens the clipboard's write before calling, in its press's
     /// task, and hands it this promise.
     #[wasm_bindgen]
-    pub fn row_text(row: f64, column: Option<u32>) -> js_sys::Promise {
+    pub fn row_text(rows: String, row: f64, column: Option<u32>) -> js_sys::Promise {
         let (answer, answered) = futures::channel::oneshot::channel();
         if row.is_finite() && row >= 0.0 && row.fract() == 0.0 {
             send(on_workbench(move |workbench, _, cx| {
+                if !workbench.rows_are(&rows, cx) {
+                    let _ = answer.send(None);
+                    return;
+                }
                 workbench.row_values(
                     row as u64,
                     usize::MAX,
@@ -1833,15 +1782,41 @@ mod web {
     /// A cell's menu's "Focus row in panel": cell `row` (0-based) of column
     /// `column` (its index) selected alone, then its row opened with focus
     /// at its field (an `open` press, after the frame carrying the
-    /// selection: `Workbench::open_row_at`).
+    /// selection: `Workbench::open_row_at`), the row named under `rows`
+    /// (the press's): refused in the notice where they changed since.
     #[wasm_bindgen]
-    pub fn open_row(row: f64, column: u32) {
+    pub fn open_row(rows: String, row: f64, column: u32) {
         if !(row.is_finite() && row >= 0.0 && row.fract() == 0.0) {
             return;
         }
         send(on_workbench(move |workbench, _, cx| {
-            workbench.open_row_at(row as u64, column as usize, cx)
+            workbench.open_row_at(&rows, row as u64, column as usize, cx)
         }));
+    }
+
+    /// A cell's menu's or a Row tab field's "Keep rows with this value"
+    /// (`keep`) or "Leave out rows with this value": row `row`'s whole
+    /// value of column `column` (its index), read from the page the table
+    /// holds or one row's query, the row named under `rows` (the press's,
+    /// or the Row tab's values'), its filter run as a click's command
+    /// (`Workbench::keep_value`). Rows changed since are refused in the
+    /// notice, and a read that fails does nothing; the command's own
+    /// refusal (a value its column's type can't be filtered on) is said
+    /// as any click's is.
+    #[wasm_bindgen]
+    pub fn keep_value(rows: String, row: f64, column: u32, keep: bool) {
+        if !(row.is_finite() && row >= 0.0 && row.fract() == 0.0) {
+            return;
+        }
+        let (answer, answered) = futures::channel::oneshot::channel();
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.keep_value(rows, row as u64, column as usize, keep, answer, cx)
+        }));
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(Some(line)) = answered.await {
+                command(line, "click".into());
+            }
+        });
     }
 
     /// Runs `call` now, in the task that called: a DOM event's, never
@@ -1882,12 +1857,7 @@ mod web {
     /// reason; null before the first frame.
     #[wasm_bindgen]
     pub fn view_sql() -> JsValue {
-        #[derive(serde::Serialize)]
-        #[serde(rename_all = "camelCase")]
-        enum Answer {
-            Sql(String),
-            Refused(String),
-        }
+        use super::ViewSql as Answer;
         LINK.with_borrow(|link| {
             let Some(Link {
                 workbench,
@@ -2043,9 +2013,12 @@ mod web {
     /// A waiting chip's ×, `sort` (the one the page draws): its build
     /// stopped, the view given back what its rows show
     /// (`Workbench::stop_chip`). A chip at rest sends its own command
-    /// instead.
+    /// instead. Any other word is refused.
     #[wasm_bindgen]
     pub fn stop_chip(chip: String) {
+        if chip != "sort" {
+            return refuse("stop_chip", "chip", &chip);
+        }
         send(on_workbench(move |workbench, _, cx| {
             workbench.stop_chip(&chip, cx)
         }));
@@ -2274,7 +2247,7 @@ mod web {
     #[wasm_bindgen]
     pub fn set_density(name: String) {
         let Some(density) = crate::table::Density::named(&name) else {
-            return;
+            return refuse("set_density", "name", &name);
         };
         send(on_workbench(move |workbench, _, cx| {
             workbench.set_density(density, cx);
@@ -2291,6 +2264,9 @@ mod web {
 
 #[cfg(target_family = "wasm")]
 pub use web::{first_theme, set_catalog, set_distincts, set_sink};
+
+#[cfg(test)]
+mod fixture;
 
 #[cfg(test)]
 mod tests {

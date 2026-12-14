@@ -51,7 +51,7 @@ tall-table-bridge = { workspace = true, features = [
 ] }
 # The view state's serialized form (`view.rs`), already in the wasm through
 # gpui and the engine.
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 
 # The entry point and the bootstrap are web-only; the views compile natively for clippy and tests.
@@ -63,6 +63,7 @@ js-sys.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std"] }
 web-sys = { workspace = true, features = [
     "Blob",
+    "console",
     "File",
     "FileSystemFileHandle",
     "Response",

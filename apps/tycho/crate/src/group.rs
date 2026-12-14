@@ -2561,6 +2561,19 @@ fn show_words(rows: u64) -> String {
 }
 
 impl CellRows {
+    /// Its words alone, for the frame's fixture (`crate::frame`'s tests).
+    #[cfg(test)]
+    pub(crate) fn words(line: &str, label: &str, head: &str, value: &str, foot: &str) -> Self {
+        Self {
+            line: Some(line.into()),
+            label: Some(label.into()),
+            head: Some(head.into()),
+            value: Some(value.into()),
+            foot: Some(foot.into()),
+            other: None,
+        }
+    }
+
     /// From a grouped table's row and the column pressed (its index; none
     /// for the row's group whatever the column). `across` is the pivot's
     /// spread as its chip names it ([`Grouping::across_name`]). None for a
@@ -3881,6 +3894,7 @@ mod tests {
         };
         // In the view's order, not the table's: a moved key is still found.
         let row = RowValues {
+            rows: String::new(),
             row: 7,
             fields: vec![
                 field(1, Some("Low Earth")),
@@ -3898,6 +3912,7 @@ mod tests {
         );
         // A null group, and a text that reads as the grammar's null.
         let row = RowValues {
+            rows: String::new(),
             row: 0,
             fields: vec![field(0, None), field(1, Some("null")), field(2, Some("83"))],
         };
@@ -3909,6 +3924,7 @@ mod tests {
             ..field(0, Some(value))
         };
         let row = RowValues {
+            rows: String::new(),
             row: 0,
             fields: vec![number("1.1", "FLOAT"), field(1, Some("37"))],
         };
@@ -3917,12 +3933,14 @@ mod tests {
             "rows 1.100000023841858"
         );
         let row = RowValues {
+            rows: String::new(),
             row: 0,
             fields: vec![number("12.5", "DOUBLE"), field(1, Some("3"))],
         };
         assert_eq!(GroupRows::of(&row, 1).unwrap().line, "rows 12.5");
         for (value, data_type) in [("NaN", "DOUBLE"), ("inf", "FLOAT"), ("-inf", "DOUBLE")] {
             let row = RowValues {
+                rows: String::new(),
                 row: 0,
                 fields: vec![number(value, data_type), field(1, Some("3"))],
             };
@@ -3930,6 +3948,7 @@ mod tests {
         }
         // A count that isn't one is no group's.
         let row = RowValues {
+            rows: String::new(),
             row: 0,
             fields: vec![field(0, Some("a")), field(1, None)],
         };

@@ -40,7 +40,7 @@
 import { Drawer } from '@base-ui/react/drawer';
 import { Menu } from '@base-ui/react/menu';
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, groupRows, openRow, rowValues, showProfile, subscribeFind } from './core.ts';
+import { act, appNow, canvasKeys, copyField, copySelection, fitColumn, focusRow, focusTable, getFind, groupRows, keepValue, openRow, showProfile, subscribeFind } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
 import { type CellRows, type ColumnFacts, type FrameState, type ReadEditor, subscribePress, type TablePress } from './state.ts';
@@ -63,8 +63,8 @@ let cellAsk = 0;
 type Open =
   | { kind: 'column'; index: number; anchor: Anchor; fromTable: boolean }
   | { kind: 'sort'; index: number; anchor: Element }
-  | { kind: 'cell'; index: number; row: number; value: string | null; anchor: Anchor; group: CellRows | null }
-  | { kind: 'field'; index: number; row: number; value: string | null; known: string | null; anchor: Element };
+  | { kind: 'cell'; index: number; rows: string; row: number; value: string | null; anchor: Anchor; group: CellRows | null }
+  | { kind: 'field'; index: number; rows: string; row: number; value: string | null; known: string | null; anchor: Element };
 
 let open: (Open & { seq: number }) | null = null;
 /** Counts the menus opened: each is drawn anew, so a press while the last
@@ -96,7 +96,7 @@ function closeForFind(): void {
 
 /** A field's menu, opened from its button in the Row tab: `known` is its
  *  value when the tab holds it whole (`core.ts`'s `copyField`). */
-export function openFieldMenu(field: { index: number; row: number; value: string | null; known: string | null; anchor: Element }): void {
+export function openFieldMenu(field: { index: number; rows: string; row: number; value: string | null; known: string | null; anchor: Element }): void {
   setOpen({ kind: 'field', ...field });
 }
 
@@ -151,7 +151,7 @@ function pressed(press: TablePress, phone: boolean): void {
   if (press.kind === 'icon' || press.kind === 'header' || (press.kind === 'tap' && phone && touched)) {
     setOpen({ kind: 'column', index: press.column.index, anchor, fromTable: true });
   } else if (press.kind === 'cell' && press.row !== null) {
-    const cell = { kind: 'cell', index: press.column.index, row: press.row, value: press.value, anchor } as const;
+    const cell = { kind: 'cell', index: press.column.index, rows: press.rows, row: press.row, value: press.value, anchor } as const;
     if (!grouped) {
       setOpen({ ...cell, group: null });
       return;
@@ -159,7 +159,7 @@ function pressed(press: TablePress, phone: boolean): void {
     // Its group's count names the item, so the menu opens with it: the
     // row is the table's page, read at once. A later press opens its own.
     const asked = ++cellAsk;
-    void groupRows(press.row, press.column.index).then((group) => {
+    void groupRows(press.rows, press.row, press.column.index).then((group) => {
       if (cellAsk === asked) setOpen({ ...cell, group });
     });
   }
@@ -240,34 +240,10 @@ function columnItems(column: ColumnFacts, sortable: boolean, groupable: boolean,
   ];
 }
 
-/** Keep the rows with row `row`'s value of `column`, or leave them out:
- *  `=` or `!=` its exact value (read whole, not the press's cut text), a
- *  NULL's `is null` or `not null`. The command is the crate's
- *  (`App.filter_line`, which quotes the value), and its refusal, say a
- *  value the column's type can't be filtered on, is said in the frame's
- *  line as any click's is. */
-function keepValue(row: number, column: number, keep: boolean): void {
-  void rowValues(row).then(async (values) => {
-    const field = values?.fields.find((field) => field.index === column);
-    const app = appNow();
-    if (!field || !app) return;
-    let value = field.value;
-    // Cut: read it whole. `length` counts characters (code points), as
-    // spreading a string does; `.length` would count UTF-16 units. A read
-    // that fails filters on nothing, never on NULL.
-    if (value !== null && [...value].length < field.length) {
-      value = await app.row_text(row, column);
-      if (value === null) return;
-    }
-    const line = value === null ? app.filter_line(column, keep ? 'is null' : 'not null', []) : app.filter_line(column, keep ? '=' : '!=', [value]);
-    if (line) act(line);
-  });
-}
-
 /** The two filters by a value, as Columns 2 and Row 2 draw them. */
-const keepItems = (row: number, column: number): Item[] => [
-  { icon: 'filter', label: 'Keep rows with this value', run: () => keepValue(row, column, true) },
-  { icon: 'x', label: 'Leave out rows with this value', run: () => keepValue(row, column, false) },
+const keepItems = (rows: string, row: number, column: number): Item[] => [
+  { icon: 'filter', label: 'Keep rows with this value', run: () => keepValue(rows, row, column, true) },
+  { icon: 'x', label: 'Leave out rows with this value', run: () => keepValue(rows, row, column, false) },
 ];
 
 /** A cell's items: keep and leave out its value, then Copy (the
@@ -275,11 +251,11 @@ const keepItems = (row: number, column: number): Item[] => [
  *  panel (the cell selected alone, then the Row
  *  tab, opened or turned to, focus at the cell's field: the app's `open`
  *  press, heard above, after the frame carrying the selection). */
-function cellItems(row: number, column: number, group: CellRows | null): Item[][] {
+function cellItems(rows: string, row: number, column: number, group: CellRows | null): Item[][] {
   const line = group?.line;
   return [
     ...(line && group.label ? [[{ icon: 'rows', label: group.label, run: () => act(line) } satisfies Item]] : []),
-    keepItems(row, column),
+    keepItems(rows, row, column),
     [
       { icon: 'copy', label: 'Copy', hint: copyKey(), run: copySelection },
       // The table holds focus until the field takes it, once its row is
@@ -290,7 +266,7 @@ function cellItems(row: number, column: number, group: CellRows | null): Item[][
         focuses: true,
         run: () => {
           focusTable();
-          focusRow(row, column);
+          focusRow(rows, row, column);
         },
       },
     ],
@@ -300,8 +276,8 @@ function cellItems(row: number, column: number, group: CellRows | null): Item[][
 /** A field's items in the Row tab: keep and leave out its value, then
  *  Copy, its whole value, its outcome said on the field's own Copy
  *  button (Row 2). */
-function fieldItems(row: number, index: number, known: string | null): Item[][] {
-  return [keepItems(row, index), [{ icon: 'copy', label: 'Copy', run: () => copyField(row, index, known) }]];
+function fieldItems(rows: string, row: number, index: number, known: string | null): Item[][] {
+  return [keepItems(rows, row, index), [{ icon: 'copy', label: 'Copy', run: () => copyField(rows, row, index, known) }]];
 }
 
 function ColumnHead({ column, phone }: { column: ColumnFacts; phone: boolean }) {
@@ -526,11 +502,11 @@ export function Menus({ state }: { state: FrameState }) {
   const spread = current.kind === 'cell' && current.group?.head ? current.group : null;
   const head = <CellHead column={column} row={current.row} value={spread ? spread.value : current.value} phone={phone} place={spread?.head} />;
   if (current.kind === 'field') {
-    const items = fieldItems(current.row, column.index, current.known);
+    const items = fieldItems(current.rows, current.row, column.index, current.known);
     if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} items={items} toTable={false} done={done} />;
     return <PopupMenu key={key} head={head} items={items} anchor={current.anchor} width={264} side="bottom" align="end" toTable={false} done={done} />;
   }
-  const items = cellItems(current.row, column.index, current.group);
+  const items = cellItems(current.rows, current.row, column.index, current.group);
   const foot = current.group?.foot;
   if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} foot={foot} items={items} done={done} />;
   return <PopupMenu key={key} head={head} foot={foot} items={items} anchor={current.anchor} width={foot ? 276 : 264} side="bottom" done={done} />;

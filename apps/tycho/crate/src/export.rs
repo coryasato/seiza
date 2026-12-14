@@ -1219,6 +1219,25 @@ fn refusal(
     }
 }
 
+/// Share's export items and what an export's write asks and says, as the
+/// page reads them (`web/src/frame/state.ts`, `ExportView`), kept by the
+/// workbench (`crate::workbench::exporting`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportView {
+    /// Share's items; none with no file open.
+    pub csv: Option<Item>,
+    pub parquet: Option<Item>,
+    /// Why nothing can be saved now (DuckDB restarting).
+    pub refused: Option<String>,
+    /// The views an export is being written of: closing one asks first.
+    pub writing: Vec<crate::views::ViewId>,
+    /// The question held for its answer (`App.export_stop_answer`).
+    pub asking: Option<String>,
+    /// What the live region says once, a new number each time.
+    pub news: Option<(u32, String)>,
+}
+
 pub mod machine;
 
 #[cfg(test)]

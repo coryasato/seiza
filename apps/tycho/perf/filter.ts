@@ -22,7 +22,9 @@
 //    leave out the rows with another's (`name`'s), each a filter in
 //    the view and a click's entry.
 // 7. A filter leaving no row: applied, the count "0 of 71,431 rows", and
-//    the frame's line says so.
+//    the frame's line says so. Then a cell's menu open while a sort lands
+//    under it (`__tychoCommand`): its "Keep rows with this value" filters
+//    nothing, the press's row now another's, and the notice says so.
 // 8. Find: Cmd/Ctrl+F from the table's canvas opens it, focus in it, its
 //    tag under the input; a second press in its bar isn't taken (not
 //    prevented); a term typed, its count; Enter lands on a match ("1 of
@@ -462,6 +464,24 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   );
   await command(page, 'clear all');
   await counted(page, (rows) => rows === 71_431);
+
+  // 7b. A sort lands under an open cell's menu: its keep refused.
+  await pressAt(page, (await place(page, 'name')).cell(0), { button: 'right' });
+  const underMenu = await menuText(page);
+  const sortFrom = await page.evaluate(() => performance.now());
+  await page.evaluate(() => (globalThis as unknown as { __tychoCommand: (text: string) => number }).__tychoCommand('sort name desc'));
+  const sortMarks = await until(page, (p) => marksSince(p, 'tycho:sorted', sortFrom), (marks) => marks.length > 0, TIMEOUT);
+  const stillOpen = await page.locator('[data-menu]').count();
+  await runItem(page, 'Keep rows with this value');
+  const movedLine = await until(page, notice, (text) => text !== '');
+  const unkept = await view(page);
+  check(
+    "a sort landed under a cell's menu: its keep filters nothing, and says so",
+    underMenu.includes('Keep rows with this value') && sortMarks.length > 0 && stillOpen > 0 && filters(unkept).length === 0 && movedLine === 'The rows changed since the menu opened, so nothing was done. Open it again.',
+    `sorted ${sortMarks.length > 0}; menu open ${stillOpen > 0}; filters ${showFilters(unkept)}; the frame's line ${JSON.stringify(movedLine)}`,
+  );
+  await command(page, 'clear all');
+  await until(page, view, (v) => !v?.sort && filters(v).length === 0, TIMEOUT);
 
   // 8. Find, from the table's canvas.
   await pressAt(page, (await place(page, 'name')).cell(2));

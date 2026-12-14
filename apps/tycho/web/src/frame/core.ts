@@ -11,183 +11,197 @@ import { type AskRef, type CellRows, type Completion, getState, type GroupWords,
  * queued until the first frame ([`connectApp`]).
  */
 
-/** The app's calls (`crate/src/frame.rs`, its `#[wasm_bindgen]` functions). */
+/** The app's calls (`crate/src/frame.rs`, its `#[wasm_bindgen]` functions),
+ *  held to wasm-bindgen's types (`pkg/tycho.d.ts`) where `main.ts` hands
+ *  them to `connectApp`. Property signatures, not methods, so `tsc` checks
+ *  each parameter strictly, never both ways; a call answering JSON
+ *  (`any` there) is cast to a type the fixture holds (`fixture.ts`). */
 export interface App {
-  open_file(file: File, at: number, more: number, from: 'drop' | 'pick'): void;
-  open_sample(at: number): void;
+  open_file: (file: File, at: number, more: number, from: 'drop' | 'pick') => void;
+  open_sample: (at: number) => void;
   /** A file from a URL, its address as the page's own carries it after
    *  its `#`, once the visitor has pressed: asked about on the strict page,
    *  opened on the remote one (`crate/src/remote.rs`); `footer`, with
    *  `noted`, the footer's bytes this tab allowed it (URL 20). */
-  open_url(fragment: string, at: number, noted: boolean, footer?: number): void;
+  open_url: (fragment: string, at: number, noted: boolean, footer?: number) => void;
   /** A link's "Open the file", on the page in its remote state. */
-  ask_open(): void;
+  ask_open: () => void;
   /** Cancel while a file from a URL opens. */
-  cancel_open(): void;
+  cancel_open: () => void;
   /** The ask's "Not now". */
-  ask_dismiss(): void;
+  ask_dismiss: () => void;
   /** The footer's box (URL 20): its ask's id, the bytes it showed, and
    *  whether "Read about N MB" (or "Not now") was pressed. */
-  footer_answer(ask: number, shown: number, allow: boolean): void;
-  retry_engine(): void;
+  footer_answer: (ask: number, shown: number, allow: boolean) => void;
+  retry_engine: () => void;
   /** When DuckDB stops (`crate/src/recovery.rs`): the Engine tab's
    *  "Restart DuckDB", the offer's "Read it again" and "Close the file",
    *  and "Try again" on rows that couldn't be built again. */
-  restart_engine(): void;
-  read_again(): void;
-  close_file(): void;
-  try_again(): void;
+  restart_engine: () => void;
+  read_again: () => void;
+  close_file: () => void;
+  try_again: () => void;
   /** "Open it as it is now" for a file from a URL that changed. */
-  open_now(): void;
+  open_now: () => void;
   /** "Try now", the notice's while a remote file's host isn't answering. */
-  try_now(): void;
+  try_now: () => void;
   /** A CSV read again with a correction (`crate/src/read.rs`): Stop on
    *  its haze, which keeps the rows read so far, and the notice's "Read
    *  the whole file" after it. */
-  stop_read(): void;
-  read_whole(): void;
-  set_theme(dark: boolean): void;
+  stop_read: () => void;
+  read_whole: () => void;
+  set_theme: (dark: boolean) => void;
   /** The table's density for every view's table, until a reload
    *  (`crate/src/table.rs`, `Density`). */
-  set_density(name: Density): void;
-  toggle_perf(): void;
+  set_density: (name: Density) => void;
+  toggle_perf: () => void;
   /** The command bar's Enter; its answer comes in the frame's state,
    *  carrying the number this returns (`Answer.ask`). */
-  command(text: string, source: 'typed' | 'pasted' | 'click'): number;
+  command: (text: string, source: 'typed' | 'pasted' | 'click') => number;
   /** At once: the bar's completion, the caret in UTF-16 units. */
-  complete(text: string, caret: number): Completion;
+  complete: (text: string, caret: number) => Completion;
   /** At once: the filter editor's command, column `column` (its index),
    *  `op` as the grammar spells it, `values` as typed, each quoted where
    *  the grammar needs; null with no file open. */
-  filter_line(column: number, op: string, values: string[]): string | null;
+  filter_line: (column: number, op: string, values: string[]) => string | null;
   /** At once: for each of the profile's bins of column `column`, 1 where
    *  the filter `op` `values` (as typed) keeps some of it; null with no
    *  bins read of the rows in view, or nothing yet to mark. */
-  filter_bins(column: number, op: string, values: string[]): Uint8Array | null;
+  filter_bins: (column: number, op: string, values: string[]) => Uint8Array | null;
   /** At once: the group editor's command, its keys each column `keys[i]`
    *  (its index) by `periods[i]` (empty for none), its values beside the
    *  count each `functions[i]` of column `of[i]`, and its Pivot field
    *  where one is set (`across`, a column's index, by `acrossPeriod`);
    *  null with no file open, no key, or what the grammar hasn't. */
-  group_line(keys: Uint32Array, periods: string[], functions: string[], of: Uint32Array, across?: number, acrossPeriod?: string): string | null;
+  group_line: (keys: Uint32Array, periods: string[], functions: string[], of: Uint32Array, across?: number, acrossPeriod?: string) => string | null;
   /** At once: the Pivot field's line while its values are read, column
    *  `across` (its index) by `period`: "Reading orbit's values…", or what
    *  the profile already counts of it. Null with no file open. */
-  spread_words(across: number, period?: string): SpreadLine | null;
+  spread_words: (across: number, period?: string) => SpreadLine | null;
   /** The group editor's read of its Pivot field's values, `line` its
    *  command: the field's line once they're read (the columns the pivot
    *  will make), or null for a line that makes no pivot, with DuckDB down,
    *  or once another is asked or `spread_cancel` is called. */
-  spread_values(line: string): Promise<SpreadLine | null>;
+  spread_values: (line: string) => Promise<SpreadLine | null>;
   /** The editor's read of the values is no longer wanted. */
-  spread_cancel(): void;
+  spread_cancel: () => void;
   /** The group editor's Pivot: its command, as a click's, the pivot it
    *  opens shaded or not as its switch says. */
-  pivot(line: string, shade: boolean): number;
+  pivot: (line: string, shade: boolean) => number;
   /** At once: the duplicates form's command, `duplicates` of the columns
    *  `keys` (their indices); null with no file open or no column. */
-  duplicates_line(keys: Uint32Array): string | null;
+  duplicates_line: (keys: Uint32Array) => string | null;
   /** "Read it differently…"'s command: what changed from `from` to `to`,
    *  each `ReadSettings` as JSON; null where nothing did. */
-  read_line(from: string, to: string): string | null;
+  read_line: (from: string, to: string) => string | null;
   /** At once: what Enter would do with `text` read whole (an editor's
    *  line), its refusal said where the bar would hold it back. */
-  line_preview(text: string): Completion['preview'];
+  line_preview: (text: string) => Completion['preview'];
   /** At once: the periods column `column` (its index) takes, as a key's
    *  list reads them, the suggested one first; null with no file open. */
-  group_periods(column: number): PeriodWords[] | null;
+  group_periods: (column: number) => PeriodWords[] | null;
   /** At once: the group editor's words, `rows` the rows in view where
    *  they're counted. */
-  group_words(rows: number | null | undefined, view: string): GroupWords;
+  group_words: (rows: number | null | undefined, view: string) => GroupWords;
   /** The log's way back on an entry. */
-  back_to(entry: number): void;
+  back_to: (entry: number) => void;
   /** Escape in the bar while a question is out: it's canceled. */
-  cancel_question(): void;
+  cancel_question: () => void;
   /** The views list (`crate/src/views.rs`): show, rename, duplicate, a
    *  new view of all rows, close; and a task's Stop. */
-  view_show(id: number): void;
-  view_rename(id: number, name: string): void;
-  view_duplicate(id: number): void;
-  view_new(): void;
-  view_close(id: number): void;
-  view_close_all(): void;
-  holds_read(): void;
-  view_move(id: number, up: boolean): void;
-  task_stop(id: number): void;
+  view_show: (id: number) => void;
+  view_rename: (id: number, name: string) => void;
+  view_duplicate: (id: number) => void;
+  view_new: () => void;
+  view_close: (id: number) => void;
+  view_close_all: () => void;
+  holds_read: () => void;
+  view_move: (id: number, up: boolean) => void;
+  task_stop: (id: number) => void;
   /** An export (`crate/src/workbench/exporting.rs`): the log's "Save
    *  again", run in the press's task; the answer to "An export is being
    *  written. Stop it?"; and the storage's room read again as Share's menu
    *  opens. */
-  export_save_again(entry: number): void;
-  export_stop_answer(stop: boolean): void;
-  export_room(): void;
+  export_save_again: (entry: number) => void;
+  export_stop_answer: (stop: boolean) => void;
+  export_room: () => void;
   /** Every press on an ask names it: the ledger's id (`ask`) and the
    *  bytes it showed (`shown`); a press on an ask that's gone, or whose
    *  bytes changed, does nothing.
    *
    *  The answer to a remote file's step asked before it fetches past the
    *  line (the notice's "Read 318 MB"): run, or stopped as its Stop does. */
-  fetch_answer(ask: number, shown: number, read: boolean): void;
+  fetch_answer: (ask: number, shown: number, read: boolean) => void;
   /** A press in the ask in the table's place: "Scroll freely" (`view`) or
    *  "This screen". */
-  allow_rows(ask: number, shown: number, view: boolean): void;
+  allow_rows: (ask: number, shown: number, view: boolean) => void;
   /** The profile's press on a column's stage asked before it fetches of
    *  a remote file. */
-  profile_fetch(column: string, ask: number, shown: number): void;
+  profile_fetch: (column: string, ask: number, shown: number) => void;
   /** The readout's press on a summary asked before it fetches of a
    *  remote file. */
-  summary_fetch(ask: number, shown: number): void;
+  summary_fetch: (ask: number, shown: number) => void;
   /** A task's own press in the task list, asked before it fetches. */
-  task_allow(id: number, ask: number, shown: number): void;
+  task_allow: (id: number, ask: number, shown: number) => void;
   /** At once, in the press's task: Share's "Copy as SQL", the shown view
    *  as SQL text, or why it can't be written so; null before the first
    *  frame. */
-  view_sql(): { sql: string } | { refused: string } | null;
-  /** A waiting chip's ×: `sort` or `filter`. */
-  stop_chip(chip: string): void;
-  stop_filter(line: string): void;
+  view_sql: () => { sql: string } | { refused: string } | null;
+  /** A waiting chip's ×: `sort`, the one chip that waits (a filter's row
+   *  has its own Stop, `stop_filter`). */
+  stop_chip: (chip: 'sort') => void;
+  stop_filter: (line: string) => void;
   /** Find's text as typed: the table's highlight and the count; empty
    *  (find closed) is no find. */
-  find(term: string): void;
+  find: (term: string) => void;
   /** Find's Enter and Next match (`backward`: Shift+Enter, Previous
    *  match). */
-  find_step(backward: boolean): void;
+  find_step: (backward: boolean) => void;
   /** The columns whose profiles are read, by name: the panel's open
    *  column and the filter editor's; none closes them. */
-  profile(columns: string[]): void;
+  profile: (columns: string[]) => void;
   /** A row's values (0-based) for the Row tab; null with no file open, no
    *  such row, or a read that failed. */
-  row(row: number): Promise<RowValues | null>;
+  row: (row: number) => Promise<RowValues | null>;
   /** The Row tab's last read no longer wanted: one held for the press
    *  lets go, unread. */
-  row_let_go(): void;
+  row_let_go: () => void;
   /** A column's menu's Fit: column `column` (its index) fitted to its
    *  values, as a double-click on its header's edge fits it. */
-  fit(column: number): void;
+  fit: (column: number) => void;
   /** The shown pivot's shade: its cells filled by their size, or not.
    *  An entry in the log, which `undo` takes back; nothing in a view
    *  that isn't a pivot's. */
-  set_shade(on: boolean): void;
+  set_shade: (on: boolean) => void;
   /** A cell's menu's Copy: the table's selection, as Cmd/Ctrl+C copies
    *  it. Run in the press's own task, so the clipboard still counts it as
    *  the press's gesture: never queue it. */
-  copy(): void;
+  copy: () => void;
   /** The Row tab's copies: column `column`'s whole value (its index), or
-   *  with none the whole row, a line of names and a line of values; null
-   *  with no such row or column. */
-  row_text(row: number, column?: number): Promise<string | null>;
-  /** A grouped view's row `row` as its cell menu's "Show rows", pressed
-   *  on column `column` (its index): the `rows` command a click runs and
-   *  its words, a pivot's spread cell its own; null in a view of rows
+   *  with none the whole row, a line of names and a line of values, of
+   *  row `row` of the rows named `rows` (`RowValues.rows`); null with no
+   *  such row or column, or rows changed since. */
+  row_text: (rows: string, row: number, column?: number) => Promise<string | null>;
+  /** A grouped view's row `row` (of the press's `rows`) as its cell
+   *  menu's "Show rows", pressed on column `column` (its index): the
+   *  `rows` command a click runs and its words, a pivot's spread cell its
+   *  own; null in a view of rows, or rows changed since the press
    *  (`crate/src/group.rs`, `CellRows`). */
-  group_rows(row: number, column: number): Promise<CellRows | null>;
+  group_rows: (rows: string, row: number, column: number) => Promise<CellRows | null>;
   /** The Row tab's Previous and Next row: the table's selection made cell
    *  `row` of column `column` (its index), scrolled into view. */
-  select(row: number, column: number): void;
+  select: (row: number, column: number) => void;
   /** A cell menu's "Focus row in panel": cell `row` of column `column` (its
    *  index) selected alone, then an `open` press for it, sent after the
-   *  frame that carries the selection. */
-  open_row(row: number, column: number): void;
+   *  frame that carries the selection; refused in the notice where the
+   *  press's `rows` changed since. */
+  open_row: (rows: string, row: number, column: number) => void;
+  /** "Keep rows with this value" (`keep`) or "Leave out rows with this
+   *  value": row `row`'s whole value of column `column` (its index) read
+   *  and filtered on, all in the crate, as a click's command; refused in
+   *  the notice where `rows` (the press's, or `RowValues.rows`) changed
+   *  since. */
+  keep_value: (rows: string, row: number, column: number, keep: boolean) => void;
 }
 
 let app: App | null = null;
@@ -780,8 +794,8 @@ export function letGoRow(): void {
 }
 
 /** A grouped view's cell as its "Show rows" (`App.group_rows`). */
-export function groupRows(row: number, column: number): Promise<CellRows | null> {
-  return new Promise((resolve) => call((app) => app.group_rows(row, column).then(resolve, () => resolve(null))));
+export function groupRows(rows: string, row: number, column: number): Promise<CellRows | null> {
+  return new Promise((resolve) => call((app) => app.group_rows(rows, row, column).then(resolve, () => resolve(null))));
 }
 
 /** The shown pivot's shade, its toolbar's switch (`App.set_shade`). */
@@ -796,8 +810,15 @@ export function selectCell(row: number, column: number): void {
 
 /** A cell menu's "Focus row in panel": the app selects the cell, then
  *  presses `open` for it, which opens its row (`menus.tsx`). */
-export function focusRow(row: number, column: number): void {
-  call((app) => app.open_row(row, column));
+export function focusRow(rows: string, row: number, column: number): void {
+  call((app) => app.open_row(rows, row, column));
+}
+
+/** Keep the rows with row `row`'s value of `column`, or leave them out
+ *  (`App.keep_value`): the value read whole and its filter written by the
+ *  crate, `rows` naming what `row` counts. */
+export function keepValue(rows: string, row: number, column: number, keep: boolean): void {
+  call((app) => app.keep_value(rows, row, column, keep));
 }
 
 /** A Row tab's copy, column `column`'s value or the whole row (null):
@@ -806,7 +827,7 @@ export function focusRow(row: number, column: number): void {
  *  (as the table's copies are, `tall_table_bridge::clipboard`); `known` is
  *  the text when the tab holds it whole, written at once where a browser
  *  has no ClipboardItem. Resolves true once the browser wrote it. */
-export function copyRowText(row: number, column: number | null, known: string | null = null): Promise<boolean> {
+export function copyRowText(rows: string, row: number, column: number | null, known: string | null = null): Promise<boolean> {
   const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
   if (!clipboard) return Promise.resolve(false);
   // Without ClipboardItem a write must start in the press's task, so it
@@ -814,7 +835,7 @@ export function copyRowText(row: number, column: number | null, known: string | 
   if (typeof ClipboardItem === 'undefined' || !clipboard.write) {
     if (known !== null) return clipboard.writeText(known).then(() => true, () => false);
   }
-  const text = app ? app.row_text(row, column ?? undefined) : Promise.resolve(null);
+  const text = app ? app.row_text(rows, row, column ?? undefined) : Promise.resolve(null);
   if (typeof ClipboardItem !== 'undefined' && clipboard.write) {
     const blob = text.then((text) => {
       if (text === null) throw new Error('No such value');
@@ -850,8 +871,8 @@ export function subscribeFieldCopy(listener: () => void): () => void {
 
 /** A field's menu's Copy: `copyRowText` with the text the tab holds whole
  *  (`known`), its outcome said on the field's button. */
-export function copyField(row: number, column: number, known: string | null): void {
-  void copyRowText(row, column, known).then((ok) => {
+export function copyField(rows: string, row: number, column: number, known: string | null): void {
+  void copyRowText(rows, row, column, known).then((ok) => {
     fieldCopy = { row, column, ok, seq: ++fieldCopies };
     for (const listener of fieldCopyListeners) listener();
   });

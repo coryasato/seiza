@@ -3,7 +3,14 @@
 // - no `scrollIntoView` call in web/src/frame/: it scrolls the page around
 //   the element, so a list scrolls itself (rowview.tsx's `keepInSight`);
 // - the Row tab's steps (`data-row-step`) are `aria-disabled` at the ends,
-//   never `disabled`: a disabled button drops its focus to the page.
+//   never `disabled`: a disabled button drops its focus to the page;
+// - no HTML sink in web/src/frame/ (`innerHTML`, `outerHTML`,
+//   `insertAdjacentHTML`, `dangerouslySetInnerHTML`, `document.write`,
+//   `createContextualFragment`, `srcdoc`): a file's text is drawn as text,
+//   never parsed as HTML (.claude/rules/tycho/frame.md);
+// - no `href` built from an expression (JSX `href={…}`, `.href =`,
+//   `setAttribute('href', …)`) but the sites `HREFS` names, each with why
+//   its value can't be a file's or a link's: a stale entry fails too.
 //
 // Usage: node apps/tycho/web/scripts/page-rules.ts   (from anywhere)
 // Prints each hit as file:line: text and exits 1.
@@ -23,13 +30,33 @@ const hit = (file: string, text: string, at: number, why: string): void => {
   hits.push(`${relative(root, file)}:${line}: ${why}: ${text.split('\n')[line - 1]!.trim().slice(0, 160)}`);
 };
 
-const files = walk(frame).filter((file) => /\.tsx?$/.test(file));
+/** The hrefs built from an expression that were read and allowed: the
+ *  file (relative to web/src/frame/), the text of the site, and why. */
+const HREFS: { file: string; text: string; why: string }[] = [
+  { file: 'view.tsx', text: 'href={`https://${site[0]}`}', why: "the credit is shown for Tycho's own sample alone (crate/src/dataset.rs, shown_credit), its bytes pinned by MANIFEST.json's SHA-256" },
+  { file: 'export.ts', text: 'link.href = url;', why: 'a blob: URL the page made of an export (URL.createObjectURL)' },
+];
+
+// The fixture is the crate's JSON, read by tsc alone (crate/src/frame/fixture.rs).
+const files = walk(frame).filter((file) => /\.tsx?$/.test(file) && !file.endsWith('fixture.ts'));
 let steps = 0;
+const allowed = new Set<string>();
 for (const file of files) {
   const text = readFileSync(file, 'utf8');
   // A call or a reference through a property, not a mention in a comment.
   for (const match of text.matchAll(/\.scrollIntoView\b|\[\s*['"]scrollIntoView['"]\s*\]/g)) {
     hit(file, text, match.index, 'scrollIntoView scrolls the page; scroll the list itself');
+  }
+  for (const match of text.matchAll(/\b(?:innerHTML|outerHTML|insertAdjacentHTML|dangerouslySetInnerHTML|createContextualFragment|srcdoc)\b|\bdocument\.write(?:ln)?\b/g)) {
+    hit(file, text, match.index, "an HTML sink: draw a file's text as text");
+  }
+  for (const match of text.matchAll(/\bhref\s*=\s*\{|\.href\s*=(?!=)|setAttribute\(\s*['"]href['"]/g)) {
+    const line = text.slice(text.lastIndexOf('\n', match.index) + 1, text.indexOf('\n', match.index));
+    // A JSX string, `href={'…'}`, holds no data.
+    if (/\bhref\s*=\s*\{\s*(['"])[^'"`$]*\1\s*\}/.test(line)) continue;
+    const allow = HREFS.find((each) => file.endsWith(`/${each.file}`) && line.includes(each.text));
+    if (allow) allowed.add(`${allow.file}: ${allow.text}`);
+    else hit(file, text, match.index, "an href built from data: a file's or a link's text can't choose where a link goes (name it in HREFS, with why, if it can't be)");
   }
   // Each opening tag that carries data-row-step.
   for (const match of text.matchAll(/<[A-Za-z][\w.]*\b(?:[^>"'{]|"[^"]*"|'[^']*'|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*\bdata-row-step\b(?:[^>"'{]|"[^"]*"|'[^']*'|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*>/g)) {
@@ -41,10 +68,13 @@ for (const file of files) {
 }
 // The rule holds nothing if the steps moved or were renamed: say so.
 if (steps === 0) hits.push(`${relative(root, frame)}: no element with data-row-step found; update page-rules.ts with the Row tab's steps`);
+for (const each of HREFS) {
+  if (!allowed.has(`${each.file}: ${each.text}`)) hits.push(`${relative(root, join(frame, each.file))}: HREFS names \`${each.text}\`, which isn't there: take it out of page-rules.ts`);
+}
 
 if (hits.length > 0) {
   console.error(hits.join('\n'));
-  console.error(`\n${hits.length} break(s) of the page's rules (.claude/rules/tycho/menus.md).`);
+  console.error(`\n${hits.length} break(s) of the page's rules (each rule's why: this script's header).`);
   process.exit(1);
 }
-console.log(`page-rules: no scrollIntoView in web/src/frame/; ${steps} row steps aria-disabled`);
+console.log(`page-rules: no scrollIntoView or HTML sink in web/src/frame/; ${steps} row steps aria-disabled; ${allowed.size} hrefs from an expression, each named`);

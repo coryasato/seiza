@@ -208,6 +208,7 @@ pub fn repeats_reads(rows: Option<u64>, view: &str) -> Reads {
 /// `one_value`, what "Add a value" says past a pivot's one (the plan's own
 /// refusal).
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EditorWords {
     pub count: &'static str,
     pub functions: Vec<FunctionWords>,

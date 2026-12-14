@@ -61,17 +61,20 @@ pub enum Origin {
 }
 
 impl Origin {
-    /// The page's word for it; a word it doesn't know is typed.
-    pub fn named(word: &str) -> Self {
-        match word {
+    /// The page's word for it (as it serializes); none for a word it
+    /// doesn't know, which the page's call refuses.
+    pub fn named(word: &str) -> Option<Self> {
+        Some(match word {
             "drop" => Self::Drop,
             "pick" => Self::Pick,
             "sample" => Self::Sample,
-            "link" => Self::Link,
+            "typed" => Self::Typed,
             "pasted" => Self::Pasted,
             "click" => Self::Click,
-            _ => Self::Typed,
-        }
+            "tycho" => Self::Tycho,
+            "link" => Self::Link,
+            _ => return None,
+        })
     }
 
     /// Whether it came from the command bar, whose next command cancels a
@@ -277,8 +280,9 @@ pub struct EntryView {
 }
 
 /// The log as the page draws it, compared by its revision.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct LogView {
+    #[serde(skip)]
     pub revision: u64,
     pub entries: Rc<Vec<EntryView>>,
     pub current: Option<u32>,
@@ -1374,11 +1378,24 @@ mod tests {
 
     #[test]
     fn only_the_bars_commands_cancel_a_question() {
-        assert!(Origin::named("typed").from_the_bar());
-        assert!(Origin::named("pasted").from_the_bar());
+        assert!(Origin::named("typed").unwrap().from_the_bar());
+        assert!(Origin::named("pasted").unwrap().from_the_bar());
         for word in ["click", "drop", "pick", "sample"] {
-            assert!(!Origin::named(word).from_the_bar(), "{word}");
+            assert!(!Origin::named(word).unwrap().from_the_bar(), "{word}");
         }
+    }
+
+    /// Every origin reads back from the word it's written as, and a word
+    /// it doesn't know is none, never a default.
+    #[test]
+    fn an_origin_is_named_as_it_serializes() {
+        use Origin::*;
+        for origin in [Drop, Pick, Sample, Typed, Pasted, Click, Tycho, Link] {
+            let word = serde_json::to_value(origin).unwrap();
+            assert_eq!(Origin::named(word.as_str().unwrap()), Some(origin));
+        }
+        assert_eq!(Origin::named("Typed"), None);
+        assert_eq!(Origin::named(""), None);
     }
     use crate::view::{SourceKind, SourceView};
 

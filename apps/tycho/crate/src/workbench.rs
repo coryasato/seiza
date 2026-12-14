@@ -26,8 +26,6 @@
 #[cfg(target_family = "wasm")]
 mod exporting;
 #[cfg(target_family = "wasm")]
-pub use exporting::ExportView;
-#[cfg(target_family = "wasm")]
 mod holding;
 #[cfg(target_family = "wasm")]
 mod recovering;
@@ -103,6 +101,12 @@ struct Marks {
     schema_step: &'static str,
     first_rows_step: &'static str,
 }
+
+/// A menu's item refused because the rows its press counted have changed
+/// (a sort or a filter landed, another view shown): nothing done.
+#[cfg(target_family = "wasm")]
+const ROWS_MOVED: &str =
+    "The rows changed since the menu opened, so nothing was done. Open it again.";
 
 /// How long a sort is held before it takes its turn in the queue: a sort
 /// replaced within it (an arrow pressed twice, a column tried after
@@ -2678,6 +2682,7 @@ impl Workbench {
         let value = row.and_then(|row| self.cell_text(row, column, crate::row::PRESS_CHARS, cx));
         crate::frame::press(&crate::frame::Press {
             kind,
+            rows: self.rows_name(cx).unwrap_or_default(),
             column: crate::frame::ColumnFacts::of(view, column),
             row,
             value,
@@ -2801,6 +2806,100 @@ impl Workbench {
         }
     }
 
+    /// The name of the rows a row's number counts now: the shown table,
+    /// and how many times its rows were replaced ([`crate::table::Rows::replaced`]).
+    /// A number the page holds from a press, or from a row it read, comes
+    /// back with the name it was given under ([`crate::frame::Press`],
+    /// [`crate::row::RowValues`]), and a call naming other rows than these
+    /// is refused: a sort that lands between a menu's press and its item
+    /// would put another row at its number. None with no file open.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn rows_name(&self, cx: &App) -> Option<String> {
+        let Load::Open { table, .. } = &self.load else {
+            return None;
+        };
+        Some(format!(
+            "{}.{}",
+            table.entity_id().as_u64(),
+            table.read(cx).delegate().replaced()
+        ))
+    }
+
+    /// Whether `rows` names the rows shown now ([`Self::rows_name`]).
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn rows_are(&self, rows: &str, cx: &App) -> bool {
+        self.rows_name(cx).is_some_and(|name| name == rows)
+    }
+
+    /// A menu's item pressed on rows that changed since its press: nothing
+    /// done, and said in the notice, as a click's refusal is.
+    #[cfg(target_family = "wasm")]
+    fn rows_moved(&mut self, cx: &mut Context<Self>) {
+        self.notice = Some(Notice::new(ROWS_MOVED.into(), false, About::Click));
+        cx.notify();
+    }
+
+    /// "Keep rows with this value" or "Leave out rows with this value"
+    /// (`keep`), on row `row`'s value of column `column` (its index), the
+    /// row named under `rows`: answered with the filter's command, `=` or
+    /// `!=` its whole value, a NULL's `is null` or `not null`
+    /// (`crate::command::filter_line`), which the page's call runs as a
+    /// click's. None, with the notice, where the rows changed since the
+    /// press, before or during the read; none too where the read fails.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn keep_value(
+        &mut self,
+        rows: String,
+        row: u64,
+        column: usize,
+        keep: bool,
+        answer: futures::channel::oneshot::Sender<Option<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.rows_are(&rows, cx) {
+            self.rows_moved(cx);
+            let _ = answer.send(None);
+            return;
+        }
+        let (values, read) = futures::channel::oneshot::channel();
+        self.row_values(row, usize::MAX, Moved::Nothing, values, cx);
+        cx.spawn(async move |this, cx| {
+            let values = read.await.ok().flatten();
+            let line = this
+                .update(cx, |this, cx| {
+                    let Load::Open { view, .. } = &this.load else {
+                        return None;
+                    };
+                    let Some(values) = values.filter(|values| values.rows == rows) else {
+                        if !this.rows_are(&rows, cx) {
+                            this.rows_moved(cx);
+                        }
+                        return None;
+                    };
+                    let field = values.fields.iter().find(|field| field.index == column)?;
+                    let columns = view.columns();
+                    match &field.value {
+                        None => crate::command::filter_line(
+                            columns,
+                            column,
+                            if keep { "is null" } else { "not null" },
+                            &[],
+                        ),
+                        Some(value) => crate::command::filter_line(
+                            columns,
+                            column,
+                            if keep { "=" } else { "!=" },
+                            std::slice::from_ref(value),
+                        ),
+                    }
+                })
+                .ok()
+                .flatten();
+            let _ = answer.send(line);
+        })
+        .detach();
+    }
+
     /// Row `row`'s values, each cut at `most` characters, answered on
     /// `answer`: from the page the table holds, else read alone (Tycho's
     /// rule 3). None with no file open, past the rows, or when the read
@@ -2824,8 +2923,12 @@ impl Workbench {
             let _ = answer.send(None);
             return;
         }
+        let name = self.rows_name(cx).unwrap_or_default();
         if let Some((page, at)) = rows.loaded(row) {
-            let values = crate::row::read(view, &*page, at, row, most);
+            let values = crate::row::RowValues {
+                rows: name,
+                ..crate::row::read(view, &*page, at, row, most)
+            };
             // A row read held before it is no longer wanted.
             table.update(cx, |table, cx| table.delegate_mut().let_go_row(cx));
             let _ = answer.send(Some(values));
@@ -2860,9 +2963,10 @@ impl Workbench {
                     };
                 }
                 let values = match page {
-                    Ok(page) if page.num_rows() == 1 => {
-                        Some(crate::row::read(view, &page, 0, row, most))
-                    }
+                    Ok(page) if page.num_rows() == 1 => Some(crate::row::RowValues {
+                        rows: name,
+                        ..crate::row::read(view, &page, 0, row, most)
+                    }),
                     _ => None,
                 };
                 let _ = answer.send(values);
@@ -2949,11 +3053,16 @@ impl Workbench {
     #[cfg(target_family = "wasm")]
     pub(crate) fn group_rows(
         &mut self,
+        rows: String,
         row: u64,
-        column: Option<usize>,
+        column: usize,
         answer: futures::channel::oneshot::Sender<Option<crate::group::CellRows>>,
         cx: &mut Context<Self>,
     ) {
+        if !self.rows_are(&rows, cx) {
+            let _ = answer.send(None);
+            return;
+        }
         let grouping = match &self.load {
             Load::Open { view, .. } => match view.of() {
                 Some(crate::view::Of::Grouping(grouping)) => Some(grouping.clone()),
@@ -2971,9 +3080,14 @@ impl Workbench {
         let (values, read) = futures::channel::oneshot::channel();
         self.row_values(row, usize::MAX, Moved::Nothing, values, cx);
         cx.spawn(async move |this, cx| {
-            let mut rows = read.await.ok().flatten().and_then(|values| {
-                crate::group::CellRows::of(&values, &grouping, column, across.as_deref())
-            });
+            let mut rows = read
+                .await
+                .ok()
+                .flatten()
+                .filter(|values| values.rows == rows)
+                .and_then(|values| {
+                    crate::group::CellRows::of(&values, &grouping, Some(column), across.as_deref())
+                });
             if let Some(rows) = &mut rows {
                 let _ = this.update(cx, |this, cx| this.say_opens(rows, cx));
             }
@@ -3698,6 +3812,10 @@ impl Workbench {
             log: self.log.view(),
             answer: self.answer.clone(),
             active: self.active,
+            #[cfg(target_family = "wasm")]
+            rows: self.rows_name(cx),
+            #[cfg(not(target_family = "wasm"))]
+            rows: None,
             columns: self.columns.clone(),
             find: self.find.facts(match &self.load {
                 // A match in a column hidden since has no place: not
@@ -3785,6 +3903,8 @@ impl Workbench {
             readout: None,
             #[cfg(target_family = "wasm")]
             export: self.export_view(cx),
+            #[cfg(not(target_family = "wasm"))]
+            export: Default::default(),
             #[cfg(target_family = "wasm")]
             rows_ask: self.rows_ask_view(cx),
             #[cfg(not(target_family = "wasm"))]
@@ -3896,9 +4016,18 @@ impl Workbench {
     /// (`open_after_frame`). A hidden column's cell can't be selected and
     /// isn't opened.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn open_row_at(&mut self, row: u64, column: usize, cx: &mut Context<Self>) {
+    pub(crate) fn open_row_at(
+        &mut self,
+        rows: &str,
+        row: u64,
+        column: usize,
+        cx: &mut Context<Self>,
+    ) {
         use seiza_tall_table::TallTableSelection;
 
+        if !self.rows_are(rows, cx) {
+            return self.rows_moved(cx);
+        }
         let Load::Open { table, view, .. } = &self.load else {
             return;
         };

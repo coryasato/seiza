@@ -65,7 +65,7 @@ A new folder whose detail only its own work needs gets its own `CLAUDE.md` and a
 Rules whose cause is elsewhere, so no folder's file would be read in time:
 
 - **A change to a probe in `crate/`** (a `globalThis.__tycho*` value, a `tycho:*` mark, a `?bench`/`?perf`/`?cells`/`?selftest` behavior) or to an id or `data-action` the checks press in `web/src/frame/` changes the checks that read it: grep `perf/` for its name first (`perf/CLAUDE.md`, "The probes").
-- **A change to what the frame shows** goes on both sides: `crate/src/frame.rs`'s `FrameView` and `web/src/frame/state.ts`'s `FrameState` spell the same fields, and the page's calls are `frame.rs`'s `#[wasm_bindgen]` functions and `core.ts`'s `App`.
+- **A change to what the frame shows** goes on both sides: `crate/src/frame.rs`'s `FrameView` and `web/src/frame/state.ts`'s `FrameState` spell the same fields, and the page's calls are `frame.rs`'s `#[wasm_bindgen]` functions and `core.ts`'s `App`. The fixture test holds them together (`.claude/rules/tycho/frame.md`): write it again, then `just tycho lint`.
 
 ## Layout
 

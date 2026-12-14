@@ -1192,7 +1192,12 @@ pub fn land<R: Runner>(
         }
     };
     table.delegate_mut().reads.clone_from(&keys);
-    table.delegate_mut().replaced += 1;
+    // Counted where a row's number may now be another row's: a land of the
+    // rows on screen in the sort they have leaves every number as it was,
+    // and a press's name for them (`Workbench::rows_name`) still holds.
+    if rows.is_some() || table.sort() != keys.as_slice() {
+        table.delegate_mut().replaced += 1;
+    }
     let landed = match rows {
         None if table.sort() == keys.as_slice() => Ok(()),
         None => table.set_sort(keys, cx),
@@ -2086,6 +2091,33 @@ mod tests {
         assert_eq!(bench.sort(cx), [BY_MASS()]);
         bench.land(Taking::OnScreen, &[], None, cx).unwrap();
         assert_eq!(bench.sort(cx), []);
+    }
+
+    /// A land counts a replace only where a row's number may now be
+    /// another row's: the rows on screen landed again in the sort they
+    /// have keep a press's name for them (`Workbench::rows_name`).
+    #[gpui_kit::test]
+    fn a_land_that_changes_nothing_counts_no_replace(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        let replaced = |cx: &mut TestAppContext| {
+            bench
+                .table
+                .read_with(cx, |table, _| table.delegate().replaced())
+        };
+        let before = replaced(cx);
+        bench.sorted_by(1, BY_MASS(), 100, cx);
+        let sorted = replaced(cx);
+        assert_eq!(sorted, before + 1, "a sort that lands is counted");
+        // Asked, then asked back before its copy landed: the same rows in
+        // the same sort.
+        bench
+            .land(Taking::OnScreen, &[BY_MASS()], None, cx)
+            .unwrap();
+        assert_eq!(replaced(cx), sorted, "nothing changed, nothing counted");
+        bench.land(Taking::OnScreen, &[], None, cx).unwrap();
+        assert_eq!(replaced(cx), sorted + 1, "a clear is counted");
+        bench.land(Taking::EveryRow, &[], None, cx).unwrap();
+        assert_eq!(replaced(cx), sorted + 2, "rows given are counted");
     }
 
     #[gpui_kit::test]

@@ -951,6 +951,7 @@ const BY_YOU: &str = " · by you";
 /// visitor read as text or as numbers. The page sends it back, changed, to
 /// `crate::command::read_editor_line`, which writes what changed.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Settings {
     /// None: one the editor can't name, the sniffer's.
     pub delimiter: Option<Delimiter>,
@@ -982,6 +983,7 @@ pub struct EditorColumn {
 /// What "Read it differently…" draws (Read 2, 3, and 8, "Every column,
 /// decided"): the reading now, the columns, and its words.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Editor {
     /// "Read orders-october.csv with".
     pub title: String,
@@ -2463,7 +2465,7 @@ mod tests {
         let json = serde_json::to_string(&editor.settings).unwrap();
         assert_eq!(
             json,
-            r#"{"delimiter":"semicolon","first_row":"names","dates":"month first","numbers":"decimal comma","as_text":["order_id"],"as_numbers":["serial"]}"#
+            r#"{"delimiter":"semicolon","firstRow":"names","dates":"month first","numbers":"decimal comma","asText":["order_id"],"asNumbers":["serial"]}"#
         );
         assert_eq!(
             serde_json::from_str::<Settings>(&json).unwrap(),

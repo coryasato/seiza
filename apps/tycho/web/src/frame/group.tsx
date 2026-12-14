@@ -494,7 +494,7 @@ function Editor({ state, asked, form, phone, close }: { state: FrameState; asked
               <Add label="Add a value" big={big} onClick={addValue} />
               {refused === fieldsNow && across && (
                 <span role="status" data-one-value className="text-[11.5px] leading-4 text-foreground-muted">
-                  {words.one_value}
+                  {words.oneValue}
                 </span>
               )}
             </Section>

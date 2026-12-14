@@ -119,7 +119,7 @@ function Value({ field }: { field: Field }) {
   );
 }
 
-function FieldRow({ field, row, active, menu }: { field: Field; row: number; active: boolean; menu: boolean }) {
+function FieldRow({ field, rows, row, active, menu }: { field: Field; rows: string; row: number; active: boolean; menu: boolean }) {
   // The value when the tab holds it whole: a copy writes it at once where
   // a browser has no ClipboardItem (`core.ts`'s `copyRowText`).
   const known = field.value !== null && field.length === [...field.value].length ? field.value : null;
@@ -141,13 +141,13 @@ function FieldRow({ field, row, active, menu }: { field: Field; row: number; act
         {field.shown && <span className="shrink-0 text-[10.5px] whitespace-nowrap text-foreground-subtle select-none">drawn as {field.shown}</span>}
         <span className="flex-1" />
         <div className={`flex items-center gap-0.5 ${menu ? '' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-done]]:opacity-100 [@media(hover:none)]:opacity-100'}`}>
-          <CopyButton label="Copy this value" run={() => copyRowText(row, field.index, known)} field={{ row, column: field.index }} className={smallButton} size={12} />
+          <CopyButton label="Copy this value" run={() => copyRowText(rows, row, field.index, known)} field={{ row, column: field.index }} className={smallButton} size={12} />
           <button
             type="button"
             aria-label={`${field.name}'s menu`}
             aria-haspopup="menu"
             aria-expanded={menu}
-            onClick={(event) => openFieldMenu({ index: field.index, row, value: field.value, known, anchor: event.currentTarget })}
+            onClick={(event) => openFieldMenu({ index: field.index, rows, row, value: field.value, known, anchor: event.currentTarget })}
             className={smallButton}
           >
             <Icon name="more" size={12} />
@@ -177,8 +177,9 @@ export function RowView({ state }: { state: FrameState }) {
   // frame's `columns` is a new array at every publish, so it's compared by
   // this, not by itself.
   const viewKey = state.columns.map((column) => `${column.index}:${column.dataType}${column.hidden ? ':h' : ''}`).join(',');
-  // Read again when the row, the view, or the file changes; an answer that
-  // comes after the next ask is dropped. A read failed is said.
+  // Read again when the row, the view, the rows shown (another view's
+  // table, or its rows replaced: `state.rows`), or the file changes; an
+  // answer that comes after the next ask is dropped. A read failed is said.
   useEffect(() => {
     // A field's menu on another row closes: its Copy would copy that row.
     closeFieldMenuOff(active?.row ?? null);
@@ -203,7 +204,7 @@ export function RowView({ state }: { state: FrameState }) {
       // place no longer counts it.
       letGoRow();
     };
-  }, [active?.row, viewKey, opening]);
+  }, [active?.row, viewKey, state.rows, opening]);
   // The field Enter asked for, once its row is drawn: now if it is, or
   // when its values come.
   useLayoutEffect(() => {
@@ -269,7 +270,8 @@ export function RowView({ state }: { state: FrameState }) {
           <button type="button" data-row-step="next" aria-label="Next row" title="Next row" aria-disabled={active.row + 1 >= rows} onClick={() => active.row + 1 < rows && selectCell(active.row + 1, active.column)} className={iconButton}>
             <Icon name="down" />
           </button>
-          <CopyButton label="Copy the row" run={() => copyRowText(active.row, null)} className={iconButton} />
+          {/* The row as the tab reads it: refused once its rows changed. */}
+          <CopyButton label="Copy the row" run={() => copyRowText(shown?.rows ?? '', active.row, null)} className={iconButton} />
         </div>
       </div>
       <div ref={fields} data-select-all id="row-view" aria-label={`Row ${count(active.row + 1)}`} className={`min-h-0 flex-1 overflow-y-auto overscroll-contain select-text ${stale ? 'opacity-60' : ''}`}>
@@ -285,7 +287,7 @@ export function RowView({ state }: { state: FrameState }) {
           )
         )}
         {!failed && shown?.fields.map((field) => (
-          <FieldRow key={field.index} field={field} row={shown.row} active={field.index === active.column} menu={menu?.index === field.index && menu.row === shown.row} />
+          <FieldRow key={field.index} field={field} rows={shown.rows} row={shown.row} active={field.index === active.column} menu={menu?.index === field.index && menu.row === shown.row} />
         ))}
       </div>
     </>

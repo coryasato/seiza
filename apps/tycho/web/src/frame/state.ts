@@ -122,13 +122,13 @@ export interface ReadFacts {
 export interface ReadSettings {
   /** null: one the editor can't name, the sniffer's. */
   delimiter: 'comma' | 'semicolon' | 'tab' | 'pipe' | null;
-  first_row: 'names' | 'data';
+  firstRow: 'names' | 'data';
   /** null: no column reads as a date. */
   dates: 'day first' | 'month first' | 'year first' | null;
   /** null: as found. */
   numbers: 'decimal point' | 'decimal comma' | null;
-  as_text: string[];
-  as_numbers: string[];
+  asText: string[];
+  asNumbers: string[];
 }
 
 /** "Read it differently…" (Read 2): the reading now, the sniffer's
@@ -139,14 +139,14 @@ export interface ReadEditor {
   settings: ReadSettings;
   /** `text`: the sniffer read it as text; `kind`, its badge, the file's column as it is now. */
   columns: { name: string; text: boolean; kind: ColumnType }[];
-  dates_hint: string;
-  numbers_hint: string;
-  text_hint: string;
-  as_numbers_hint: string;
-  anew_columns: string;
+  datesHint: string;
+  numbersHint: string;
+  textHint: string;
+  asNumbersHint: string;
+  anewColumns: string;
   cost: string;
-  anew_delimiter: string;
-  anew_first_row: string;
+  anewDelimiter: string;
+  anewFirstRow: string;
 }
 
 /** A line of a CSV's opening's log entry (`crate/src/read.rs`, `Said`): a
@@ -353,6 +353,10 @@ export interface ColumnFacts {
  *  popover's "Focus row in panel", pressed or by Enter). */
 export interface TablePress {
   kind: 'icon' | 'tap' | 'header' | 'cell' | 'double' | 'enter' | 'open';
+  /** The rows `row` counts, which a call naming the row carries back
+   *  (`App.keep_value`, `open_row`, `group_rows`): refused once they
+   *  changed (a sort landed under a menu). */
+  rows: string;
   column: ColumnFacts;
   /** A cell's row, 0-based; null on a header. */
   row: number | null;
@@ -367,6 +371,9 @@ export interface TablePress {
 /** A row's values for the Row tab (`crate/src/row.rs`, `RowValues`), every
  *  column in the view's order, hidden ones included. */
 export interface RowValues {
+  /** The rows `row` counts, carried back by a call naming the row
+   *  (`App.keep_value`, `row_text`). */
+  rows: string;
   /** 0-based. */
   row: number;
   fields: {
@@ -591,7 +598,7 @@ export interface FrameState {
     asked: AskRef | null;
     /** A remote file's host stopped answering, tried again by itself: its
      *  button, "Try now", is `App.try_now()`. */
-    try_now: boolean;
+    tryNow: boolean;
     /** A try is out: "Try now" is disabled until it lands. */
     trying: boolean;
   } | null;
@@ -605,6 +612,10 @@ export interface FrameState {
   /** The table's active cell; null with nothing selected, or a range of
    *  columns (it picks no row). */
   active: ActiveCell | null;
+  /** The name of the rows the table shows (`RowValues.rows`): the Row tab
+   *  reads its row again when it changes, another view shown or its rows
+   *  replaced at the same row number. Null with no file open. */
+  rows: string | null;
   /** The open file's columns in the view's order, hidden ones included:
    *  the left panel's list. Empty with none open. */
   columns: ColumnFacts[];
@@ -831,7 +842,7 @@ export interface GroupWords {
    *  their own." */
   repeats: Reads;
   /** What "Add a value" says past a pivot's one value. */
-  one_value: string;
+  oneValue: string;
 }
 
 /** The group editor's Pivot field's line (`crate/src/group_editor.rs`):
@@ -904,6 +915,7 @@ export const INITIAL: FrameState = {
   log: { entries: [], current: null },
   answer: null,
   active: null,
+  rows: null,
   columns: [],
   tools: { filters: [], sort: null, shown: null, counting: false, rebuilding: false, unsortable: null, grouped: null, groupable: false, failed: false, waiting: false, unbuilt: false, rest: null, rebuild: null },
   find: { term: null, text: null, error: false, stepping: false, landed: false, opens: 0 },

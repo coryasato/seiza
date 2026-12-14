@@ -2869,6 +2869,7 @@ mod tests {
         cell: Option<&str>,
     ) -> crate::row::RowValues {
         crate::row::RowValues {
+            rows: String::new(),
             row: 0,
             fields: pivot
                 .view

@@ -44,7 +44,7 @@ use crate::export::machine::{
     self, Admission, Answer, Effect, Effects, Estimates, Estimating, Event, ExportId, Failure,
     Machine, Name, Pick, Press, Sample, Save, Stage, Stored,
 };
-use crate::export::{self, Estimate, Format, Said, Storage, Target};
+use crate::export::{self, Estimate, ExportView, Format, Said, Storage, Target};
 use crate::log::{Origin, Reply};
 use crate::task::{Kind, Progress, TaskId};
 use crate::views::ViewId;
@@ -244,24 +244,6 @@ type Reads = Pin<Box<dyn Future<Output = Estimates>>>;
 /// An export's measuring read: DuckDB's request in flight, and whether
 /// its Stop canceled it.
 type Sending = (Rc<Cell<Option<seiza_duckdb::RequestId>>>, Rc<Cell<bool>>);
-
-/// The menu's and the bar's facts of the shown view (`web/src/frame/
-/// state.ts`, `ExportView`).
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportView {
-    /// Share's items; none with no file open.
-    pub csv: Option<export::Item>,
-    pub parquet: Option<export::Item>,
-    /// Why nothing can be saved now (DuckDB restarting).
-    pub refused: Option<String>,
-    /// The views an export is being written of: closing one asks first.
-    pub writing: Vec<ViewId>,
-    /// The question held for its answer (`App.export_stop_answer`).
-    pub asking: Option<String>,
-    /// What the live region says once, a new number each time.
-    pub news: Option<(u32, String)>,
-}
 
 /// The question before a step that would stop an export.
 pub(super) const STOP_IT: &str = "An export is being written. Stop it?";

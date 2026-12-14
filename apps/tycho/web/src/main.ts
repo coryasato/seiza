@@ -68,6 +68,7 @@ import init, {
   row_let_go,
   row_text,
   group_rows,
+  keep_value,
   select,
   set_density,
   set_theme,
@@ -128,6 +129,9 @@ if (bench) {
   (globalThis as { __tychoBridge?: typeof bridge }).__tychoBridge = bridge;
   // The profiles a check asks for before the column list opens one.
   (globalThis as { __tychoProfileAsk?: typeof askProfiles }).__tychoProfileAsk = askProfiles;
+  // A command sent as the bar sends one, typed, with focus left where it
+  // is: how a check lands a sort under an open menu (`perf/filter.ts`).
+  (globalThis as { __tychoCommand?: (text: string) => number }).__tychoCommand = (text) => command(text, 'typed');
 }
 
 const instantiate = async () => {
@@ -215,11 +219,12 @@ const hydrate = () => {
     fit,
     set_shade,
     copy,
-    row_text: (index, column) => row_text(index, column) as Promise<string | null>,
+    row_text: (rows, index, column) => row_text(rows, index, column) as Promise<string | null>,
     // Typed by the crate (`group::CellRows`).
-    group_rows: (index, column) => group_rows(index, column) as Promise<CellRows | null>,
+    group_rows: (rows, index, column) => group_rows(rows, index, column) as Promise<CellRows | null>,
     select,
     open_row,
+    keep_value,
     find,
     find_step,
     profile,
