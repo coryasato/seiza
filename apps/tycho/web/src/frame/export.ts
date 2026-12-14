@@ -40,9 +40,13 @@ async function directory(): Promise<FileSystemDirectoryHandle> {
 }
 
 /** The storage's room: its free bytes and the bytes this tab keeps (which
- *  the next export removes first); null where the browser gives none (a
- *  private window of Firefox or Safari refuses the directory). */
-export async function exportRoom(): Promise<{ free: number; kept: number } | null> {
+ *  the next export removes first). The crate reads it by these keys
+ *  (`export::RoomAnswer`), held to it by the frame's fixture. */
+export type Room = { free: number; kept: number };
+
+/** The storage's room; null where the browser gives none (a private window
+ *  of Firefox or Safari refuses the directory). */
+export async function exportRoom(): Promise<Room | null> {
   try {
     if (!navigator.storage?.getDirectory) return null;
     await directory();

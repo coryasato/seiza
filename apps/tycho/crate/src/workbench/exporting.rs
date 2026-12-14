@@ -1127,8 +1127,7 @@ impl Workbench {
 
     /// Sets an export's end as the notice, unless the notice shown is one
     /// it mustn't replace: a "Stop it" question about another export still
-    /// running, or one with a way on (its button: "Read the whole file",
-    /// "What it holds") or the recovery's (the accent's tone).
+    /// running, or one [`super::Notice::outlives_export`] keeps.
     fn notice_export_text(&mut self, text: String, error: bool) {
         let keeps = self
             .notice
@@ -1136,10 +1135,7 @@ impl Workbench {
             .is_some_and(|notice| match notice.about {
                 super::About::StopExport => self.exporting(),
                 super::About::Export => false,
-                _ => {
-                    let shown = notice.view();
-                    shown.button.is_some() || shown.tone == "accent"
-                }
+                _ => notice.outlives_export(),
             });
         if !keeps {
             self.notice = Some(super::Notice::new(text.into(), error, super::About::Export));
@@ -1761,16 +1757,14 @@ mod page {
             if room.is_null() || room.is_undefined() {
                 return None;
             }
-            let read = |key: &str| {
-                js_sys::Reflect::get(&room, &JsValue::from_str(key))
-                    .ok()
-                    .and_then(|value| value.as_f64())
-                    .unwrap_or(0.0) as u64
-            };
-            Some(Storage::Room {
-                free: read("free"),
-                kept: read("kept"),
-            })
+            let json = js_sys::JSON::stringify(&room).ok().map(String::from)?;
+            crate::export::RoomAnswer::read(&json)
+                .inspect_err(|why| {
+                    web_sys::console::error_1(&JsValue::from_str(&format!(
+                        "tycho: the storage's room unread: {why}"
+                    )));
+                })
+                .ok()
         }
     }
 

@@ -154,11 +154,16 @@ pub fn copy_sql(
 /// The most characters of a file's name, its extension included.
 pub const NAME_MOST: usize = 120;
 
+/// The most bytes of a file's name as UTF-8, its extension included: most
+/// file systems name 255, and a browser's download adds " (1)" to a name
+/// it finds taken.
+pub const NAME_BYTES: usize = 240;
+
 /// The file's name: the stem of the file's name and the view's name, in
 /// lower case, what a file name can't hold (a path's separators, a
 /// reserved character, a control, a space) made `-`, runs of `-`
-/// collapsed and none at either end, cut at [`NAME_MOST`] characters with
-/// the extension. `gcat.parquet`'s "All rows" as CSV is
+/// collapsed and none at either end, cut at [`NAME_MOST`] characters and
+/// [`NAME_BYTES`] bytes with the extension. `gcat.parquet`'s "All rows" as CSV is
 /// `gcat-all-rows.csv`.
 pub fn file_name(file: &str, view: &str, format: Format) -> String {
     let stem = match file.rsplit_once('.') {
@@ -188,10 +193,17 @@ pub fn file_name(file: &str, view: &str, format: Format) -> String {
         name = "export".into();
     }
     let extension = format!(".{}", format.as_str());
-    let room = NAME_MOST - extension.chars().count();
-    if name.chars().count() > room {
-        name = name.chars().take(room).collect::<String>();
-        name = name.trim_end_matches(['-', '.']).to_owned();
+    let room = NAME_MOST - extension.len();
+    let bytes = NAME_BYTES - extension.len();
+    if name.chars().count() > room || name.len() > bytes {
+        let mut cut = String::new();
+        for c in name.chars().take(room) {
+            if cut.len() + c.len_utf8() > bytes {
+                break;
+            }
+            cut.push(c);
+        }
+        name = cut.trim_end_matches(['-', '.']).to_owned();
     }
     name + &extension
 }
@@ -498,6 +510,29 @@ pub enum Storage {
     Room { free: u64, kept: u64 },
     /// A private window of Firefox or Safari: none.
     None,
+}
+
+/// The page's answer of the storage's room (`web/src/frame/export.ts`,
+/// `Room`), its type held to this by the frame's fixture: read by its
+/// keys, so one missing or renamed is no answer, never a 0 of free bytes
+/// that refuses every export for room.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomAnswer {
+    pub free: f64,
+    pub kept: f64,
+}
+
+impl RoomAnswer {
+    /// The room in `json`, the page's answer as JSON text.
+    pub fn read(json: &str) -> Result<Storage, String> {
+        let answer: Self = serde_json::from_str(json).map_err(|error| error.to_string())?;
+        // `as` saturates: a negative or NaN figure is 0.
+        Ok(Storage::Room {
+            free: answer.free as u64,
+            kept: answer.kept as u64,
+        })
+    }
 }
 
 /// Whether an export fits, judged on its estimate before the write.

@@ -172,6 +172,31 @@ fn the_name_is_the_files_stem_and_the_views_name() {
     assert!(long.ends_with("a.parquet"));
     let cut = file_name(&format!("{}-b", "a".repeat(115)), "c", Format::Csv);
     assert_eq!(cut, format!("{}.csv", "a".repeat(115)));
+    // And at a file system's bytes: 120 of a letter of three bytes would
+    // be 360, past the 255 most file systems name.
+    let wide = file_name(&"日".repeat(200), "b", Format::Parquet);
+    assert!(wide.len() <= NAME_BYTES, "{} bytes", wide.len());
+    assert!(wide.ends_with("日.parquet"), "{wide}");
+    assert_eq!(
+        wide.chars().count(),
+        (NAME_BYTES - ".parquet".len()) / 3 + ".parquet".len()
+    );
+}
+
+#[test]
+fn the_pages_room_is_read_by_its_keys() {
+    assert_eq!(
+        RoomAnswer::read(r#"{"free":5000000,"kept":1200}"#),
+        Ok(Storage::Room {
+            free: 5_000_000,
+            kept: 1_200
+        })
+    );
+    // A key renamed, missing, or added is no answer, never 0 bytes free.
+    assert!(RoomAnswer::read(r#"{"freeBytes":5000000,"kept":1200}"#).is_err());
+    assert!(RoomAnswer::read(r#"{"kept":1200}"#).is_err());
+    assert!(RoomAnswer::read(r#"{"free":5,"kept":1,"quota":9}"#).is_err());
+    assert!(RoomAnswer::read(r#"{"free":"5","kept":1}"#).is_err());
 }
 
 #[test]

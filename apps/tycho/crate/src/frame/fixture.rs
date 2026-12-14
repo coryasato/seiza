@@ -7,7 +7,10 @@
 //! filled, which [`complete`] checks, so no field crosses unseen; every
 //! key is camelCase, one spelling, but a map's (a column's name); and
 //! where a field is a Rust enum, each of its variants is written
-//! ([`every`]: a variant added and not listed fails to compile).
+//! ([`every`]: a variant added and not listed fails to compile). A value
+//! the page answers and the crate reads by its keys (the storage's room)
+//! is written here too: `satisfies` takes no key the page's type lacks and
+//! misses none it has, so a key renamed on either side fails.
 //!
 //! The file is the test's output, never edited by hand: this test fails
 //! while it differs, and `TYCHO_FIXTURE=write cargo test -p tycho --lib
@@ -589,6 +592,14 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
+            "room",
+            "Room",
+            json(&crate::export::RoomAnswer {
+                free: 5_000_000_000.0,
+                kept: 12_000_000.0,
+            }),
+        ),
+        (
             "viewSql",
             "ReturnType<App['view_sql']>[]",
             json(&vec![
@@ -733,6 +744,7 @@ fn written() -> String {
          // `TYCHO_FIXTURE=write cargo test -p tycho --lib frame::fixture`.\n\
          // Nothing imports it: it is read by the type check alone.\n\n\
          import type { App } from './core.ts';\n\
+         import type { Room } from './export.ts';\n\
          import type { CellRows, Completion, Footing, FrameState, GroupWords, Origin, PeriodWords, ReadSettings, RowValues, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';\n\n",
     );
     let pretty = |value: &Value| serde_json::to_string_pretty(value).expect("writes");

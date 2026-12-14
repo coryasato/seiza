@@ -1311,6 +1311,9 @@ fn filter_refused(why: &FilterRefused, shown: &str, kind: Kind) -> String {
             Kind::Text => format!("{shown} holds text: write the value in quotes."),
         },
         FilterRefused::Nul => "A value can't hold a NUL character.".into(),
+        FilterRefused::Digits { value } => {
+            format!("{value} has more digits than a filter compares exactly: 38 at most.")
+        }
         FilterRefused::Period(why) => sentence(why),
     }
 }

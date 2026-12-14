@@ -168,6 +168,11 @@ pub async fn open(
         )
         .await
         .map_err(Unopened::Engine)?;
+        if let Some(why) = unnamable(&summary.columns) {
+            return Err(Unopened::Engine(seiza_duckdb::EngineError::Engine(
+                why.into(),
+            )));
+        }
         // The footer is held already: this asks the host nothing.
         let footer = match remote {
             Some((size, _)) => {
@@ -195,6 +200,20 @@ pub async fn open(
     }
     opened
 }
+
+/// Why a Parquet file whose `columns` are these can't be opened: a name
+/// holding a NUL, which no SQL Tycho sends can hold (the engine's text
+/// ends at it), so every page would fail in DuckDB's words. A CSV's is
+/// refused at its sniff (`csv::names_not_utf8`). None for any other.
+pub fn unnamable(columns: &[ColumnInfo]) -> Option<&'static str> {
+    columns
+        .iter()
+        .any(|column| column.name.contains('\0'))
+        .then_some(NUL_NAME)
+}
+
+/// [`unnamable`]'s words, after "Couldn't open {name}: ".
+pub const NUL_NAME: &str = "a column's name holds a NUL character, which Tycho can't name in SQL";
 
 /// `1567523` → `1,567,523`.
 pub fn format_count(value: u64) -> String {
@@ -229,6 +248,18 @@ pub fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_column_named_with_a_nul_is_refused() {
+        let columns = |names: &[&str]| -> Vec<ColumnInfo> {
+            names
+                .iter()
+                .map(|name| ColumnInfo::new(*name, "BIGINT"))
+                .collect()
+        };
+        assert_eq!(unnamable(&columns(&["id", "a\0b"])), Some(NUL_NAME));
+        assert_eq!(unnamable(&columns(&["id", "naïve", "a b"])), None);
+    }
 
     #[test]
     fn credit_line() {

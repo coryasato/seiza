@@ -2015,7 +2015,9 @@ fn folded_columns(
         if distinct.is_empty() {
             "0".to_owned()
         } else {
-            distinct.join(" + ")
+            // Nested past a few: a flat chain of `+` runs out of WebKit's
+            // stack.
+            seiza_duckdb::sql::added(&distinct)
         }
     ));
     select.join(", ")
@@ -3418,6 +3420,59 @@ mod tests {
         assert!(stored.contains("CAST(0 AS DOUBLE) AS cell, "), "{stored}");
         let stored = plain.stored_rows_sql("tycho_view.g1", &source).unwrap();
         assert!(stored.contains("CAST(0 AS DOUBLE) AS cell, "), "{stored}");
+    }
+
+    /// The most terms of `sql` chained by `+` at one level of brackets:
+    /// each is a level of DuckDB's parser, past WebKit's stack at about 77
+    /// to 126 (`seiza_duckdb::sql::added`).
+    fn longest_sum(sql: &str) -> usize {
+        let (mut runs, mut longest) = (vec![1], 1);
+        let mut quoted = false;
+        for (at, c) in sql.char_indices() {
+            match c {
+                '"' => quoted = !quoted,
+                _ if quoted => {}
+                '(' => runs.push(1),
+                ')' => drop(runs.pop()),
+                '+' if sql[..at].ends_with(' ') => {
+                    let run = runs.last_mut().expect("balanced");
+                    *run += 1;
+                    longest = longest.max(*run);
+                }
+                _ => {}
+            }
+        }
+        longest
+    }
+
+    #[test]
+    fn many_distinct_counts_are_added_as_a_tree() {
+        let source: Vec<ColumnInfo> = std::iter::once(column("country", "VARCHAR"))
+            .chain((0..200).map(|at| column(&format!("v{at}"), "VARCHAR")))
+            .collect();
+        let grouping = Grouping::new(
+            vec![Key::column("country")],
+            (0..200)
+                .map(|at| Summary::Distinct(format!("v{at}")))
+                .collect(),
+            Vec::new(),
+        );
+        let stored = grouping.stored_rows_sql("tycho_view.g1", &source).unwrap();
+        assert!(stored.contains("AS total_distinct"), "{stored}");
+        // A run of 16 and the bracket after it, as the engine nests one.
+        assert!(
+            longest_sum(&stored) <= 17,
+            "{} terms in a row",
+            longest_sum(&stored)
+        );
+        let folded = grouping
+            .folded_totals_sql("t", &source, &Filters::new(), &Filters::new())
+            .unwrap();
+        assert!(
+            longest_sum(&folded) <= 17,
+            "{} terms in a row",
+            longest_sum(&folded)
+        );
     }
 
     #[test]

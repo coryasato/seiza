@@ -290,6 +290,11 @@ pub enum FilterRefused {
     Value { value: String, kind: Kind },
     /// Text with a NUL character, which a SQL string can't hold.
     Nul,
+    /// A number for a column that holds its digits exactly (a whole
+    /// number's, a decimal's) with more digits than a float holds and than
+    /// DuckDB reads exactly: compared as a float, it would keep other rows
+    /// than the ones asked.
+    Digits { value: String },
     /// A period its column doesn't take, and why.
     Period(String),
 }
@@ -306,6 +311,9 @@ impl fmt::Display for FilterRefused {
             },
             Self::Value { value, kind } => write!(f, "{value} isn't {}", kind.name()),
             Self::Nul => f.write_str("a value can't hold a NUL character"),
+            Self::Digits { value } => {
+                write!(f, "{value} has more digits than a filter compares exactly")
+            }
             Self::Period(why) => f.write_str(why),
         }
     }
@@ -805,6 +813,16 @@ pub fn literal(column: &ColumnInfo, value: &Value) -> Result<String, FilterRefus
             }
             Ok(string_literal(text))
         }
+        // Kept as typed by `typed_value`: a float would round it.
+        // Kept as typed by `typed_value`: a float would round it, so its
+        // digits go as DuckDB's exact literal (a HUGEINT, a DECIMAL).
+        (Kind::Number, Value::Text(text))
+            if number(text).is_some_and(|number| !held_as_typed(text, &number)) =>
+        {
+            exact_literal(text).ok_or_else(|| FilterRefused::Digits {
+                value: text.clone(),
+            })
+        }
         _ => Err(wrong()),
     }
 }
@@ -815,7 +833,15 @@ pub fn literal(column: &ColumnInfo, value: &Value) -> Result<String, FilterRefus
 /// once it reads as ISO, a number that wasn't one refused).
 pub fn typed_value(column: &ColumnInfo, text: &str) -> Value {
     match Kind::of(column) {
-        Kind::Number => number(text).map_or_else(|| Value::Text(text.to_owned()), Value::Number),
+        Kind::Number => match number(text) {
+            Some(number)
+                if column.tall_table_column().kind() == ColumnKind::Float
+                    || held_as_typed(text, &number) =>
+            {
+                Value::Number(number)
+            }
+            _ => Value::Text(text.to_owned()),
+        },
         Kind::Boolean if text.eq_ignore_ascii_case("true") => Value::Bool(true),
         Kind::Boolean if text.eq_ignore_ascii_case("false") => Value::Bool(false),
         _ => normal_value(column, Value::Text(text.to_owned())),
@@ -856,6 +882,86 @@ pub(crate) fn time_normal(text: &str, timestamp: bool) -> Option<String> {
         (_, _, "00", "") => format!("{date} {hour}:{minute}"),
         (_, _, _, "") => format!("{date} {hour}:{minute}:{second}"),
         _ => format!("{date} {hour}:{minute}:{second}.{fraction}"),
+    })
+}
+
+/// Whether `number`, read from `text`, is the number typed: a whole number
+/// JSON holds (to u64's), or a float whose shortest digits are the typed
+/// ones (`0.1`, `1.50`); not one a float rounds
+/// (`12345678901234567890123`, `0.12345678901234567891`).
+fn held_as_typed(text: &str, number: &serde_json::Number) -> bool {
+    if number.is_i64() || number.is_u64() {
+        return true;
+    }
+    let float = number.as_f64().filter(|float| float.is_finite());
+    float.is_some_and(|float| digits(text) == digits(&format!("{float:e}")))
+}
+
+/// A number's text as its sign, its significant digits, and the power of
+/// ten after its first: `-1.50e3` and `-1500` alike `(true, "15", 3)`,
+/// zero `(false, "", 0)`. None for text that isn't a number's.
+fn digits(text: &str) -> Option<(bool, String, i64)> {
+    let text = text.trim();
+    let (negative, text) = match text.as_bytes().first()? {
+        b'-' => (true, &text[1..]),
+        b'+' => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+        None => (text, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if !(whole.bytes().chain(fraction.bytes())).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let all = format!("{whole}{fraction}");
+    let leading = all.len() - all.trim_start_matches('0').len();
+    let significant = all.trim_matches('0').to_owned();
+    if significant.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    // An exponent at i64's ends is no number's a filter compares.
+    let power = exponent
+        .checked_add(i64::try_from(whole.len()).ok()?)?
+        .checked_sub(i64::try_from(leading).ok()?)?
+        .checked_sub(1)?;
+    Some((negative, significant, power))
+}
+
+/// The most digits DuckDB reads a numeric literal exactly: a DECIMAL's
+/// width; past it, a DOUBLE.
+const EXACT_DIGITS: usize = 38;
+
+/// `text`'s number as a SQL literal DuckDB reads exactly, its digits
+/// written out with no exponent (`1.2345678901234567890e25`, a HUGEINT;
+/// `0.123456789012345678`, a DECIMAL). None past [`EXACT_DIGITS`] digits,
+/// or for text that isn't a number's.
+fn exact_literal(text: &str) -> Option<String> {
+    let (negative, significant, power) = digits(text)?;
+    // Past this, the digits written out are past EXACT_DIGITS anyway.
+    let most = i64::try_from(EXACT_DIGITS).ok()?;
+    if !(-most..most).contains(&power) {
+        return None;
+    }
+    let length = i64::try_from(significant.len()).ok()?;
+    let written = if power < 0 {
+        let zeros = usize::try_from(-power - 1).ok()?;
+        (zeros + 1 + significant.len() <= EXACT_DIGITS)
+            .then(|| format!("0.{}{significant}", "0".repeat(zeros)))?
+    } else if power + 1 >= length {
+        let zeros = usize::try_from(power + 1 - length).ok()?;
+        (significant.len() + zeros <= EXACT_DIGITS)
+            .then(|| format!("{significant}{}", "0".repeat(zeros)))?
+    } else {
+        let whole = usize::try_from(power + 1).ok()?;
+        (significant.len() <= EXACT_DIGITS)
+            .then(|| format!("{}.{}", &significant[..whole], &significant[whole..]))?
+    };
+    Some(if negative {
+        format!("-{written}")
+    } else {
+        written
     })
 }
 
@@ -1769,6 +1875,65 @@ mod tests {
             assert_eq!(serde_json::from_str::<Op>(&json).unwrap(), op);
         }
         let _ = literal;
+    }
+
+    #[test]
+    fn a_number_past_a_floats_digits_is_written_exactly_where_the_column_is_exact() {
+        let columns = columns();
+        let column = |name: &str| columns.iter().find(|c| c.name == name).unwrap();
+        let read = |name: &str, text: &str| {
+            let column = column(name);
+            literal(column, &super::typed_value(column, text))
+        };
+        // Held by a float as typed: written as before.
+        assert_eq!(read("mass", "0.1"), Ok("0.1::DOUBLE".into()));
+        assert_eq!(read("mass", "1.50"), Ok("1.5::DOUBLE".into()));
+        assert_eq!(read("mass", "-2.5e3"), Ok("-2500.0::DOUBLE".into()));
+        assert_eq!(
+            read("odd \"name\"", "18446744073709551615"),
+            Ok("18446744073709551615".into())
+        );
+        // A float would round them: their digits as DuckDB's exact literal
+        // (a HUGEINT, a DECIMAL), never the float nearest.
+        for (text, sql) in [
+            ("12345678901234567890123", "12345678901234567890123"),
+            ("-9223372036854775809", "-9223372036854775809"),
+            ("1234567.000000000001", "1234567.000000000001"),
+            ("0.123456789012345678", "0.123456789012345678"),
+            ("+1.2345678901234567890e5", "123456.7890123456789"),
+            ("1.2345678901234567890e25", "12345678901234567890000000"),
+            ("1234567890123456789e-25", "0.0000001234567890123456789"),
+            (".00012345678901234567891", "0.00012345678901234567891"),
+        ] {
+            assert_eq!(read("mass", text), Ok(sql.into()), "{text}");
+        }
+        // Past 38 digits DuckDB reads a literal as a float: refused.
+        for text in [
+            &format!("{}1", "9".repeat(38)),
+            "1.2345678901234567890e40",
+            "1.2345678901234567890e-40",
+        ] {
+            assert_eq!(
+                read("mass", text),
+                Err(FilterRefused::Digits {
+                    value: text.to_string()
+                }),
+                "{text}"
+            );
+        }
+        // An exponent at i64's ends reads, never overflows.
+        for text in [
+            ".0001e-9223372036854775808",
+            "1e-9223372036854775808",
+            "10e9223372036854775807",
+        ] {
+            let _ = read("mass", text);
+        }
+        // A float column holds the float: the nearest is what it compares.
+        assert_eq!(
+            read("inclination_deg", "0.12345678901234567891"),
+            Ok("0.12345678901234568::DOUBLE".into())
+        );
     }
 
     #[test]

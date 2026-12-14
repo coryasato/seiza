@@ -6,6 +6,7 @@
 // Nothing imports it: it is read by the type check alone.
 
 import type { App } from './core.ts';
+import type { Room } from './export.ts';
 import type { CellRows, Completion, Footing, FrameState, GroupWords, Origin, PeriodWords, ReadSettings, RowValues, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';
 
 export const frame = {
@@ -630,6 +631,11 @@ export const groupWords = {
   },
   "oneValue": "A pivot takes one value."
 } satisfies GroupWords;
+
+export const room = {
+  "free": 5000000000.0,
+  "kept": 12000000.0
+} satisfies Room;
 
 export const viewSql = [
   {

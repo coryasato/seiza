@@ -505,7 +505,7 @@ struct Notice {
 
 impl Notice {
     #[cfg_attr(
-        not(target_family = "wasm"),
+        not(any(target_family = "wasm", test)),
         expect(dead_code, reason = "only the web build sets one")
     )]
     fn new(text: SharedString, error: bool, about: About) -> Self {
@@ -573,6 +573,19 @@ impl Notice {
             try_now: self.about == About::Unanswered,
             trying: false,
         }
+    }
+
+    /// Whether an export's end leaves this notice in place: one with a way
+    /// on (its button: "Read the whole file", "What it holds", "Try now"),
+    /// or the recovery's (DuckDB down, or started again). Told by what it's
+    /// about, never by its tone: the views' ceiling shares the recovery's.
+    /// A "Stop it" question and an export's own end are the caller's.
+    #[cfg_attr(
+        not(any(target_family = "wasm", test)),
+        expect(dead_code, reason = "only the web build exports")
+    )]
+    fn outlives_export(&self) -> bool {
+        self.view().button.is_some() || matches!(self.about, About::Down | About::Recovered)
     }
 }
 
@@ -5588,7 +5601,22 @@ fn outlives_switch(
 
 #[cfg(test)]
 mod line_tests {
-    use super::{About, outlives_switch};
+    use super::{About, Notice, outlives_switch};
+
+    #[test]
+    fn an_exports_end_keeps_the_recoverys_notice_and_no_other_by_its_tone() {
+        let notice = |text: &str, about| Notice::new(text.to_owned().into(), false, about);
+        assert!(notice("DuckDB stopped.", About::Recovered).outlives_export());
+        assert!(notice("DuckDB is starting again.", About::Down).outlives_export());
+        // A way on: its button.
+        assert!(notice("Stopped reading.", About::ReadStopped).outlives_export());
+        // The views' ceiling is drawn in the recovery's tone, and is a
+        // refusal like any other.
+        let ceiling = notice(crate::views::FULL, About::Click);
+        assert_eq!(ceiling.view().tone, "accent");
+        assert!(!ceiling.outlives_export());
+        assert!(!notice("Couldn't sort.", About::Refused).outlives_export());
+    }
 
     #[test]
     fn a_line_about_another_views_rows_goes_when_one_is_shown() {
