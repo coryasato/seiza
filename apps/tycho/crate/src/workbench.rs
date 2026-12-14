@@ -111,6 +111,11 @@ struct Marks {
 #[cfg(target_family = "wasm")]
 const SORT_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// How often an open's deadline is looked at while its clock is stopped
+/// (the footer's ask waiting on the visitor).
+#[cfg(target_family = "wasm")]
+const DEADLINE_POLL_MS: u64 = 250;
+
 /// The panel's waterfall section for the current open, timed from the
 /// click, drop, or choice.
 #[cfg(target_family = "wasm")]
@@ -313,12 +318,13 @@ enum Held {
         name: SharedString,
         sql_name: String,
         source: seiza_duckdb::FileSource,
+        open: crate::opens::Open,
         started_at: f64,
     },
     Csv {
         name: SharedString,
         file: web_sys::File,
-        open: u64,
+        open: crate::opens::Open,
         started_at: f64,
         /// The corrections it is read with (a file opened anew by one).
         corrections: crate::read::Corrections,
@@ -341,8 +347,9 @@ impl Held {
                 name,
                 sql_name,
                 source,
+                open,
                 started_at,
-            } => workbench.open(name, sql_name, source, started_at, window, cx),
+            } => workbench.open(name, sql_name, source, open, started_at, window, cx),
             Self::Csv {
                 name,
                 file,
@@ -452,14 +459,6 @@ impl CsvLoad {
             ),
         }
     }
-}
-
-/// How long after the `done`th registration of the open file (after
-/// failed reads) the next may start: 5 s, doubling to a minute, so a file
-/// whose reads keep failing isn't registered in a loop.
-#[cfg(target_family = "wasm")]
-fn reregister_window_ms(done: u32) -> f64 {
-    (5_000.0 * 2f64.powi(done.saturating_sub(1).min(4) as i32)).min(60_000.0)
 }
 
 /// The overlay's CSV load stats.
@@ -668,9 +667,10 @@ pub(crate) struct SpreadAsk {
 pub struct Workbench {
     load: Load,
     notice: Option<Notice>,
-    /// Counts opens; each file registers under its own SQL name (see
-    /// [`Workbench::open_file`]), and a sniff whose count is stale is dropped.
-    opens: u64,
+    /// Numbers opens, each once (`crate::opens`): every file registers
+    /// under its own SQL name, and a sniff that isn't the last choice is
+    /// dropped.
+    opens: crate::opens::Opens,
     /// Reading a chosen file's first and last bytes (`files::sniff`). A newer
     /// choice replaces it.
     #[cfg(target_family = "wasm")]
@@ -707,31 +707,29 @@ pub struct Workbench {
     #[cfg(target_family = "wasm")]
     read_counter: Option<seiza_duckdb::ReadCounter>,
     /// The open Parquet file's SQL name and source, to register it again
-    /// after a failed read (`TallTableEvent::ReadFailed`), and when that last
-    /// started (ms from `timeOrigin`). The next waits
-    /// [`reregister_window_ms`], so a file that keeps failing can't loop.
+    /// after a failed read (`TallTableEvent::ReadFailed`).
     #[cfg(target_family = "wasm")]
     parquet_source: Option<(String, seiza_duckdb::FileSource)>,
+    /// Registering it again: its machine (`crate::register_again`), reset
+    /// as the file closes or opens again after a stop.
     #[cfg(target_family = "wasm")]
-    reregistered_at: Option<f64>,
-    /// Registrations since the open: each one's SQL name is new.
+    again: crate::register_again::Again,
+    /// Wakes the machine when its wait ends.
     #[cfg(target_family = "wasm")]
-    reregistrations: u32,
-    /// A registration waiting for its window ([`reregister_window_ms`]).
+    again_wake: Option<Task<()>>,
+    /// The tries are spent and the notice holding "Try now" isn't shown:
+    /// said once the line is free (`say_owed`), and owed again at the next
+    /// failed read after it goes.
     #[cfg(target_family = "wasm")]
-    reregister_later: Option<Task<()>>,
-    /// A registration again is out: another waits for its answer.
+    again_owed: bool,
+    /// DuckDB's worker held by a read whose host stalled past an open's
+    /// deadline, and that host: every open is refused in its words until
+    /// the worker lets go or DuckDB restarts. Numbered, so a late let-go
+    /// clears only its own.
     #[cfg(target_family = "wasm")]
-    reregistering: bool,
-    /// Bumped as the file closes or is opened again after a stop: a
-    /// registration again that lands under another is no longer the
-    /// file's, and touches nothing.
+    held_by: Option<(u32, String)>,
     #[cfg(target_family = "wasm")]
-    reregister_epoch: u32,
-    /// A remote file's host answered a read again with a status that
-    /// trying again won't change (`remote::gone`): nothing tries again.
-    #[cfg(target_family = "wasm")]
-    host_gone: bool,
+    holds: u32,
     /// What sends each view's rows their events (`rowing`): the ids, the
     /// events waiting, the jobs out.
     #[cfg(target_family = "wasm")]
@@ -955,7 +953,7 @@ impl Workbench {
         Self {
             load: Load::Idle,
             notice: None,
-            opens: 0,
+            opens: Default::default(),
             #[cfg(target_family = "wasm")]
             sniffing: None,
             #[cfg(target_family = "wasm")]
@@ -975,17 +973,20 @@ impl Workbench {
             #[cfg(target_family = "wasm")]
             parquet_source: None,
             #[cfg(target_family = "wasm")]
-            reregistered_at: None,
             #[cfg(target_family = "wasm")]
-            reregistrations: 0,
             #[cfg(target_family = "wasm")]
-            reregister_later: None,
+            again: Default::default(),
             #[cfg(target_family = "wasm")]
-            reregistering: false,
+            again_wake: None,
             #[cfg(target_family = "wasm")]
-            reregister_epoch: 0,
+            again_owed: false,
             #[cfg(target_family = "wasm")]
-            host_gone: false,
+            held_by: None,
+            #[cfg(target_family = "wasm")]
+            holds: 0,
+            #[cfg(target_family = "wasm")]
+            #[cfg(target_family = "wasm")]
+            #[cfg(target_family = "wasm")]
             #[cfg(target_family = "wasm")]
             rowing: rowing::Rowing::default(),
             #[cfg(target_family = "wasm")]
@@ -1079,6 +1080,11 @@ impl Workbench {
     /// held file never reached the engine, so it stays held, and opens
     /// once the engine is ready.
     fn engine_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A worker gone takes the read that held it.
+        #[cfg(target_family = "wasm")]
+        if !engine_ready(cx) {
+            self.held_by = None;
+        }
         #[cfg(target_family = "wasm")]
         self.engine_status(cx);
         #[cfg(target_family = "wasm")]
@@ -1105,8 +1111,7 @@ impl Workbench {
         self.sniffing = None;
         self.notice = None;
         self.origin = Origin::Sample;
-        self.opens += 1;
-        let open = self.opens;
+        let open = self.opens.chosen();
         let url = cx.global::<sample::Url>().0.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let file = crate::files::download(&url, sample::NAME).await;
@@ -1117,8 +1122,9 @@ impl Workbench {
                     Ok(file) => {
                         this.open(
                             sample::NAME.into(),
-                            crate::engine::path(&format!("sample-{open}.parquet")),
+                            crate::engine::path(&format!("sample-{}.parquet", open.get())),
                             seiza_duckdb::FileSource::File(file),
+                            open,
                             at,
                             window,
                             cx,
@@ -1194,9 +1200,8 @@ impl Workbench {
         self.sniffing = None;
         self.notice = None;
         self.origin = from;
-        self.opens += 1;
-        let open = self.opens;
-        let sql_name = crate::engine::path(&format!("url-{open}.parquet"));
+        let open = self.opens.chosen();
+        let sql_name = crate::engine::path(&format!("url-{}.parquet", open.get()));
         let source = FileSource::Remote(Remote {
             url: address.href(),
             wait_ms: Some(crate::remote::WAIT_MS),
@@ -1209,7 +1214,7 @@ impl Workbench {
             facts: None,
             footer: None,
         });
-        self.open(name, sql_name, source, at, window, cx);
+        self.open(name, sql_name, source, open, at, window, cx);
     }
 
     /// A link's address, as the page's own carries it after its `#`
@@ -1300,12 +1305,11 @@ impl Workbench {
 
         let format_hint = "Tycho opens Parquet and CSV (.csv, .tsv) files.";
 
-        self.opens += 1;
-        let open = self.opens;
+        let open = self.opens.chosen();
         self.sniffing = Some(cx.spawn_in(window, async move |this, cx| {
             let kind = sniff(&file).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.opens != open {
+                if !this.opens.is_last(&open) {
                     return;
                 }
                 this.sniffing = None;
@@ -1361,17 +1365,62 @@ impl Workbench {
                     this.open_csv(name, file, open, at, Default::default(), window, cx);
                     return;
                 }
-                let sql_name = crate::engine::path(&format!("file-{open}.parquet"));
+                let sql_name = crate::engine::path(&format!("file-{}.parquet", open.get()));
                 this.open(
                     name,
                     sql_name,
                     seiza_duckdb::FileSource::File(file),
+                    open,
                     at,
                     window,
                     cx,
                 );
             });
         }));
+    }
+
+    /// DuckDB's worker is held by `host`'s stalled read, which still
+    /// registers `name`: held until that name's drop answers (the read let
+    /// go) or DuckDB restarts.
+    #[cfg(target_family = "wasm")]
+    fn worker_held(&mut self, host: String, name: String, cx: &mut Context<Self>) {
+        self.holds += 1;
+        let hold = self.holds;
+        self.held_by = Some((hold, host));
+        let dropped = cx.global::<seiza_duckdb::Engine>().drop_file(&name);
+        cx.spawn(async move |this, cx| {
+            let _ = dropped.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.held_by.as_ref().is_some_and(|(held, _)| *held == hold) {
+                    this.held_by = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// An open while DuckDB's worker is held (`worker_held`) would wait
+    /// behind it with nothing said: it's refused in the held read's words,
+    /// with Restart DuckDB. Whether it was.
+    #[cfg(target_family = "wasm")]
+    fn refused_held(&mut self, name: &SharedString, cx: &mut Context<Self>) -> bool {
+        let Some((_, host)) = self.held_by.clone() else {
+            return false;
+        };
+        self.replace_current(cx);
+        self.notice = None;
+        self.load = Load::Failed {
+            name: name.clone(),
+            message: SharedString::default(),
+            refused: Some(crate::frame::RefusedView::from_refused(
+                crate::remote::Refused::Stalled,
+                &host,
+                name,
+            )),
+        };
+        cx.notify();
+        true
     }
 
     /// Holds `held` until the engine is ready, in place of what was open
@@ -1421,7 +1470,7 @@ impl Workbench {
         {
             drop(engine.drop_file(name));
             let base = name.trim_end_matches(".parquet");
-            for again in 1..=self.reregistrations {
+            for again in 1..=self.again.names() {
                 drop(engine.drop_file(&format!("{base}-r{again}.parquet")));
             }
         }
@@ -1488,12 +1537,9 @@ impl Workbench {
         self.mark_shown = None;
         self.read_counter = None;
         self.parquet_source = None;
-        self.reregistered_at = None;
-        self.reregistrations = 0;
-        self.reregister_later = None;
-        self.reregistering = false;
-        self.reregister_epoch = self.reregister_epoch.wrapping_add(1);
-        self.host_gone = false;
+        self.again.reset();
+        self.again_wake = None;
+        self.again_owed = false;
         self.rowing.clear();
         self.question = None;
         #[cfg(target_family = "wasm")]
@@ -1513,11 +1559,16 @@ impl Workbench {
     /// file's: `read_parquet` would expand a name like `data[1].parquet` as a
     /// glob. `started_at` is the click, drop, or choice.
     #[cfg(target_family = "wasm")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an open's every part, and the number it was given"
+    )]
     fn open(
         &mut self,
         name: SharedString,
         sql_name: String,
         source: seiza_duckdb::FileSource,
+        open: crate::opens::Open,
         started_at: f64,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1525,6 +1576,7 @@ impl Workbench {
         use std::cell::RefCell;
         use std::rc::Rc;
 
+        use crate::remote::{Deadline, Refused};
         use seiza_duckdb::{Engine, FileSource};
 
         // An open from a kept source ("Open it as it is now", a reopen
@@ -1541,11 +1593,15 @@ impl Workbench {
                 name: name.clone(),
                 sql_name,
                 source: source.clone(),
+                open,
                 started_at,
             };
             self.hold(held, cx);
             self.keep_parquet(name, lasting(&source), cx);
             self.remote = remote;
+            return;
+        }
+        if self.refused_held(&name, cx) {
             return;
         }
         self.replace_current(cx);
@@ -1560,7 +1616,7 @@ impl Workbench {
             _ => None,
         };
         // Names its view's tables: a later open has another.
-        let open = self.opens;
+        let open = open.get();
         self.file_open = open;
         self.stored_count = 0;
         let marks = FILE_MARKS;
@@ -1574,6 +1630,18 @@ impl Workbench {
             let (sent, name) = (sent.clone(), name.clone());
             let kept = lasting(&source);
             let address = address_of(&source);
+            // A URL's open has one deadline, from here to the file open,
+            // its clock stopped while the footer's ask waits on the
+            // visitor (`crate::remote::Deadline`); past it the open is
+            // given up as Cancel gives it up.
+            // It starts at the probe's answer: before it the probe's own
+            // wait bounds the host, in its words, and the time the
+            // registration queues behind DuckDB's worker is no host's.
+            let deadline = address
+                .is_some()
+                .then(|| Rc::new(std::cell::Cell::new(None::<Deadline>)));
+            let ending = url.clone();
+            let executor = cx.background_executor().clone();
             cx.spawn_in(window, async move |this, cx| {
                 use crate::dataset::Unopened;
 
@@ -1588,28 +1656,79 @@ impl Workbench {
                             .ok()
                             .flatten();
                     };
+                    if let Some(deadline) = &deadline {
+                        deadline.set(Some(Deadline::reading(seiza::marks::now(), length)));
+                    }
                     let asked = this.update(cx, |this, cx| {
                         this.ask_footer(address.clone(), size, length, cx)
                     });
                     match asked.ok()? {
                         Ok(read) => Some(read),
                         Err(press) => {
-                            press.await.ok()?;
+                            let clock = |stop: bool| {
+                                if let Some(deadline) = &deadline
+                                    && let Some(mut now) = deadline.get()
+                                {
+                                    if stop {
+                                        now.pause(seiza::marks::now());
+                                    } else {
+                                        now.resume(seiza::marks::now());
+                                    }
+                                    deadline.set(Some(now));
+                                }
+                            };
+                            clock(true);
+                            let pressed = press.await;
+                            clock(false);
+                            pressed.ok()?;
                             this.update(cx, |this, _| this.footer_read(address, length))
                                 .ok()
                                 .flatten()
                         }
                     }
                 };
-                let result = crate::dataset::open(
-                    &engine,
-                    &sql_name,
-                    &name,
-                    source,
-                    |id| sent.borrow_mut().push(id),
-                    gate,
-                )
-                .await;
+                let result = {
+                    let opening = crate::dataset::open(
+                        &engine,
+                        &sql_name,
+                        &name,
+                        source,
+                        |id| sent.borrow_mut().push(id),
+                        gate,
+                    );
+                    match &deadline {
+                        None => opening.await,
+                        Some(deadline) => {
+                            let passed = async {
+                                loop {
+                                    let left = deadline
+                                        .get()
+                                        .and_then(|deadline| deadline.left(seiza::marks::now()));
+                                    let wait = match left {
+                                        Some(left) if left <= 0.0 => return,
+                                        Some(left) => left.ceil() as u64,
+                                        None => DEADLINE_POLL_MS,
+                                    };
+                                    executor.timer(std::time::Duration::from_millis(wait)).await;
+                                }
+                            };
+                            futures::pin_mut!(opening);
+                            futures::pin_mut!(passed);
+                            match futures::future::select(opening, passed).await {
+                                futures::future::Either::Left((result, _)) => result,
+                                futures::future::Either::Right(((), _)) => {
+                                    // Given up as Cancel gives it up; its
+                                    // name is dropped once the worker lets
+                                    // go (`worker_held`).
+                                    if let Some((give_up, _)) = &ending {
+                                        give_up.now();
+                                    }
+                                    Err(Unopened::Told(Refused::Stalled))
+                                }
+                            }
+                        }
+                    }
+                };
                 let _ = this.update_in(cx, |this, window, cx| {
                     // The footer's "Not now" took the open back already;
                     // an ask let go otherwise does the same.
@@ -1664,6 +1783,9 @@ impl Workbench {
                             this.mark_shown = Some(marks);
                             this.first_open_ended();
                             this.read_counter = read_counter;
+                            if this.remote.is_some() {
+                                this.again.limit();
+                            }
                             this.parquet_source = Some((sql_name.clone(), kept));
                             let table = cx.new(|cx| {
                                 crate::table::new(
@@ -1716,9 +1838,20 @@ impl Workbench {
                             if remote.is_some() {
                                 this.forget_kept();
                             }
-                            let refused = remote.and_then(|remote| {
+                            let refused = remote.as_ref().and_then(|remote| {
                                 crate::frame::RefusedView::of(&error, &remote.address, &name)
                             });
+                            // DuckDB's worker is held by the stalled read:
+                            // every open waits behind it, so each is
+                            // refused in its words until it lets go.
+                            if let (
+                                Unopened::Told(Refused::Stalled),
+                                Some(remote),
+                                Some((_, held)),
+                            ) = (&error, &remote, &ending)
+                            {
+                                this.worker_held(remote.address.host(), held.clone(), cx);
+                            }
                             Load::Failed {
                                 name,
                                 message: match error {
@@ -1761,7 +1894,7 @@ impl Workbench {
         &mut self,
         name: SharedString,
         file: web_sys::File,
-        open: u64,
+        open: crate::opens::Open,
         started_at: f64,
         corrections: crate::read::Corrections,
         window: &mut Window,
@@ -1782,7 +1915,11 @@ impl Workbench {
             self.keep_csv(name, file, corrections, cx);
             return;
         }
+        if self.refused_held(&name, cx) {
+            return;
+        }
         self.replace_current(cx);
+        let open = open.get();
         // Kept from here, to be read again if the engine stops.
         self.keep_csv(name.clone(), file.clone(), corrections.clone(), cx);
         let marks = FILE_MARKS;
@@ -2808,8 +2945,9 @@ impl Workbench {
     /// that name for good ("TProtocolException: Invalid data"), network or
     /// not, even registered again under it; a new name starts clean,
     /// at the cost of parsing the footer again. If registering fails too
-    /// (still offline), the rows keep their error, and it tries again when
-    /// its window ([`reregister_window_ms`]) passes.
+    /// (still offline), the rows keep their error, and it tries again as
+    /// its machine says (`crate::register_again`: its window, then "Try
+    /// now" alone after `MOST_TRIES` in a row).
     ///
     /// A remote file's registration is answered as decided
     /// (`docs/DECISIONS.md`, "Scope", 2026-12-10, "When a remote file's
@@ -2821,70 +2959,118 @@ impl Workbench {
     /// date is read as it is, and said.
     #[cfg(target_family = "wasm")]
     fn register_again(&mut self, cx: &mut Context<Self>) {
-        let now = seiza::marks::now();
-        // Only while the engine runs, the host isn't past trying, no try is
-        // out, and a table of the file's rows (shown or parked) has failed
-        // reads: a timer or a failed registration can come back after
-        // another file opened, or after a success fixed it.
+        let failed = self.again_failed(cx);
+        let next = self.again.due(seiza::marks::now(), failed);
+        self.again_do(next, cx);
+    }
+
+    /// Whether a try may be due: the engine runs, and a table of the file's
+    /// rows (shown or parked) has failed reads. A timer or a failed
+    /// registration can come back after another file opened, or after a
+    /// success fixed it; with nothing failed, the host's silence said till
+    /// now is over.
+    #[cfg(target_family = "wasm")]
+    fn again_failed(&mut self, cx: &mut Context<Self>) -> bool {
         let engine_up = !cx
             .try_global::<EngineStatus>()
             .is_some_and(EngineStatus::is_down)
             && !cx.global::<seiza_duckdb::Engine>().is_down()
             && !self.recovering.mending();
-        if !engine_up || self.host_gone || self.reregistering {
-            return;
-        }
-        if !self
+        let failed = self
             .file_tables(cx)
             .iter()
-            .any(|table| table.read(cx).has_failed_reads())
-        {
-            // Nothing waits on the file: no try is due, and none is said.
-            self.reregister_later = None;
+            .any(|table| table.read(cx).has_failed_reads());
+        if engine_up && !failed {
             self.clear_notice_about(&[About::Unanswered]);
-            return;
         }
-        let Some((name, source)) = self.parquet_source.clone() else {
-            return;
-        };
-        if let Some(at) = self.reregistered_at {
-            let wait = reregister_window_ms(self.reregistrations) - (now - at);
-            if wait > 0.0 {
-                // Rows in view don't retry on their own: come back then.
-                if self.reregister_later.is_none() {
-                    self.reregister_later = Some(cx.spawn(async move |this, cx| {
+        engine_up && failed && self.parquet_source.is_some()
+    }
+
+    /// Carries out what registering again's machine answered.
+    #[cfg(target_family = "wasm")]
+    fn again_do(&mut self, next: crate::register_again::Do, cx: &mut Context<Self>) {
+        use crate::register_again::Do;
+        match next {
+            Do::Nothing => {
+                if !matches!(
+                    self.again.state(),
+                    crate::register_again::State::Waiting { at: Some(_) }
+                ) {
+                    self.again_wake = None;
+                }
+            }
+            // Rows in view don't retry on their own: come back then.
+            Do::WakeAt(at) => {
+                if self.again_wake.is_none() {
+                    let wait = (at - seiza::marks::now()).max(0.0);
+                    self.again_wake = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(wait as u64))
                             .await;
                         let _ = this.update(cx, |this, cx| {
-                            this.reregister_later = None;
+                            this.again_wake = None;
                             this.register_again(cx);
                         });
                     }));
                 }
-                return;
+            }
+            Do::Register { name, epoch } => {
+                self.again_wake = None;
+                self.send_again(name, epoch, cx);
+            }
+            // "Try now" is the way on: owed unless its notice is up.
+            Do::Spent => {
+                self.again_wake = None;
+                if self
+                    .notice
+                    .as_ref()
+                    .is_none_or(|notice| notice.about != About::Unanswered)
+                {
+                    self.again_owed = true;
+                    cx.notify();
+                }
             }
         }
-        self.reregistered_at = Some(now);
-        self.reregistrations += 1;
-        self.reregistering = true;
+    }
+
+    /// Says the notice "Try now" is owed in, once the line is free: a
+    /// notice waiting on the visitor holds it till then.
+    #[cfg(target_family = "wasm")]
+    fn say_owed(&mut self) {
+        if !self.again_owed {
+            return;
+        }
+        let Some(host) = self.remote.as_ref().map(|remote| remote.address.host()) else {
+            self.again_owed = false;
+            return;
+        };
+        self.again_owed = !self.say_host(
+            crate::remote::stopped_trying(&host),
+            false,
+            About::Unanswered,
+        );
+    }
+
+    /// Registers the open file again as `-r<number>`, its answer heard
+    /// under `epoch`.
+    #[cfg(target_family = "wasm")]
+    fn send_again(&mut self, number: u32, epoch: u32, cx: &mut Context<Self>) {
+        let Some((name, source)) = self.parquet_source.clone() else {
+            return;
+        };
         // "Try now" is drawn waiting till it lands.
         cx.notify();
-        let name = format!(
-            "{}-r{}.parquet",
-            name.trim_end_matches(".parquet"),
-            self.reregistrations
-        );
+        let name = format!("{}-r{number}.parquet", name.trim_end_matches(".parquet"));
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let url = matches!(
             source,
             seiza_duckdb::FileSource::Url(_) | seiza_duckdb::FileSource::Remote(_)
         );
-        let epoch = self.reregister_epoch;
         cx.spawn(async move |this, cx| {
             let registered = engine.register_file(&name, source).await;
             let _ = this.update(cx, |this, cx| {
-                if this.reregister_epoch != epoch {
+                let now = seiza::marks::now();
+                if !this.again.answered(epoch, registered.is_ok(), now) {
                     // Landed after the file was replaced, or opened again
                     // after a stop: nothing of it is this registration's,
                     // and a URL's name is dropped now.
@@ -2893,7 +3079,6 @@ impl Workbench {
                     }
                     return;
                 }
-                this.reregistering = false;
                 let info = match registered {
                     Ok(info) => info,
                     Err(error) => {
@@ -2901,11 +3086,9 @@ impl Workbench {
                         if this.failed_by_stop(&error, cx) {
                             return;
                         }
-                        // The wait runs from the failure, so a try the host
-                        // held to its end still waits what's said.
-                        this.reregistered_at = Some(seiza::marks::now());
                         this.host_unanswered(&error, cx);
-                        // Still offline, say: try again once the window passes.
+                        // Still offline, say: try again once the window
+                        // passes, or at "Try now" once the tries are spent.
                         this.register_again(cx);
                         return;
                     }
@@ -2918,7 +3101,7 @@ impl Workbench {
                 }
                 // The failures that scheduled it are being retried now, in
                 // every view of the file's rows.
-                this.reregister_later = None;
+                this.again_wake = None;
                 for table in this.file_tables(cx) {
                     table.update(cx, |table, cx| {
                         crate::table::read_from(table, name.clone(), cx)
@@ -2988,14 +3171,20 @@ impl Workbench {
         match why.and_then(|why| crate::remote::gone(why, &host)) {
             Some(said) => {
                 if self.say_host(said, true, About::Host) {
-                    self.host_gone = true;
-                    self.reregister_later = None;
+                    self.again.gone();
+                    self.again_wake = None;
                 }
             }
             None => {
-                let wait = reregister_window_ms(self.reregistrations);
-                let said = crate::remote::tried_again(why, &host, (wait / 1000.0).round() as u32);
-                self.say_host(said, false, About::Unanswered);
+                let said = match self.again.next_wait_ms() {
+                    Some(wait) => {
+                        crate::remote::tried_again(why, &host, (wait / 1000.0).round() as u32)
+                    }
+                    None => crate::remote::stopped_trying(&host),
+                };
+                let shown = self.say_host(said, false, About::Unanswered);
+                // Spent: no later try says it, so it's owed till shown.
+                self.again_owed = self.again.spent() && !shown;
             }
         }
         cx.notify();
@@ -3042,12 +3231,9 @@ impl Workbench {
     /// while a try is out, whose wait stands.
     #[cfg(target_family = "wasm")]
     pub(crate) fn try_now(&mut self, cx: &mut Context<Self>) {
-        if self.reregistering {
-            return;
-        }
-        self.reregistered_at = None;
-        self.reregister_later = None;
-        self.register_again(cx);
+        let failed = self.again_failed(cx);
+        let next = self.again.try_now(seiza::marks::now(), failed);
+        self.again_do(next, cx);
     }
 
     /// The panel's rows for the open file: what DuckDB has read of it, and
@@ -3304,7 +3490,7 @@ impl Workbench {
                 // do nothing.
                 #[cfg(target_family = "wasm")]
                 {
-                    view.trying = view.try_now && self.reregistering;
+                    view.trying = view.try_now && self.again.is_out();
                 }
                 Some(view)
             }
@@ -5156,6 +5342,8 @@ impl Render for Workbench {
             self.mark_csv_shown();
             self.recheck_find(cx);
         }
+        #[cfg(target_family = "wasm")]
+        self.say_owed();
         self.publish(window, cx);
         self.publish_view();
         #[cfg(target_family = "wasm")]

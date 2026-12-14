@@ -1091,3 +1091,54 @@ fn a_view_whose_rows_cant_be_placed_asks_with_one_press() {
     assert_eq!(said.screen, None);
     assert_eq!(said.view, "Scroll freely (up to 412 MB)");
 }
+
+/// The open's deadline runs from the probe's answer, with the footer's
+/// time, its clock stopped while the footer's ask waits on the visitor.
+#[test]
+fn an_open_has_one_deadline_and_the_ask_stops_its_clock() {
+    let wait = f64::from(WAIT_MS);
+    // A small footer: the probe answered at 15 s, however slow it was.
+    let mut deadline = Deadline::reading(15_000.0, 1_000);
+    assert_eq!(deadline.left(15_000.0), Some(wait + 5.0));
+    // The footer's ask waits a minute.
+    deadline.pause(16_000.0);
+    assert_eq!(deadline.left(30_000.0), None);
+    deadline.pause(40_000.0);
+    deadline.resume(76_000.0);
+    // 1 s before the ask, none during it.
+    assert_eq!(deadline.left(76_000.0), Some(wait + 5.0 - 1_000.0));
+    // A host that stalls on the footer's read is past it 19 s later.
+    assert_eq!(deadline.left(95_005.0), Some(0.0));
+    assert!(deadline.left(100_000.0).is_some_and(|left| left < 0.0));
+    // An answer with no ask waiting changes nothing.
+    deadline.resume(105_000.0);
+    assert!(deadline.left(105_000.0).is_some_and(|left| left < 0.0));
+}
+
+/// The footer's length gives the read its time, at a slow link's rate:
+/// the 44.9 MB test footer's 46 s open fits, and a small footer adds
+/// little.
+#[test]
+fn a_footer_adds_its_time_to_the_deadline() {
+    assert_eq!(
+        Deadline::reading(0.0, 44_900_000).left(0.0),
+        Some(20_000.0 + 224_500.0)
+    );
+    assert_eq!(Deadline::reading(0.0, 2_200_000).left(0.0), Some(31_000.0));
+}
+
+/// Past the deadline in DuckDB's read, the way on is Restart.
+#[test]
+fn a_stalled_footer_says_restart() {
+    let said = refusal(Refused::Stalled, "data.example.org", "big.parquet", false);
+    assert_eq!(
+        said.title,
+        "data.example.org stopped answering while Tycho read the file's footer"
+    );
+    assert_eq!(
+        said.detail,
+        "DuckDB is still waiting on it: Restart DuckDB to open another file."
+    );
+    assert!(Refused::Stalled.restarts());
+    assert!(!Refused::Host(seiza_duckdb::Refusal::TimedOut).restarts());
+}

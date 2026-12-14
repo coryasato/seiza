@@ -204,7 +204,8 @@ pub(super) struct Recovering {
     news: Option<crate::frame::ReadNews>,
     /// The last news was a read's start, its end not said yet.
     news_begun: bool,
-    /// Counts the file's reopenings: each registers under a new name.
+    /// Counts the file's reopenings: each registers under a new name
+    /// (`-s<n>`).
     reopens: u64,
     /// A remote file registered again whose host gives no date: what the
     /// notice says after "started again" (`remote::unchecked`).
@@ -315,13 +316,6 @@ impl Recovering {
             share: share as f32,
             read,
         })
-    }
-
-    /// A number no open has, for the tables of a CSV read again: an old
-    /// read's late `DROP` names its own schema, never the new one's.
-    fn next_open(&mut self) -> u64 {
-        self.reopens += 1;
-        (1 << 32) + self.reopens
     }
 }
 
@@ -669,6 +663,12 @@ impl Workbench {
             }
             Effect::StopEngine => {
                 crate::targets::gate("stop-engine");
+                // The first screen's refusal whose way on this was goes
+                // with the press.
+                if matches!(&self.load, Load::Failed { refused: Some(refused), .. } if refused.restart)
+                {
+                    self.load = Load::Idle;
+                }
                 cx.global::<Engine>().stop();
             }
             Effect::OpenFile => {
@@ -918,7 +918,10 @@ impl Workbench {
             return self.recover(recovery::Event::Unopened(why), cx);
         };
         let engine = cx.global::<Engine>().clone();
-        let open = self.recovering.next_open();
+        // A CSV read again gets tables no open has: an old read's late
+        // `DROP` names its own schema, never the new one's.
+        let open = self.opens.again().get();
+        self.recovering.reopens += 1;
         let file_open = self.file_open;
         let reopens = self.recovering.reopens;
         // A URL's registration can be given up, and is if the reopen is
@@ -1051,13 +1054,14 @@ impl Workbench {
         if matches!(source, FileSource::Url(_) | FileSource::Remote(_)) {
             self.read_ahead = true;
         }
+        let limited = matches!(source, FileSource::Url(_) | FileSource::Remote(_));
         self.parquet_source = Some((name, source));
-        self.reregistered_at = None;
-        self.reregistrations = 0;
-        self.reregister_later = None;
-        self.reregistering = false;
-        self.reregister_epoch = self.reregister_epoch.wrapping_add(1);
-        self.host_gone = false;
+        self.again.reset();
+        if limited {
+            self.again.limit();
+        }
+        self.again_wake = None;
+        self.again_owed = false;
         let opened = shape(summary.rows, &summary.columns);
         self.recover(recovery::Event::Opened(opened), cx);
     }
@@ -1177,7 +1181,7 @@ impl Workbench {
             this.say_for(ask, "done", reading, false, cx);
             if anew {
                 // As a new open: with the window, as every open is.
-                let open = this.recovering.next_open();
+                let open = this.opens.again();
                 let (window, weak) = (this.window, cx.entity().downgrade());
                 cx.defer(move |cx| {
                     let _ = window.update(cx, |_, window, cx| {
@@ -1391,7 +1395,7 @@ impl Workbench {
             )
         });
         self.recovering.say(begun, true);
-        let open = self.recovering.next_open();
+        let open = self.opens.again().get();
         self.recovering.reopening = Some(cx.spawn(async move |this, cx| {
             let read = read_again(&this, engine, file, open, kept.corrections, cx).await;
             let _ = this.update(cx, |this, cx| this.csv_corrected(open, read, cx));
@@ -1661,7 +1665,7 @@ impl Workbench {
         let Some(kept) = self.recovering.kept.clone() else {
             return;
         };
-        let open = self.recovering.next_open();
+        let open = self.opens.again();
         let (window, this) = (self.window, cx.entity().downgrade());
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
@@ -1669,8 +1673,9 @@ impl Workbench {
                     let at = seiza::marks::now();
                     match kept.handle {
                         Handle::Parquet(source) => {
-                            let name = crate::engine::path(&format!("file-a{open}.parquet"));
-                            this.open(kept.name, name, source, at, window, cx);
+                            let name =
+                                crate::engine::path(&format!("file-a{}.parquet", open.get()));
+                            this.open(kept.name, name, source, open, at, window, cx);
                             if kept.sample {
                                 if let Load::Opening { sample, .. } = &mut this.load {
                                     *sample = true;

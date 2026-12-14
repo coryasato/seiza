@@ -382,6 +382,13 @@ function FirstScreen({ state }: { state: FrameState }) {
               <span className="text-[12.5px] leading-[18px] text-pretty text-foreground-muted max-sm:hidden">{refused.detail}</span>
               <span className="text-[12.5px] leading-[18px] text-pretty text-foreground-muted sm:hidden">{refused.detailPhone}</span>
             </span>
+            {/* The open's time passed in DuckDB's read: the worker is
+                still held, so the way on is the Engine tab's own stop. */}
+            {refused.restart && (
+              <button type="button" data-action="restart-engine" className="h-[26px] shrink-0 cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] text-foreground hover:bg-surface-raised">
+                Restart DuckDB
+              </button>
+            )}
           </div>
         )}
         {/* The footer's ask (URL 20) says what the open waits on in the

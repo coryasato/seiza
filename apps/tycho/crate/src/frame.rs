@@ -865,6 +865,9 @@ pub struct RefusedView {
     pub title: String,
     pub detail: String,
     pub detail_phone: String,
+    /// "Restart DuckDB" is its way on: an open past its deadline left the
+    /// worker held (`crate::remote::Refused::Stalled`).
+    pub restart: bool,
 }
 
 impl RefusedView {
@@ -875,6 +878,7 @@ impl RefusedView {
             title: wide.title,
             detail: wide.detail,
             detail_phone: phone.detail,
+            restart: why.restarts(),
         }
     }
 
@@ -897,6 +901,7 @@ impl RefusedView {
                     title: words.clone(),
                     detail: String::new(),
                     detail_phone: String::new(),
+                    restart: false,
                 });
             }
             Unopened::Engine(_) | Unopened::NotNow => return None,

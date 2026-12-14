@@ -105,6 +105,9 @@ export interface RefusedState {
   title: string;
   detail: string;
   detailPhone: string;
+  /** "Restart DuckDB" is its way on: a host stalled on the footer's read
+   *  past the open's time holds DuckDB's worker. */
+  restart: boolean;
 }
 
 /** How a CSV was read: a row a fact ("Dates", "Day first (03/10/2026) · by

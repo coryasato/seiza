@@ -76,6 +76,13 @@
 //   for a simple range), and `Content-Range` not exposed each open.
 // - `stall`: a host that never answers: "Waiting for <host>…" and Cancel;
 //   its end at 20 s in its words; and one replaced by another address.
+// - `stalled`: a host that answers the probe and never answers the
+//   footer's read (DuckDB's worker held in it): the open's end at its
+//   deadline, in its words, with Restart DuckDB; another address typed
+//   meanwhile refused at once in the same words; Restart's press, then
+//   another address opening. And the deadline's clock stopped while the footer's
+//   ask waits on the press (`footer.parquet`, pressed after 25 s): it
+//   opens.
 // - `later`: the host stopped mid-session and brought back ("Try now",
 //   then cleared by itself); a 403 (an expired link) and a 404 said, never
 //   tried again by itself; the file replaced on its host (a new date,
@@ -215,6 +222,9 @@ interface Host {
   /** A 302 to the same file under `ok`, on this host. */
   redirect?: true;
   stall?: true;
+  /** Answers the probe's reads and the worker's `HEAD`, and never a `GET`
+   *  of more than 64 bytes: the footer's read. */
+  stallPast?: number;
   head?: 403 | 200;
 }
 const CASES: Record<string, Host> = {
@@ -235,6 +245,7 @@ const CASES: Record<string, Host> = {
   'head-403-no-expose': { head: 403, noExpose: true },
   'head-200-no-expose': { head: 200, noExpose: true },
   stall: { stall: true },
+  'stall-footer': { stallPast: 64 },
 };
 
 interface Asked {
@@ -292,6 +303,7 @@ function answer(request: IncomingMessage, response: ServerResponse): void {
   const start = first === '' ? Math.max(0, size - Number(last)) : Number(first);
   const stop = first === '' || last === '' ? size - 1 : Math.min(Number(last), size - 1);
   if (start > stop || start >= size) return end(416, { ...cors, 'Content-Range': `bytes */${size}` });
+  if (host.stallPast && method === 'GET' && stop - start + 1 > host.stallPast) return; // never answered
   const headers = { ...base, 'Content-Range': `bytes ${start}-${stop}/${size}` };
   if (host.gzip) {
     const part = read(start, stop) ?? readFileSync(served!).subarray(start, stop + 1);
@@ -335,6 +347,13 @@ function instrument(): void {
     set(value) {
       const register = value.registerFile.bind(value);
       const drop = value.dropFile.bind(value);
+      // A worker stopped by the bridge (Restart DuckDB) takes every name it
+      // held with it; the next worker holds none.
+      const stop = value.stop.bind(value);
+      value.stop = (...args: unknown[]) => {
+        g.__checkHeld!.clear();
+        return stop(...args);
+      };
       value.registerFile = async (name: unknown, source: unknown) => {
         const answer = (await register(name, source)) as { name?: string } | undefined;
         const remote = typeof source === 'string' || (typeof source === 'object' && source !== null && 'url' in source);
@@ -1082,6 +1101,48 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await typeFirst(page, address('gcat.parquet'));
       await opened(page, 'gcat.parquet', 30_000);
       say('one replaced by another address: it opens, one remote file held', (await heldRemote(page)) === 1, await heldRemote(page));
+    },
+  },
+
+  stalled: {
+    async run({ page, say }) {
+      fileOr('footer.parquet');
+      await turnOn(page);
+      await locked(page);
+      await hydrated(page);
+      const at = Date.now();
+      await typeFirst(page, address('gcat.parquet', 'stall-footer'));
+      await wbUntil(page, 'its wait', (w) => w.state === 'opening', 10_000);
+      await wbUntil(page, 'its end', (w) => w.state !== 'opening', 60_000);
+      const took = (Date.now() - at) / 1000;
+      const said = await firstScreen(page);
+      say(`a host that stalls on the footer's read: the open's end at its deadline (${took.toFixed(1)} s) in its words`, took > 19 && took < 30 && said.includes(`${HOST} stopped answering while Tycho read the file's footer`), said.slice(0, 240));
+      const restart = page.locator('[data-refused] [data-action=restart-engine]');
+      say('…with Restart DuckDB', (await restart.count()) === 1);
+      // Another address typed instead: DuckDB's worker is still held, so
+      // it's refused at once in the held read's words, never blamed on its
+      // own host after a wait.
+      const asking = Date.now();
+      await typeFirst(page, address('gcat.parquet'));
+      const held = await wbUntil(page, 'refused while held', (w) => w.state === 'failed' && w.name === 'gcat.parquet', 10_000).then(() => firstScreen(page));
+      say(`…another address meanwhile is refused at once (${((Date.now() - asking) / 1000).toFixed(1)} s) in the held read's words, with Restart`, held.includes(`${HOST} stopped answering while Tycho read the file's footer`) && (await restart.count()) === 1 && Date.now() - asking < 10_000, held.slice(0, 240));
+      await restart.click();
+      await wbUntil(page, 'the refusal gone with the press', (w) => w.state === 'idle', 10_000);
+      await wbUntil(page, 'DuckDB started again', (w) => w.engine === 'ready', 60_000);
+      say('…its press starts DuckDB again, nothing of the file held', (await heldRemote(page)) === 0, await heldRemote(page));
+      await typeFirst(page, address('gcat.parquet'));
+      await opened(page, 'gcat.parquet', 30_000);
+      say('…then another address opens', (await heldRemote(page)) === 1, await heldRemote(page));
+      // The clock stops while the footer's ask waits on the visitor.
+      await go(page, BENCH);
+      await locked(page);
+      await hydrated(page);
+      await typeFirst(page, address('footer.parquet'));
+      await page.waitForSelector('[data-footer-ask]', { timeout: 30_000 });
+      await page.waitForTimeout(25_000);
+      await pressWhenPressable(page, '[data-footer-allow]');
+      const w = await wbUntil(page, 'the footer read', (w) => w.state !== 'opening', 5 * TIMEOUT);
+      say("a footer's ask answered after 25 s: the clock stopped meanwhile, the file opens", w.state === 'open' && w.name === 'footer.parquet', { state: w.state, said: (await firstScreen(page)).slice(0, 200) });
     },
   },
 

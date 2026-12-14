@@ -99,7 +99,8 @@ pub enum Unopened {
     /// DuckDB couldn't read the file, the engine stopped, or the open was
     /// given up (`Cancelled`).
     Engine(seiza_duckdb::EngineError),
-    /// A URL's two ends say it isn't a Parquet file Tycho reads.
+    /// A URL's two ends say it isn't a Parquet file Tycho reads, or its
+    /// host didn't answer in the open's time (`crate::remote::Deadline`).
     Told(crate::remote::Refused),
     /// A URL's file is past the limit (`crate::limits`), in its words.
     TooLarge(String),

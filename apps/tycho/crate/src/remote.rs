@@ -650,8 +650,73 @@ fn shaped_as_address(text: &str) -> bool {
 // ---------- What is said ----------
 
 /// How long the page waits for a host's first answer before it gives the
-/// open up.
+/// open up, and the least an open from a URL's [`Deadline`] gives DuckDB's
+/// read after it.
 pub const WAIT_MS: u32 = 20_000;
+
+/// What a footer adds to the open's [`Deadline`]: 5 s a MB, its fetch on a
+/// slow link (a quarter of a MB a second, about 2 Mbps) and DuckDB's parse
+/// beside it (about a second a MB: the 44.9 MB test footer opened in 46 s
+/// on the local origin, `docs/DECISIONS.md`, "Scope", 2026-12-12, "The
+/// footer's ceiling is 128 MB…"). DuckDB fetches the footer in one
+/// request, so no count of bytes moves until it lands, and the time is
+/// the footer's length's: 30 s for 2 MB, 4 min for the test footer, 11 at
+/// the ceiling. Cancel gives an open up sooner.
+pub const FOOTER_BYTES_PER_MS: f64 = 200.0;
+
+/// An open from a URL's one deadline (the hardening audit of 2026-12-12)
+/// for DuckDB's read of its footer: from the probe's answer, [`WAIT_MS`]
+/// and the footer's time ([`FOOTER_BYTES_PER_MS`]), the clock stopped
+/// while the footer's ask waits on the visitor's press. Before the probe
+/// answers, its own wait bounds the host, in its words, and the time the
+/// registration queues behind DuckDB's worker is no host's. A host that
+/// answers the probe and then stalls on the footer's read holds DuckDB's
+/// worker in a synchronous request no cancel reaches, so past this the open
+/// is over and says so ([`Refused::Stalled`]), with "Restart DuckDB" its
+/// way on. Times are ms from `timeOrigin`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Deadline {
+    started: f64,
+    /// [`WAIT_MS`] and the footer's time.
+    allowed_ms: f64,
+    /// The ask's waits that ended.
+    paused_ms: f64,
+    /// The ask waiting now, since then.
+    paused_at: Option<f64>,
+}
+
+impl Deadline {
+    /// The probe answered at `at`, its tail giving the footer's `length`.
+    pub fn reading(at: f64, length: u64) -> Self {
+        Self {
+            started: at,
+            allowed_ms: f64::from(WAIT_MS) + length as f64 / FOOTER_BYTES_PER_MS,
+            paused_ms: 0.0,
+            paused_at: None,
+        }
+    }
+
+    /// The footer's ask waits on the visitor.
+    pub fn pause(&mut self, at: f64) {
+        self.paused_at.get_or_insert(at);
+    }
+
+    /// The visitor answered.
+    pub fn resume(&mut self, at: f64) {
+        if let Some(since) = self.paused_at.take() {
+            self.paused_ms += (at - since).max(0.0);
+        }
+    }
+
+    /// The ms left at `now`, none while the clock is stopped; at most 0
+    /// once it has passed.
+    pub fn left(&self, now: f64) -> Option<f64> {
+        if self.paused_at.is_some() {
+            return None;
+        }
+        Some(self.allowed_ms - (now - self.started - self.paused_ms))
+    }
+}
 
 /// A refusal, as the first screen's alert draws it: its heading and its
 /// line.
@@ -676,6 +741,17 @@ pub enum Refused {
     BadFooter,
     /// Its footer, of these bytes, is past [`FOOTER_CEILING`].
     FooterTooLarge(u64),
+    /// Its host answered the probe, then stopped answering while DuckDB
+    /// read the footer, past the open's [`Deadline`]: DuckDB's worker is
+    /// still held by the read, so the next open would wait behind it.
+    Stalled,
+}
+
+impl Refused {
+    /// Whether the way on is "Restart DuckDB": the worker is held.
+    pub fn restarts(self) -> bool {
+        self == Self::Stalled
+    }
 }
 
 /// What a remote file's first and last bytes (the engine's `RemoteFacts`)
@@ -823,6 +899,10 @@ pub fn refusal(why: Refused, host: &str, name: &str, phone: bool) -> Line {
         Refused::BadFooter => line(
             format!("{name} isn't a Parquet file Tycho can read"),
             "Its last bytes give its footer a length the file can't hold: it may be cut short or damaged. Check the address, then paste it again.".into(),
+        ),
+        Refused::Stalled => line(
+            format!("{host} stopped answering while Tycho read the file's footer"),
+            "DuckDB is still waiting on it: Restart DuckDB to open another file.".into(),
         ),
         Refused::FooterTooLarge(length) => line(
             format!("{name}'s footer is too large to read here"),
@@ -1196,6 +1276,15 @@ pub fn find_refusal(size: u64, host: &str) -> Option<String> {
 pub fn stopped_answering(host: &str, seconds: u32) -> String {
     format!(
         "{host} stopped answering. The rows already read stay; Tycho tries again in {seconds} s."
+    )
+}
+
+/// The notice once the tries in a row are spent
+/// (`crate::register_again::MOST_TRIES`): nothing tries again but "Try
+/// now".
+pub fn stopped_trying(host: &str) -> String {
+    format!(
+        "{host} still isn't answering. The rows already read stay; Tycho won't try again by itself."
     )
 }
 
