@@ -69,7 +69,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None open. M30, the export as one machine, closed 2026-12-13 (`docs/milestones.md`), and the hardening's items 2, 3, 5, 6, 7, 8, and 9 are done; next is item 10 ("Before the next milestone", below).
+None open. M30, the export as one machine, closed 2026-12-13 (`docs/milestones.md`), and the hardening's items 2, 3, 5 to 10 are done; next is item 11 ("Before the next milestone", below).
 
 ### Before the next milestone: hardening sessions
 
@@ -99,7 +99,7 @@ Found 2026-12-12 by an audit of the last milestones' code (the export, how a CSV
 
 9. **Small and separate:** done 2026-12-14 (`docs/DECISIONS.md`, "Scope", 2026-12-14, "A number a float would round is refused…").
 
-10. **What the dependencies are, checked** (found 2026-12-12, reading the plan). Nothing checks the crates or the packages for a known advisory, a source that isn't the registry, or a version that floats (`data/`'s install runs `--no-audit`), and a compromised dependency is the threat the connection policy ("Trust", `queue/trust.md`) guards a visitor against: the build should notice one first. Proposed: `cargo deny` (advisories, bans, sources) over the workspace's lock; `npm audit`, or an install from the lockfiles alone (`npm ci`), for the hosts, `data/`, and the Worker; and a check that every version is pinned (the workspace's `=` pins, each `package.json`'s exact versions). Where each runs is read when it opens: the advisories are fetched, so maybe `check` and not `lint`. **Its check:** each step failing on a planted advisory and a floating version.
+10. **What the dependencies are, checked:** done 2026-12-14 (the root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-14; the check, `shared-web/scripts/deps.ts`, in `lint` and `check`, its control `just tycho deps-control`). The observatory's and Kirkwood's Workers weren't checked on wrangler 4.173.1: each is with its next deploy (`just observatory worker-check` against production after it; `just kirkwood deploy` runs `deployed`).
 
 11. **Tests that find old faults sooner,** so the next audit is shorter (found 2026-12-12, reading the plan). The model tests run long on a schedule: the rows' machine's, and the ledger's and the export's once built (each header says how to run more seeds), where they run (a scheduled cloud session or the owner's machine) the owner's call. `cargo mutants` over the machines' modules (`rows.rs`, `recovery.rs`, `totals.rs`, `summary/readout.rs`, `table/ask.rs`, the ledger), by hand, each mutant that lives read as a gap in its tests. A lint against a fixed wait in `perf/` where a condition can be waited on, after reading the scripts' timers and waits (about 240), most of which poll a condition. **Its check:** a planted mutant the tests kill, and a planted fixed wait the lint refuses.
 

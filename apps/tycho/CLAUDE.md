@@ -92,17 +92,17 @@ One line each; each recipe's line is in its folder's `CLAUDE.md` (in brackets), 
 just tycho data | data-deps | drop-files | group-check | summary-check | read-check | export-check | figure-check   # the sample, data/'s native DuckDB, the test files, a grouping's counts, the selection's summary, how a CSV is read, an export, and a remote read's figures, on native DuckDB (data)
 just tycho extensions                                   # the DuckDB extensions the engine pins, into web/public/duckdb-ext/ (web)
 just tycho worker-check | deploy | pause | resume       # the Worker's checks, the deploy, production's pause switch (worker)
-just tycho smoke [url] | lockdown [url] | engine [url] | recovery [url] | heap [url] | view [url] | command [url] | table [url] | filter [url] | profile [url] | views [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | groupings [url] | pivots [url] | totals [url] | summary [url] | read-options [url] | export-routes [url] | remote-hosts [url] | remote-cost [url] | remote [url] | export [url] | read [url] | selection [url] | sorts [url] | builds [url] | interplay [url] | home-paths   # checks (perf; each feature's check in its rule, .claude/rules/tycho/)
+just tycho smoke [url] | lockdown [url] | engine [url] | recovery [url] | heap [url] | view [url] | command [url] | table [url] | filter [url] | profile [url] | views [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | groupings [url] | pivots [url] | totals [url] | summary [url] | read-options [url] | export-routes [url] | remote-hosts [url] | remote-cost [url] | remote [url] | export [url] | read [url] | selection [url] | sorts [url] | builds [url] | interplay [url] | home-paths | deps-control   # checks (perf; each feature's check in its rule, .claude/rules/tycho/)
 ```
 
 ```
-just setup              # npm install for every app host (run once)
+just setup              # npm ci for every app host, from the lockfile alone (run once)
 just tycho dev          # build wasm (debug) + Vite dev server with COOP/COEP (http://localhost:5173), the frame prerendered on each request
 just tycho build        # release wasm (+ wasm-opt), Vite build, report asset sizes and the page's weight before first paint (ungated)
 just tycho preview      # serve the release build (web/dist) with the same headers
 just tycho wasm [debug|release]   # cargo build + wasm-bindgen into web/pkg/ (+ wasm-opt for release)
-just tycho check        # lint + release build + no home-directory path in the shipped wasm + the wasm's size (brotli ≤ baseline +15% unless noted in perf/budget-notes.md)
-just tycho lint         # cargo fmt --check, clippy on wasm32 and native with -D warnings, tsc, and `check-terms` (fails on a milestone ID outside the history files), the page's rules (`web/scripts/page-rules.ts`), and each `CLAUDE.md`'s and rule's word count (a report, never a failure)
+just tycho check        # lint + release build + the dependencies' advisories (fetched) + no home-directory path in the shipped wasm + the wasm's size (brotli ≤ baseline +15% unless noted in perf/budget-notes.md)
+just tycho lint         # the dependencies pinned (offline), cargo fmt --check, clippy on wasm32 and native with -D warnings, tsc, and `check-terms` (fails on a milestone ID outside the history files), the page's rules (`web/scripts/page-rules.ts`), and each `CLAUDE.md`'s and rule's word count (a report, never a failure)
 ```
 
 The perf panel ("Observation panel": load waterfall, frame interval and work per frame, memory, bytes read, rows/s, cache hits, pages) is on with `?perf` in the URL; toggle it with Cmd/Ctrl+Shift+P, anywhere on the page. (Firefox on macOS keeps Cmd+Shift+P for a private window; use Ctrl+Shift+P or `?perf` there.)

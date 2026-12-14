@@ -73,7 +73,7 @@ just kirkwood worker                  # that build behind the Worker under `wran
 just kirkwood deploy | deployed       # deploy to kirkwood.seiza.io and check it; the check alone (worker)
 just kirkwood test                    # native tests, the real files' among them (crate), then the Worker's (worker)
 just kirkwood see [flags]             # what the release build shows, in headless Chromium; run `build` first (checks)
-just kirkwood lint     # check-terms, fmt, clippy (wasm32 and native), tsc (the host, the checks, the data's scripts, the Worker)
+just kirkwood lint     # the dependencies pinned (offline), check-terms, fmt, clippy (wasm32 and native), tsc (the host, the checks, the data's scripts, the Worker)
 just kirkwood gaia [--check]          # the Gaia sample, then the sky from it (data)
 node apps/kirkwood/data/<script>.ts   # fetch, prep, places (data; every command in docs/data.md)
 ```

@@ -8,6 +8,6 @@ mod tall-table 'components/tall-table/justfile'
 default:
     @just --list --list-submodules
 
-# Install JS dependencies for every app host.
+# Install JS dependencies for every app host, from the lockfile alone.
 setup:
-    npm install
+    npm ci

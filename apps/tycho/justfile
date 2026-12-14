@@ -121,9 +121,11 @@ export-check: data-deps
 figure-check *args: data-deps
     cd {{root}} && node {{app_dir}}/data/figure-check.ts {{args}}
 
-# Install drop-files' dependencies (native DuckDB, tens of MB).
+# Install drop-files' dependencies (native DuckDB, tens of MB) from data/'s
+# lockfile alone (`npm ci`), again only when the lockfile changed since the
+# last install. Its advisories are read in `check`.
 data-deps:
-    npm install --prefix {{app_dir}}/data --no-audit --no-fund --silent
+    @cd {{app_dir}}/data && if ! cmp -s package-lock.json node_modules/.seiza-installed-lock; then npm ci --no-audit --no-fund --silent && cp package-lock.json node_modules/.seiza-installed-lock; fi
 
 # The Worker's checks: its unit tests (fakes of the build and the bucket),
 # then against `wrangler dev` on the release build (`just tycho build`
@@ -134,12 +136,15 @@ worker-check:
     node --test {{app_dir}}/worker/test/index.test.ts
     node {{worker_scripts}}/check.ts
 
-# Lint, release build, then: no home-directory path in the shipped wasm (the
+# Lint, release build, then: the dependencies' advisories (cargo deny's
+# RustSec and npm audit over every lockfile; fetched, so here and not in
+# lint: shared-web/scripts/deps.ts), no home-directory path in the shipped wasm (the
 # root release profile's trim-paths), and the wasm's size gate: fails if the
 # app wasm (brotli) grows more than 15% over perf/baseline.json without a row
 # in perf/budget-notes.md (perf/size.ts). Tycho times nothing here: its
 # measurements are retired (docs/DECISIONS.md, "Perf tooling and budgets").
 check: lint build
+    node {{root}}/shared-web/scripts/deps.ts advisories
     node {{root}}/shared-web/perf/home-paths.ts {{web}}/dist/assets/tycho_bg-*.wasm
     node {{app_dir}}/perf/size.ts
 
@@ -148,8 +153,18 @@ check: lint build
 home-paths: build
     node {{root}}/shared-web/perf/home-paths.ts {{web}}/dist/assets/tycho_bg-*.wasm --control tycho
 
-# fmt, clippy (wasm target and native host; Tycho, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the DuckDB engine's lanes' tests, the page's address module's tests, plus no milestone references outside the history files (check-terms), the page's rules (web/scripts/page-rules.ts), and each CLAUDE.md's and rule's word count, a report that never fails.
+# The dependencies' check's control: a floating version, a foreign source, a
+# lockfile out of step, a `*` crate, a crate missing from Cargo.lock, and an
+# advisory in each ecosystem, each planted in a temp directory (listed at the
+# end) and each caught, or it fails. Fetches.
+deps-control:
+    node {{root}}/shared-web/scripts/deps.ts --control
+
+# The dependencies pinned (offline: every package.json exact, every lockfile
+# from the registry and in step, cargo deny's bans and sources over
+# Cargo.lock: shared-web/scripts/deps.ts), fmt, clippy (wasm target and native host; Tycho, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the DuckDB engine's lanes' tests, the page's address module's tests, plus no milestone references outside the history files (check-terms), the page's rules (web/scripts/page-rules.ts), and each CLAUDE.md's and rule's word count, a report that never fails.
 lint:
+    node {{root}}/shared-web/scripts/deps.ts pins
     cd {{root}} && node shared-web/scripts/check-terms.ts
     node {{web}}/scripts/page-rules.ts
     cd {{root}} && node shared-web/scripts/word-counts.ts CLAUDE.md apps/tycho .claude/rules/tycho

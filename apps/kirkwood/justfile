@@ -31,13 +31,16 @@ preview:
 worker *args:
     node {{app_dir}}/worker/scripts/dev.ts {{args}}
 
-# Deploy to Cloudflare: release build, then the bucket's objects whose file
-# changed, `wrangler deploy`, and the checks against production
+# Deploy to Cloudflare: release build, the dependencies' advisories (cargo
+# deny's RustSec and npm audit over every lockfile; fetched:
+# shared-web/scripts/deps.ts; a showcase has no check, so nothing ships past
+# one here), then the bucket's objects whose file changed, `wrangler deploy`, and the checks against production
 # (worker/scripts/deploy.ts). Needs `wrangler login`, the bucket, made once
 # (the script's header), and the zone's rules for the hostname. Flags:
 # --dry-run, --skip-check, --prune (deletes earlier files' objects, after the
 # check).
 deploy *args: build
+    node {{root}}/shared-web/scripts/deps.ts advisories
     node {{app_dir}}/worker/scripts/deploy.ts {{args}}
 
 # Production: pause the three files. Each answers 503 and nothing reads R2;
@@ -113,10 +116,12 @@ test:
 see *args:
     node {{app_dir}}/checks/see.ts {{args}}
 
-# check-terms, fmt, clippy (wasm target and native), TypeScript (the host,
+# The dependencies pinned (offline: shared-web/scripts/deps.ts), check-terms,
+# fmt, clippy (wasm target and native), TypeScript (the host,
 # the checks, the data's scripts, the Worker, its scripts and tests), and
 # each CLAUDE.md's word count, a report that never fails.
 lint:
+    node {{root}}/shared-web/scripts/deps.ts pins
     cd {{root}} && node shared-web/scripts/check-terms.ts
     cd {{root}} && node shared-web/scripts/word-counts.ts CLAUDE.md apps/kirkwood
     cargo fmt --all --check

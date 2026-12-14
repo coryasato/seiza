@@ -43,7 +43,7 @@ From the repo root.
 ```
 just kirkwood worker [--paused]   # the release build behind the Worker, at http://127.0.0.1:8788/ (--paused: with the pause on); run `build` first
 just kirkwood pause | resume      # production: the three files a 503, or served again (this Worker's DATA_PAUSED); needs `wrangler login`
-just kirkwood deploy [--dry-run] [--skip-check] [--prune]   # release build, the bucket, `wrangler deploy`, the check; needs `wrangler login`
+just kirkwood deploy [--dry-run] [--skip-check] [--prune]   # release build, the dependencies' advisories (fetched), the bucket, `wrangler deploy`, the check; needs `wrangler login`
 just kirkwood deployed [--whole]  # the check alone, against the build in web/dist (the one deployed)
 just kirkwood see --only paused   # the page with the data paused, behind the local Worker (--url: production's, while paused)
 just kirkwood see --worker    # the checks against that, not `vite preview` (checks/CLAUDE.md)

@@ -1,0 +1,30 @@
+# cargo deny over the workspace's lock: what the dependencies are, checked
+# (shared-web/scripts/deps.ts runs it; docs/DECISIONS.md, "Toolchain and build").
+# `bans` and `sources` read the lock alone, offline, in each app's lint;
+# `advisories` fetches RustSec's database, in each app's check.
+
+[graph]
+all-features = true
+
+[advisories]
+# Every vulnerability fails (cargo-deny's default). An advisory that can't be
+# fixed yet is ignored here by its ID, with why and the date it was read:
+#   { id = "RUSTSEC-YYYY-NNNN", reason = "…, read YYYY-MM-DD" },
+ignore = []
+# A yanked crate warns: yanking isn't an advisory, and the gpui family's lock
+# holds some (the toolchain rule says how that lock is bumped).
+yanked = "warn"
+
+[bans]
+# The gpui family brings many versions of a crate; the lock pins them all.
+multiple-versions = "allow"
+# A `*` requirement fails, but for the workspace's own path dependencies.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# crates.io only: a git dependency or another registry fails.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

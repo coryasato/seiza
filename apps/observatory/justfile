@@ -232,8 +232,10 @@ builds:
 # hidden page), its contract and first screen, and its parity with the
 # tall table's input, tooltip, and focus. Then the page's build: its
 # first paint and first-paint JS against the baseline, and how it hosts
-# the contenders.
+# the contenders. First, the dependencies' advisories (cargo deny's RustSec
+# and npm audit over every lockfile; fetched: shared-web/scripts/deps.ts).
 check: lint builds script-fonts && fixtures
+    node {{root}}/shared-web/scripts/deps.ts advisories
     node {{app_dir}}/perf/sizes.ts --check
     levels=$(node {{app_dir}}/contenders/built.ts tanstack) && for level in $levels; do node {{app_dir}}/perf/tanstack-sizes.ts --level $level --check || exit 1; done
     levels=$(node {{app_dir}}/contenders/built.ts gpui) && for level in $levels; do node {{app_dir}}/perf/cold.ts --level $level --check || exit 1; done
@@ -534,8 +536,10 @@ data-read *args:
 report *args:
     cd {{root}} && node shared-web/scripts/report.ts apps/observatory {{args}}
 
-# No milestone references outside the history files (check-terms), the
-# generated numbers in the docs, fmt and clippy for the GPUI contender and for
+# The dependencies pinned (offline: every package.json exact, every lockfile
+# from the registry and in step, cargo deny's bans and sources:
+# shared-web/scripts/deps.ts), no milestone references outside the history
+# files (check-terms), the generated numbers in the docs, fmt and clippy for the GPUI contender and for
 # `seiza` without `panel`, as the contender builds it (wasm32 and native, with
 # -D warnings), the site's surface grays against the contenders' theme.css
 # (web/scripts/grays.ts), and TypeScript (site/ui, the page, the
@@ -543,6 +547,7 @@ report *args:
 # scripts, perf/, and data/ once its recipe installed its deps), and each
 # CLAUDE.md's and its rule's word count, a report that never fails.
 lint:
+    node {{root}}/shared-web/scripts/deps.ts pins
     cd {{root}} && node shared-web/scripts/check-terms.ts
     cd {{root}} && node shared-web/scripts/word-counts.ts CLAUDE.md apps/observatory .claude/rules/comparison-protocol.md
     cd {{root}} && node shared-web/scripts/report.ts apps/observatory --check
