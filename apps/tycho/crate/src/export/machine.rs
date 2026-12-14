@@ -975,6 +975,13 @@ pub struct Kept {
     said: Said,
 }
 
+impl Kept {
+    /// What its entry says, its copy kept.
+    pub fn said(&self) -> &Said {
+        &self.said
+    }
+}
+
 /// Every export, under its id, and what spans them.
 #[derive(Debug, Default)]
 pub struct Exports {

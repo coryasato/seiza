@@ -116,6 +116,10 @@
 //   press held to its figure; an export once the sort's copy is in, nothing
 //   asked or read; a sorted, filtered view's profile and question asking by
 //   what they read (the file, not the copy).
+// - `held`: on x27, `e > 0.95`'s pages held for the ask in the table's
+//   place: Share's Parquet item says its size from the footer, nothing
+//   read; an export as CSV asks as its task is, and its press measures it
+//   at its turn (its first rows read under the same ask), then saves it.
 // - `pivot`: on x27, the group editor's Pivot field past the line: its
 //   values unread, in its words; Pivot's task asks.
 // - `question`: on x27, a question held, then the view switched and its
@@ -638,7 +642,7 @@ const fileOr = (file: string) => {
 };
 
 /** The task list as the workbench publishes it (`task::TaskFacts`). */
-type Task = { id: number; kind: string; view: number; running: boolean; asks: string | null };
+type Task = { id: number; kind: string; view: number; running: boolean; asks: string | null; reads?: string };
 const tasksOf = (page: Page) => page.evaluate(() => ((globalThis as unknown as CheckGlobal).__tychoViews?.tasks ?? []) as Task[]);
 const currentView = (page: Page) => page.evaluate(() => ((globalThis as unknown as CheckGlobal).__tychoViews as unknown as { current?: number } | undefined)?.current ?? null);
 
@@ -1666,6 +1670,47 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.waitForTimeout(1500);
       say('…and a question of it asks in the notice, nothing read', (await page.locator('[data-fetch]').count()) === 1 && bytesAsked() - from < 1e6, { question, fetched: bytesAsked() - from });
       await page.locator('[data-notice] button[aria-label=Dismiss]').click();
+      await bound.settled(page);
+    },
+  },
+
+  held: {
+    async run({ page, say }) {
+      fileOr('x27.parquet');
+      await turnOn(page);
+      await go(page, BENCH);
+      const bound = new Bound(say);
+      await openRemote(page, 'x27.parquet');
+      await bound.settled(page);
+      // A view whose pages are held for the ask in the table's place.
+      await allowFilter(page, bound, 'filter e > 0.95', 'e');
+      const held = await until('the ask in the table', () => rowsAskText(page), (t) => !!t, 60_000).catch(() => null);
+      await bound.settled(page);
+      bound.begin("Share's items, pages held", null);
+      const from = bytesAsked();
+      await page.click('[data-share-open]');
+      await page.waitForSelector('#share [data-share=parquet]', { timeout: 15_000 });
+      const parquet = await until("the Parquet item's size", () => text(page, '#share [data-share=parquet] [data-share-line]'), (t) => /about [\d.]+ (kB|MB|GB)/.test(t ?? ''), 30_000).catch(() => text(page, '#share [data-share=parquet] [data-share-line]'));
+      const csv = await text(page, '#share [data-share=csv] [data-share-line]');
+      await page.keyboard.press('Escape');
+      say("pages held: the Parquet item's size from the footer, nothing read", !!held && /about [\d.]+ (kB|MB|GB)/.test(parquet ?? '') && bytesAsked() - from < 1e6, { held, parquet, csv, fetched: bytesAsked() - from });
+      await bound.settled(page);
+      // Its CSV: asked as its task is, its first rows' read counted, then
+      // measured at its turn and written.
+      bound.begin('an export as CSV, asked', null);
+      const before = bytesAsked();
+      await command(page, 'export csv');
+      const asked = await until("the export's ask", () => notice(page), (t) => !!t?.startsWith('This export reads'), 15_000).catch(() => notice(page));
+      await page.waitForTimeout(1500);
+      say('its CSV export asks, nothing read', !!asked?.startsWith('This export reads') && bytesAsked() - before < 1e6, { asked, fetched: bytesAsked() - before });
+      bound.begin('the export, pressed', figure(await text(page, '[data-fetch]')));
+      const lines: string[] = [];
+      const watching = setInterval(() => void tasksOf(page).then((t) => t.forEach((x) => x.kind === 'export' && x.reads && !lines.includes(x.reads) && lines.push(x.reads))).catch(() => {}), 50);
+      const download = page.waitForEvent('download', { timeout: 5 * TIMEOUT });
+      await pressWhenPressable(page, '[data-fetch]');
+      const file = await download.catch(() => null);
+      clearInterval(watching);
+      say('…measured at its turn under its ask, then saved', !!file && /\.csv$/.test(file.suggestedFilename()) && lines.some((l) => /^Measuring its size first/.test(l)), { file: file?.suggestedFilename(), lines });
       await bound.settled(page);
     },
   },

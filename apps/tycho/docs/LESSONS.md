@@ -1518,3 +1518,24 @@ Results: no results note (Tycho records no measurements); the evidence is C1's a
 - **A figure that can land in parts needs its key to say what it was read from.** Once a remote view's Parquet figure came from the footer before any page, its estimates landed with the CSV's unknown, and the key, the same when pages came in, said they were known: the CSV figure would never have been read. The key now carries whether the table held rows to sample, so pages arriving make it a new key.
 
 Results: no results note (Tycho records no measurements); the evidence is D1's in `PLAN.md`.
+
+## M30 part E: the page's half and the checks through the page (2026-12-13)
+
+- **A size read late still lands before the export's turn.** The check first held the estimate's read back four seconds to make the export measure at its turn, and it never did: the admission's own query waits behind the estimate in the background lane, so the estimate is always in by then. The measuring step is reached through the page only when the estimate fails, and the check now does that.
+- **In the check, the save dialog is a promise the page can act around; in a browser it's modal.** A view closed while the dialog was stubbed open looked unanswered until the stub returned. The machine answers when the dialog does, as A1 wrote it, and the check now releases the dialog before it reads the answer.
+- **The code review found two ends a held question loses, both outside the machine.** "Save again" failing marked its entry for good, even after a press that worked; and a correction held by "Read the whole file" lost the stopped read's notice when a drop was held in its place. Each is the workbench keeping something a question gave up, so each check fails without its fix (the entry's words back after a press that works; the notice and its button back after the drop's question is kept).
+
+Results: no results note (Tycho records no measurements); the evidence is E1's in `docs/milestones.md`, M30.
+
+## M30 part F: the docs and the close (2026-12-13)
+
+- **The rules named the old holders by their function names,** `Written`, `export_forgotten`, `cancel_held_of`, which Part C took out or emptied. The rule that loads on a module's paths still read as before, so the next session in `exporting.rs` would have looked for code that's gone. A machine that replaces several holders changes every rule that named them, not just its own.
+
+Results: no results note (Tycho records no measurements).
+
+## M30: the export as one machine (closed 2026-12-13)
+
+- **The machine found its own gaps through the model, and the page found the holder's.** The model test caught two transitions the cases had missed (a release failing as DuckDB went down, a throw while waiting), and the checks through the page and the review caught the places the workbench still kept something of its own: the queue starting a task within the call that queued it, a question's notice, a "Save again" entry. Each kind of check found what the others couldn't.
+- **The six places an export lived became one machine and a short list of what it can't hold.** What's left in the workbench (`Run`, `File`, a carried notice) is what a pure type can't touch: the browser's handles, DuckDB's request, the bytes read out.
+
+Results: no results note (Tycho records no measurements); each part's evidence is in `docs/milestones.md`, M30.

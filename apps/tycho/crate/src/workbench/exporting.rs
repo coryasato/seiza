@@ -91,6 +91,10 @@ pub(super) struct Exports {
     /// `undo` that closes its view, a file dropped on the page), held
     /// until it's answered.
     held: Option<Held>,
+    /// The stopped read's notice a held correction cleared ("Read the
+    /// whole file"), carried while a later step held in its place asks:
+    /// given back when that one ends without its step taken.
+    carried: Option<super::Notice>,
     /// What the notice said of the exports DuckDB's last stop failed,
     /// said again with the recovery's notice, which replaces it.
     stopped: Option<String>,
@@ -482,7 +486,11 @@ impl Workbench {
                 self.exports.stopped = Some(text.clone());
                 self.notice_export_text(text, true);
             }
-            Effect::Writing(on) => page::writing(on),
+            Effect::Writing(on) => {
+                if let Err(why) = page::writing(on) {
+                    self.export_event(id, Event::Threw(why), cx);
+                }
+            }
             Effect::EndTurn => {
                 if let Some(task) = self.exports.runs.get(&id).and_then(|run| run.task) {
                     self.exports.turn_ended |= self.task_gone(task);
@@ -909,7 +917,7 @@ impl Workbench {
             Save::Picked(stored) | Save::Download(stored) => stored,
             Save::Bytes => {
                 let saved = match run.bytes.take() {
-                    Some(bytes) => Ok(page::save_bytes(&bytes, &save_as, mark)),
+                    Some(bytes) => page::save_bytes(&bytes, &save_as, mark),
                     None => Err("its bytes are gone".to_owned()),
                 };
                 return self.export_event(id, Event::Saved(saved), cx);
@@ -1164,19 +1172,49 @@ impl Workbench {
     }
 
     /// The log's "Save again" on entry `entry`: its kept copy downloaded
-    /// once more.
-    pub(crate) fn export_save_again(&mut self, entry: u32) {
-        if let Some(kept) = self.exports.machines.kept()
-            && kept.entry == entry
-            && let Some(File::Made {
-                name,
-                save_as,
-                mark,
-                ..
-            }) = self.exports.files.get(&kept.stored)
-        {
-            page::save_again(name, save_as, *mark);
-        }
+    /// once more; a failure said in its entry, the copy still kept.
+    pub(crate) fn export_save_again(&mut self, entry: u32, cx: &mut Context<Self>) {
+        let Some(kept) = self
+            .exports
+            .machines
+            .kept()
+            .filter(|kept| kept.entry == entry)
+        else {
+            return;
+        };
+        let Some(File::Made {
+            name,
+            save_as,
+            mark,
+            ..
+        }) = self.exports.files.get(&kept.stored)
+        else {
+            return;
+        };
+        let saving = page::save_again(name, save_as, *mark);
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            let _ = this.update(cx, |this, cx| {
+                // Its entry's words as they stand, if its copy is still the
+                // one kept; a press that works takes back an earlier
+                // failure's.
+                let Some(kept) = this
+                    .exports
+                    .machines
+                    .kept()
+                    .filter(|kept| kept.entry == entry)
+                else {
+                    return;
+                };
+                let reply = match saved {
+                    Ok(()) => Reply::Answer(kept.said().words()),
+                    Err(why) => Reply::Error(export::save_again_failed(kept.said(), &why)),
+                };
+                this.log.settle(entry, reply);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Reads the storage's room from the page, then the facts again.
@@ -1543,9 +1581,15 @@ impl Workbench {
     /// every export it would stop ended first, goes ahead. Another held
     /// step goes with nothing said, its press the visitor's to make again.
     fn held_dropped(&mut self, held: Held, why: Dropped, cx: &mut Context<Self>) {
-        let Held::Read { asked } = held else {
+        let carried = self.exports.carried.take();
+        let Held::Read { mut asked } = held else {
+            if why != Dropped::FileClosed && self.notice.is_none() {
+                self.notice = carried;
+            }
+            cx.notify();
             return;
         };
+        asked.replaced = asked.replaced.or(carried);
         if why == Dropped::Ended {
             let (window, this) = (self.window, cx.entity().downgrade());
             cx.defer(move |cx| {
@@ -1569,10 +1613,17 @@ impl Workbench {
     }
 
     /// Holds `held` until the question is answered, asked in the notice.
+    /// A correction held earlier gives up its question, its stopped read's
+    /// notice carried for the step held now.
     pub(super) fn hold_for_export(&mut self, held: Held, cx: &mut Context<Self>) {
-        if let Some(earlier) = self.exports.held.take() {
+        let mut carried = self.exports.carried.take();
+        if let Some(mut earlier) = self.exports.held.take() {
+            if let Held::Read { asked } = &mut earlier {
+                carried = asked.replaced.take().or(carried);
+            }
             self.held_dropped(earlier, Dropped::Unanswered, cx);
         }
+        self.exports.carried = carried;
         self.exports.held = Some(held);
         self.notice = Some(super::Notice::new(
             STOP_IT.into(),
@@ -1596,6 +1647,8 @@ impl Workbench {
         self.notice
             .take_if(|notice| notice.about == super::About::StopExport);
         if stop {
+            // A notice carried for it stays with the file it was said of.
+            let carried = self.exports.carried.take();
             match held {
                 // Its view's exports stop; the step is taken only if it's
                 // still `undo`'s in the view shown.
@@ -1607,6 +1660,9 @@ impl Workbench {
                     );
                     if undoes {
                         self.undo(window, cx);
+                    }
+                    if self.notice.is_none() {
+                        self.notice = carried;
                     }
                 }
                 Held::Open {
@@ -1622,7 +1678,8 @@ impl Workbench {
                     self.stop_exports_of(None, cx);
                     self.open_address(address, from, at, false, window, cx);
                 }
-                Held::Read { asked } => {
+                Held::Read { mut asked } => {
+                    asked.replaced = asked.replaced.or(carried);
                     self.stop_exports_of(None, cx);
                     self.read_file_again(*asked, window, cx);
                 }
@@ -1696,15 +1753,22 @@ mod page {
         crate::frame::with_sink(call)
     }
 
-    async fn settle(promise: Option<js_sys::Promise>) -> Result<JsValue, String> {
-        let promise = promise.ok_or_else(|| "the page isn't ready".to_owned())?;
-        JsFuture::from(promise).await.map_err(|error| {
-            error
-                .dyn_ref::<js_sys::Error>()
-                .map(|error| String::from(error.message()))
-                .or_else(|| error.as_string())
-                .unwrap_or_else(|| "the browser refused it".into())
-        })
+    /// Why a page call threw, or its promise was rejected, in its words.
+    fn why(error: JsValue) -> String {
+        error
+            .dyn_ref::<js_sys::Error>()
+            .map(|error| String::from(error.message()))
+            .or_else(|| error.as_string())
+            .unwrap_or_else(|| "the browser refused it".into())
+    }
+
+    /// A page call's answer: a throw before it returned and a rejection
+    /// alike are its failure.
+    async fn settle(promise: Option<Result<js_sys::Promise, JsValue>>) -> Result<JsValue, String> {
+        let promise = promise
+            .ok_or_else(|| "the page isn't ready".to_owned())?
+            .map_err(why)?;
+        JsFuture::from(promise).await.map_err(why)
     }
 
     /// The storage's room; none where the browser gives none.
@@ -1729,7 +1793,7 @@ mod page {
     }
 
     pub(super) fn pickable() -> bool {
-        sink(|frame| frame.export_pickable()).unwrap_or(false)
+        sink(|frame| frame.export_pickable().unwrap_or(false)).unwrap_or(false)
     }
 
     /// What the save dialog answered.
@@ -1791,21 +1855,43 @@ mod page {
         Ok(saved.as_f64().unwrap_or(0.0) as u64)
     }
 
-    pub(super) fn save_bytes(bytes: &js_sys::Uint8Array, save_as: &str, mark: bool) -> u64 {
-        sink(|frame| frame.export_save_bytes(bytes, save_as, mark)).unwrap_or(0.0) as u64
+    /// The bytes downloaded: their size as saved, or why the page threw.
+    pub(super) fn save_bytes(
+        bytes: &js_sys::Uint8Array,
+        save_as: &str,
+        mark: bool,
+    ) -> Result<u64, String> {
+        let saved = sink(|frame| frame.export_save_bytes(bytes, save_as, mark))
+            .ok_or_else(|| "the page isn't ready".to_owned())?;
+        Ok(saved.map_err(why)? as u64)
     }
 
-    pub(super) fn save_again(stored: &str, save_as: &str, mark: bool) {
-        sink(|frame| drop(frame.export_save_again(stored, save_as, mark)));
+    /// "Save again": `Ok` once the page has started its download.
+    pub(super) fn save_again(
+        stored: &str,
+        save_as: &str,
+        mark: bool,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let promise = sink(|frame| frame.export_save_again(stored, save_as, mark));
+        async move {
+            match settle(promise).await?.as_bool() {
+                Some(true) => Ok(()),
+                _ => Err("its copy is gone".into()),
+            }
+        }
     }
 
     /// Removes stored file `stored` and lets its lock go; nothing waits
     /// for it.
     pub(super) fn remove(stored: &str) {
+        // It catches its own failures; a throw leaves nothing more to do.
         sink(|frame| drop(frame.export_remove(stored)));
     }
 
-    pub(super) fn writing(on: bool) {
-        sink(|frame| frame.export_writing(on));
+    /// The prompt on leaving, on or off: why not where the page threw.
+    pub(super) fn writing(on: bool) -> Result<(), String> {
+        sink(|frame| frame.export_writing(on))
+            .unwrap_or(Ok(()))
+            .map_err(why)
     }
 }

@@ -878,6 +878,16 @@ pub const COPY_KEPT: &str =
 /// What a kept copy's entry says once it's removed.
 pub const COPY_GONE: &str = "The copy for Save again is no longer kept.";
 
+/// What a kept copy's entry says once "Save again" failed: its own words,
+/// then why (the copy stays kept, so it can be pressed again).
+pub fn save_again_failed(said: &Said, why: &str) -> String {
+    format!(
+        "{}. Couldn't save it again: {}.",
+        said.words(),
+        why.trim_end_matches('.')
+    )
+}
+
 impl Said {
     /// The entry's reply.
     pub fn words(&self) -> String {

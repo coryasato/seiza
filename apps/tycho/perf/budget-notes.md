@@ -4,3 +4,4 @@
 
 | Date | Accepted wasm brotli (KiB) | Change | Why it's worth it |
 |---|---|---|---|
+| 2026-12-13 | 3296 | The export as one machine (`crate/src/export/machine.rs`), carried out by the workbench, its new reads, and its page half's calls caught: 3,295.1 KiB brotli, +16.3 over the last check's 3,278.8 | Every way an export ends is settled once, in one tested type: no task on a stopped engine, no file left under a stop, a save past DuckDB left alone |

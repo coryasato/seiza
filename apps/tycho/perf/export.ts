@@ -12,16 +12,19 @@
 // press or a check must set: the save dialog (`showSaveFilePicker`: absent
 // for the download's path, a file of the origin's private file system under
 // `picked/`, or a cancel), the clipboard's `writeText` (kept, or refused),
-// the storage's `estimate` (a quota given), and its `getDirectory` (refused,
-// as a private window of Firefox or Safari refuses it).
+// the storage's `estimate` (a quota given), its `getDirectory` (refused,
+// as a private window of Firefox or Safari refuses it), a picked file's
+// writes (slowed, or failing part way), `URL.createObjectURL` (refused),
+// and `?bench`'s bridge: the size estimates' reads failed, a `COPY`'s
+// answer held back, a CSV's chunks slowed.
 //
 // shapes (the sample, GCAT):
 //  1. Share's items: each format's rows and "about" a size, CSV's "A
 //     spreadsheet opens it"; "Copy as SQL" puts one SELECT on the clipboard,
 //     its line and the live region "Copied the view as SQL".
 //  2. CSV from Share, downloaded: the mark first, then byte for byte what
-//     native DuckDB writes of the copied SQL; the log's entry "Saved … to
-//     Downloads · …" with "Save again", the live region saying it; "Save
+//     native DuckDB writes of the copied SQL; the log's entry "Sent … to
+//     your downloads · …" with "Save again", the live region saying it; "Save
 //     again" downloads it again, alike.
 //  3. `export parquet` typed: the bar's preview ("Saves … · 71,431 rows ·
 //     about …"), Enter, downloaded: the copied SQL's rows in order, its
@@ -74,16 +77,40 @@
 //     bar; ×3's refused over 100 MB, its item and panel saying so.
 // phone (390×760, touch): Share the top bar's icon, its menu a sheet; an
 //     export from it saved.
+// ends (the sample; its machine's ends): a download's entry and notice
+//     "Sent … to your downloads"; a canceled dialog answering its command
+//     and keeping the last export's notice; "Save again" failing said in
+//     its entry, the copy kept; a picked file's write failing part way
+//     (failed, its stored file and lock let go, no prompt); the menu's
+//     estimate failed, measured at its turn on the storage route (Export
+//     11's line and entry), and its measuring read failing too (Export
+//     12's words); a view closed while its dialog is open, answered when
+//     the dialog answers.
+// stops (×3): DuckDB stopped under an export with a second behind it (both
+//     failed, the second never started); a save to the picked file, its
+//     writes slowed: its row with no Stop (Export 10), its view's close
+//     asking nothing, DuckDB stopped under it, the file saved whole.
+// correct (`data/fixtures/asteroids.csv`, each `COPY`'s answer held back so
+//     the export still writes): a correction under two exports asking
+//     first, "Stop it" stopping both and reading the file again; kept, the
+//     export going on ("Not read again: the export goes on."); its export
+//     ending on its own, the correction run; another question meeting it
+//     ("its question went unanswered"); "Read the whole file" after a
+//     stopped read, kept, its notice and button back.
+// nostore also: the menu's estimate failed, measured first (its line), the
+//     download throwing (`URL.createObjectURL` refused) failing it, and ×3
+//     measured at its turn and refused past the cap.
 // Every scenario: no request leaves the origin, no console error, and at
 // its end nothing held (the storage's `tycho-export/` and DuckDB's
 // `tycho/export*` names) but a kept copy.
 //
-// Needs `data/gcat.parquet` (`just tycho data`) and, for `long` and
-// `nostore`, `data/drop/asteroids-x3.parquet` (`just tycho drop-files
-// x3.parquet`); `data/`'s native DuckDB (`just tycho data-deps`). Against
+// Needs `data/gcat.parquet` (`just tycho data`) and, for `long`, `nostore`,
+// and `stops`, `data/drop/asteroids-x3.parquet` (`just tycho drop-files
+// x3.parquet`), for `correct` the CSV fixture (`just tycho drop-files
+// fixtures/asteroids.csv`); `data/`'s native DuckDB (`just tycho data-deps`). Against
 // the dev server by default (`just tycho dev`); pass the preview's URL for
 // the release build.
-// Usage: node apps/tycho/perf/export.ts [url] [--only shapes,odd,long,nostore,phone] [--browsers chromium,firefox,webkit]
+// Usage: node apps/tycho/perf/export.ts [url] [--only shapes,odd,long,nostore,phone,ends,stops,correct] [--browsers chromium,firefox,webkit]
 
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -108,7 +135,7 @@ const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1]!.split(',') : null;
 };
-const SCENARIOS = flag('--only') ?? ['shapes', 'odd', 'long', 'nostore', 'phone'];
+const SCENARIOS = flag('--only') ?? ['shapes', 'odd', 'long', 'nostore', 'phone', 'ends', 'stops', 'correct'];
 const BROWSERS = flag('--browsers') ?? ['chromium', 'firefox', 'webkit'];
 const TIMEOUT = 60_000;
 const STEP = 15_000;
@@ -117,6 +144,7 @@ const MOD = 'ControlOrMeta';
 const DATA = join(import.meta.dirname, '../data');
 const GCAT = join(DATA, 'gcat.parquet');
 const X3 = join(DATA, 'drop/asteroids-x3.parquet');
+const FIXTURE = join(DATA, 'fixtures/asteroids.csv');
 const MARK = [0xef, 0xbb, 0xbf];
 /** What a refused copy's line says (`share.tsx`). */
 const CLIP_REFUSED = 'The browser refused the clipboard. The SQL is in the log.';
@@ -148,12 +176,29 @@ interface Listed {
 }
 type G = {
   __tychoBridge?: unknown;
-  __tychoView?: { source: { name: string; kind: string }; columns: { name: string; hidden?: boolean }[] } | null;
+  __tychoView?: { source: { name: string; kind: string }; columns: { name: string; type?: string; hidden?: boolean }[] } | null;
   __tychoViews?: { views: Listed[]; tasks: Task[] };
-  __tychoWorkbench?: { state?: string; ingest?: string | null };
+  __tychoWorkbench?: { state?: string; ingest?: string | null; recovery?: string };
   __tychoTableLayout?: { left: number; top: number; rowHeight: number; columns: { name: string; x: number; width: number; icon?: { x: number; width: number } | null }[] };
   __tychoStopEngine?: () => void;
-  __xPicker?: 'absent' | 'file' | 'cancel';
+  __xPicker?: 'absent' | 'file' | 'cancel' | 'hold';
+  /** Answers a held dialog (`__xPicker` 'hold'), with the place picked. */
+  __xPickRelease?: () => void;
+  /** A picked file's writes: each chunk waits this many ms first. */
+  __xWriteSlow?: number;
+  /** A picked file's writes fail past this many bytes. */
+  __xWriteFailAt?: number | null;
+  /** `URL.createObjectURL` throws: a download can't be made. */
+  __xBlobThrow?: boolean;
+  /** The size estimates' reads failed (`__xEstimateFails` times, then
+   *  answered). */
+  __xEstimate?: 'fail' | null;
+  __xEstimateFails?: number;
+  __xEstimateSeen?: number;
+  /** A `COPY`'s answer held back while set (DuckDB has written it all). */
+  __xSlowCopy?: boolean;
+  /** Each CSV chunk's `CREATE` waits this many ms first, while set. */
+  __xSlowChunks?: number;
   __xClip?: string[];
   __xClipRefuse?: boolean;
   __xQuota?: number | null;
@@ -184,7 +229,69 @@ function stubs(noStorage: boolean): void {
     const dir = await (await realDir!()).getDirectoryHandle('picked', { create: true });
     return dir.getFileHandle(`picked-${suggestedName}`, { create: true });
   };
-  Object.defineProperty(globalThis, 'showSaveFilePicker', { configurable: true, get: () => (g.__xPicker === 'absent' ? undefined : picker) });
+  const held = async (options: { suggestedName: string }) => {
+    if (g.__xPicker !== 'hold') return picker(options);
+    await new Promise<void>((resolve) => (g.__xPickRelease = resolve));
+    return picker(options);
+  };
+  Object.defineProperty(globalThis, 'showSaveFilePicker', { configurable: true, get: () => (g.__xPicker === 'absent' ? undefined : held) });
+  // A picked file's writable, slowed or made to fail part way, its bytes
+  // passed on to the real one.
+  g.__xWriteSlow = 0;
+  g.__xWriteFailAt = null;
+  const handle = (globalThis as { FileSystemFileHandle?: { prototype: { createWritable?: (...args: unknown[]) => Promise<FileSystemWritableFileStream>; name: string } } }).FileSystemFileHandle?.prototype;
+  const realCreate = handle?.createWritable;
+  if (handle && realCreate)
+    handle.createWritable = async function (this: { name: string }, ...args: unknown[]) {
+      const real = await realCreate.apply(this, args);
+      if (!this.name.startsWith('picked-') || (!g.__xWriteSlow && g.__xWriteFailAt == null)) return real;
+      let seen = 0;
+      const write = async (chunk: BufferSource) => {
+        seen += chunk.byteLength;
+        if (g.__xWriteFailAt != null && seen > g.__xWriteFailAt) throw new DOMException('The disk is full.', 'QuotaExceededError');
+        if (g.__xWriteSlow) await new Promise((resolve) => setTimeout(resolve, g.__xWriteSlow));
+        await real.write(chunk);
+      };
+      const stream = new WritableStream<BufferSource>({ write, close: () => real.close(), abort: (why) => real.abort(why) });
+      return Object.assign(stream, { write }) as unknown as FileSystemWritableFileStream;
+    };
+  g.__xBlobThrow = false;
+  const realUrl = URL.createObjectURL.bind(URL);
+  URL.createObjectURL = (blob: Blob | MediaSource) => {
+    if (g.__xBlobThrow) throw new DOMException('The check refused the download.', 'NotAllowedError');
+    return realUrl(blob);
+  };
+  // `?bench`'s bridge, wrapped as it's set: the estimates' reads, a
+  // `COPY`'s answer, and a CSV's chunks, each held back or failed on ask.
+  g.__xEstimate = null;
+  g.__xEstimateFails = 0;
+  g.__xEstimateSeen = 0;
+  g.__xSlowCopy = false;
+  g.__xSlowChunks = 0;
+  type Bridge = { query(sql: string, ...rest: unknown[]): Promise<unknown> };
+  let bridge: Bridge | undefined;
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  Object.defineProperty(globalThis, '__tychoBridge', {
+    configurable: true,
+    get: () => bridge,
+    set(given: Bridge) {
+      const { query } = given;
+      given.query = async (sql, ...rest) => {
+        if (/^SELECT count\(\*\)::BIGINT AS n, coalesce\(sum\(|FROM parquet_metadata\(/.test(sql)) {
+          g.__xEstimateSeen! += 1;
+          if (g.__xEstimate === 'fail' && g.__xEstimateFails! > 0) {
+            g.__xEstimateFails! -= 1;
+            throw new Error('The check refused this read.');
+          }
+        }
+        if (g.__xSlowChunks && /^CREATE TABLE tycho_csv\./.test(sql)) await wait(g.__xSlowChunks);
+        const answer = await query.call(given, sql, ...rest);
+        if (/^COPY /.test(sql)) while (g.__xSlowCopy) await wait(50);
+        return answer;
+      };
+      bridge = given;
+    },
+  });
   const clipboard = navigator.clipboard;
   if (clipboard)
     clipboard.writeText = (text: string) => {
@@ -567,7 +674,7 @@ async function saved(ctx: Ctx, what: string, format: 'csv' | 'parquet', start: (
   if (!file) return null;
   const entry = await ended(page, count);
   const compared = await compare(file.path, format, sql, files, order);
-  check(`${what}: ${file.name}`, compared.ok && /^Saved /.test(entry.reply), `${compared.detail}; entry "${entry.reply}"`);
+  check(`${what}: ${file.name}`, compared.ok && /^(Saved|Sent) /.test(entry.reply), `${compared.detail}; entry "${entry.reply}"`);
   return { path: file.path, entry };
 }
 
@@ -595,9 +702,9 @@ async function shapes(ctx: Ctx): Promise<void> {
     await page.click('#share [data-share=csv]');
   }, files, 'total');
   if (csv) {
-    check('its entry offers "Save again"', /^Saved gcat-all-rows\.csv to Downloads · [\d.]+ MB$/.test(csv.entry.reply) && !!csv.entry.saveAgain, `"${csv.entry.reply}", ${csv.entry.saveAgain ? `"${csv.entry.saveAgain}"` : 'no Save again'}`);
-    const heard = await until('the live region', () => page.textContent('[data-export-news]').then((t) => t ?? ''), (t) => /^Saved /.test(t)).catch(() => 'nothing');
-    check('the live region says it was saved', /^Saved gcat-all-rows\.csv/.test(heard), heard);
+    check('its entry offers "Save again"', /^Sent gcat-all-rows\.csv to your downloads · [\d.]+ MB$/.test(csv.entry.reply) && !!csv.entry.saveAgain, `"${csv.entry.reply}", ${csv.entry.saveAgain ? `"${csv.entry.saveAgain}"` : 'no Save again'}`);
+    const heard = await until('the live region', () => page.textContent('[data-export-news]').then((t) => t ?? ''), (t) => /^Sent /.test(t)).catch(() => 'nothing');
+    check('the live region says it was handed over', /^Sent gcat-all-rows\.csv to your downloads/.test(heard), heard);
     const again = await download(page, ctx.dir, () => page.click(`#log li[data-entry="${csv.entry.id}"] [data-save-again] button`));
     check('"Save again" downloads it again, alike', readFileSync(again.path).equals(readFileSync(csv.path)) && again.name === 'gcat-all-rows.csv', `${again.name}, ${statSync(again.path).size} bytes`);
     await nothingHeld(page, check, 'a kept copy', 1);
@@ -863,8 +970,8 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   const before = (await exportEntries(page)).length;
   await closeLog(page);
   await download(page, dir, () => command(page, 'export csv'));
-  const saveNotice = await until('the save in the notice', () => noticeNow(page), (n) => /^Saved /.test(n?.text ?? '')).catch(() => noticeNow(page));
-  check('a save said in the notice, the log closed', saveNotice?.tone === 'plain' && /^Saved changing-[\w-]+\.csv to Downloads · [\d.]+ MB$/.test(saveNotice.text), `${saveNotice?.tone}: "${saveNotice?.text}"`);
+  const saveNotice = await until('the save in the notice', () => noticeNow(page), (n) => /^Sent /.test(n?.text ?? '')).catch(() => noticeNow(page));
+  check('a save said in the notice, the log closed', saveNotice?.tone === 'plain' && /^Sent changing-[\w-]+\.csv to your downloads · [\d.]+ MB$/.test(saveNotice.text), `${saveNotice?.tone}: "${saveNotice?.text}"`);
   await ensureLog(page);
   await ended(page, before + 1);
   writeFileSync(changing, readFileSync(pivotFile));
@@ -1086,16 +1193,37 @@ async function long(ctx: Ctx): Promise<void> {
 
 async function nostore(ctx: Ctx): Promise<void> {
   const { page, check } = ctx;
-  await openSample(page);
+  // Its estimate failed: pressed with none known, it measures first.
+  await failEstimates(page, () => openSample(page));
   await ensureLog(page);
   const name = await g(page, (x) => x.__tychoView!.source.name);
   const seen: boolean[] = [];
   const watching = setInterval(() => void exportTasks(page).then((t) => t.forEach((task) => seen.push(task.progress !== null))).catch(() => {}), 50);
+  const taskLines = watch(page);
   const memory = await saved(ctx, 'no storage: built in memory', 'csv', () => command(page, 'export csv'), { [name]: GCAT }, 'total');
   clearInterval(watching);
+  taskLines.stop();
   check('no bar for a file built in memory', seen.every((bar) => !bar), `${seen.length} readings, ${seen.filter(Boolean).length} with a bar`);
+  check('before its estimate, it measures first (Export 11)', taskLines.lines.includes('Measuring its size first: a file built in memory is kept under 100 MB'), JSON.stringify(taskLines.lines));
   if (memory) check('its entry, with nothing to save again', !memory.entry.saveAgain, memory.entry.reply);
-  await open(page, X3);
+  // The download refused as its bytes are handed over: failed, nothing
+  // left, no prompt.
+  await set(page, { __xBlobThrow: true });
+  ctx.allow(/The check refused the download/);
+  let count = (await exportEntries(page)).length + 1;
+  await command(page, 'export parquet');
+  const threw = await ended(page, count, TIMEOUT);
+  check('its download throwing fails the export', /^Couldn't write gcat-all-rows\.parquet: .+ Nothing was saved\.$/.test(threw.reply) && (await noTasks(page, STEP).then(() => true, () => false)) && !(await prompts(page)), threw.reply);
+  await set(page, { __xBlobThrow: false });
+  // ×3 with no estimate known: measured at its turn, refused past the cap.
+  await failEstimates(page, () => open(page, X3));
+  count = (await exportEntries(page)).length + 1;
+  await command(page, 'export csv');
+  const over = await ended(page, count, LONG);
+  check('measured at its turn, refused past the cap', /^Couldn't write [^:]+\.csv: a private window keeps no files, and a file built in memory is kept under 100 MB: this one is about [\d.]+ MB\. Nothing was saved\.$/.test(over.reply), over.reply);
+  // A failed estimate is read again once what it'd write changes.
+  await command(page, 'hide H');
+  await command(page, 'show H');
   const lines = await shareLines(page);
   check('over 100 MB: the item says so', /over the 100 MB a private window can save/.test(lines.csv), lines.csv);
   await page.click('#share [data-share=csv]');
@@ -1128,12 +1256,358 @@ async function phone(ctx: Ctx): Promise<void> {
   check(`saved from the sheet: ${file.name}`, compared.ok, compared.detail);
 }
 
+/** Sets the stand-ins' switches (`stubs`). */
+const set = (page: Page, values: Partial<G>) => page.evaluate((values) => Object.assign(globalThis, values), values as Record<string, unknown>);
+/** Every reply an export's entries and the export tasks' lines take, from
+ *  now until `stop()`: what passed between two reads. */
+function watch(page: Page): { replies: string[]; lines: string[]; stop: () => void } {
+  const replies: string[] = [];
+  const lines: string[] = [];
+  const timer = setInterval(() => {
+    void exportEntries(page)
+      .then((entries) => entries.forEach((entry) => replies.includes(entry.reply) || replies.push(entry.reply)))
+      .catch(() => {});
+    void exportTasks(page)
+      .then((tasks) => tasks.forEach((task) => lines.includes(task.reads) || lines.push(task.reads)))
+      .catch(() => {});
+  }, 50);
+  return { replies, lines, stop: () => clearInterval(timer) };
+}
+/** The menu's estimates fail for what `step` changes, then the reads
+ *  after them are let through: the export's own read at its turn. */
+async function failEstimates(page: Page, step: () => Promise<unknown>): Promise<void> {
+  await set(page, { __xEstimate: 'fail', __xEstimateFails: 100, __xEstimateSeen: 0 });
+  await step();
+  await until('the estimates failed', () => g(page, (x) => x.__xEstimateSeen!), (n) => n > 0, TIMEOUT);
+  await page.waitForTimeout(500);
+  await set(page, { __xEstimate: null, __xEstimateFails: 0 });
+}
+/** This tab's locks held on the storage's export files. */
+const locksHeld = (page: Page) =>
+  page.evaluate(async () => ((await navigator.locks.query()).held ?? []).map((lock) => lock.name ?? '').filter((name) => name.startsWith('tycho-export/')));
+/** A press on a DOM control in the page's own task, with no pointer: the
+ *  command bar stays open, so the answer it shows can be read. */
+const pressInPage = (page: Page, selector: string) => page.$eval(selector, (el) => (el as HTMLElement).click());
+/** Types `line` in the bar and presses Enter, the bar left open. */
+async function typeKept(page: Page, line: string): Promise<void> {
+  await openBar(page);
+  await page.keyboard.type(line);
+  await page.keyboard.press('Enter');
+}
+/** Until the bar shows `pattern`; its text. */
+const barSays = (page: Page, what: string, pattern: RegExp, timeout = STEP) => until(what, () => barText(page), (text) => pattern.test(text), timeout).catch(() => barText(page));
+/** A second view of the file, shown: its id. */
+async function secondView(page: Page): Promise<number> {
+  if (!(await page.$('section[aria-label=Views]'))) await page.click('header [data-action=columns]');
+  const before = (await views(page)).length;
+  await page.click('section[aria-label=Views] [data-new-view]');
+  await page.locator('[data-plus-menu] [role=menuitem]').nth(2).click();
+  const listed = await until('a new view', () => views(page), (v) => v.length === before + 1);
+  await page.waitForTimeout(800);
+  return listed.find((view) => view.current)!.id;
+}
+/** Until Share's items take a press again (DuckDB back). */
+async function duckdbBack(page: Page): Promise<void> {
+  await until(
+    'DuckDB back',
+    async () => {
+      await shareClose(page);
+      await shareOpen(page);
+      return page.getAttribute('#share [data-share=csv]', 'aria-disabled');
+    },
+    (disabled) => disabled === null,
+    LONG,
+  );
+  await shareClose(page);
+}
+
+// The export's machine through the page, on the sample: a download said
+// handed over, a canceled dialog keeping the notice, "Save again" failing,
+// a picked file's write failing part way, the measuring step (its size
+// read late, or its estimate failed), and a view closed during its dialog.
+async function ends(ctx: Ctx): Promise<void> {
+  const { page, check, dir } = ctx;
+  ctx.allow(/The check refused this read/);
+  await openSample(page);
+  await shareLines(page);
+  await shareClose(page);
+
+  // A download: its entry and notice say it was handed over.
+  await closeLog(page).catch(() => {});
+  await download(page, dir, () => command(page, 'export csv'));
+  const sent = await until('the notice', () => noticeNow(page), (n) => EXPORT_NOTICE.test(n?.text ?? '')).catch(() => noticeNow(page));
+  check('a download is said handed over, in the notice', sent?.tone === 'plain' && /^Sent gcat-all-rows\.csv to your downloads · [\d.]+ MB$/.test(sent.text), `${sent?.tone}: "${sent?.text}"`);
+
+  // A canceled dialog: its command answered, nothing logged, the last
+  // export's notice kept.
+  await ensureLog(page);
+  const entries = (await log(page)).length;
+  await set(page, { __xPicker: 'cancel' });
+  const canceled = await command(page, 'export csv');
+  await page.waitForTimeout(800);
+  const kept = await noticeNow(page);
+  check('a canceled dialog keeps the last export\'s notice', /Canceled: nothing was saved\./.test(canceled) && kept?.text === sent?.text && (await log(page)).length === entries, `bar "${canceled.trim().slice(0, 80)}"; notice "${kept?.text}"; ${(await log(page)).length - entries} new entries`);
+  await set(page, { __xPicker: 'absent' });
+
+  // "Save again" failing: said in its entry, the copy still kept.
+  const keptEntry = (await exportEntries(page)).at(-1)!;
+  await set(page, { __xBlobThrow: true });
+  await page.click(`#log li[data-entry="${keptEntry.id}"] [data-save-again] button`);
+  const again = await until('Save again failing said', () => exportEntries(page), (e) => /Couldn't save it again/.test(e.at(-1)?.reply ?? '')).then((e) => e.at(-1)!).catch(async () => (await exportEntries(page)).at(-1)!);
+  check('"Save again" failing is said in its entry, the copy kept', /^Sent gcat-all-rows\.csv to your downloads · [\d.]+ MB\. Couldn't save it again: .+\.$/.test(again.reply) && !!again.saveAgain, `"${again.reply}"${again.saveAgain ? '' : ', Save again gone'}`);
+  await set(page, { __xBlobThrow: false });
+  ctx.allow(/The check refused the download/);
+  // Pressed again, it works: the entry's own words back.
+  await download(page, dir, () => page.click(`#log li[data-entry="${keptEntry.id}"] [data-save-again] button`));
+  const worked = await until('its words back', () => exportEntries(page), (e) => /^Sent gcat-all-rows\.csv to your downloads · [\d.]+ MB$/.test(e.at(-1)?.reply ?? '')).then((e) => e.at(-1)!).catch(async () => (await exportEntries(page)).at(-1)!);
+  check('"Save again" working after a failure takes the failure back', /^Sent gcat-all-rows\.csv to your downloads · [\d.]+ MB$/.test(worked.reply) && worked.replyKind !== 'error', `"${worked.reply}" (${worked.replyKind})`);
+
+  // A picked file's write failing part way: failed, its stored file and
+  // lock let go, no prompt on leaving.
+  await set(page, { __xPicker: 'file', __xWriteFailAt: 1_000_000 });
+  let count = (await exportEntries(page)).length + 1;
+  await command(page, 'export csv');
+  const cut = await ended(page, count, TIMEOUT);
+  check('a picked file failing mid-copy fails the export', /^Couldn't write gcat-all-rows\.csv: .+ Nothing was saved\.$/.test(cut.reply), cut.reply);
+  await nothingHeld(page, check, 'after a picked file failed');
+  const locks = await locksHeld(page);
+  check('its lock let go, and no prompt on leaving', locks.length === 0 && !(await prompts(page)), `locks ${locks.join(', ') || 'none'}`);
+  await set(page, { __xPicker: 'absent', __xWriteFailAt: null });
+
+  // The measuring step: the menu's estimate failed, so the export measures
+  // at its turn on the storage route (Export 11's line and entry), then is
+  // written. (An estimate read late lands first: the admission waits
+  // behind it in the background lane.)
+  await failEstimates(page, () => command(page, 'hide name'));
+  count = (await exportEntries(page)).length + 1;
+  const seen = watch(page);
+  await download(page, dir, () => command(page, 'export csv'));
+  const measured = await ended(page, count, TIMEOUT);
+  seen.stop();
+  check("after a failed estimate, the storage route measures at its turn, its line saying why, and saves", seen.lines.includes("Measuring its size first: it's written only if it fits in this browser's storage") && seen.replies.some((r) => /^Measuring gcat-all-rows\.csv before it's written$/.test(r)) && /^Sent /.test(measured.reply), `lines ${JSON.stringify(seen.lines)}; replies ${JSON.stringify(seen.replies)}`);
+  // Its measuring read failing too (Export 12's words).
+  await set(page, { __xEstimate: 'fail', __xEstimateFails: 100 });
+  await command(page, 'show name');
+  await page.waitForTimeout(500);
+  count = (await exportEntries(page)).length + 1;
+  await command(page, 'export csv');
+  const unmeasured = await ended(page, count, TIMEOUT);
+  check('a measuring read that fails fails the export', /^Couldn't measure the size of gcat-all-rows\.csv: .+ Nothing was saved\.$/.test(unmeasured.reply), unmeasured.reply);
+  await set(page, { __xEstimate: null, __xEstimateFails: 0 });
+  await nothingHeld(page, check, 'after the measuring step', 1);
+
+  // A view closed while its dialog is open: its command answered, nothing
+  // logged or queued.
+  const second = await secondView(page);
+  await page.click('section[aria-label=Views] [data-memory]');
+  await page.waitForSelector(`#engine [data-engine-view="${second}"]`, { timeout: STEP });
+  await set(page, { __xPicker: 'hold' });
+  // The log's newest entry: none after it once it's done (a close's own
+  // entry aside, which isn't an export's).
+  const newest = Math.max(0, ...(await log(page)).map((entry) => entry.id));
+  await typeKept(page, 'export csv');
+  await page.waitForTimeout(500);
+  await pressInPage(page, `#engine [data-engine-view="${second}"] button[aria-label^="Close "]`);
+  await until('its view closed', () => views(page), (v) => v.length === 1);
+  // The dialog answers once it's closed (a real one is modal).
+  await page.evaluate(() => (globalThis as unknown as G).__xPickRelease?.());
+  const closed = await barSays(page, 'the bar answering', /Nothing was saved: its view was closed\./);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(800);
+  check('a view closed during its dialog answers its command', /Nothing was saved: its view was closed\./.test(closed) && (await exportTasks(page)).length === 0 && !(await exportEntries(page)).some((entry) => entry.id > newest), `bar "${closed.trim().slice(0, 100)}"; ${(await exportEntries(page)).filter((entry) => entry.id > newest).length} new export entries`);
+  await set(page, { __xPicker: 'absent' });
+  await nothingHeld(page, check, 'at the end', 1);
+}
+
+// The ends DuckDB's stop and a save past DuckDB meet, on ×3: DuckDB stopped
+// under an export with another behind it; a large save to the file picked
+// with no Stop, its view closed with nothing asked, and DuckDB stopped
+// under it, the save going on.
+async function stops(ctx: Ctx): Promise<void> {
+  const { page, check } = ctx;
+  await open(page, X3);
+  await ensureLog(page);
+  await until("the CSV's estimate", () => shareLines(page), (l) => /about [\d.]+ MB/.test(l.csv), LONG);
+  await shareClose(page);
+
+  // DuckDB stopped under an export with a second behind it.
+  const n = (await exportEntries(page)).length + 1;
+  const seen = watch(page);
+  await command(page, 'export csv');
+  await command(page, 'export parquet');
+  await writing(page, 5_000_000);
+  await until('the second waiting', () => exportTasks(page), (t) => t.length === 2 && t.some((task) => !task.running));
+  await page.evaluate(() => (globalThis as unknown as G).__tychoStopEngine!());
+  const a = await ended(page, n, TIMEOUT);
+  const b = await ended(page, n + 1, TIMEOUT);
+  seen.stop();
+  check('DuckDB stopped under two exports: both fail', /^Couldn't write [^:]+\.csv: DuckDB stopped\. Nothing was saved\.$/.test(a.reply) && /^Couldn't write [^:]+\.parquet: DuckDB stopped\. Nothing was saved\.$/.test(b.reply), `"${a.reply}"; "${b.reply}"`);
+  check('the one behind never started', !seen.replies.some((r) => /^Writing [^ ]+\.parquet/.test(r)), JSON.stringify(seen.replies));
+  await duckdbBack(page);
+  await noTasks(page);
+  await nothingHeld(page, check, 'after DuckDB stopped under two');
+  check('the prompt off after it', !(await prompts(page)), '');
+
+  // A save to the file picked, past DuckDB: no Stop, its view's close asks
+  // nothing, DuckDB's stop leaves it. Its writes slowed, so it's caught.
+  const second = await secondView(page);
+  await set(page, { __xPicker: 'file', __xWriteSlow: 4 });
+  const m = (await exportEntries(page)).length + 1;
+  await command(page, 'export parquet');
+  const saving = await until('its save', () => exportEntries(page), (e) => /^Saving /.test(e[m - 1]?.reply ?? ''), LONG).then((e) => e[m - 1]!).catch(async () => (await exportEntries(page))[m - 1]);
+  const task = (await exportTasks(page))[0];
+  await page.click('header [data-tasks]');
+  const stopButton = task ? await page.$(`#tasks [data-task-stop="${task.id}"]`) : null;
+  await page.keyboard.press('Escape');
+  check('its saving row (Export 10): no Stop', /^Saving [^ ]+\.parquet · copying .+ to the file you picked$/.test(saving?.reply ?? '') && !!task && !stopButton, `"${saving?.reply}"; ${task ? `task ${task.reads}` : 'no task'}${stopButton ? ', a Stop' : ''}`);
+  await page.click(`#views li[data-view="${second}"] [data-view-menu]`);
+  await page.locator('[data-row-menu] [role=menuitem]', { hasText: /^Close/ }).first().click();
+  await page.waitForTimeout(400);
+  const asked = await page.$('[data-row-menu] [data-export-ask]');
+  if (asked) await page.keyboard.press('Escape');
+  const listed = await views(page);
+  check('its view closed meanwhile, asking nothing', !asked && listed.length === 1, `${asked ? 'asked; ' : ''}${listed.length} views`);
+  await page.evaluate(() => (globalThis as unknown as G).__tychoStopEngine!());
+  const savedEnd = await ended(page, m, LONG);
+  const picked = await page.evaluate(async () => {
+    const dir = await (await (globalThis as unknown as G).__xDir!()).getDirectoryHandle('picked');
+    const names: string[] = [];
+    for await (const name of (dir as unknown as { keys(): AsyncIterable<string> }).keys()) names.push(name);
+    const name = names.find((n) => n.endsWith('.parquet'))!;
+    const file = await (await dir.getFileHandle(name)).getFile();
+    return { name, size: file.size, tail: new TextDecoder().decode(await file.slice(file.size - 4).arrayBuffer()) };
+  }).catch((error: Error) => ({ name: '', size: 0, tail: error.message }));
+  check('DuckDB stopped under its save: it goes on, whole', /^Saved picked-[^ ]+\.parquet · [\d.]+ MB$/.test(savedEnd.reply) && picked.size > 50_000_000 && picked.tail === 'PAR1', `"${savedEnd.reply}"; ${picked.name} ${picked.size} bytes, ends ${picked.tail}`);
+  await set(page, { __xPicker: 'absent', __xWriteSlow: 0 });
+  await duckdbBack(page);
+  await noTasks(page);
+  await nothingHeld(page, check, 'after its save');
+  check('the prompt off after it', !(await prompts(page)), '');
+}
+
+// A correction under an export asks first (the CSV fixture), each `COPY`'s
+// answer held back so the export is still writing: Stop runs it, stopping
+// both; kept, the export goes on; met by its export ending on its own (the
+// correction runs), by another question (unanswered), and asked by "Read
+// the whole file" and kept (its notice and button back).
+async function correct(ctx: Ctx): Promise<void> {
+  const { page, check, dir } = ctx;
+  await open(page, FIXTURE);
+  await ensureLog(page);
+  await shareLines(page);
+  await shareClose(page);
+  const typeOf = (column: string) => g(page, (x) => x.__tychoView!.columns.find((c) => c.name === 'spkid')?.type ?? '').then((t) => `${column}:${t}`);
+  const idle = () => until('at rest', () => g(page, (x) => ({ ingest: x.__tychoWorkbench?.ingest, recovery: x.__tychoWorkbench?.recovery, tasks: x.__tychoViews!.tasks.length })), (w) => w.ingest !== 'loading' && w.recovery === 'running' && w.tasks === 0, LONG);
+
+  // Under two exports, Stop: both stopped, the read run.
+  await set(page, { __xSlowCopy: true });
+  const n = (await exportEntries(page)).length + 1;
+  await command(page, 'export csv');
+  await command(page, 'export parquet');
+  await until('one writing, one waiting', () => exportTasks(page), (t) => t.length === 2 && t.some((task) => task.running) && t.some((task) => !task.running), TIMEOUT);
+  const typed = await typeOf('spkid');
+  const asked = await command(page, 'read spkid as text');
+  const notice = await noticeNow(page);
+  check('a correction under an export asks first', /An export is being written\. Stop it\?/.test(asked) && notice?.text === 'An export is being written. Stop it?', `bar "${asked.trim().slice(0, 80)}"; notice "${notice?.text}"`);
+  await page.click('[data-notice] [data-notice-button]');
+  await set(page, { __xSlowCopy: false });
+  const a = await ended(page, n, TIMEOUT);
+  const b = await ended(page, n + 1, TIMEOUT);
+  await idle();
+  const retyped = await typeOf('spkid');
+  check('"Stop it": both stopped, the file read again', a.reply === 'Stopped. Nothing was saved.' && b.reply === 'Stopped. Nothing was saved.' && retyped !== typed, `"${a.reply}"; "${b.reply}"; ${typed} → ${retyped}`);
+  await nothingHeld(page, check, 'after a correction stopped two');
+
+  // Kept: the export goes on, the bar says so.
+  await set(page, { __xSlowCopy: true });
+  let m = (await exportEntries(page)).length + 1;
+  await command(page, 'export csv');
+  await writing(page, 0).catch(() => null);
+  await typeKept(page, 'read spkid as found');
+  await barSays(page, 'the question', /Stop it\?/);
+  await pressInPage(page, '[data-notice] button[aria-label=Dismiss]');
+  const keptSaid = await barSays(page, 'kept', /Not read again: the export goes on\./);
+  await page.keyboard.press('Escape');
+  await download(page, dir, () => set(page, { __xSlowCopy: false }));
+  const keptEnd = await ended(page, m, TIMEOUT);
+  check('kept, the export goes on and the bar says so', /Not read again: the export goes on\./.test(keptSaid) && /^Sent /.test(keptEnd.reply) && (await typeOf('spkid')) === retyped, `bar "${keptSaid.trim().slice(0, 80)}"; "${keptEnd.reply}"`);
+  await idle();
+
+  // Met by its export ending on its own: the correction runs.
+  await set(page, { __xSlowCopy: true });
+  m = (await exportEntries(page)).length + 1;
+  await command(page, 'export csv');
+  await writing(page, 0).catch(() => null);
+  await command(page, 'read spkid as found');
+  await download(page, dir, () => set(page, { __xSlowCopy: false }));
+  await ended(page, m, TIMEOUT);
+  await idle();
+  const ranAfter = await typeOf('spkid');
+  check('its export ending on its own, the correction runs', ranAfter !== retyped && (await noticeNow(page))?.text !== 'An export is being written. Stop it?', `${retyped} → ${ranAfter}`);
+
+  // Met by another question: said unanswered.
+  await set(page, { __xSlowCopy: true });
+  m = (await exportEntries(page)).length + 1;
+  await command(page, 'export csv');
+  await writing(page, 0).catch(() => null);
+  await typeKept(page, 'read spkid as text');
+  await barSays(page, 'the question', /Stop it\?/);
+  const small = join(dir, 'drop.csv');
+  writeFileSync(small, 'a\n1\n');
+  await dropFile(page, small);
+  const unanswered = await barSays(page, 'unanswered', /Not read again: its question went unanswered\./);
+  await page.keyboard.press('Escape');
+  await page.click('[data-notice] button[aria-label=Dismiss]');
+  await download(page, dir, () => set(page, { __xSlowCopy: false }));
+  await ended(page, m, TIMEOUT);
+  check('met by another question, it says it went unanswered', /Not read again: its question went unanswered\./.test(unanswered) && (await typeOf('spkid')) === ranAfter, `bar "${unanswered.trim().slice(0, 80)}"`);
+  await idle();
+
+  // "Read the whole file" after a stopped read, kept: its notice and its
+  // button back.
+  await set(page, { __xSlowChunks: 250 });
+  await command(page, 'read spkid as text');
+  await until('reading again', () => g(page, (x) => x.__tychoWorkbench?.recovery), (r) => r === 'rereading', TIMEOUT);
+  await page.waitForSelector('[data-task-haze] [data-action=stop-read]', { timeout: STEP });
+  await page.waitForTimeout(600);
+  await page.click('[data-task-haze] [data-action=stop-read]');
+  await set(page, { __xSlowChunks: 0 });
+  await until('stopped', () => g(page, (x) => x.__tychoWorkbench?.recovery), (r) => r === 'running', TIMEOUT);
+  const stoppedRead = await until('its notice', () => noticeNow(page), (n) => /^Stopped reading after row/.test(n?.text ?? ''));
+  await set(page, { __xSlowCopy: true });
+  m = (await exportEntries(page)).length + 1;
+  await command(page, 'export csv');
+  await writing(page, 0).catch(() => null);
+  await page.click('[data-notice] [data-notice-button]');
+  const asking = await until('the question', () => noticeNow(page), (n) => n?.text === 'An export is being written. Stop it?').catch(() => noticeNow(page));
+  await page.click('[data-notice] button[aria-label=Dismiss]');
+  const back = await until('its notice back', () => noticeNow(page), (n) => n?.text === stoppedRead?.text).catch(() => noticeNow(page));
+  const button = await page.textContent('[data-notice] [data-notice-button]').catch(() => null);
+  check('"Read the whole file" kept: its notice and button back', asking?.text === 'An export is being written. Stop it?' && back?.text === stoppedRead?.text && button === 'Read the whole file', `"${asking?.text}" → "${back?.text}", button ${button}`);
+  // Pressed again, then a drop held in its place: kept, its notice back.
+  await page.click('[data-notice] [data-notice-button]');
+  await until('the question', () => noticeNow(page), (n) => n?.text === 'An export is being written. Stop it?');
+  const shown = await shownCount(page);
+  await dropFile(page, join(dir, 'drop.csv'));
+  await page.waitForTimeout(800);
+  await page.click('[data-notice] button[aria-label=Dismiss]');
+  const backAgain = await until('its notice back', () => noticeNow(page), (n) => n?.text === stoppedRead?.text).catch(() => noticeNow(page));
+  const buttonAgain = await page.textContent('[data-notice] [data-notice-button]').catch(() => null);
+  check('a drop held in its place, kept: its notice and button back', backAgain?.text === stoppedRead?.text && buttonAgain === 'Read the whole file' && (await shownCount(page)) === shown, `"${backAgain?.text}", button ${buttonAgain}`);
+  await download(page, dir, () => set(page, { __xSlowCopy: false }));
+  await ended(page, m, TIMEOUT);
+  await nothingHeld(page, check, 'at the end', 1);
+}
+
 const RUNS: Record<string, { run: (ctx: Ctx) => Promise<void>; noStorage?: boolean; needs?: string }> = {
   shapes: { run: shapes },
   odd: { run: odd },
   long: { run: long, needs: X3 },
   nostore: { run: nostore, noStorage: true, needs: X3 },
   phone: { run: phone },
+  ends: { run: ends },
+  stops: { run: stops, needs: X3 },
+  correct: { run: correct, needs: FIXTURE },
 };
 const ENGINES: Record<string, BrowserType> = { chromium, firefox, webkit };
 
@@ -1147,7 +1621,7 @@ for (const browser of BROWSERS) {
     const outcomes: Outcome[] = [];
     const check: Check = (what, ok, detail) => outcomes.push({ what, ok, detail });
     if (spec.needs && !existsSync(spec.needs)) {
-      check('its file', false, `${basename(spec.needs)} is missing: just tycho drop-files x3.parquet`);
+      check('its file', false, `${basename(spec.needs)} is missing: just tycho drop-files ${spec.needs === FIXTURE ? 'fixtures/asteroids.csv' : 'x3.parquet'}`);
     } else {
       const profile = mkdtempSync(join(tmpdir(), `tycho-export-${browser}-${scenario}-`));
       left.push(profile);

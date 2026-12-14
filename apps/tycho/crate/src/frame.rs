@@ -1049,43 +1049,49 @@ mod web {
         #[wasm_bindgen(method)]
         fn scrolled(this: &Frame, x: f64);
         // An export's storage, locks, save, and download
-        // (`web/src/frame/export.ts`; `crate::workbench::exporting`).
-        #[wasm_bindgen(method, js_name = exportRoom)]
-        pub fn export_room(this: &Frame) -> js_sys::Promise;
-        #[wasm_bindgen(method, js_name = exportPickable)]
-        pub fn export_pickable(this: &Frame) -> bool;
-        #[wasm_bindgen(method, js_name = exportPick)]
-        pub fn export_pick(this: &Frame, name: &str, format: &str) -> js_sys::Promise;
-        #[wasm_bindgen(method, js_name = exportMake)]
-        pub fn export_make(this: &Frame, format: &str) -> js_sys::Promise;
-        #[wasm_bindgen(method, js_name = exportSize)]
-        pub fn export_size(this: &Frame, name: &str) -> js_sys::Promise;
-        #[wasm_bindgen(method, js_name = exportSave)]
+        // (`web/src/frame/export.ts`; `crate::workbench::exporting`). Each
+        // caught: a call that throws before it returns is the export's
+        // failure, never an unwind through its future.
+        #[wasm_bindgen(method, catch, js_name = exportRoom)]
+        pub fn export_room(this: &Frame) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = exportPickable)]
+        pub fn export_pickable(this: &Frame) -> Result<bool, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = exportPick)]
+        pub fn export_pick(
+            this: &Frame,
+            name: &str,
+            format: &str,
+        ) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = exportMake)]
+        pub fn export_make(this: &Frame, format: &str) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = exportSize)]
+        pub fn export_size(this: &Frame, name: &str) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = exportSave)]
         pub fn export_save(
             this: &Frame,
             name: &str,
             picked: &JsValue,
             save_as: &str,
             mark: bool,
-        ) -> js_sys::Promise;
-        #[wasm_bindgen(method, js_name = exportSaveBytes)]
+        ) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = exportSaveBytes)]
         pub fn export_save_bytes(
             this: &Frame,
             bytes: &js_sys::Uint8Array,
             save_as: &str,
             mark: bool,
-        ) -> f64;
-        #[wasm_bindgen(method, js_name = exportSaveAgain)]
+        ) -> Result<f64, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = exportSaveAgain)]
         pub fn export_save_again(
             this: &Frame,
             name: &str,
             save_as: &str,
             mark: bool,
-        ) -> js_sys::Promise;
-        #[wasm_bindgen(method, js_name = exportRemove)]
-        pub fn export_remove(this: &Frame, name: &str) -> js_sys::Promise;
-        #[wasm_bindgen(method, js_name = exportWriting)]
-        pub fn export_writing(this: &Frame, on: bool);
+        ) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = exportRemove)]
+        pub fn export_remove(this: &Frame, name: &str) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = exportWriting)]
+        pub fn export_writing(this: &Frame, on: bool) -> Result<(), JsValue>;
     }
 
     /// `call` with the page's frame, once `start` has given it.
@@ -2050,8 +2056,8 @@ mod web {
     /// downloaded once more. Run at once, in the press's task.
     #[wasm_bindgen]
     pub fn export_save_again(entry: u32) {
-        send_now(on_workbench(move |workbench, _, _| {
-            workbench.export_save_again(entry)
+        send_now(on_workbench(move |workbench, _, cx| {
+            workbench.export_save_again(entry, cx)
         }));
     }
 

@@ -991,3 +991,16 @@ fn a_name_duckdb_would_read_as_a_pattern_is_bracketed_with_a_line_saying_why() {
     assert_eq!(sql.matches("'r[[]1].parquet'").count(), 2, "{sql}");
     assert!(!sql.contains("'r[1].parquet'"), "{sql}");
 }
+
+#[test]
+fn save_again_failing_is_said_after_its_entrys_words() {
+    let sent = Said::Sent {
+        name: "gcat-all-rows.csv".into(),
+        bytes: 8_100_000,
+        copy: Copy::Kept,
+    };
+    assert_eq!(
+        save_again_failed(&sent, "the stored file is gone."),
+        "Sent gcat-all-rows.csv to your downloads · 8.1 MB. Couldn't save it again: the stored file is gone."
+    );
+}
