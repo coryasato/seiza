@@ -69,7 +69,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None open. M30, the export as one machine, closed 2026-12-13 (`docs/milestones.md`), and the hardening's item 2 and item 3's framing headers are done; next is item 3's last bullet, the lockdown read back (the engine's change or a session here, the owner's call), then item 5 ("Before the next milestone", below).
+None open. M30, the export as one machine, closed 2026-12-13 (`docs/milestones.md`), and the hardening's items 2 and 3 are done; next is item 5 ("Before the next milestone", below).
 
 ### Before the next milestone: hardening sessions
 
@@ -84,7 +84,7 @@ Found 2026-12-12 by an audit of the last milestones' code (the export, how a CSV
 3. **What a link can switch on, and the headers every answer carries.**
    - **The table's paging set by a link:** done in M29.
    - **The framing headers:** done 2026-12-13 (`docs/DECISIONS.md`, "Hosting", 2026-12-13).
-   - **The lockdown is asserted by nobody after its last step** (*read*). `engines/duckdb/crate/src/bridge.rs` sets `Ready` once the steps were sent and answered; nothing reads `enable_external_access` and `lock_configuration` back, on the first start or a restart, and the JS bridge refuses nothing by itself. Tycho holds files until `Ready` and `perf/lockdown.ts` checks the refusals, so this is a belt beside them. Proposed: the settings read back after the last step, on every start, before `Ready`; a mismatch is the engine's failure to start. It is the engine's change (its `PLAN.md` or a session here, the owner's call).
+   - **The lockdown read back:** done 2026-12-13, as a session here (the engine's `docs/DECISIONS.md`, "Engine and bridge", 2026-12-13).
    - **What the audit found for "Trust"** is in its spec's notes ([`queue/trust.md`](queue/trust.md), "From the hardening audit"), not built now.
 
 4. **The export's ends that a caller forgot:** M30's findings, with the two Bugs on the export and two of item 9's; done (`docs/milestones.md`, M30).

@@ -11,7 +11,7 @@
  */
 
 import { type KeyboardEvent, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import { allowRemote, dismissAsk, footerAnswer, getAllowGivenUp, getAllowing, openLinked, stopExportsAndAllow, subscribeAddress } from './core.ts';
+import { allowRemote, dismissAsk, exportHoldsThePage, footerAnswer, getAllowGivenUp, getAllowing, openLinked, stopExportsAndAllow, subscribeAddress } from './core.ts';
 import { usePressable } from './hold.ts';
 import { NOT_ALLOWED_STOPPED, NOT_ALLOWED_WAIT, STOP_IT, useWritingViews } from './stop-ask.ts';
 import { Icon } from './icons.tsx';
@@ -78,13 +78,16 @@ export function AskPanel({ ask, foot, back }: { ask: AskState; foot: boolean; ba
     letGo();
   };
   // A link's file is named first (URL 6); on the page in its remote state
-  // its one press opens it, with no heading.
+  // its one press opens it, with no heading. An export with nothing left
+  // to stop that still holds the page (its stop under way, a save past
+  // DuckDB) is waited for, asking nothing: so is the press after a wait
+  // given up.
   const press = () => {
     if (!pressable || allowing) return;
     if (ask.kind === 'open') openLinked();
-    else if (!writing) allowRemote(ask.fragment);
-    else if (!stopAsked) setStopAsked(true);
-    else stopExportsAndAllow(ask.fragment);
+    else if (writing && !stopAsked) setStopAsked(true);
+    else if (writing || exportHoldsThePage()) stopExportsAndAllow(ask.fragment);
+    else allowRemote(ask.fragment);
   };
   return (
     <div ref={group} tabIndex={-1} role="group" aria-labelledby={title} data-ask={ask.kind} onKeyDown={onKeyDown} className="outline-none">

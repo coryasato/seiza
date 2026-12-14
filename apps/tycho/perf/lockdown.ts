@@ -38,6 +38,12 @@
 //    while the engine is still loading). The dropped file waits, unregistered;
 //    the engine fails with Retry; Retry (with LOAD let through) locks it, and
 //    only then is the file registered and opened.
+// 3. Loose: the wrapper sends `SELECT 1` where the lockdown sends `SET
+//    lock_configuration = true`, so every step answers and the lock isn't
+//    on. The engine reads it back, fails with what it read, and gives its
+//    worker up; a file dropped then waits, unregistered; Retry (the SET let
+//    through) runs every step again on a new worker, locks it, and opens the
+//    file. Before the read-back, this run's engine said it was locked.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
@@ -121,6 +127,11 @@ const BEFORE_LOCK = [
   'SET enable_external_access = false',
   'SET lock_configuration = true',
 ];
+/** The engine's read-back of the lock, after its last step
+ *  (`Lockdown::read_back_sql`), the one query before the lock that isn't
+ *  a step. */
+const READ_BACK = "SELECT current_setting('enable_external_access') AS access";
+const beforeLockCall = (sql: string) => BEFORE_LOCK.includes(sql) || sql.startsWith(READ_BACK);
 
 /** Each must fail on the locked engine. `ORIGIN` is the page's origin: a URL
  *  that would read, so a refusal is the lock's and not the network's. */
@@ -164,16 +175,20 @@ type CheckGlobal = {
   __tychoStopEngine?: () => void;
   __lockCalls?: Call[];
   __lockFailLoad?: boolean;
-  __tychoWorkbench?: { state: string; rows: number | null; engine: string; message: string | null; ingest: string | null };
+  __lockLoose?: boolean;
+  __tychoWorkbench?: { state: string; rows: number | null; engine: string; message: string | null; status?: string | null; ingest: string | null };
   __tychoDropInput?: HTMLInputElement;
 };
 
 /** Wraps the bridge as `main.ts` sets it: logs every call; fails `LOAD
- *  parquet` 2 s late while `__lockFailLoad` is set. */
-function wrapBridge(failLoad: boolean): void {
+ *  parquet` 2 s late while `__lockFailLoad` is set (`fault` `load`), and
+ *  sends `SELECT 1` for `SET lock_configuration = true` while
+ *  `__lockLoose` is (`loose`). */
+function wrapBridge(fault: Fault): void {
   const g = globalThis as CheckGlobal;
   g.__lockCalls = [];
-  g.__lockFailLoad = failLoad;
+  g.__lockFailLoad = fault === 'load';
+  g.__lockLoose = fault === 'loose';
   let bridge: CheckGlobal['__tychoBridge'];
   Object.defineProperty(globalThis, '__tychoBridge', {
     configurable: true,
@@ -186,6 +201,9 @@ function wrapBridge(failLoad: boolean): void {
         if (sql === 'LOAD parquet' && g.__lockFailLoad) {
           await new Promise((resolve) => setTimeout(resolve, 2000));
           throw new Error('LOAD parquet failed on purpose (the lockdown check)');
+        }
+        if (sql === 'SET lock_configuration = true' && g.__lockLoose) {
+          return query.call(given, 'SELECT 1', args[1], args[2]);
         }
         return query.apply(given, args);
       };
@@ -579,7 +597,7 @@ const calls = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__
 async function beforeLock(page: Page): Promise<Outcome> {
   const locked = (await markTime(page, LOCKED_MARK))!;
   const early = (await calls(page)).filter((call) => call.at < locked);
-  const stray = early.filter((call) => call.kind !== 'query' || !BEFORE_LOCK.includes(call.what));
+  const stray = early.filter((call) => call.kind !== 'query' || !beforeLockCall(call.what));
   return {
     what: 'nothing but the lockdown before the lock',
     ok: stray.length === 0 && early.some((call) => call.what === 'SET lock_configuration = true'),
@@ -782,6 +800,46 @@ async function heldRun(page: Page, csv: string): Promise<Outcome[]> {
   return outcomes;
 }
 
+async function looseRun(page: Page, csv: string): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitMark(page, 'gpui:first-frame');
+  await waitWorkbench(page, "w.engine === 'failed' || w.engine === 'ready'");
+  const failed = await workbench(page);
+  const said = failed?.status ?? '';
+  outcomes.push({
+    what: "a lock that answered but didn't hold fails the engine, saying what it read",
+    ok: failed?.engine === 'failed' && said.includes("didn't hold") && said.includes('lock_configuration') && (await markTime(page, LOCKED_MARK)) === null,
+    detail: `engine ${failed?.engine}, locked mark ${(await markTime(page, LOCKED_MARK)) === null ? 'unset' : 'set'}: ${said}`,
+  });
+  // Ready on a lock that isn't on: nothing after this is the lock's.
+  if (failed?.engine !== 'failed') return outcomes;
+  await dropFile(page, csv);
+  await waitWorkbench(page, "w.state === 'opening'");
+  const registered = (await calls(page)).filter((call) => call.kind === 'register');
+  outcomes.push({ what: 'a file dropped then waits, unregistered', ok: registered.length === 0, detail: `${registered.length} registered` });
+  await page.evaluate(() => ((globalThis as CheckGlobal).__lockLoose = false));
+  const failedAt = (await calls(page)).length;
+  await page.click('footer [data-action=retry]');
+  await waitMark(page, LOCKED_MARK);
+  await waitWorkbench(page, "w.state === 'open' && w.ingest !== 'loading' || w.state === 'failed'");
+  const opened = await workbench(page);
+  const locked = (await markTime(page, LOCKED_MARK))!;
+  const again = (await calls(page)).slice(failedAt).filter((call) => call.at < locked).map((call) => call.what);
+  // A new worker: its warm-up, its LOAD, and every step again, which the
+  // first worker's half-lock would refuse.
+  const steps = BEFORE_LOCK.filter((sql) => sql !== 'SET GLOBAL parquet_metadata_cache = true');
+  const missing = steps.filter((sql) => !again.includes(sql));
+  outcomes.push({
+    what: 'Retry runs every step again on a new worker, locks it, and the held file opens',
+    ok: missing.length === 0 && again.some((sql) => sql.startsWith(READ_BACK)) && opened?.state === 'open' && opened.rows === 2,
+    detail: `${opened?.state}, ${opened?.rows} rows${missing.length ? `; not sent again: ${missing.join('; ')}` : '; every step sent again'}`,
+  });
+  outcomes.push(await beforeLock(page));
+  return outcomes;
+}
+
+type Fault = 'none' | 'load' | 'loose';
+
 const ENGINES: { name: string; type: BrowserType; launch: LaunchOptions }[] = [
   { name: 'chromium', type: chromium, launch: {} },
   { name: 'firefox', type: firefox, launch: {} },
@@ -794,7 +852,7 @@ const profiles: string[] = [];
 
 /** `storage`: on a profile on disk, so the origin has a private file system
  *  in every browser. */
-async function inBrowser(type: BrowserType, launch: LaunchOptions, failLoad: boolean, storage: boolean, run: (page: Page) => Promise<void>): Promise<string[]> {
+async function inBrowser(type: BrowserType, launch: LaunchOptions, fault: Fault, storage: boolean, run: (page: Page) => Promise<void>): Promise<string[]> {
   const viewport = { width: 1440, height: 900 };
   let close: () => Promise<void>;
   let page: Page;
@@ -812,7 +870,7 @@ async function inBrowser(type: BrowserType, launch: LaunchOptions, failLoad: boo
   const errors: string[] = [];
   try {
     page.on('pageerror', (error) => errors.push(error.message));
-    await page.addInitScript(wrapBridge, failLoad);
+    await page.addInitScript(wrapBridge, fault);
     await page.goto(url.href);
     await run(page);
   } finally {
@@ -831,16 +889,19 @@ const print = (browser: string, part: string, outcome: Outcome) => {
 for (const { name, type, launch } of ENGINES) {
   try {
     let tried: Outcome[] = [];
-    const lockedErrors = await inBrowser(type, launch, false, true, async (page) => {
+    const lockedErrors = await inBrowser(type, launch, 'none', true, async (page) => {
       const result = await lockedRun(page, csv);
       result.outcomes.forEach((outcome) => print(name, 'locked', outcome));
       tried = result.tried;
     });
     for (const outcome of tried) console.log(`${name.padEnd(9)}tried   ${outcome.ok ? 'works' : 'no   '}  ${outcome.what}: ${outcome.detail}`);
-    const heldErrors = await inBrowser(type, launch, true, false, async (page) => {
+    const heldErrors = await inBrowser(type, launch, 'load', false, async (page) => {
       (await heldRun(page, csv)).forEach((outcome) => print(name, 'held', outcome));
     });
-    for (const error of [...lockedErrors, ...heldErrors]) print(name, 'page', { what: 'no page error', ok: false, detail: error });
+    const looseErrors = await inBrowser(type, launch, 'loose', false, async (page) => {
+      (await looseRun(page, csv)).forEach((outcome) => print(name, 'loose', outcome));
+    });
+    for (const error of [...lockedErrors, ...heldErrors, ...looseErrors]) print(name, 'page', { what: 'no page error', ok: false, detail: error });
   } catch (error) {
     print(name, 'run', { what: 'the run finished', ok: false, detail: error instanceof Error ? error.message.split('\n')[0]! : String(error) });
   }

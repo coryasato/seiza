@@ -62,7 +62,8 @@
 // - `notnow`: the strict page, x3 dropped and an export of it written (its
 //   `COPY`'s answer held back): an address's Allow asks "Stop it?", a
 //   second press waits on the stop with Allow off, "Not now" then, and the
-//   stop answered: nothing allowed, the page still strict, the file open.
+//   stop answered: nothing allowed, the page still strict, the file open;
+//   Allow pressed again while the stop is still out waits, asking nothing.
 // - `refusals` (phone): text that isn't an address, an `http://` address
 //   that isn't loopback, one with a password, each in its words with
 //   nothing asked of any host; a CSV and an encrypted file each refused in
@@ -960,6 +961,22 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.locator('#remote-ask [data-ask-allow]').click();
       await page.waitForTimeout(300);
       say('…its stop waiting: Allow off', (await page.getAttribute('#remote-ask [data-ask-allow]', 'aria-disabled').catch(() => null)) === 'true');
+      await page.locator('#remote-ask [data-ask-not-now]').click();
+      await page.waitForTimeout(300);
+      // The stop still out: the export stopping, nothing left to stop. Allow
+      // waits on it, asking nothing and posting nothing.
+      await command(page, address('x3.parquet'));
+      await page.waitForSelector('#remote-ask [data-ask=over]', { timeout: 10_000 });
+      await page.locator('#remote-ask [data-ask-allow]').click();
+      await page.waitForTimeout(500);
+      const stopping = await page.evaluate(() => ({
+        remote: document.documentElement.hasAttribute('data-remote'),
+        off: document.querySelector('#remote-ask [data-ask-allow]')?.getAttribute('aria-disabled') ?? null,
+        asked: !!document.querySelector('#remote-ask [data-ask-export]'),
+      }));
+      say('Allow with only a stop under way: it waits, asking nothing, posting nothing', !stopping.remote && stopping.off === 'true' && !stopping.asked, stopping);
+      // Reloaded into the remote state: nothing after this is the ask's.
+      if (stopping.remote) return;
       await page.locator('#remote-ask [data-ask-not-now]').click();
       await page.waitForTimeout(300);
       await page.evaluate(() => ((globalThis as unknown as { __checkHoldCopy: boolean }).__checkHoldCopy = false));

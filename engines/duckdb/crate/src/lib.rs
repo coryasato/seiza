@@ -98,6 +98,61 @@ impl Lockdown {
         steps.push("SET lock_configuration = true".into());
         steps
     }
+
+    /// The query that reads the lock back after its last step, on every
+    /// start: one row of `access` and `locked` (the two switches), and
+    /// `directories`, whether DuckDB allows the directory and nothing else
+    /// but its own temp directory, which it adds as external access goes
+    /// off (`<temp_directory>/`, none when that's empty). `listed`, the
+    /// allowed directories as text, is for the failure's words. Judged by
+    /// [`Lockdown::judge`].
+    pub fn read_back_sql(&self) -> String {
+        format!(
+            "SELECT current_setting('enable_external_access') AS access, \
+             current_setting('lock_configuration') AS locked, \
+             list_sort(current_setting('allowed_directories')) = list_sort(list_distinct([{}] || \
+             CASE WHEN current_setting('temp_directory') = '' THEN [] \
+             ELSE [rtrim(current_setting('temp_directory'), '/') || '/'] END)) AS directories, \
+             array_to_string(current_setting('allowed_directories'), ', ') AS listed",
+            sql::string_literal(&format!("{}/", self.directory))
+        )
+    }
+
+    /// Whether [`Lockdown::read_back_sql`]'s row says the lock is on: its
+    /// first three cells, in order, then `listed`. Anything but external
+    /// access off, the configuration locked, and the directories as asked
+    /// (a cell missing or of another type among them) is the reason the
+    /// engine didn't lock.
+    pub fn judge(
+        access: Option<arrow::Value<'_>>,
+        locked: Option<arrow::Value<'_>>,
+        directories: Option<arrow::Value<'_>>,
+        listed: Option<arrow::Value<'_>>,
+    ) -> Result<(), String> {
+        use arrow::Value;
+        let read = |value: Option<Value<'_>>| match value {
+            Some(Value::Bool(value)) => value.to_string(),
+            Some(Value::Str(text)) => format!("[{text}]"),
+            Some(Value::Null) => "null".into(),
+            Some(other) => format!("{other:?}"),
+            None => "nothing".into(),
+        };
+        let mut wrong = Vec::new();
+        if access != Some(Value::Bool(false)) {
+            wrong.push(format!("enable_external_access is {}", read(access)));
+        }
+        if locked != Some(Value::Bool(true)) {
+            wrong.push(format!("lock_configuration is {}", read(locked)));
+        }
+        if directories != Some(Value::Bool(true)) {
+            wrong.push(format!("allowed_directories is {}", read(listed)));
+        }
+        if wrong.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("the lockdown didn't hold: {}", wrong.join("; ")))
+        }
+    }
 }
 
 /// Whether DuckDB can take queries yet. The engine starts loading right after
@@ -315,6 +370,47 @@ mod tests {
                 "SET enable_external_access = false",
                 "SET lock_configuration = true",
             ]
+        );
+    }
+
+    #[test]
+    fn a_lockdown_is_read_back_before_it_counts() {
+        use crate::arrow::Value::{Bool, Str};
+        let sql = Lockdown::new("app").read_back_sql();
+        assert!(sql.contains("list_distinct(['app/']"), "{sql}");
+        let listed = Some(Str(".tmp/, app/"));
+        assert_eq!(
+            Lockdown::judge(
+                Some(Bool(false)),
+                Some(Bool(true)),
+                Some(Bool(true)),
+                listed
+            ),
+            Ok(())
+        );
+        // A switch left on, the configuration unlocked, a wider directory list:
+        // each is named.
+        assert_eq!(
+            Lockdown::judge(
+                Some(Bool(true)),
+                Some(Bool(false)),
+                Some(Bool(false)),
+                Some(Str(".tmp/, /, app/"))
+            ),
+            Err("the lockdown didn't hold: enable_external_access is true; \
+                 lock_configuration is false; allowed_directories is [.tmp/, /, app/]"
+                .into())
+        );
+        // A missing row or a cell of another type is no lock.
+        assert!(Lockdown::judge(None, None, None, None).is_err());
+        assert!(
+            Lockdown::judge(
+                Some(Str("false")),
+                Some(Bool(true)),
+                Some(Bool(true)),
+                listed
+            )
+            .is_err()
         );
     }
 

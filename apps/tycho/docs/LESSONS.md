@@ -1544,6 +1544,16 @@ Results: no results note (Tycho records no measurements); each part's evidence i
 
 - **The tab's note has two lives, and one rule for spending it broke the other.** With a file open, a link arriving by `hashchange` spent the open file's note, so the reload after "Not now" asked again; spending it only for its own address then let a stale note outlive a full load of another address, and a later return to the first one opened it with no press (the code review). A load spends whatever note it finds; a `hashchange` only its own.
 - **The leaving prompt's flag isn't "an export a stop can end".** It holds through a save past DuckDB, which no stop ends, so the allow's 15 s limit on a stop would have refused a visitor whose export did stop (the code review). The allow now waits on a save with no limit and on a stop within one.
+- **The writing list isn't "an export holds the page".** It lists the exports a stop can end, so with a stop under way, a save past DuckDB, or a wait just given up, Allow's press skipped the wait and posted the switch at once (the second code review); `notnow` now presses Allow with the stop still out.
 - **Node's type stripping refuses a constructor's parameter properties.** The first native test of a frame module failed to load (`ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`): a module `node --test` runs takes its fields as plain assignments.
 
 Results: no results note (Tycho records no measurements); the evidence is `remote`'s `links` and `notnow` failing on the build before the fix (Enter on a link's ask turned the switch on; "Not now" during the stop, then the switch on and the file opened from its host) and passing after in three browsers, with `switch`, `open` (and `footer` in Chromium), and `address.test.ts`'s 20 cases.
+
+## The hardening's item 3: the lockdown read back (2026-12-13)
+
+- **`allowed_directories` doesn't read back as it was set.** Turning external access off adds DuckDB's own temp directory to it (`.tmp/`; none when `temp_directory` is empty), so "exactly the lockdown's directory" would fail every start. The read-back allows the directory and the temp directory, nothing else.
+- **A half-locked worker can't be locked again.** Whichever setting took refuses the steps run again (a locked configuration every `SET`, external access off `allowed_directories`), so the Retry a failed step gets would fail for good after a lock that didn't hold: the engine gives that worker up, and Retry starts a new one.
+- **A quiet stop still needs its own generation.** Stopped without a report, the worker's other calls were refused as stopped and their watch reported a stop over the lock's reason (the code review); the read-back's stop moves the generation on, and its failure is set whatever the generation says.
+- **The workbench probe's `message` is a file's failure, not the engine's.** The engine's failure, with no file open, is the probe's `status`, the frame's line.
+
+Results: no results note (Tycho records no measurements); the evidence is `lockdown`'s `loose` run failing on a build without the read-back's verdict ("engine ready, locked mark set") and passing after in three browsers, with the rest of `lockdown` and `engine`, and the engine's native test of the verdict.

@@ -503,6 +503,15 @@ export function allowRemote(fragment: string): void {
  *  none is left, so the page's prompt on leaving never meets the reload.
  *  One pending; taken back by "Not now", the ask leaving, DuckDB stopping
  *  meanwhile, or a wait (`address.ts`). */
+/** Whether an export still holds the page, which Allow's reload would
+ *  cut short: one being written, one stopping, or a save past DuckDB (the
+ *  leaving prompt's flag). With none stoppable, Allow still waits for it
+ *  (`stopExportsAndAllow`), asking nothing. */
+export function exportHoldsThePage(): boolean {
+  const state = getState();
+  return state.export.writing.length > 0 || state.tasks.some((task) => task.kind === 'export' && task.stopping) || leavingPrompts();
+}
+
 export function stopExportsAndAllow(fragment: string): void {
   if (address?.allowing()) return;
   for (const task of getState().tasks) if (task.kind === 'export' && task.stoppable && !task.stopping) stopTask(task.id);

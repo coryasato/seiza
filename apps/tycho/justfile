@@ -181,8 +181,9 @@ smoke url="http://localhost:5173/" *args:
 
 # The engine's lockdown in Chromium, Firefox, and WebKit: what a locked
 # engine refuses and still reads, nothing sent before the lock but the
-# lockdown, a file written through the bridge and nothing left of it, and
-# a file dropped before it held until Retry locks it. Leaves a profile's
+# lockdown, a file written through the bridge and nothing left of it, a
+# file dropped before it held until Retry locks it, and a lock whose step
+# answered without taking hold read back and failed. Leaves a profile's
 # temp directory a browser, listed at the end. Against
 # the dev server by default; pass the preview's URL for the release build.
 lockdown url="http://localhost:5173/":

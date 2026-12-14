@@ -375,14 +375,42 @@ impl Engine {
     }
 
     /// Runs the lockdown's steps this worker hasn't run yet, in order,
-    /// stopping at the first that fails.
-    async fn lock(&self, lockdown: &Lockdown) -> Result<(), EngineError> {
+    /// stopping at the first that fails, then reads the lock back
+    /// ([`Lockdown::read_back_sql`]) whether it ran any or not: a step that
+    /// answered without taking hold fails the lock.
+    ///
+    /// A lock that didn't hold gives its worker up, where a failed step
+    /// keeps it: whichever setting did take refuses the steps run again
+    /// (a locked configuration refuses every `SET`, external access off
+    /// refuses `allowed_directories`), so [`retry`] needs a new worker. It's
+    /// stopped here without the stop's report, under a generation of its
+    /// own: a call still out on it is refused as stopped, and its watch
+    /// (`check_stopped`) reports nothing over the lock's failure, which is
+    /// the inner `Err`, what it read. The bridge forgets the worker at the
+    /// stop's own refusal, so the retry's warm-up starts the next.
+    async fn lock(&self, lockdown: &Lockdown) -> Result<Result<(), String>, EngineError> {
         let steps = lockdown.steps();
         while let Some(step) = steps.get(self.locked_steps.get()) {
             self.query(step).1.await?;
             self.locked_steps.set(self.locked_steps.get() + 1);
         }
-        Ok(())
+        let read = self.query(&lockdown.read_back_sql()).1.await?;
+        let held = Lockdown::judge(
+            read.value(0, 0),
+            read.value(0, 1),
+            read.value(0, 2),
+            read.value(0, 3),
+        );
+        if let Err(reason) = held {
+            self.generation.set(self.generation.get().wrapping_add(1));
+            self.down.set(true);
+            self.locked_steps.set(0);
+            *self.parquet.borrow_mut() = ParquetLoad::Idle;
+            // Its refusal is the stop's answer; nothing else hears it.
+            let _ = JsFuture::from(self.bridge.stop_worker()).await;
+            return Ok(Err(reason));
+        }
+        Ok(Ok(()))
     }
 
     /// When the Parquet extension loaded (ms from `timeOrigin`), if it has.
@@ -800,12 +828,21 @@ fn run(cx: &mut App) {
             ))),
         };
         cx.update(|cx| match locked {
+            // The lock didn't hold, and `lock` gave its worker up under a
+            // generation of its own: no stop of it is reported, so the
+            // status is this, whatever the generation says.
+            Ok(Err(reason)) => {
+                engine.emit(EngineEvent::LockFailed { at: now() }, cx);
+                cx.set_global(EngineStatus::Failed(
+                    format!("couldn't lock the engine down: {reason}").into(),
+                ));
+            }
             // The worker stopped under it (during the load or a step): the
             // lock failed, and `check_stopped` has set the status.
             _ if engine.generation.get() != generation => {
                 engine.emit(EngineEvent::LockFailed { at: now() }, cx);
             }
-            Ok(()) => {
+            Ok(Ok(())) => {
                 cx.set_global(status);
                 engine.emit(EngineEvent::Locked { at: now() }, cx);
             }
