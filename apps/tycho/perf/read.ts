@@ -71,7 +71,11 @@
 //     never shown as no rows, and a header alone opened with none.
 // 12. `phone`: at 390 px, the facts in the views list's head, the editor
 //     as a sheet, and its Close changing nothing, focus on the table.
-// 13. `gcat`: GCAT as a CSV (written here from `data/gcat.parquet` with
+// 13. `duplicates` (`codes.csv`, written here: codes with leading zeros,
+//     each once as text): `duplicates code` finds none and says so in
+//     its rows' place; `code` read as numbers from that view makes 01 and
+//     1 one value: the view's rows made again, its "No duplicates" gone.
+// 14. `gcat`: GCAT as a CSV (written here from `data/gcat.parquet` with
 //     native DuckDB, `just tycho data-deps`, unless `--gcat-csv` names
 //     one): its facts, `satcat_no` read as text and back.
 //
@@ -135,6 +139,14 @@ function laterFile(): string {
     lines.push(`${1000 + i},${postal},${(i % 500) / 4},City${i % 50},${units}`);
   }
   writeFileSync(file, `${lines.join('\n')}\n`);
+  return file;
+}
+
+/** `code` with leading zeros, each value once as written and twice
+ *  read as numbers (01 and 1, 02 and 2). */
+function codesFile(): string {
+  const file = join(scratch, 'codes.csv');
+  writeFileSync(file, 'id,code\n1,01\n2,1\n3,02\n4,2\n5,03\n6,7\n');
   return file;
 }
 
@@ -1085,6 +1097,19 @@ async function gcat(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the reads');
 }
 
+async function duplicates(page: Page, check: Check): Promise<void> {
+  await open(page, codesFile());
+  await command(page, 'duplicates code');
+  await idle(page);
+  const answer = () => page.evaluate(() => ((globalThis as CheckGlobal).__tychoViews!.views.find((v) => v.current) as { answer?: { head: string } | null } | undefined)?.answer ?? null);
+  check('duplicates of code read as text: none, said in its rows\' place', (await answer())?.head === 'No duplicates', JSON.stringify(await answer()));
+  await reads(page, () => command(page, 'read code as numbers'));
+  await idle(page);
+  const rows = await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable?.rows ?? null);
+  check('code read as numbers from that view: its rows made again, "No duplicates" gone', (await answer()) === null && rows === 2 && !(await shown(page)).error, JSON.stringify({ answer: await answer(), rows, error: (await shown(page)).error }));
+  await nothingHeld(page, check, 'after the read');
+}
+
 const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void>; width?: number; needs?: string }[] = [
   { name: 'zeros', run: zeros },
   { name: 'later', run: later },
@@ -1098,6 +1123,7 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'changed', run: changed },
   { name: 'refusals', run: refusals },
   { name: 'phone', run: phone, width: 390 },
+  { name: 'duplicates', run: duplicates },
   { name: 'gcat', run: gcat },
 ];
 const unknown = (only ?? []).filter((name) => !SCENARIOS.some((scenario) => scenario.name === name));
@@ -1121,7 +1147,7 @@ for (const name of browsers) {
       const errors: Array<string | Promise<string>> = [];
       if (scenario.needs && !existsSync(scenario.needs)) {
         failures += 1;
-        console.log(`${name.padEnd(9)}${scenario.name.padEnd(9)}FAIL  its file: ${scenario.needs} is missing; build it with \`just tycho drop-files fixtures/asteroids.csv\``);
+        console.log(`${name.padEnd(9)}${scenario.name.padEnd(11)}FAIL  its file: ${scenario.needs} is missing; build it with \`just tycho drop-files fixtures/asteroids.csv\``);
         continue;
       }
       const width = scenario.width ?? 1440;
@@ -1143,7 +1169,7 @@ for (const name of browsers) {
       for (const error of (await Promise.all(errors)).filter((error) => !EXPECTED_ERRORS.test(error))) outcomes.push({ what: 'no console error', ok: false, detail: error.split('\n')[0]! });
       for (const outcome of outcomes) {
         if (!outcome.ok) failures += 1;
-        console.log(`${name.padEnd(9)}${scenario.name.padEnd(9)}${outcome.ok ? 'ok  ' : 'FAIL'}  ${outcome.what}: ${outcome.detail}`);
+        console.log(`${name.padEnd(9)}${scenario.name.padEnd(11)}${outcome.ok ? 'ok  ' : 'FAIL'}  ${outcome.what}: ${outcome.detail}`);
       }
     }
   } finally {

@@ -135,6 +135,11 @@
 //   at its turn (its first rows read under the same ask), then saves it.
 // - `pivot`: on x27, the group editor's Pivot field past the line: its
 //   values unread, in its words; Pivot's task asks.
+// - `queued`: on x27, a view's filter and a grouping each queued behind
+//   its ask while the host stops and the file is registered again under a
+//   new name; each ask then pressed: the filter's index and the grouping
+//   built, no query naming the old name, and the grouping's line counting
+//   the bytes fetched.
 // - `question`: on x27, a question held, then the view switched and its
 //   ask pressed in one task: nothing read, its ask gone; asked again of
 //   its own view, read.
@@ -331,6 +336,11 @@ type CheckGlobal = {
   __tychoBridge?: Record<string, (...args: unknown[]) => Promise<unknown>>;
   __checkHeld?: Map<string, string>;
   __checkWorkers?: Worker[];
+  /** The last remote name registered, and the head of each query sent
+   *  since naming a remote name before it (`queued`). */
+  __checkLastRemote?: string;
+  __checkStale?: string[];
+  __tychoBuilt?: { views: { id: number; index: unknown; groups: unknown }[] };
 };
 
 /** An init script: the bridge's registrations heard (each name held, and
@@ -358,6 +368,7 @@ function instrument(): void {
         const answer = (await register(name, source)) as { name?: string } | undefined;
         const remote = typeof source === 'string' || (typeof source === 'object' && source !== null && 'url' in source);
         g.__checkHeld!.set(String(answer?.name ?? name), remote ? 'remote' : 'local');
+        if (remote) g.__checkLastRemote = String(answer?.name ?? name);
         return answer;
       };
       const query = value.query.bind(value);
@@ -378,6 +389,10 @@ function instrument(): void {
         // whether it names a remote file, and whether it reads a page by
         // its rows' numbers.
         const reads = [...g.__checkHeld!.entries()].some(([name, kind]) => kind === 'remote' && text.includes(name));
+        // A query naming a remote name an earlier registration gave, sent
+        // after a later one (the file registered again): written before it.
+        if ([...g.__checkHeld!.entries()].some(([name, kind]) => kind === 'remote' && name !== g.__checkLastRemote && text.includes(`'${name}'`)))
+          (g.__checkStale ??= []).push(text.slice(0, 160));
         const id = sent?.(Date.now(), text.slice(0, 240), reads, text.includes('file_row_number IN ('));
         const answer = query(sql, ...rest);
         void Promise.allSettled([answer, id]).then(([, id]) => id.status === 'fulfilled' && id.value !== undefined && done?.(id.value));
@@ -1887,6 +1902,53 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       say('…Pivot pressed: its task asks, nothing read', !!asked?.startsWith('This pivot reads class and neo whole') && bytesAsked() - from < 1e6, { asked, fetched: bytesAsked() - from });
       await page.locator('[data-notice] button[aria-label=Dismiss]').click();
       await bound.settled(page);
+    },
+  },
+
+  queued: {
+    async run({ page, say }) {
+      fileOr('x27.parquet');
+      await turnOn(page);
+      await openRemote(page, 'x27.parquet');
+      const named = () => page.evaluate(() => (globalThis as unknown as CheckGlobal).__checkLastRemote ?? '');
+      const first = await named();
+      // The view's filter asks and waits; the table's next read fails with
+      // the host down, so the file is registered again; a grouping asks
+      // and waits behind the filter meanwhile.
+      await command(page, 'filter e > 0.5');
+      await until("the filter's ask", () => tasksOf(page), (t) => t.some((x) => x.kind === 'filter' && !!x.asks), 15_000);
+      mode = 'down';
+      await command(page, 'jump 900000');
+      await page.waitForTimeout(3000);
+      await command(page, 'group class avg(e)');
+      await until("the grouping's ask", () => tasksOf(page), (t) => t.some((x) => x.kind === 'group' && !!x.asks), 15_000);
+      mode = 'up';
+      const again = await until('the file registered again', named, (n) => n !== first && /-r\d+\.parquet$/.test(n), 90_000);
+      const waiting = await tasksOf(page);
+      say('a filter and a grouping queued behind their asks across a registration again', waiting.some((t) => t.kind === 'filter' && !!t.asks) && waiting.some((t) => t.kind === 'group' && !!t.asks), { first, again, waiting });
+      // Each ask pressed as the notice draws it: the filter's, then the
+      // grouping's.
+      await until("the filter's notice", () => notice(page), (t) => !!t?.startsWith('This filter reads'), 15_000);
+      await pressWhenPressable(page, '[data-fetch]');
+      await until('the filter built', async () => !(await tasksOf(page)).some((t) => t.kind === 'filter'), (v) => v, 5 * TIMEOUT);
+      await until("the grouping's notice", () => notice(page), (t) => !!t?.startsWith('This grouping reads'), 15_000);
+      await pressWhenPressable(page, '[data-fetch]');
+      // Its line counts the bytes fetched while it runs, from the
+      // workbench's counter, the one registered again.
+      const counted = await until("the grouping's bytes counted", () => tasksOf(page), (t) => t.some((x) => x.kind === 'group' && x.running && /(^|[^\d.])(0\.\d*[1-9]|[1-9][\d.]*) of (about )?[\d.]+ MB from/.test(x.reads ?? '')), 30_000).catch(async () => (await tasksOf(page)).filter((x) => x.kind === 'group').map((x) => x.reads ?? '').join(' | ') || null);
+      await until('the grouping built', () => idle(page), (v) => v, 5 * TIMEOUT);
+      const state = await page.evaluate(() => {
+        const g = globalThis as unknown as CheckGlobal;
+        return {
+          views: ((g.__tychoViews?.views ?? []) as { id: number; kind: string; error: string | null }[]).map(({ id, kind, error }) => ({ id, kind, error })),
+          built: g.__tychoBuilt?.views ?? [],
+          stale: g.__checkStale ?? [],
+        };
+      });
+      const grouping = state.views.find((v) => v.kind === 'group');
+      say("…the filter's index built over the file registered again", !!state.built.find((v) => v.id === 0)?.index && state.views.every((v) => v.error === null), state);
+      say('…the grouping built, its line counting the bytes fetched', !!grouping && grouping.error === null && state.built.some((v) => v.id === grouping.id && v.groups !== null && v.groups !== undefined) && Array.isArray(counted), { grouping, counted, built: state.built });
+      say('…no query named the old name after it', state.stale.length === 0, state.stale);
     },
   },
 

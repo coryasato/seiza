@@ -933,9 +933,11 @@ impl Workbench {
     /// huggingface.co"), a bar of its figure, read every [`FETCH_POLL`]
     /// while it runs. An export's line is its own (its bytes written). The
     /// count is the file's one read counter's, so the table's own page reads
-    /// meanwhile are in it too: no read can be told apart by who asked.
+    /// meanwhile are in it too: no read can be told apart by who asked. The
+    /// workbench's counter is read at each poll: a file registered again
+    /// meanwhile counts on from the last one's (`ReadCounter::continuing`).
     pub(super) fn watch_fetch(&mut self, id: TaskId, whole: u64, cx: &mut Context<Self>) {
-        let (Some(counter), Some(remote)) = (self.read_counter.clone(), &self.remote) else {
+        let (Some(counter), Some(remote)) = (&self.read_counter, &self.remote) else {
             return;
         };
         let host = remote.address.host();
@@ -945,6 +947,9 @@ impl Workbench {
         };
         let start = counter.get();
         let say = move |this: &mut Self| {
+            let Some(counter) = &this.read_counter else {
+                return;
+            };
             let done = counter.get().saturating_sub(start);
             this.tasks.set_progress(
                 id,

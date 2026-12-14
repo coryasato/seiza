@@ -896,6 +896,19 @@ pub struct Workbench {
     _focus_lost: Subscription,
 }
 
+#[cfg(target_family = "wasm")]
+/// What a row's read answers where the table's rows were replaced before
+/// it did ([`Workbench::row_values`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Moved {
+    /// The Row tab, which follows the number: the row there now, as the
+    /// table draws it.
+    ReadAgain,
+    /// A press on a row (its "Show rows", a copy of it), which meant the row
+    /// pressed: nothing, never another row's values.
+    Nothing,
+}
+
 /// A catalog entry's question out: its log entry, the command it answers,
 /// the filters of the rows it was asked of, and its query, canceled in
 /// DuckDB when dropped.
@@ -903,6 +916,9 @@ pub struct Workbench {
 struct Question {
     entry: u32,
     ask: u32,
+    /// The view it was asked of, and that view's filters then: its answer
+    /// speaks of those rows alone.
+    view: crate::views::ViewId,
     filters: crate::filter::Filters,
     out: crate::profile::Out,
 }
@@ -2326,22 +2342,32 @@ impl Workbench {
     }
 
     /// On the first render showing the summary: marks it right after this
-    /// frame is presented, and records start → shown.
+    /// frame is presented, and records start → shown, as long as the
+    /// file's table is still the one shown (a file opened meanwhile has
+    /// steps of its own).
     #[cfg(target_family = "wasm")]
     fn mark_summary_shown(&mut self, cx: &mut Context<Self>) {
+        let Load::Open { table, .. } = &self.load else {
+            return;
+        };
         let Some(marks) = self.mark_shown.take() else {
             return;
         };
+        let table = table.clone();
         // Queued now, inside the render; resolves after the present.
         let shown = seiza::mark_after_current_task(marks.shown);
         let started_at = self.opened_at;
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             // No mark, no time: "—" rather than a guess.
             let step = match shown.await {
                 Some(shown) => seiza::LoadStep::done(started_at, shown),
                 None => seiza::LoadStep::skipped(started_at),
             };
-            cx.update(|cx| seiza::perf::set_load_step(cx, OPEN_STEPS, marks.schema_step, step));
+            let _ = this.update(cx, |this, cx| {
+                if matches!(&this.load, Load::Open { table: now, .. } if *now == table) {
+                    seiza::perf::set_load_step(cx, OPEN_STEPS, marks.schema_step, step);
+                }
+            });
         })
         .detach();
     }
@@ -2778,12 +2804,14 @@ impl Workbench {
     /// Row `row`'s values, each cut at `most` characters, answered on
     /// `answer`: from the page the table holds, else read alone (Tycho's
     /// rule 3). None with no file open, past the rows, or when the read
-    /// fails.
+    /// fails; and where the table's rows were replaced before the read
+    /// answered, as `moved` says.
     #[cfg(target_family = "wasm")]
     pub(crate) fn row_values(
         &mut self,
         row: u64,
         most: usize,
+        moved: Moved,
         answer: futures::channel::oneshot::Sender<Option<crate::row::RowValues>>,
         cx: &mut Context<Self>,
     ) {
@@ -2804,26 +2832,41 @@ impl Workbench {
             return;
         }
         // Asked of the ledger as the table's pages are.
+        let replaced = rows.replaced();
         let read = table.update(cx, |table, cx| table.delegate_mut().read(row..row + 1, cx));
         let table = table.clone();
         cx.spawn(async move |this, cx| {
             let page = read.await;
-            let values = this
-                .update(cx, |this, _| match (&this.load, page) {
-                    // Still the file it was asked of.
-                    (
-                        Load::Open {
-                            table: shown, view, ..
-                        },
-                        Ok(page),
-                    ) if *shown == table && page.num_rows() == 1 => {
+            let _ = this.update(cx, |this, cx| {
+                let Load::Open {
+                    table: shown, view, ..
+                } = &this.load
+                else {
+                    let _ = answer.send(None);
+                    return;
+                };
+                // Another table now (a view switched, a file opened): its
+                // row isn't this one's.
+                if *shown != table {
+                    let _ = answer.send(None);
+                    return;
+                }
+                // Rows replaced meanwhile (a sort, a filter, a view's rows
+                // made again) put another row at its number.
+                if shown.read(cx).delegate().replaced() != replaced {
+                    return match moved {
+                        Moved::ReadAgain => this.row_values(row, most, moved, answer, cx),
+                        Moved::Nothing => drop(answer.send(None)),
+                    };
+                }
+                let values = match page {
+                    Ok(page) if page.num_rows() == 1 => {
                         Some(crate::row::read(view, &page, 0, row, most))
                     }
                     _ => None,
-                })
-                .ok()
-                .flatten();
-            let _ = answer.send(values);
+                };
+                let _ = answer.send(values);
+            });
         })
         .detach();
     }
@@ -2926,7 +2969,7 @@ impl Workbench {
             .file_columns()
             .and_then(|file| grouping.across_name(file));
         let (values, read) = futures::channel::oneshot::channel();
-        self.row_values(row, usize::MAX, values, cx);
+        self.row_values(row, usize::MAX, Moved::Nothing, values, cx);
         cx.spawn(async move |this, cx| {
             let mut rows = read.await.ok().flatten().and_then(|values| {
                 crate::group::CellRows::of(&values, &grouping, column, across.as_deref())
@@ -4744,9 +4787,13 @@ impl Workbench {
                 this.answered(entry, answer, cx);
             });
         });
+        let asked_of = self
+            .views()
+            .map_or(crate::views::ALL_ROWS, crate::views::Views::current);
         self.question = Some(Question {
             entry,
             ask: self.asking,
+            view: asked_of,
             filters,
             out: crate::profile::Out {
                 engine,
@@ -4822,13 +4869,16 @@ impl Workbench {
     }
 
     /// Cancels the question out if the rows it was asked of are no longer
-    /// the view's: the filters changed without a command (the log's way
-    /// back, a filter that couldn't be built given back). Its answer would
-    /// speak of rows the view no longer has.
+    /// the view's: another view is shown, or the filters changed without a
+    /// command (the log's way back, a filter that couldn't be built given
+    /// back). Its answer would speak of rows the view no longer has.
     #[cfg(target_family = "wasm")]
     fn question_outlived(&mut self) {
+        let shown = self.views().map(crate::views::Views::current);
         let outlived = match (&self.question, &self.load) {
-            (Some(question), Load::Open { view, .. }) => question.filters != *view.filters(),
+            (Some(question), Load::Open { view, .. }) => {
+                shown != Some(question.view) || question.filters != *view.filters()
+            }
             (Some(_), _) => true,
             (None, _) => false,
         };

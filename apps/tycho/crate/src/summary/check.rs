@@ -337,7 +337,7 @@ fn cases(file: &str) -> (Vec<String>, Vec<Case>) {
         )
         .filter_job(where_sql.clone())
         .unwrap();
-        let create = job.create_sql();
+        let create = job.create_sql().unwrap();
         let table = create
             .strip_prefix("CREATE TABLE ")
             .and_then(|rest| rest.split(' ').next())

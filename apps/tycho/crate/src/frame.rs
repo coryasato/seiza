@@ -1744,7 +1744,13 @@ mod web {
         // A row's number is whole and not negative; anything else is no row.
         if row.is_finite() && row >= 0.0 && row.fract() == 0.0 {
             send(on_workbench(move |workbench, _, cx| {
-                workbench.row_values(row as u64, crate::row::MOST_CHARS, answer, cx)
+                workbench.row_values(
+                    row as u64,
+                    crate::row::MOST_CHARS,
+                    crate::workbench::Moved::ReadAgain,
+                    answer,
+                    cx,
+                )
             }));
         } else {
             let _ = answer.send(None);
@@ -1792,7 +1798,13 @@ mod web {
         let (answer, answered) = futures::channel::oneshot::channel();
         if row.is_finite() && row >= 0.0 && row.fract() == 0.0 {
             send(on_workbench(move |workbench, _, cx| {
-                workbench.row_values(row as u64, usize::MAX, answer, cx)
+                workbench.row_values(
+                    row as u64,
+                    usize::MAX,
+                    crate::workbench::Moved::Nothing,
+                    answer,
+                    cx,
+                )
             }));
         } else {
             let _ = answer.send(None);

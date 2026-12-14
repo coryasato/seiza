@@ -71,6 +71,10 @@ pub(super) struct Kept {
     /// Its two ends' hash at its open; none until they're read, or where
     /// they couldn't be (a URL).
     fingerprint: Option<u64>,
+    /// Which file was kept, by a count of the files kept: an answer about
+    /// one (its hash, a read again's check) is held to it by this, never
+    /// by a clock's reading, which two opens in one millisecond share.
+    serial: u64,
     /// When its open reached the engine (ms from `timeOrigin`), and how
     /// long that took once it finished: the offer's estimate.
     began: f64,
@@ -207,6 +211,8 @@ pub(super) struct Recovering {
     /// Counts the file's reopenings: each registers under a new name
     /// (`-s<n>`).
     reopens: u64,
+    /// Counts the files kept: each one's [`Kept::serial`].
+    kepts: u64,
     /// A remote file registered again whose host gives no date: what the
     /// notice says after "started again" (`remote::unchecked`).
     unchecked: Option<String>,
@@ -378,13 +384,15 @@ impl Workbench {
     }
 
     fn keep(&mut self, name: SharedString, handle: Handle, cx: &mut Context<Self>) {
-        let began = seiza::marks::now();
+        self.recovering.kepts += 1;
+        let serial = self.recovering.kepts;
         let kept = Kept {
             name,
             handle,
             sample: false,
             fingerprint: None,
-            began,
+            serial,
+            began: seiza::marks::now(),
             took_ms: None,
             corrections: Corrections::default(),
         };
@@ -394,9 +402,9 @@ impl Workbench {
                     return;
                 };
                 let _ = this.update(cx, |this, _| {
-                    // Still this open's: a later one began later.
+                    // Still this open's: a later one has its own.
                     if let Some(kept) = &mut this.recovering.kept
-                        && kept.began == began
+                        && kept.serial == serial
                     {
                         kept.fingerprint = Some(read);
                     }
@@ -1045,7 +1053,9 @@ impl Workbench {
         }
         for table in self.tables() {
             table.update(cx, |table, _| {
-                if let crate::table::Source::Parquet(parquet) = table.delegate_mut().query_mut() {
+                if let crate::table::Source::Parquet(parquet) =
+                    &mut *table.delegate_mut().query_mut()
+                {
                     parquet.set_name(name.clone());
                 }
             });
@@ -1098,7 +1108,9 @@ impl Workbench {
         }
         for table in self.tables() {
             table.update(cx, |table, _| {
-                if let source @ crate::table::Source::Csv(_) = table.delegate_mut().query_mut() {
+                if let source @ crate::table::Source::Csv(_) =
+                    &mut *table.delegate_mut().query_mut()
+                {
                     *source = crate::table::Source::Csv(read.chunks.clone());
                 }
             });
@@ -1159,13 +1171,13 @@ impl Workbench {
         let reading = crate::read::reading_again(&kept.name);
         let ask = asked.ask;
         let anew = asked.undo.is_none() && kept.corrections.opens_anew(&asked.corrections);
-        let began = kept.began;
+        let serial = kept.serial;
         let (name, fingerprinted) = (kept.name.clone(), kept.fingerprint);
         let hashed = kept.file().cloned();
         let _ = window;
         let checked = move |this: &mut Self, cx: &mut Context<Self>| {
             // Still this open's, and still up.
-            if this.recovering.kept.as_ref().map(|kept| kept.began) != Some(began) {
+            if this.recovering.kept.as_ref().map(|kept| kept.serial) != Some(serial) {
                 return;
             }
             // DuckDB stopped while the bytes were read: refused, as a step.
@@ -1214,7 +1226,7 @@ impl Workbench {
                 if same {
                     checked(this, cx);
                 } else {
-                    this.read_refused_changed(began, ask, cx);
+                    this.read_refused_changed(serial, ask, cx);
                 }
             });
         })
@@ -1223,12 +1235,12 @@ impl Workbench {
 
     /// The file isn't the one opened: the read is refused, the file kept
     /// as it is.
-    fn read_refused_changed(&mut self, began: f64, ask: u32, cx: &mut Context<Self>) {
+    fn read_refused_changed(&mut self, serial: u64, ask: u32, cx: &mut Context<Self>) {
         let Some(kept) = self
             .recovering
             .kept
             .as_ref()
-            .filter(|kept| kept.began == began)
+            .filter(|kept| kept.serial == serial)
         else {
             return;
         };
@@ -1488,7 +1500,9 @@ impl Workbench {
             let calls = controller.calls();
             let chunks = read.chunks.clone();
             table.update(cx, |table, cx| {
-                if let source @ crate::table::Source::Csv(_) = table.delegate_mut().query_mut() {
+                if let source @ crate::table::Source::Csv(_) =
+                    &mut *table.delegate_mut().query_mut()
+                {
                     *source = crate::table::Source::Csv(chunks);
                 }
                 // The columns' types changed, which resets the table's

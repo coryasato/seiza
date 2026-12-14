@@ -439,6 +439,10 @@ pub struct Rows<R: Runner = EngineRunner> {
     on_asking: Option<AskingChanged>,
     /// The row view's reads made ([`Rows::read`]): each one's name.
     reading: u64,
+    /// How many times the table's rows were replaced ([`land`], [`lose`],
+    /// [`replace`]): a row's number read before one and answered after it
+    /// names another row.
+    replaced: u64,
 }
 
 /// The workbench's ledger, which every table it makes asks
@@ -550,6 +554,7 @@ impl<R: Runner> Rows<R> {
             asking: Rc::new(RefCell::new(asking)),
             on_asking: None,
             reading: 0,
+            replaced: 0,
         }
     }
 
@@ -772,7 +777,9 @@ impl<R: Runner> Rows<R> {
         }
     }
 
-    pub fn query_mut(&mut self) -> &mut Source {
+    /// The source, to change: builds waiting for their turn read it as it
+    /// is once the guard goes (`ViewRows::query_mut`).
+    pub fn query_mut(&mut self) -> seiza_duckdb::view::QueryMut<'_, Source> {
         self.query.query_mut()
     }
 
@@ -865,6 +872,12 @@ impl<R: Runner> Rows<R> {
                     .detach();
             }
         })
+    }
+
+    /// How many times the table's rows were replaced: a row read across
+    /// one is another row by then.
+    pub fn replaced(&self) -> u64 {
+        self.replaced
     }
 
     /// The loaded page holding `row`, and the row's place in it, if the
@@ -1115,7 +1128,22 @@ pub fn lose<R: Runner>(
     // No sort, told as the one it was given: never an arrow's press.
     table.delegate_mut().reads.clear();
     let _ = table.set_sort(Vec::new(), cx);
-    table.replace_rows(0, seiza_tall_table::ViewAt::Top, cx);
+    replace(table, 0, None, cx);
+}
+
+/// Replaces a table's rows outside [`land`] (a task's stored table or
+/// index given to its view, the engine gone): `rows` of them, at the top,
+/// at `paging` or the paging in effect. Every such replace goes through
+/// here, so [`Rows::replaced`] counts it.
+pub fn replace<R: Runner>(
+    table: &mut TallTableState<Rows<R>>,
+    rows: u64,
+    paging: Option<seiza_tall_table::Paging>,
+    cx: &mut gpui_kit::Context<TallTableState<Rows<R>>>,
+) {
+    table.delegate_mut().replaced += 1;
+    let paging = paging.unwrap_or_else(|| table.paging());
+    table.replace_rows_with(rows, seiza_tall_table::ViewAt::Top, paging, cx);
 }
 
 /// The paging `table`'s view takes now ([`paging_for`]), its source's and
@@ -1164,6 +1192,7 @@ pub fn land<R: Runner>(
         }
     };
     table.delegate_mut().reads.clone_from(&keys);
+    table.delegate_mut().replaced += 1;
     let landed = match rows {
         None if table.sort() == keys.as_slice() => Ok(()),
         None => table.set_sort(keys, cx),
@@ -1631,18 +1660,21 @@ pub fn grow(
     memory: u64,
     cx: &mut gpui_kit::Context<RowTable>,
 ) {
-    let Source::Csv(chunks) = table.delegate_mut().query_mut() else {
-        return;
+    let total = {
+        let mut source = table.delegate_mut().query_mut();
+        let Source::Csv(chunks) = &mut *source else {
+            return;
+        };
+        chunks.push(chunk, rows);
+        chunks.set_memory(memory);
+        chunks.rows()
     };
-    chunks.push(chunk, rows);
-    chunks.set_memory(memory);
-    let total = chunks.rows();
     table.set_rows(total, cx);
 }
 
 /// A CSV's load ended (all in, or stopped): it can be filtered and sorted.
 pub fn finish(table: &mut RowTable) {
-    if let Source::Csv(chunks) = table.delegate_mut().query_mut() {
+    if let Source::Csv(chunks) = &mut *table.delegate_mut().query_mut() {
         chunks.finish();
     }
 }
@@ -1658,7 +1690,7 @@ pub fn widen(
     view: crate::view::TableCalls,
     cx: &mut gpui_kit::Context<RowTable>,
 ) {
-    if let Source::Csv(chunks) = table.delegate_mut().query_mut() {
+    if let Source::Csv(chunks) = &mut *table.delegate_mut().query_mut() {
         for column in widened {
             chunks.widen(column);
         }
@@ -1669,7 +1701,7 @@ pub fn widen(
 /// Reads a Parquet table's rows from `name` from now on (the same file,
 /// registered again), and loads the pages whose reads failed again.
 pub fn read_from(table: &mut RowTable, name: String, cx: &mut gpui_kit::Context<RowTable>) {
-    if let Source::Parquet(parquet) = table.delegate_mut().query_mut() {
+    if let Source::Parquet(parquet) = &mut *table.delegate_mut().query_mut() {
         parquet.set_name(name);
     }
     table.retry_failed(cx);
@@ -2483,7 +2515,7 @@ mod tests {
         // Its stored table is being made again as they land: the sort is
         // refused, the rows and the view's filter still come together.
         bench.table.update(cx, |table, _| {
-            if let Source::Stored(stored) = table.delegate_mut().query_mut() {
+            if let Source::Stored(stored) = &mut *table.delegate_mut().query_mut() {
                 stored.table.clear();
             }
         });
@@ -2502,7 +2534,7 @@ mod tests {
         // outside a land: the table tells the source its sort again, is
         // refused, and clears it, which the source takes.
         bench.table.update(cx, |table, cx| {
-            if let Source::Stored(stored) = table.delegate_mut().query_mut() {
+            if let Source::Stored(stored) = &mut *table.delegate_mut().query_mut() {
                 stored.table.clear();
             }
             table.replace_rows(30, seiza_tall_table::ViewAt::Top, cx);
@@ -2518,7 +2550,7 @@ mod tests {
         let bench = bench(cx, 9);
         // Its stored table is being made: any sort is refused now.
         bench.table.update(cx, |table, _| {
-            if let Source::Stored(stored) = table.delegate_mut().query_mut() {
+            if let Source::Stored(stored) = &mut *table.delegate_mut().query_mut() {
                 stored.table.clear();
             }
         });

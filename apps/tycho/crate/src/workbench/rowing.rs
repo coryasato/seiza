@@ -22,6 +22,13 @@ use crate::task::TaskId;
 use crate::view::{Controller, Of, ViewState};
 use crate::views::ViewId;
 
+/// A view's rows' condition: its own filters' alone, or written over the
+/// file's source where it reads the file again ("Show all rows").
+enum Condition {
+    Own(Option<String>),
+    Over(Box<super::tasks::WriteOver>),
+}
+
 /// What the workbench keeps to send its views' rows their events.
 #[derive(Default)]
 pub(super) struct Rowing {
@@ -352,8 +359,22 @@ impl Workbench {
         filters: &Filters,
         cx: &App,
     ) -> Result<Option<String>, String> {
+        match self.rows_condition_over(view, filters)? {
+            Condition::Own(own) => Ok(own),
+            Condition::Over(write) => {
+                let (source, _) = self.file_parts(cx).ok_or("the file is closed")?;
+                write(&source).map(Some)
+            }
+        }
+    }
+
+    /// [`Workbench::rows_condition_of`], written where it names the file
+    /// (every group's rows read again inside an `EXISTS`) from the source
+    /// it's given: a build writes it at its turn, from the file as it is
+    /// then (`ViewRows::filter_job_over`).
+    fn rows_condition_over(&self, view: ViewId, filters: &Filters) -> Result<Condition, String> {
         let Some((_, controller)) = parts(&self.load, view) else {
-            return Ok(None);
+            return Ok(Condition::Own(None));
         };
         let own = controller.condition(filters).map_err(|(_, why)| why)?;
         let Some(Of::AllRows {
@@ -361,20 +382,15 @@ impl Workbench {
             filters: grouped,
         }) = controller.of()
         else {
-            return Ok(own);
+            return Ok(Condition::Own(own));
         };
-        let (source, _) = self.file_parts(cx).ok_or("the file is closed")?;
-        let groups = grouping
-            .all_rows_sql(
-                super::tasks::scan_of(&source, &self.door(crate::consent::Door::Turn)),
-                controller.columns(),
-                grouped,
-            )
-            .map_err(|why| why.to_string())?;
-        Ok(Some(match own {
-            Some(own) => format!("({own}) AND {groups}"),
-            None => groups,
-        }))
+        Ok(Condition::Over(Box::new(super::tasks::all_rows_over(
+            self.consent.clone(),
+            grouping.clone(),
+            grouped.clone(),
+            controller.columns().to_vec(),
+            own,
+        ))))
     }
 
     /// [`Workbench::rows_condition_of`] the shown view.
@@ -445,12 +461,24 @@ impl Workbench {
         // Every group's rows read through their grouping's condition, over
         // the file's.
         let all_rows = matches!(controller.of(), Some(Of::AllRows { .. }));
-        let built = self.rows_condition_of(view, filters, cx).and_then(|sql| {
-            // Filters that compile to nothing keep every row: there are
-            // some, so that can't be.
-            let sql = sql.ok_or("no filter compiled")?;
-            table.read(cx).delegate().view().filter_job(sql)
-        });
+        // Its SQL is written at its turn, the file's name with it where the
+        // condition reads the file again.
+        let built = self
+            .rows_condition_over(view, filters)
+            .and_then(|condition| {
+                let rows = table.read(cx).delegate().view();
+                match condition {
+                    Condition::Over(write) => {
+                        // Refused now if it can't be written now.
+                        let (source, _) = self.file_parts(cx).ok_or("the file is closed")?;
+                        write(&source)?;
+                        rows.filter_job_over(write)
+                    }
+                    // Filters that compile to nothing keep every row:
+                    // there are some, so that can't be.
+                    Condition::Own(sql) => rows.filter_job(sql.ok_or("no filter compiled")?),
+                }
+            });
         let built = match built {
             Ok(built) => built,
             Err(why) => {

@@ -415,6 +415,28 @@ pub struct SortAsked {
 /// sort are the same ([`Copies`]): dropped in DuckDB with the last view
 /// reading it, cancelled if it's still building, given up if it waits its
 /// turn.
+/// What a sort's copy holds but the source's rows ([`ViewRows::copy_of`]).
+#[cfg(feature = "sort")]
+struct CopyOf {
+    rows: u64,
+    /// The filter's condition it copies the rows of, if any.
+    where_sql: Option<String>,
+    /// Its `ORDER BY`.
+    order: String,
+}
+
+#[cfg(feature = "sort")]
+impl CopyOf {
+    /// Its rows in its order, over the source's rows `numbered`.
+    fn rows_sql(&self, numbered: &str) -> String {
+        let source = match &self.where_sql {
+            Some(where_sql) => kept_sql(numbered, where_sql),
+            None => numbered.to_owned(),
+        };
+        format!("SELECT * FROM ({source}) ORDER BY {}", self.order)
+    }
+}
+
 struct SortCopy<R: Runner> {
     runner: R,
     table: String,
@@ -435,6 +457,13 @@ struct SortCopy<R: Runner> {
     /// Set once the engine that held it is gone ([`SortCopy::forget`]):
     /// nothing of it is ever sent again.
     forgotten: Rc<Cell<bool>>,
+    /// Each view that asked to read it, its source's rows as they are
+    /// now: the first still reading writes its `CREATE` at its turn.
+    #[cfg_attr(
+        not(feature = "sort"),
+        expect(dead_code, reason = "only a sort builds a copy")
+    )]
+    readers: Readers,
 }
 
 /// What a copy forgotten before it was built fails with.
@@ -546,7 +575,19 @@ struct Ordered<R: Runner> {
     /// Cleared once another order replaces it in this view: nothing is
     /// told of how its copy came out.
     current: Rc<Cell<bool>>,
+    /// This view's source, which the copy writes its rows from at its
+    /// turn while this view reads it ([`SortCopy::readers`]).
+    _reading: Reading,
 }
+
+/// A view's source as a copy it reads writes its rows from: held by the
+/// reader ([`Ordered`], [`PreparedSort`]), and weakly by the copy, so a
+/// copy waiting for its turn writes from a view still reading it, never
+/// from one closed since (whose source no host changes any more).
+type Reading = Rc<dyn Fn() -> String>;
+
+/// The views a copy is read by, each held weakly ([`Reading`]).
+type Readers = Rc<RefCell<Vec<Weak<dyn Fn() -> String>>>>;
 
 /// What a view holds in DuckDB ([`ViewRows::built`]): its tables' names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -592,6 +633,12 @@ pub struct ViewRequest(u64);
 /// read a page at a time.
 pub struct ViewRows<Q, R: Runner> {
     query: Q,
+    /// The source as it is now, shared with every build still waiting for
+    /// its turn: a filter's index and a sort's copy write their SQL from it
+    /// as they're sent, so a source changed meanwhile (a file registered
+    /// again under a new name) is the one they read. Kept equal to `query`
+    /// by [`ViewRows::query_mut`].
+    live: Rc<RefCell<Q>>,
     runner: R,
     settings: ViewSettings,
     /// The table's columns by index: what a sort and a find name.
@@ -607,6 +654,33 @@ pub struct ViewRows<Q, R: Runner> {
     turns: Option<TurnListener>,
 }
 
+/// A view's source being changed ([`ViewRows::query_mut`]): as it's
+/// dropped, the source the view's waiting builds read is the changed one.
+pub struct QueryMut<'a, Q: Clone> {
+    query: &'a mut Q,
+    live: &'a Rc<RefCell<Q>>,
+}
+
+impl<Q: Clone> std::ops::Deref for QueryMut<'_, Q> {
+    type Target = Q;
+
+    fn deref(&self) -> &Q {
+        self.query
+    }
+}
+
+impl<Q: Clone> std::ops::DerefMut for QueryMut<'_, Q> {
+    fn deref_mut(&mut self) -> &mut Q {
+        self.query
+    }
+}
+
+impl<Q: Clone> Drop for QueryMut<'_, Q> {
+    fn drop(&mut self) {
+        *self.live.borrow_mut() = self.query.clone();
+    }
+}
+
 /// The reads and finds in flight, by their id.
 type Requests<Id> = Rc<RefCell<Vec<(u64, Rc<Request<Id>>)>>>;
 
@@ -616,11 +690,12 @@ type Listener = Rc<dyn Fn(&OrderEvent, &mut App)>;
 /// Hears each sort that waits for its turn.
 type TurnListener = Rc<dyn Fn(SortAsked, &mut App)>;
 
-impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
+impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
     /// `query`'s rows in its own order, through `runner`; `columns` names
     /// the table's columns by index.
     pub fn new(runner: R, query: Q, columns: Vec<String>, settings: ViewSettings) -> Self {
         Self {
+            live: Rc::new(RefCell::new(query.clone())),
             query,
             runner,
             settings,
@@ -661,9 +736,14 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         self.columns = columns;
     }
 
-    /// For a source that changes (a CSV growing, a file registered again).
-    pub fn query_mut(&mut self) -> &mut Q {
-        &mut self.query
+    /// For a source that changes (a CSV growing, a file registered again):
+    /// the builds still waiting for their turn read it as it is once the
+    /// guard goes.
+    pub fn query_mut(&mut self) -> QueryMut<'_, Q> {
+        QueryMut {
+            query: &mut self.query,
+            live: &self.live,
+        }
     }
 
     /// Shares sorted copies with every other view given `copies`: a sort
@@ -732,18 +812,33 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     /// Builds the index of `where_sql`'s rows, or says why not: the job to
     /// run (its handle cancels it), whose answer goes to
     /// [`ViewRows::set_filter`] in the update that calls the table's
-    /// `replace_rows` with its rows.
+    /// `replace_rows` with its rows. The source's rows are written as it's
+    /// sent, from the source as it is then.
     pub fn filter_job(&self, where_sql: String) -> Result<FilterJob<R>, String> {
+        self.filter_job_over(move |_| Ok(where_sql.clone()))
+    }
+
+    /// [`ViewRows::filter_job`] of a condition that names the source
+    /// itself (a host's condition that reads the source again inside an
+    /// `EXISTS`): `where_of` writes it from the source as it is when the
+    /// job is sent, its refusal the job's failure.
+    pub fn filter_job_over(
+        &self,
+        where_of: impl Fn(&Q) -> Result<String, String> + 'static,
+    ) -> Result<FilterJob<R>, String> {
         if let Some(busy) = self.query.busy() {
             return Err(busy);
         }
         if let Some(reserved) = reserved_column(&self.columns) {
             return Err(reserved);
         }
+        let live = self.live.clone();
         Ok(FilterJob {
             runner: self.runner.clone(),
-            numbered: self.query.numbered_sql(None),
-            where_sql,
+            written: Rc::new(move || {
+                let source = live.borrow();
+                Ok((source.numbered_sql(None), where_of(&source)?))
+            }),
             table: self.table_name(),
             database: self.settings.database.clone(),
             budget: self.settings.memory_budget,
@@ -1262,8 +1357,9 @@ fn drop_table<R: Runner>(runner: &R, table: &str) {
 /// A filter's index being built ([`ViewRows::filter_job`]).
 pub struct FilterJob<R: Runner> {
     runner: R,
-    numbered: String,
-    where_sql: String,
+    /// The source's rows numbered and the condition, written as the job
+    /// is sent ([`ViewRows::filter_job_over`]).
+    written: Written,
     table: String,
     /// The database it's written to, checkpointed once it answers.
     database: String,
@@ -1277,6 +1373,18 @@ pub struct FilterJob<R: Runner> {
     /// Ends that turn when the job goes, run or not: a job dropped before
     /// its first poll still leaves the host's queue.
     ending: Option<Ending>,
+}
+
+/// A filter job's source rows and condition, written when it's sent.
+type Written = Rc<dyn Fn() -> Result<(String, String), String>>;
+
+/// The SQL that writes index `table` of `numbered`'s rows `where_sql`
+/// keeps: their row numbers, in the source's order.
+fn index_sql(table: &str, numbered: &str, where_sql: &str) -> String {
+    format!(
+        "CREATE TABLE {table} AS SELECT {ROW} FROM ({}) ORDER BY {ROW}",
+        kept_sql(numbered, where_sql)
+    )
 }
 
 /// Cancels a [`FilterJob`] from outside it.
@@ -1305,14 +1413,11 @@ impl<R: Runner> FilterHandle<R> {
 }
 
 impl<R: Runner> FilterJob<R> {
-    /// The SQL that writes the index: the row numbers the filter keeps, in
-    /// the source's order.
-    pub fn create_sql(&self) -> String {
-        format!(
-            "CREATE TABLE {} AS SELECT {ROW} FROM ({}) ORDER BY {ROW}",
-            self.table,
-            kept_sql(&self.numbered, &self.where_sql)
-        )
+    /// The SQL that writes the index, from the source as it is now: the
+    /// row numbers the filter keeps, in the source's order.
+    pub fn create_sql(&self) -> Result<String, String> {
+        let (numbered, where_sql) = (self.written)()?;
+        Ok(index_sql(&self.table, &numbered, &where_sql))
     }
 
     /// Sends its `CREATE` in the background lane
@@ -1383,10 +1488,13 @@ impl<R: Runner> FilterJob<R> {
         if memory >= self.budget {
             return Err(full(memory));
         }
+        // Written now, at its turn: the source as it is when it's sent.
+        let (numbered, where_sql) = (self.written)()?;
+        let create = index_sql(&self.table, &numbered, &where_sql);
         let (id, created) = if self.background {
-            self.runner.query_background(&self.create_sql())
+            self.runner.query_background(&create)
         } else {
-            self.runner.query(&self.create_sql())
+            self.runner.query(&create)
         };
         sent.set(true);
         self.building.set(Some(id));
@@ -1402,7 +1510,7 @@ impl<R: Runner> FilterJob<R> {
         if rows == 0 && memory >= self.budget / 2 {
             let (_, counted) = self.runner.query(&format!(
                 "SELECT count(*) AS Count FROM ({})",
-                kept_sql(&self.numbered, &self.where_sql)
+                kept_sql(&numbered, &where_sql)
             ));
             let counted = created_count(&counted.await.map_err(|error| error.to_string())?)?;
             if counted > 0 {
@@ -1411,7 +1519,7 @@ impl<R: Runner> FilterJob<R> {
             }
         }
         Ok(Some(Filtered {
-            where_sql: self.where_sql,
+            where_sql,
             table: self.table,
             rows,
         }))
@@ -1645,12 +1753,13 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             return Err(SortRefused::new("One column at a time"));
         };
         let filter = self.filter.clone();
-        let copy = self.copy_for(*key, filter.as_ref(), cx)?;
+        let (copy, reading) = self.copy_for(*key, filter.as_ref(), cx)?;
         let current = Rc::new(Cell::new(true));
         let (gate, rows) = (copy.gate.clone(), copy.rows);
         self.set_order(Some(Ordered {
             copy,
             current: current.clone(),
+            _reading: reading,
         }));
         self.tell_order(gate, rows, current, cx);
         Ok(())
@@ -1708,12 +1817,25 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
 #[cfg(feature = "sort")]
 impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     /// What a copy by `key` holds, as views share it (its rows' SQL in
-    /// their order), and its rows; or why the view can't be sorted so.
+    /// their order, over the source as it is now), and its rows; or why
+    /// the view can't be sorted so.
     fn rows_sql_for(
         &self,
         key: seiza_tall_table::Sort,
         filter: Option<&Filtered>,
     ) -> Result<(String, u64), seiza_tall_table::SortRefused> {
+        let of = self.copy_of(key, filter)?;
+        Ok((of.rows_sql(&self.query.numbered_sql(None)), of.rows))
+    }
+
+    /// What a copy by `key` of the rows `filter` keeps holds, but the
+    /// source's rows, which its build writes at its turn; or why the view
+    /// can't be sorted so.
+    fn copy_of(
+        &self,
+        key: seiza_tall_table::Sort,
+        filter: Option<&Filtered>,
+    ) -> Result<CopyOf, seiza_tall_table::SortRefused> {
         use seiza_tall_table::{SortDirection, SortRefused};
 
         let rows = filter.map_or_else(|| self.query.rows(), |filter| filter.rows);
@@ -1733,18 +1855,11 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             SortDirection::Ascending => "ASC",
             _ => "DESC",
         };
-        let numbered = self.query.numbered_sql(None);
-        let source = match filter {
-            Some(filter) => kept_sql(&numbered, &filter.where_sql),
-            None => numbered,
-        };
-        // What the copy holds, and what views share it by: its rows and
-        // their order.
-        let rows_sql = format!(
-            "SELECT * FROM ({source}) ORDER BY {} {direction} NULLS LAST, {ROW}",
-            quote_identifier(name)
-        );
-        Ok((rows_sql, rows))
+        Ok(CopyOf {
+            rows,
+            where_sql: filter.map(|filter| filter.where_sql.clone()),
+            order: format!("{} {direction} NULLS LAST, {ROW}", quote_identifier(name)),
+        })
     }
 
     /// The copy `key` reads, found among the views' (built or building) or
@@ -1755,16 +1870,35 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         key: seiza_tall_table::Sort,
         filter: Option<&Filtered>,
         cx: &mut App,
-    ) -> Result<Rc<SortCopy<R>>, seiza_tall_table::SortRefused> {
-        let (rows_sql, rows) = self.rows_sql_for(key, filter)?;
+    ) -> Result<(Rc<SortCopy<R>>, Reading), seiza_tall_table::SortRefused> {
+        let of = self.copy_of(key, filter)?;
+        let (rows_sql, rows) = (of.rows_sql(&self.query.numbered_sql(None)), of.rows);
+        // This view's source as it is when the copy is sent, held while it
+        // reads the copy.
+        let live = self.live.clone();
+        let reading: Reading = Rc::new(move || live.borrow().numbered_sql(None));
         // Another view's copy of the same rows in the same order, built or
         // building: read, nothing sent (`docs/DECISIONS.md`, "Table
         // source", 2026-11-30).
         if let Some(copy) = self.copies.find(&rows_sql) {
-            return Ok(copy);
+            copy.readers.borrow_mut().push(Rc::downgrade(&reading));
+            return Ok((copy, reading));
         }
         let table = self.table_name();
-        let create = format!("CREATE TABLE {table} AS {rows_sql}");
+        // Written at its turn, from a view still reading it, its source as
+        // it is then: one registered again meanwhile is read under its new
+        // name.
+        let readers = Rc::new(RefCell::new(vec![Rc::downgrade(&reading)]));
+        let create = {
+            let (table, readers) = (table.clone(), readers.clone());
+            move || {
+                let numbered = readers.borrow().iter().find_map(Weak::upgrade)?();
+                Some(format!(
+                    "CREATE TABLE {table} AS {}",
+                    of.rows_sql(&numbered)
+                ))
+            }
+        };
         let turn = Turn::new();
         let copy = Rc::new(SortCopy {
             runner: self.runner.clone(),
@@ -1775,6 +1909,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             building: Rc::new(Cell::new(None)),
             wanted: Rc::new(Cell::new(true)),
             forgotten: Rc::new(Cell::new(false)),
+            readers,
         });
         self.copies.insert(rows_sql, &copy);
         let held = copy.clone();
@@ -1831,6 +1966,11 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
                 if memory >= budget {
                     return Err(full(memory));
                 }
+                // No view reads it any more: nothing is sent, and nothing
+                // is said built.
+                let Some(create) = create() else {
+                    return Err("No view reads it".to_owned());
+                };
                 let (id, created) = runner.query(&create);
                 sent.set(true);
                 building.set(Some(id));
@@ -1867,7 +2007,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             drop(ending);
         })
         .detach();
-        Ok(held)
+        Ok((held, reading))
     }
 
     /// Builds `key`'s copy off the table: asked as a sort's is (its turn,
@@ -1896,9 +2036,11 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         filter: Option<&Filtered>,
         cx: &mut App,
     ) -> Result<PreparedSort<R>, seiza_tall_table::SortRefused> {
+        let (copy, reading) = self.copy_for(key, filter, cx)?;
         Ok(PreparedSort {
             key,
-            copy: self.copy_for(key, filter, cx)?,
+            copy,
+            _reading: reading,
         })
     }
 
@@ -1921,6 +2063,9 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
 pub struct PreparedSort<R: Runner> {
     key: seiza_tall_table::Sort,
     copy: Rc<SortCopy<R>>,
+    /// The asking view's source, which the copy may write its rows from
+    /// ([`Reading`]).
+    _reading: Reading,
 }
 
 #[cfg(feature = "sort")]
@@ -2138,6 +2283,8 @@ mod tests {
         refuse: Option<&'static str>,
         /// Reads a filter's slice by its rows' numbers.
         by_rows: bool,
+        /// How many times it was registered again: its relation's name.
+        again: u32,
     }
 
     impl PageQuery for Source {
@@ -2148,9 +2295,10 @@ mod tests {
 
     impl RowSource for Source {
         fn numbered_sql(&self, rows: Option<Range<u64>>) -> String {
-            match rows {
-                Some(rows) => format!("NUMBERED {}..{}", rows.start, rows.end),
-                None => "NUMBERED".into(),
+            match (rows, self.again) {
+                (Some(rows), _) => format!("NUMBERED {}..{}", rows.start, rows.end),
+                (None, 0) => "NUMBERED".into(),
+                (None, again) => format!("NUMBERED-r{again}"),
             }
         }
 
@@ -2285,6 +2433,7 @@ mod tests {
                 busy: false,
                 refuse: None,
                 by_rows: false,
+                again: 0,
             },
             vec!["name".into(), "mass".into()],
             settings(),
@@ -2334,6 +2483,7 @@ mod tests {
                 busy: true,
                 refuse: None,
                 by_rows: false,
+                again: 0,
             },
             vec![],
             settings(),
@@ -2357,6 +2507,7 @@ mod tests {
                     busy: false,
                     refuse: None,
                     by_rows: false,
+                    again: 0,
                 },
                 vec!["name".into(), name.into()],
                 settings(),
@@ -2593,6 +2744,7 @@ mod tests {
                 busy: false,
                 refuse: None,
                 by_rows: true,
+                again: 0,
             },
             vec!["name".into(), "mass".into()],
             settings(),
@@ -2791,6 +2943,7 @@ mod tests {
                 busy: false,
                 refuse: Some("too large"),
                 by_rows: false,
+                again: 0,
             },
             vec!["a".into()],
             settings(),
@@ -2891,6 +3044,49 @@ mod tests {
         given.give();
         given.refuse("too late");
         assert!(!given.is_ended() && given.refusal().is_none());
+    }
+
+    /// A copy two views read, waiting for its turn: the view that asked
+    /// for it closed, the other's source registered again. The copy is
+    /// written from the view still reading it, under the new name.
+    #[gpui_kit::test]
+    fn a_shared_copy_writes_from_a_view_still_reading_it(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        let copies = super::Copies::default();
+        let asked = Rc::new(RefCell::new(Vec::<super::SortAsked>::new()));
+        let mut views: Vec<ViewRows<Source, Fake>> = (0..2)
+            .map(|n| {
+                let mut view = view(&fake);
+                view.settings.prefix = format!("w{n}_");
+                view.share_copies(copies.clone());
+                let asking = asked.clone();
+                view.on_turn(move |sort, _: &mut App| asking.borrow_mut().push(sort));
+                view
+            })
+            .collect();
+        let by_mass = [Sort::new(1, SortDirection::Descending)];
+        for view in &mut views {
+            cx.update(|cx| view.sort(&by_mass, cx)).unwrap();
+        }
+        cx.run_until_parked();
+        assert_eq!(asked.borrow().len(), 1, "one copy, asked once");
+        let mut first = views.remove(0);
+        first.close();
+        drop(first);
+        views[0].query_mut().again = 1;
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        fake.answer("CREATE TABLE", count(100));
+        asked.borrow()[0].turn.give();
+        cx.run_until_parked();
+        let create = fake
+            .sent()
+            .into_iter()
+            .find(|sql| sql.starts_with("CREATE TABLE"))
+            .unwrap();
+        assert!(create.contains("(NUMBERED-r1)"), "{create}");
+        assert!(views[0].sorting() || views[0].built().copy.is_some());
     }
 
     #[gpui_kit::test]
@@ -3349,6 +3545,76 @@ mod tests {
         assert_eq!(fake.sent().len(), sent);
     }
 
+    /// A source registered again while a filter's job waits for its turn:
+    /// the job reads it under its new name, its condition too where the
+    /// condition names the source (`filter_job_over`).
+    #[test]
+    fn a_filter_job_writes_its_source_at_its_turn() {
+        let fake = Fake::default();
+        let mut view = view(&fake);
+        let turn = super::Turn::new();
+        let job = view
+            .filter_job("mass > 1".into())
+            .unwrap()
+            .after(turn.clone());
+        let over = super::Turn::new();
+        let reading = view
+            .filter_job_over(|source: &Source| {
+                Ok(format!(
+                    "EXISTS (SELECT 1 FROM ({}))",
+                    source.numbered_sql(None)
+                ))
+            })
+            .unwrap()
+            .after(over.clone());
+        view.query_mut().again = 1;
+        for (job, turn) in [(job, turn), (reading, over)] {
+            fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+            fake.answer("CREATE TABLE", count(40));
+            turn.give();
+            block_on(job.run()).unwrap().unwrap();
+        }
+        let creates: Vec<String> = fake
+            .sent()
+            .into_iter()
+            .filter(|sql| sql.starts_with("CREATE TABLE"))
+            .collect();
+        assert_eq!(creates.len(), 2);
+        for create in &creates {
+            assert!(create.contains("(NUMBERED-r1)"), "{create}");
+            assert!(!create.contains("(NUMBERED)"), "{create}");
+        }
+        assert!(creates[1].contains("EXISTS (SELECT 1 FROM (NUMBERED-r1))"));
+    }
+
+    /// A source registered again while a sort's copy waits for its turn:
+    /// the copy is written from it as it's sent.
+    #[gpui_kit::test]
+    fn a_sorts_copy_writes_its_source_at_its_turn(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        let mut view = view(&fake);
+        let asked = Rc::new(RefCell::new(Vec::<super::SortAsked>::new()));
+        let asking = asked.clone();
+        view.on_turn(move |sort, _: &mut App| asking.borrow_mut().push(sort));
+        cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Ascending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        view.query_mut().again = 1;
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        fake.answer("CREATE TABLE", count(100));
+        asked.borrow()[0].turn.give();
+        cx.run_until_parked();
+        let create = fake
+            .sent()
+            .into_iter()
+            .find(|sql| sql.starts_with("CREATE TABLE"))
+            .unwrap();
+        assert!(create.contains("(NUMBERED-r1)"), "{create}");
+        assert!(!create.contains("(NUMBERED)"), "{create}");
+    }
+
     #[gpui_kit::test]
     fn a_views_tables_are_its_own_and_go_with_it(cx: &mut TestAppContext) {
         use seiza_tall_table::{Sort, SortDirection};
@@ -3361,6 +3627,7 @@ mod tests {
                 busy: false,
                 refuse: None,
                 by_rows: false,
+                again: 0,
             },
             vec!["name".into(), "mass".into()],
             ViewSettings {

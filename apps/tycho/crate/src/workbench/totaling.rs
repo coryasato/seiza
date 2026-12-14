@@ -243,6 +243,28 @@ impl Workbench {
         .detach();
     }
 
+    /// The SQL of `grouping`'s totals of the groups `kept` keeps in read
+    /// `asked`'s table (none: every group), over the file as it is now: a
+    /// task writes it at its turn, so a file registered again while it
+    /// waited is read under its new name.
+    pub(super) fn totals_sql(
+        &self,
+        asked: &Asked,
+        grouping: &crate::group::Grouping,
+        kept: &Filters,
+        cx: &App,
+    ) -> Result<String, String> {
+        let (source, file) = self.file_parts(cx).ok_or("the file is closed")?;
+        let kept_table = (!kept.is_empty()).then_some((asked.table.as_str(), kept));
+        grouping
+            .totals_sql(
+                scan_of(&source, &self.door(crate::consent::Door::Turn)),
+                file.columns(),
+                kept_table,
+            )
+            .map_err(|why| why.to_string())
+    }
+
     /// Queues view `view`'s totals' task from its `rows` rows, the groups
     /// `kept` keeps: the latest for the view replaces the one before, and
     /// one running is canceled in DuckDB (it keeps its place until DuckDB
@@ -256,17 +278,10 @@ impl Workbench {
         grouping: &crate::group::Grouping,
         cx: &mut Context<Self>,
     ) {
-        let Some((source, file)) = self.file_parts(cx) else {
+        let Some((source, _)) = self.file_parts(cx) else {
             return self.totals_event(view, Event::RowsRefused { asked }, cx);
         };
         let kept_table = (!kept.is_empty()).then_some((asked.table.as_str(), kept));
-        let sql = grouping
-            .totals_sql(
-                scan_of(&source, &self.door(crate::consent::Door::Turn)),
-                file.columns(),
-                kept_table,
-            )
-            .map_err(|why| why.to_string());
         let name = self
             .views()
             .and_then(|views| views.get(view))
@@ -296,7 +311,12 @@ impl Workbench {
             format!("the totals of {name}"),
             Some(rows),
             build,
-            super::tasks::Work::Totals { view, asked, sql },
+            super::tasks::Work::Totals {
+                view,
+                asked,
+                grouping: grouping.clone(),
+                kept: kept.clone(),
+            },
             cx,
         );
     }

@@ -60,9 +60,10 @@ pub(super) enum Work {
         ask: u32,
         again: bool,
         grouping: Grouping,
-        /// The file's columns, and its rows as a relation.
+        /// The file's columns. Its rows as a relation are written as each
+        /// query is sent ([`Workbench::scan_now`]): a file registered again
+        /// meanwhile is read under its new name.
         columns: Vec<seiza_duckdb::sql::ColumnInfo>,
-        scan: crate::profile::Scan,
         /// The rows in view it groups, where they're known: its stored
         /// count is checked against them.
         expected: Option<u64>,
@@ -89,18 +90,19 @@ pub(super) enum Work {
         grouping: Grouping,
         shown: Vec<String>,
         columns: Vec<seiza_duckdb::sql::ColumnInfo>,
-        scan: crate::profile::Scan,
         expected: Option<u64>,
     },
     /// A sort's copy or a filter's index, which the engine builds once its
     /// turn is given, and which ends its turn itself.
     Turn(Turn),
     /// A grouped view's totals read from the rows (`crate::totals`),
-    /// answering its read `asked`: `sql`, or why it can't be written.
+    /// answering its read `asked`: `grouping`'s totals of the groups
+    /// `kept` keeps (none: every group), written at its turn.
     Totals {
         view: ViewId,
         asked: crate::totals::Asked,
-        sql: Result<String, String>,
+        grouping: Grouping,
+        kept: crate::filter::Filters,
     },
     /// The view written as a file: its machine's (`super::exporting`).
     Export(crate::export::machine::ExportId),
@@ -335,8 +337,8 @@ impl Workbench {
         let file_columns = file.columns().to_vec();
         let file_rows = file.view().source.rows;
         // Its work is asked of the ledger as it's queued, and again at its
-        // turn, before it's sent.
-        let scan = scan_of(&source, &self.door(crate::consent::Door::Turn));
+        // turn; its SQL is written as each query is sent
+        // (`Workbench::scan_now`), over the file as it is then.
         // The rows the shown view keeps, once its filters' index is built,
         // whatever its sort waits for. Unknown while an action's filter is
         // still being built: counted by the task then.
@@ -445,7 +447,6 @@ impl Workbench {
                         again: false,
                         grouping,
                         columns: file_columns,
-                        scan,
                         expected,
                         rows: expected.unwrap_or(file_rows),
                     },
@@ -511,10 +512,18 @@ impl Workbench {
                     },
                     _ => return,
                 };
-                let condition = match grouping.all_rows_sql(scan.clone(), &file_columns, &grouped) {
-                    Ok(condition) => condition,
-                    Err(why) => return refuse(self, why.to_string(), cx),
-                };
+                // Refused now if it can't be written now; written again at
+                // its turn, over the file as it is then.
+                let condition = all_rows_over(
+                    self.consent.clone(),
+                    grouping.clone(),
+                    grouped.clone(),
+                    file_columns.clone(),
+                    None,
+                );
+                if let Err(why) = condition(&source) {
+                    return refuse(self, why, cx);
+                }
                 let name = self
                     .views()
                     .map(|views| views.shown().name.text())
@@ -545,7 +554,7 @@ impl Workbench {
                 };
                 let job = match self
                     .view_parts(id)
-                    .map(|(table, _)| table.read(cx).delegate().view().filter_job(condition))
+                    .map(|(table, _)| table.read(cx).delegate().view().filter_job_over(condition))
                 {
                     Some(Ok(job)) => job.in_background(),
                     Some(Err(why)) => {
@@ -695,7 +704,6 @@ impl Workbench {
                         grouping,
                         shown,
                         columns: file_columns,
-                        scan,
                         expected,
                     },
                     cx,
@@ -923,6 +931,25 @@ impl Workbench {
         }
     }
 
+    /// The file's rows as the grouping reads them, written now: a task's
+    /// queries are written as each is sent, so a file registered again
+    /// while one waited is read under its new name. None with no file.
+    fn scan_now(&self, cx: &App) -> Option<crate::profile::Scan> {
+        let (source, _) = self.file_parts(cx)?;
+        Some(scan_of(&source, &self.door(crate::consent::Door::Turn)))
+    }
+
+    /// [`Workbench::scan_now`] from a task's future: a closed file is its
+    /// failure, a workbench gone its cancel.
+    fn scan_at(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+    ) -> Result<crate::profile::Scan, Option<String>> {
+        this.update(cx, |this, cx| this.scan_now(cx))
+            .map_err(|_| None)?
+            .ok_or_else(|| Some("the file is closed".to_owned()))
+    }
+
     /// Starts the next task if none is running.
     pub(super) fn start_tasks(&mut self, cx: &mut Context<Self>) {
         if self.works.running.is_some() {
@@ -1004,7 +1031,6 @@ impl Workbench {
                 again,
                 grouping,
                 columns,
-                scan,
                 expected,
                 rows,
             } => {
@@ -1023,6 +1049,7 @@ impl Workbench {
                                 .await
                                 .map_err(Some)?;
                         }
+                        let scan = Workbench::scan_at(&this, cx)?;
                         let read = read_spread(&sending, &sent_by, grouping, &scan, &columns);
                         let (grouping, estimate) = match read.await? {
                             (grouping, false) => (grouping, estimate),
@@ -1039,6 +1066,7 @@ impl Workbench {
                             .await
                             .map_err(Some)?;
                         crate::targets::gate("build");
+                        let scan = Workbench::scan_at(&this, cx)?;
                         store(
                             &sending, &sent_by, &grouping, scan, &columns, &stored_as, expected,
                         )
@@ -1096,22 +1124,24 @@ impl Workbench {
                 grouping,
                 shown,
                 columns,
-                scan,
                 expected,
             } => {
                 let table = self.next_stored();
-                let sent = store(
-                    &engine, &request, &grouping, scan, &columns, &table, expected,
-                );
+                let (sending, sent_by, stored_as) =
+                    (engine.clone(), request.clone(), table.clone());
                 let task = cx.spawn(async move |this, cx| {
-                    let outcome =
-                        match Workbench::admit(this.clone(), admitting, id, estimate, cx).await {
-                            Ok(()) => {
-                                crate::targets::gate("build");
-                                sent.await
-                            }
-                            Err(why) => Err(Some(why)),
-                        };
+                    let outcome = async {
+                        Workbench::admit(this.clone(), admitting, id, estimate, cx)
+                            .await
+                            .map_err(Some)?;
+                        crate::targets::gate("build");
+                        let scan = Workbench::scan_at(&this, cx)?;
+                        store(
+                            &sending, &sent_by, &grouping, scan, &columns, &stored_as, expected,
+                        )
+                        .await
+                    }
+                    .await;
                     let _ = this.update(cx, |this, cx| {
                         this.duplicates_found(id, view, entry, ask, again, shown, outcome, cx);
                     });
@@ -1125,7 +1155,12 @@ impl Workbench {
                     Some(task),
                 )
             }
-            Work::Totals { view, asked, sql } => {
+            Work::Totals {
+                view,
+                asked,
+                grouping,
+                kept,
+            } => {
                 let (sending, sent_by) = (engine.clone(), request.clone());
                 let task = cx.spawn(async move |this, cx| {
                     let outcome = async {
@@ -1133,16 +1168,20 @@ impl Workbench {
                             .await
                             .map_err(Totaled::Refused)?;
                         // Stopped or replaced while it was admitted.
-                        let asked = this
+                        let going = this
                             .update(cx, |this, _| {
                                 this.tasks.get(id).is_some_and(|task| !task.stopping)
                             })
                             .unwrap_or(false);
-                        if !asked {
+                        if !going {
                             return Err(Totaled::Stopped);
                         }
                         crate::targets::gate("build");
-                        let sql = sql.map_err(Totaled::Failed)?;
+                        // Written now, over the file as it is now.
+                        let sql = this
+                            .update(cx, |this, cx| this.totals_sql(&asked, &grouping, &kept, cx))
+                            .map_err(|_| Totaled::Stopped)?
+                            .map_err(Totaled::Failed)?;
                         let (request, read) = sending.query_background(&sql);
                         sent_by.set(Some(request));
                         let read = read.await.map_err(|error| match error {
@@ -1607,7 +1646,7 @@ impl Workbench {
                         repeated: stored.repeated.rows,
                         count,
                     });
-                shown.replace_rows(stored.groups, seiza_tall_table::ViewAt::Top, cx);
+                crate::table::replace(shown, stored.groups, None, cx);
             });
         }
         if let Load::Open { views, .. } = &mut self.load
@@ -1649,7 +1688,7 @@ impl Workbench {
                         // A remote file's filtered rows page as any filter's
                         // (`table::view_paging`).
                         let paging = crate::table::view_paging(table);
-                        table.replace_rows_with(rows, seiza_tall_table::ViewAt::Top, paging, cx);
+                        crate::table::replace(table, rows, Some(paging), cx);
                     });
                     self.task_answered(view, entry, ask, again, reply, cx);
                     let made = crate::rows::Event::Made { count: Some(rows) };
@@ -1719,6 +1758,10 @@ impl Workbench {
         let readers = self.read_stored(view, table, &stored, made, cx);
         let shown_refs: Vec<&str> = shown.iter().map(String::as_str).collect();
         let mut words = stored.repeated.words(&shown_refs);
+        // What each reader says in its rows' place: "No duplicates" where
+        // none repeat, else nothing, so one said before (its rows made
+        // again after a correction) never stays over rows found now.
+        let mut said = None;
         if stored.repeated.keys == 0 {
             let rows = format!(
                 " in the {} row{} in view",
@@ -1732,17 +1775,17 @@ impl Workbench {
                 _ => String::new(),
             };
             let text = format!("{}.", &words[code.len()..]);
-            let answer = crate::views::ViewAnswer {
+            said = Some(crate::views::ViewAnswer {
                 head: "No duplicates".into(),
                 code,
                 text,
-            };
-            for view in &readers {
-                if let Load::Open { views, .. } = &mut self.load
-                    && let Some(slot) = views.get_mut(*view)
-                {
-                    slot.payload.answer = Some(answer.clone());
-                }
+            });
+        }
+        for view in &readers {
+            if let Load::Open { views, .. } = &mut self.load
+                && let Some(slot) = views.get_mut(*view)
+            {
+                slot.payload.answer = said.clone();
             }
         }
         self.task_answered(view, entry, ask, again, Reply::Answer(words), cx);
@@ -1978,9 +2021,6 @@ impl Workbench {
         };
         let file_columns = file.columns().to_vec();
         let file_rows = file.view().source.rows;
-        // Its work is asked of the ledger as it's queued, and again at its
-        // turn, before it's sent.
-        let scan = scan_of(&source, &self.door(crate::consent::Door::Turn));
         let Some((table, controller)) = self.view_parts(view) else {
             return;
         };
@@ -1993,7 +2033,6 @@ impl Workbench {
                     again: true,
                     grouping: grouping.clone(),
                     columns: file_columns,
-                    scan,
                     expected: None,
                     rows: file_rows,
                 },
@@ -2012,7 +2051,6 @@ impl Workbench {
                     grouping: grouping.clone(),
                     shown: remake.shown.clone(),
                     columns: file_columns,
-                    scan,
                     expected: None,
                 },
                 crate::peak::Build::Group {
@@ -2022,10 +2060,16 @@ impl Workbench {
                 },
             ),
             (Kind::AllRows, Some(Of::AllRows { grouping, filters })) => {
-                let job = grouping
-                    .all_rows_sql(scan, &file_columns, filters)
-                    .map_err(|why| why.to_string())
-                    .and_then(|condition| table.read(cx).delegate().view().filter_job(condition));
+                // Written at its turn, over the file as it is then.
+                let condition = all_rows_over(
+                    self.consent.clone(),
+                    grouping.clone(),
+                    filters.clone(),
+                    file_columns,
+                    None,
+                );
+                let job = condition(&source)
+                    .and_then(|_| table.read(cx).delegate().view().filter_job_over(condition));
                 match job {
                     Ok(job) => (
                         Work::AllRows {
@@ -2051,6 +2095,9 @@ impl Workbench {
             && let Some(slot) = views.get_mut(view)
         {
             slot.payload.remaking = false;
+            // What it said of its last rows ("No duplicates") isn't said
+            // of the rows it makes now.
+            slot.payload.answer = None;
         }
         self.queue_task(
             remake.kind,
@@ -2219,6 +2266,34 @@ fn groups_words(groups: u64, spread: Option<usize>, rows: u64) -> String {
         format_count(rows),
         if rows == 1 { "" } else { "s" }
     )
+}
+
+/// A condition written over the file's source as it is when it's written.
+pub(super) type WriteOver = dyn Fn(&crate::table::Source) -> Result<String, String>;
+
+/// "Show all rows"' condition, with `own` (a view's own filters') before
+/// it, written over the source it's given, its name asked of `ledger`
+/// then: the groups `grouped` keeps of `grouping`, read again inside an
+/// `EXISTS` that names the file (`Grouping::all_rows_sql`). A build writes
+/// it at its turn, so a file registered again meanwhile is read under its
+/// new name.
+pub(super) fn all_rows_over(
+    ledger: crate::consent::Ledger,
+    grouping: Grouping,
+    grouped: crate::filter::Filters,
+    columns: Vec<seiza_duckdb::sql::ColumnInfo>,
+    own: Option<String>,
+) -> impl Fn(&crate::table::Source) -> Result<String, String> + 'static {
+    move |source| {
+        let read = ledger.borrow().door(crate::consent::Door::Turn);
+        let groups = grouping
+            .all_rows_sql(scan_of(source, &read), &columns, &grouped)
+            .map_err(|why| why.to_string())?;
+        Ok(match &own {
+            Some(own) => format!("({own}) AND {groups}"),
+            None => groups,
+        })
+    }
 }
 
 /// The source's rows as the profile and the grouping read them: a Parquet
