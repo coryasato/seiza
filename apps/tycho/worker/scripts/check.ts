@@ -1,7 +1,8 @@
 // Checks the Worker's R2 half end to end: DuckDB's oversize wasm bundles
 // come from the bucket whole (GET and HEAD), byte for byte web/dist's, with
-// their type, the isolation headers, and `immutable`; a missing asset and
-// anything under /data/ are 404s. And the switch (`src/switch.ts`): the page
+// their type, the isolation and framing headers (`src/headers.ts`, in
+// web/dist/_headers too), and `immutable`; a missing asset and anything
+// under /data/ are 404s. And the switch (`src/switch.ts`): the page
 // byte for byte web/dist's in each state, by the cookie; its marked copy a
 // 404 at its own path; each endpoint's answer to a form's POST from the
 // page, and its refusal of another site's and of a GET. With --url, the deployed build instead
@@ -21,9 +22,28 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { oversizeAssets, walk } from './assets.ts';
 import { startWorkerDev } from './dev.ts';
+import { FRAMING_HEADERS } from '../src/headers.ts';
 import { COOKIE, REMOTE_PAGE, SWITCH_OFF, SWITCH_ON } from '../src/switch.ts';
 
 const workerDir = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+/** The framing headers (`src/headers.ts`) an answer lacks or spells another
+ *  way, as one detail; empty when it has them all. */
+function framing(get: (name: string) => string | null | undefined): string {
+  return Object.entries(FRAMING_HEADERS)
+    .filter(([name, value]) => get(name) !== value)
+    .map(([name]) => `${name} ${get(name) ?? 'missing'}`)
+    .join(', ');
+}
+
+/** The build's `_headers` (what static assets serve a file with when the
+ *  Worker doesn't run): its every-path rule holds the framing headers. */
+function headersFile(dist: string): string {
+  const source = readFileSync(join(dist, '_headers'), 'utf8');
+  const every = source.split(/\n(?=\S)/).find((rule) => rule.startsWith('/*\n')) ?? '';
+  const lines = new Map(every.split('\n').slice(1).map((line) => line.trim().split(/:\s*/, 2) as [string, string]));
+  return framing((name) => lines.get(name));
+}
 
 /** The oversize bundles from `origin`, against `dist`'s copies; one line per failed check. */
 export async function checkBundles(origin: string, dist: string): Promise<string[]> {
@@ -48,10 +68,12 @@ export async function checkBundles(origin: string, dist: string): Promise<string
     expect(path, header('Cache-Control')?.includes('immutable') ?? false, `Cache-Control ${header('Cache-Control')}`);
     expect(path, header('Cross-Origin-Embedder-Policy') === 'require-corp', `COEP ${header('Cross-Origin-Embedder-Policy')}`);
     expect(path, header('Cross-Origin-Resource-Policy') === 'same-origin', `CORP ${header('Cross-Origin-Resource-Policy')}`);
+    expect(path, framing(header) === '', framing(header));
     const head = await fetch(`${origin}/${path}`, { method: 'HEAD', headers: { 'Accept-Encoding': 'identity' } });
     await head.body?.cancel();
     expect(`HEAD ${path}`, head.status === 200 && head.headers.get('Content-Length') === String(local.length), `status ${head.status}, Content-Length ${head.headers.get('Content-Length')}`);
   }
+  expect('web/dist/_headers', headersFile(dist) === '', `its /* rule: ${headersFile(dist)}`);
   failures.push(...(await checkSwitch(origin, dist)));
   for (const [name, target] of [
     ['missing asset', `${origin}/assets/missing-00000000.wasm`],
@@ -61,6 +83,7 @@ export async function checkBundles(origin: string, dist: string): Promise<string
     const response = await fetch(target!);
     await response.body?.cancel();
     expect(name!, response.status === 404, `status ${response.status}, expected 404`);
+    expect(name!, framing((header) => response.headers.get(header)) === '', framing((header) => response.headers.get(header)));
   }
   return failures;
 }
@@ -89,6 +112,9 @@ export async function checkSwitch(origin: string, dist: string, options: { behin
       expect(`${name} at ${path}`, response.status === 200, `status ${response.status}`);
       expect(`${name} at ${path}`, sum(body) === sum(readFileSync(join(dist, file))), `bytes differ from web/dist/${file}`);
       expect(`${name} at ${path}`, response.headers.get('Vary')?.includes('Cookie') ?? false, `Vary ${response.headers.get('Vary')}`);
+      // It differs by a cookie: no shared cache keeps it.
+      expect(`${name} at ${path}`, response.headers.get('Cache-Control')?.startsWith('private,') ?? false, `Cache-Control ${response.headers.get('Cache-Control')}`);
+      expect(`${name} at ${path}`, framing((header) => response.headers.get(header)) === '', framing((header) => response.headers.get(header)));
     }
   }
   // The marked copy at its own path, spelled every way a server might
@@ -110,6 +136,8 @@ export async function checkSwitch(origin: string, dist: string, options: { behin
     const turned = await send(`${origin}${path}`, 'POST', fromPage);
     const set = String(turned.headers['set-cookie'] ?? '');
     expect(`POST ${path}`, turned.status === 303 && turned.headers.location === '/', `status ${turned.status}, Location ${turned.headers.location}`);
+    const get = (name: string) => [turned.headers[name.toLowerCase()]].flat()[0];
+    expect(`POST ${path}`, framing(get) === '', framing(get));
     expect(`POST ${path}`, set.startsWith(`${COOKIE}=${on ? 'on' : ''};`) && /HttpOnly/.test(set) && /SameSite=Strict/.test(set) && /Secure/.test(set), `Set-Cookie ${set}`);
     for (const [name, method, headers] of [
       ['from another site', 'POST', { ...fromPage, 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example' }],
@@ -118,6 +146,8 @@ export async function checkSwitch(origin: string, dist: string, options: { behin
     ] as const) {
       const refused = await send(`${origin}${path}`, method, headers);
       expect(`${path} ${name}`, (refused.status === 403 || refused.status === 405) && refused.headers['set-cookie'] === undefined, `status ${refused.status}, Set-Cookie ${refused.headers['set-cookie']}`);
+      const get = (header: string) => [refused.headers[header.toLowerCase()]].flat()[0];
+      if (refused.status !== 403 || !options.behindWaf) expect(`${path} ${name}`, framing(get) === '', framing(get));
     }
   }
   return failures;
@@ -197,6 +227,7 @@ export async function checkAssets(origin: string, dist: string, oversize?: strin
     if (type) expect(name, header('Content-Type')?.startsWith(type) ?? false, `Content-Type ${header('Content-Type')}, expected ${type}`);
     expect(name, header('Cross-Origin-Opener-Policy') === 'same-origin', `COOP ${header('Cross-Origin-Opener-Policy')}`);
     expect(name, header('Cross-Origin-Embedder-Policy') === 'require-corp', `COEP ${header('Cross-Origin-Embedder-Policy')}`);
+    expect(name, framing(header) === '', framing(header));
     if (path.startsWith('assets/')) expect(name, header('Cache-Control')?.includes('immutable') ?? false, `Cache-Control ${header('Cache-Control')}`);
     if (path === 'index.html' || path === REMOTE_PAGE) {
       // Nothing may load before first paint: no injected scripts (Cloudflare's

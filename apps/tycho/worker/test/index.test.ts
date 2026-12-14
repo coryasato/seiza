@@ -75,11 +75,11 @@ test('the page goes out as its .br, and never transformed', async () => {
   const { response, body } = await fetchPath('/', { 'Accept-Encoding': 'gzip, br' });
   assert.equal(response.headers.get('Content-Encoding'), 'br');
   assert.equal(response.headers.get('Content-Type'), 'text/html; charset=utf-8');
-  assert.equal(response.headers.get('Cache-Control'), 'no-cache, no-transform');
+  assert.equal(response.headers.get('Cache-Control'), 'private, no-cache, no-transform');
   assert.equal(response.headers.get('Cross-Origin-Opener-Policy'), 'same-origin');
   assert.equal(new TextDecoder().decode(body), 'brotli page');
   const plain = await fetchPath('/', { 'Accept-Encoding': 'gzip' });
-  assert.equal(plain.response.headers.get('Cache-Control'), 'no-cache, no-transform');
+  assert.equal(plain.response.headers.get('Cache-Control'), 'private, no-cache, no-transform');
   assert.equal(new TextDecoder().decode(plain.body), 'raw page');
 });
 
@@ -211,7 +211,7 @@ test('the page is served marked remote with the cookie, strict without it', asyn
     assert.equal(new TextDecoder().decode(remote.body), 'brotli remote page', path);
     assert.equal(remote.response.headers.get('Content-Encoding'), 'br', path);
     assert.equal(remote.response.headers.get('Content-Type'), 'text/html; charset=utf-8', path);
-    assert.equal(remote.response.headers.get('Cache-Control'), 'no-cache, no-transform', path);
+    assert.equal(remote.response.headers.get('Cache-Control'), 'private, no-cache, no-transform', path);
     assert.equal(remote.response.headers.get('Vary'), 'Accept-Encoding, Cookie', path);
     const plain = await fetchPath(path, { 'Accept-Encoding': 'gzip', Cookie: ON_COOKIE });
     assert.equal(new TextDecoder().decode(plain.body), 'raw remote page', path);
@@ -258,4 +258,47 @@ test('every other path is still a 404: nothing in the Worker fetches for a visit
       assert.deepEqual(calls, { get: 0, head: 0 }, `${method} ${path}`);
     }
   }
+});
+
+// Who may frame the page, and the types as sent (docs/hosting.md, "Headers on every answer").
+
+/** On every answer, whatever its status. */
+const FRAMING: Record<string, string> = {
+  'Content-Security-Policy': "frame-ancestors 'none'",
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+};
+
+test('every answer says no page may frame it, and its type is as sent', async () => {
+  const cases: [string, string, Record<string, string>, string][] = [
+    ['the strict page', '/', { 'Accept-Encoding': 'br' }, 'GET'],
+    ['the remote page', '/', { 'Accept-Encoding': 'gzip', Cookie: ON_COOKIE }, 'GET'],
+    ['a build file as .br', '/assets/app-1.wasm', { 'Accept-Encoding': 'br' }, 'GET'],
+    ['a build file as itself', '/assets/app-1.wasm', { 'Accept-Encoding': 'gzip' }, 'GET'],
+    ['a revalidation', '/assets/app-1.wasm', { 'Accept-Encoding': 'br', 'If-None-Match': '"e"' }, 'GET'],
+    ['a type the Worker does not know', '/assets/style-1.css', {}, 'GET'],
+    ['an R2 bundle', '/assets/big-abc123.wasm', {}, 'GET'],
+    ['an R2 HEAD', '/assets/big-abc123.wasm', {}, 'HEAD'],
+    ['a 404', '/nope', {}, 'GET'],
+    ['a 405', '/assets/app-1.wasm', {}, 'POST'],
+    ["the switch's 303", '/remote/on', FROM_PAGE, 'POST'],
+    ["the switch's 403", '/remote/on', { ...FROM_PAGE, 'Sec-Fetch-Site': 'cross-site' }, 'POST'],
+    ["the switch's 405", '/remote/off', FROM_PAGE, 'GET'],
+  ];
+  for (const [name, path, headers, method] of cases) {
+    const { response } = await fetchPath(path, headers, method);
+    for (const [header, value] of Object.entries(FRAMING)) assert.equal(response.headers.get(header), value, `${name}: ${header}`);
+  }
+});
+
+test('the page is kept by the browser alone, never a shared cache', async () => {
+  for (const cookie of [{}, { Cookie: ON_COOKIE }] as Record<string, string>[]) {
+    for (const accept of ['br', 'gzip']) {
+      const { response } = await fetchPath('/', { 'Accept-Encoding': accept, ...cookie });
+      assert.match(response.headers.get('Cache-Control') ?? '', /^private,/, `${accept} ${JSON.stringify(cookie)}`);
+    }
+  }
+  // Build files stay shared: their names are their bytes.
+  const { response } = await fetchPath('/assets/app-1.wasm', { 'Accept-Encoding': 'br' });
+  assert.equal(response.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
 });

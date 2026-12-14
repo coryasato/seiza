@@ -22,6 +22,7 @@
  */
 
 import { accepts } from '../../../../shared-web/src/encoding.ts';
+import { FRAMING_HEADERS } from './headers.ts';
 import { PRECOMPRESSED } from './precompressed.ts';
 import { isOn, refusal, REMOTE_PAGE, setCookie, SWITCH_OFF, SWITCH_ON, COOKIE } from './switch.ts';
 
@@ -35,11 +36,13 @@ interface Env {
  *  their path: Vite's `assets/<name>-<hash>.<ext>`. */
 const ASSET_PREFIX = 'assets/';
 
-/** Every response is same-origin, cross-origin isolated content. */
+/** Every response is same-origin, cross-origin isolated content that no
+ *  page may frame (`headers.ts`). */
 const ISOLATION_HEADERS = {
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Embedder-Policy': 'require-corp',
   'Cross-Origin-Resource-Policy': 'same-origin',
+  ...FRAMING_HEADERS,
 };
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -81,8 +84,9 @@ async function serveBuild(request: Request, env: Env, url: URL): Promise<Respons
     // assets/ names are content-hashed; the page and duckdb-ext/ (pinned by
     // version, not by content) revalidate. The page is no-transform too:
     // Cloudflare's Web Analytics injects a beacon script into HTML, a request
-    // before first paint (rule 1), unless the response forbids transforms.
-    'Cache-Control': path.startsWith(`/${ASSET_PREFIX}`) ? IMMUTABLE : extension === 'html' ? 'no-cache, no-transform' : 'no-cache',
+    // before first paint (rule 1), unless the response forbids transforms;
+    // and private: it differs by a cookie, so no shared cache keeps it.
+    'Cache-Control': path.startsWith(`/${ASSET_PREFIX}`) ? IMMUTABLE : extension === 'html' ? 'private, no-cache, no-transform' : 'no-cache',
     // The page differs by the switch's cookie.
     Vary: page ? 'Accept-Encoding, Cookie' : 'Accept-Encoding',
   };

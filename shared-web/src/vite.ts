@@ -44,6 +44,13 @@ export interface SeizaViteOptions {
    * Optional; without it the page is blank until the first frame.
    */
   placeholder?: PlaceholderOptions;
+  /**
+   * The app's own headers on every answer of dev, preview, and the build's
+   * `_headers`, beside the isolation headers (Tycho's framing headers, say).
+   * Its Worker sends them on what it serves itself. Optional; an app that
+   * frames its own pages (the observatory) leaves them out.
+   */
+  headers?: Record<string, string>;
 }
 
 const preloadTypes: Record<string, string> = { '.wasm': 'application/wasm', '.ttf': 'font/ttf', '.woff2': 'font/woff2' };
@@ -281,9 +288,10 @@ export function serveDirs(mounts: Mount[]): Plugin {
  * (every app's host; root CLAUDE.md, "Hosting"), which serve a matched asset
  * without running the app's Worker: the isolation headers on every asset, and
  * `immutable` on Vite's content-hashed `assets/`. Cloudflare reads the file
- * and doesn't serve it. HTML keeps Cloudflare's default (revalidate).
+ * and doesn't serve it. HTML keeps Cloudflare's default (revalidate). The
+ * app's own headers (`SeizaViteOptions.headers`) go on every asset too.
  */
-function cloudflareHeaders(): Plugin {
+function cloudflareHeaders(headers: Record<string, string> = {}): Plugin {
   let base = '/';
   return {
     name: 'seiza:cloudflare-headers',
@@ -295,7 +303,7 @@ function cloudflareHeaders(): Plugin {
       const rule = (path: string, headers: Record<string, string>) =>
         [path, ...Object.entries(headers).map(([name, value]) => `  ${name}: ${value}`)].join('\n');
       const source = [
-        rule(`${base}*`, { ...crossOriginIsolationHeaders, 'Cross-Origin-Resource-Policy': 'same-origin' }),
+        rule(`${base}*`, { ...crossOriginIsolationHeaders, 'Cross-Origin-Resource-Policy': 'same-origin', ...headers }),
         rule(`${base}assets/*`, { 'Cache-Control': 'public, max-age=31536000, immutable' }),
       ].join('\n');
       this.emitFile({ type: 'asset', fileName: '_headers', source: `${source}\n` });
@@ -315,11 +323,11 @@ export function seizaViteConfig(options: SeizaViteOptions, overrides: UserConfig
     plugins: [
       preloadCriticalAssets(options.preload),
       previewBrotli(),
-      cloudflareHeaders(),
+      cloudflareHeaders(options.headers),
       ...(options.placeholder ? [placeholderPlugin(options.placeholder)] : []),
     ],
-    server: { headers: crossOriginIsolationHeaders },
-    preview: { headers: crossOriginIsolationHeaders },
+    server: { headers: { ...options.headers, ...crossOriginIsolationHeaders } },
+    preview: { headers: { ...options.headers, ...crossOriginIsolationHeaders } },
     build: {
       target: 'esnext',
       // Report real sizes; `just <app> build` prints raw/gzip/brotli itself.
@@ -328,8 +336,8 @@ export function seizaViteConfig(options: SeizaViteOptions, overrides: UserConfig
   };
   const merged = mergeConfig(base, overrides);
   return mergeConfig(merged, {
-    server: { headers: crossOriginIsolationHeaders },
-    preview: { headers: crossOriginIsolationHeaders },
+    server: { headers: { ...options.headers, ...crossOriginIsolationHeaders } },
+    preview: { headers: { ...options.headers, ...crossOriginIsolationHeaders } },
     build: { rolldownOptions: { onwarn: ignoreWasmBindgenEval(overrides.build?.rolldownOptions?.onwarn) } },
   });
 }

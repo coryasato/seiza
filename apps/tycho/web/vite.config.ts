@@ -9,6 +9,7 @@ import { duckdb } from '@seiza/duckdb/vite';
 import { prerender } from '@seiza/web/prerender';
 import { seizaViteConfig } from '@seiza/web/vite';
 import type * as Prerender from './src/frame/prerender.tsx';
+import { FRAMING_HEADERS } from '../worker/src/headers.ts';
 import { isOn, LOCAL_COOKIE, markRemote, refusal, REMOTE_PAGE, setCookie, SWITCH_OFF, SWITCH_ON } from '../worker/src/switch.ts';
 
 /**
@@ -147,6 +148,8 @@ export default defineConfig(
       // What first paint waits on. DuckDB's bundles and React (`src/main.ts`)
       // load after it and must not be listed here.
       preload: ['tycho_bg.wasm', 'IBMPlexSans-Regular.ttf'],
+      // No page may frame Tycho, on every server as on the Worker.
+      headers: FRAMING_HEADERS,
     },
     {
       plugins: [
