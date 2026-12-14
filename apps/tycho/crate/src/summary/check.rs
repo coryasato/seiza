@@ -36,7 +36,7 @@ use seiza_tall_table::TallTableSelection;
 use serde_json::json;
 
 use super::{Figures, Selected, Sum, instant};
-use crate::csv::Chunks;
+use crate::csv::{Chunks, OwnNames};
 use crate::filter::{self, Filter, Filters, Op, Values};
 use crate::group::{self, Grouping, Key};
 use crate::profile::Scan;
@@ -305,7 +305,7 @@ fn cases(file: &str) -> (Vec<String>, Vec<Case>) {
     let parquet = Source::Parquet(Parquet::new(file, ROWS, None, false, None));
 
     // A CSV's chunk tables: the file in three, by its rows' order.
-    let mut chunks = Chunks::new("rowid");
+    let mut chunks = Chunks::new(OwnNames::of(&[]));
     for (at, rows) in [(0u64, 0..30_000u64), (1, 30_000..60_000), (2, 60_000..ROWS)] {
         let table = format!("summary_csv_c{at}");
         setup.push(format!(

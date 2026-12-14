@@ -1615,14 +1615,15 @@ impl Reading {
     /// Copies chunk `file` into `table` with `columns`, guarded: its number
     /// columns read as text, each value that starts with zeros or doesn't
     /// fit raised as an error ([`misfit`]), the rest cast. A chunk with no
-    /// number column is [`csv::create_sql`]'s own.
+    /// number column is [`csv::create_sql`]'s own. With `numbered`, each row
+    /// also gets its place in the chunk under that name.
     pub fn create_sql(
         &self,
         table: &str,
         file: &str,
         columns: &[ColumnInfo],
         first: bool,
-        numbered: bool,
+        numbered: Option<&str>,
     ) -> String {
         let guarded = self.guarded(columns);
         if guarded.is_empty() {
@@ -2657,7 +2658,7 @@ mod tests {
         // as numbers: its zeros are the point.
         assert_eq!(reading.guarded(&columns), [0, 2]);
         assert_eq!(
-            reading.create_sql("t", "f.csv", &columns, false, false),
+            reading.create_sql("t", "f.csv", &columns, false, None),
             "CREATE TABLE t AS SELECT * REPLACE (\
              CASE WHEN \"order_id\" IS NULL THEN NULL \
              WHEN regexp_full_match(trim(\"order_id\"), '0[0-9]+') THEN error('tycho-guard zeros 0') \
@@ -2677,7 +2678,7 @@ mod tests {
         // A file with its own `rowid` numbers its rows before them.
         assert!(
             reading
-                .create_sql("t", "f.csv", &columns, true, true)
+                .create_sql("t", "f.csv", &columns, true, Some(csv::NUMBER_COLUMN))
                 .starts_with("CREATE TABLE t AS SELECT row_number() OVER () - 1 AS __tycho_row, * REPLACE (CASE")
         );
         // A widened column is text: no longer guarded. With none left, the
@@ -2687,8 +2688,8 @@ mod tests {
         assert_eq!(reading.guarded(&widened), [2]);
         widened[2].data_type = "VARCHAR".into();
         assert_eq!(
-            reading.create_sql("t", "f.csv", &widened, false, false),
-            csv::create_sql("t", "f.csv", &reading.read_options(&widened, false), false)
+            reading.create_sql("t", "f.csv", &widened, false, None),
+            csv::create_sql("t", "f.csv", &reading.read_options(&widened, false), None)
         );
         // DuckDB's words around the guard's.
         assert_eq!(
@@ -2743,7 +2744,7 @@ mod tests {
                 &german,
             )
             .unwrap();
-            reading.create_sql("t", "f.csv", &reading.columns(), false, false)
+            reading.create_sql("t", "f.csv", &reading.columns(), false, None)
         };
         let comma = with(Numbers::DecimalComma);
         // A whole number: the thousands' points out, a decimal comma refused.

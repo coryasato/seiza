@@ -279,7 +279,7 @@ impl SummaryWritten {
     fn written(&self) -> String {
         match &self.column {
             None => self.function.clone(),
-            Some(column) => format!("{}({})", self.function, quote(&column.text)),
+            Some(column) => summary_written(&self.function, &column.text),
         }
     }
 }
@@ -898,6 +898,11 @@ pub(crate) struct Token {
 
 /// `text`'s words, split at whitespace outside quotes.
 pub(crate) fn tokenize(text: &str) -> Vec<Token> {
+    // Only `group`'s summaries open a quote inside a word.
+    let summaries = text
+        .split_whitespace()
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("group"));
     let mut tokens = Vec::new();
     let mut chars = text.char_indices().peekable();
     while let Some(&(start, c)) = chars.peek() {
@@ -932,22 +937,39 @@ pub(crate) fn tokenize(text: &str) -> Vec<Token> {
                 closed,
             });
         } else {
+            // In a `group` line, a quote opened by a parenthesis inside a
+            // bare word (`sum("launch mass")`, a summary's) holds the word
+            // together to its close, spaces and all, a quote inside written
+            // twice: kept as written, quotes included, for the step that
+            // reads it. Any other quote in a bare word is itself (`12"`,
+            // `find f("x`).
             let mut end = text.len();
             let mut word = String::new();
+            let mut open = false;
             while let Some(&(at, c)) = chars.peek() {
-                if c.is_whitespace() {
+                if c.is_whitespace() && !open {
                     end = at;
                     break;
                 }
-                word.push(c);
                 chars.next();
+                if open && c == '"' {
+                    if chars.peek().map(|&(_, next)| next) == Some('"') {
+                        word.push(c);
+                        chars.next();
+                    } else {
+                        open = false;
+                    }
+                } else if summaries && c == '"' && word.ends_with('(') {
+                    open = true;
+                }
+                word.push(c);
             }
             tokens.push(Token {
                 text: word,
                 start,
                 end,
                 quoted: false,
-                closed: true,
+                closed: !open,
             });
         }
     }
@@ -2507,6 +2529,19 @@ pub fn quote(name: &str) -> String {
     }
 }
 
+/// A summary as a command writes it, `sum(mass_kg)`: its column bare where
+/// the grammar reads the bare name back between the parentheses, else in
+/// quotes. A bare one ends at the first `)`, so one holding a `)` is quoted
+/// too ([`quote`] quotes a space at either end, and every other case).
+pub(crate) fn summary_written(function: &str, column: &str) -> String {
+    let column = if column.contains(')') {
+        quoted(column)
+    } else {
+        quote(column)
+    };
+    format!("{function}({column})")
+}
+
 /// `name` in double quotes, a quote inside written twice.
 pub fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -2848,6 +2883,58 @@ mod tests {
             parse("pin the first column"),
             Parsed::Action { .. }
         ));
+    }
+
+    #[test]
+    fn a_summarys_quoted_column_is_one_word() {
+        let words = |text: &str| -> Vec<(String, bool)> {
+            tokenize(text)
+                .into_iter()
+                .map(|token| (token.text, token.closed))
+                .collect()
+        };
+        // Its space and its doubled quote are inside the word, as written.
+        assert_eq!(
+            words(r#"group k sum("x ") max("a ""b"" c")"#),
+            [
+                ("group".into(), true),
+                ("k".into(), true),
+                (r#"sum("x ")"#.into(), true),
+                (r#"max("a ""b"" c")"#.into(), true),
+            ]
+        );
+        assert_eq!(
+            words(r#"group k sum("x y"#)[2..],
+            [(r#"sum("x y"#.into(), false)]
+        );
+        // A quote that no parenthesis opens is itself, and so is one in
+        // any line but `group`'s.
+        assert_eq!(
+            words(r#"filter size = 12" wide"#)[3..],
+            [(r#"12""#.into(), true), ("wide".into(), true)]
+        );
+        assert_eq!(
+            words(r#"find f("x y"#)[1..],
+            [(r#"f("x"#.into(), true), (r#"y"#.into(), true)]
+        );
+        assert!(matches!(
+            parse(r#"find print("hello"#),
+            Parsed::Action { .. }
+        ));
+        assert!(matches!(
+            parse(r#"filter title contains ("x"#),
+            Parsed::Action { .. }
+        ));
+        assert_eq!(parse(r#"which rows say f("x?"#), Parsed::Sentence);
+        // Each reads back as the column it names.
+        let Step::Group { summaries, .. } = typed(r#"group k sum("x ") max("a ""b"" c")"#) else {
+            panic!();
+        };
+        let columns: Vec<_> = summaries
+            .iter()
+            .map(|summary| summary.column.as_ref().unwrap().text.as_str())
+            .collect();
+        assert_eq!(columns, ["x ", r#"a "b" c"#]);
     }
 
     #[test]

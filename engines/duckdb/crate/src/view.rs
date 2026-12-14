@@ -40,7 +40,7 @@ use gpui_kit::App;
 use seiza_tall_table::{PageError, PageLoad, TallTableDelegate};
 
 use crate::arrow::{QueryResult, Value};
-use crate::sql::{MEMORY_SQL, column, keep_case, quote_identifier, string_literal};
+use crate::sql::{MEMORY_SQL, column, keep_case, quote_identifier, same_name, string_literal};
 use crate::tall_table::{PageQuery, ParquetFile};
 use crate::{Answer, EngineError};
 
@@ -55,11 +55,12 @@ const KEEP: &str = "__seiza_keep";
 const RESERVED: [&str; 3] = [ROW, AT, KEEP];
 
 /// Why a source with `columns` can't be filtered, sorted, or searched, if
-/// one is named as a column of the view's own: its SQL would name two.
+/// one is named as a column of the view's own, as DuckDB matches names
+/// ([`same_name`]): its SQL would name two.
 fn reserved_column(columns: &[String]) -> Option<String> {
     let name = columns
         .iter()
-        .find(|name| RESERVED.contains(&name.as_str()))?;
+        .find(|name| RESERVED.iter().any(|ours| same_name(name, ours)))?;
     Some(format!(
         "Its column {name} has a name the table keeps for itself"
     ))
@@ -2108,7 +2109,9 @@ mod tests {
     use gpui_kit::{App, TestAppContext};
     use seiza_tall_table::{PageError, TallTableDelegate};
 
-    use super::{Filtered, QueryLoad, ROW, RowSource, Runner, ViewRows, ViewSettings};
+    use super::{
+        Filtered, QueryLoad, ROW, RowSource, Runner, ViewRows, ViewSettings, reserved_column,
+    };
     use crate::EngineError;
     use crate::arrow::{QueryResult, decode};
     use crate::tall_table::PageQuery;
@@ -3570,5 +3573,20 @@ mod tests {
         drop(prepared);
         cx.run_until_parked();
         assert_eq!(fake.sent()[before..], [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_column_named_as_the_views_own_in_any_case_is_reserved() {
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(reserved_column(&names(&["a", "rowid"])), None);
+        for ours in ["__seiza_row", "__SEIZA_ROW", "__Seiza_At", "__SEIZA_KEEP"] {
+            assert_eq!(
+                reserved_column(&names(&["a", ours])),
+                Some(format!(
+                    "Its column {ours} has a name the table keeps for itself"
+                )),
+                "{ours}"
+            );
+        }
     }
 }

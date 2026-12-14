@@ -1957,7 +1957,7 @@ impl Workbench {
                 zeros: chunk.zeros.contains(column),
             })
             .collect();
-        let mut chunks = crate::csv::Chunks::new(ingest.row_column());
+        let mut chunks = crate::csv::Chunks::new(ingest.own_names());
         chunks.push(chunk.table, chunk.rows);
         chunks.set_memory(chunk.memory);
         let engine = cx.global::<seiza_duckdb::Engine>().clone();

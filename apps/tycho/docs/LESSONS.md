@@ -1557,3 +1557,11 @@ Results: no results note (Tycho records no measurements); the evidence is `remot
 - **The workbench probe's `message` is a file's failure, not the engine's.** The engine's failure, with no file open, is the probe's `status`, the frame's line.
 
 Results: no results note (Tycho records no measurements); the evidence is `lockdown`'s `loose` run failing on a build without the read-back's verdict ("engine ready, locked mark set") and passing after in three browsers, with the rest of `lockdown` and `engine`, and the engine's native test of the verdict.
+
+## The hardening's item 5: names DuckDB reads alike, and a summary that reads back (2026-12-13)
+
+- **A column ending in a space didn't fail where the audit said.** `needs_quotes` already quotes a space; the line failed in the tokenizer, which split `sum("x ")` at the space inside its quotes and read `")` as a quote never closed. Any quoted summary column with a space before a quote did, and completion inside `median("launch d` offered functions. In a `group` line, a quote that a parenthesis opens now holds its bare word together; any other is itself, so a filter's `12"` reads as before. Made for every line at first, it refused `find f("x` as an unclosed quote (the code review): the tokenizer runs before the verb is known, so the rule reads the line's first word.
+- **DuckDB folds ASCII case alone.** `"É"` and `"é"` are two columns on native 1.4.5, so a check that folded Unicode would refuse names DuckDB keeps apart.
+- **A clashing CSV column isn't refused by DuckDB; it's renamed.** `CREATE TABLE … AS` beside a column named alike gives `__TYCHO_ROW_1` and reads the other under the name, with no error, as a grouping's `count` became `count_1`.
+
+Results: no results note (Tycho records no measurements); the evidence is the native tests failing on the build before each fix (`same_name` comparing exactly: seven tests across the grouping, the CSV, and the engine; the old `read`, plan, and tokenizer: three) and passing after, `read-check` and `group-check` on native DuckDB, and `command` and `group` passing in three browsers on the release build.

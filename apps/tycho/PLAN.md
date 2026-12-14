@@ -69,7 +69,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None open. M30, the export as one machine, closed 2026-12-13 (`docs/milestones.md`), and the hardening's items 2 and 3 are done; next is item 5 ("Before the next milestone", below).
+None open. M30, the export as one machine, closed 2026-12-13 (`docs/milestones.md`), and the hardening's items 2, 3, and 5 are done; next is item 6 ("Before the next milestone", below).
 
 ### Before the next milestone: hardening sessions
 
@@ -89,12 +89,7 @@ Found 2026-12-12 by an audit of the last milestones' code (the export, how a CSV
 
 4. **The export's ends that a caller forgot:** M30's findings, with the two Bugs on the export and two of item 9's; done (`docs/milestones.md`, M30).
 
-5. **Names that differ only by their case, and a summary's column that doesn't read back.** DuckDB matches a name whatever its case; three of Tycho's checks don't, and each was *run* on native DuckDB.
-   - **A key named `Count` takes a grouped view's count** (`group.rs`'s `unique`, l.2351, compares exactly): `group Count` stores the count as `count_1` and every later `"count"` reads the key, so a numeric key gives wrong totals and a wrong `duplicates` filter with no error.
-   - **A column named `__TYCHO_G0` makes "Show all rows" keep every row** (`group.rs`, l.1174: `starts_with(ALL_ROWS_KEY)`), which reaches the filter's index and the export.
-   - **A column named `__SEIZA_ROW` passes the engine's reserved check** (`engines/duckdb/crate/src/view.rs`, `reserved_column`), and a sort on it sorts by the row's number; the CSV's helper names (`csv.rs`, l.85 and 594) have the same gap.
-   - **Proposed:** one function for "this name is one of ours", ASCII case folded, in the engine's `sql.rs`, used by all of them, with a native case each.
-   - **A summary's column is put back into text and read again** (*run*): `command/plan.rs` (l.298) writes `"{function}({column})"` and `Summary::read` trims it, so with columns `" lead"` and `"lead"`, `sum(" lead")` sums `lead`; and a column holding `)` or ending in a space doesn't read back from its log line (`command/mod.rs`'s `needs_quotes`, l.2516). Proposed: the summary built from its parts, never through text, and a summary's column always written quoted. The log's line is what the view link and the instructions will carry, so this goes before either.
+5. **Names that differ only by their case, and a summary's column that doesn't read back:** done 2026-12-13 (`docs/DECISIONS.md`, "Scope" and "Files and CSV", 2026-12-13; the engine's, "Table source", 2026-12-13).
 
 6. **A CSV read wrongly with nothing said, and a line or a file that ends the tab.**
    - **A CSV whose first line opens a quote opens as no rows, with no error** (*run*): the sniffer answers "no quote, skip 1", `csv.rs` (l.191) sends `quote='"'` where the sniffer names none, and DuckDB answers 0 rows; `record_end` scans the whole file inside one quoted field with no stop asked. Proposed: no rows from a first chunk that held more than its header's line is an error whatever the memory (a CSV of a header alone still opens, with no rows), and `record_end` asks its stop.

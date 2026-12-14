@@ -10,7 +10,8 @@ use seiza_duckdb::sql::ColumnInfo;
 
 use super::{
     Clear, ColumnAs, Given, Name, ReadChange, RowValue, Step, cell_words, group_line, group_words,
-    list, quote, read_line, read_name, read_words, rows_words, value_written, values_written,
+    list, quote, read_line, read_name, read_words, rows_words, summary_written, value_written,
+    values_written,
 };
 use crate::dataset::format_count;
 use crate::filter::{Arity, Filter, FilterRefused, Filters, Kind, Op, Values};
@@ -295,9 +296,9 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                             let index =
                                 resolve(name, view.columns()).map_err(|why| refuse(why, true))?;
                             let column = view.columns()[index].name.clone();
-                            Summary::read(&format!("{}({column})", summary.function)).ok_or_else(
-                                || refuse(format!("{} isn't a summary.", summary.written()), true),
-                            )?
+                            Summary::of(&summary.function, &column).ok_or_else(|| {
+                                refuse(format!("{} isn't a summary.", summary.written()), true)
+                            })?
                         }
                     };
                     if !read.contains(&read_one) {
@@ -348,7 +349,7 @@ pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     .summaries
                     .iter()
                     .map(|summary| match summary.column() {
-                        Some(column) => format!("{}({})", summary.function(), quote(column)),
+                        Some(column) => summary_written(summary.function(), column),
                         None => "count".into(),
                     })
                     .collect();
@@ -1795,6 +1796,49 @@ mod tests {
                 .why
                 .starts_with("duplicates reads")
         );
+    }
+
+    #[test]
+    fn a_summarys_column_is_the_one_named_and_its_line_reads_back() {
+        let mut catalog = catalog(false);
+        let file = [
+            ColumnInfo::new("k", "VARCHAR"),
+            ColumnInfo::new(" lead", "BIGINT"),
+            ColumnInfo::new("lead", "BIGINT"),
+            ColumnInfo::new("a)b", "BIGINT"),
+            ColumnInfo::new("x ", "BIGINT"),
+            ColumnInfo::new("(y", "BIGINT"),
+            ColumnInfo::new(r#"a "b" c"#, "BIGINT"),
+        ];
+        catalog.view = Controller::of_file(catalog.view.view().source, &file);
+        for (column, written) in [
+            (" lead", r#"sum(" lead")"#),
+            ("lead", "sum(lead)"),
+            ("a)b", r#"sum("a)b")"#),
+            ("x ", r#"sum("x ")"#),
+            ("(y", "sum((y)"),
+            (r#"a "b" c"#, r#"sum("a ""b"" c")"#),
+        ] {
+            let line = format!("group k {written}");
+            let plan = run(&line, &catalog).unwrap();
+            let Some(Opening::Group(grouping)) = &plan.opens else {
+                panic!("{line}: {:?}", plan.opens);
+            };
+            // Summed is the column named, never one its text trims to.
+            assert_eq!(grouping.summaries, [Summary::Sum(column.into())], "{line}");
+            // Its line reads back as itself, and as the same grouping.
+            assert_eq!(plan.steps[0].line, line);
+            let again = run(&plan.steps[0].line, &catalog).unwrap();
+            assert_eq!(again.opens, plan.opens, "{line}");
+            // And its JSON, the view state's, too.
+            let json = serde_json::to_string(grouping).unwrap();
+            assert_eq!(
+                &serde_json::from_str::<Grouping>(&json).unwrap(),
+                grouping,
+                "{json}"
+            );
+            assert_eq!(summary_written("sum", column), written);
+        }
     }
 
     #[test]

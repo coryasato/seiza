@@ -2103,7 +2103,7 @@ async fn read_again(
     let started = Ingest::start(engine, file, open, stop.clone(), corrections);
     crate::targets::gate("open-file:sent");
     let mut ingest = started.await.map_err(|error| error.to_string())?;
-    let mut chunks = Chunks::new(ingest.row_column());
+    let mut chunks = Chunks::new(ingest.own_names());
     let mut columns = ingest.columns().to_vec();
     let mut failed = None;
     let mut widened = Vec::new();

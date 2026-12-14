@@ -44,7 +44,7 @@
 use std::fmt;
 
 use seiza_duckdb::arrow::QueryResult;
-use seiza_duckdb::sql::{ColumnInfo, keep_case, quote_identifier};
+use seiza_duckdb::sql::{ColumnInfo, keep_case, name_starts, quote_identifier, same_name};
 use seiza_tall_table::{CellValue, TallTablePage};
 use serde::{Deserialize, Serialize};
 
@@ -407,19 +407,29 @@ impl Summary {
         ["sum", "avg", "min", "max", "count", "distinct", "median"];
 
     /// `text` as a summary (`sum(mass_kg)`, `count`), the function without
-    /// regard to case, the column as written between the parentheses.
+    /// regard to case, the column exactly as written between the
+    /// parentheses: what [`Summary`]'s `Display` writes, read back (a view
+    /// state's JSON), so `sum( lead)` reads ` lead`, never `lead`. A
+    /// command's summary is read by the grammar, and made with
+    /// [`Summary::of`].
     pub fn read(text: &str) -> Option<Summary> {
         let text = text.trim();
         if text.eq_ignore_ascii_case("count") {
             return Some(Summary::Count);
         }
         let (function, rest) = text.split_once('(')?;
-        let column = rest.strip_suffix(')')?.trim();
+        Summary::of(function.trim(), rest.strip_suffix(')')?)
+    }
+
+    /// `function` (as [`Summary::FUNCTIONS`] spell it, without regard to
+    /// case) of `column`, the column's name as the file has it; none for
+    /// no such function or no column.
+    pub fn of(function: &str, column: &str) -> Option<Summary> {
         if column.is_empty() {
             return None;
         }
         let column = column.to_owned();
-        Some(match function.trim().to_ascii_lowercase().as_str() {
+        Some(match function.to_ascii_lowercase().as_str() {
             "sum" => Summary::Sum(column),
             "avg" => Summary::Avg(column),
             "min" => Summary::Min(column),
@@ -501,6 +511,8 @@ impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.column() {
             None => f.write_str("count"),
+            // Read back by `Summary::read`, never by the grammar, which
+            // reads a command's (`command::summary_written`).
             Some(column) => write!(f, "{}({column})", self.function()),
         }
     }
@@ -1171,7 +1183,7 @@ impl Grouping {
         }
         if let Some(column) = source
             .iter()
-            .find(|column| column.name.starts_with(ALL_ROWS_KEY))
+            .find(|column| name_starts(&column.name, ALL_ROWS_KEY))
         {
             return Err(GroupRefused::Reserved(column.name.clone()));
         }
@@ -1302,7 +1314,7 @@ impl Grouping {
                     let own = names.clone();
                     for at in 0..across.columns() {
                         let mut name = format!("c{at}");
-                        while own.iter().any(|own| own.eq_ignore_ascii_case(&name)) {
+                        while own.iter().any(|own| same_name(own, &name)) {
                             name.push('_');
                         }
                         names.push(name);
@@ -1323,10 +1335,7 @@ impl Grouping {
             where_sql(&self.filters, source).map_err(|(_, why)| GroupRefused::Filter(why))?;
         // A stored table's `rowid` is how its groups are paged: a column
         // of that name would hide it.
-        if let Some(name) = names
-            .iter()
-            .find(|name| name.eq_ignore_ascii_case(STORED_ROW))
-        {
+        if let Some(name) = names.iter().find(|name| same_name(name, STORED_ROW)) {
             return Err(GroupRefused::Reserved(name.clone()));
         }
         Ok(Checked {
@@ -2347,13 +2356,15 @@ fn order_by(checked: &Checked) -> String {
     .join(", ")
 }
 
-/// `names` with each met before numbered (`count`, `count 2`).
+/// `names` with each met before numbered (`count`, `count 2`), met as
+/// DuckDB matches names ([`same_name`]): a key `Count` beside the count
+/// would make a table DuckDB names `count_1`, whose `"count"` reads the key.
 fn unique(names: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(names.len());
     for name in names {
         let mut candidate = name.clone();
         let mut n = 2;
-        while out.contains(&candidate) {
+        while out.iter().any(|met| same_name(met, &candidate)) {
             candidate = format!("{name} {n}");
             n += 1;
         }
@@ -3977,6 +3988,31 @@ mod tests {
         let source = vec![column("count", "BIGINT")];
         let grouping = Grouping::new(vec![Key::column("count")], Vec::new(), Vec::new());
         assert_eq!(grouping.count_column(&source).unwrap(), "count 2");
+        // And one named `Count`: DuckDB matches names without regard to
+        // ASCII case, so its `"count"` would read the key.
+        let source = vec![column("Count", "BIGINT")];
+        let grouping = Grouping::new(vec![Key::column("Count")], Vec::new(), Vec::new());
+        assert_eq!(grouping.count_column(&source).unwrap(), "count 2");
+        let (_, repeated) = duplicates(&["Count".into()], Filters::new(), &source).unwrap();
+        assert_eq!(repeated.column, "count 2");
+        // Two summaries DuckDB would name alike are two columns.
+        let source = vec![
+            column("k", "VARCHAR"),
+            column("a", "BIGINT"),
+            column("A", "BIGINT"),
+        ];
+        let grouping = Grouping::new(
+            vec![Key::column("k")],
+            vec![Summary::Sum("a".into()), Summary::Sum("A".into())],
+            Vec::new(),
+        );
+        let names: Vec<String> = grouping
+            .columns(&source)
+            .unwrap()
+            .into_iter()
+            .map(|column| column.name)
+            .collect();
+        assert_eq!(names, ["k", "count", "share", "sum(a)", "sum(A) 2"]);
         let zoned = vec![column("t", "TIMESTAMP WITH TIME ZONE")];
         let grouping = Grouping::new(vec![Key::by("t", Period::Hour)], Vec::new(), Vec::new());
         assert_eq!(grouping.columns(&zoned).unwrap()[0].name, "t (hour, UTC)");
@@ -3990,6 +4026,15 @@ mod tests {
         assert_eq!(
             grouping.columns(&source).unwrap_err().to_string(),
             "Its column RowId has a name the grouping keeps for itself."
+        );
+        // So does one under the grouping's own names' prefix, in any case:
+        // "Show all rows" would read it as its own key and keep every row.
+        let mut ours = gcat();
+        ours.push(column("__TYCHO_G0", "BIGINT"));
+        let grouping = Grouping::new(vec![Key::column("orbit")], Vec::new(), Vec::new());
+        assert_eq!(
+            grouping.columns(&ours).unwrap_err().to_string(),
+            "Its column __TYCHO_G0 has a name the grouping keeps for itself."
         );
         // A summary of it is named for its function: no clash.
         let summed = Grouping::new(

@@ -9,7 +9,7 @@ use serde::Serialize;
 use super::plan::{self, Catalog};
 use super::{
     FilterLine, LATER, Parsed, Token, VERBS, groups, parse, quote, split_filter, starts_summary,
-    tokenize,
+    summary_written, tokenize,
 };
 use crate::filter::{Arity, Direction, Kind, Op};
 use crate::group::{Period, Summary};
@@ -571,7 +571,8 @@ fn summary_part(
         })
         .into_iter()
         .map(|item| Item {
-            text: format!("{function}({})", item.text),
+            // `item.label` is the column's name as the file has it.
+            text: summary_written(&function, &item.label),
             label: format!("{function}({})", item.label),
             ..item
         })
@@ -1564,6 +1565,12 @@ mod tests {
         assert_eq!(
             at_end(r#"group magType median(l"#).items[0].text,
             r#"median("launch date")"#
+        );
+        // A quoted column with a space, the caret past it, is still the
+        // summary's: not a new word at the space.
+        assert_eq!(
+            labels(&at_end(r#"group magType median("launch d"#)),
+            ["median(launch date)"]
         );
         let second = at_end("group magType sum(mag) ma");
         assert_eq!(labels(&second), ["max("]);

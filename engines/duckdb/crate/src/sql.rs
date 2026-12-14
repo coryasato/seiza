@@ -41,6 +41,22 @@ pub fn quote_identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// Whether DuckDB reads `a` and `b` as one column's name: it matches an
+/// identifier, quoted or not, without regard to ASCII case alone (`"Count"`
+/// is `count`; `"É"` and `"é"` are two). The one test of whether a name of
+/// a file's is one a query gives its own column: a check that compares
+/// exactly lets `Count` through as a name `count` reads.
+pub fn same_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// Whether `name` starts with `prefix` as DuckDB matches names
+/// ([`same_name`]).
+pub fn name_starts(name: &str, prefix: &str) -> bool {
+    name.get(..prefix.len())
+        .is_some_and(|head| same_name(head, prefix))
+}
+
 /// Whether `condition` holds for a row, as a value a Parquet scan can't
 /// push down: `CASE WHEN … THEN true ELSE false END`, never NULL. Keep the
 /// rows where it's true rather than writing `condition` in a `WHERE`: in
@@ -131,6 +147,19 @@ mod tests {
     fn literals_double_quotes() {
         assert_eq!(string_literal("it's"), "'it''s'");
         assert_eq!(quote_identifier("a\"b"), "\"a\"\"b\"");
+    }
+
+    #[test]
+    fn names_match_as_duckdb_matches_them() {
+        assert!(same_name("Count", "count"));
+        assert!(same_name("__SEIZA_ROW", "__seiza_row"));
+        // DuckDB folds ASCII alone: `"É"` and `"é"` are two columns.
+        assert!(!same_name("É", "é"));
+        assert!(!same_name("count ", "count"));
+        assert!(name_starts("__TYCHO_G0", "__tycho_g"));
+        assert!(!name_starts("__tycho", "__tycho_g"));
+        // A prefix that would end inside a character isn't met.
+        assert!(!name_starts("__tychÉ", "__tych_"));
     }
 
     fn parts(n: usize) -> Vec<String> {

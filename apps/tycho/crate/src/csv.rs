@@ -22,7 +22,9 @@
 use std::ops::Range;
 
 use seiza_duckdb::arrow::{QueryResult, Value};
-use seiza_duckdb::sql::{ColumnInfo, column, count, quote_identifier, string_literal, text};
+use seiza_duckdb::sql::{
+    ColumnInfo, column, count, quote_identifier, same_name, string_literal, text,
+};
 
 /// The attached database the chunk tables live in. In memory, compressed:
 /// DuckDB doesn't compress an in-memory database unless asked. Attached
@@ -66,10 +68,10 @@ pub fn sniff_sql(file: &str, options: &str) -> String {
 }
 
 /// Copies chunk `file` into `table`. DuckDB answers with a `Count` column.
-/// With `numbered`, each row also gets its place in the chunk as
-/// [`NUMBER_COLUMN`] (see [`row_column`]).
-pub fn create_sql(table: &str, file: &str, options: &str, numbered: bool) -> String {
-    create_selecting_sql(table, file, options, numbered, "*")
+/// With a `number`, each row also gets its place in the chunk under that
+/// name ([`OwnNames::number`]).
+pub fn create_sql(table: &str, file: &str, options: &str, number: Option<&str>) -> String {
+    create_selecting_sql(table, file, options, number, "*")
 }
 
 /// [`create_sql`] with `star` for its columns: `*`, or the guard's `*
@@ -78,13 +80,12 @@ pub fn create_selecting_sql(
     table: &str,
     file: &str,
     options: &str,
-    numbered: bool,
+    number: Option<&str>,
     star: &str,
 ) -> String {
-    let number = if numbered {
-        format!("row_number() OVER () - 1 AS {NUMBER_COLUMN}, ")
-    } else {
-        String::new()
+    let number = match number {
+        Some(name) => format!("row_number() OVER () - 1 AS {name}, "),
+        None => String::new(),
     };
     format!(
         "CREATE TABLE {table} AS SELECT {number}{star} FROM read_csv({}, {options})",
@@ -93,23 +94,63 @@ pub fn create_selecting_sql(
 }
 
 /// The row number column a chunk table gets when the file has its own
-/// `rowid` column.
+/// `rowid` column, as [`OwnNames::of`] names it when no column of the
+/// file's is named so.
 pub const NUMBER_COLUMN: &str = "__tycho_row";
+/// DuckDB's own row number, which a column of that name hides.
+const ROWID: &str = "rowid";
 
-/// What a chunk table's rows are paged by: DuckDB's `rowid`, their place in
-/// the table. A real column named `rowid` (SQLite and pandas exports have
-/// one) hides it, so such a file's tables number their rows themselves:
-/// `row_number() OVER ()` streams in file order, but costs ~2.6× natively,
-/// so only these files pay it.
-pub fn row_column(columns: &[ColumnInfo]) -> &'static str {
-    if columns
-        .iter()
-        .any(|column| column.name.eq_ignore_ascii_case("rowid"))
-    {
-        NUMBER_COLUMN
-    } else {
-        "rowid"
+/// The names a CSV's SQL gives its own columns beside the file's, each one
+/// no column of the file's is named, as DuckDB matches names
+/// (`seiza_duckdb::sql::same_name`): beside a column named alike, DuckDB
+/// renames one of the two (`__TYCHO_ROW_1`) and reads the other by the name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnNames {
+    /// What a chunk table's rows are paged by: DuckDB's `rowid`, their
+    /// place in the table. A real column named `rowid` (SQLite and pandas
+    /// exports have one) hides it, so such a file's tables number their
+    /// rows themselves: `row_number() OVER ()` streams in file order, but
+    /// costs ~2.6× natively, so only these files pay it.
+    row: String,
+    /// A page read across chunks: each row's chunk, and its row there.
+    part: String,
+    at: String,
+}
+
+impl OwnNames {
+    pub fn of(columns: &[ColumnInfo]) -> Self {
+        let free = |base: &str| free_name(base, columns);
+        let row = if columns.iter().any(|column| same_name(&column.name, ROWID)) {
+            free(NUMBER_COLUMN)
+        } else {
+            ROWID.to_owned()
+        };
+        Self {
+            row,
+            part: free("tycho_part"),
+            at: free("tycho_row"),
+        }
     }
+
+    /// The name of the row number a chunk table is made with, if its
+    /// rows are numbered by Tycho (a file with its own `rowid`).
+    pub fn number(&self) -> Option<&str> {
+        (self.row != ROWID).then_some(self.row.as_str())
+    }
+}
+
+/// `base`, or `base_1`, `base_2`, …: the first that no column of
+/// `columns` is named, as DuckDB matches names. Each is a plain word of
+/// letters, digits, and underscores, written into the SQL unquoted.
+fn free_name(base: &str, columns: &[ColumnInfo]) -> String {
+    let taken = |name: &str| columns.iter().any(|column| same_name(&column.name, name));
+    let mut name = base.to_owned();
+    let mut n = 1;
+    while taken(&name) {
+        name = format!("{base}_{n}");
+        n += 1;
+    }
+    name
 }
 
 /// How a CSV file is written.
@@ -492,8 +533,9 @@ pub struct Chunks {
     /// Columns a later chunk widened to VARCHAR: earlier chunks still hold
     /// the sniffed type, so every read casts them.
     widened: Vec<String>,
-    /// What rows are paged by ([`row_column`]).
-    row: &'static str,
+    /// What rows are paged by, and the names a page read gives its own
+    /// columns.
+    names: OwnNames,
     /// Whether rows are still loading: it can't be filtered or sorted
     /// until they're in (`docs/DECISIONS.md`, "Table and paging", 2026-11-26).
     loading: bool,
@@ -502,13 +544,13 @@ pub struct Chunks {
 }
 
 impl Chunks {
-    /// No chunks yet, paged by `row` ([`row_column`]), loading.
-    pub fn new(row: &'static str) -> Self {
+    /// No chunks yet, paged as `names` says, loading.
+    pub fn new(names: OwnNames) -> Self {
         Self {
             tables: Vec::new(),
             rows: 0,
             widened: Vec::new(),
-            row,
+            names,
             loading: true,
             memory: 0,
         }
@@ -557,11 +599,11 @@ impl Chunks {
     }
 
     /// The query for `rows`, in file order. Within a chunk table, `rowid` (or
-    /// [`NUMBER_COLUMN`]) is the record's position in the chunk:
+    /// [`OwnNames::number`]) is the record's position in the chunk:
     /// `CREATE TABLE … AS` keeps insertion order, and DuckDB-Wasm runs one
     /// thread.
     pub fn page_sql(&self, rows: Range<u64>) -> String {
-        let row = self.row;
+        let OwnNames { row, part, at } = &self.names;
         let projection = self.projection();
         let first = self
             .tables
@@ -589,16 +631,16 @@ impl Chunks {
                 let selects: Vec<String> = parts
                     .iter()
                     .enumerate()
-                    .map(|(part, (table, range))| {
+                    .map(|(index, (table, range))| {
                         format!(
-                            "SELECT {part} AS tycho_part, {row} AS tycho_row, {projection} FROM {table} \
+                            "SELECT {index} AS {part}, {row} AS {at}, {projection} FROM {table} \
                              WHERE {row} >= {} AND {row} < {}",
                             range.start, range.end
                         )
                     })
                     .collect();
                 format!(
-                    "SELECT * EXCLUDE (tycho_part, tycho_row) FROM ({}) ORDER BY tycho_part, tycho_row",
+                    "SELECT * EXCLUDE ({part}, {at}) FROM ({}) ORDER BY {part}, {at}",
                     seiza_duckdb::sql::union_all(&selects)
                 )
             }
@@ -612,8 +654,8 @@ impl Chunks {
     /// cast to text.
     fn projection(&self) -> String {
         let mut projection = "*".to_owned();
-        if self.row == NUMBER_COLUMN {
-            projection.push_str(&format!(" EXCLUDE ({NUMBER_COLUMN})"));
+        if let Some(number) = self.names.number() {
+            projection.push_str(&format!(" EXCLUDE ({number})"));
         }
         if !self.widened.is_empty() {
             let casts: Vec<String> = self
@@ -635,7 +677,7 @@ impl Chunks {
     pub fn numbered_sql(&self, rows: Option<Range<u64>>) -> String {
         use seiza_duckdb::view::ROW;
 
-        let (row, projection) = (self.row, self.projection());
+        let (row, projection) = (&self.names.row, self.projection());
         let parts: Vec<String> = self
             .tables
             .iter()
@@ -826,8 +868,8 @@ mod web {
         registered: Option<String>,
         index: u64,
         sizer: Sizer,
-        /// What the chunk tables are paged by ([`row_column`]).
-        row: &'static str,
+        /// What the chunk tables are paged by, and a page read's own names.
+        names: OwnNames,
         stop: Stop,
     }
 
@@ -907,7 +949,7 @@ mod web {
             };
             stop.send(&engine, &schema_sql(open))?.await?;
             let columns = reading.columns();
-            let row = row_column(&columns);
+            let names = OwnNames::of(&columns);
             Ok(Self {
                 engine,
                 file,
@@ -920,7 +962,7 @@ mod web {
                 registered: Some(name),
                 index: 0,
                 sizer: Sizer::new(),
-                row,
+                names,
                 stop,
             })
         }
@@ -941,8 +983,8 @@ mod web {
         }
 
         /// What the chunk tables are paged by, for [`Chunks::new`].
-        pub fn row_column(&self) -> &'static str {
-            self.row
+        pub fn own_names(&self) -> OwnNames {
+            self.names.clone()
         }
 
         pub fn size(&self) -> f64 {
@@ -981,13 +1023,13 @@ mod web {
             };
             let table = table(self.open, index);
             let (mut widened, mut zeros) = (Vec::new(), Vec::new());
-            let numbered = self.row == NUMBER_COLUMN;
+            let number = self.names.number();
             loop {
                 // Guarded: a number column's value that starts with zeros
                 // is a misfit, as one its type can't hold.
-                let sql =
-                    self.reading
-                        .create_sql(&table, &name, &self.columns, index == 0, numbered);
+                let sql = self
+                    .reading
+                    .create_sql(&table, &name, &self.columns, index == 0, number);
                 let sent = now();
                 let result = self.stop.send(&self.engine, &sql)?;
                 let created = async {
@@ -1261,17 +1303,18 @@ mod tests {
     #[test]
     fn a_file_with_its_own_rowid_numbers_its_rows() {
         let column = |name: &str| ColumnInfo::new(name, "BIGINT");
-        assert_eq!(row_column(&[column("a"), column("b")]), "rowid");
-        assert_eq!(row_column(&[column("a"), column("RowID")]), NUMBER_COLUMN);
+        assert_eq!(OwnNames::of(&[column("a"), column("b")]).number(), None);
+        let numbered = OwnNames::of(&[column("a"), column("RowID")]);
+        assert_eq!(numbered.number(), Some(NUMBER_COLUMN));
         assert_eq!(
-            create_sql("t", "f.csv", "o", true),
+            create_sql("t", "f.csv", "o", numbered.number()),
             "CREATE TABLE t AS SELECT row_number() OVER () - 1 AS __tycho_row, * FROM read_csv('f.csv', o)"
         );
         assert_eq!(
-            create_sql("t", "f.csv", "o", false),
+            create_sql("t", "f.csv", "o", None),
             "CREATE TABLE t AS SELECT * FROM read_csv('f.csv', o)"
         );
-        let mut chunks = Chunks::new(NUMBER_COLUMN);
+        let mut chunks = Chunks::new(numbered);
         chunks.push(table(1, 0), 100);
         chunks.push(table(1, 1), 100);
         assert_eq!(
@@ -1284,6 +1327,44 @@ mod tests {
             "SELECT 1 AS tycho_part, __tycho_row AS tycho_row, * EXCLUDE (__tycho_row) REPLACE (CAST(\"pdes\" AS VARCHAR) AS \"pdes\") \
              FROM tycho_csv.f1.c1 WHERE __tycho_row >= 0 AND __tycho_row < 10"
         ));
+    }
+
+    #[test]
+    fn a_files_columns_never_share_a_name_of_tychos_own() {
+        // DuckDB matches names without regard to ASCII case: beside a
+        // column named alike, it renames one (`__TYCHO_ROW_1`, read back
+        // under a name the table doesn't know) and reads the other.
+        let column = |name: &str| ColumnInfo::new(name, "BIGINT");
+        let names = OwnNames::of(&[
+            column("rowid"),
+            column("__TYCHO_ROW"),
+            column("__tycho_row_1"),
+            column("Tycho_Part"),
+            column("TYCHO_ROW"),
+        ]);
+        assert_eq!(names.number(), Some("__tycho_row_2"));
+        assert_eq!(
+            create_sql("t", "f.csv", "o", names.number()),
+            "CREATE TABLE t AS SELECT row_number() OVER () - 1 AS __tycho_row_2, * FROM read_csv('f.csv', o)"
+        );
+        let mut chunks = Chunks::new(names);
+        chunks.push(table(1, 0), 100);
+        chunks.push(table(1, 1), 100);
+        assert_eq!(
+            chunks.page_sql(90..110),
+            "SELECT * EXCLUDE (tycho_part_1, tycho_row_1) FROM (\
+             SELECT 0 AS tycho_part_1, __tycho_row_2 AS tycho_row_1, * EXCLUDE (__tycho_row_2) \
+             FROM tycho_csv.f1.c0 WHERE __tycho_row_2 >= 90 AND __tycho_row_2 < 100 UNION ALL \
+             SELECT 1 AS tycho_part_1, __tycho_row_2 AS tycho_row_1, * EXCLUDE (__tycho_row_2) \
+             FROM tycho_csv.f1.c1 WHERE __tycho_row_2 >= 0 AND __tycho_row_2 < 10) \
+             ORDER BY tycho_part_1, tycho_row_1"
+        );
+        // A file with none of them reads as it always has.
+        let plain = OwnNames::of(&[column("a")]);
+        assert_eq!(
+            (plain.row.as_str(), plain.part.as_str(), plain.at.as_str()),
+            ("rowid", "tycho_part", "tycho_row")
+        );
     }
 
     #[test]
@@ -1382,7 +1463,7 @@ mod tests {
     }
 
     fn chunks() -> Chunks {
-        let mut chunks = Chunks::new("rowid");
+        let mut chunks = Chunks::new(OwnNames::of(&[]));
         chunks.push(table(1, 0), 100);
         chunks.push(table(1, 1), 0);
         chunks.push(table(1, 2), 50);
@@ -1425,7 +1506,7 @@ mod tests {
     fn many_chunks_read_as_a_balanced_union() {
         // The 1 GB CSV's 131 chunk tables: a chain of them ran out of stack
         // in WebKit, so they nest, each still once and in order.
-        let mut chunks = Chunks::new("rowid");
+        let mut chunks = Chunks::new(OwnNames::of(&[]));
         for k in 0..131 {
             chunks.push(table(1, k), 10);
         }
@@ -1475,7 +1556,10 @@ mod tests {
             chunks().page_sql(150..160),
             "SELECT * FROM tycho_csv.f1.c0 LIMIT 0"
         );
-        assert_eq!(Chunks::new("rowid").page_sql(0..10), "SELECT NULL LIMIT 0");
+        assert_eq!(
+            Chunks::new(OwnNames::of(&[])).page_sql(0..10),
+            "SELECT NULL LIMIT 0"
+        );
     }
 
     #[test]

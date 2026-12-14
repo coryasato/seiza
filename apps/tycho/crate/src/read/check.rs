@@ -309,8 +309,8 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
         None => Default::default(),
     };
     let mut columns = reading.columns();
-    let row = csv::row_column(&columns);
-    let mut chunks = Chunks::new(row);
+    let names = csv::OwnNames::of(&columns);
+    let mut chunks = Chunks::new(names.clone());
     let mut widened = Vec::new();
     let files =
         std::iter::once(file.clone()).chain(case.later.map(|later| format!("{dir}/{later}")));
@@ -318,13 +318,7 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
         let table = csv::table(open, index as u64);
         let mut attempt = 0;
         let rows = loop {
-            let sql = reading.create_sql(
-                &table,
-                &file,
-                &columns,
-                index == 0,
-                row == csv::NUMBER_COLUMN,
-            );
+            let sql = reading.create_sql(&table, &file, &columns, index == 0, names.number());
             match answers.get(&format!("chunk {index}, try {attempt}"), sql)? {
                 Ok(created) => break csv::created_rows(&created).expect("a chunk's rows"),
                 Err(error) => {
@@ -411,9 +405,9 @@ fn marks() -> Vec<Json> {
                     "marks_plain",
                     "@FILE@",
                     &reading.read_options(&columns, false),
-                    false,
+                    None,
                 ),
-                "guarded": reading.create_sql("marks_guarded", "@FILE@", &columns, false, false),
+                "guarded": reading.create_sql("marks_guarded", "@FILE@", &columns, false, None),
             }));
         }
     }
