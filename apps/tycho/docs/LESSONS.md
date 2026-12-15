@@ -1697,3 +1697,12 @@ Results: no results note (Tycho records no measurements); the evidence is the re
 - **The ask that stopped an agent was the one that named a loss.** "This page will read from any site" was pressed through; "gcat.parquet and its views close" was quoted back and waited on. That is the case for asking over an open file in either state.
 
 Results: no results note (Tycho records no measurements); the evidence is the research, `docs/research/tycho-instructions.md` and `docs/research/tycho-workbench.md`'s "Trust", at the repo root.
+
+## M34, part C: the boards and the owner's forms (2026-12-15)
+
+- **The one proposal the owner turned over was a key, not a feature.** The ask over an open file was drawn with Enter keeping the file, to stop an agent that presses through asks; the owner read it as Enter meaning yes in one ask and no in the next, with the accent on the wrong button. An ask's primary button, Enter, and its foot's first key are one action, the positive one; safety comes from the ask naming the loss, which is what stopped the agent in the trial, never from where the focus sits.
+- **A cap drew a question the options hadn't asked.** "200 columns" was picked, and with it came "and how do I get the rest?". A cap offered as a number is half a decision: the other half is the way past it, or the line that says there is none yet. It is a roadmap item now, and the confirmation counts what was listed.
+- **Deciding added three sessions.** Six parts were written for the queued proposals; what the trials changed (a column's number, an action over a grouping, the ask in the remote state) each cost more than an arm of a function, so the six are nine. A plan split before its decisions is a guess at their size.
+- **Two of three option rows were decided by what the trial had measured, not by the boards.** Sixty bare replies settled the fence, and a footer already read settled the ranges; the boards were needed only where the choice was the visitor's to see (the second item in Share). Draw the option where the eye decides, and put the measured ones in a form.
+
+Results: no results note (Tycho records no measurements); the decisions are in `docs/DECISIONS.md`, "Scope", 2026-12-15, and the boards on the design canvas's Command bar page.
