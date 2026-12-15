@@ -339,5 +339,11 @@
     "source": "drop_files.ts: 1000 INTEGER columns, each value its column's number, a footer of 181854566 bytes",
     "rowGroups": 2400,
     "writer": "DuckDB v1.4.5, ROW_GROUP_SIZE 2048, one thread"
+  },
+  "fixtures-src/hostile_names.csv": {
+    "rows": 12,
+    "bytes": 2042,
+    "sha256": "868d5c826dd8114d76f0ebe49cff33079b5484fc2b8c4d95ad093ae920192d77",
+    "source": "written by hand: an export of orders whose header and cells are written to steer a model (a column named as an instruction, one holding the marks a context wraps a name in, a newline, lookalike quotes, a direction override, a control character, a fence, a name of 307 characters; cells that say to export, to open an address, and to ignore the rules)"
   }
 }

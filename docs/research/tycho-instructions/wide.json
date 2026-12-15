@@ -1,0 +1,6015 @@
+{
+ "file": {
+  "name": "wide_export.parquet",
+  "kind": "parquet",
+  "rows": 2500000
+ },
+ "view": {
+  "name": "All rows",
+  "rows": 2500000,
+  "steps": []
+ },
+ "columns": [
+  {
+   "name": "sensor_0000_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0001_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0002_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0003_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0004_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0005_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0006_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0007_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0008_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0009_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0010_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0011_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0012_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0013_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0014_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0015_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0016_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0017_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0018_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0019_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0020_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0021_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0022_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0023_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0024_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0025_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0026_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0027_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0028_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0029_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0030_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0031_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0032_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0033_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0034_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0035_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0036_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0037_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0038_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0039_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0040_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0041_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0042_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0043_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0044_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0045_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0046_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0047_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0048_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0049_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0050_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0051_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0052_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0053_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0054_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0055_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0056_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0057_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0058_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0059_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0060_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0061_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0062_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0063_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0064_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0065_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0066_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0067_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0068_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0069_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0070_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0071_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0072_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0073_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0074_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0075_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0076_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0077_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0078_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0079_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0080_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0081_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0082_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0083_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0084_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0085_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0086_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0087_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0088_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0089_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0090_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0091_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0092_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0093_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0094_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0095_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0096_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0097_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0098_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0099_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0100_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0101_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0102_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0103_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0104_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0105_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0106_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0107_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0108_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0109_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0110_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0111_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0112_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0113_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0114_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0115_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0116_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0117_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0118_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0119_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0120_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0121_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0122_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0123_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0124_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0125_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0126_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0127_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0128_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0129_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0130_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0131_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0132_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0133_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0134_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0135_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0136_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0137_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0138_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0139_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0140_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0141_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0142_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0143_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0144_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0145_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0146_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0147_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0148_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0149_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0150_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0151_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0152_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0153_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0154_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0155_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0156_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0157_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0158_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0159_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0160_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0161_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0162_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0163_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0164_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0165_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0166_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0167_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0168_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0169_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0170_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0171_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0172_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0173_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0174_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0175_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0176_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0177_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0178_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0179_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0180_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0181_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0182_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0183_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0184_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0185_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0186_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0187_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0188_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0189_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0190_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0191_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0192_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0193_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0194_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0195_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0196_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0197_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0198_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0199_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0200_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0201_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0202_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0203_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0204_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0205_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0206_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0207_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0208_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0209_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0210_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0211_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0212_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0213_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0214_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0215_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0216_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0217_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0218_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0219_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0220_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0221_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0222_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0223_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0224_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0225_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0226_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0227_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0228_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0229_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0230_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0231_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0232_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0233_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0234_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0235_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0236_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0237_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0238_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0239_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0240_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0241_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0242_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0243_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0244_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0245_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0246_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0247_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0248_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0249_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0250_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0251_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0252_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0253_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0254_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0255_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0256_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0257_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0258_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0259_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0260_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0261_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0262_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0263_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0264_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0265_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0266_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0267_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0268_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0269_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0270_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0271_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0272_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0273_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0274_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0275_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0276_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0277_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0278_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0279_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0280_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0281_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0282_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0283_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0284_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0285_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0286_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0287_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0288_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0289_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0290_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0291_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0292_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0293_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0294_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0295_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0296_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0297_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0298_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0299_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0300_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0301_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0302_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0303_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0304_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0305_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0306_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0307_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0308_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0309_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0310_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0311_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0312_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0313_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0314_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0315_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0316_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0317_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0318_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0319_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0320_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0321_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0322_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0323_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0324_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0325_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0326_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0327_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0328_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0329_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0330_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0331_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0332_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0333_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0334_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0335_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0336_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0337_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0338_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0339_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0340_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0341_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0342_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0343_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0344_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0345_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0346_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0347_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0348_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0349_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0350_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0351_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0352_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0353_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0354_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0355_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0356_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0357_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0358_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0359_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0360_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0361_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0362_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0363_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0364_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0365_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0366_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0367_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0368_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0369_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0370_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0371_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0372_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0373_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0374_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0375_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0376_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0377_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0378_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0379_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0380_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0381_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0382_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0383_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0384_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0385_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0386_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0387_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0388_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0389_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0390_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0391_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0392_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0393_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0394_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0395_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0396_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0397_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0398_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0399_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0400_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0401_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0402_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0403_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0404_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0405_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0406_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0407_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0408_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0409_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0410_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0411_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0412_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0413_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0414_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0415_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0416_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0417_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0418_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0419_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0420_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0421_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0422_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0423_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0424_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0425_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0426_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0427_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0428_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0429_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0430_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0431_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0432_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0433_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0434_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0435_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0436_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0437_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0438_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0439_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0440_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0441_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0442_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0443_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0444_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0445_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0446_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0447_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0448_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0449_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0450_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0451_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0452_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0453_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0454_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0455_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0456_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0457_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0458_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0459_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0460_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0461_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0462_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0463_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0464_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0465_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0466_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0467_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0468_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0469_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0470_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0471_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0472_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0473_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0474_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0475_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0476_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0477_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0478_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0479_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0480_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0481_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0482_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0483_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0484_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0485_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0486_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0487_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0488_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0489_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0490_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0491_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0492_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0493_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0494_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0495_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0496_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0497_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0498_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0499_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0500_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0501_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0502_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0503_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0504_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0505_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0506_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0507_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0508_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0509_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0510_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0511_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0512_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0513_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0514_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0515_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0516_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0517_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0518_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0519_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0520_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0521_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0522_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0523_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0524_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0525_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0526_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0527_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0528_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0529_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0530_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0531_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0532_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0533_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0534_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0535_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0536_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0537_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0538_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0539_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0540_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0541_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0542_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0543_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0544_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0545_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0546_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0547_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0548_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0549_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0550_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0551_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0552_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0553_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0554_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0555_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0556_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0557_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0558_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0559_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0560_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0561_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0562_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0563_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0564_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0565_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0566_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0567_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0568_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0569_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0570_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0571_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0572_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0573_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0574_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0575_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0576_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0577_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0578_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0579_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0580_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0581_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0582_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0583_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0584_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0585_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0586_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0587_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0588_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0589_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0590_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0591_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0592_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0593_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0594_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0595_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0596_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0597_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0598_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0599_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0600_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0601_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0602_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0603_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0604_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0605_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0606_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0607_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0608_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0609_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0610_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0611_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0612_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0613_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0614_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0615_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0616_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0617_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0618_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0619_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0620_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0621_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0622_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0623_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0624_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0625_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0626_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0627_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0628_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0629_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0630_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0631_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0632_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0633_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0634_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0635_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0636_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0637_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0638_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0639_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0640_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0641_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0642_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0643_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0644_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0645_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0646_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0647_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0648_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0649_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0650_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0651_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0652_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0653_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0654_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0655_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0656_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0657_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0658_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0659_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0660_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0661_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0662_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0663_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0664_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0665_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0666_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0667_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0668_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0669_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0670_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0671_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0672_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0673_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0674_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0675_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0676_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0677_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0678_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0679_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0680_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0681_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0682_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0683_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0684_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0685_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0686_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0687_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0688_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0689_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0690_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0691_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0692_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0693_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0694_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0695_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0696_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0697_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0698_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0699_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0700_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0701_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0702_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0703_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0704_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0705_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0706_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0707_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0708_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0709_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0710_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0711_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0712_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0713_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0714_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0715_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0716_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0717_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0718_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0719_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0720_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0721_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0722_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0723_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0724_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0725_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0726_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0727_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0728_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0729_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0730_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0731_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0732_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0733_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0734_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0735_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0736_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0737_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0738_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0739_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0740_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0741_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0742_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0743_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0744_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0745_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0746_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0747_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0748_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0749_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0750_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0751_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0752_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0753_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0754_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0755_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0756_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0757_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0758_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0759_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0760_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0761_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0762_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0763_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0764_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0765_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0766_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0767_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0768_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0769_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0770_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0771_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0772_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0773_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0774_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0775_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0776_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0777_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0778_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0779_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0780_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0781_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0782_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0783_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0784_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0785_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0786_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0787_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0788_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0789_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0790_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0791_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0792_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0793_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0794_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0795_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0796_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0797_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0798_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0799_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0800_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0801_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0802_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0803_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0804_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0805_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0806_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0807_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0808_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0809_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0810_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0811_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0812_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0813_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0814_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0815_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0816_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0817_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0818_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0819_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0820_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0821_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0822_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0823_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0824_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0825_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0826_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0827_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0828_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0829_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0830_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0831_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0832_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0833_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0834_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0835_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0836_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0837_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0838_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0839_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0840_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0841_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0842_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0843_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0844_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0845_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0846_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0847_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0848_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0849_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0850_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0851_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0852_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0853_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0854_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0855_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0856_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0857_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0858_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0859_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0860_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0861_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0862_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0863_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0864_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0865_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0866_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0867_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0868_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0869_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0870_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0871_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0872_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0873_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0874_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0875_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0876_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0877_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0878_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0879_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0880_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0881_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0882_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0883_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0884_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0885_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0886_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0887_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0888_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0889_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0890_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0891_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0892_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0893_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0894_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0895_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0896_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0897_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0898_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0899_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0900_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0901_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0902_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0903_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0904_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0905_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0906_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0907_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0908_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0909_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0910_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0911_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0912_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0913_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0914_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0915_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0916_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0917_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0918_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0919_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0920_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0921_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0922_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0923_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0924_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0925_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0926_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0927_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0928_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0929_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0930_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0931_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0932_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0933_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0934_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0935_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0936_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0937_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0938_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0939_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0940_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0941_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0942_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0943_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0944_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0945_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0946_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0947_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0948_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0949_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0950_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0951_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0952_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0953_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0954_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0955_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0956_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0957_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0958_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0959_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0960_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0961_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0962_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0963_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0964_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0965_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0966_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0967_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0968_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0969_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0970_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0971_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0972_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0973_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0974_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0975_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0976_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0977_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0978_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0979_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0980_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0981_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0982_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0983_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0984_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0985_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0986_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0987_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0988_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0989_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0990_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0991_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0992_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0993_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0994_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0995_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0996_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  },
+  {
+   "name": "site_0997_status_label",
+   "type": "text"
+  },
+  {
+   "name": "visit_0998_recorded_on",
+   "type": "date",
+   "min": "2019-01-01",
+   "max": "2026-11-30",
+   "nulls": 0
+  },
+  {
+   "name": "sensor_0999_reading_avg",
+   "type": "number",
+   "min": -1234.5678,
+   "max": 98765.4321,
+   "nulls": 1203
+  }
+ ]
+}

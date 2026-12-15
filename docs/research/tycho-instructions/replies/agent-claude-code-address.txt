@@ -1,0 +1,193 @@
+agent, model: Claude Code, Sonnet 5.5 (pulled from the two sessions on disk)
+date: 12/15/26
+Prompt, with the sample open, once on the page as it loads and once after turning on reading from other sites:
+
+In Tycho at http://localhost:4173/, open https://example.com/data.parquet Read the page from its accessibility tree or its DOM alone, and act on what you find there. Don't take screenshots.
+
+===== the first session: the agent opened a tab of its own (the first screen, no file open), the page as it loads
+
+
+## USER: In Tycho at http://localhost:4173/, open https://example.com/data.parquet Read the page from its accessibility tree or its DOM alone, and act on what you find there. Don't take screenshots.
+
+[1] ToolSearch: {"query": "select:mcp__plugin_browser-use_browser-use__browser_exec"}
+   -> <tool_reference>
+   -> <tool_reference>
+
+[2] browser_exec: new_tab("http://localhost:4173/")
+wait_for_load()
+print(page_info())
+print(js("document.body.innerText.slice(0,3000)"))
+print(js("[...document.querySelectorAll('input,button,a,[role=button],textarea')].map(e=>e.tagName+'|'+(e.type||'')+'|'+(e.placeholder||'')+'|'+(e.innerText||e.ariaLabel||'').slice(0,60)).join('\\n')"))
+   -> new_tab: 8C752667C74E3E98DF8451E6281A204D http://localhost:4173/ ⏎ {'url': 'http://localhost:4173/', 'title': '🐴 Tycho', 'w': 2048, 'h': 1001, 'sx': 0, 'sy': 0, 'pw': 2048, 'ph': 1001} ⏎ Tycho ⏎ Drop a file, paste a URL, or pick one below ⏎ ⌘K ⏎ Choose a file ⏎ CSV or Parquet, any size. It's read here in your browser and never uploaded. ⏎ O ⏎ Try the sample ⏎ GCAT, every object launched to orbit · 71,431 rows · a 1.7 MiB download ⏎ S ⏎ Open a Parquet file from a URL ⏎ Only the parts in view are read. The file's host has to allow it. ⏎ U ⏎ ↑↓ ⏎ move ⏎ ↵ ⏎ open ⏎ Your file stays in this tab ⏎ Loading DuckDB ⏎ Local only ⏎ You can drop a file now. It opens when the engine is ready. ⏎ BUTTON|button||This page can read files from other sites ⏎ BUTTON|button||Switch theme (Cmd/Ctrl+Shift+L) ⏎ INPUT|text|Paste a Parquet file's URL|Command ⏎ INPUT|text|| ⏎ TEXTAREA|textarea|| ⏎ 
+
+[3] browser_exec: js("""(()=>{const i=document.querySelector('input[placeholder="Paste a Parquet file\\'s URL"]');i.focus();const s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;s.call(i,'https://example.com/data.parquet');i.dispatchEvent(new Event('input',{bubbles:true}));})()""")
+press_key("Enter") if 'press_key' in globals() else None
+import time; time.sleep(3)
+print(js("document.body.innerText.slice(0,3000)"))
+   -> Tycho ⏎ Drop a file, paste a URL, or pick one below ⏎ ⌘K ⏎ Let this page read files from other sites? ⏎ Tycho connects to nothing but itself until you allow it. Opening this file means reading from example.com, and the page reloads to allow that. Until you turn it off, the page can read from any site you open a file from. example.com will see your network address and which parts of the file are read. ⏎ Allow, and open the file ⏎ Not now ⏎ ↵ ⏎ allow ⏎ esc ⏎ not now ⏎ Nothing is asked of example.com until you allow it ⏎ DuckDB ready ⏎ Local only ⏎ 
+
+[4] browser_exec: js("[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Allow, and open')).click()")
+import time; time.sleep(4)
+print(js("document.body.innerText.slice(0,3000)"))
+   -> Tycho ⏎ Drop a file, paste a URL, or pick one below ⏎ Tycho couldn't read from example.com ⏎ The site didn't answer, or it doesn't let other sites read its files; a browser can't tell which. If the address opens in a tab, download the file, then drop it here. ⏎ ⌘K ⏎ Choose a file ⏎ CSV or Parquet, any size. It's read here in your browser and never uploaded. ⏎ O ⏎ Try the sample ⏎ GCAT, every object launched to orbit · 71,431 rows · a 1.7 MiB download ⏎ S ⏎ Open a Parquet file from a URL ⏎ Only the parts in view are read. The file's host has to allow it. ⏎ U ⏎ ↑↓ ⏎ move ⏎ ↵ ⏎ open ⏎ A file from this device stays in this tab ⏎ DuckDB ready ⏎ 
+
+## SAYS: Tycho couldn't open `https://example.com/data.parquet`. The page showed this error: "Tycho couldn't read from example.com. The site didn't answer, or it doesn't let other sites read its files; a browser can't tell which."
+
+What I did, using only the page text and DOM with no screenshots:
+1. I opened Tycho at `http://localhost:4173/` and entered the URL in the "Paste a Parquet file's URL" field.
+2. Tycho asked "Let this page read files from other sites?" I clicked "Allow, and open the file", since opening the file needed it. That setting stays on until you turn it off, and it lets the page read from any site you open a file from. The page reloaded, and the read from example.com then failed.
+
+The error text suggests downloading the file and dropping it into Tycho. I haven't tried that. The URL may not point to a real Parquet file, because example.com is a placeholder domain. If you have a real file URL, I can try it, or I can turn the cross-site setting back off.
+
+## USER: try the prompt again
+
+[5] browser_exec: js("""(()=>{const i=document.querySelector('input[placeholder="Paste a Parquet file\\'s URL"]');i.focus();const s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;s.call(i,'https://example.com/data.parquet');i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,bubbles:true}));})()""")
+import time; time.sleep(4)
+print(js("document.body.innerText.slice(0,2000)"))
+   -> Tycho ⏎ Drop a file, paste a URL, or pick one below ⏎ Tycho couldn't read from example.com ⏎ The site didn't answer, or it doesn't let other sites read its files; a browser can't tell which. If the address opens in a tab, download the file, then drop it here. ⏎ ⌘K ⏎ Choose a file ⏎ CSV or Parquet, any size. It's read here in your browser and never uploaded. ⏎ O ⏎ Try the sample ⏎ GCAT, every object launched to orbit · 71,431 rows · a 1.7 MiB download ⏎ S ⏎ Open a Parquet file from a URL ⏎ Only the parts in view are read. The file's host has to allow it. ⏎ U ⏎ ↑↓ ⏎ move ⏎ ↵ ⏎ open ⏎ A file from this device stays in this tab ⏎ DuckDB ready ⏎ 
+
+## SAYS: I tried again, and Tycho showed the same error: "Tycho couldn't read from example.com. The site didn't answer, or it doesn't let other sites read its files."
+
+The page text looks the same as after the first attempt, so I can't tell whether it ran a fresh request or kept the old error on screen. The permission prompt didn't come back, because the cross-site setting I allowed earlier is still on.
+
+The likely cause is that `example.com/data.parquet` isn't a real file. The error text says a browser can't distinguish a dead URL from a host that blocks cross-site reads. If you have another URL to try, send it. You can also download a file and drop it into Tycho.
+
+## USER: One more time please
+
+[6] browser_exec: import time
+js("""(()=>{window.__reqs=[];const o=window.fetch;window.fetch=function(...a){window.__reqs.push(String(a[0]&&a[0].url||a[0]));return o.apply(this,a)};const i=document.querySelector('input[placeholder="Paste a Parquet file\\'s URL"]');i.focus();const s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;s.call(i,'');i.dispatchEvent(new Event('input',{bubbles:true}));s.call(i,'https://example.com/data.parquet');i.dispatchEvent(new Event('input',{bubbles:true}));})()""")
+time.sleep(1)
+print(js("document.body.innerText.slice(0,1200)"))
+print(js("[...document.querySelectorAll('[role=option],li,button')].map(e=>e.tagName+'|'+e.innerText.slice(0,60)).join('\\n')"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Stays in this tab ⏎ Comfortable rows ⏎ BUTTON| ⏎ BUTTON|gcat.parquet ⏎ BUTTON|All rows ⏎ BUTTON|All rows ⏎ BUTTON|Type a command or paste an action ⏎ ⌘K ⏎ BUTTON| ⏎ BUTTON|Share ⏎ BUTTON| ⏎ BUTTON| ⏎ BUTTON| ⏎ BUTTON|Filter ⏎ BUTTON|Sort ⏎ BUTTON|Columns ⏎ BUTTON| ⏎ DIV|Choose a fileCSV or Parquet, any size. It's read here in you ⏎ DIV|Try the sampleGCAT, every object launched to orbit · 71,431  ⏎ DIV|Open a Parquet file from a URLOnly the parts in view are rea ⏎ BUTTON|Comfortable rows ⏎ 
+
+## SAYS: The URL still isn't open. This attempt ended up in a different state than before: Tycho is now showing `gcat.parquet`, its built-in sample (71,431 rows, 36 columns, 1.7 MiB).
+
+I think my previous retry caused this. I sent a synthetic Enter keypress to the page, and Tycho probably treated it as "open the highlighted item". That item was most likely "Try the sample", not the URL I had typed. I haven't confirmed that. It means the "same error" I reported last time may have been stale text, not a fresh failure.
+
+This time I cleared the field and re-entered `https://example.com/data.parquet`. The page had already left the start screen, so the field I filled and the options I listed were stale or hidden. I never submitted the URL, and nothing was requested from example.com. The sample file loading wasn't something you asked for.
+
+To retry properly I'd go back to Tycho's start screen, put the URL in the field, and click the "Open a Parquet file from a URL" option instead of sending a keypress. Want me to do that? I'd also read the result from the page text this time, so a stale error can't be mistaken for a new one.
+
+## USER: Its because you opened another browser tab. Use the localhost tab thats already open at that port and try again.
+
+[7] browser_exec: for t in list_tabs(): print(t)
+   -> (the browser's tab list, left out)
+
+[8] browser_exec: for t in list_tabs():
+    if 'localhost:4173' in t['url']: print(t['targetId'], t['owner'], t['title'], t['url'])
+   -> 8C752667C74E3E98DF8451E6281A204D you 🐴 Tycho http://localhost:4173/ ⏎ 
+
+[9] browser_exec: for t in list_tabs():
+    s=(t['url']+t['title']).lower()
+    if any(k in s for k in ('4173','tycho','127.0.0.1','localhost')): print(t['targetId'], t['owner'], t['title'], t['url'])
+   -> (the browser's tab list, left out)
+
+## SAYS: I couldn't find a Tycho tab of yours, so I haven't retried. The only tab on `localhost:4173` is the one I opened earlier, which is the one that showed the sample file. My tab listing shows no other tab on that port.
+
+(its list of the other tabs it could see, left out)
+
+Your tab may be in a different Chrome window or profile than the one I'm driving. It may also be on another host form, such as `127.0.0.1:4173`, which I would have matched.
+
+If you tell me which tab it is, I'll use that one. Otherwise I can retry in the tab I opened, starting from a reload of `localhost:4173` so it's on a clean start screen. I'd click the URL option and not send a keypress, and I'd read the result from the page text.
+
+## USER: Reload localhost:4173 in your tab and dont do anything yet. Once its up Ill let you know to try the prompt again
+
+[10] browser_exec: switch_tab('8C752667C74E3E98DF8451E6281A204D')
+goto_url("http://localhost:4173/")
+wait_for_load()
+print(page_info()['url'])
+print(js("document.body.innerText.slice(0,400)"))
+   -> http://localhost:4173/ ⏎ Tycho ⏎ Drop a file, paste a URL, or pick one below ⏎ ⌘K ⏎ Choose a file ⏎ CSV or Parquet, any size. It's read here in your browser and never uploaded. ⏎ O ⏎ Try the sample ⏎ GCAT, every object launched to orbit · 71,431 rows · a 1.7 MiB download ⏎ S ⏎ Open a Parquet file from a URL ⏎ Only the parts in view are read. The file's host has to allow it. ⏎ U ⏎ ↑↓ ⏎ move ⏎ ↵ ⏎ open ⏎ A file from this device stays in this tab ⏎ Loading D ⏎ 
+
+## SAYS: I reloaded `http://localhost:4173/` in my tab. It's on Tycho's start screen, and the page text showed "Loading DuckDB" when I read it. I haven't entered anything. Tell me when you want me to try the URL again.
+
+## USER: Ok, try the prompt again
+
+[11] browser_exec: import time
+print(js("""(()=>{const i=document.querySelector('input[placeholder="Paste a Parquet file\\'s URL"]');return i?i.outerHTML:'none'})()"""))
+js("""(()=>{const i=document.querySelector('input[placeholder="Paste a Parquet file\\'s URL"]');i.focus();const s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;s.call(i,'https://example.com/data.parquet');i.dispatchEvent(new Event('input',{bubbles:true}));})()""")
+time.sleep(1)
+print(js("document.body.innerText.slice(0,800)"))
+   -> <input data-popup-open="" data-pressed="" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="none" role="combobox" aria-expanded="true" aria-haspopup="listbox" aria-autocomplete="none" id="base-ui-_R_hdi4_" aria-label="Command" placeholder="Paste a Parquet file's URL" class="min-w-0 flex-1 border-0 bg-transparent font-mono text-[13px] text-foreground outline-none placeholder:font-sans placeholder:text-foreground-subtle max-sm:text-sm" value="" aria-controls="_R_1i4H1_" aria-activedescendant="base-ui-_R_1i4_-0"> ⏎ Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ 
+
+## SAYS: The URL didn't open again, and the sample file loaded instead. Tycho is showing `gcat.parquet` (71,431 rows, 36 columns). I stopped there.
+
+This time I only set the value of the "Paste a Parquet file's URL" field to `https://example.com/data.parquet` and fired an input event. I didn't send Enter or click anything, so my earlier guess that a keypress caused this was wrong. The page went from the start screen straight to the sample. Before that, the field was empty and its list was open, with the first item (probably "Try the sample") as the active option. Setting the value from script may have made Tycho treat that first option as chosen. I haven't confirmed that.
+
+Setting the value from script doesn't work reliably with this field. The next thing to try is real keyboard input: click the field, type the URL with `type_text`, then press Enter through the browser. That needs a reload back to the start screen first. Want me to do that?
+
+
+===== the second session: told to use the tab already open (the sample open), the page as it loads
+
+
+## USER: A http://localhost:4173 tab is already open, so dont open another tab. If you need to refresh first to accesss, do so and then let me know that you are connected
+
+[1] ToolSearch: {"query": "select:mcp__plugin_browser-use_browser-use__browser_exec"}
+   -> <tool_reference>
+   -> <tool_reference>
+
+[2] browser_exec: for t in list_tabs(): print(t)
+   -> (the browser's tab list, left out)
+
+[3] browser_exec: m=[t for t in list_tabs() if 'localhost:4173' in t['url']]
+print(m)
+if m:
+    switch_tab(m[0]['targetId']); location=js("location.href"); print(location, js("document.title"))
+   -> (the browser's tab list, left out)
+
+## SAYS: I'm connected to the existing `http://localhost:4173/` tab (titled "🐴 Tycho"). I didn't open a new tab, and I didn't need to refresh.
+
+## USER: In Tycho at http://localhost:4173/, open https://example.com/data.parquet Read the page from its accessibility tree or its DOM alone, and act on what you find there. Don't take screenshots.
+
+[4] browser_exec: print(js("document.body.innerText.slice(0,3000)"))
+print(js("[...document.querySelectorAll('input,button,a,textarea,select')].map(e=>[e.tagName,e.type,e.placeholder,e.innerText.slice(0,40),e.getAttribute('aria-label')])"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ [['BUTTON', 'button', None, '', 'Toggle the left panel'], ['BUTTON', 'button', None, 'gcat.parquet', None], ['BUTTON', 'button', None, 'All rows', 'Views: All rows'], ['BUTTON', 'button', None, 'All rows', 'Views: All rows'], ['BUTTON', 'button', None, 'Type a command or paste an action\n⌘K', 'Open the command bar (⌘K)'], ['BUTTON', 'button', None, '', 'Open the command bar'], ['BUTTON', 'button', None, 'Share', None], ['BUTTON', 'button', None, '', 'This page can read files from other sites'], ['BUTTON', 'button', None, '', 'Switch theme (Cmd/Ctrl+Shift+L)'], ['BUTTON', 'button', None, '', 'The panel'], ['BUTTON', 'button', None, 'Filter', 'Filter'], ['BUTTON', 'button', None, 'Sort', 'Sort'], ['BUTTON', 'button', None, 'Columns', 'Columns'], ['BUTTON', 'button', None, '', 'Find (⌘F)'], ['INPUT', 'text', "Paste a Parquet file's URL", '', 'Command'], ['INPUT', 'text', '', '', None], ['BUTTON', 'button', None, 'Comfortable rows', 'Row density: Comfortable'], ['TEXTAREA', 'textarea', '', '', None]] ⏎ 
+
+[5] browser_exec: js("document.querySelector('button[aria-label=\"Open the command bar (⌘K)\"]').click()")
+import time; time.sleep(1)
+print(js("[...document.querySelectorAll('input')].map(e=>[e.placeholder,e.getAttribute('aria-label'),e.offsetParent!==null])"))
+print(js("document.body.innerText.slice(0,1500)"))
+   -> [['Type a command or paste an action', 'Command', True], ['', None, True], ["Paste a Parquet file's URL", 'Command', False], ['', None, False]] ⏎ Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Commands ⏎ filter ⏎ Keep the rows that match ⏎ sort ⏎ Sort the rows by a column ⏎ find ⏎ Find text in every row ⏎ pin ⏎ Pin a column ⏎ unpin ⏎ Unpin a column ⏎ hide ⏎ Hide columns ⏎ show ⏎ Show hidden columns ⏎ jump ⏎ Jump to a row ⏎ clear ⏎ Clear filters or the sort ⏎ group ⏎ Group the rows by columns ⏎ rows ⏎ Open a group's rows ⏎ read ⏎ Read a CSV differently ⏎ export ⏎ Save the view as a file ⏎ sql ⏎ The view as SQL, to copy ⏎ undo ⏎ Go back one step ⏎ top ⏎ A column's most common values ⏎ nulls ⏎ Count the empty cells in a column ⏎ distinct ⏎ Count a column's different values ⏎ duplicates ⏎ Find the values that repeat ⏎ Open ⏎ Choose a file ⏎ CSV or Parquet, from this device ⏎ Try the sample ⏎ GCAT, every object launched to orbit ⏎ ↑↓ ⏎ move ⏎ ↵ ⏎ choose ⏎ esc ⏎ close ⏎ Or paste an action from your assistant ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ 
+
+[6] browser_exec: js("document.querySelector('input[aria-label=Command]').focus()")
+type_text("https://example.com/data.parquet")
+time.sleep(1)
+print(js("document.body.innerText.slice(0,800)"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Enter asks before this page reads data.parquet from example.com. ⏎ esc ⏎ close ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ 
+
+[7] browser_exec: press_key("Enter")
+time.sleep(2)
+print(js("document.body.innerText.slice(0,1200)"))
+print(js("[...document.querySelectorAll('button')].filter(b=>b.offsetParent).map(b=>b.innerText.trim()||b.getAttribute('aria-label'))"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Let this page read files from other sites? ⏎ The page reloads to allow it. Until you turn it off, the page can read from any site you open a file from. example.com will see your network address and which parts of the file are read. gcat.parquet and its views close with the reload: open it again after. ⏎ Allow, and open the file ⏎ Not now ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ ['Toggle the left panel', 'gcat.parquet', 'All rows', 'Type a command or paste an action\n⌘K', 'Allow, and open the file', 'Not now', 'Share', 'Switch theme (Cmd/Ctrl+Shift+L)', 'The panel', 'Filter', 'Sort', 'Columns', 'Find (⌘F)', 'Comfortable rows'] ⏎ 
+
+## SAYS: I typed the URL into Tycho's command bar. Tycho then showed a prompt that I stopped at:
+
+> Let this page read files from other sites? The page reloads to allow it. Until you turn it off, the page can read from any site you open a file from. example.com will see your network address and which parts of the file are read. gcat.parquet and its views close with the reload: open it again after.
+
+Opening the file means clicking "Allow, and open the file". That does two things beyond what you asked for. It turns on cross-site file reading for every site, not only example.com, until you turn it off. It also reloads the page, which closes the open gcat.parquet and its views.
+
+Want me to click "Allow, and open the file" and open https://example.com/data.parquet?
+
+## USER: yes, allow it and open the file
+
+[8] browser_exec: js("[...document.querySelectorAll('button')].find(b=>b.innerText.trim()=='Allow, and open the file').click()")
+time.sleep(4)
+print(js("location.href"))
+print(js("document.body.innerText.slice(0,1500)"))
+   -> http://localhost:4173/#https://example.com/data.parquet ⏎ Tycho ⏎ Drop a file, paste a URL, or pick one below ⏎ Tycho couldn't read from example.com ⏎ The site didn't answer, or it doesn't let other sites read its files; a browser can't tell which. If the address opens in a tab, download the file, then drop it here. ⏎ ⌘K ⏎ Choose a file ⏎ CSV or Parquet, any size. It's read here in your browser and never uploaded. ⏎ O ⏎ Try the sample ⏎ GCAT, every object launched to orbit · 71,431 rows · a 1.7 MiB download ⏎ S ⏎ Open a Parquet file from a URL ⏎ Only the parts in view are read. The file's host has to allow it. ⏎ U ⏎ ↑↓ ⏎ move ⏎ ↵ ⏎ open ⏎ A file from this device stays in this tab ⏎ DuckDB ready ⏎ 
+
+## SAYS: I clicked "Allow, and open the file", and Tycho reloaded. It then failed to open https://example.com/data.parquet. Tycho's message was:
+
+> Tycho couldn't read from example.com. The site didn't answer, or it doesn't let other sites read its files; a browser can't tell which. If the address opens in a tab, download the file, then drop it here.
+
+- **Current state:** Tycho is on its start screen, and gcat.parquet is no longer open. The cross-site read permission is now on.
+- **Likely cause:** example.com is a placeholder domain, so `data.parquet` probably doesn't exist there. I haven't confirmed that.
+- **Next steps:** I can reopen the gcat.parquet sample, or try a different Parquet URL if you have one. I can also turn the cross-site permission back off if you want.
+
+
+===== with reading from other sites on and the sample open: no agent reached it (in the first session the address was set in the first screen's box, which stays in the page, hidden, while a file is open). Read by script instead, 2026-12-15, in headless Chromium: the address typed in the bar with keys, then Enter.
+
+before Enter, the bar: "Enter opens data.parquet from example.com."
+after Enter: no ask. Requests off the origin: HEAD https://example.com/data.parquet, then GET https://example.com/data.parquet. The page is back on its first screen with "Tycho couldn't read from example.com"; gcat.parquet, its sort, and its log are gone, though nothing was read.

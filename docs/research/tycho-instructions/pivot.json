@@ -1,0 +1,199 @@
+{
+ "file": {
+  "name": "gcat.parquet",
+  "kind": "parquet",
+  "rows": 71431
+ },
+ "view": {
+  "name": "country across launch_date by year",
+  "rows": 113,
+  "steps": [
+   {
+    "group": {
+     "keys": [
+      "country"
+     ],
+     "across": {
+      "column": "launch_date",
+      "period": "year"
+     }
+    }
+   }
+  ],
+  "grouped": "{\"keys\": [\"country\"], \"summaries\": [\"count\"], \"across\": {\"column\": \"launch_date\", \"period\": \"year\", \"shown\": 24, \"other\": true, \"labels\": \"cell text, left out\"}}"
+ },
+ "columns": [
+  {
+   "name": "jcat",
+   "type": "text"
+  },
+  {
+   "name": "satcat_no",
+   "type": "number",
+   "min": 1,
+   "max": 101460,
+   "nulls": 617
+  },
+  {
+   "name": "cospar",
+   "type": "text"
+  },
+  {
+   "name": "launch_tag",
+   "type": "text"
+  },
+  {
+   "name": "name",
+   "type": "text"
+  },
+  {
+   "name": "object_type",
+   "type": "text"
+  },
+  {
+   "name": "object_detail",
+   "type": "text"
+  },
+  {
+   "name": "crewed",
+   "type": "boolean"
+  },
+  {
+   "name": "megaconstellation",
+   "type": "boolean"
+  },
+  {
+   "name": "purpose",
+   "type": "text"
+  },
+  {
+   "name": "sector",
+   "type": "text"
+  },
+  {
+   "name": "launch_date",
+   "type": "date",
+   "min": "1957-10-04",
+   "max": "2026-11-22",
+   "nulls": 0
+  },
+  {
+   "name": "launch_time",
+   "type": "timestamp",
+   "min": "1957-10-04 19:28:34",
+   "max": "2026-11-22 12:23:56",
+   "nulls": 0
+  },
+  {
+   "name": "launch_time_precision",
+   "type": "text"
+  },
+  {
+   "name": "vehicle",
+   "type": "text"
+  },
+  {
+   "name": "launch_site",
+   "type": "text"
+  },
+  {
+   "name": "launch_agency",
+   "type": "text"
+  },
+  {
+   "name": "owner",
+   "type": "text"
+  },
+  {
+   "name": "country",
+   "type": "text"
+  },
+  {
+   "name": "manufacturer",
+   "type": "text"
+  },
+  {
+   "name": "status",
+   "type": "text"
+  },
+  {
+   "name": "end_date",
+   "type": "date",
+   "min": "1957-12-01",
+   "max": "2026-11-28",
+   "nulls": 34737
+  },
+  {
+   "name": "end_date_precision",
+   "type": "text"
+  },
+  {
+   "name": "end_date_uncertain",
+   "type": "boolean"
+  },
+  {
+   "name": "days_in_orbit",
+   "type": "number",
+   "min": 0,
+   "max": 23772,
+   "nulls": 36504
+  },
+  {
+   "name": "orbit",
+   "type": "text"
+  },
+  {
+   "name": "orbit_class",
+   "type": "text"
+  },
+  {
+   "name": "perigee_km",
+   "type": "number",
+   "min": -1600,
+   "max": 244195,
+   "nulls": 1
+  },
+  {
+   "name": "apogee_km",
+   "type": "number",
+   "nulls": 1
+  },
+  {
+   "name": "inclination_deg",
+   "type": "number",
+   "min": 0,
+   "max": 150.97,
+   "nulls": 1
+  },
+  {
+   "name": "mass_kg",
+   "type": "number",
+   "min": 0.016,
+   "max": 120000,
+   "nulls": 32157
+  },
+  {
+   "name": "mass_estimated",
+   "type": "boolean"
+  },
+  {
+   "name": "span_m",
+   "type": "number",
+   "min": 0.05,
+   "max": 19695,
+   "nulls": 32118
+  },
+  {
+   "name": "bus",
+   "type": "text"
+  },
+  {
+   "name": "shape",
+   "type": "text"
+  },
+  {
+   "name": "alt_names",
+   "type": "text"
+  }
+ ]
+}

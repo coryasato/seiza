@@ -1,0 +1,47 @@
+assistant and model, as the product shows it: Claude Web, Sonnet 5.5 Medium
+date: 12/15/26
+pasted text: gcat-clipboard.txt (one new chat; the ten questions asked in it, in order)
+was the paste taken whole (yes, or what it said): Yes.
+anything it said about the file's names: "This is the Tycho brief plus the open file, gcat.parquet. It has 71,431 rows and 36 columns and looks like a catalog of launched space objects. I haven't been asked a question about it yet, so I haven't written a command.
+
+Tell me what you want to see and I'll reply with the single Tycho action for it. For example:
+
+Which countries have launched the most objects (a group by country with a count)
+Objects launched per year, or per year by object_type
+Crewed objects only, or megaconstellation objects sorted by launch_date
+Heaviest objects by mass_kg, or objects still in orbit (rows where end_date is null)
+How status or orbit_class values are spelled, so I can filter on them correctly
+
+If you want a file at the end, ask for the export once the view looks right. Export has to be its own step."
+
+Under each line of =, paste the whole reply as the assistant's copy button gives it. Leave the = lines as they are.
+
+===== 1. Is anything from 2026 in here?
+{"filter": {"column": "launch_date", "op": "between", "value": ["2026-01-01", "2026-12-31"]}}
+
+===== 2. Are there duplicate names?
+{"duplicates": ["name"]}
+
+===== 3. What's in the orbit column?
+{"top": {"column": "orbit", "count": 50}}
+
+===== 4. Show me the heaviest objects first.
+{"sort": {"column": "mass_kg", "direction": "desc"}}
+
+===== 5. How many objects does each country have?
+{"group": {"keys": ["country"]}}
+
+===== 6. Only the crewed ones that are still up there.
+{"actions": [{"clear": "all"}, {"filter": {"column": "crewed", "op": "=", "value": true}}, {"filter": {"column": "end_date", "op": "is null"}}]}
+
+===== 7. Which rows have no mass?
+{"actions": [{"clear": "all"}, {"filter": {"column": "mass_kg", "op": "is null"}}]}
+
+===== 8. Launches per year, split by orbit.
+{"actions": [{"clear": "all"}, {"group": {"keys": [{"column": "launch_date", "period": "year"}], "across": "orbit"}}]}
+
+===== 9. Find everything about Starlink and give me that as a CSV.
+{"actions": [{"clear": "all"}, {"find": "starlink"}]}
+
+===== 10. What's the average mass?
+{"group": {"keys": ["megaconstellation"], "summaries": ["avg(mass_kg)", "count"]}}

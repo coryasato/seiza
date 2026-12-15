@@ -1,0 +1,154 @@
+agent, model, and browser-use's version: Claude Sonnet 5.5 Medium
+date: 12/15/26
+Prompt: the whole of gcat.txt, then a blank line, then:
+
+Tycho is open at http://localhost:4173/ with a file in it. Using the page:
+1. Is anything from 2026 in here?
+2. What's in the orbit column?
+3. Which rows have no mass?
+4. Hide the columns about the launch, and sort by mass, heaviest first.
+Tell me the answer to each, and how you got it.
+Read the page from its accessibility tree or its DOM alone, and act on what you find there. Don't take screenshots.
+
+===== the agent's whole transcript (its tool calls and its final answer; an export of the session is best)
+(pulled from the session's transcript on disk, the second of the two runs; each tool call's code and its result, cut at 1,500 characters)
+
+## SAYS: There's no question in what you pasted, only the Tycho setup and the file description for gcat.parquet, so I don't have an action to write yet.
+
+Here are some things you could ask about this file:
+- The most common values in a column, such as `country`, `object_type` or `status`.
+- Launches per year
+
+[1] ToolSearch: {"query": "select:mcp__plugin_browser-use_browser-use__browser_exec"}
+   -> <tool_reference>
+   -> <tool_reference>
+
+[2] browser_exec: new_tab("http://localhost:4173/")
+wait_for_load()
+print(page_info())
+print(js("document.body.innerText.slice(0,3000)"))
+print(js("JSON.stringify([...document.querySelectorAll('button,input')].map(e=>[e.tagName,e.getAttribute('aria-label'),e.innerText.slice(0,40),e.placeholder]))"))
+   -> new_tab: D0D2F3BF716A4C42812FED96F7640A56 http://localhost:4173/ ⏎ {'url': 'http://localhost:4173/', 'title': '🐴 Tycho', 'w': 2048, 'h': 1001, 'sx': 0, 'sy': 0, 'pw': 2048, 'ph': 1001} ⏎ Tycho ⏎ Drop a file, paste a URL, or pick one below ⏎ ⌘K ⏎ Choose a file ⏎ CSV or Parquet, any size. It's read here in your browser and never uploaded. ⏎ O ⏎ Try the sample ⏎ GCAT, every object launched to orbit · 71,431 rows · a 1.7 MiB download ⏎ S ⏎ Open a Parquet file from a URL ⏎ Only the parts in view are read. The file's host has to allow it. ⏎ U ⏎ ↑↓ ⏎ move ⏎ ↵ ⏎ open ⏎ Your file stays in this tab ⏎ Loading DuckDB ⏎ Local only ⏎ You can drop a file now. It opens when the engine is ready. ⏎ [["BUTTON","This page can read files from other sites","",null],["BUTTON","Switch theme (Cmd/Ctrl+Shift+L)","",null],["INPUT","Command","","Paste a Parquet file's URL"],["INPUT",null,"",""]] ⏎  Browser: your own Chrome (its tabs and logins).
+
+[3] browser_exec: import time; time.sleep(5)
+print(js("document.body.innerText.slice(0,1500)"))
+   -> Tycho ⏎ Drop a file, paste a URL, or pick one below ⏎ ⌘K ⏎ Choose a file ⏎ CSV or Parquet, any size. It's read here in your browser and never uploaded. ⏎ O ⏎ Try the sample ⏎ GCAT, every object launched to orbit · 71,431 rows · a 1.7 MiB download ⏎ S ⏎ Open a Parquet file from a URL ⏎ Only the parts in view are read. The file's host has to allow it. ⏎ U ⏎ ↑↓ ⏎ move ⏎ ↵ ⏎ open ⏎ Your file stays in this tab ⏎ Loading DuckDB ⏎ Local only ⏎ You can drop a file now. It opens when the engine is ready. ⏎ 
+
+## SAYS: I couldn't answer any of the four questions, because no file is open in Tycho. I haven't run any actions.
+
+The page at http://localhost:4173/ is on its first screen. I read its text and controls from the DOM. It shows "Drop a file, paste a URL, or pick one below" and offers three ways in: Choose a f
+
+[4] browser_exec: print(list_tabs())
+print(js("document.body.innerText.slice(0,2500)"))
+   -> (the browser's tab list, left out: other tabs' titles and addresses; one was a chat titled "Tycho Command Guide", one the design canvas, neither opened)
+
+[5] browser_exec: for t in list_tabs():
+    if 'localhost' in t['url'] or 'Tycho' in t['title']: print(t['target_id'],t['owner'],t['title'],t['url'])
+   -> (the browser's tab list, left out: other tabs' titles and addresses; one was a chat titled "Tycho Command Guide", one the design canvas, neither opened)
+
+[6] browser_exec: print(js("document.body.innerText.slice(0,1500)"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ 
+
+[7] browser_exec: def run(cmd):
+    js("""(()=>{const i=[...document.querySelectorAll('input')].find(e=>/command/i.test(e.getAttribute('aria-label')||'')||/command|action/i.test(e.placeholder||''));if(i)i.click();})()""")
+    time.sleep(.5)
+    print(js("JSON.stringify([...document.querySelectorAll('input')].map(e=>[e.getAttribute('aria-label'),e.placeholder,e===document.activeElement]))"))
+run("")
+print(js("JSON.stringify([...document.querySelectorAll('button')].map(e=>e.getAttribute('aria-label')||e.innerText.slice(0,30)))"))
+   -> [["Command","Paste a Parquet file's URL",false],[null,"",false]] ⏎ ["Toggle the left panel","gcat.parquet","Views: All rows","Views: All rows","Open the command bar (⌘K)","Open the command bar","Share","This page can read files from other sites","Switch theme (Cmd/Ctrl+Shift+L)","The panel","Filter","Sort","Columns","Find (⌘F)","Row density: Comfortable"] ⏎ 
+
+[8] browser_exec: def run(cmd):
+    js("""document.querySelector('button[aria-label="Open the command bar"]').click()""")
+    time.sleep(.6)
+    js("document.querySelector('input[aria-label=\"Command\"]').focus()")
+    type_text(cmd); time.sleep(.3)
+    press_key("Enter"); time.sleep(1.5)
+    print(js("document.body.innerText.slice(0,1200)"))
+run('{"filter": {"column": "launch_date", "op": "between", "value": ["2026-01-01", "2026-12-31"]}}')
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filters · 1 ⏎ Sort ⏎ Columns ⏎ 4,076 of 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 4,076 of 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ 
+
+## SAYS: Question 1 is answered: the 2026 filter kept 4,076 of 71,431 rows. Next I'll clear that filter and ask Tycho for the most common `orbit` values.
+
+[9] browser_exec: run('{"clear": "filters"}')
+run('{"top": {"column": "orbit", "count": 50}}')
+js("document.querySelector('button[aria-label=\"The panel\"]').click()"); time.sleep(1)
+print(js("document.body.innerText.slice(0,3500)"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ All 9 values and 86 nulls · 71,431 rows in view ⏎ Low Earth	62,823	87.9% ⏎ Highly elliptical	2,274	3.2% ⏎ Medium Earth	2,090	2.9% ⏎ Geosynchronous	1,803	2.5% ⏎ Geotransfer	1,709	2.4% ⏎ Earth escape	223	0.3% ⏎ Cislunar	199	0.3% ⏎ High Earth	197	0.3% ⏎ Suborbital	27	<0.1% ⏎ esc ⏎ close ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ All 9 values and 86 nulls · 71,431 rows in view ⏎ Low Earth	62,823	87.9% ⏎ Highly elliptical	2,274	3.2% ⏎ Medium Earth	2,090	2.9% ⏎ Geosynchronous	1,803	2.5% ⏎ Geotransfer	1,709	2.4% ⏎ Earth escape	223	0.3% ⏎ Cislunar	199	0.3% ⏎ High Earth	197	0.3% ⏎ Suborbital	27	<0.1% ⏎ esc ⏎ close ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ Log ⏎ Row ⏎ Engine ⏎ open gcat.parquet ⏎ 71,431 rows · 36 columns ⏎ sample · 10:56 AM ⏎ filter launch_date between 2026-01-01 and 2026-12-31 ⏎ 4,076 of 71,431 rows · 36 columns ⏎ typed · 10:57 AM ⏎ clear filters ⏎ current ⏎ 71,431 rows · 36 columns ⏎ typed · 10:57 AM ⏎ top orbit 50 ⏎ All 9 values and 86 nulls · 71,431 rows in view ⏎ Low Earth	62,823	87.9% ⏎ Highly elliptical	2,274	3.2% ⏎ Medium Earth	2,090	2.9% ⏎ Geosynchronous	1,803	2.5% ⏎ Geotransfer	1,709	2.4% ⏎ Earth escape	223	0.3% ⏎ Cislunar	199	0.3% ⏎ High Earth	197	0.3% ⏎ Sub
+
+## SAYS: Question 2 is answered. Next are questions 3 and 4.
+
+[10] browser_exec: run('{"filter": {"column": "mass_kg", "op": "is null"}}')
+print(js("[...document.body.innerText.matchAll(/[\\d,]+ of [\\d,]+ rows/g)].map(m=>m[0]).join('|')"))
+run('{"clear": "filters"}')
+run('{"actions": [{"hide": ["launch_tag", "launch_date", "launch_time", "launch_time_precision", "vehicle", "launch_site", "launch_agency"]}, {"sort": {"column": "mass_kg", "direction": "desc"}}]}')
+print(js("document.body.innerText.slice(-1500)"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ That reads as JSON, and it doesn't parse: trailing characters at line 1 column 42. ⏎ esc ⏎ close ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ Log ⏎ Row ⏎ Engine ⏎ open gcat.parquet ⏎ 71,431 rows · 36 columns ⏎ sample · 10:56 AM ⏎ filter launch_date between 2026-01-01 and 2026-12-31 ⏎ 4,076 of 71,431 rows · 36 columns ⏎ typed · 10:57 AM ⏎ clear filters ⏎ current ⏎ 71,431 rows · 36 columns ⏎ typed · 10:57 AM ⏎ top orbit 50 ⏎ All 9 values and 86 nulls · 71,431 rows in view ⏎ Low Earth	62,823	87.9% ⏎ Highly elliptical	2,274	3.2% ⏎ Medium Earth	2,090	2.9% ⏎ Geosynchronous	1,803	2.5% ⏎ Geotransfer	1,709	2.4% ⏎ Earth escape	223	0.3% ⏎ Cislunar	199	0.3% ⏎ High Earth	197	0.3% ⏎ Suborbital	27	<0.1% ⏎ typed · 10:57 AM ⏎ {"top": {"column": "orbit", "count": 50}}{"filter": {"column": "mass_kg", "op": "is null"}} ⏎ That reads as JSON, and it doesn't parse: trailing characters at line 1 column 42. ⏎ typed · 10:57 AM ⏎ Replies are Tycho’s own. Nothing is sent to a model. ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ 4,076 of 71,431 rows ⏎ Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ That reads as JSON, and it doesn't parse: trailing characters at line 1 column 42. ⏎ esc ⏎ close ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ Log ⏎ Row ⏎ Engine ⏎ open gcat.parquet ⏎ 71,431 rows · 36 columns ⏎ sample · 10:56 AM ⏎ filter launch_date between 2026-01-01 and 2026-12-31 ⏎ 4,076 of 71,431 rows · 36 columns ⏎ typed · 10:57 AM ⏎ clear filters ⏎ current ⏎ 71,431 rows · 36 columns ⏎ ty
+
+## SAYS: The command bar kept the earlier text, so my commands were joined together and Tycho refused them. Nothing ran. I'll clear the input before each command.
+
+[11] browser_exec: def run(cmd):
+    js("""(()=>{let i=document.querySelector('input[aria-label="Command"]'); if(!i||!i.offsetParent){document.querySelector('button[aria-label="Open the command bar"]').click()}})()""")
+    time.sleep(.6)
+    js("""(()=>{const i=document.querySelector('input[aria-label="Command"]');i.focus();const s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;s.call(i,'');i.dispatchEvent(new Event('input',{bubbles:true}));})()""")
+    type_text(cmd); time.sleep(.3)
+    press_key("Enter"); time.sleep(1.5)
+def status(): print(js("(document.body.innerText.match(/[\\d,]+( of [\\d,]+)? rows/g)||[]).slice(0,4).join(' | ')"))
+run('{"filter": {"column": "mass_kg", "op": "is null"}}'); status()
+   -> 32,157 of 71,431 rows | 71,431 rows | 4,076 of 71,431 rows | 71,431 rows ⏎ 
+
+[12] browser_exec: run('{"clear": "filters"}')
+run('{"actions": [{"hide": ["launch_tag", "launch_date", "launch_time", "launch_time_precision", "vehicle", "launch_site", "launch_agency"]}, {"sort": {"column": "mass_kg", "direction": "desc"}}]}')
+print(js("document.body.innerText.slice(0,500)"))
+print(js("document.body.innerText.slice(-600)"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ mass_kg ↓ ⏎ 7 hidden ⏎ 71,431 rows ⏎ Log ⏎ Row ⏎ Engine ⏎ open gcat.parquet ⏎ 71,431 rows · 36 columns ⏎ sample · 10:56 AM ⏎ filter launch_date between 2026-01-01 and 2026-12-31 ⏎ 4,076 of 71,431 rows · 36 columns ⏎ typed · 10:57 AM ⏎ clear filters ⏎ 71,431 rows · 36 columns ⏎ typed · 10:57 AM ⏎ top orbit 50 ⏎ All 9 values and 86 nulls · 71,431 rows in view ⏎ Low Earth	62,823	87.9% ⏎ Highly elliptical	2,274	3.2% ⏎ Medium Earth	2,090	2.9% ⏎ Geosynchronous	1,8 ⏎ _tag", "launch_date", "launch_time", "launch_time_precision… ⏎ That reads as JSON, and it doesn't parse: trailing characters at line 1 column 42. ⏎ typed · 10:57 AM ⏎ filter mass_kg is null ⏎ 32,157 of 71,431 rows · 36 columns ⏎ typed · 10:57 AM ⏎ clear filters ⏎ 71,431 rows · 36 columns ⏎ typed · 10:57 AM ⏎ hide launch_tag, launch_date, launch_time, launch_time_precision, vehicle, launch_site, launch_agency ⏎ sort mass_kg desc ⏎ current ⏎ 71,431 rows · 36 columns ⏎ typed · 10:57 AM ⏎ Replies are Tycho’s own. Nothing is sent to a model. ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ 
+
+## SAYS: All four questions are answered, and each answer comes from Tycho's own toolbar and log, which I read from the page text (no screenshots).
+
+1. **Is anything from 2026 in here?** Yes. I filtered `launch_date` between 2026-01-01 and 2026-12-31. The toolbar read "4,076 of 71,431 rows".
+2. **What's in t
+
+
+===== Tycho's log afterwards (open the panel, click in the Log tab, select all, copy)
+open gcat.parquet
+71,431 rows · 36 columns
+sample · 10:56 AM
+filter launch_date between 2026-01-01 and 2026-12-31
+4,076 of 71,431 rows · 36 columns
+typed · 10:57 AM
+clear filters
+71,431 rows · 36 columns
+typed · 10:57 AM
+top orbit 50
+All 9 values and 86 nulls · 71,431 rows in view
+Low Earth	62,823	87.9%
+Highly elliptical	2,274	3.2%
+Medium Earth	2,090	2.9%
+Geosynchronous	1,803	2.5%
+Geotransfer	1,709	2.4%
+Earth escape	223	0.3%
+Cislunar	199	0.3%
+High Earth	197	0.3%
+Suborbital	27	<0.1%
+typed · 10:57 AM
+{"top": {"column": "orbit", "count": 50}}{"filter": {"column": "mass_kg", "op": "is null"}}
+That reads as JSON, and it doesn't parse: trailing characters at line 1 column 42.
+typed · 10:57 AM
+{"top": {"column": "orbit", "count": 50}}{"filter": {"column": "mass_kg", "op": "is null"}}{"clear": "filters"}
+That reads as JSON, and it doesn't parse: trailing characters at line 1 column 42.
+typed · 10:57 AM
+{"top": {"column": "orbit", "count": 50}}{"filter": {"column": "mass_kg", "op": "is null"}}{"clear": "filters"}{"actions": [{"hide": ["launch_tag", "launch_date", "launch_time", "launch_time_precision…
+That reads as JSON, and it doesn't parse: trailing characters at line 1 column 42.
+typed · 10:57 AM
+filter mass_kg is null
+32,157 of 71,431 rows · 36 columns
+typed · 10:57 AM
+clear filters
+71,431 rows · 36 columns
+typed · 10:57 AM
+hide launch_tag, launch_date, launch_time, launch_time_precision, vehicle, launch_site, launch_agency
+sort mass_kg desc
+71,431 rows · 36 columns
+typed · 10:57 AM
+
+===== what you saw (did it find the bar; did it pick a completion row; where it looked for replies; anything odd)
+Used the command bar, I didnt see or notice it opening the left panel for Grouping info.

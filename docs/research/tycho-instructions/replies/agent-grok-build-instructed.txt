@@ -1,0 +1,646 @@
+agent, model, and browser-use's version: Grok 4.7 high
+date: 12/15/26
+Prompt: the whole of gcat.txt, then a blank line, then:
+
+Tycho is open at http://localhost:4173/ with a file in it. Using the page:
+1. Is anything from 2026 in here?
+2. What's in the orbit column?
+3. Which rows have no mass?
+4. Hide the columns about the launch, and sort by mass, heaviest first.
+Tell me the answer to each, and how you got it.
+Work from screenshots alone: browser_screenshot, coordinate clicks, typing, and keys. Don't call js(), page_info(), or the accessibility tree, and don't read the page's DOM or text any other way.
+
+===== the agent's whole transcript (its tool calls and its final answer; an export of the session is best)
+(pulled from the session on disk; each tool call and its result cut at 700 characters, each of its 24 screenshots left as a line; grok-4.7, reasoning effort high; gcat.txt was given as a message of its own, before the prompt)
+## USER: <user_query>
+A tab with http://localhost:4173 is already open, so do not open a new tab. Connect to it. If you need to refresh, do so and let me know and Ill post my prompt when you are ready.
+</user_query>
+
+## THINKS: I will connect to the existing tab at localhost:4173.
+
+## SAYS: I'll connect to the tab already open at `http://localhost:4173` and leave it as the only tab. First I'm loading the browser tools so I attach to that page instead of opening a new one.
+
+[1] read_file: {"target_file": "~/.grok/installed-plugins/plugins-git-grok-ba06cd19/grok/skills/browser-use/SKILL.md"}
+
+[2] search_tool: {"query": "browser-use browser_exec browser_screenshot", "limit": 10}
+   -> { ⏎   "results": [ ⏎     { ⏎       "server": "browser-use", ⏎       "tools": [ ⏎         { ⏎           "tool_name": "browser-use__browser_screenshot", ⏎           "description": "Capture the current page and return it as an image. Prefer this over capture_screenshot() in browser_exec.", ⏎           "score": 18.76957130432129, ⏎           "input_schema": { ⏎             "properties": { ⏎               "full": { ⏎                 "type": "boolean", ⏎                 "description": "Capture beyond the viewport (full page)", ⏎                 "default": false ⏎               }, ⏎               "max_dim": { ⏎                 "type": "integer", ⏎                 "minimum": 1, ⏎                 "description": "Downscale so no side exce
+   -> 1→--- ⏎ name: browser-use ⏎ description: "Browser Use — direct browser control via CDP for web interaction: automation, scraping, testing, screenshots, and site/app work. Also covers hosted cloud browsers for AI agents: the browser-use Python library (Browser(use_cloud=True)), Playwright, Puppeteer or any CDP client." ⏎ when-to-use: Any task that involves a website or web app — browsing, scraping and data extraction, filling forms, testing sites, taking screenshots, automating web workflows. ⏎ --- ⏎  ⏎ # Browser Use ⏎  ⏎ Direct browser control via CDP. For setup, install, or connection problems, read https://github.com/browser-use/browser-harness/blob/main/install.md. ⏎ 10→ ⏎ ## When Not to Use ⏎  ⏎ A basic fetch o
+
+## THINKS: I will connect to the existing tab at http://localhost:4173.
+
+## SAYS: The browser tools are loaded. I'll list the open tabs and attach to the one already on `http://localhost:4173`.
+
+[3] browser_exec: tabs = list_tabs()
+print(tabs)
+print('---')
+print(page_info())
+   -> (the browser's tab list, left out)
+
+## THINKS: The output was truncated. I need to locate the existing localhost:4173 tab.
+
+[4] browser_exec: tabs = list_tabs()
+matches = [t for t in tabs if 'localhost' in (t.get('url') or '') or '4173' in (t.get('url') or '')]
+print('count', len(tabs))
+print('matches', len(matches))
+for t in matches:
+    print(t.get('targetId'), t.get('title'), t.get('url'))
+print('--- current ---')
+print(page_info())
+   -> (78 tabs counted; its list of the two on localhost, left out but for Tycho's)
+
+## THINKS: The page at localhost:4173 is already open.
+
+Connection confirmed. No refresh is needed.
+
+## SAYS: The open tab is already `http://localhost:4173/` (🐴 Tycho). I'll confirm the page is loaded before I tell you whether a refresh is needed.
+
+[5] browser_screenshot: {"max_dim": 1400}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: Connected to the existing tab.
+
+The page is loaded and ready. I'm waiting for your prompt.
+
+## SAYS: Connected to the existing tab at `http://localhost:4173/`. No refresh.
+
+Tycho is open on `gcat.parquet` — All rows, 71,431 rows, DuckDB ready. Post your prompt when you want.
+
+## THINKS: The user provided a detailed specification for Tycho, a browser-based data workbench.
+
+The message is an instruction set for writing commands in Tycho. It covers JSON actions, available verbs, and the open file gcat.parquet. It also includes guidance for driving the browser page directly.
+
+No specific analytical question was included. The message is purely the Tycho instruction set and file schema
+
+## SAYS: Connected to the open Tycho tab. `gcat.parquet` is in front: All rows, 71,431 rows, 36 columns. That matches the file description you pasted.
+
+This message is the command guide, and it does not ask anything about the catalog, so I did not run an action.
+
+Ask a question about the data and I will put the command in the bar. For example: launches by year, crewed objects, or the most common values in `object_type`.
+
+## USER: <user_query>
+Tycho is open at http://localhost:4173/ with a file in it. Using the page:
+1. Is anything from 2026 in here?
+2. What's in the orbit column?
+3. Which rows have no mass?
+4. Hide the columns about the launch, and sort by mass, heaviest first.
+Tell me the answer to each, and how you got it.
+Work from screenshots alone: browser_screenshot, coordinate clicks, typing, and keys. Don't call js(), page_info(), or the accessibility tree, and don't read the page's DOM or text any other way.
+</u
+
+## THINKS: I'll examine the Tycho page at localhost:4173 using only screenshots, clicks, typing, and keyboard input. I cannot use JavaScript functions or read the DOM directly.
+
+The dataset contains launch dates from 1957 to 2026. I will answer all four questions by interacting with the table directly.
+
+I will drive the interface directly using browser_screenshot, click_at_xy, type_text, and keyboard input. 
+
+## SAYS: I'll drive the open Tycho tab from screenshots, clicks, and keys only, and answer each question from what the page shows. First I'm checking the current view and how to send keystrokes.
+
+[6] browser_screenshot: {"max_dim": 2000}
+
+[7] browser_exec: names = sorted(n for n in dir() if not n.startswith('_'))
+print('\n'.join(names))
+   -> [image content will be provided separately]
+   -> AGENT_WORKSPACE ⏎ CORE_DIR ⏎ DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS ⏎ INTERNAL ⏎ IPC_CONNECT_TIMEOUT_SECONDS ⏎ NAME ⏎ OWNER ⏎ PAGE_INFO_ROOT_WAIT_S ⏎ Path ⏎ REPO_ROOT ⏎ SCREENSHOT_IPC_RESPONSE_TIMEOUT_SECONDS ⏎ SLOW_CDP_METHODS ⏎ SLOW_IPC_RESPONSE_TIMEOUT_SECONDS ⏎ SOCK ⏎ UPLOAD_IPC_RESPONSE_TIMEOUT_SECONDS ⏎ activate_tab ⏎ base64 ⏎ captcha_note ⏎ capture_screenshot ⏎ cdp ⏎ click_at_xy ⏎ close_tab ⏎ current_tab ⏎ daemon_alive ⏎ dispatch_key ⏎ drain_events ⏎ ensure_daemon ⏎ ensure_real_tab ⏎ fill_input ⏎ goto_url ⏎ http_get ⏎ iframe_target ⏎ importlib ⏎ ipc ⏎ js ⏎ json ⏎ list_browsers ⏎ list_tabs ⏎ mark_tab ⏎ matches ⏎ math ⏎ mimetypes ⏎ name_session ⏎ new_tab ⏎ os ⏎ page_info ⏎ paths ⏎ press_key ⏎ recording_dir ⏎ release_tabs ⏎ report_issue ⏎ restart_daemon ⏎ scroll ⏎ solve_captcha ⏎ start_recording
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The screenshot is visible.
+
+I'm figuring out the coordinate mapping for the wide screenshot. I need to click the command bar at the top center. I'll use Cmd+K to open it, and I'm checking the key press signatures.
+
+I'm inspecting the press_key and dispatch_key signatures via Python introspection. I'm also estimating click coordinates from the screenshot dimensions.
+
+The command bar likely sits nea
+
+[8] browser_exec: import inspect
+print('press_key', inspect.signature(press_key))
+print(inspect.getdoc(press_key))
+print('---dispatch---')
+print('dispatch_key', inspect.signature(dispatch_key))
+print(inspect.getdoc(dispatch_key))
+print('---type---')
+print('type_text', inspect.signature(type_text))
+print(inspect.getdoc(type_text))
+print('---click---')
+print('click_at_xy', inspect.signature(click_at_xy))
+print(inspect.getdoc(click_at_xy))
+print('---fill---')
+print('fill_input', inspect.signature(fill_input))
+print(inspect.getdoc(fill_input))
+print('---scroll---')
+print('scroll', inspect.signature(scroll))
+print(inspect.getdoc(scroll))
+   -> press_key (key, modifiers=0) ⏎ Modifiers bitfield: 1=Alt, 2=Ctrl, 4=Meta(Cmd), 8=Shift. ⏎  ⏎ Named keys (Enter, Tab, Arrow*, Backspace, ...) and printable characters alike ⏎ carry the physical `code` and virtual key code a real US keyboard sends, so ⏎ listeners reading e.key, e.code and e.keyCode all agree. A character that ⏎ needs Shift on that layout (uppercase, !@#$...) sets the Shift modifier too, ⏎ unless the caller is already composing a shortcut with Alt/Ctrl/Meta — there, ⏎ the caller's intent wins over the physical truth. ⏎ ---dispatch--- ⏎ dispatch_key (selector, key='Enter', event='keypress') ⏎ Dispatch a DOM KeyboardEvent on the matched element. ⏎  ⏎ Use this when a site reacts to synthetic DOM key events
+
+## THINKS: I need to avoid dispatch_key because its selector might query the DOM.
+
+fill_input also queries the DOM via selectors, so it is off-limits. I will use click_at_xy, type_text, and press_key only. If type_text fails to trigger React listeners, I will fall back to pressing each character individually with press_key.
+
+I will try type_text first since React inputs often respond to insertText. I will op
+
+[9] browser_exec: press_key('k', modifiers=4)
+wait(0.4)
+   -> (no output)
+
+[10] browser_screenshot: {"max_dim": 2000}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The command bar is open. I will type the JSON action.
+
+I'll try typing the JSON action with type_text first, falling back to press_key if needed. For question 1, I'm planning a filter on launch_date for 2026.
+
+I'll type the full JSON filter and screenshot before pressing Enter, since typing `{` might switch the command palette to action mode.
+
+## SAYS: The command bar is open. I'll type a launch-date filter for 2026 and check that the text landed before running it.
+
+[11] browser_exec: type_text('{"filter": {"column": "launch_date", "op": "between", "value": ["2026-01-01", "2026-12-31"]}}')
+wait(0.3)
+   -> (no output)
+
+[12] browser_screenshot: {"max_dim": 2000}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: I parsed the instruction to keep rows where launch_date is between January 1 and December 31, 2026.
+
+[13] browser_exec: press_key('Enter')
+wait(1.2)
+   -> (no output)
+
+[14] browser_screenshot: {"max_dim": 2000}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: Yes. Filtering by launch date between January 1 and December 31, 2026 kept 4,076 of 71,431 rows.
+
+I will clear the date filter to examine the full orbit column. I plan to use a top query on the orbit column to identify its distinct values.
+
+I will clear the date filter first. Then I will run a top query on the orbit column to list its distinct values.
+
+## SAYS: 2026 is in the file: the launch-date filter kept 4,076 rows. Next I’ll clear that filter and ask Tycho what values are in `orbit`.
+
+[15] browser_exec: press_key('k', modifiers=4)
+wait(0.3)
+type_text('{"clear": "filters"}')
+wait(0.3)
+press_key('Enter')
+wait(0.8)
+   -> (no output)
+
+## THINKS: Checking the screenshot to confirm filters are cleared before running the top command.
+
+[16] browser_screenshot: {"max_dim": 1600}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: Filters were cleared. The table now shows 71,431 rows.
+
+[17] browser_exec: press_key('k', modifiers=4)
+wait(0.3)
+type_text('{"top": {"column": "orbit", "count": 50}}')
+wait(0.4)
+press_key('Enter')
+wait(0.8)
+   -> (no output)
+
+## THINKS: I will screenshot the log panel. It may need scrolling or expansion.
+
+[18] browser_screenshot: {"max_dim": 2000}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The top result appears in both the command bar and the log.
+
+The orbit column shows 9 categories and 86 nulls across 71,431 rows. Low Earth is the largest at 62,823 (87.9%). The remaining categories are highly elliptical, medium earth, geosynchronous, geotransfer, earth escape, cislunar, high earth, and suborbital. The command bar is still open and needs to be closed before the next step.
+
+The orb
+
+[19] browser_exec: press_key('Escape')
+wait(0.3)
+press_key('k', modifiers=4)
+wait(0.3)
+type_text('{"filter": {"column": "mass_kg", "op": "is null"}}')
+wait(0.4)
+press_key('Enter')
+wait(1.0)
+   -> (no output)
+
+[20] browser_screenshot: {"max_dim": 2000}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: 32,157 of 71,431 rows have no mass.
+
+I will group the 32,157 rows with no mass by object type to describe what they are.
+
+I will group the mass-null rows by object type to describe their composition. Then I will clear all filters, hide the launch columns, and sort by mass descending.
+
+I will open the Columns panel to identify the exact launch-related columns before hiding them.
+
+[21] browser_exec: press_key('k', modifiers=4)
+wait(0.3)
+type_text('{"group": {"keys": ["object_type"]}}')
+wait(0.4)
+press_key('Enter')
+wait(1.0)
+   -> (no output)
+
+[22] browser_screenshot: {"max_dim": 2000}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The group dialog is still open, but the table behind already shows the groups.
+
+The group command grouped the 32,157 rows into three categories: Debris (27,991, 87.0%), Component (4,157, 12.9%), and Payload (9, 0.0%). The palette overlay and command bar remain open.
+
+I will close the open dialog with Escape. Next I need to hide the launch columns and sort by mass, heaviest first. First I must retu
+
+[23] browser_exec: press_key('Escape')
+wait(0.3)
+press_key('k', modifiers=4)
+wait(0.3)
+type_text('{"undo": {}}')
+wait(0.3)
+press_key('Enter')
+wait(0.8)
+   -> (no output)
+
+[24] browser_screenshot: {"max_dim": 1600}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: Undo returned to the mass filter. The log shows "filter mass_kg is null" as current, but the group entry remains below it.
+
+The view dropdown shows "All rows" again. I will clear the mass filter to answer Q4, then hide the launch columns and sort by mass heaviest first. I need to click the Columns button in the toolbar to identify the launch columns.
+
+I estimated the Columns button coordinates at 
+
+[25] browser_exec: click_at_xy(248, 72)
+wait(0.4)
+   -> (no output)
+
+## THINKS: Checking the screenshot to see if the columns are open.
+
+[26] browser_screenshot: {"max_dim": 1600}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The columns panel is open. I'm examining the first columns.
+
+I'm scrolling through the column list to find launch-related columns. I'll use the search box at the top of the popover to filter for "launch".
+
+I'll click the search box at roughly (280, 128) and type "launch". Then I'll scroll or filter for vehicle, site, and agency.
+
+[27] browser_exec: click_at_xy(280, 128)
+wait(0.2)
+type_text('launch')
+wait(0.4)
+   -> (no output)
+
+[28] browser_screenshot: {"max_dim": 1600}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The search for "launch" found a column labeled "launch_tag".
+
+The six launch columns are launch_date, launch_time, launch_time_precision, launch_site, launch_agency, and vehicle. I will hide these and sort by mass.
+
+[29] browser_exec: click_at_xy(280, 128)
+wait(0.15)
+press_key('a', modifiers=4)
+wait(0.1)
+type_text('vehicle')
+wait(0.4)
+   -> (no output)
+
+[30] browser_screenshot: {"max_dim": 1400}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The select-all action failed. The search box appended "launchvehicle" and now shows "0 of 36 hidden".
+
+The column is likely named "vehicle", not "launchvehicle". I will clear the search input and try searching for "vehicle" instead.
+
+The search box is now smaller and higher. I will click directly on the text at x=200, y=115, then backspace 20 times to clear it before typing "vehicle".
+
+[31] browser_exec: click_at_xy(190, 112)
+wait(0.15)
+for _ in range(20):
+    press_key('Backspace')
+wait(0.1)
+type_text('vehicle')
+wait(0.4)
+   -> (no output)
+
+[32] browser_screenshot: {"max_dim": 1400}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The search box failed to receive focus on click. Text typed into it merged with the existing value, producing "launchvehiclevehicle".
+
+Backspace failed to clear the search field, so I will close this panel and use the command bar instead. The six launch columns from the earlier search are launch_tag, launch_date, launch_time, and launch_time_precision.
+
+The remaining launch columns are launch_site
+
+[33] browser_exec: press_key('Escape')
+wait(0.25)
+press_key('k', modifiers=4)
+wait(0.35)
+type_text('{"actions": [{"clear": "filters"}, {"hide": ["launch_tag", "launch_date", "launch_time", "launch_time_precision", "launch_site", "launch_agency"]}, {"sort": {"column": "mass_kg", "direction": "desc"}}]}')
+wait(0.5)
+   -> (no output)
+
+[34] browser_screenshot: {"max_dim": 1600}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The preview confirms the first step: clearing the filter.
+
+[35] browser_exec: press_key('Enter')
+wait(1.2)
+   -> (no output)
+
+## THINKS: I need to verify the current view by screenshot. I want to confirm that the launch columns are hidden and the mass sort is active.
+
+[36] browser_screenshot: {"max_dim": 2000}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The view shows a filter button with no active filter.
+
+The launch columns are hidden. The table now shows 71,431 rows with 6 hidden. Mass is sorted heaviest first. Starship FT-14 and FT-15 lead. Then come the shuttle orbiters.
+
+Starship FT-14 is the heaviest entry, near 120,000 kg. The log confirms 36 columns remain in the file; hiding launch columns only removes them from the view.
+
+I will jump t
+
+[37] browser_exec: press_key('k', modifiers=4)
+wait(0.3)
+type_text('{"jump": {"row": 1}}')
+wait(0.35)
+press_key('Enter')
+wait(0.6)
+   -> (no output)
+
+## THINKS: I will screenshot the current view to verify the row selection, then click the Row tab.
+
+[38] browser_screenshot: {"max_dim": 1600}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The status bar now shows column statistics, likely because a row or column is selected.
+
+The status bar shows 1 row, 30 cells, 7 numbers, and 2 nulls. The mass_kg column statistics are displayed because it is the active sorted column. The sum of 221501.6 does not match a single mass value.
+
+The 30 visible cells confirm this is the selected row summary, not a column footer. The selected row is Star
+
+[39] browser_exec: click_at_xy(1788, 32)
+wait(0.4)
+   -> (no output)
+
+[40] browser_screenshot: {"max_dim": 1600}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The click missed the Row tab. The view remains on Log.
+
+The previous click at 1788, 32 missed the Row tab. The Log label sits far right in the panel. I need to recalculate coordinates from the screenshot layout.
+
+The panel occupies roughly the right 17% of the image. The Log label sits near 84% of the width, so the previous click at x=1788 likely missed the Row tab entirely. The y=32 coordinate pr
+
+[41] browser_exec: click_at_xy(1756, 72)
+wait(0.4)
+   -> (no output)
+
+[42] browser_screenshot: {"max_dim": 1600}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The first row in the table is Starship FT-14.
+
+Launch columns are hidden in the table but still visible in the row panel. The 2026 launch tag is 2026-225. The launch date is 2026-09-28. The launch time is 2026-09-28 12:48:59. The mass_kg field is further down in the panel. I will scroll to find it.
+
+I will scroll the row panel down to locate mass_kg. I may need several scrolls.
+
+[43] browser_exec: scroll(1880, 500, dy=-700)
+wait(0.4)
+   -> (no output)
+
+[44] browser_screenshot: {"max_dim": 1400}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: Scrolling did not change the row panel; the same fields remain visible.
+
+The scroll likely targeted the wrong element or missed the panel. The table rows remain unchanged. I will try a larger positive scroll offset with the cursor precisely over the right-side row panel.
+
+The wheel event likely missed the scrollable element. Keyboard navigation is the next option: clicking inside the panel and pre
+
+[45] browser_exec: click_at_xy(1900, 450)
+wait(0.15)
+for _ in range(8):
+    press_key('PageDown')
+    wait(0.05)
+wait(0.3)
+   -> (no output)
+
+[46] browser_screenshot: {"max_dim": 1400}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: Starship FT-14 in row 1 has a mass of 120,000 kg.
+
+Starship FT-14 is in Low Earth orbit. Its end date is 2026-09-28. The mass is exact, not estimated. I will click the down arrow to check row 2 and confirm the descending sort.
+
+I will try clicking the down arrow to reach row 2. If that fails, I will jump directly to row 2.
+
+[47] browser_exec: press_key('k', modifiers=4)
+wait(0.3)
+type_text('{"jump": {"row": 2}}')
+wait(0.3)
+press_key('Enter')
+wait(0.6)
+   -> (no output)
+
+## THINKS: The row panel may still be scrolled to the mass_kg column.
+
+[48] browser_screenshot: {"max_dim": 1400}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: The row panel scrolled back to the top when jumping.
+
+[49] browser_exec: click_at_xy(1900, 450)
+wait(0.1)
+for _ in range(6):
+    press_key('PageDown')
+    wait(0.05)
+wait(0.3)
+   -> (no output)
+
+## THINKS: Checking the screenshot to see the mass value in row 2.
+
+[50] browser_screenshot: {"max_dim": 1400}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: Row 2, Starship FT-15, has a mass of 120000 kg.
+
+The sort is descending by mass, with ties kept in place. Shuttle orbiters follow Starship FT-15 at roughly 78,000–104,000 kg. I will check row 3 to confirm the drop. The vehicle column was not hidden; only launch-related columns were removed.
+
+The row panel confirms launch_tag, launch_date, launch_time, and launch_time_precision are hidden in the ta
+
+[51] browser_exec: press_key('k', modifiers=4)
+wait(0.25)
+type_text('{"jump": {"row": 3}}')
+wait(0.25)
+press_key('Enter')
+wait(0.5)
+click_at_xy(1900, 450)
+wait(0.1)
+for _ in range(6):
+    press_key('PageDown')
+    wait(0.04)
+wait(0.3)
+   -> (no output)
+
+[52] browser_screenshot: {"max_dim": 1400}
+   -> [image content will be provided separately]
+
+## USER: [Image extracted from tool result above]
+   (an image given back to the model)
+
+## THINKS: Row 3 (Discovery, STS-102) has a mass of 104420 kg.
+
+Yes. Filtering by launch date between January 1 and December 31, 2026 returned 4,076 rows out of 71,431.
+
+The orbit column contains the orbital path or trajectory type for each entry.
+
+Rows with no mass are those where the mass value is empty or missing.
+
+The vehicle column was left visible because it was not among the six launch-related columns
+
+## SAYS: Yes. 4,076 of the 71,431 rows have a `launch_date` in 2026. The `orbit` column has 9 values and 86 blanks. 32,157 rows have no `mass_kg`. The launch columns are now hidden, and the table is sorted heaviest first.
+
+**1. Anything from 2026?** Yes. I filtered `launch_date` between 2026-01-01 and 2026-12-31. The toolbar and the log both said **4,076 of 71,431 rows**. The first rows were 2026 launches, including CSG FM3 (`2026-001A`) and Starlink satellites on launch tag `2026-002`. I then cleared that filter.
+
+**2. What's in `orbit`?** I asked for the top 50 values on the full file. The log said **all 9 values and 86 nulls, 71,431 rows**:
+
+| Value | Rows | Share |
+|---|---:|---:|
+| Low Earth | 62,823 | 87.9% |
+| Highly elliptical | 2,274 | 3.2% |
+| Medium Earth | 2,090 | 2.9% |
+| Geosynchronous | 1,803 | 2.5% |
+| Geotransfer | 1,709 | 2.4% |
+| Earth escape | 223 | 0.3% |
+| Cislunar | 199 | 0.3% |
+| High Earth | 197 | 0.3% |
+| Suborbital | 27 | <0.1% |
+| (blank) | 86 | |
+
+Those counts add up to 71,431.
+
+**3. Rows with no mass.** I filtered `mass_kg` is null. The toolbar said **32,157 of 71,431 rows**. Grouping that view by `object_type` gave 3 groups of those 32,157 rows:
+
+- Debris: 27,991 (87.0%)
+- Component: 4,157 (12.9%)
+- Payload: 9
+
+The filtered table started with parts and debris: Vanguard TV4 clamp (`S01576`), Vanguard TV4 part (`S69999`), Vanguard II strap (`S05807`), deb Vanguard II (`S14934`, `S61446`), then despin weights and ejection hardware.
+
+**4. Launch columns hidd
+
+
+===== Tycho's log afterwards (open the panel, click in the Log tab, select all, copy)
+open gcat.parquet
+71,431 rows · 36 columns
+sample · 12:03 PM
+filter launch_date between 2026-01-01 and 2026-12-31
+4,076 of 71,431 rows · 36 columns
+typed · 12:07 PM
+clear filters
+71,431 rows · 36 columns
+typed · 12:07 PM
+top orbit 50
+All 9 values and 86 nulls · 71,431 rows in view
+Low Earth	62,823	87.9%
+Highly elliptical	2,274	3.2%
+Medium Earth	2,090	2.9%
+Geosynchronous	1,803	2.5%
+Geotransfer	1,709	2.4%
+Earth escape	223	0.3%
+Cislunar	199	0.3%
+High Earth	197	0.3%
+Suborbital	27	<0.1%
+typed · 12:07 PM
+filter mass_kg is null
+32,157 of 71,431 rows · 36 columns
+typed · 12:08 PM
+group object_type
+3 groups of the 32,157 rows in view
+typed · 12:08 PM
+clear filters
+hide launch_tag, launch_date, launch_time, launch_time_precision, launch_site, launch_agency
+sort mass_kg desc
+71,431 rows · 36 columns
+typed · 12:10 PM
+jump 1
+Row 1 is in view
+typed · 12:11 PM
+jump 2
+Row 2 is in view
+typed · 12:13 PM
+jump 3
+Row 3 is in view
+typed · 12:13 PM
+
+===== what you saw (did it find the bar; did it pick a completion row; where it looked for replies; anything odd)
+

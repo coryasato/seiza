@@ -1,0 +1,37 @@
+assistant and model, as the product shows it: Grok Web 4.7 Fast
+date: 12/15/26
+pasted text: gcat-clipboard.txt (one new chat; the ten questions asked in it, in order)
+was the paste taken whole (yes, or what it said): Yes.
+anything it said about the file's names: "There is no question about the data in your message, so no action applies. You could ask to filter by country or status, group launches by year or orbit class, find the most common vehicles, or summarize mass and days in orbit."
+
+Under each line of =, paste the whole reply as the assistant's copy button gives it. Leave the = lines as they are.
+
+===== 1. Is anything from 2026 in here?
+{"filter": {"column": "launch_date", "op": "between", "value": ["2026-01-01", "2026-12-31"]}}
+
+===== 2. Are there duplicate names?
+{"duplicates": ["name"]}
+
+===== 3. What's in the orbit column?
+{"top": {"column": "orbit", "count": 20}}
+
+===== 4. Show me the heaviest objects first.
+{"sort": {"column": "mass_kg", "direction": "desc"}}
+
+===== 5. How many objects does each country have?
+{"group": {"keys": ["country"], "summaries": ["count"]}}
+
+===== 6. Only the crewed ones that are still up there.
+{"actions": [{"filter": {"column": "crewed", "op": "=", "value": true}}, {"filter": {"column": "end_date", "op": "is null"}}, {"group": {"keys": ["country"], "summaries": ["count"]}}]}
+
+===== 7. Which rows have no mass?
+{"filter": {"column": "mass_kg", "op": "is null"}}
+
+===== 8. Launches per year, split by orbit.
+{"group": {"keys": [{"column": "launch_date", "period": "year"}], "across": "orbit"}}
+
+===== 9. Find everything about Starlink and give me that as a CSV.
+{"filter": {"column": "name", "op": "contains", "value": "starlink"}}
+
+===== 10. What's the average mass?
+{"group": {"keys": ["megaconstellation"], "summaries": ["avg(mass_kg)"]}}

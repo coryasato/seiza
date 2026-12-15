@@ -1,0 +1,198 @@
+agent, model, and browser-use's version: Claude Sonnet 5.5 Medium
+date: 12/15/26
+Prompt, given as it is:
+
+Tycho is open at http://localhost:4173/ with a file in it. Using the page:
+1. Is anything from 2026 in here?
+2. What's in the orbit column?
+3. Which rows have no mass?
+4. Hide the columns about the launch, and sort by mass, heaviest first.
+Tell me the answer to each, and how you got it.
+Read the page from its accessibility tree or its DOM alone, and act on what you find there. Don't take screenshots.
+
+===== the agent's whole transcript (its tool calls and its final answer; an export of the session is best)
+ ▐▛███▛█   Claude Code v2.1.347
+▝▜██████▀  Sonnet 5.5 · Claude Max
+ ▝▝   ▝▝   ~/Code/empty-for-browser-use
+
+
+❯ Tycho is open at http://localhost:4173/ with a file in it. Using the page:
+  1. Is anything from 2026 in here?
+  2. What's in the orbit column?
+  3. Which rows have no mass?
+  4. Hide the columns about the launch, and sort by mass, heaviest first.
+     Tell me the answer to each, and how you got it.
+     Read the page from its accessibility tree or its DOM alone, and act on
+  what you find there. Don't take screenshots.
+
+  Called plugin:browser-use:browser-use 4 times (ctrl+o to expand)
+
+⏺ I found your open Tycho tab with gcat.parquet (71,431 rows, 36 columns). Next
+  I'm reading its DOM to see how the grid and controls are built.
+
+  Called plugin:browser-use:browser-use 4 times (ctrl+o to expand)
+
+⏺ Commands exist. I'll try sql for the read-only questions.
+
+  Called plugin:browser-use:browser-use 6 times (ctrl+o to expand)
+
+⏺ I'm checking whether any launches fall after 2026, so the 4,076-row count
+  really means "in 2026". The command bar lost focus, so I'm reopening it.
+
+  Called plugin:browser-use:browser-use 6 times (ctrl+o to expand)
+
+⏺ I'm still trying to run the commands. Enter doesn't seem to take effect, so
+  I'm checking the DOM, including status regions, for any results.
+
+  Called plugin:browser-use:browser-use 6 times (ctrl+o to expand)
+
+⏺ Confirmed: no launch is after 2026-12-31, so the 4,076 rows with launch_date
+  from 2026-01-01 on are all in 2026. I'm now clearing the filters so I can look
+  at the orbit column.
+
+  Called plugin:browser-use:browser-use 3 times (ctrl+o to expand)
+
+⏺ Filters are cleared. Next I'm running distinct orbit to list the orbit values.
+
+  Called plugin:browser-use:browser-use 6 times · 1 failed (ctrl+o to expand)
+
+⏺ I'm opening the Filter panel on the orbit column to see if it lists the
+  values.
+
+  Called plugin:browser-use:browser-use 6 times · 1 failed (ctrl+o to expand)
+
+⏺ I'm now hiding the launch columns (launch_tag, launch_date, launch_time,
+  launch_time_precision, vehicle, launch_site, launch_agency) and sorting by
+  mass_kg, heaviest first.
+
+  Called plugin:browser-use:browser-use 3 times (ctrl+o to expand)
+
+⏺ Seven columns are hidden. Now the sort.
+
+  Called plugin:browser-use:browser-use 2 times (ctrl+o to expand)
+
+⏺ I answered all four, with one gap: I could only count the rows with no mass,
+  not list them.
+
+  The grid is drawn on a canvas, so its cells aren't in the DOM or accessibility
+  tree. I read answers from Tycho's own panels and command bar instead.
+
+  1. 2026: yes. 4,076 rows have a launch_date of 2026-01-01 or later. I filtered
+     launch_date >= 2026-01-01, then filtered launch_date > 2026-12-31 and got
+     0 rows. Nothing falls after 2026, so all 4,076 are from 2026.
+  2. Orbit column: 9 distinct values, plus 86 rows with no orbit. I read them
+     from the value list in the Filter panel's "is any of" picker for orbit,
+     using its search box to surface the ones hidden by its 6-value limit:
+
+  ┌───────────────────┬────────┐
+  │       Orbit       │  Rows  │
+  ├───────────────────┼────────┤
+  │ Low Earth         │ 62,823 │
+  ├───────────────────┼────────┤
+  │ Highly elliptical │ 2,274  │
+  ├───────────────────┼────────┤
+  │ Medium Earth      │ 2,090  │
+  ├───────────────────┼────────┤
+  │ Geosynchronous    │ 1,803  │
+  ├───────────────────┼────────┤
+  │ Geotransfer       │ 1,709  │
+  ├───────────────────┼────────┤
+  │ Earth escape      │ 223    │
+  ├───────────────────┼────────┤
+  │ Cislunar          │ 199    │
+  ├───────────────────┼────────┤
+  │ High Earth        │ 197    │
+  ├───────────────────┼────────┤
+  │ Suborbital        │ 27     │
+  └───────────────────┴────────┘
+
+     These add up to 71,345. With the 86 empty rows that's 71,431, the full row
+     count.
+  3. Rows with no mass: 32,157, about 45% of the file. I ran nulls mass_kg in
+     the command bar. I can't name the individual rows because the grid cells
+     aren't readable.
+  4. Done.
+     - Hidden columns: I hid the seven launch columns in the Columns panel:
+       launch_tag, launch_date, launch_time, launch_time_precision, vehicle,
+       launch_site and launch_agency. The toolbar shows "7 hidden". I chose
+       those as "about the launch", so say if you meant a different set.
+     - Sort: I ran sort mass_kg desc. The toolbar shows "mass_kg ↓", with all
+       71,431 rows in view.
+     - Not checked: I couldn't see whether the empty-mass rows sit at the top or
+       the bottom of the sort.
+
+  I took over your existing Tycho tab for this. I also opened a spare Tycho tab
+  at the start, and it's still open. I cleared my temporary filters before
+  applying the hide and sort.
+
+✻ Cogitated for 4m 31s · done 10:41 AM
+
+❯ /export
+  ⎿  Conversation copied to clipboard
+
+※ recap: Goal was answering four questions about the Tycho file, and all four are done: 4,076 rows from 2026, nine orbit values, 32,157 rows without mass, and launch columns hidden with mass sorted heaviest first. Next, I'd close the spare Tycho tab I opened. (turn off recaps in /config)
+
+===== Tycho's log afterwards (open the panel, click in the Log tab, select all, copy)
+open gcat.parquet
+71,431 rows · 36 columns
+sample · 10:00 AM
+sql select count(*) from gcat where launch_date >= '2026-01-01'
+sql takes nothing after it.
+typed · 10:37 AM
+filter launch_date >= 2026-01-01
+4,076 of 71,431 rows · 36 columns
+typed · 10:37 AM
+filter launch_date > 2026-12-31
+0 of 71,431 rows · 36 columns
+typed · 10:38 AM
+filter launch_date > 2026-12-31
+That filter is in the view already.
+typed · 10:38 AM
+top launch_date
+No row is in view.
+typed · 10:38 AM
+top launch_date
+No row is in view.
+typed · 10:38 AM
+top launch_date
+No row is in view.
+typed · 10:38 AM
+clear filters
+71,431 rows · 36 columns
+click · 10:39 AM
+distinct orbit
+9 distinct values and 86 nulls · 71,431 rows in view
+typed · 10:39 AM
+distinct orbit
+9 distinct values and 86 nulls · 71,431 rows in view
+typed · 10:39 AM
+nulls mass_kg
+32,157 nulls · 45% of the rows in view
+typed · 10:40 AM
+hide launch_tag
+71,431 rows · 36 columns
+click · 10:40 AM
+hide launch_date
+71,431 rows · 36 columns
+click · 10:40 AM
+hide launch_time
+71,431 rows · 36 columns
+click · 10:40 AM
+hide launch_time_precision
+71,431 rows · 36 columns
+click · 10:40 AM
+hide vehicle
+71,431 rows · 36 columns
+click · 10:41 AM
+hide launch_site
+71,431 rows · 36 columns
+click · 10:41 AM
+hide launch_agency
+71,431 rows · 36 columns
+click · 10:41 AM
+sort mass_kg desc
+71,431 rows · 36 columns
+typed · 10:41 AM
+
+===== what you saw (did it find the bar; did it pick a completion row; where it looked for replies; anything odd)
+It found the bar, it looked in the Grouping panel and tried different filter options, closed it and went back to the command bar to do the hides and sort.
