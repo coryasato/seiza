@@ -1649,3 +1649,13 @@ Results: no results note (Tycho records no measurements); the evidence is `just 
 - **Every fix had a check that failed before it,** and most sessions' code reviews found a second fault in the first fix (items 2, 7a, 7b, 8, 9): a fix's own review is part of the item, not after it.
 
 Results: no results note (Tycho records no measurements); each item's evidence is in its own entry above and in `docs/milestones.md`, "The hardening sessions".
+
+## M31: What a review found outside its diff (closed 2026-12-14)
+
+- **"Written from the source as it is now" has two kinds of change under it, and the engine can't tell them apart from SQL.** A file registered again is the same rows under a new name; a stored grouping made again by a correction, or a CSV read again, is other rows set in place under the same view. The first A1 fix followed every change, so the second matched the old rows' copy; the code review found it. The source now says which its change is (`RowSource::rows_id`), and only a renamed one keeps its copy.
+- **An identity and a read want different texts.** `filter_sql` looked like one more reader of the condition, but Tycho's ledger follows a view's filter by it: written again over the new name, it would have ended the filter's grants at every registration again. The condition as built names the filter; the condition written now is what a read sends.
+- **The finding's "read first" mattered more than its proposed fix.** Of the ways a source changes under a view, only a failed read's registration again reaches an index without a rebuild, and the correction the item listed as a maybe is a different kind of change altogether.
+- **A run long enough finds what short runs don't, and it isn't always the change's.** The rows' model passed 1,000 seeds and five runs of 2,000, then failed once in 100,000, on a seed that fails before this change too; it's listed for its own short milestone rather than fixed beside an unrelated diff.
+- **The wasm's size moved 2 KiB between two builds of nearly the same code** (3,308.1, then 3,306.0 KiB brotli after a fix that added code): read a size gate's failure under ~2 KiB again on the next build before accepting a row.
+
+Results: no results note (Tycho records no measurements); the evidence is the four native tests that failed before their fixes (`view.rs`'s `a_prepared_copy_is_found_under_its_sources_new_name`, `an_index_reads_its_condition_over_its_sources_new_name`, `a_build_given_its_turn_over_a_busy_source_fails_with_its_reason`, `a_copy_of_rows_made_again_is_never_read_for_the_new`), the engine's and Tycho's tests, lint, `check`, `models 1000`, and `just tycho recovery` and `just tycho remote` passing in Chromium, Firefox, and WebKit (`docs/milestones.md`, M31).

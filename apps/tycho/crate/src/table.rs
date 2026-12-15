@@ -321,6 +321,19 @@ impl RowSource for Source {
         }
     }
 
+    /// A Parquet file's rows stay its rows under a new name (`set_name`:
+    /// a failed read's registration again, the recovery's of a file that
+    /// didn't change), so a sort's copy of them is read on. A CSV read
+    /// again or a table made again are other rows: their SQL, which names
+    /// their new tables.
+    fn rows_id(&self) -> String {
+        match self {
+            Self::Parquet(parquet) => format!("parquet {} rows", parquet.rows),
+            Self::Csv(chunks) => chunks.numbered_sql(None),
+            Self::Stored(stored) => stored.numbered_sql(None),
+        }
+    }
+
     /// A remote file's filtered slice is read by its rows: one range
     /// between its first and last row fetches every row group between
     /// (`docs/DECISIONS.md`, "Scope", 2026-12-11, "A filtered view's page
