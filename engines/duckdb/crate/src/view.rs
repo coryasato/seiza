@@ -272,6 +272,10 @@ pub struct Filtered {
     /// so one that names the source (a file registered again since)
     /// reads it under its name now ([`Filtered::where_now`]).
     condition: Condition,
+    /// What the source's rows were as it was built ([`RowSource::rows_id`]):
+    /// its row numbers are theirs, so it's read only while the source's
+    /// are the same ([`ViewRows::holds_its_rows`]).
+    rows_id: String,
     table: String,
     rows: u64,
 }
@@ -513,8 +517,8 @@ struct SortCopy<R: Runner> {
     /// nothing of it is ever sent again.
     forgotten: Rc<Cell<bool>>,
     /// Each view that asked to read it, what it holds over that view's
-    /// source as it is now: the first still reading writes its `CREATE` at
-    /// its turn, and is what [`Copies`] finds it by.
+    /// source as it is now: the first still reading that can write it
+    /// writes its `CREATE` at its turn, and [`Copies`] finds it by any.
     #[cfg_attr(
         not(feature = "sort"),
         expect(dead_code, reason = "only a sort builds a copy")
@@ -523,11 +527,8 @@ struct SortCopy<R: Runner> {
 }
 
 /// What a copy fails with, and isn't found by, once its reader's source
-/// holds other rows than it was asked over ([`RowSource::rows_id`]).
-#[cfg_attr(
-    not(feature = "sort"),
-    expect(dead_code, reason = "only a sort builds a copy")
-)]
+/// holds other rows than it was asked over, and what a read of an index or
+/// a copy built over other rows fails with ([`RowSource::rows_id`]).
 const OTHER_ROWS: &str = "Its rows were made again";
 
 /// What a copy forgotten before it was built fails with.
@@ -596,17 +597,22 @@ impl<R: Runner> Default for Copies<R> {
 )]
 impl<R: Runner> Copies<R> {
     /// The copy of `key`'s rows still read by a view and not failed: what
-    /// each holds is written from its first reader's source as it is now
-    /// ([`SortCopy::readers`]), so a copy asked before its source was
-    /// registered again is found under the new name.
+    /// it holds is written from each reader's source as it is now
+    /// ([`SortCopy::readers`]), and it's found if any reader's answers
+    /// `key`. So a copy asked before its source was registered again is
+    /// found under the new name, and one whose first reader's rows were
+    /// made again since is still found by the rows the others read.
     fn find(&self, key: &str) -> Option<Rc<SortCopy<R>>> {
         let copies: Vec<_> = self.0.borrow().iter().filter_map(Weak::upgrade).collect();
         copies
             .into_iter()
             .filter(|copy| !copy.gate.is_failed())
             .find(|copy| {
-                let reader = copy.readers.borrow().iter().find_map(Weak::upgrade);
-                reader.is_some_and(|holds| holds().is_ok_and(|held| held == key))
+                copy.readers
+                    .borrow()
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .any(|holds| holds().is_ok_and(|held| held == key))
             })
     }
 
@@ -637,6 +643,10 @@ impl<R: Runner> Copies<R> {
 /// so the struct isn't dead code (its methods are).
 struct Ordered<R: Runner> {
     copy: Rc<SortCopy<R>>,
+    /// What this view's source's rows were as it asked for the copy
+    /// ([`RowSource::rows_id`]): the copy is read only while they're the
+    /// same ([`ViewRows::holds_its_rows`]), whoever it was built for.
+    rows_id: String,
     /// Cleared once another order replaces it in this view: nothing is
     /// told of how its copy came out.
     current: Rc<Cell<bool>>,
@@ -652,6 +662,11 @@ struct Ordered<R: Runner> {
 /// turn writes from a view still reading it, never from one closed since
 /// (whose source no host changes any more).
 type Reading = Rc<dyn Fn() -> Result<String, String>>;
+
+/// Whether a view's source still holds the rows it asked a copy over, or
+/// [`OTHER_ROWS`] ([`ViewRows::rows_held`]).
+#[cfg(feature = "sort")]
+type Held = Rc<dyn Fn() -> Result<(), String>>;
 
 /// The views a copy is read by, each held weakly ([`Reading`]).
 type Readers = Rc<RefCell<Vec<Weak<dyn Fn() -> Result<String, String>>>>>;
@@ -917,7 +932,11 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
                 if let Some(busy) = source.busy() {
                     return Err(busy);
                 }
-                Ok((source.numbered_sql(None), where_of(&source)?))
+                Ok((
+                    source.numbered_sql(None),
+                    where_of(&source)?,
+                    source.rows_id(),
+                ))
             }),
             condition,
             table: self.table_name(),
@@ -991,18 +1010,13 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
     /// bounds, or for its rows' numbers where the source reads by rows
     /// ([`RangeRows::Filtered`], [`RowSource::reads_by_rows`]). Its columns are the source's row
     /// number as [`ROW`], then the table's; its rows in no order.
-    /// `None` while its sort's copy isn't built: building, or failed
-    /// until the sort is cleared (a host that gives the view only a built
-    /// copy never meets either).
-    pub fn range_rows(&self, rows: Range<u64>) -> Option<RangeRows> {
-        if self
-            .order
-            .as_ref()
-            .is_some_and(|order| !order.copy.gate.is_built())
-        {
-            return None;
-        }
-        Some(match self.kind() {
+    /// Refused while its sort's copy isn't built ([`Unreadable::Sorting`]:
+    /// building, or failed until the sort is cleared; a host that gives the
+    /// view only a built copy never meets either), and once what it reads
+    /// was built over other rows ([`Unreadable::OtherRows`]).
+    pub fn range_rows(&self, rows: Range<u64>) -> Result<RangeRows, Unreadable> {
+        self.readable()?;
+        Ok(match self.kind() {
             Kind::Source => RangeRows::Ready(self.query.numbered_sql(Some(rows))),
             Kind::Copy(table) => RangeRows::table(&table, rows),
             Kind::Index(table) => {
@@ -1034,18 +1048,11 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
     /// the source's row number as [`ROW`], then the table's. Written with
     /// no `ORDER BY`, which would hold every row to sort them: DuckDB keeps
     /// a scan's order while `preserve_insertion_order` is on, its default.
-    /// `None` while its sort's copy isn't built, as
-    /// [`ViewRows::range_rows`].
-    pub fn whole_sql(&self) -> Option<String> {
-        if self
-            .order
-            .as_ref()
-            .is_some_and(|order| !order.copy.gate.is_built())
-        {
-            return None;
-        }
+    /// Refused as [`ViewRows::range_rows`] is.
+    pub fn whole_sql(&self) -> Result<String, Unreadable> {
+        self.readable()?;
         let numbered = || self.query.numbered_sql(None);
-        Some(match (self.kind(), &self.filter) {
+        Ok(match (self.kind(), &self.filter) {
             (Kind::Copy(table), _) => format!("SELECT * FROM {table}"),
             (Kind::Index(_), Some(filter)) => kept_sql(&numbered(), &filter.where_now()),
             _ => numbered(),
@@ -1053,6 +1060,9 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
     }
 
     fn read_with(&self, rows: Range<u64>, request: Rc<Request<R::Id>>) -> PageLoad<QueryResult> {
+        if let Err(other) = self.holds_its_rows() {
+            return Box::pin(async move { Err(other_rows(other)) });
+        }
         let kind = self.kind();
         let gate = self.order.as_ref().map(|order| order.copy.gate.clone());
         let reader = Reader {
@@ -1100,6 +1110,38 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
         }
     }
 
+    /// Whether what the view reads its rows from (its sort's copy, else
+    /// its filter's index, as [`ViewRows::kind`] picks) was built over the
+    /// rows its source holds now: an index's row numbers and a copy's rows
+    /// are those it was built over, so neither is read beside other rows
+    /// (a table made again under the view). A source read under another
+    /// name holds the same rows ([`RowSource::rows_id`]).
+    fn holds_its_rows(&self) -> Result<(), Unreadable> {
+        let built_over = match (&self.order, &self.filter) {
+            (Some(order), _) => &order.rows_id,
+            (None, Some(filter)) => &filter.rows_id,
+            (None, None) => return Ok(()),
+        };
+        if *built_over == self.query.rows_id() {
+            Ok(())
+        } else {
+            Err(Unreadable::OtherRows)
+        }
+    }
+
+    /// Whether the view's rows can be read as one relation now: its sort's
+    /// copy built, and built over the source's rows as they are.
+    fn readable(&self) -> Result<(), Unreadable> {
+        if self
+            .order
+            .as_ref()
+            .is_some_and(|order| !order.copy.gate.is_built())
+        {
+            return Err(Unreadable::Sorting);
+        }
+        self.holds_its_rows()
+    }
+
     fn request(&mut self) -> (ViewRequest, Rc<Request<R::Id>>) {
         let id = self.next_request;
         self.next_request += 1;
@@ -1120,15 +1162,33 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
         }
     }
 
-    /// Tells the view's listener how `gate`'s copy of `rows` rows comes
-    /// out, unless another order replaces it here first.
+    /// Whether this view's source still holds the rows `rows_id` names
+    /// ([`RowSource::rows_id`]), read when it's asked: a copy built for
+    /// the other views reading it isn't this view's once its rows were
+    /// made again ([`OTHER_ROWS`]).
     #[cfg(feature = "sort")]
-    fn tell_order(&self, gate: Gate, rows: u64, current: Rc<Cell<bool>>, cx: &mut App) {
+    fn rows_held(&self, rows_id: String) -> Held {
+        let live = self.live.clone();
+        Rc::new(move || {
+            if live.borrow().rows_id() == rows_id {
+                Ok(())
+            } else {
+                Err(OTHER_ROWS.to_owned())
+            }
+        })
+    }
+
+    /// Tells the view's listener how `gate`'s copy of `rows` rows comes
+    /// out for this view, unless another order replaces it here first:
+    /// failed, though it's built, once `held` says the view's rows were
+    /// made again since it asked.
+    #[cfg(feature = "sort")]
+    fn tell_order(&self, gate: Gate, rows: u64, current: Rc<Cell<bool>>, held: Held, cx: &mut App) {
         let Some(listener) = self.listener.clone() else {
             return;
         };
         cx.spawn(async move |cx| {
-            let built = gate.wait().await;
+            let built = gate.wait().await.and_then(|()| held());
             if !current.get() {
                 return;
             }
@@ -1144,48 +1204,67 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
     /// The SQL counting the cells whose text contains `term` (as `find`'s
     /// match rule: `lower(CAST(… AS VARCHAR))` against `lower(term)`) in
     /// the view's rows and columns `columns` (by index): its answer's
-    /// `matches`.
-    pub fn find_count_sql(&self, term: &str, columns: &[usize]) -> Option<String> {
+    /// `matches`. `None` where nothing can be counted (no column asked, or
+    /// one the view keeps a name of for itself, which find refuses too);
+    /// refused once what the view reads was built over other rows
+    /// ([`Unreadable::OtherRows`]).
+    pub fn find_count_sql(
+        &self,
+        term: &str,
+        columns: &[usize],
+    ) -> Result<Option<String>, Unreadable> {
+        self.holds_its_rows()?;
         // A count would fail as find does (`reserved_column`).
         if reserved_column(&self.columns).is_some() {
-            return None;
+            return Ok(None);
         }
-        let sum = match_sum(&self.columns, term, columns)?;
-        Some(format!(
+        let Some(sum) = match_sum(&self.columns, term, columns) else {
+            return Ok(None);
+        };
+        Ok(Some(format!(
             "SELECT coalesce(sum({sum}), 0)::BIGINT AS matches FROM ({})",
             self.view_sql()
-        ))
+        )))
     }
 
     /// The SQL counting the matching cells up to `cell` (row `row`, its
     /// column `column`) in the order a find steps: every matching cell in
     /// the rows before it, then those of its row in `columns` up to its
     /// own. Its answer's `matches` is the cell's place among them, from 1.
+    /// `None` and refused as [`ViewRows::find_count_sql`] is, and `None`
+    /// where `column` isn't among `columns`.
     pub fn find_place_sql(
         &self,
         term: &str,
         columns: &[usize],
         row: u64,
         column: usize,
-    ) -> Option<String> {
-        let place = columns.iter().position(|&index| index == column)?;
+    ) -> Result<Option<String>, Unreadable> {
+        self.holds_its_rows()?;
+        let Some(place) = columns.iter().position(|&index| index == column) else {
+            return Ok(None);
+        };
         // A count would fail as find does (`reserved_column`).
         if reserved_column(&self.columns).is_some() {
-            return None;
+            return Ok(None);
         }
-        let before = match_sum(&self.columns, term, columns)?;
-        let within = match_sum(&self.columns, term, &columns[..=place])?;
+        let (Some(before), Some(within)) = (
+            match_sum(&self.columns, term, columns),
+            match_sum(&self.columns, term, &columns[..=place]),
+        ) else {
+            return Ok(None);
+        };
         let at = match self.kind() {
             Kind::Source | Kind::Copy(_) => format!("{row}"),
             // The filter keeps the source's order: the cell's row number.
             Kind::Index(table) => format!("(SELECT {ROW} FROM {table} WHERE rowid = {row})"),
         };
-        Some(format!(
+        Ok(Some(format!(
             "SELECT (coalesce(sum(CASE WHEN {AT} < {at} THEN {before} ELSE 0 END), 0) \
              + coalesce(sum(CASE WHEN {AT} = {at} THEN {within} ELSE 0 END), 0))::BIGINT AS matches \
              FROM ({}) WHERE {AT} <= {at}",
             self.view_sql()
-        ))
+        )))
     }
 
     /// Every row in view with its place in the order as [`AT`] (for a
@@ -1207,6 +1286,30 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
                 format!("SELECT {ROW} AS {AT}, * FROM ({rows})")
             }
         }
+    }
+}
+
+/// Why a view's rows can't be read as one relation now
+/// ([`ViewRows::range_rows`], [`ViewRows::whole_sql`], find's count and
+/// place).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreadable {
+    /// Its sort's copy isn't built: still building, or failed until the
+    /// sort is cleared.
+    Sorting,
+    /// What it reads its rows from (its sort's copy, else its filter's
+    /// index) was built over other rows than its source holds now
+    /// ([`RowSource::rows_id`]): a host that makes a source's rows again
+    /// under a view sets its filter and sort again over them.
+    OtherRows,
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Sorting => "Its sort's copy isn't built",
+            Self::OtherRows => OTHER_ROWS,
+        })
     }
 }
 
@@ -1458,8 +1561,9 @@ pub struct FilterJob<R: Runner> {
     ending: Option<Ending>,
 }
 
-/// A filter job's source rows and condition, written when it's sent.
-type Written = Rc<dyn Fn() -> Result<(String, String), String>>;
+/// A filter job's source rows, its condition, and what its rows are
+/// ([`RowSource::rows_id`]), written when it's sent.
+type Written = Rc<dyn Fn() -> Result<(String, String, String), String>>;
 
 /// The SQL that writes index `table` of `numbered`'s rows `where_sql`
 /// keeps: their row numbers, in the source's order.
@@ -1499,7 +1603,7 @@ impl<R: Runner> FilterJob<R> {
     /// The SQL that writes the index, from the source as it is now: the
     /// row numbers the filter keeps, in the source's order.
     pub fn create_sql(&self) -> Result<String, String> {
-        let (numbered, where_sql) = (self.written)()?;
+        let (numbered, where_sql, _) = (self.written)()?;
         Ok(index_sql(&self.table, &numbered, &where_sql))
     }
 
@@ -1572,7 +1676,7 @@ impl<R: Runner> FilterJob<R> {
             return Err(full(memory));
         }
         // Written now, at its turn: the source as it is when it's sent.
-        let (numbered, where_sql) = (self.written)()?;
+        let (numbered, where_sql, rows_id) = (self.written)()?;
         let create = index_sql(&self.table, &numbered, &where_sql);
         let (id, created) = if self.background {
             self.runner.query_background(&create)
@@ -1604,6 +1708,7 @@ impl<R: Runner> FilterJob<R> {
         Ok(Some(Filtered {
             where_sql,
             condition: self.condition,
+            rows_id,
             table: self.table,
             rows,
         }))
@@ -1747,6 +1852,15 @@ impl<R: Runner> Reader<R> {
     }
 }
 
+/// A read refused before it's sent: what the view reads was built over
+/// other rows ([`ViewRows::holds_its_rows`]).
+fn other_rows(why: Unreadable) -> PageError {
+    PageError::Failed {
+        message: why.to_string(),
+        read_failure: false,
+    }
+}
+
 fn page_error(error: EngineError) -> PageError {
     match error {
         EngineError::Cancelled => PageError::Cancelled,
@@ -1837,15 +1951,18 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
             return Err(SortRefused::new("One column at a time"));
         };
         let filter = self.filter.clone();
+        let rows_id = self.query.rows_id();
+        let held = self.rows_held(rows_id.clone());
         let (copy, reading) = self.copy_for(*key, filter.as_ref(), cx)?;
         let current = Rc::new(Cell::new(true));
         let (gate, rows) = (copy.gate.clone(), copy.rows);
         self.set_order(Some(Ordered {
             copy,
+            rows_id,
             current: current.clone(),
             _reading: reading,
         }));
-        self.tell_order(gate, rows, current, cx);
+        self.tell_order(gate, rows, current, held, cx);
         Ok(())
     }
 
@@ -1857,7 +1974,9 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
     ) -> Option<(ViewRequest, seiza_tall_table::FindLoad)> {
         let flags = match_flags(&self.columns, query.term(), &query.columns)?;
         let (id, request) = self.request();
-        if let Some(message) = reserved_column(&self.columns) {
+        let refused = reserved_column(&self.columns)
+            .or_else(|| self.holds_its_rows().err().map(|other| other.to_string()));
+        if let Some(message) = refused {
             let requests = self.requests.clone();
             return Some((
                 id,
@@ -1930,6 +2049,12 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         if let Some(busy) = self.query.busy() {
             return Err(SortRefused::new(busy));
         }
+        // The filter's index of other rows than the source's now: its
+        // rows aren't these. After `busy`, whose words say why while a
+        // source's rows are being made.
+        if filter.is_some_and(|filter| filter.rows_id != self.query.rows_id()) {
+            return Err(SortRefused::new(OTHER_ROWS));
+        }
         if let Some(reserved) = reserved_column(&self.columns) {
             return Err(SortRefused::new(reserved));
         }
@@ -1986,16 +2111,24 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             return Ok((copy, reading));
         }
         let table = self.table_name();
-        // Written at its turn, from a view still reading it, its source as
-        // it is then: one registered again meanwhile is read under its new
-        // name.
+        // Written at its turn, from the first view still reading it whose
+        // source can write it then (its rows as asked, not busy): one
+        // registered again meanwhile is read under its new name. With none,
+        // it fails with the first reader's reason.
         let readers = Rc::new(RefCell::new(vec![Rc::downgrade(&reading)]));
         let create = {
             let (table, readers) = (table.clone(), readers.clone());
             move || -> Result<String, String> {
-                let reading = readers.borrow().iter().find_map(Weak::upgrade);
-                let rows_sql = reading.ok_or_else(|| "No view reads it".to_owned())?()?;
-                Ok(format!("CREATE TABLE {table} AS {rows_sql}"))
+                let mut why = None;
+                for reading in readers.borrow().iter().filter_map(Weak::upgrade) {
+                    match reading() {
+                        Ok(rows_sql) => return Ok(format!("CREATE TABLE {table} AS {rows_sql}")),
+                        Err(refused) => {
+                            why.get_or_insert(refused);
+                        }
+                    }
+                }
+                Err(why.unwrap_or_else(|| "No view reads it".to_owned()))
             }
         };
         let turn = Turn::new();
@@ -2134,10 +2267,12 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         filter: Option<&Filtered>,
         cx: &mut App,
     ) -> Result<PreparedSort<R>, seiza_tall_table::SortRefused> {
+        let held = self.rows_held(self.query.rows_id());
         let (copy, reading) = self.copy_for(key, filter, cx)?;
         Ok(PreparedSort {
             key,
             copy,
+            held,
             _reading: reading,
         })
     }
@@ -2161,6 +2296,10 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
 pub struct PreparedSort<R: Runner> {
     key: seiza_tall_table::Sort,
     copy: Rc<SortCopy<R>>,
+    /// Whether the asking view's source still holds the rows it was
+    /// prepared over: a copy built for another view reading it isn't ready
+    /// for this one once they were made again.
+    held: Held,
     /// The asking view's source, which the copy may write its rows from
     /// ([`Reading`]).
     _reading: Reading,
@@ -2177,15 +2316,17 @@ impl<R: Runner> PreparedSort<R> {
         &self.copy.table
     }
 
-    /// Whether it's built (not still waiting, building, or failed).
+    /// Whether it's built (not still waiting, building, or failed) over
+    /// the rows its view holds now.
     pub fn is_built(&self) -> bool {
-        self.copy.gate.is_built()
+        self.copy.gate.is_built() && (self.held)().is_ok()
     }
 
-    /// Answers once it's built, or with why it couldn't be.
+    /// Answers once it's built, or with why it couldn't be: failed, though
+    /// built, if its view's rows were made again since it was asked.
     pub fn ready(&self) -> impl std::future::Future<Output = Result<(), String>> + 'static {
-        let gate = self.copy.gate.clone();
-        async move { gate.wait().await }
+        let (gate, held) = (self.copy.gate.clone(), self.held.clone());
+        async move { gate.wait().await.and_then(|()| held()) }
     }
 }
 
@@ -2627,8 +2768,8 @@ mod tests {
             let query = FindQuery::new("x", vec![0], None, None, false);
             let found = cx.update(|cx| view.find(&query, cx)).unwrap().1;
             assert!(matches!(block_on(found), Err(PageError::Failed { .. })));
-            assert!(view.find_count_sql("x", &[0]).is_none());
-            assert!(view.find_place_sql("x", &[0], 1, 0).is_none());
+            assert!(view.find_count_sql("x", &[0]).unwrap().is_none());
+            assert!(view.find_place_sql("x", &[0], 1, 0).unwrap().is_none());
             assert!(fake.sent().is_empty(), "{name}: {:?}", fake.sent());
         }
     }
@@ -2760,8 +2901,8 @@ mod tests {
         use super::RangeRows;
         use seiza_tall_table::{Sort, SortDirection};
 
-        let ready = |range: Option<RangeRows>| match range {
-            Some(RangeRows::Ready(sql)) => sql,
+        let ready = |range: Result<RangeRows, super::Unreadable>| match range {
+            Ok(RangeRows::Ready(sql)) => sql,
             _ => panic!("not a relation to read at once"),
         };
         let fake = Fake::default();
@@ -2769,14 +2910,14 @@ mod tests {
         // No filter: the source's rows by number.
         assert_eq!(ready(view.range_rows(10..20)), "NUMBERED 10..20");
         // The whole view: the source in its order.
-        assert_eq!(view.whole_sql().as_deref(), Some("NUMBERED"));
+        assert_eq!(view.whole_sql().as_deref(), Ok("NUMBERED"));
         // A filter's: its slice's bounds, then the rows its `CASE` keeps
         // between them, no join.
         let filtered = filtered(&fake, &view, 40);
         view.set_filter(Some(filtered));
         // The whole view: every row the `CASE` keeps, no join, no order.
-        assert_eq!(view.whole_sql().as_deref(), Some(KEPT));
-        let Some(RangeRows::Filtered(range)) = view.range_rows(10..20) else {
+        assert_eq!(view.whole_sql().as_deref(), Ok(KEPT));
+        let Ok(RangeRows::Filtered(range)) = view.range_rows(10..20) else {
             panic!("a filter's range reads its bounds first");
         };
         assert_eq!(
@@ -2811,18 +2952,21 @@ mod tests {
         cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Descending)], cx))
             .unwrap();
         cx.run_until_parked();
-        assert!(view.range_rows(0..5).is_none());
-        assert!(view.whole_sql().is_none());
+        assert!(matches!(
+            view.range_rows(0..5),
+            Err(super::Unreadable::Sorting)
+        ));
+        assert_eq!(view.whole_sql(), Err(super::Unreadable::Sorting));
         fake.release("CREATE TABLE", count(40));
         cx.run_until_parked();
         assert_eq!(
             ready(view.range_rows(0..5)),
             "SELECT * FROM view.v1 WHERE rowid >= 0 AND rowid < 5"
         );
-        assert_eq!(view.whole_sql().as_deref(), Some("SELECT * FROM view.v1"));
+        assert_eq!(view.whole_sql().as_deref(), Ok("SELECT * FROM view.v1"));
         // Each read gives the same SQL as the forms built apart.
         assert_eq!(
-            ready(Some(RangeRows::table("view.v1", 0..5))),
+            ready(Ok(RangeRows::table("view.v1", 0..5))),
             ready(view.range_rows(0..5))
         );
         // A copy that failed: nothing, until the sort is cleared.
@@ -2833,7 +2977,10 @@ mod tests {
         fake.release("CREATE TABLE", count(39));
         cx.run_until_parked();
         assert!(!view.sorting());
-        assert!(view.range_rows(0..5).is_none());
+        assert!(matches!(
+            view.range_rows(0..5),
+            Err(super::Unreadable::Sorting)
+        ));
     }
 
     /// A source that reads by rows: a filter's page asks its slice's row
@@ -2887,7 +3034,7 @@ mod tests {
         block_on(page).unwrap();
         assert!(fake.sent().last().unwrap().contains("(LISTED )"));
         // A range: its rows' numbers, then those rows, no join, no `CASE`.
-        let Some(RangeRows::Filtered(range)) = view.range_rows(10..20) else {
+        let Ok(RangeRows::Filtered(range)) = view.range_rows(10..20) else {
             panic!("a filter's range reads its slice first");
         };
         assert_eq!(
@@ -2896,7 +3043,7 @@ mod tests {
         );
         assert_eq!(range.rows_sql(&numbers()), "LISTED 17,40,93");
         // Past the list's most, by the slice's bounds, as on any source.
-        let Some(RangeRows::Filtered(range)) = view.range_rows(0..LISTED_MOST + 1) else {
+        let Ok(RangeRows::Filtered(range)) = view.range_rows(0..LISTED_MOST + 1) else {
             panic!("a filter's range reads its slice first");
         };
         assert!(range.slice_sql().starts_with("SELECT min("));
@@ -3869,7 +4016,7 @@ mod tests {
             super::RangeRows::Ready(sql) => panic!("not a filter's range: {sql}"),
         }
         // Find's count.
-        fresh(&view.find_count_sql("x", &[0]).unwrap());
+        fresh(&view.find_count_sql("x", &[0]).unwrap().unwrap());
         // A sort's copy of the filter's rows.
         fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
         fake.answer("CREATE TABLE", count(40));
@@ -3884,6 +4031,140 @@ mod tests {
             .unwrap();
         fresh(&create);
         assert_eq!(view.filter_sql(), Some("EXISTS (SELECT 1 FROM (NUMBERED))"));
+    }
+
+    /// A filtered view whose source's rows are made again in place with
+    /// its filter still set (a host's table made again under it): its
+    /// index's row numbers are the old rows', so nothing reads it beside
+    /// the new ones. A page, find, an export, a range, find's count and
+    /// place, and a sort's copy of the filter's rows each refuse, sending
+    /// nothing.
+    #[gpui_kit::test]
+    fn an_index_over_rows_made_again_is_never_read_beside_the_new(cx: &mut TestAppContext) {
+        use seiza_tall_table::{FindQuery, Sort, SortDirection};
+
+        let fake = Fake::default();
+        let mut view = view(&fake);
+        let built = filtered(&fake, &view, 40);
+        view.set_filter(Some(built));
+        view.query_mut().made = 1;
+        let before = fake.sent().len();
+        let page = cx.update(|cx| view.load_page(0..10, cx).1);
+        assert!(
+            matches!(block_on(page), Err(PageError::Failed { message, .. }) if message == super::OTHER_ROWS)
+        );
+        let query = FindQuery::new("x", vec![0], None, None, false);
+        let found = cx.update(|cx| view.find(&query, cx)).unwrap().1;
+        assert!(
+            matches!(block_on(found), Err(PageError::Failed { message, .. }) if message == super::OTHER_ROWS)
+        );
+        assert_eq!(
+            view.whole_sql(),
+            Err(super::Unreadable::OtherRows),
+            "an export's"
+        );
+        assert!(
+            matches!(view.range_rows(0..10), Err(super::Unreadable::OtherRows)),
+            "a range's"
+        );
+        assert_eq!(
+            view.find_count_sql("x", &[0]),
+            Err(super::Unreadable::OtherRows),
+            "find's count"
+        );
+        assert_eq!(
+            view.find_place_sql("x", &[0], 1, 0),
+            Err(super::Unreadable::OtherRows),
+            "find's place"
+        );
+        let sorted = cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Ascending)], cx));
+        assert_eq!(
+            sorted.err().map(|refused| refused.message),
+            Some(super::OTHER_ROWS.to_owned())
+        );
+        assert_eq!(fake.sent().len(), before, "{:?}", &fake.sent()[before..]);
+    }
+
+    /// Two views reading one copy that waits for its turn, the first's
+    /// rows made again meanwhile: the copy is still found through the
+    /// second (a third view sorted the same reads it, asking nothing) and
+    /// built from the second's source, one `CREATE` in all. The first
+    /// never reads it, its rows other rows now: it hears its sort failed,
+    /// never ready, and so does a sort prepared off the table over rows
+    /// made again.
+    #[gpui_kit::test]
+    fn a_shared_copy_is_found_and_built_through_any_reader_over_its_rows(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        let copies = super::Copies::default();
+        let asked = Rc::new(RefCell::new(Vec::<super::SortAsked>::new()));
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let mut views: Vec<ViewRows<Source, Fake>> = (0..4)
+            .map(|n| {
+                let mut view = view(&fake);
+                view.settings.prefix = format!("w{n}_");
+                view.share_copies(copies.clone());
+                let asking = asked.clone();
+                view.on_turn(move |sort, _: &mut App| asking.borrow_mut().push(sort));
+                let hearing = heard.clone();
+                view.on_order(move |event, _: &mut App| {
+                    hearing.borrow_mut().push((n, event.clone()));
+                });
+                view
+            })
+            .collect();
+        let by_mass = [Sort::new(1, SortDirection::Descending)];
+        for view in &mut views[..2] {
+            cx.update(|cx| view.sort(&by_mass, cx)).unwrap();
+        }
+        let prepared = cx
+            .update(|cx| views[3].prepare_sort(by_mass[0], cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(asked.borrow().len(), 1, "one copy, asked once");
+        views[0].query_mut().made = 1;
+        views[3].query_mut().made = 1;
+        cx.update(|cx| views[2].sort(&by_mass, cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(asked.borrow().len(), 1, "found through the second reader");
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        fake.answer("CREATE TABLE", count(100));
+        asked.borrow()[0].turn.give();
+        cx.run_until_parked();
+        let creates: Vec<String> = fake
+            .sent()
+            .into_iter()
+            .filter(|sql| sql.starts_with("CREATE TABLE"))
+            .collect();
+        assert_eq!(creates.len(), 1, "{creates:?}");
+        let built = views[1].built().copy.map(str::to_owned);
+        assert!(built.is_some(), "built for the second");
+        assert_eq!(views[2].built().copy, built.as_deref());
+        let page = cx.update(|cx| views[0].load_page(0..10, cx).1);
+        assert!(
+            matches!(block_on(page), Err(PageError::Failed { message, .. }) if message == super::OTHER_ROWS)
+        );
+        let mut heard = heard.borrow().clone();
+        heard.sort_by_key(|(n, _)| *n);
+        assert_eq!(
+            heard,
+            [
+                (
+                    0,
+                    super::OrderEvent::Failed {
+                        message: super::OTHER_ROWS.into()
+                    }
+                ),
+                (1, super::OrderEvent::Ready { rows: 100 }),
+                (2, super::OrderEvent::Ready { rows: 100 }),
+            ]
+        );
+        assert!(!prepared.is_built(), "prepared over rows made again");
+        assert_eq!(
+            block_on(prepared.ready()),
+            Err(super::OTHER_ROWS.to_owned())
+        );
     }
 
     /// A filter's job and a sort's copy each waiting for their turn, the
@@ -4040,28 +4321,28 @@ mod tests {
         block_on(cx.update(|cx| view.find(&quoted, cx)).unwrap().1).unwrap();
         assert!(fake.sent().last().unwrap().contains("lower('it''s')"));
         // The count and the place's SQL.
-        let count = view.find_count_sql("Ce", &[1, 0]).unwrap();
+        let count = view.find_count_sql("Ce", &[1, 0]).unwrap().unwrap();
         assert!(
             count.starts_with("SELECT coalesce(sum((coalesce(contains(lower(CAST(\"mass\""),
             "{count}"
         );
-        let place = view.find_place_sql("Ce", &[1, 0], 7, 0).unwrap();
+        let place = view.find_place_sql("Ce", &[1, 0], 7, 0).unwrap().unwrap();
         assert!(
             place.contains("WHEN __seiza_at < 7") && place.contains("WHERE __seiza_at <= 7"),
             "{place}"
         );
-        assert!(view.find_place_sql("Ce", &[1], 7, 0).is_none());
+        assert!(view.find_place_sql("Ce", &[1], 7, 0).unwrap().is_none());
         // Filtered, both scan the rows the filter's `CASE` keeps.
         let filter = filtered(&fake, &view, 40);
         view.set_filter(Some(filter));
-        let count = view.find_count_sql("Ce", &[1, 0]).unwrap();
+        let count = view.find_count_sql("Ce", &[1, 0]).unwrap().unwrap();
         assert!(
             count.ends_with(&format!(
                 "FROM (SELECT {ROW} AS __seiza_at, * FROM ({KEPT}))"
             )),
             "{count}"
         );
-        let place = view.find_place_sql("Ce", &[1, 0], 7, 0).unwrap();
+        let place = view.find_place_sql("Ce", &[1, 0], 7, 0).unwrap().unwrap();
         assert!(
             place.contains(&format!(
                 "FROM (SELECT {ROW} AS __seiza_at, * FROM ({KEPT}))"

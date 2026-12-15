@@ -14,6 +14,7 @@ use super::{IngestState, Load, Workbench};
 use crate::summary::readout::{Effect, Event, ReadoutView, SETTLE, Shape};
 use crate::summary::{Selected, Summary, overflowed};
 use crate::views::ViewId;
+use seiza_duckdb::view::Unreadable;
 
 /// The summary's query out, for one view: canceled in DuckDB when dropped
 /// (a later ask, the view parked or closed, the file closed, DuckDB down).
@@ -205,8 +206,14 @@ impl Workbench {
             .delegate()
             .view()
             .range_rows(selected.rows.clone());
-        let Some(range) = range else {
-            return self.readout_event(view, Event::Unready(ask), cx);
+        let range = match range {
+            Ok(range) => range,
+            Err(Unreadable::Sorting) => return self.readout_event(view, Event::Unready(ask), cx),
+            // An index or a copy built over rows made again since: no read
+            // of these rows will answer it.
+            Err(Unreadable::OtherRows) => {
+                return self.readout_event(view, Event::Failed(ask), cx);
+            }
         };
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let sent = Rc::new(Cell::new(None));

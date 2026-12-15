@@ -48,6 +48,7 @@ use crate::export::{self, Estimate, ExportView, Format, Said, Storage, Target};
 use crate::log::{Origin, Reply};
 use crate::task::{Kind, Progress, TaskId};
 use crate::views::ViewId;
+use seiza_duckdb::view::Unreadable;
 
 /// How often a write's bytes are read through the page's handle.
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -1046,10 +1047,11 @@ impl Workbench {
         if rows.making() {
             return Err("the view's rows aren't made yet".to_owned());
         }
-        let whole = rows
-            .view()
-            .whole_sql()
-            .ok_or_else(|| "the view's rows aren't ready".to_owned())?;
+        let whole = rows.view().whole_sql().map_err(|why| match why {
+            Unreadable::Sorting => "the view's rows aren't ready".to_owned(),
+            // An index or a copy built over rows made again since.
+            Unreadable::OtherRows => "the view's rows were made again".to_owned(),
+        })?;
         Ok((whole, export::columns(controller)))
     }
 
@@ -1344,7 +1346,7 @@ impl Workbench {
                 ))
             }
             Sample::None => Sampled::None,
-            Sample::Read => Sampled::Read(rows.range_rows(0..export::SAMPLE_ROWS)?),
+            Sample::Read => Sampled::Read(rows.range_rows(0..export::SAMPLE_ROWS).ok()?),
         };
         // The footer's read, under the open's grant: what reads it held
         // until it's sent.

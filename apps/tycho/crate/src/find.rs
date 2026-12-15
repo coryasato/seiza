@@ -339,25 +339,32 @@ mod web {
             }
             // Written while the table is read, sent after.
             let source = shown.delegate().view();
-            let count_sql = count_again
-                .then(|| source.find_count_sql(&key.term, &key.columns))
-                .flatten();
+            let count_sql = count_again.then(|| source.find_count_sql(&key.term, &key.columns));
+            // Refused (`Unreadable`: the view's index or copy built over
+            // rows made again since) as a failure: nothing sent, so
+            // nothing is tried again until what it counts changes.
             let place_sql = place.as_ref().filter(|_| place_again).and_then(|place| {
-                source.find_place_sql(
-                    &place.count.term,
-                    &place.count.columns,
-                    place.cell.row,
-                    place.cell.column,
-                )
+                source
+                    .find_place_sql(
+                        &place.count.term,
+                        &place.count.columns,
+                        place.cell.row,
+                        place.cell.column,
+                    )
+                    .ok()
+                    .flatten()
             });
             if count_again {
-                // No column shown: nothing matches.
-                let count = if count_sql.is_some() {
-                    Count::Out
-                } else {
-                    Count::Done(0)
+                let count = match &count_sql {
+                    Some(Ok(Some(_))) => Count::Out,
+                    Some(Err(_)) => Count::Failed,
+                    // No column shown: nothing matches.
+                    _ => Count::Done(0),
                 };
-                self.count_out = count_sql.map(|sql| send(&sql, Which::Matches, granted(), cx));
+                self.count_out = count_sql
+                    .and_then(Result::ok)
+                    .flatten()
+                    .map(|sql| send(&sql, Which::Matches, granted(), cx));
                 self.count = Some((key, count));
             }
             if place_again {
