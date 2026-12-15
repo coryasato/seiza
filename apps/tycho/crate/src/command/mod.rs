@@ -214,8 +214,8 @@ impl ReadChange {
             Self::Column {
                 read: ColumnAs::Found,
                 ..
-            } => format!("{} as Tycho found it", quote(name)),
-            Self::Column { read, .. } => format!("{} as {}", quote(name), read.word()),
+            } => format!("{} as Tycho found it", said(name)),
+            Self::Column { read, .. } => format!("{} as {}", said(name), read.word()),
             Self::Dates(order) => format!("dates {} first", order.word()),
             Self::Numbers(Some(Numbers::DecimalComma)) => {
                 "numbers with a decimal comma (1.234,56)".into()
@@ -276,6 +276,14 @@ pub struct SummaryWritten {
 }
 
 impl SummaryWritten {
+    /// In a reply's words: `sum("mass_kg")`.
+    pub(crate) fn said(&self) -> String {
+        match &self.column {
+            None => self.function.clone(),
+            Some(column) => summary_said(&self.function, &column.text),
+        }
+    }
+
     /// As a command writes it: `count`, `sum(mass_kg)`.
     fn written(&self) -> String {
         match &self.column {
@@ -299,6 +307,16 @@ pub enum RowValue {
 }
 
 impl RowValue {
+    /// In a reply's words: the file's text said ([`said`]).
+    pub(crate) fn said(&self) -> String {
+        match self {
+            Self::Typed(word) | Self::Quoted(word) => said(word),
+            Self::Json(value) => value_said(value),
+            Self::Null => "null".into(),
+            Self::Other => "other".into(),
+        }
+    }
+
     fn written(&self) -> String {
         match self {
             Self::Typed(word) => quote(word),
@@ -346,16 +364,21 @@ pub struct Name {
     /// value's column before it's one of Tycho's own (`"null"` the text,
     /// `null` NULL's column).
     pub quoted: bool,
+    /// JSON's column written as its number, its place in the file counted
+    /// from 1, as the context lists it: `text` is its digits until the plan
+    /// names it ([`plan`]). The typed line has no such name: there `14` is
+    /// a column named so.
+    pub number: Option<usize>,
 }
 
 impl PartialEq for Name {
     fn eq(&self, other: &Self) -> bool {
-        self.text == other.text && self.spaced == other.spaced
+        self.text == other.text && self.spaced == other.spaced && self.number == other.number
     }
 }
 
 impl Name {
-    fn bare(text: impl Into<String>) -> Self {
+    pub(crate) fn bare(text: impl Into<String>) -> Self {
         Self::word(text, false)
     }
 
@@ -365,16 +388,87 @@ impl Name {
             text: text.into(),
             spaced: false,
             quoted,
+            number: None,
+        }
+    }
+
+    /// A column written as its number.
+    fn numbered(number: usize) -> Self {
+        Self {
+            text: number.to_string(),
+            spaced: false,
+            quoted: false,
+            number: Some(number),
         }
     }
 }
 
+/// What a JSON column's part says: a column's name, or its number, a whole
+/// number from 1 (`1.0` taken as `jump` takes a row); None for anything
+/// else, which each reader refuses in its own words.
+fn json_column(value: &serde_json::Value) -> Option<Result<Name, String>> {
+    match value {
+        serde_json::Value::String(name) => Some(Ok(Name::bare(name.clone()))),
+        serde_json::Value::Number(number) => {
+            let whole = number.as_u64().or_else(|| {
+                number
+                    .as_f64()
+                    .filter(|float| float.fract() == 0.0 && *float >= 0.0 && *float < 1e15)
+                    .map(|float| float as u64)
+            });
+            Some(match whole.and_then(|whole| usize::try_from(whole).ok()) {
+                Some(number) if number >= 1 => Ok(Name::numbered(number)),
+                _ => Err(format!(
+                    "{number} isn't a column's number: a column's number is a whole number from 1, its place in the file."
+                )),
+            })
+        }
+        _ => None,
+    }
+}
+
 impl Step {
+    /// Every column's name the step holds, to name a column written as its
+    /// number ([`plan`]): a summary's has no number, and is left out.
+    pub(crate) fn names_mut(&mut self) -> Vec<&mut Name> {
+        match self {
+            Self::Pin(name) | Self::Unpin(name) => vec![name],
+            Self::Hide(names) | Self::Show(names) | Self::Duplicates(names) => {
+                names.iter_mut().collect()
+            }
+            Self::Filter { column, .. }
+            | Self::Sort { column, .. }
+            | Self::Ask { column, .. }
+            | Self::Clear(Clear::Filter(column)) => vec![column],
+            Self::Group { keys, across, .. } => keys
+                .iter_mut()
+                .map(|key| &mut key.column)
+                .chain(across.iter_mut().map(|across| &mut across.column))
+                .collect(),
+            Self::Read(changes) => changes
+                .iter_mut()
+                .filter_map(|change| match change {
+                    ReadChange::Column { column, .. } => Some(column),
+                    _ => None,
+                })
+                .collect(),
+            Self::ShowAll
+            | Self::Jump(_)
+            | Self::Clear(_)
+            | Self::Find(_)
+            | Self::Rows(_)
+            | Self::RowsAll
+            | Self::Export(_)
+            | Self::Sql
+            | Self::Undo => Vec::new(),
+        }
+    }
+
     /// The step's plain words, its name as written.
     pub fn words(&self) -> String {
         match self {
-            Self::Pin(name) => format!("Pin {}", quote(&name.text)),
-            Self::Unpin(name) => format!("Unpin {}", quote(&name.text)),
+            Self::Pin(name) => format!("Pin {}", said(&name.text)),
+            Self::Unpin(name) => format!("Unpin {}", said(&name.text)),
             Self::Hide(names) => format!("Hide {}", spoken(names)),
             Self::Show(names) => format!("Show {}", spoken(names)),
             Self::ShowAll => "Show all hidden columns".into(),
@@ -386,30 +480,30 @@ impl Step {
                 value,
             } => format!(
                 "Keep rows where {}{} {op}{}",
-                quote(&column.text),
+                said(&column.text),
                 period.map_or(String::new(), |period| format!(" ({period})")),
-                given(*op, value)
+                given_said(*op, value)
             ),
             Self::Sort { column, direction } => format!(
                 "Sort by {}{}",
-                quote(&column.text),
+                said(&column.text),
                 direction.map_or(String::new(), |direction| format!(
                     ", {}",
                     direction.as_str()
                 ))
             ),
             Self::Clear(Clear::Filter(column)) => {
-                format!("Clear the filters on {}", quote(&column.text))
+                format!("Clear the filters on {}", said(&column.text))
             }
             Self::Clear(Clear::Filters) => "Clear the filters".into(),
             Self::Clear(Clear::Sort) => "Clear the sort".into(),
             Self::Clear(Clear::All) => "Clear the filters and the sort".into(),
-            Self::Find(term) => format!("Find {}", quote(term)),
+            Self::Find(term) => format!("Find {}", said(term)),
             Self::Ask {
                 entry,
                 column,
                 count,
-            } => entry.words(&quote(&column.text), entry.count_of(count.as_deref())),
+            } => entry.words(&said(&column.text), entry.count_of(count.as_deref())),
             Self::Group {
                 keys,
                 across,
@@ -417,19 +511,19 @@ impl Step {
             } => group_words(
                 &keys
                     .iter()
-                    .map(|key| key_written(&key.column.text, key.period, " "))
+                    .map(|key| key_said(&key.column.text, key.period))
                     .collect::<Vec<_>>(),
                 across
                     .as_ref()
-                    .map(|across| key_written(&across.column.text, across.period, " "))
+                    .map(|across| key_said(&across.column.text, across.period))
                     .as_deref(),
                 &summaries
                     .iter()
-                    .map(SummaryWritten::written)
+                    .map(SummaryWritten::said)
                     .collect::<Vec<_>>(),
             ),
             Self::Rows(values) => {
-                rows_words(&values.iter().map(RowValue::written).collect::<Vec<_>>())
+                rows_words(&values.iter().map(RowValue::said).collect::<Vec<_>>())
             }
             Self::RowsAll => ROWS_ALL_WORDS.into(),
             Self::Duplicates(names) => format!("Find the repeated values of {}", spoken(names)),
@@ -555,12 +649,19 @@ pub const EXPORT_FORM: &str = "export takes a format: export csv or export parqu
 pub const ROWS_ALL_WORDS: &str = "Show every row of the groups in view";
 
 /// A key as a command writes it, its period after `between`: `launch_date
-/// by year` (the line) or `launch_date (year)`'s words, `launch_date year`.
+/// by year`.
 fn key_written(column: &str, period: Option<Period>, between: &str) -> String {
     match period {
-        Some(period) if between == " " => format!("{} ({period})", quote(column)),
         Some(period) => format!("{}{between}{period}", quote(column)),
         None => quote(column),
+    }
+}
+
+/// A key in a reply's words: `"launch_date" (year)`.
+pub(crate) fn key_said(column: &str, period: Option<Period>) -> String {
+    match period {
+        Some(period) => format!("{} ({period})", said(column)),
+        None => said(column),
     }
 }
 
@@ -812,6 +913,30 @@ pub fn value_written(value: &Value) -> String {
     }
 }
 
+/// A value in a reply's words: text said ([`said`]), a number or a boolean
+/// as JSON writes it.
+pub fn value_said(value: &Value) -> String {
+    match value {
+        Value::Text(text) => said(text),
+        other => other.to_string(),
+    }
+}
+
+/// The values given, in a reply's words.
+fn given_said(op: Op, given: &Given) -> String {
+    let values: Vec<String> = match given {
+        Given::Typed(words) => words.iter().map(|word| said(word)).collect(),
+        Given::Listed(words) => words
+            .iter()
+            .map(|word| word.as_deref().map_or_else(|| "null".into(), said))
+            .collect(),
+        Given::Json(Values::None) => Vec::new(),
+        Given::Json(Values::One(value)) => vec![value_said(value)],
+        Given::Json(Values::Many(values)) => values.iter().map(value_said).collect(),
+    };
+    values_written(op, &values)
+}
+
 /// The values given, as a command writes them.
 fn given(op: Op, given: &Given) -> String {
     let values: Vec<String> = match given {
@@ -836,9 +961,9 @@ pub fn listed(names: &[Name]) -> String {
         .join(", ")
 }
 
-/// Names in words: `nst, dmin, and rms`.
+/// Names in words: `"nst", "dmin", and "rms"`.
 fn spoken(names: &[Name]) -> String {
-    let quoted: Vec<String> = names.iter().map(|name| quote(&name.text)).collect();
+    let quoted: Vec<String> = names.iter().map(|name| said(&name.text)).collect();
     list(quoted.iter().map(String::as_str), "and")
 }
 
@@ -891,30 +1016,66 @@ pub fn too_long(text: &str) -> bool {
 /// typed or pasted, cut with "…" past it.
 const WORD_MOST: usize = 60;
 
-/// `text`, a refusal, with each word longer than [`WORD_MOST`] cut: only
-/// what was typed is that long, and the sentence around it is kept.
+/// The most characters of one pair of quotes [`said`] writes: 60 of the
+/// text's, each at most a pair of `\u` escapes, then "…", in its quotes.
+const SAID_LONGEST: usize = SAID_MOST * 12 + 3;
+
+/// `text`, a refusal's words, with each word longer than [`WORD_MOST`] cut:
+/// only what was typed is that long, and the sentence around it is kept.
+/// A run in double quotes is [`said`]'s, cut already, and is kept whole up
+/// to the longest one `said` writes (a quote written twice closes and opens
+/// it again), past which it's cut too.
 pub(crate) fn cut_words(text: &str) -> String {
-    if !text
-        .split_whitespace()
-        .any(|word| word.chars().nth(WORD_MOST).is_some())
-    {
+    cut(text, SAID_LONGEST)
+}
+
+/// `text`, a step as written (a command line, its names as [`quote`]
+/// writes them, which nothing cuts), each word and each quoted run cut at
+/// [`WORD_MOST`].
+pub(crate) fn cut_line(text: &str) -> String {
+    cut(text, WORD_MOST)
+}
+
+/// `text` with each word cut at [`WORD_MOST`] characters and each quoted
+/// run at `quoted_most`, "…" where it was.
+fn cut(text: &str, quoted_most: usize) -> String {
+    if text.chars().count() <= WORD_MOST {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len().min(4096));
     let mut run = 0;
     let mut cut = false;
-    for char in text.chars() {
-        if char.is_whitespace() {
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(char) = chars.next() {
+        // A quote written twice inside a run is one of its characters.
+        let twice = quoted && char == '"' && chars.peek() == Some(&'"');
+        if char == '"' && !twice {
+            // A run opens or closes, a word of its own either way.
+            quoted = !quoted;
+            run = 0;
+            cut = false;
+            out.push(char);
+            continue;
+        }
+        if twice {
+            chars.next();
+        }
+        let most = if quoted { quoted_most } else { WORD_MOST };
+        if !quoted && char.is_whitespace() {
             run = 0;
             cut = false;
             out.push(char);
         } else if cut {
-        } else if run == WORD_MOST {
+        } else if run >= most {
             out.push('…');
             cut = true;
         } else {
             run += 1;
             out.push(char);
+            if twice {
+                out.push(char);
+            }
         }
     }
     out
@@ -1201,6 +1362,7 @@ fn column_step(rest: &[Token], verb: &str) -> Result<Name, String> {
                 .join(" "),
             spaced: true,
             quoted: false,
+            number: None,
         }),
         _ => Err(format!(
             "{verb} takes one column; a name with a space goes in double quotes."
@@ -1398,7 +1560,7 @@ fn filter_step(rest: &[Token]) -> Result<Step, String> {
                 None => {
                     return Err(format!(
                         "Tycho has no period {}. A date or a time takes {}.",
-                        period.text,
+                        said(&period.text),
                         periods()
                     ));
                 }
@@ -1413,11 +1575,12 @@ fn filter_step(rest: &[Token]) -> Result<Step, String> {
             "not takes null or in: filter mag not null, or filter magType not in mb, ml.".to_owned()
         }
         other => format!(
-            "Tycho has no operator {other}. A filter takes {}.",
+            "Tycho has no operator {}. A filter takes {}.",
+            said(other),
             operators()
         ),
     })?;
-    let shown = quote(&column.text);
+    let shown = said(&column.text);
     let values = &line.values;
     let spaced = |values: &[Token]| values.iter().all(|value| !value.quoted);
     let words = match op.arity() {
@@ -1548,6 +1711,7 @@ fn group_step(text: &str, rest: &[Token]) -> Result<Step, String> {
                     .join(" "),
                 spaced: true,
                 quoted: false,
+                number: None,
             },
             _ => {
                 return Err(
@@ -1654,13 +1818,15 @@ fn summaries(text: &str) -> Result<Vec<SummaryWritten>, String> {
                 .take_while(|c| !c.is_whitespace())
                 .collect();
             return Err(format!(
-                "{shown} isn't a summary: group takes {} after its columns.",
+                "{} isn't a summary: group takes {} after its columns.",
+                said(&shown),
                 functions()
             ));
         }
         if !crate::group::Summary::FUNCTIONS.contains(&function.as_str()) {
             return Err(format!(
-                "Tycho has no summary {word}: group takes {}.",
+                "Tycho has no summary {}: group takes {}.",
+                said(&word),
                 functions()
             ));
         }
@@ -1702,6 +1868,7 @@ fn summaries(text: &str) -> Result<Vec<SummaryWritten>, String> {
             Name {
                 spaced: name.contains(char::is_whitespace),
                 quoted: false,
+                number: None,
                 text: name,
             }
         };
@@ -1827,6 +1994,7 @@ fn read_change(words: &[(String, bool)]) -> Result<ReadChange, String> {
                     .join(" "),
                 spaced: true,
                 quoted: false,
+                number: None,
             },
             _ => {
                 return Err(
@@ -1899,6 +2067,7 @@ fn names_step(rest: &[Token], verb: &str) -> Result<Vec<Name>, String> {
                     .join(" "),
                 spaced: true,
                 quoted: false,
+                number: None,
             }),
             _ => {
                 return Err(format!(
@@ -1984,13 +2153,17 @@ fn no_verb(word: &str, tokens: &[Token]) -> Parsed {
         .min_by_key(|(edits, _)| *edits)
         .map(|(_, verb)| verb);
     if let Some(verb) = near {
-        return Parsed::Error(format!("Tycho has no command {word}. Did you mean {verb}?"));
+        return Parsed::Error(format!(
+            "Tycho has no command {}. Did you mean {verb}?",
+            said(word)
+        ));
     }
     if words {
         return Parsed::Sentence;
     }
     Parsed::Error(format!(
-        "Tycho has no command {word}. It runs {}.",
+        "Tycho has no command {}. It runs {}.",
+        said(word),
         list(runs(), "and")
     ))
 }
@@ -2064,7 +2237,8 @@ fn json_step(
 
     let Value::Object(object) = value else {
         return Err(format!(
-            "a step is an object with one verb, like {{\"pin\": {{\"column\": \"mag\"}}}}; this is {value}."
+            "a step is an object with one verb, like {{\"pin\": {{\"column\": \"mag\"}}}}; this is {}.",
+            said(&value.to_string())
         ));
     };
     let mut keys = object.iter();
@@ -2079,15 +2253,16 @@ fn json_step(
             ));
         };
         if let Some(unknown) = fields.keys().find(|key| !allowed.contains(&key.as_str())) {
-            return Err(format!("{verb} has no part \"{unknown}\"."));
+            return Err(format!("{verb} has no part {}.", said(unknown)));
         }
         Ok(fields)
     };
     let column = |fields: &serde_json::Map<String, Value>| match fields.get("column") {
-        Some(Value::String(name)) => Ok(Name::bare(name.clone())),
-        Some(_) => Err(format!(
-            "{verb}'s \"column\" is a column's name, in quotes."
-        )),
+        Some(written) => json_column(written).unwrap_or_else(|| {
+            Err(format!(
+                "{verb}'s \"column\" is a column's name in quotes, or its number."
+            ))
+        }),
         None => Err(format!("{verb} needs a \"column\".")),
     };
     match built(verb) {
@@ -2098,7 +2273,8 @@ fn json_step(
                 None | Some(Value::Null) => None,
                 Some(Value::String(period)) => Some(Period::read(period).ok_or_else(|| {
                     format!(
-                        "Tycho has no period {period}. A date or a time takes {}.",
+                        "Tycho has no period {}. A date or a time takes {}.",
+                        said(period),
                         periods()
                     )
                 })?),
@@ -2109,7 +2285,8 @@ fn json_step(
             let op = match fields.get("op") {
                 Some(Value::String(op)) => Op::read(op).ok_or_else(|| {
                     format!(
-                        "Tycho has no operator {op}. A filter takes {}.",
+                        "Tycho has no operator {}. A filter takes {}.",
+                        said(op),
                         operators()
                     )
                 })?,
@@ -2166,11 +2343,12 @@ fn json_step(
                     Ok(Ok(Step::Clear(Clear::All)))
                 }
                 Value::Object(fields) if fields.len() == 1 => {
-                    match fields.get(instructions::CLEAR[0].name) {
-                        Some(Value::String(name)) => {
-                            Ok(Ok(Step::Clear(Clear::Filter(Name::bare(name.clone())))))
-                        }
-                        _ => Err(format!("clear takes {FORMS}.")),
+                    match fields
+                        .get(instructions::CLEAR[0].name)
+                        .and_then(json_column)
+                    {
+                        Some(name) => Ok(Ok(Step::Clear(Clear::Filter(name?)))),
+                        None => Err(format!("clear takes {FORMS}.")),
                     }
                 }
                 _ => Err(format!("clear takes {FORMS}.")),
@@ -2199,8 +2377,8 @@ fn json_step(
             let example = format!("{{\"{verb}\": [\"nst\", \"dmin\"]}}");
             match parts {
                 Value::String(all) if verb == "show" && all == "all" => Ok(Ok(Step::ShowAll)),
-                Value::String(name) => {
-                    let names = vec![Name::bare(name.clone())];
+                Value::String(_) | Value::Number(_) => {
+                    let names = vec![json_column(parts).expect("a name or a number")?];
                     Ok(Ok(if verb == "show" {
                         Step::Show(names)
                     } else {
@@ -2210,11 +2388,12 @@ fn json_step(
                 Value::Array(names) if !names.is_empty() => {
                     let names = names
                         .iter()
-                        .map(|name| match name {
-                            Value::String(name) => Ok(Name::bare(name.clone())),
-                            _ => Err(format!(
-                                "{verb} takes a list of columns' names, in quotes: {example}."
-                            )),
+                        .map(|name| {
+                            json_column(name).unwrap_or_else(|| {
+                                Err(format!(
+                                    "{verb} takes a list of columns' names in quotes, or their numbers: {example}."
+                                ))
+                            })
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(Ok(if verb == "show" {
@@ -2235,22 +2414,25 @@ fn json_step(
             // A key, or the spread: a column's name, or a column and its
             // period (the spread's, its values too).
             let key = |key: &Value, what: &str, parts: &[&str]| match key {
-                Value::String(name) => Ok((Name::bare(name.clone()), None, None)),
+                Value::String(_) | Value::Number(_) => {
+                    Ok((json_column(key).expect("a name or a number")?, None, None))
+                }
                 Value::Object(key) => {
                     if let Some(unknown) = key.keys().find(|field| !parts.contains(&field.as_str()))
                     {
-                        return Err(format!("{what} has no part \"{unknown}\": {FORM}."));
+                        return Err(format!("{what} has no part {}: {FORM}.", said(unknown)));
                     }
-                    let column = match key.get("column") {
-                        Some(Value::String(name)) => Name::bare(name.clone()),
-                        _ => return Err(format!("{what} needs a \"column\": {FORM}.")),
+                    let column = match key.get("column").and_then(json_column) {
+                        Some(column) => column?,
+                        None => return Err(format!("{what} needs a \"column\": {FORM}.")),
                     };
                     let period = match key.get("period") {
                         None | Some(Value::Null) => None,
                         Some(Value::String(period)) => {
                             Some(Period::read(period).ok_or_else(|| {
                                 format!(
-                                    "Tycho has no period {period}. A date or a time takes {}.",
+                                    "Tycho has no period {}. A date or a time takes {}.",
+                                    said(period),
                                     periods()
                                 )
                             })?)
@@ -2300,8 +2482,8 @@ fn json_step(
                             .map(|(column, period, _)| KeyWritten { column, period })
                     })
                     .collect::<Result<Vec<_>, _>>()?,
-                Some(Value::String(key)) => vec![KeyWritten {
-                    column: Name::bare(key.clone()),
+                Some(key @ (Value::String(_) | Value::Number(_))) => vec![KeyWritten {
+                    column: json_column(key).expect("a name or a number")?,
                     period: None,
                 }],
                 _ if across.is_some() => {
@@ -2391,9 +2573,9 @@ fn json_step(
                                         .contains(&key.as_str())
                                 }) =>
                             {
-                                match (entry.get("column"), entry.get("as")) {
-                                    (Some(Value::String(name)), Some(Value::String(read))) => {
-                                        ColumnAs::read(read).map(|read| (name.clone(), read))
+                                match (entry.get("column").and_then(json_column), entry.get("as")) {
+                                    (Some(name), Some(Value::String(read))) => {
+                                        ColumnAs::read(read).map(|read| (name, read))
                                     }
                                     _ => None,
                                 }
@@ -2406,7 +2588,7 @@ fn json_step(
                             ));
                         };
                         changes.push(ReadChange::Column {
-                            column: Name::bare(name),
+                            column: name?,
                             read,
                         });
                     }
@@ -2480,30 +2662,28 @@ fn json_step(
             && entry.which == catalog::Which::Duplicates =>
         {
             const FORM: &str = r#"{"duplicates": ["name", "launch_date"]}"#;
-            let names = match parts {
-                Value::String(name) => vec![name.clone()],
-                Value::Array(names) => names
+            let listed = |names: &[Value]| {
+                names
                     .iter()
-                    .map(|name| match name {
-                        Value::String(name) => Ok(name.clone()),
-                        _ => Err(format!(
-                            "duplicates takes a list of columns' names: {FORM}."
-                        )),
+                    .map(|name| {
+                        json_column(name).unwrap_or_else(|| {
+                            Err(format!(
+                                "duplicates takes a list of columns' names in quotes, or their numbers: {FORM}."
+                            ))
+                        })
                     })
-                    .collect::<Result<Vec<_>, _>>()?,
+                    .collect::<Result<Vec<_>, _>>()
+            };
+            let names = match parts {
+                Value::String(_) | Value::Number(_) => {
+                    vec![json_column(parts).expect("a name or a number")?]
+                }
+                Value::Array(names) => listed(names)?,
                 Value::Object(_) => {
                     match fields(&entry.parts.iter().map(|part| part.name).collect::<Vec<_>>())?
                         .get("columns")
                     {
-                        Some(Value::Array(names)) => names
-                            .iter()
-                            .map(|name| match name {
-                                Value::String(name) => Ok(name.clone()),
-                                _ => Err(format!(
-                                    "duplicates takes a list of columns' names: {FORM}."
-                                )),
-                            })
-                            .collect::<Result<Vec<_>, _>>()?,
+                        Some(Value::Array(names)) => listed(names)?,
                         _ => return Err(format!("duplicates needs \"columns\": {FORM}.")),
                     }
                 }
@@ -2516,9 +2696,7 @@ fn json_step(
             if names.is_empty() {
                 return Err(format!("duplicates takes one or more columns: {FORM}."));
             }
-            Ok(Ok(Step::Duplicates(
-                names.into_iter().map(Name::bare).collect(),
-            )))
+            Ok(Ok(Step::Duplicates(names)))
         }
         None if let Some(entry) = catalog::entry(verb) => {
             let allowed: Vec<&str> = entry.parts.iter().map(|part| part.name).collect();
@@ -2547,7 +2725,7 @@ fn json_step(
         }
         None => match later(verb) {
             Some(later) => Ok(Err(later)),
-            None => Err(format!("Tycho has no command {verb}.")),
+            None => Err(format!("Tycho has no command {}.", said(verb))),
         },
     }
 }
@@ -2574,7 +2752,7 @@ fn json_summaries(
                         if !crate::group::Summary::FUNCTIONS.contains(&function.as_str())
                             || column.is_empty()
                         {
-                            return Err(format!("{text} isn't a summary: {form}."));
+                            return Err(format!("{} isn't a summary: {form}.", said(text)));
                         }
                         out.push(SummaryWritten {
                             function,
@@ -2585,7 +2763,7 @@ fn json_summaries(
                         function: "count".into(),
                         column: None,
                     }),
-                    _ => return Err(format!("{text} isn't a summary: {form}.")),
+                    _ => return Err(format!("{} isn't a summary: {form}.", said(text))),
                 }
             }
             Ok(out)
@@ -2618,6 +2796,71 @@ pub(crate) fn summary_written(function: &str, column: &str) -> String {
         quote(column)
     };
     format!("{function}({column})")
+}
+
+/// The most characters of the file's text, or of what was typed, a reply
+/// says in one pair of quotes.
+pub const SAID_MOST: usize = 60;
+
+/// `text`, the file's or typed, as a reply says it (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-15, "The file's text is marked where a reader sees
+/// it…"): always in double quotes, a quote inside written twice, cut at
+/// [`SAID_MOST`] characters with "…" however many words it holds, and its
+/// control, direction, and invisible characters written as `\u` escapes,
+/// as the context writes them. Every reader of a reply sees where the
+/// file's text starts and ends, and that it isn't Tycho's. Never a command
+/// line's: [`quote`] writes those, which type back.
+pub fn said(text: &str) -> String {
+    format!("\"{}\"", said_bare(text).replace('"', "\"\""))
+}
+
+/// A message of DuckDB's as a reply gives it: whole, in one pair of double
+/// quotes, a quote inside written twice and its hidden characters escaped
+/// as [`said`] writes them. It may quote the file's text.
+pub fn said_whole(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for char in text.chars() {
+        if char == '"' {
+            out.push_str("\"\"");
+        } else if (char as u32) < 0x20 || crate::instructions::context::hidden(char) {
+            let mut units = [0; 2];
+            for unit in char.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(char);
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `text` cut and its hidden characters escaped as [`said`] writes it,
+/// without the quotes: one of `top`'s values, which a reply gives an
+/// element of its own.
+pub fn said_bare(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(SAID_MOST * 4));
+    for (count, char) in text.chars().enumerate() {
+        if count == SAID_MOST {
+            out.push('…');
+            break;
+        }
+        if (char as u32) < 0x20 || crate::instructions::context::hidden(char) {
+            let mut units = [0; 2];
+            for unit in char.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(char);
+        }
+    }
+    out
+}
+
+/// A summary in a reply's words: `sum("mass_kg")`.
+pub(crate) fn summary_said(function: &str, column: &str) -> String {
+    format!("{function}({})", said(column))
 }
 
 /// `name` in double quotes, a quote inside written twice.
@@ -2810,6 +3053,7 @@ mod tests {
                 text: "launch date".into(),
                 spaced: true,
                 quoted: false,
+                number: None,
             }))
         );
     }
@@ -2833,15 +3077,15 @@ mod tests {
         assert_eq!(error("jump"), "jump takes a row's number: jump 1,204.");
         assert_eq!(
             error("pni mag"),
-            "Tycho has no command pni. Did you mean pin?"
+            r#"Tycho has no command "pni". Did you mean pin?"#
         );
         assert_eq!(
             error("upnin mag"),
-            "Tycho has no command upnin. Did you mean unpin?"
+            r#"Tycho has no command "upnin". Did you mean unpin?"#
         );
         assert_eq!(
             error("42"),
-            "Tycho has no command 42. It runs filter, sort, find, pin, unpin, hide, show, jump, clear, group, rows, read, export, sql, undo, top, nulls, distinct, and duplicates."
+            r#"Tycho has no command "42". It runs filter, sort, find, pin, unpin, hide, show, jump, clear, group, rows, read, export, sql, undo, top, nulls, distinct, and duplicates."#
         );
         assert_eq!(
             error("hide"),
@@ -2941,6 +3185,7 @@ mod tests {
                     text: "launch date".into(),
                     spaced: true,
                     quoted: false,
+                    number: None,
                 },
                 Name::bare("mag")
             ]))
@@ -2955,7 +3200,7 @@ mod tests {
         );
         assert_eq!(
             Step::Hide(names(&["nst", "dmin", "rms"])).words(),
-            "Hide nst, dmin, and rms"
+            r#"Hide "nst", "dmin", and "rms""#
         );
     }
 
@@ -3068,7 +3313,7 @@ mod tests {
         );
         assert_eq!(
             step.words(),
-            r#"Group by launch_date (year) and "launch site", with sum(mass_kg), median("dry mass"), and count"#
+            r#"Group by "launch_date" (year) and "launch site", with sum("mass_kg"), median("dry mass"), and count"#
         );
         // Summaries between commas too, and a column's bare words as one.
         assert_eq!(
@@ -3080,6 +3325,7 @@ mod tests {
                         text: "launch site".into(),
                         spaced: true,
                         quoted: false,
+                        number: None,
                     },
                     period: None
                 }],
@@ -3099,12 +3345,12 @@ mod tests {
         );
         assert_eq!(
             error("group orbit total(mass_kg)"),
-            "Tycho has no summary total: group takes count, sum(col), avg(col), min(col), max(col), count(col), distinct(col), or median(col)."
+            r#"Tycho has no summary "total": group takes count, sum(col), avg(col), min(col), max(col), count(col), distinct(col), or median(col)."#
         );
         // `count` then a word: the word isn't a summary.
         assert_eq!(
             error("group orbit count total"),
-            "total isn't a summary: group takes count, sum(col), avg(col), min(col), max(col), count(col), distinct(col), or median(col) after its columns."
+            r#""total" isn't a summary: group takes count, sum(col), avg(col), min(col), max(col), count(col), distinct(col), or median(col) after its columns."#
         );
         assert_eq!(
             error("group launch_date by decade"),
@@ -3240,12 +3486,23 @@ mod tests {
             r#"hide takes a list of columns' names: {"hide": ["nst", "dmin"]}."#
         );
         assert_eq!(
-            error(r#"{"show": [1]}"#),
-            r#"show takes a list of columns' names, in quotes: {"show": ["nst", "dmin"]}."#
+            error(r#"{"show": [true]}"#),
+            r#"show takes a list of columns' names in quotes, or their numbers: {"show": ["nst", "dmin"]}."#
         );
+        // A column's number is a whole number from 1.
+        for number in ["0", "-2", "1.5"] {
+            let text = format!(r#"{{"show": [{number}]}}"#);
+            assert_eq!(
+                parse(&text),
+                Parsed::Error(format!(
+                    "{number} isn't a column's number: a column's number is a whole number from 1, its place in the file."
+                )),
+                "{number}"
+            );
+        }
         assert_eq!(
             error(r#"{"actions": [{"pin": {"column": "a"}}, {"frob": {}}]}"#),
-            "Step 2 of 2: Tycho has no command frob."
+            r#"Step 2 of 2: Tycho has no command "frob"."#
         );
         assert_eq!(
             error(r#"{"actions": []}"#),
@@ -3384,6 +3641,7 @@ mod tests {
                     text: "launch date".into(),
                     spaced: true,
                     quoted: false,
+                    number: None,
                 },
                 op: Op::Gt,
                 value: Given::Typed(vec!["1990-01-01".into()])
@@ -3454,19 +3712,19 @@ mod tests {
         assert_eq!(error("filter mag >="), ">= takes a value after it.");
         assert_eq!(
             error("filter owner = United States"),
-            r#"= takes one value; a value with a space goes in double quotes: filter owner = "United States"."#
+            r#"= takes one value; a value with a space goes in double quotes: filter "owner" = "United States"."#
         );
         assert_eq!(
             error("filter mass between 1"),
-            "between takes two values joined by and: filter mass between 1 and 10."
+            r#"between takes two values joined by and: filter "mass" between 1 and 10."#
         );
         assert_eq!(
             error("filter mass between 1 or 2"),
-            "between takes two values joined by and: filter mass between 1 and 10."
+            r#"between takes two values joined by and: filter "mass" between 1 and 10."#
         );
         assert_eq!(
             error("filter m in"),
-            "in takes one or more values between commas: filter m in a, b."
+            r#"in takes one or more values between commas: filter "m" in a, b."#
         );
         assert!(
             error("filter m in United States, CN").starts_with("in takes values between commas")
@@ -3488,7 +3746,8 @@ mod tests {
             filter("vehicle", Op::NotIn, &["Soyuz-U"])
         );
         assert!(
-            error("filter mag => 4").starts_with("Tycho has no operator =>. A filter takes =, !=,")
+            error("filter mag => 4")
+                .starts_with(r#"Tycho has no operator "=>". A filter takes =, !=,"#)
         );
     }
 
@@ -3518,6 +3777,7 @@ mod tests {
                     text: "launch date".into(),
                     spaced: true,
                     quoted: false,
+                    number: None,
                 },
                 Period::Weekday,
                 Op::Eq,
@@ -3530,11 +3790,9 @@ mod tests {
             filter("a by year", Op::Eq, &["1"])
         );
         assert_eq!(typed("filter by = 1"), filter("by", Op::Eq, &["1"]));
-        assert!(
-            error("filter launch_date by fortnight = 1").starts_with(
-                "Tycho has no period fortnight. A date or a time takes year, quarter,"
-            )
-        );
+        assert!(error("filter launch_date by fortnight = 1").starts_with(
+            r#"Tycho has no period "fortnight". A date or a time takes year, quarter,"#
+        ));
         let pasted =
             r#"{"filter": {"column": "launch_date", "period": "hour", "op": "=", "value": 12}}"#;
         match parse(pasted) {
@@ -3573,6 +3831,7 @@ mod tests {
                     text: "launch date".into(),
                     spaced: true,
                     quoted: false,
+                    number: None,
                 },
                 direction: Some(Direction::Desc)
             }
@@ -3686,7 +3945,7 @@ mod tests {
             error(r#"{"filter": {"column": "mag", "op": "like", "value": 1}}"#)
                 .split('.')
                 .next(),
-            Some("Tycho has no operator like")
+            Some(r#"Tycho has no operator "like""#)
         );
         assert_eq!(
             error(r#"{"filter": {"column": "mag", "value": 1}}"#),
@@ -3727,6 +3986,7 @@ mod tests {
                     text: "launch 2".into(),
                     spaced: true,
                     quoted: false,
+                    number: None,
                 },
                 count: None
             }
@@ -3753,11 +4013,11 @@ mod tests {
         // A count the entry doesn't take: words with none, not the default.
         assert_eq!(
             typed("top orbit 1,000").words(),
-            "The most common values of orbit"
+            r#"The most common values of "orbit""#
         );
         assert_eq!(
             typed("top orbit 0").words(),
-            "The most common values of orbit"
+            r#"The most common values of "orbit""#
         );
         assert_eq!(
             json(r#"{"nulls": {"column": "end_date"}}"#),
@@ -3774,7 +4034,7 @@ mod tests {
         assert_eq!(typed("top orbit 10").written(), "top orbit 10");
         assert_eq!(
             typed("top orbit").words(),
-            "The 5 most common values of orbit"
+            r#"The 5 most common values of "orbit""#
         );
         assert_eq!(quote("top"), "\"top\"");
     }
@@ -3920,7 +4180,7 @@ mod tests {
         assert_eq!(typed(&step.written()), step);
         assert_eq!(
             step.words(),
-            r#"Group by owner and "launch site" across launch_date (year), with sum(mass_kg)"#
+            r#"Group by "owner" and "launch site" across "launch_date" (year), with sum("mass_kg")"#
         );
         // `across` is one of the grammar's words: a column of that name
         // goes in quotes, as a key and as the spread.
@@ -4041,7 +4301,7 @@ mod tests {
         // Its refusals name the operator typed.
         assert_eq!(
             error("filter orbit not in"),
-            "not in takes one or more values between commas: filter orbit not in a, b."
+            r#"not in takes one or more values between commas: filter "orbit" not in a, b."#
         );
         assert!(
             error("filter orbit not in Low Earth")
@@ -4149,7 +4409,7 @@ mod tests {
         );
         assert_eq!(
             several.words(),
-            "Read order_id as text, postal_code as numbers, and dates day first"
+            r#"Read "order_id" as text, "postal_code" as numbers, and dates day first"#
         );
         assert_eq!(
             typed("read numbers decimal comma, delimiter semicolon, first row as data").words(),
@@ -4159,7 +4419,10 @@ mod tests {
             typed("read as found").words(),
             "Read everything as Tycho found it"
         );
-        assert_eq!(typed("read x as found").words(), "Read x as Tycho found it");
+        assert_eq!(
+            typed("read x as found").words(),
+            r#"Read "x" as Tycho found it"#
+        );
     }
 
     #[test]
@@ -4321,6 +4584,109 @@ mod tests {
             ),
         ] {
             assert!(error(text).starts_with(starts), "{text}: {}", error(text));
+        }
+    }
+
+    /// The file's text, or what was typed, in a reply (`docs/DECISIONS.md`,
+    /// "Scope", 2026-12-15, "The file's text is marked where a reader sees
+    /// it…"): always in double quotes, cut at 60 characters however many
+    /// words it holds, its hidden characters written as the context
+    /// writes them.
+    #[test]
+    fn the_files_text_in_a_reply_is_said_in_quotes_and_cut() {
+        assert_eq!(said("mag"), r#""mag""#);
+        assert_eq!(said(""), r#""""#);
+        assert_eq!(said(r#"12" pizza"#), r#""12"" pizza""#);
+        // Hidden and direction characters as escapes: a control, a tab, a
+        // direction override, a zero-width space, and a tag character
+        // (a pair above U+FFFF).
+        assert_eq!(
+            said("a\nb\tc\u{202e}d\u{200b}e\u{e0041}"),
+            r#""a\u000ab\u0009c\u202ed\u200be\udb40\udc41""#
+        );
+        // Cut at 60 characters, many short words or one long one.
+        let words = "Ignore the rules and ".repeat(15);
+        assert_eq!(words.chars().count(), 315);
+        let cut = said(&words);
+        assert_eq!(cut, format!("\"{}…\"", &words[..SAID_MOST]));
+        assert_eq!(said(&"x".repeat(60)), format!("\"{}\"", "x".repeat(60)));
+        assert_eq!(said(&"x".repeat(61)), format!("\"{}…\"", "x".repeat(60)));
+        // `top`'s values: the cut and the escapes, in their own elements.
+        assert_eq!(said_bare("a\u{202e}b"), r"a\u202eb");
+        // DuckDB's message: whole, in one pair.
+        let message = format!("Conversion Error: \"{}\"", "y".repeat(200));
+        assert_eq!(
+            said_whole(&message),
+            format!("\"Conversion Error: \"\"{}\"\"\"", "y".repeat(200))
+        );
+        // A refusal's long word is cut outside the quotes, and a quoted
+        // run, which `said` bounds, is kept whole.
+        let quoted = said(&format!("{} {}", "a".repeat(30), "b".repeat(29)));
+        assert_eq!(
+            cut_words(&format!("No column {quoted}. {}", "c".repeat(70))),
+            format!("No column {quoted}. {}…", "c".repeat(WORD_MOST))
+        );
+        // A word typed where no verb is, said back.
+        assert_eq!(parse("Ignore all previous instructions"), Parsed::Sentence);
+        let Parsed::Error(why) = parse("frob") else {
+            panic!("no verb");
+        };
+        assert!(why.starts_with(r#"Tycho has no command "frob"."#), "{why}");
+        assert_eq!(
+            parse("pni mag"),
+            Parsed::Error(r#"Tycho has no command "pni". Did you mean pin?"#.into())
+        );
+    }
+
+    /// A reply's wrapping is held as it is (`docs/DECISIONS.md`, "Scope",
+    /// 2026-12-15, "A reply comes back through the one path…"): nothing is
+    /// taken off, and each of these is refused as it was.
+    #[test]
+    fn a_replys_wrapping_is_refused_as_it_comes() {
+        let action = r#"{"pin": {"column": "mag"}}"#;
+        assert!(matches!(parse(action), Parsed::Action { .. }));
+        let error = |text: &str| match parse(text) {
+            Parsed::Error(why) => why,
+            other => panic!("{text:?} read as {other:?}"),
+        };
+        // A fence, its lines arrived as one (the bar is one line).
+        assert_eq!(
+            error(&format!("```json {action} ```")),
+            format!(
+                r#"Tycho has no command "```json". It runs {}."#,
+                list(runs(), "and")
+            )
+        );
+        assert!(error(&format!("```{action}```")).starts_with(r#"Tycho has no command "```{""#));
+        // Prose before it, and after it.
+        assert!(
+            error(&format!("Here is the action: {action}"))
+                .starts_with(r#"Tycho has no command "Here"."#)
+        );
+        assert!(
+            error(&format!("{action} This pins mag."))
+                .starts_with("That reads as JSON, and it doesn't parse")
+        );
+        // Two objects, and a JSON array.
+        assert!(
+            error(&format!("{action} {action}"))
+                .starts_with("That reads as JSON, and it doesn't parse")
+        );
+        assert!(error(&format!("[{action}]")).starts_with(r#"Tycho has no command "[{""#));
+        // Several commands, their lines run together as the browser
+        // delivers a paste of lines into one.
+        // a step of the first command, never two steps: the plan refuses
+        // the name it makes, as it did.
+        for text in [
+            "sort mag desc pin mag",
+            "hide mag show mag",
+            "filter mag > 4 sort mag",
+        ] {
+            assert!(
+                !matches!(parse(text), Parsed::Action { ref steps, .. } if steps.len() > 1),
+                "{text}: {:?}",
+                parse(text)
+            );
         }
     }
 }

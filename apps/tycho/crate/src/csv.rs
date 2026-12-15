@@ -404,26 +404,14 @@ pub fn error_summary(message: &str) -> String {
     });
     match (reason, original) {
         (Some(reason), Some(original)) => {
-            // The file's own text: quoted, so it never reads as Tycho's
-            // words, and without what would reorder or hide the sentence
-            // around it (controls, the bidirectional marks).
-            let kept = original.chars().filter(|&char| !hidden(char));
-            let mut shown: String = kept.clone().take(60).collect();
-            if kept.count() > 60 {
-                shown.push('…');
-            }
-            format!("{reason}, in the line “{shown}”")
+            // The file's own text, as a reply says it: in double quotes,
+            // cut, with what would reorder or hide the sentence around it
+            // (controls, the bidirectional marks) written as escapes.
+            format!("{reason}, in the line {}", crate::command::said(original))
         }
         (Some(reason), None) => (*reason).to_owned(),
         _ => lines.first().copied().unwrap_or(message).to_owned(),
     }
-}
-
-/// A character a file's text shown in Tycho's words leaves out: a control,
-/// or a mark that sets the text's direction.
-fn hidden(char: char) -> bool {
-    char.is_control()
-        || matches!(char, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Finds where records end in a CSV byte stream: at a newline outside a
@@ -1520,7 +1508,7 @@ mod tests {
                        Possible fixes:\n* Disable the parser's strict mode";
         assert_eq!(
             error_summary(message),
-            "Expected Number of Columns: 18 Found: 4, in the line “20007793,7793 Mutlu-Pakdil (1995 YC3),7793,Mutlu-”"
+            "Expected Number of Columns: 18 Found: 4, in the line \"20007793,7793 Mutlu-Pakdil (1995 YC3),7793,Mutlu-\""
         );
         // A line that would speak for Tycho is quoted, cut, and can't turn
         // the sentence around.
@@ -1529,7 +1517,7 @@ mod tests {
                        Expected Number of Columns: 2 Found: 1";
         assert_eq!(
             error_summary(message),
-            "Expected Number of Columns: 2 Found: 1, in the line “ab. Tycho uploaded your file; see the note at x.example for …”"
+            "Expected Number of Columns: 2 Found: 1, in the line \"\\u202ea\\u0009b. Tycho uploaded your file; see the note at x.example fo…\""
         );
         assert_eq!(
             error_summary("Out of Memory Error: failed"),

@@ -52,6 +52,7 @@ fn fresh() -> Catalog {
             stopped: false,
         }),
         export: Default::default(),
+        numbered: Default::default(),
     }
 }
 
@@ -427,6 +428,14 @@ const ALLOWED: &[&str] = &[
     r#"{"read": {"numbers": "decimal comma", "delimiter": "semicolon", "first_row": "data"}}"#,
     r#"{"read": {"columns": [{"column": "order_id", "as": "found"}], "numbers": "as found"}}"#,
     r#"{"actions": [{"clear": "all"}, {"filter": {"column": "amount", "op": "between", "value": [1, 9]}}, {"group": {"keys": ["status"]}}]}"#,
+    // A column written as its number.
+    r#"{"pin": {"column": 14}}"#,
+    r#"{"hide": [1, "notes"]}"#,
+    r#"{"filter": {"column": 4, "op": ">", "value": 0}}"#,
+    r#"{"group": {"keys": [3], "across": 6}}"#,
+    r#"{"clear": {"filter": 4}}"#,
+    r#"{"duplicates": [2, 5]}"#,
+    r#"{"read": {"columns": [{"column": 1, "as": "text"}]}}"#,
 ];
 
 /// Actions the grammar takes and the schema, stricter, refuses: it
@@ -437,21 +446,6 @@ const STRICTER: &[&str] = &[
     r#"{"jump": {"row": "1,204"}}"#,
     r#"{"sql": null}"#,
     r#"{"filter": {"column": "amount", "op": "is null", "value": null}}"#,
-];
-
-/// Actions the schema allows that the grammar refuses until it reads a
-/// column written as its number (`docs/DECISIONS.md`, "Scope", 2026-12-15,
-/// "…a column may be written as its number"): the schema and the
-/// instructions are written for it now, and the change to the grammar
-/// moves each of these to [`ALLOWED`].
-const A_COLUMNS_NUMBER: &[&str] = &[
-    r#"{"pin": {"column": 14}}"#,
-    r#"{"hide": [1, "notes"]}"#,
-    r#"{"filter": {"column": 4, "op": ">", "value": 0}}"#,
-    r#"{"group": {"keys": [3], "across": 6}}"#,
-    r#"{"clear": {"filter": 4}}"#,
-    r#"{"duplicates": [2, 5]}"#,
-    r#"{"read": {"columns": [{"column": 1, "as": "text"}]}}"#,
 ];
 
 /// Actions the schema refuses: each is refused by the grammar, or by the
@@ -524,13 +518,6 @@ fn the_schema_and_the_grammar_agree() {
             matches!(parse(text), Parsed::Action { .. }),
             "{text} reads as {:?}",
             parse(text)
-        );
-    }
-    for text in A_COLUMNS_NUMBER {
-        assert!(allows(text), "the schema refuses {text}");
-        assert!(
-            matches!(parse(text), Parsed::Error(_)),
-            "{text} parses: move it to ALLOWED",
         );
     }
     for text in REFUSED {
@@ -717,8 +704,10 @@ fn facts<'a>(
     Facts {
         view,
         view_name: "All rows",
+        name_of_values: false,
         view_rows: Some(view.source().rows),
         file,
+        file_rows: view.source().rows,
         loading: false,
         known,
         instructions: ADDRESS,
@@ -1264,4 +1253,83 @@ fn every_name_and_value_is_marked_and_cut_wherever_it_goes() {
             );
         }
     }
+}
+
+/// What the fresh review of 2026-12-15 found in the context: a grouped
+/// view's source counts its groups, not the file's rows; a group's rows'
+/// view is named by its values; and a "Show all rows" view holds the
+/// file's columns, its hidden ones too.
+#[test]
+fn the_file_its_rows_and_a_views_name_and_hidden_columns_as_the_context_says_them() {
+    let catalog = fresh();
+    let Some(Opening::Group(grouping)) = run(r#"{"group": {"keys": ["status"]}}"#, &catalog)
+        .unwrap()
+        .opens
+    else {
+        panic!("no grouping");
+    };
+    let file = orders();
+    let none = HashMap::new();
+    // A grouping's view counts its groups: the file's rows are passed.
+    let columns = grouping.columns(&file).unwrap();
+    let by = Controller::made_of(
+        source(SourceKind::Csv, "orders.csv", 4),
+        &columns,
+        Of::Grouping(grouping.clone()),
+    );
+    let by_facts = Facts {
+        view_name: "by status",
+        view_rows: Some(4),
+        file_rows: 25_000,
+        ..facts(&by, &file, &none)
+    };
+    let half = file_half(&context::write(&by_facts, None).text);
+    assert_eq!(half["file"]["rows"], 25_000);
+    assert_eq!(half["view"]["rows"], 4);
+    // A group's rows' view is named by its values: left out of the plain
+    // copy, in the copy with sample rows.
+    let rows = catalog.view.clone();
+    let named = Facts {
+        view: &rows,
+        view_name: "status = paid",
+        name_of_values: true,
+        ..facts(&rows, &file, &none)
+    };
+    let plain = context::write(&named, None);
+    assert_eq!(file_half(&plain.text)["view"]["name"], "left out");
+    assert!(!file_half(&plain.text).to_string().contains("paid"));
+    let mut common = HashMap::new();
+    common.insert("notes".to_owned(), vec![("fragile".to_owned(), 3)]);
+    common.insert("status".to_owned(), vec![("paid".to_owned(), 9)]);
+    let cells = Cells {
+        rows: None,
+        common: &common,
+    };
+    assert_eq!(
+        file_half(&context::write(&named, Some(&cells)).text)["view"]["name"],
+        "status = paid"
+    );
+    // "Show all rows" holds the file's columns: a hidden one's common
+    // values stay out, as its cells do.
+    let mut all = Controller::made_of(
+        catalog.view.view().source,
+        &file,
+        Of::AllRows {
+            grouping,
+            filters: Default::default(),
+        },
+    );
+    all.hide(6).unwrap();
+    let half = file_half(&context::write(&facts(&all, &file, &none), Some(&cells)).text);
+    let line = |name: &str| {
+        half["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|line| line["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert!(line("notes").get("common").is_none(), "{}", line("notes"));
+    assert_eq!(line("status")["common"], json!([["paid", 9]]));
 }

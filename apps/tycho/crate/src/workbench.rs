@@ -848,6 +848,10 @@ pub struct Workbench {
     /// What completion last read (`crate::frame::set_catalog`), and
     /// whether it has.
     shown_catalog: Option<Option<Catalog>>,
+    /// The open file's columns as the last context copied of it listed
+    /// them: what a column written as its number names while they stand
+    /// (`Catalog::numbered`). Let go with the file.
+    context_columns: Option<Vec<String>>,
     /// The profiles' revision its column lines were written at.
     catalog_lines: u64,
     /// The table's active cell, by the column's index: its selection's
@@ -1063,6 +1067,7 @@ impl Workbench {
             origin: Origin::Pick,
             drawn: Vec::new(),
             shown_catalog: None,
+            context_columns: None,
             catalog_lines: 0,
             active: None,
             open_after_frame: None,
@@ -1483,6 +1488,8 @@ impl Workbench {
     fn close_current(&mut self, cx: &mut Context<Self>) {
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         self.held = None;
+        // A context copied of this file numbers no other's columns.
+        self.context_columns = None;
         self.forget_fetching();
         self.summing = None;
         self.doubles.clear();
@@ -2998,8 +3005,8 @@ impl Workbench {
     }
 
     /// The open file's own columns (All rows' view's, shown or parked):
-    /// what says a grouping's column is a zoned timestamp.
-    #[cfg(target_family = "wasm")]
+    /// what says a grouping's column is a zoned timestamp, and what a
+    /// column's number names.
     fn file_columns(&self) -> Option<&[seiza_duckdb::sql::ColumnInfo]> {
         let Load::Open { views, view, .. } = &self.load else {
             return None;
@@ -3607,14 +3614,19 @@ impl Workbench {
                 ),
                 false,
             ),
-            (_, Load::Opening { name, .. }, _) => line(format!("Reading {name}…"), false),
+            (_, Load::Opening { name, .. }, _) => {
+                line(format!("Reading {}…", crate::command::said(name)), false)
+            }
             (_, Load::Open { .. }, _) if self.counting_now() => line("Filtering…".into(), false),
             (_, Load::Open { table, view, .. }, _) if table.read(cx).delegate().sorting() => {
                 let name = view
                     .sort()
                     .map(|(index, _)| view.columns()[index].name.clone())
                     .unwrap_or_default();
-                line(format!("Sorting by {name}…"), false)
+                line(
+                    format!("Sorting by {}…", crate::command::said(&name)),
+                    false,
+                )
             }
             // With a file open a notice is the page's own, over the
             // table's foot (`Workbench::notice_view`).
@@ -4122,6 +4134,26 @@ impl Workbench {
         true
     }
 
+    /// A context was copied of the open file: a column written as its
+    /// number names one of its columns as they stand now, until a `read`
+    /// moves them or another file opens.
+    #[expect(
+        dead_code,
+        reason = "the context's press calls it, once the page has one"
+    )]
+    pub(crate) fn note_context(&mut self) {
+        self.context_columns = self
+            .file_columns()
+            .map(|columns| columns.iter().map(|info| info.name.clone()).collect());
+    }
+
+    /// What a column written as its number names (`Catalog::numbered`):
+    /// the columns noted at the last context's press, where the file's
+    /// columns still have those names in that order.
+    fn numbered(&self) -> crate::command::plan::Numbered {
+        crate::command::plan::Numbered::of(self.context_columns.as_deref(), self.file_columns())
+    }
+
     /// The open file's view, for completion and for checking an action.
     fn catalog(&self, cx: &App) -> Option<Catalog> {
         #[cfg(not(target_family = "wasm"))]
@@ -4156,6 +4188,7 @@ impl Workbench {
             export: self.export_facts(cx),
             #[cfg(not(target_family = "wasm"))]
             export: Default::default(),
+            numbered: self.numbered(),
         })
     }
 
@@ -4186,6 +4219,7 @@ impl Workbench {
                 export
                     && self.catalog_lines == lines
                     && shown.building == self.rows_wait()
+                    && shown.numbered == self.numbered()
                     && shown.view.drawn_alike(asked.as_ref().unwrap_or(view))
                     && shown.loading
                         == csv
@@ -4923,7 +4957,10 @@ impl Workbench {
         let (request, result) = engine.query_background(&sql);
         let (question, shown) = (ask.entry, ask.shown);
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let result = result.await.map_err(|error| error.to_string());
+            // DuckDB's own message, whole, in one pair of quotes.
+            let result = result
+                .await
+                .map_err(|error| crate::command::said_whole(&error.to_string()));
             let _ = this.update(cx, |this, cx| {
                 let answer = result.and_then(|result| question.read(&shown, &result));
                 this.answered(entry, answer, cx);

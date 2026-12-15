@@ -924,8 +924,25 @@ pub fn save_again_failed(said: &Said, why: &str) -> String {
 }
 
 impl Said {
-    /// The entry's reply.
+    /// The entry's reply: its file's name as a reply says it
+    /// (`crate::command::said`).
     pub fn words(&self) -> String {
+        let mut said = self.clone();
+        match &mut said {
+            Said::Waiting { name }
+            | Said::Writing { name, .. }
+            | Said::Saved { name, .. }
+            | Said::Failed { name, .. }
+            | Said::Measuring { name, .. }
+            | Said::Saving { name, .. }
+            | Said::Sent { name, .. }
+            | Said::Unmeasured { name, .. } => *name = crate::command::said(name),
+            Said::Stopped => {}
+        }
+        said.plain_words()
+    }
+
+    fn plain_words(&self) -> String {
         match self {
             Said::Waiting { name } => format!("Waiting its turn to write {name}"),
             Said::Writing {
@@ -950,7 +967,8 @@ impl Said {
                 to, bytes, copy, ..
             } => {
                 let Saved::Picked(picked) = to;
-                let saved = format!("Saved {picked} · {}", size(*bytes));
+                let p = crate::command::said(picked);
+                let saved = format!("Saved {p} · {}", size(*bytes));
                 match copy {
                     Copy::Gone => format!("{saved}. {COPY_GONE}"),
                     Copy::None | Copy::Kept => saved,

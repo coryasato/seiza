@@ -10,8 +10,8 @@
 //    view pins it first, the log's newest entry is the command, typed,
 //    current, and focus is the table's.
 // 3. A pasted JSON action of two steps, the second naming a column the file
-//    doesn't have: neither runs, the bar names step 2, the log's entry is
-//    an error, pasted.
+//    doesn't have: neither runs, the bar names step 2 and the name in
+//    double quotes, the log's entry is an error, pasted.
 // 4. A sentence is answered "Tycho reads commands, not sentences."; the
 //    answer is waited for, so it can't arrive in the next bar.
 // 5. `jump 1204` marks row 1,204 (0-based 1203) and brings it into view.
@@ -25,6 +25,9 @@
 // 8b. A pasted line past the bar's cap (20,000 characters) is refused at
 //    once as too long, its log entry cut and the view unchanged; one under
 //    the cap naming a 9,000-character column is refused with the name cut.
+// 8c. A pasted action opening with `clear all` on a view with nothing to
+//    clear runs its other step, its words saying "Nothing to clear"; a
+//    column written as its number is refused while no context was copied.
 // 9. Another file, chosen from the bar's list, starts the log again: one
 //    entry, its opening, from a pick.
 // No console errors, in each browser.
@@ -302,7 +305,7 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
   const unchanged = await view(page);
   check(
     'a pasted action refused whole',
-    /Step 2 of 2/.test(refusal) && refusal.includes('no_such_column') && /Nothing ran/.test(refusal) && unchanged?.pinned === 1 && same(names(unchanged), names(pinned)),
+    /Step 2 of 2/.test(refusal) && refusal.includes('"no_such_column"') && /Nothing ran/.test(refusal) && unchanged?.pinned === 1 && same(names(unchanged), names(pinned)),
     `${refusal.trim().slice(0, 140)}; pinned ${unchanged?.pinned ?? 0}`,
   );
   const afterPaste = await logWhere(page, (entries) => entries.length === 3);
@@ -404,6 +407,31 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
     'a long name refused, cut where it is said',
     cutName.includes(`${'y'.repeat(60)}…`) && !cutName.includes('y'.repeat(61)),
     cutName.trim().slice(0, 120),
+  );
+  await page.keyboard.press('Escape');
+
+  // 8c. `clear` with nothing to clear, passed among other steps; a
+  // column's number, with no context copied.
+  const leading = names(await view(page))[0]!;
+  await pasteCommand(page, JSON.stringify({ actions: [{ clear: 'all' }, { pin: { column: leading } }] }));
+  // The preview says each step's words before Enter.
+  const preview = await barSays(page, /Nothing to clear/);
+  await page.keyboard.press('Enter');
+  const passed = await viewWhere(page, '(v.pinned ?? 0) === 1');
+  const passedLog = await logWhere(page, (entries) => entries.at(-1)?.command?.startsWith('clear all') === true);
+  const passedEntry = passedLog.at(-1);
+  check(
+    'a clear with nothing to clear passes beside a step that runs',
+    /Nothing to clear/.test(preview) && preview.includes(`Pin "${leading}"`) && passed?.pinned === 1 && names(passed)[0] === leading && passedEntry?.command === `clear all\npin ${leading}` && passedEntry.origin === 'pasted' && passedEntry.current,
+    `${preview.trim().slice(0, 100)}; ${showEntry(passedEntry)}`,
+  );
+  await pasteCommand(page, JSON.stringify({ unpin: { column: 1 } }));
+  await page.keyboard.press('Enter');
+  const numbered = await barSays(page, /written as its number/);
+  check(
+    "a column's number refused with no context copied",
+    /Column 1 is written as its number, and no context of this file was copied/.test(numbered) && (await view(page))?.pinned === 1,
+    numbered.trim().slice(0, 140),
   );
   await page.keyboard.press('Escape');
 

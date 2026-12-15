@@ -761,6 +761,29 @@ impl Controller {
         }
     }
 
+    /// Column `index`'s name in a reply's words (`crate::command::said`):
+    /// in double quotes, cut, its hidden characters escaped. A pivot's
+    /// spread column by its value, NULL's and "Other"'s bare, as Tycho's
+    /// own words.
+    pub fn said(&self, index: usize) -> String {
+        use crate::filter::Value;
+        use crate::group::{Cell, NULL_LABEL, OTHER_LABEL, Shown};
+
+        let cell = match (&self.of, self.spread_from()) {
+            (Some(Of::Grouping(grouping)), Some(first)) if index >= first => {
+                grouping.shown().get(index).copied()
+            }
+            _ => None,
+        };
+        match cell {
+            Some(Shown::Cell(Cell::Null, _)) => NULL_LABEL.into(),
+            Some(Shown::Cell(Cell::Other, _)) => OTHER_LABEL.into(),
+            Some(Shown::Cell(Cell::Value(Value::Text(text)), _)) => crate::command::said(text),
+            Some(Shown::Cell(Cell::Value(value), _)) => crate::command::said(&value.to_string()),
+            _ => crate::command::said(&self.file[index].name),
+        }
+    }
+
     /// A view made of `of` over `columns`: a grouping's, its columns its
     /// table's; every group's rows, the file's.
     pub fn made_of(source: SourceView, columns: &[ColumnInfo], of: Of) -> Self {
@@ -2161,6 +2184,7 @@ mod tests {
             building: None,
             reading: None,
             export: Default::default(),
+            numbered: Default::default(),
         };
         let plan = plan(&steps, &catalog).unwrap();
         let columns = !catalog.view.same_columns(&plan.view);

@@ -519,7 +519,7 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await rowItem(page, 'Close').click();
   await viewCount(page, 3);
   const closed = await entryWith(page, /Closed the view/);
-  check('renamed, duplicated, moved up, and closed from a row\'s menu', /^All rows, Mine, All rows 3, Mine 2$/.test(moved) && /Closed the view All rows 3/.test(closed) && (await names(page)) === 'All rows, Mine, Mine 2', `${moved}; then ${await names(page)}; ${closed}`);
+  check('renamed, duplicated, moved up, and closed from a row\'s menu', /^All rows, Mine, All rows 3, Mine 2$/.test(moved) && /Closed the view "All rows 3"/.test(closed) && (await names(page)) === 'All rows, Mine, Mine 2', `${moved}; then ${await names(page)}; ${closed}`);
   // A press during the row menu's fade is its outside press (WebKit).
   await page.waitForSelector('[data-row-menu]', { state: 'detached', timeout: STEP });
   await page.click('[data-views-menu]');
@@ -682,9 +682,9 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await lead.click();
   await showing(page, 'duplicates of name');
   await idle(page);
-  const answer = await entryWith(page, /values of name repeat/);
+  const answer = await entryWith(page, /values of "name" repeat/);
   const repeated = await counted(page);
-  check('the lead runs `duplicates`, answered in the log and opened as a view', /values repeat/.test(leadText) && /values of name repeat, in [\d,]+ rows/.test(answer) && (repeated.n ?? 0) > 0, `"${leadText}"; ${answer}; ${repeated.text}`);
+  check('the lead runs `duplicates`, answered in the log and opened as a view', /values repeat/.test(leadText) && /values of "name" repeat, in [\d,]+ rows/.test(answer) && (repeated.n ?? 0) > 0, `"${leadText}"; ${answer}; ${repeated.text}`);
   const dupButton = await text(page, '#toolbar [data-action-show-all]');
   const dupBehind = Number(/Show all ([\d,]+) rows/.exec(dupButton)?.[1]?.replaceAll(',', '') ?? NaN);
   await page.click('#toolbar [data-action-show-all]');

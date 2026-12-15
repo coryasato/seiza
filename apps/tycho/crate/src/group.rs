@@ -108,11 +108,14 @@ impl Period {
     /// Why it doesn't apply to `column`, as a refusal says it.
     pub fn refusal(self, column: &ColumnInfo) -> String {
         match Kind::of(column) {
-            Kind::Time => format!("hour applies to a timestamp, and {} is a date", column.name),
+            Kind::Time => format!(
+                "hour applies to a timestamp, and {} is a date",
+                crate::command::said(&column.name)
+            ),
             kind => format!(
                 "{} applies to a date or a time, and {} holds {}",
                 self.as_str(),
-                column.name,
+                crate::command::said(&column.name),
                 kind.name()
             ),
         }
@@ -3202,7 +3205,7 @@ mod tests {
                 vec![Key::column("orbit")],
                 Across::new("owner", Some(Period::Year))
             )),
-            "Year applies to a date or a time, and owner holds text."
+            r#"Year applies to a date or a time, and "owner" holds text."#
         );
         assert_eq!(
             refused(pivot(Vec::new(), Across::new("orbit", None))),
@@ -3850,11 +3853,11 @@ mod tests {
         assert!(!Period::Year.takes(&column("orbit", "VARCHAR")));
         assert_eq!(
             Period::Hour.refusal(&date),
-            "hour applies to a timestamp, and launch_date is a date"
+            r#"hour applies to a timestamp, and "launch_date" is a date"#
         );
         assert_eq!(
             Period::Year.refusal(&column("orbit", "VARCHAR")),
-            "year applies to a date or a time, and orbit holds text"
+            r#"year applies to a date or a time, and "orbit" holds text"#
         );
         // `date_trunc` of a date's part is a date, a timestamp's too.
         assert_eq!(Period::Year.result_type(), "DATE");
@@ -4160,11 +4163,11 @@ mod tests {
         );
         assert_eq!(
             refused(vec![Key::by("launch_date", Period::Hour)], Vec::new()),
-            "Hour applies to a timestamp, and launch_date is a date."
+            r#"Hour applies to a timestamp, and "launch_date" is a date."#
         );
         assert_eq!(
             refused(vec![Key::by("orbit", Period::Year)], Vec::new()),
-            "Year applies to a date or a time, and orbit holds text."
+            r#"Year applies to a date or a time, and "orbit" holds text."#
         );
         assert_eq!(
             refused(
@@ -4329,7 +4332,7 @@ mod tests {
         };
         assert_eq!(
             on_text.sql(&source[6]).unwrap_err().to_string(),
-            "year applies to a date or a time, and orbit holds text"
+            r#"year applies to a date or a time, and "orbit" holds text"#
         );
         // As JSON, the period beside the column.
         assert_eq!(

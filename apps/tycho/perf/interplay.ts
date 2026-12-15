@@ -1118,7 +1118,7 @@ async function refusalsScenario(run: Run): Promise<void> {
     const back = await said(/Couldn't go back to /);
     check(
       'a going back refused is a step, in its words',
-      !!back && /Couldn't go back to sort by spkid[^:]*: .*needs about [\d,]+ MiB.*\. The rows stayed as they were/.test(back),
+      !!back && /Couldn't go back to sort by "spkid"[^:]*: .*needs about [\d,]+ MiB.*\. The rows stayed as they were/.test(back),
       back ?? 'no such step',
     );
     await settle(page);
@@ -1140,7 +1140,7 @@ async function refusalsScenario(run: Run): Promise<void> {
     const lost = await said(/Couldn't keep the sort by /);
     check(
       "a sort that can't be kept is a step, in its words",
-      !!lost && /Couldn't keep the sort by spkid: .*needs about [\d,]+ MiB.*\. The rows are unsorted/.test(lost),
+      !!lost && /Couldn't keep the sort by "spkid": .*needs about [\d,]+ MiB.*\. The rows are unsorted/.test(lost),
       lost ?? 'no such step',
     );
     await settle(page);

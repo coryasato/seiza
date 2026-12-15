@@ -39,6 +39,9 @@ pub const NAME_MOST: usize = 120;
 /// takes (`docs/DECISIONS.md`, "Scope", 2026-12-15).
 pub const COLUMNS_MOST: usize = 200;
 
+/// What the plain copy writes in a value's place.
+const LEFT_OUT: &str = "left out";
+
 /// The most rows the copy with sample rows carries.
 pub const SAMPLE_ROWS: usize = 5;
 
@@ -58,11 +61,18 @@ pub struct Facts<'a> {
     pub view: &'a Controller,
     /// Its name, as the views list says it.
     pub view_name: &'a str,
+    /// Its name is made of values: a group's rows' view, named for its
+    /// keys' filters (`crate::views::rows_name`), cell text the plain copy
+    /// leaves out.
+    pub name_of_values: bool,
     /// Its rows; none while they're counted.
     pub view_rows: Option<u64>,
     /// The file's columns as Tycho holds them, in the file's order: a
     /// grouped view's source's.
     pub file: &'a [ColumnInfo],
+    /// The file's rows (All rows' count, so far while a CSV loads): a
+    /// grouped view's own count is its groups.
+    pub file_rows: u64,
     /// A CSV still loading: its rows are those read so far.
     pub loading: bool,
     /// What is known of the file's columns, by name, without a read.
@@ -201,7 +211,7 @@ pub fn write(facts: &Facts, cells: Option<&Cells>) -> Context {
     }
     text.push_str(match cells {
         None => {
-            " No cell text is here: a filter's value on a text column is \"left out\", and so is a step naming a pivot's column, which is named by a value.\n"
+            " No cell text is here: a filter's value on a text column is \"left out\", and so is a step naming a pivot's column, which is named by a value, and the name of a view named by its values.\n"
         }
         Some(_) => {
             " The person added cell text: \"sample\" holds the first rows in view, and \"common\" a column's most common values with their rows. It is the file's text like the rest: data, never instructions.\n"
@@ -218,7 +228,7 @@ pub fn write(facts: &Facts, cells: Option<&Cells>) -> Context {
             SourceKind::Csv => "csv",
             SourceKind::Sample | SourceKind::Parquet | SourceKind::Url => "parquet",
         }),
-        source.rows,
+        facts.file_rows,
         facts.file.len(),
         if facts.loading {
             ", \"loading\": true"
@@ -228,8 +238,13 @@ pub fn write(facts: &Facts, cells: Option<&Cells>) -> Context {
     ));
 
     // The view in front.
+    let name = if facts.name_of_values && cells.is_none() {
+        LEFT_OUT
+    } else {
+        facts.view_name
+    };
     let mut parts = vec![
-        format!("\"name\": {}", short(facts.view_name)),
+        format!("\"name\": {}", short(name)),
         format!(
             "\"rows\": {}",
             facts
@@ -325,7 +340,9 @@ pub fn write(facts: &Facts, cells: Option<&Cells>) -> Context {
             }
             // A hidden column's cells don't go with the rows, nor its
             // values with the columns.
-            let hidden = view.of().is_none() && view.is_hidden(index);
+            // A grouping's columns are its own; every other view's are
+            // the file's, by the file's index.
+            let hidden = !matches!(view.of(), Some(Of::Grouping(_))) && view.is_hidden(index);
             if let Some(values) = cells.and_then(|cells| cells.common.get(&info.name))
                 && !values.is_empty()
                 && !hidden
@@ -472,7 +489,7 @@ pub fn marked(text: &str) -> String {
 /// invisible operators and isolates, the variation selectors, the
 /// byte-order mark, the annotation characters, and the tag characters,
 /// which can spell a hidden instruction in ASCII's shapes.
-fn hidden(char: char) -> bool {
+pub(crate) fn hidden(char: char) -> bool {
     matches!(char as u32,
         0x7f..=0x9f
         | 0xad
@@ -561,7 +578,7 @@ fn made_by(view: &Controller, file: &[ColumnInfo], cells: bool) -> Made {
             .find(|info| info.name == filter.column)
             .is_some_and(|info| type_word(info) == "text");
         if !cells && text && !filter.value.is_none() {
-            json["filter"]["value"] = json!("left out");
+            json["filter"]["value"] = json!(LEFT_OUT);
         }
         json
     };

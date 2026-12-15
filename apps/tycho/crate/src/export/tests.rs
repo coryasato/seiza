@@ -593,7 +593,7 @@ fn an_exports_entry_says_each_turn() {
     };
     assert_eq!(
         writing.words(),
-        "Writing gcat-all-rows.csv · 3.4 of about 8 MB"
+        r#"Writing "gcat-all-rows.csv" · 3.4 of about 8 MB"#
     );
     assert_eq!(
         writing.news().as_deref(),
@@ -606,7 +606,7 @@ fn an_exports_entry_says_each_turn() {
     };
     assert_eq!(
         downloaded.words(),
-        "Sent gcat-all-rows.csv to your downloads · 8.1 MB"
+        r#"Sent "gcat-all-rows.csv" to your downloads · 8.1 MB"#
     );
     let gone = Said::Sent {
         name: name.clone(),
@@ -615,7 +615,7 @@ fn an_exports_entry_says_each_turn() {
     };
     assert_eq!(
         gone.words(),
-        "Sent gcat-all-rows.csv to your downloads · 8.1 MB. The copy for Save again is no longer kept."
+        r#"Sent "gcat-all-rows.csv" to your downloads · 8.1 MB. The copy for Save again is no longer kept."#
     );
     let picked = Said::Saved {
         name,
@@ -623,7 +623,7 @@ fn an_exports_entry_says_each_turn() {
         bytes: 8_100_000,
         copy: Copy::None,
     };
-    assert_eq!(picked.words(), "Saved launches.csv · 8.1 MB");
+    assert_eq!(picked.words(), r#"Saved "launches.csv" · 8.1 MB"#);
     assert_eq!(Said::Stopped.words(), "Stopped. Nothing was saved.");
     assert_eq!(
         Said::Failed {
@@ -631,7 +631,7 @@ fn an_exports_entry_says_each_turn() {
             why: "DuckDB stopped.".into(),
         }
         .words(),
-        "Couldn't write gcat-all-rows.csv: DuckDB stopped. Nothing was saved."
+        r#"Couldn't write "gcat-all-rows.csv": DuckDB stopped. Nothing was saved."#
     );
     assert_eq!(
         Said::Waiting {
@@ -829,7 +829,7 @@ fn an_exports_end_is_said_in_the_notice_but_for_a_stop() {
     };
     assert_eq!(
         saved.notice().as_deref(),
-        Some("Sent gcat-all-rows.csv to your downloads · 21 MB")
+        Some(r#"Sent "gcat-all-rows.csv" to your downloads · 21 MB"#)
     );
     let picked = Said::Saved {
         name: "gcat-all-rows.csv".into(),
@@ -839,7 +839,7 @@ fn an_exports_end_is_said_in_the_notice_but_for_a_stop() {
     };
     assert_eq!(
         picked.notice().as_deref(),
-        Some("Saved launches.csv · 1.2 kB")
+        Some(r#"Saved "launches.csv" · 1.2 kB"#)
     );
     assert_eq!(
         Said::Failed {
@@ -848,7 +848,7 @@ fn an_exports_end_is_said_in_the_notice_but_for_a_stop() {
         }
         .notice()
         .as_deref(),
-        Some("Couldn't write gcat-all-rows.csv: DuckDB stopped. Nothing was saved.")
+        Some(r#"Couldn't write "gcat-all-rows.csv": DuckDB stopped. Nothing was saved."#)
     );
     assert_eq!(Said::Stopped.notice(), None);
     assert_eq!(
@@ -945,7 +945,7 @@ fn a_measuring_tasks_line_says_what_it_is_measured_for() {
     );
     assert_eq!(
         measuring(true).words(),
-        "Measuring gcat-all-rows.csv before it's written"
+        r#"Measuring "gcat-all-rows.csv" before it's written"#
     );
     assert_eq!(Said::Stopped.task_line(), Said::Stopped.words());
 }
@@ -1026,6 +1026,6 @@ fn save_again_failing_is_said_after_its_entrys_words() {
     };
     assert_eq!(
         save_again_failed(&sent, "the stored file is gone."),
-        "Sent gcat-all-rows.csv to your downloads · 8.1 MB. Couldn't save it again: the stored file is gone."
+        r#"Sent "gcat-all-rows.csv" to your downloads · 8.1 MB. Couldn't save it again: the stored file is gone."#
     );
 }

@@ -312,18 +312,18 @@ impl Corrections {
             .iter()
             .filter(|name| !before.as_text.contains(name))
         {
-            said.push(format!("{name} as text"));
+            said.push(format!("{} as text", crate::command::said(name)));
         }
         for name in self
             .as_numbers
             .iter()
             .filter(|name| !before.as_numbers.contains(name))
         {
-            said.push(format!("{name} as numbers"));
+            said.push(format!("{} as numbers", crate::command::said(name)));
         }
         for name in before.as_text.iter().chain(&before.as_numbers) {
             if !self.as_text.contains(name) && !self.as_numbers.contains(name) {
-                said.push(format!("{name} as found"));
+                said.push(format!("{} as found", crate::command::said(name)));
             }
         }
         if self.delimiter != before.delimiter {
@@ -743,7 +743,7 @@ impl Opening {
             column: zeros.column.clone(),
             text: format!(
                 "is read as text: its values start with zeros ({}).",
-                zeros.example.trim()
+                crate::command::said(zeros.example.trim())
             ),
             button: "Read it as numbers…",
             action: "numbers",
@@ -754,8 +754,8 @@ impl Opening {
                 _ => ("day", "month"),
             };
             let spoken = day_and_month(&date.example, date.read)
-                .map(|spoken| format!("{} is {spoken}", date.example))
-                .unwrap_or_else(|| format!("{} is its first value", date.example));
+                .map(|spoken| format!("{} is {spoken}", crate::command::said(&date.example)))
+                .unwrap_or_else(|| format!("{} is its first value", crate::command::said(&date.example)));
             Said {
                 column: date.column.clone(),
                 text: format!(
@@ -794,7 +794,10 @@ impl Widened {
         } else {
             format!("A value {place} isn't a {}.", self.was)
         };
-        (format!("{} is shown as text", self.column), why)
+        (
+            format!("{} is shown as text", crate::command::said(&self.column)),
+            why,
+        )
     }
 
     /// The file's note: the entry's words in one line.
@@ -826,8 +829,13 @@ pub fn retyped(before: &[ColumnInfo], after: &[ColumnInfo]) -> Vec<String> {
         .iter()
         .filter_map(|column| {
             let was = before.iter().find(|was| was.name == column.name)?;
-            (holds(&was.data_type) != holds(&column.data_type))
-                .then(|| format!("{} is {}", column.name, holds(&column.data_type)))
+            (holds(&was.data_type) != holds(&column.data_type)).then(|| {
+                format!(
+                    "{} is {}",
+                    crate::command::said(&column.name),
+                    holds(&column.data_type)
+                )
+            })
         })
         .collect()
 }
@@ -868,21 +876,27 @@ pub fn read_lines(
     });
     for (view, lost) in lost {
         let place = match view {
-            Some(view) => format!("Dropped in {view}"),
+            Some(view) => format!("Dropped in {}", crate::command::said(view)),
             None => "Dropped".to_owned(),
         };
         for lost in lost {
             lines.push(match lost {
                 Lost::View { why } => format!(
                     "{} is kept, showing its error: {}.",
-                    view.as_deref().unwrap_or("This view"),
+                    view.as_deref()
+                        .map_or_else(|| "This view".to_owned(), crate::command::said),
                     why.trim_end_matches('.')
                 ),
                 Lost::Filter { written, was } => format!(
                     "{place}: the filter {written}, which compared {}.",
                     holds(was)
                 ),
-                Lost::Format { column } => format!("{place}: the number format of {column}."),
+                Lost::Format { column } => {
+                    format!(
+                        "{place}: the number format of {}.",
+                        crate::command::said(column)
+                    )
+                }
             });
         }
     }
@@ -905,7 +919,11 @@ pub fn stopped_notice(rows: u64, retyped: &[String]) -> String {
             ", {}",
             retyped
                 .iter()
-                .map(|column| column.replacen(" is ", " as ", 1))
+                // The last " is ": a name may hold one.
+                .map(|column| match column.rsplit_once(" is ") {
+                    Some((name, holds)) => format!("{name} as {holds}"),
+                    None => column.clone(),
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -921,12 +939,15 @@ pub const REPLACED: &str = "Not read: the next read took its place.";
 
 /// The bar's answer as a read again begins, and the haze's line.
 pub fn reading_again(file: &str) -> String {
-    format!("Reading {file} again…")
+    format!("Reading {} again…", crate::command::said(file))
 }
 
 /// A read refused because the file isn't the one opened.
 pub fn changed_refusal(file: &str) -> String {
-    format!("{file} changed since it was opened, so it isn't read again: open it as it is now.")
+    format!(
+        "{} changed since it was opened, so it isn't read again: open it as it is now.",
+        crate::command::said(file)
+    )
 }
 
 /// A row of the facts of how a file was read, in the menu under its name.
@@ -2251,7 +2272,7 @@ mod tests {
             said[0],
             Said {
                 column: "postal_code".into(),
-                text: "is read as text: its values start with zeros (02134).".into(),
+                text: r#"is read as text: its values start with zeros ("02134")."#.into(),
                 button: "Read it as numbers…",
                 action: "numbers",
             }
@@ -2260,14 +2281,14 @@ mod tests {
             said[1],
             Said {
                 column: "order_date".into(),
-                text: "was read day first: 03/10/2026 is 3 October. Every date in the first rows also reads month first.".into(),
+                text: r#"was read day first: "03/10/2026" is 3 October. Every date in the first rows also reads month first."#.into(),
                 button: "Read it differently…",
                 action: "dates",
             }
         );
         assert_eq!(
             said[2].text,
-            "was read month first: 03-10-2026 09:30:00 is 10 March. Every date in the first rows also reads day first."
+            r#"was read month first: "03-10-2026 09:30:00" is 10 March. Every date in the first rows also reads day first."#
         );
         assert!(Opening::default().said().is_empty());
         // A month written as a name, and parts that aren't a day and a month.
@@ -2291,13 +2312,13 @@ mod tests {
         assert_eq!(
             late.said(),
             (
-                "units is shown as text".to_owned(),
+                r#""units" is shown as text"#.to_owned(),
                 "A value after row 812,400 starts with zeros.".to_owned()
             )
         );
         assert_eq!(
             late.note(),
-            "units is shown as text: a value after row 812,400 starts with zeros."
+            r#""units" is shown as text: a value after row 812,400 starts with zeros."#
         );
         let first = Widened {
             column: "pdes".into(),
@@ -2307,7 +2328,7 @@ mod tests {
         };
         assert_eq!(
             first.note(),
-            "pdes is shown as text: a value further down isn't a BIGINT."
+            r#""pdes" is shown as text: a value further down isn't a BIGINT."#
         );
     }
 
@@ -2326,16 +2347,16 @@ mod tests {
         asked.read_as_numbers("postal_code");
         assert_eq!(
             asked.said_since(&none),
-            "order_id as text, postal_code as numbers, split at each semicolon, the first row as data, dates day first, numbers as 1.234,56"
+            r#""order_id" as text, "postal_code" as numbers, split at each semicolon, the first row as data, dates day first, numbers as 1.234,56"#
         );
         // Only what this read changes; what it gives back is "as found".
         assert_eq!(
             none.said_since(&asked),
-            "order_id as found, postal_code as found, the delimiter as found, the first row as found, dates as found, numbers as found"
+            r#""order_id" as found, "postal_code" as found, the delimiter as found, the first row as found, dates as found, numbers as found"#
         );
         let mut more = asked.clone();
         more.read_as_text("amount");
-        assert_eq!(more.said_since(&asked), "amount as text");
+        assert_eq!(more.said_since(&asked), r#""amount" as text"#);
         // The same reading again (the whole file after a Stop): nothing.
         assert_eq!(asked.said_since(&asked), "");
     }
@@ -2877,7 +2898,11 @@ mod tests {
         let changed = retyped(&before, &after);
         assert_eq!(
             changed,
-            ["order_id is text", "zip is numbers", "issued is dates"]
+            [
+                r#""order_id" is text"#,
+                r#""zip" is numbers"#,
+                r#""issued" is dates"#
+            ]
         );
         let lost = vec![
             (
@@ -2903,10 +2928,10 @@ mod tests {
         assert_eq!(
             read_lines(&changed, &lost, Some(412_300)),
             [
-                "Read again: order_id is text, zip is numbers, issued is dates.",
+                r#"Read again: "order_id" is text, "zip" is numbers, "issued" is dates."#,
                 "Dropped: the filter order_id > 48220, which compared numbers.",
-                "Dropped in Big orders: the number format of order_id.",
-                "by order_id (year) is kept, showing its error: Year applies to a date or a time, and order_id holds text.",
+                r#"Dropped in "Big orders": the number format of "order_id"."#,
+                r#""by order_id (year)" is kept, showing its error: Year applies to a date or a time, and order_id holds text."#,
                 "Stopped after row 412,300.",
             ]
         );
@@ -2916,7 +2941,7 @@ mod tests {
         );
         assert_eq!(
             stopped_notice(412_300, &changed[..1]),
-            "Stopped reading after row 412,300. The rows before it are shown, order_id as text."
+            r#"Stopped reading after row 412,300. The rows before it are shown, "order_id" as text."#
         );
         assert_eq!(
             stopped_notice(5, &[]),

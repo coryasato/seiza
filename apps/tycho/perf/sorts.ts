@@ -300,7 +300,7 @@ async function fallbackRefused(line: number): Promise<void> {
     const sort = await shownSort(page);
     const said = await notice(page);
     const log = await entries();
-    const lost = log.find((entry) => entry.includes(`Couldn't keep the sort by ${a}`));
+    const lost = log.find((entry) => entry.includes(`Couldn't keep the sort by "${a}"`));
     check(`shown, it asks ${a} again, refused too: unsorted`, sort === null, `sort ${sort ?? 'none'}`);
     check('…the log says both', !!lost && /The rows are unsorted/.test(lost) && log.some((entry) => entry.includes(`sort ${b}`) && /Couldn't sort/.test(entry)), lost ?? 'no step saying the sort couldn\'t be kept');
     // The latest is a's: its reason, said in its step (the free MiB tell

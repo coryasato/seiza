@@ -615,8 +615,8 @@ async function zeros(page: Page, check: Check): Promise<void> {
   await openLog(page);
   const lines = await openingLines(page);
   check('the opening says each column of zeros, with the way to numbers', JSON.stringify(lines) === JSON.stringify([
-    { action: 'numbers', text: 'postal_code is read as text: its values start with zeros (02134). Read it as numbers…' },
-    { action: 'numbers', text: 'serial is read as text: its values start with zeros (007). Read it as numbers…' },
+    { action: 'numbers', text: 'postal_code is read as text: its values start with zeros ("02134"). Read it as numbers…' },
+    { action: 'numbers', text: 'serial is read as text: its values start with zeros ("007"). Read it as numbers…' },
   ]), JSON.stringify(lines));
   check("postal_code's zeros are drawn", (await column(page, 'postal_code', 3)).join(' ') === '02134 10001 00501', (await column(page, 'postal_code', 3)).join(' '));
   let read = await facts(page);
@@ -631,9 +631,9 @@ async function zeros(page: Page, check: Check): Promise<void> {
   await reads(page, () => readAgain(page));
   check('read as numbers, 02134 is 2134', (await column(page, 'postal_code', 3)).join(' ') === '2134 10001 501' && (await typesOf(page))['postal_code'] === 'BIGINT', (await column(page, 'postal_code', 3)).join(' '));
   check("the source holds the correction", (await readOf(page)) === '{"as_numbers":["postal_code"]}', await readOf(page));
-  check("the read's entry", (await readLines(page)).join(' | ') === 'Read again: postal_code is numbers.' && /^read postal_code as numbers/.test((await entries(page)).at(-1)!), (await entries(page)).at(-1)!);
+  check("the read's entry", (await readLines(page)).join(' | ') === 'Read again: "postal_code" is numbers.' && /^read postal_code as numbers/.test((await entries(page)).at(-1)!), (await entries(page)).at(-1)!);
   let heard = await news(page);
-  check('the live region says the read begin and end', heard.join(' | ') === 'Reading zeros.csv again… The rows come back when it ends. Stop keeps the rows read so far. | Read again: postal_code is numbers.', heard.join(' | '));
+  check('the live region says the read begin and end', heard.join(' | ') === 'Reading "zeros.csv" again… The rows come back when it ends. Stop keeps the rows read so far. | Read again: "postal_code" is numbers.', heard.join(' | '));
   read = await facts(page);
   check('the facts say what the visitor set', read.rows['Read as numbers by you'] === 'postal_code' && read.rows['Text, its values start with zeros'] === 'serial' && /but where it says by you/.test(read.foot), JSON.stringify(read));
 
@@ -644,14 +644,14 @@ async function zeros(page: Page, check: Check): Promise<void> {
   check('read from the bar too: 007 is 7', (await column(page, 'serial', 2)).join(' ') === '7 10' && (await readOf(page)) === '{"as_numbers":["postal_code","serial"]}', `${(await column(page, 'serial', 2)).join(' ')}, ${await readOf(page)}`);
   await reads(page, () => command(page, 'read as found'));
   check('read as found: the file as the sniffer read it, no correction kept', (await column(page, 'postal_code', 1))[0] === '02134' && (await column(page, 'serial', 1))[0] === '007' && (await readOf(page)) === 'null', `${(await column(page, 'postal_code', 1))[0]}, ${(await column(page, 'serial', 1))[0]}, ${await readOf(page)}`);
-  check("its entry says both are text again", (await readLines(page)).join(' | ') === 'Read again: postal_code is text, serial is text.', (await readLines(page)).join(' | '));
+  check("its entry says both are text again", (await readLines(page)).join(' | ') === 'Read again: "postal_code" is text, "serial" is text.', (await readLines(page)).join(' | '));
 
   // `undo` of `read as found`: the corrections back, said as that read.
   const before = (await news(page)).length;
   await reads(page, () => command(page, 'undo'));
   heard = (await news(page)).slice(before);
   check('undo reads the corrections back', (await readOf(page)) === '{"as_numbers":["postal_code","serial"]}' && (await column(page, 'postal_code', 1))[0] === '2134', `${await readOf(page)}, ${(await column(page, 'postal_code', 1))[0]}`);
-  check("and the live region says what undo's read made", heard.at(-1) === 'Read again: postal_code is numbers, serial is numbers.', heard.join(' | '));
+  check("and the live region says what undo's read made", heard.at(-1) === 'Read again: "postal_code" is numbers, "serial" is numbers.', heard.join(' | '));
   await nothingHeld(page, check, 'after the reads');
 
   // The editor from a grouped view: each column's badge is the file's
@@ -678,7 +678,7 @@ async function later(page: Page, check: Check): Promise<void> {
   await open(page, laterFile());
   await openLog(page);
   const log = await entries(page);
-  const widened = log.find((entry) => /^units is shown as text/.test(entry)) ?? '';
+  const widened = log.find((entry) => /^"units" is shown as text/.test(entry)) ?? '';
   const row = Number(widened.match(/after row ([\d,]+) starts with zeros/)?.[1]?.replaceAll(',', '') ?? 0);
   check('zeros past the first chunk widen their column, said in the log', row > 20_480 && row < 70_001 && (await typesOf(page))['units'] === 'VARCHAR', widened);
   let read = await facts(page);
@@ -707,7 +707,7 @@ async function dates(page: Page, check: Check): Promise<void> {
   await open(page, join(READ, 'dates-both.csv'));
   await openLog(page);
   const lines = await openingLines(page);
-  check('a date both orders read is said at the opening', JSON.stringify(lines) === JSON.stringify([{ action: 'dates', text: 'issued was read day first: 03/10/2026 is 3 October. Every date in the first rows also reads month first. Read it differently…' }]), JSON.stringify(lines));
+  check('a date both orders read is said at the opening', JSON.stringify(lines) === JSON.stringify([{ action: 'dates', text: 'issued was read day first: "03/10/2026" is 3 October. Every date in the first rows also reads month first. Read it differently…' }]), JSON.stringify(lines));
   check('read day first', (await column(page, 'issued', 2)).join(' ') === '2026-10-03 2026-02-01', (await column(page, 'issued', 2)).join(' '));
   await page.locator('#log [data-read=dates]').click();
   let drawn = await editor(page);
@@ -724,7 +724,7 @@ async function dates(page: Page, check: Check): Promise<void> {
   await openLog(page);
   check('no line on dates only one order reads', (await openingLines(page)).length === 0, JSON.stringify(await openingLines(page)));
   await reads(page, () => command(page, 'read dates month first'));
-  check("an order that doesn't fit widens its columns to text, said", (await readLines(page)).join(' | ') === 'Read again: issued is text, paid_at is text.' && (await column(page, 'issued', 1))[0] === '13/02/2026', `${(await readLines(page)).join(' | ')}; ${(await column(page, 'issued', 1))[0]}`);
+  check("an order that doesn't fit widens its columns to text, said", (await readLines(page)).join(' | ') === 'Read again: "issued" is text, "paid_at" is text.' && (await column(page, 'issued', 1))[0] === '13/02/2026', `${(await readLines(page)).join(' | ')}; ${(await column(page, 'issued', 1))[0]}`);
   await nothingHeld(page, check, 'after the reads');
 }
 
@@ -737,7 +737,7 @@ async function numbers(page: Page, check: Check): Promise<void> {
   await reads(page, () => readAgain(page));
   check('read with a decimal comma', (await column(page, 'preis', 4)).join(' ') === '12.5 3.75 120.0 0.05' && (await column(page, 'gewicht', 1))[0] === '0.25', (await column(page, 'preis', 4)).join(' '));
   await openLog(page);
-  check("its entry names the columns made numbers", (await readLines(page)).join(' | ') === 'Read again: preis is numbers, gewicht is numbers.', (await readLines(page)).join(' | '));
+  check("its entry names the columns made numbers", (await readLines(page)).join(' | ') === 'Read again: "preis" is numbers, "gewicht" is numbers.', (await readLines(page)).join(' | '));
 
   await open(page, join(READ, 'decimal-comma-thousands.csv'));
   await reads(page, () => command(page, 'read numbers decimal comma'));
@@ -842,7 +842,7 @@ async function viewsKept(page: Page, check: Check): Promise<void> {
   const groups = await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows);
   await reads(page, () => command(page, 'read order_id as text'));
   const lines = await readLines(page);
-  check("the read's entry names what each view lost", lines.join(' | ') === `Read again: order_id is text. | Dropped in All rows: the filter order_id > 1001, which compared numbers. | Dropped in by city: … | This view is kept, showing its error: sum(order_id) doesn't apply to a column that holds text.` || (lines[0] === 'Read again: order_id is text.' && lines.includes('Dropped in All rows: the filter order_id > 1001, which compared numbers.') && lines.some((line) => /kept, showing its error: sum\(order_id\) doesn't apply to a column that holds text\./.test(line))), lines.join(' | '));
+  check("the read's entry names what each view lost", lines.join(' | ') === `Read again: "order_id" is text. | Dropped in "All rows": the filter order_id > 1001, which compared numbers. | Dropped in "by city": … | This view is kept, showing its error: sum(order_id) doesn't apply to a column that holds text.` || (lines[0] === 'Read again: "order_id" is text.' && lines.includes('Dropped in "All rows": the filter order_id > 1001, which compared numbers.') && lines.some((line) => /kept, showing its error: sum\(order_id\) doesn't apply to a column that holds text\./.test(line))), lines.join(' | '));
   check('the view it was asked in is back, with its totals', !(await shown(page)).error && (await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows)) === groups && (await totals(page)), `${(await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows))} of ${groups} groups, totals ${await totals(page)}`);
   await showView(page, pivot);
   check('the pivot is back, with its totals', !(await shown(page)).error && (await totals(page)), `${JSON.stringify(await shown(page))}`);
@@ -878,7 +878,7 @@ async function period(page: Page, check: Check): Promise<void> {
   await idle(page);
   const groups = await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows);
   await reads(page, () => command(page, 'read issued as text'));
-  check('a grouping by a month of a column made text is kept, showing its error', (await shown(page)).error === "Couldn't group: Month applies to a date or a time, and issued holds text.", String((await shown(page)).error));
+  check('a grouping by a month of a column made text is kept, showing its error', (await shown(page)).error === 'Couldn\'t group: Month applies to a date or a time, and "issued" holds text.', String((await shown(page)).error));
   await reads(page, () => command(page, 'undo'));
   check('undo brings it back whole', !(await shown(page)).error && (await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows)) === groups, `${groups} groups before, ${await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows)} after`);
   await nothingHeld(page, check, 'after the reads');
@@ -909,7 +909,7 @@ async function stop(page: Page, check: Check): Promise<void> {
   await waitProbe(page, "w.recovery === 'rereading'", STEP);
   await underHaze(page, 'a correction during the first load');
   // The first load never ended, so its rows aren't known: a percent.
-  check('a correction during the first load reads from the start, under the haze', /^Reading asteroids\.csv again… Stop \d+% · spkid as text/.test((await haze(page))?.text ?? ''), JSON.stringify(await haze(page)));
+  check('a correction during the first load reads from the start, under the haze', /^Reading "asteroids\.csv" again… Stop \d+% · "spkid" as text/.test((await haze(page))?.text ?? ''), JSON.stringify(await haze(page)));
   await command(page, 'read pdes as text');
   await waitProbe(page, "w.recovery === 'rereading'", STEP);
   await slow(page, 0);
@@ -933,7 +933,7 @@ async function stop(page: Page, check: Check): Promise<void> {
   await waitProbe(page, "w.recovery === 'rereading'", STEP);
   await underHaze(page, 'read spkid as found');
   const reading = await haze(page);
-  check('the haze says the read, how far, and Stop', reading?.kind === 'correcting' && /^Reading asteroids\.csv again… Stop [\d,]+ of 1,567,531 rows · spkid as found The rows come back when it ends\. Stop keeps the rows read so far\.$/.test(reading.text), JSON.stringify(reading));
+  check('the haze says the read, how far, and Stop', reading?.kind === 'correcting' && /^Reading "asteroids\.csv" again… Stop [\d,]+ of 1,567,531 rows · "spkid" as found The rows come back when it ends\. Stop keeps the rows read so far\.$/.test(reading.text), JSON.stringify(reading));
   await page.click(`#views li[data-view="${first}"] button`);
   await page.waitForFunction((id) => (globalThis as CheckGlobal).__tychoViews!.views.find((v) => v.current)?.id === id, first!, { timeout: STEP });
   check('a view switched to under it shows the same haze', (await haze(page))?.kind === 'correcting', JSON.stringify(await haze(page)));
@@ -945,14 +945,14 @@ async function stop(page: Page, check: Check): Promise<void> {
   await idle(page);
   const stopped = await probe(page);
   check('Stop keeps the rows read so far', stopped.ingest === 'stopped' && (stopped.rows ?? 0) > 0 && (stopped.rows ?? 0) < FIXTURE_ROWS, `${stopped.ingest}, ${stopped.rows} rows`);
-  check('its notice says so, with "Read the whole file"', /^Stopped reading after row [\d,]+\. The rows before it are shown, spkid as numbers\.$/.test(stopped.notice ?? '') && (await page.locator('[data-notice-button]').innerText()) === 'Read the whole file', String(stopped.notice));
+  check('its notice says so, with "Read the whole file"', /^Stopped reading after row [\d,]+\. The rows before it are shown, "spkid" as numbers\.$/.test(stopped.notice ?? '') && (await page.locator('[data-notice-button]').innerText()) === 'Read the whole file', String(stopped.notice));
   const read = await facts(page);
   check('the facts say how far it got', /^The first [\d,]+ rows · stopped$/.test(read.rows['Read'] ?? ''), read.rows['Read'] ?? 'no Read row');
   await nothingHeld(page, check, 'after a Stop');
   await reads(page, () => page.click('[data-notice-button]'));
   check('"Read the whole file" reads the rest', (await probe(page)).rows === FIXTURE_ROWS && (await probe(page)).ingest === 'done', `${(await probe(page)).rows} rows, ${(await probe(page)).ingest}`);
   const heard = (await news(page)).slice(heardBefore);
-  check('the live region says the start, the stop, and the next read', /^Reading asteroids\.csv again… The rows come back when it ends\. Stop keeps the rows read so far\.$/.test(heard[0] ?? '') && /^Stopped reading after row [\d,]+\./.test(heard[1] ?? '') && /^Reading asteroids\.csv again…/.test(heard[2] ?? ''), heard.join(' | '));
+  check('the live region says the start, the stop, and the next read', /^Reading "asteroids\.csv" again… The rows come back when it ends\. Stop keeps the rows read so far\.$/.test(heard[0] ?? '') && /^Stopped reading after row [\d,]+\./.test(heard[1] ?? '') && /^Reading "asteroids\.csv" again…/.test(heard[2] ?? ''), heard.join(' | '));
   await showView(page, second!);
   check('the other view is back with the rest', (await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows)) === FIXTURE_ROWS, String(await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows)));
   await nothingHeld(page, check, 'after the whole file');
@@ -1026,7 +1026,7 @@ async function changed(page: Page, check: Check): Promise<void> {
   await page.waitForTimeout(1000);
   await idle(page);
   const said = `${answer} ${(await probe(page)).notice ?? ''} ${(await probe(page)).status ?? ''}`;
-  check('a file rewritten on disk refuses the read', /changing\.csv changed since it was opened, so it isn't read again: open it as it is now\./.test(said), said);
+  check('a file rewritten on disk refuses the read', /"changing\.csv" changed since it was opened, so it isn't read again: open it as it is now\./.test(said), said);
   check('the file kept as it is', (await probe(page)).rows === 6 && (await readOf(page)) === 'null' && (await column(page, 'postal_code', 1))[0] === '02134', `${(await probe(page)).rows} rows, ${await readOf(page)}`);
   await nothingHeld(page, check, 'after the refusal');
 }

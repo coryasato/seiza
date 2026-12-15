@@ -190,7 +190,8 @@ impl Entry {
         )
     }
 
-    /// Its question as plain words, of column `shown` (quoted as typed);
+    /// Its question as plain words, of column `shown` (as a reply says it,
+    /// `crate::command::said`);
     /// for a count that isn't one it takes (`top x 0`), no count.
     pub fn words(&self, shown: &str, count: Option<u64>) -> String {
         match self.which {
@@ -321,7 +322,7 @@ impl Entry {
                     .filter_map(|row| {
                         let value = text(result, row, 3)?;
                         Some(count(result, row, 4).map(|c| TopValue {
-                            value: crate::profile::shown_value(&value),
+                            value: crate::command::said_bare(&value),
                             count: format_count(c),
                             share: percent(c, rows),
                         }))

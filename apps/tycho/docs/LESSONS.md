@@ -1715,3 +1715,15 @@ Results: no results note (Tycho records no measurements); the decisions are in `
 - **A Unicode term read as a milestone ID.** "The C1 controls" in a comment failed `check-terms`; write the code range.
 
 Results: no results note (Tycho records no measurements); the evidence is the tests, `crate/src/instructions/tests.rs`, and the two files, `web/public/llms.txt` and `web/public/llms-actions.json`.
+
+## M34, part E: what comes back, in the grammar and the plan (2026-12-15)
+
+- **Two cuts stacked cut each other.** A refusal's long words were already cut at 60 (`cut_words`); quoting the echo and cutting it at 60 made a 62-character word, the quotes and the "…" included, which the older cut cut again, mid-quote. The older cut now leaves quoted runs alone. When a second bound joins a first, check what the first does to the second's output.
+- **Naming a number before the plan beat teaching the plan numbers.** Every reader of a name (about a dozen arms) would have needed a number case and its own refusal; one pass that turns each number into the file's name before planning gave the preview, the reply, the JSON, and the log the name for free, and kept every refusal the grammar already had.
+- **A note compared beats a note cleared.** Clearing the press's note on a `read` of a new delimiter would have needed a hook in the recovery's read again and its `undo`; comparing the noted names with the file's columns needed none, and `undo` of that read makes the note good again by itself.
+- **Not every string a reply carries says whose words it holds.** A build's failure reaches the log as one `String` that may be DuckDB's message or Tycho's own refusal (the peak's), so quoting "DuckDB's message" wasn't possible there without changing what carries it; it was left, and said.
+- **A script rewrote about 80 test expectations, and once rewrote the wrong literal.** It took an expected string only where the two sides differ by double quotes alone, which kept every real fault out of it; but in a struct with two lists it replaced the first equal literal it met, a `columns` value rather than a `shown` one, and the next round "fixed" the test around it. Read the diff of a scripted rewrite, not just its green run.
+- **The log draws a command's line, not its words,** so a check for a step's words reads the bar's preview before Enter.
+- **A string that seems to be only a label can carry text elsewhere.** The sort's task name looked like the task component's alone; the recovery's notice and the Engine tab say its noun too, and quoting it there moved three checks. Grep where a string goes before changing how it's written.
+
+Results: no results note (Tycho records no measurements); the evidence is the tests (`crate/src/command/`'s, `plan.rs`' and `mod.rs`' new ones) and `perf/command.ts`' step 8c.

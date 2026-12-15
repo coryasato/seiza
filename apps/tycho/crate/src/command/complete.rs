@@ -664,6 +664,7 @@ fn column_of(names: &[Token], catalog: &Catalog) -> Option<usize> {
         text,
         spaced: names.len() > 1,
         quoted: false,
+        number: None,
     };
     plan::resolve(&name, catalog.view.columns()).ok()
 }
@@ -1465,6 +1466,7 @@ mod tests {
             building: None,
             reading: None,
             export: Default::default(),
+            numbered: Default::default(),
         }
     }
 
@@ -1690,7 +1692,7 @@ mod tests {
         // A whole name: its words before Enter.
         let mag = at_end("pin mag");
         assert_eq!(mag.preview.kind, "command");
-        assert_eq!(mag.preview.steps, ["Pin mag"]);
+        assert_eq!(mag.preview.steps, [r#"Pin "mag""#]);
         // Bare words run to the end, replaced whole.
         let spaced = at_end("pin launch d");
         assert_eq!(labels(&spaced), ["launch date"]);
@@ -1748,7 +1750,7 @@ mod tests {
         assert_eq!((inside.from, inside.to), (5, 7));
         let whole = at("hide id, \"launch date\"", &hidden);
         assert_eq!(whole.preview.kind, "command");
-        assert_eq!(whole.preview.steps, [r#"Hide id and "launch date""#]);
+        assert_eq!(whole.preview.steps, [r#"Hide "id" and "launch date""#]);
         assert_eq!(
             whole.preview.json.as_deref(),
             Some(r#"{"hide":["id","launch date"]}"#)
@@ -1818,13 +1820,16 @@ mod tests {
         let whole = at_end("filter mag >= 4.5");
         assert_eq!(whole.part, Part::Value);
         assert_eq!(whole.preview.kind, "command");
-        assert_eq!(whole.preview.steps, ["Keep rows where mag is at least 4.5"]);
+        assert_eq!(
+            whole.preview.steps,
+            [r#"Keep rows where "mag" is at least 4.5"#]
+        );
         // A value that isn't the column's type: said before Enter.
         let wrong = at_end("filter mag >= big");
         assert_eq!(wrong.preview.kind, "refused");
         assert_eq!(
             wrong.preview.text.as_deref(),
-            Some("big isn't a number, and mag holds numbers.")
+            Some(r#""big" isn't a number, and "mag" holds numbers."#)
         );
         // between's and.
         let between = at_end("filter mag between 1 ");
@@ -1856,6 +1861,7 @@ mod tests {
             building: None,
             reading: None,
             export: Default::default(),
+            numbered: Default::default(),
         };
         let at = |text: &str| complete(text, text.encode_utf16().count(), Some(&catalog));
         assert_eq!(
@@ -1866,7 +1872,7 @@ mod tests {
         assert_eq!(labels(&at("filter crewed = f")), ["false"]);
         assert_eq!(
             at("filter crewed = TRUE").preview.steps,
-            ["Keep rows where crewed is true"]
+            [r#"Keep rows where "crewed" is true"#]
         );
         // A sort's directions, the type's first first, in its words.
         let sort = at("sort launched ");
@@ -1885,7 +1891,7 @@ mod tests {
         let column = at("sort ");
         assert_eq!(column.part, Part::Column);
         assert!(column.items.iter().all(|item| item.space));
-        assert_eq!(at("sort name").preview.steps, ["Sort by name, A to Z"]);
+        assert_eq!(at("sort name").preview.steps, [r#"Sort by "name", A to Z"#]);
         // A file too large to sort offers no column.
         let large = Catalog {
             view: catalog.view.clone().unsortable("too large".into()),
@@ -1895,6 +1901,7 @@ mod tests {
             building: None,
             reading: None,
             export: Default::default(),
+            numbered: Default::default(),
         };
         let refused = complete("sort ", 5, Some(&large));
         assert!(refused.items.is_empty());
@@ -2045,7 +2052,7 @@ mod tests {
         assert_eq!(refused.preview.kind, "refused");
         assert_eq!(
             refused.preview.text.as_deref(),
-            Some("No column zzzz in this file.")
+            Some(r#"No column "zzzz" in this file."#)
         );
         let pinned = at_end("pin id");
         // `id` is pinned: no item, so an answer, not a fault.
@@ -2054,7 +2061,7 @@ mod tests {
         let action = at_end(r#"{"actions": [{"pin": {"column": "mag"}}, {"jump": {"row": 3}}]}"#);
         assert_eq!(action.part, Part::None);
         assert_eq!(action.preview.kind, "action");
-        assert_eq!(action.preview.steps, ["Pin mag", "Jump to row 3"]);
+        assert_eq!(action.preview.steps, [r#"Pin "mag""#, "Jump to row 3"]);
         assert_eq!(at_end("which rows are big").preview.kind, "sentence");
         assert_eq!(at_end("export csv").preview.kind, "command");
         assert_eq!(at_end("jump 12").part, Part::Row);
@@ -2218,10 +2225,16 @@ mod tests {
             .collect();
         assert_eq!(slots, [("top", "done"), ("mag", "done"), ("count", "now")]);
         assert_eq!(count.preview.kind, "command");
-        assert_eq!(count.preview.steps, ["The 5 most common values of mag"]);
+        assert_eq!(
+            count.preview.steps,
+            [r#"The 5 most common values of "mag""#]
+        );
         let typed = at_end("top mag 12");
         assert_eq!(typed.part, Part::Count);
-        assert_eq!(typed.preview.steps, ["The 12 most common values of mag"]);
+        assert_eq!(
+            typed.preview.steps,
+            [r#"The 12 most common values of "mag""#]
+        );
         assert_eq!(
             typed.preview.json.as_deref(),
             Some(r#"{"top":{"column":"mag","count":12}}"#)
@@ -2230,7 +2243,7 @@ mod tests {
         assert_eq!(at_end(r#"nulls "launch d"#).part, Part::Column);
         assert_eq!(
             at_end("nulls mag ").preview.steps,
-            ["Count the nulls in mag"]
+            [r#"Count the nulls in "mag""#]
         );
     }
 
@@ -2394,7 +2407,7 @@ mod tests {
         // What Enter would do.
         let whole = at("read order_id as text");
         assert_eq!(whole.preview.kind, "command");
-        assert_eq!(whole.preview.steps, ["Read order_id as text"]);
+        assert_eq!(whole.preview.steps, [r#"Read "order_id" as text"#]);
         assert_eq!(
             whole.preview.json.as_deref(),
             Some(r#"{"read":{"columns":[{"column":"order_id","as":"text"}]}}"#)

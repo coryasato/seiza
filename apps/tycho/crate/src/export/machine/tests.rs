@@ -250,7 +250,7 @@ fn a_download_through_the_storage_from_its_turn_to_its_end() {
     );
     assert_eq!(
         sent.words(),
-        "Sent gcat-all-rows.csv to your downloads · 5 kB"
+        r#"Sent "gcat-all-rows.csv" to your downloads · 5 kB"#
     );
     assert_eq!(exports.kept().map(|kept| kept.stored), Some(Stored(1)));
 }
@@ -360,7 +360,7 @@ fn a_save_to_the_file_picked_says_the_last_size_read_or_none() {
     let saving = on(&mut exports, id, Event::Released(Ok(())));
     assert_eq!(
         settled(&saving)[0].words(),
-        "Saving gcat-all-rows.csv · copying it to the file you picked"
+        r#"Saving "gcat-all-rows.csv" · copying it to the file you picked"#
     );
 }
 
@@ -531,7 +531,7 @@ fn a_throw_stops_it_and_fails_it() {
     let ended = on(&mut exports, id, Event::Released(Ok(())));
     assert_eq!(settled(&ended), [failure("no Blob".into())]);
     assert!(ended.contains(&Effect::Notice {
-        text: "Couldn't write gcat-all-rows.csv: no Blob. Nothing was saved.".into(),
+        text: r#"Couldn't write "gcat-all-rows.csv": no Blob. Nothing was saved."#.into(),
         error: true
     }));
 }
@@ -604,7 +604,7 @@ fn in_memory_with_no_size_known_it_measures_first_and_is_refused_past_the_cap() 
     assert!(!sends(&over));
     assert_eq!(
         settled(&over)[0].words(),
-        "Couldn't write gcat-all-rows.csv: a private window keeps no files, and a file built in memory \
+        "Couldn't write \"gcat-all-rows.csv\": a private window keeps no files, and a file built in memory \
          is kept under 100 MB: this one is about 480 MB. Nothing was saved."
     );
     assert!(over.contains(&Effect::EndTurn));
@@ -674,7 +674,7 @@ fn a_measuring_read_that_fails_fails_the_export_in_its_words() {
     );
     assert_eq!(
         settled(&failed)[0].words(),
-        "Couldn't measure the size of gcat-all-rows.csv: Out of memory. Nothing was saved."
+        r#"Couldn't measure the size of "gcat-all-rows.csv": Out of memory. Nothing was saved."#
     );
 }
 

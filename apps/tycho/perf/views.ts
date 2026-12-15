@@ -208,9 +208,9 @@ async function wide(page: Page, _browser: string, check: Check): Promise<void> {
   await rowMenu(page, second);
   await menuItem(page, 'Close').click();
   await viewCount(page, 2);
-  const closed = await entryWith(page, /Closed the view Payloads/);
+  const closed = await entryWith(page, /Closed the view "Payloads"/);
   list = await views(page);
-  check('Close is in the menu, and a log entry', /Closed the view Payloads/.test(closed) && /Showing /.test(closed) && (await page.locator('#views [aria-label^="Close "]').count()) === 0, closed.trim());
+  check('Close is in the menu, and a log entry', /Closed the view "Payloads"/.test(closed) && /Showing "/.test(closed) && (await page.locator('#views [aria-label^="Close "]').count()) === 0, closed.trim());
   await rowMenu(page, third);
   await menuItem(page, 'Close').click();
   await viewCount(page, 1);
@@ -250,7 +250,7 @@ async function wide(page: Page, _browser: string, check: Check): Promise<void> {
   const logged = await entryText(page);
   check(
     'duplicates opens its view at once, and nothing repeating stays and says so',
-    !!atOnce && (atOnce.reading || atOnce.answer !== null) && atOnce.current && /^No duplicates ?Close this view ?jcat is unique in the 71,431 rows in view\.$/.test(answer) && /jcat is unique in the 71,431 rows in view/.test(logged),
+    !!atOnce && (atOnce.reading || atOnce.answer !== null) && atOnce.current && /^No duplicates ?Close this view ?"jcat" is unique in the 71,431 rows in view\.$/.test(answer) && /"jcat" is unique in the 71,431 rows in view/.test(logged),
     `in the list at once: ${!!atOnce}; "${answer}"`,
   );
   check("the haze's answer leaves the focus in the bar, and Escape gives it back to New view", inBar && focused === 'New view', `in the bar: ${inBar}; then on "${focused}"`);
@@ -258,8 +258,8 @@ async function wide(page: Page, _browser: string, check: Check): Promise<void> {
   await page.keyboard.press('Enter');
   await viewCount(page, 2);
   const back = await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.current);
-  const said = await entryWith(page, /Closed the view duplicates of jcat/);
-  check('Enter closes it, back to the view it was asked in', back === 0 && /Closed the view duplicates of jcat/.test(said) && /Showing All rows/.test(said), `shown: view ${back}; ${said.trim()}`);
+  const said = await entryWith(page, /Closed the view "duplicates of jcat"/);
+  check('Enter closes it, back to the view it was asked in', back === 0 && /Closed the view "duplicates of jcat"/.test(said) && /Showing "All rows"/.test(said), `shown: view ${back}; ${said.trim()}`);
   await command(page, 'duplicates owner');
   await idle(page);
   const repeats = await text(page, '#toolbar');
@@ -334,8 +334,8 @@ async function wide(page: Page, _browser: string, check: Check): Promise<void> {
   const listed = await page.locator(`#engine [data-engine-view="${grouped.id}"]`).count();
   // The log is drawn only on its own tab.
   await page.locator('#log [role=tab]', { hasText: 'Log' }).click();
-  const freed = await entryWith(page, /Closed the view by orbit/);
-  check('a view closes from the Engine tab', listed === 0 && /Closed the view by orbit/.test(freed), `${(await names(page)).join(', ')}; ${freed.trim()}`);
+  const freed = await entryWith(page, /Closed the view "by orbit"/);
+  check('a view closes from the Engine tab', listed === 0 && /Closed the view "by orbit"/.test(freed), `${(await names(page)).join(', ')}; ${freed.trim()}`);
 
   // The haze's own token, in both themes.
   const veil = () => page.evaluate(() => [document.documentElement.dataset.theme ?? '', getComputedStyle(document.documentElement).getPropertyValue('--veil').trim()]);

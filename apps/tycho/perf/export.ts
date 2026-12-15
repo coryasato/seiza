@@ -710,9 +710,9 @@ async function shapes(ctx: Ctx): Promise<void> {
     await page.click('#share [data-share=csv]');
   }, files, 'total');
   if (csv) {
-    check('its entry offers "Save again"', /^Sent gcat-all-rows\.csv to your downloads · [\d.]+ MB$/.test(csv.entry.reply) && !!csv.entry.saveAgain, `"${csv.entry.reply}", ${csv.entry.saveAgain ? `"${csv.entry.saveAgain}"` : 'no Save again'}`);
+    check('its entry offers "Save again"', /^Sent "gcat-all-rows\.csv" to your downloads · [\d.]+ MB$/.test(csv.entry.reply) && !!csv.entry.saveAgain, `"${csv.entry.reply}", ${csv.entry.saveAgain ? `"${csv.entry.saveAgain}"` : 'no Save again'}`);
     const heard = await until('the live region', () => page.textContent('[data-export-news]').then((t) => t ?? ''), (t) => /^Sent /.test(t)).catch(() => 'nothing');
-    check('the live region says it was handed over', /^Sent gcat-all-rows\.csv to your downloads/.test(heard), heard);
+    check('the live region says it was handed over', /^Sent "gcat-all-rows\.csv" to your downloads/.test(heard), heard);
     const again = await download(page, ctx.dir, () => page.click(`#log li[data-entry="${csv.entry.id}"] [data-save-again] button`));
     check('"Save again" downloads it again, alike', readFileSync(again.path).equals(readFileSync(csv.path)) && again.name === 'gcat-all-rows.csv', `${again.name}, ${statSync(again.path).size} bytes`);
     await nothingHeld(page, check, 'a kept copy', 1);
@@ -820,7 +820,7 @@ async function shapes(ctx: Ctx): Promise<void> {
     const file = await (await dir.getFileHandle('picked-gcat-all-rows.csv')).getFile();
     return { size: file.size, head: [...new Uint8Array(await file.slice(0, 3).arrayBuffer())] };
   }).catch((error: Error) => ({ size: 0, head: [] as number[], error: error.message }));
-  check('a picked file: the CSV with its mark, the stored copy gone', /^Saved picked-gcat-all-rows\.csv · [\d.]+ MB$/.test(pickedEntry.reply) && picked.size > 1_000_000 && picked.head.join() === MARK.join() && !pickedEntry.saveAgain, `"${pickedEntry.reply}"; ${picked.size} bytes, head ${picked.head.join(',')}`);
+  check('a picked file: the CSV with its mark, the stored copy gone', /^Saved "picked-gcat-all-rows\.csv" · [\d.]+ MB$/.test(pickedEntry.reply) && picked.size > 1_000_000 && picked.head.join() === MARK.join() && !pickedEntry.saveAgain, `"${pickedEntry.reply}"; ${picked.size} bytes, head ${picked.head.join(',')}`);
   await nothingHeld(page, check, 'after a picked file');
   await page.evaluate(() => ((globalThis as unknown as G).__xPicker = 'cancel'));
   const entries = (await log(page)).length;
@@ -984,7 +984,7 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   await closeLog(page);
   await download(page, dir, () => command(page, 'export csv'));
   const saveNotice = await until('the save in the notice', () => noticeNow(page), (n) => /^Sent /.test(n?.text ?? '')).catch(() => noticeNow(page));
-  check('a save said in the notice, the log closed', saveNotice?.tone === 'plain' && /^Sent changing-[\w-]+\.csv to your downloads · [\d.]+ MB$/.test(saveNotice.text), `${saveNotice?.tone}: "${saveNotice?.text}"`);
+  check('a save said in the notice, the log closed', saveNotice?.tone === 'plain' && /^Sent "changing-[\w-]+\.csv" to your downloads · [\d.]+ MB$/.test(saveNotice.text), `${saveNotice?.tone}: "${saveNotice?.text}"`);
   await ensureLog(page);
   await ended(page, before + 1);
   writeFileSync(changing, readFileSync(pivotFile));
@@ -996,7 +996,7 @@ leave', -2.00, NULL, '1999-12-31'::DATE, -0.5),
   await closeLog(page);
   await command(page, 'export csv');
   const failNotice = await until('the failure in the notice', () => noticeNow(page), (n) => /^Couldn't write /.test(n?.text ?? ''), LONG).catch(() => noticeNow(page));
-  check('a failure said in the notice, the log closed', failNotice?.tone === 'error' && /^Couldn't write changing-[\w-]+\.csv: .+ Nothing was saved\.$/.test(failNotice.text), `${failNotice?.tone}: "${(failNotice?.text ?? '').slice(0, 160)}"`);
+  check('a failure said in the notice, the log closed', failNotice?.tone === 'error' && /^Couldn't write "changing-[\w-]+\.csv": .+ Nothing was saved\.$/.test(failNotice.text), `${failNotice?.tone}: "${(failNotice?.text ?? '').slice(0, 160)}"`);
   await ensureLog(page);
   const failed = await ended(page, count).catch((error: Error) => ({ reply: error.message }) as Entry);
   check('a source changed on disk fails the export', /^Couldn't write [^:]+: .+ Nothing was saved\.$/.test(failed.reply), failed.reply.slice(0, 160));
@@ -1162,11 +1162,11 @@ async function long(ctx: Ctx): Promise<void> {
   const restarting = await command(page, 'export csv');
   // With the log closed, the failure stays in the notice through the
   // recovery's, which says it after its own words.
-  const downNotice = await until('the recovery\'s notice with the failure', () => noticeNow(page), (n) => /started again\. Couldn't write [^:]+\.csv: DuckDB stopped\. Nothing was saved\.$/.test(n?.text ?? ''), LONG).catch(() => noticeNow(page));
-  check('DuckDB stopped mid-write: the failure in the notice, through the recovery', /started again\. Couldn't write [^:]+\.csv: DuckDB stopped\. Nothing was saved\.$/.test(downNotice?.text ?? ''), `${downNotice?.tone}: "${downNotice?.text}"`);
+  const downNotice = await until('the recovery\'s notice with the failure', () => noticeNow(page), (n) => /started again\. Couldn't write [^:]+\.csv": DuckDB stopped\. Nothing was saved\.$/.test(n?.text ?? ''), LONG).catch(() => noticeNow(page));
+  check('DuckDB stopped mid-write: the failure in the notice, through the recovery', /started again\. Couldn't write [^:]+\.csv": DuckDB stopped\. Nothing was saved\.$/.test(downNotice?.text ?? ''), `${downNotice?.tone}: "${downNotice?.text}"`);
   await ensureLog(page);
   const down = await ended(page, before, TIMEOUT);
-  check('DuckDB stopped mid-write: the export fails', /^Couldn't write [^:]+\.csv: DuckDB stopped\. Nothing was saved\.$/.test(down.reply), down.reply);
+  check('DuckDB stopped mid-write: the export fails', /^Couldn't write [^:]+\.csv": DuckDB stopped\. Nothing was saved\.$/.test(down.reply), down.reply);
   check('an export asked while DuckDB restarts refused', /DuckDB is starting again/.test(restarting), restarting.trim().slice(0, 120));
   // Back once Share's items take a press again.
   await until('DuckDB back', async () => {
@@ -1230,14 +1230,14 @@ async function nostore(ctx: Ctx): Promise<void> {
   let count = (await exportEntries(page)).length + 1;
   await command(page, 'export parquet');
   const threw = await ended(page, count, TIMEOUT);
-  check('its download throwing fails the export', /^Couldn't write gcat-all-rows\.parquet: .+ Nothing was saved\.$/.test(threw.reply) && (await noTasks(page, STEP).then(() => true, () => false)) && !(await prompts(page)), threw.reply);
+  check('its download throwing fails the export', /^Couldn't write "gcat-all-rows\.parquet": .+ Nothing was saved\.$/.test(threw.reply) && (await noTasks(page, STEP).then(() => true, () => false)) && !(await prompts(page)), threw.reply);
   await set(page, { __xBlobThrow: false });
   // ×3 with no estimate known: measured at its turn, refused past the cap.
   await failEstimates(page, () => open(page, X3));
   count = (await exportEntries(page)).length + 1;
   await command(page, 'export csv');
   const over = await ended(page, count, LONG);
-  check('measured at its turn, refused past the cap', /^Couldn't write [^:]+\.csv: a private window keeps no files, and a file built in memory is kept under 100 MB: this one is about [\d.]+ MB\. Nothing was saved\.$/.test(over.reply), over.reply);
+  check('measured at its turn, refused past the cap', /^Couldn't write [^:]+\.csv": a private window keeps no files, and a file built in memory is kept under 100 MB: this one is about [\d.]+ MB\. Nothing was saved\.$/.test(over.reply), over.reply);
   // A failed estimate is read again once what it'd write changes.
   await command(page, 'hide H');
   await command(page, 'show H');
@@ -1355,7 +1355,7 @@ async function ends(ctx: Ctx): Promise<void> {
   await closeLog(page).catch(() => {});
   await download(page, dir, () => command(page, 'export csv'));
   const sent = await until('the notice', () => noticeNow(page), (n) => EXPORT_NOTICE.test(n?.text ?? '')).catch(() => noticeNow(page));
-  check('a download is said handed over, in the notice', sent?.tone === 'plain' && /^Sent gcat-all-rows\.csv to your downloads · [\d.]+ MB$/.test(sent.text), `${sent?.tone}: "${sent?.text}"`);
+  check('a download is said handed over, in the notice', sent?.tone === 'plain' && /^Sent "gcat-all-rows\.csv" to your downloads · [\d.]+ MB$/.test(sent.text), `${sent?.tone}: "${sent?.text}"`);
 
   // A canceled dialog: its command answered, nothing logged, the last
   // export's notice kept.
@@ -1374,13 +1374,13 @@ async function ends(ctx: Ctx): Promise<void> {
   await set(page, { __xBlobThrow: true });
   await page.click(`#log li[data-entry="${keptEntry.id}"] [data-save-again] button`);
   const again = await until('Save again failing said', () => exportEntries(page), (e) => /Couldn't save it again/.test(e.at(-1)?.reply ?? '')).then((e) => e.at(-1)!).catch(async () => (await exportEntries(page)).at(-1)!);
-  check('"Save again" failing is said in its entry, the copy kept', /^Sent gcat-all-rows\.csv to your downloads · [\d.]+ MB\. Couldn't save it again: .+\.$/.test(again.reply) && !!again.saveAgain, `"${again.reply}"${again.saveAgain ? '' : ', Save again gone'}`);
+  check('"Save again" failing is said in its entry, the copy kept', /^Sent "gcat-all-rows\.csv" to your downloads · [\d.]+ MB\. Couldn't save it again: .+\.$/.test(again.reply) && !!again.saveAgain, `"${again.reply}"${again.saveAgain ? '' : ', Save again gone'}`);
   await set(page, { __xBlobThrow: false });
   ctx.allow(/The check refused the download/);
   // Pressed again, it works: the entry's own words back.
   await download(page, dir, () => page.click(`#log li[data-entry="${keptEntry.id}"] [data-save-again] button`));
-  const worked = await until('its words back', () => exportEntries(page), (e) => /^Sent gcat-all-rows\.csv to your downloads · [\d.]+ MB$/.test(e.at(-1)?.reply ?? '')).then((e) => e.at(-1)!).catch(async () => (await exportEntries(page)).at(-1)!);
-  check('"Save again" working after a failure takes the failure back', /^Sent gcat-all-rows\.csv to your downloads · [\d.]+ MB$/.test(worked.reply) && worked.replyKind !== 'error', `"${worked.reply}" (${worked.replyKind})`);
+  const worked = await until('its words back', () => exportEntries(page), (e) => /^Sent "gcat-all-rows\.csv" to your downloads · [\d.]+ MB$/.test(e.at(-1)?.reply ?? '')).then((e) => e.at(-1)!).catch(async () => (await exportEntries(page)).at(-1)!);
+  check('"Save again" working after a failure takes the failure back', /^Sent "gcat-all-rows\.csv" to your downloads · [\d.]+ MB$/.test(worked.reply) && worked.replyKind !== 'error', `"${worked.reply}" (${worked.replyKind})`);
 
   // A picked file's write failing part way: failed, its stored file and
   // lock let go, no prompt on leaving.
@@ -1388,7 +1388,7 @@ async function ends(ctx: Ctx): Promise<void> {
   let count = (await exportEntries(page)).length + 1;
   await command(page, 'export csv');
   const cut = await ended(page, count, TIMEOUT);
-  check('a picked file failing mid-copy fails the export', /^Couldn't write gcat-all-rows\.csv: .+ Nothing was saved\.$/.test(cut.reply), cut.reply);
+  check('a picked file failing mid-copy fails the export', /^Couldn't write "gcat-all-rows\.csv": .+ Nothing was saved\.$/.test(cut.reply), cut.reply);
   await nothingHeld(page, check, 'after a picked file failed');
   const locks = await locksHeld(page);
   check('its lock let go, and no prompt on leaving', locks.length === 0 && !(await prompts(page)), `locks ${locks.join(', ') || 'none'}`);
@@ -1464,7 +1464,7 @@ async function stops(ctx: Ctx): Promise<void> {
   const a = await ended(page, n, TIMEOUT);
   const b = await ended(page, n + 1, TIMEOUT);
   seen.stop();
-  check('DuckDB stopped under two exports: both fail', /^Couldn't write [^:]+\.csv: DuckDB stopped\. Nothing was saved\.$/.test(a.reply) && /^Couldn't write [^:]+\.parquet: DuckDB stopped\. Nothing was saved\.$/.test(b.reply), `"${a.reply}"; "${b.reply}"`);
+  check('DuckDB stopped under two exports: both fail', /^Couldn't write [^:]+\.csv": DuckDB stopped\. Nothing was saved\.$/.test(a.reply) && /^Couldn't write [^:]+\.parquet": DuckDB stopped\. Nothing was saved\.$/.test(b.reply), `"${a.reply}"; "${b.reply}"`);
   check('the one behind never started', !seen.replies.some((r) => /^Writing [^ ]+\.parquet/.test(r)), JSON.stringify(seen.replies));
   await duckdbBack(page);
   await noTasks(page);
@@ -1501,7 +1501,7 @@ async function stops(ctx: Ctx): Promise<void> {
     const file = await (await dir.getFileHandle(name)).getFile();
     return { name, size: file.size, tail: new TextDecoder().decode(await file.slice(file.size - 4).arrayBuffer()) };
   }).catch((error: Error) => ({ name: '', size: 0, tail: error.message }));
-  check('DuckDB stopped under its save: it goes on, whole', /^Saved picked-[^ ]+\.parquet · [\d.]+ MB$/.test(savedEnd.reply) && picked.size > 50_000_000 && picked.tail === 'PAR1', `"${savedEnd.reply}"; ${picked.name} ${picked.size} bytes, ends ${picked.tail}`);
+  check('DuckDB stopped under its save: it goes on, whole', /^Saved "picked-[^ ]+\.parquet" · [\d.]+ MB$/.test(savedEnd.reply) && picked.size > 50_000_000 && picked.tail === 'PAR1', `"${savedEnd.reply}"; ${picked.name} ${picked.size} bytes, ends ${picked.tail}`);
   await set(page, { __xPicker: 'absent', __xWriteSlow: 0 });
   await duckdbBack(page);
   await noTasks(page);

@@ -354,7 +354,7 @@ impl Log {
         self.showing = ALL_ROWS;
         self.push(
             Some(format!("open {}", quote(name))),
-            format!("Opened {name}"),
+            format!("Opened {}", crate::command::said(name)),
             Reply::of(view),
             origin,
             at,
@@ -793,7 +793,7 @@ impl Log {
                 let name = after.typed(index);
                 self.step(
                     Some(format!("pin {name}")),
-                    format!("Pin {name}"),
+                    format!("Pin {}", after.said(index)),
                     reply,
                     Origin::Click,
                     at,
@@ -804,7 +804,7 @@ impl Log {
                 let name = after.typed(index);
                 self.step(
                     Some(format!("unpin {name}")),
-                    format!("Unpin {name}"),
+                    format!("Unpin {}", after.said(index)),
                     reply,
                     Origin::Click,
                     at,
@@ -1050,7 +1050,7 @@ impl Log {
                 None,
                 format!(
                     "Couldn't keep the sort by {}: {why}. The rows are unsorted",
-                    quote(&sort.column)
+                    crate::command::said(&sort.column)
                 ),
             ),
             Added::Sorted { sort } => {
@@ -1142,7 +1142,7 @@ impl Log {
 /// A hide or a show the table made, as the commands write it (`hide a, b`,
 /// "Hide a and b"); both at once in words alone. None if no flag changed.
 fn hid(before: &Controller, after: &Controller) -> Option<(Option<String>, String)> {
-    let names = |hidden: bool| -> Vec<String> {
+    let names = |hidden: bool, write: &dyn Fn(usize) -> String| -> Vec<String> {
         after
             .order()
             .iter()
@@ -1150,24 +1150,29 @@ fn hid(before: &Controller, after: &Controller) -> Option<(Option<String>, Strin
                 before.is_hidden(index) != after.is_hidden(index)
                     && after.is_hidden(index) == hidden
             })
-            .map(|&index| after.typed(index))
+            .map(|&index| write(index))
             .collect()
     };
-    let (hidden, shown) = (names(true), names(false));
-    let spoken = |names: &[String]| list(names.iter().map(String::as_str), "and");
+    let typed = |index| after.typed(index);
+    let said = |index| after.said(index);
+    let (hidden, shown) = (names(true, &typed), names(false, &typed));
+    let spoken = |hidden: bool| {
+        let names = names(hidden, &said);
+        list(names.iter().map(String::as_str), "and")
+    };
     match (hidden.is_empty(), shown.is_empty()) {
         (true, true) => None,
         (false, true) => Some((
             Some(format!("hide {}", hidden.join(", "))),
-            format!("Hide {}", spoken(&hidden)),
+            format!("Hide {}", spoken(true)),
         )),
         (true, false) => Some((
             Some(format!("show {}", shown.join(", "))),
-            format!("Show {}", spoken(&shown)),
+            format!("Show {}", spoken(false)),
         )),
         (false, false) => Some((
             None,
-            format!("Hid {}; showed {}", spoken(&hidden), spoken(&shown)),
+            format!("Hid {}; showed {}", spoken(true), spoken(false)),
         )),
     }
 }
@@ -1187,7 +1192,7 @@ fn resized(before: &Controller, after: &Controller) -> Option<usize> {
 
 /// "Widened place to 240 px", from the width drawn before the run.
 fn width_words(view: &Controller, index: usize, from: Option<f32>) -> String {
-    let name = view.typed(index);
+    let name = view.said(index);
     match view.width(index) {
         None => format!("Reset {name}'s width"),
         Some(to) => {
@@ -1247,7 +1252,7 @@ fn moved(before: &Controller, after: &Controller) -> Option<Moved> {
             now => format!("Pinned the first {now} columns"),
         }));
     }
-    let name = |index: usize| after.typed(index);
+    let name = |index: usize| after.said(index);
     // Of two blocks that tell the move alike (two columns swapped), the
     // one whose column crossed the run's edge was dragged.
     let crossed = |&(place, length): &(usize, usize)| {
@@ -1345,7 +1350,8 @@ fn sort_words(
             (
                 format!("sort {name} {}", direction.as_str()),
                 format!(
-                    "Sort by {name}, {}",
+                    "Sort by {}, {}",
+                    view.said(index),
                     crate::filter::Kind::of(column).order_words(direction)
                 ),
             )
@@ -1450,7 +1456,7 @@ mod tests {
         assert_eq!(view.entries.len(), 1);
         let entry = &view.entries[0];
         assert_eq!(entry.command.as_deref(), Some("open quakes.csv"));
-        assert_eq!(entry.words, "Opened quakes.csv");
+        assert_eq!(entry.words, r#"Opened "quakes.csv""#);
         assert_eq!(entry.reply, "1,204 rows · 4 columns");
         assert_eq!(entry.origin, Origin::Drop);
         assert!(entry.back);
@@ -1630,11 +1636,11 @@ mod tests {
         assert_eq!(
             words(&log)[1..],
             [
-                "Moved place after time",
-                "Moved place and depth to the start",
-                "Pin depth",
-                "Unpin depth",
-                "Moved time after mag, none pinned",
+                r#"Moved "place" after "time""#,
+                r#"Moved "place" and "depth" to the start"#,
+                r#"Pin "depth""#,
+                r#"Unpin "depth""#,
+                r#"Moved "time" after "mag", none pinned"#,
             ]
         );
         assert_eq!(log.entries()[3].command.as_deref(), Some("pin depth"));
@@ -1656,7 +1662,7 @@ mod tests {
         log.table_changed(&before, &after, &[], 1.0);
         let entry = log.current().unwrap();
         assert_eq!(entry.command.as_deref(), Some("hide time, place"));
-        assert_eq!(entry.words, "Hide time and place");
+        assert_eq!(entry.words, r#"Hide "time" and "place""#);
         assert_eq!(entry.origin, Origin::Click);
         assert_eq!(entry.view, Some(after.view()));
         // Its way back is the opening's state.
@@ -1666,7 +1672,7 @@ mod tests {
         both.hide(1).unwrap();
         log.table_changed(&after, &both, &[], 2.0);
         assert_eq!(log.current().unwrap().command, None);
-        assert_eq!(log.current().unwrap().words, "Hid mag; showed time");
+        assert_eq!(log.current().unwrap().words, r#"Hid "mag"; showed "time""#);
     }
 
     #[test]
@@ -1681,7 +1687,7 @@ mod tests {
         log.table_changed(&before, &sorted, &[], 1.0);
         let entry = log.current().unwrap();
         assert_eq!(entry.command.as_deref(), Some("sort time desc"));
-        assert_eq!(entry.words, "Sort by time, newest first");
+        assert_eq!(entry.words, r#"Sort by "time", newest first"#);
         assert_eq!(entry.view, Some(sorted.view()));
         let mut cleared = sorted.clone();
         cleared.set_sort(None);
@@ -1943,7 +1949,7 @@ mod tests {
         // Taken from the entry before the one that couldn't be had.
         assert_eq!(
             world.log.undo_target().map(|to| to.words),
-            Some("Opened quakes.csv".into())
+            Some(r#"Opened "quakes.csv""#.into())
         );
         // The same going back, refused again: the step is written again.
         let entries = world.log.entries().len();
@@ -2019,7 +2025,7 @@ mod tests {
         let current = world.log.current().unwrap().clone();
         assert_eq!(
             current.words,
-            "Couldn't keep the sort by place: it needs about 2,040 MiB. The rows are unsorted"
+            r#"Couldn't keep the sort by "place": it needs about 2,040 MiB. The rows are unsorted"#
         );
         assert_eq!(current.view_id, 1);
         assert_eq!(current.view.unwrap().sort, None);
@@ -2117,7 +2123,7 @@ mod tests {
         log.table_changed(&open, &first, &drawn, 1.0);
         let second = widened(&first, 2, 240.0);
         log.table_changed(&first, &second, &[120.0, 80.0, 200.0, 80.0], 2.0);
-        assert_eq!(words(&log)[1..], ["Widened place to 240 px"]);
+        assert_eq!(words(&log)[1..], [r#"Widened "place" to 240 px"#]);
         assert_eq!(log.current().unwrap().view, Some(second.view()));
         // Another column starts another entry; back to the first, the same.
         let other = widened(&second, 1, 60.0);
@@ -2127,9 +2133,9 @@ mod tests {
         assert_eq!(
             words(&log)[1..],
             [
-                "Widened place to 240 px",
-                "Narrowed mag to 60 px",
-                "Narrowed place to 100 px"
+                r#"Widened "place" to 240 px"#,
+                r#"Narrowed "mag" to 60 px"#,
+                r#"Narrowed "place" to 100 px"#
             ]
         );
         // After going back, a resize of the last entry's column is new.

@@ -928,8 +928,8 @@ impl Workbench {
             .unwrap_or_default();
         self.log.note(
             None,
-            format!("Closed the view {name}"),
-            crate::log::Reply::Answer(format!("Showing {shown}.")),
+            format!("Closed the view {}", crate::command::said(&name)),
+            crate::log::Reply::Answer(format!("Showing {}.", crate::command::said(&shown))),
             crate::log::Origin::Click,
             crate::log::now(),
         );
@@ -967,7 +967,7 @@ impl Workbench {
             } else {
                 format!("Closed all {closed} other views")
             },
-            crate::log::Reply::Answer("Showing All rows.".into()),
+            crate::log::Reply::Answer(r#"Showing "All rows"."#.into()),
             crate::log::Origin::Click,
             crate::log::now(),
         );

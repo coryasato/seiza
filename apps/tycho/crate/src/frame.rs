@@ -2330,6 +2330,7 @@ mod tests {
             building: None,
             reading: None,
             export: Default::default(),
+            numbered: Default::default(),
         };
         plan(&steps, &catalog)
             .unwrap_or_else(|why| panic!("{line}: {why:?}"))
