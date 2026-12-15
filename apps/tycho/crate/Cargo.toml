@@ -77,3 +77,6 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 arrow = { version = "60", default-features = false, features = ["ipc"] }
 # A fake engine's held answers in the table source's tests (`table.rs`).
 futures = { version = "0.3", default-features = false, features = ["std"] }
+# The capability schema's `pattern`, read by its test's validator
+# (`instructions/tests.rs`). Already in the lock; never in the app.
+regex = "1"

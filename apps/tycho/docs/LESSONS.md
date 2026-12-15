@@ -1706,3 +1706,12 @@ Results: no results note (Tycho records no measurements); the evidence is the re
 - **Two of three option rows were decided by what the trial had measured, not by the boards.** Sixty bare replies settled the fence, and a footer already read settled the ranges; the boards were needed only where the choice was the visitor's to see (the second item in Share). Draw the option where the eye decides, and put the measured ones in a form.
 
 Results: no results note (Tycho records no measurements); the decisions are in `docs/DECISIONS.md`, "Scope", 2026-12-15, and the boards on the design canvas's Command bar page.
+
+## M34, part D: the texts in the crate (2026-12-15)
+
+- **The test that held the text to the plan found a rule the text didn't teach.** Pairing each verb with another step showed that `group` and `rows` are refused anywhere but last ("It opens a view of its own, so it's an action's last step."). The research's text was tried by three assistants and two agents and none met it, because none wrote a `group` mid-action. An example run alone proves less than the same example beside another step.
+- **A schema stricter than its parser has to say so in its tests, or the agreement test lies.** "An action the schema allows parses, and one it refuses is refused" fails on purpose for `"DESC"` and an alone verb as the one step under `"actions"`, both of which the grammar takes. A list of cases where they disagree on purpose, asserted both ways, keeps either side from drifting silently.
+- **Writing a part ahead of the grammar needs a list that fails when the grammar catches up.** The schema allows a column's number now and the parser won't until a later part; a list of such actions asserted refused fails the day they parse, and tells the next part to move them.
+- **A Unicode term read as a milestone ID.** "The C1 controls" in a comment failed `check-terms`; write the code range.
+
+Results: no results note (Tycho records no measurements); the evidence is the tests, `crate/src/instructions/tests.rs`, and the two files, `web/public/llms.txt` and `web/public/llms-actions.json`.

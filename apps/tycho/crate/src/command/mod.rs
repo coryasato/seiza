@@ -36,6 +36,7 @@ pub use plan::{Catalog, Checked, Plan, Refusal, plan, rows_opened};
 use crate::catalog::{self, Entry};
 use crate::filter::{Arity, Direction, Op, Value, Values};
 use crate::group::Period;
+use crate::instructions;
 use crate::read::{DateOrder, Delimiter, FirstRow, Numbers};
 
 /// A verb the bar runs now, with what it does (completion's hint).
@@ -543,6 +544,9 @@ pub fn export_words(format: crate::export::Format) -> String {
         }
     )
 }
+
+/// `sql`'s refusal of anything after it: it takes no query.
+pub const SQL_FORM: &str = "sql takes nothing: {\"sql\": {}}.";
 
 /// `export`'s refusal of anything but a format after it.
 pub const EXPORT_FORM: &str = "export takes a format: export csv or export parquet.";
@@ -2088,7 +2092,7 @@ fn json_step(
     };
     match built(verb) {
         Some("filter") => {
-            let fields = fields(&["column", "period", "op", "value"])?;
+            let fields = fields(&instructions::keys(instructions::FILTER))?;
             let column = column(fields)?;
             let period = match fields.get("period") {
                 None | Some(Value::Null) => None,
@@ -2129,7 +2133,7 @@ fn json_step(
             }))
         }
         Some("sort") => {
-            let fields = fields(&["column", "direction"])?;
+            let fields = fields(&instructions::keys(instructions::SORT))?;
             let direction = match fields.get("direction") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(word)) => Some(
@@ -2161,28 +2165,36 @@ fn json_step(
                 Value::String(word) if word.eq_ignore_ascii_case("all") => {
                     Ok(Ok(Step::Clear(Clear::All)))
                 }
-                Value::Object(fields) if fields.len() == 1 => match fields.get("filter") {
-                    Some(Value::String(name)) => {
-                        Ok(Ok(Step::Clear(Clear::Filter(Name::bare(name.clone())))))
+                Value::Object(fields) if fields.len() == 1 => {
+                    match fields.get(instructions::CLEAR[0].name) {
+                        Some(Value::String(name)) => {
+                            Ok(Ok(Step::Clear(Clear::Filter(Name::bare(name.clone())))))
+                        }
+                        _ => Err(format!("clear takes {FORMS}.")),
                     }
-                    _ => Err(format!("clear takes {FORMS}.")),
-                },
+                }
                 _ => Err(format!("clear takes {FORMS}.")),
             }
         }
         Some("find") => {
             let text = match parts {
                 Value::String(text) => text,
-                Value::Object(_) => match fields(&["text"])?.get("text") {
-                    Some(Value::String(text)) => text,
-                    _ => return Err("find needs a \"text\", in quotes.".into()),
-                },
+                Value::Object(_) => {
+                    match fields(&instructions::keys(instructions::FIND))?.get("text") {
+                        Some(Value::String(text)) => text,
+                        _ => return Err("find needs a \"text\", in quotes.".into()),
+                    }
+                }
                 _ => return Err(r#"find takes text: {"find": {"text": "starlink"}}."#.into()),
             };
             Ok(Ok(Step::Find(text.clone())))
         }
-        Some("pin") => Ok(Ok(Step::Pin(column(fields(&["column"])?)?))),
-        Some("unpin") => Ok(Ok(Step::Unpin(column(fields(&["column"])?)?))),
+        Some("pin") => Ok(Ok(Step::Pin(column(fields(&instructions::keys(
+            instructions::PIN,
+        ))?)?))),
+        Some("unpin") => Ok(Ok(Step::Unpin(column(fields(&instructions::keys(
+            instructions::PIN,
+        ))?)?))),
         Some(verb @ ("hide" | "show")) => {
             let example = format!("{{\"{verb}\": [\"nst\", \"dmin\"]}}");
             match parts {
@@ -2219,7 +2231,7 @@ fn json_step(
         }
         Some("group") => {
             const FORM: &str = r#"{"group": {"keys": ["orbit", {"column": "launch_date", "period": "year"}], "summaries": ["sum(mass_kg)"]}}, a pivot's with "across": "orbit""#;
-            let fields = fields(&["keys", "across", "summaries"])?;
+            let fields = fields(&instructions::keys(instructions::GROUP))?;
             // A key, or the spread: a column's name, or a column and its
             // period (the spread's, its values too).
             let key = |key: &Value, what: &str, parts: &[&str]| match key {
@@ -2272,7 +2284,7 @@ fn json_step(
                 None | Some(Value::Null) => None,
                 Some(across) => {
                     let (column, period, values) =
-                        key(across, "across", &["column", "period", "values"])?;
+                        key(across, "across", &instructions::keys(instructions::ACROSS))?;
                     Some(AcrossWritten {
                         column,
                         period,
@@ -2284,7 +2296,7 @@ fn json_step(
                 Some(Value::Array(keys)) if !keys.is_empty() => keys
                     .iter()
                     .map(|written| {
-                        key(written, "A key", &["column", "period"])
+                        key(written, "A key", &instructions::keys(instructions::KEY))
                             .map(|(column, period, _)| KeyWritten { column, period })
                     })
                     .collect::<Result<Vec<_>, _>>()?,
@@ -2312,10 +2324,12 @@ fn json_step(
                     return Ok(Ok(Step::RowsAll));
                 }
                 Value::Array(values) if !values.is_empty() => values,
-                Value::Object(_) => match fields(&["values"])?.get("values") {
-                    Some(Value::Array(values)) if !values.is_empty() => values,
-                    _ => return Err(format!("rows takes a group's values: {FORM}.")),
-                },
+                Value::Object(_) => {
+                    match fields(&instructions::keys(instructions::ROWS))?.get("values") {
+                        Some(Value::Array(values)) if !values.is_empty() => values,
+                        _ => return Err(format!("rows takes a group's values: {FORM}.")),
+                    }
+                }
                 _ => return Err(format!("rows takes a group's values: {FORM}.")),
             };
             let values = values
@@ -2339,7 +2353,7 @@ fn json_step(
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Ok(Step::Rows(values)))
         }
-        Some("jump") => match fields(&["row"])?.get("row") {
+        Some("jump") => match fields(&instructions::keys(instructions::JUMP))?.get("row") {
             // A whole number an agent wrote as a float (`1204.0`, `1e3`) is
             // that row; any other is refused as `jump.rs` refuses it.
             Some(Value::Number(row)) => Ok(Ok(Step::Jump(match (row.as_u64(), row.as_f64()) {
@@ -2364,7 +2378,7 @@ fn json_step(
                     Err(format!("read takes its changes: {FORM}."))
                 };
             }
-            let fields = fields(&["columns", "dates", "numbers", "delimiter", "first_row"])?;
+            let fields = fields(&instructions::keys(instructions::READ))?;
             let mut changes = Vec::new();
             match fields.get("columns") {
                 None | Some(Value::Null) => {}
@@ -2372,7 +2386,10 @@ fn json_step(
                     for entry in columns {
                         let read = match entry {
                             Value::Object(entry)
-                                if entry.keys().all(|key| key == "column" || key == "as") =>
+                                if entry.keys().all(|key| {
+                                    instructions::keys(instructions::READ_COLUMN)
+                                        .contains(&key.as_str())
+                                }) =>
                             {
                                 match (entry.get("column"), entry.get("as")) {
                                     (Some(Value::String(name)), Some(Value::String(read))) => {
@@ -2452,7 +2469,7 @@ fn json_step(
         Some("sql") => match parts {
             Value::Null | Value::Bool(true) => Ok(Ok(Step::Sql)),
             Value::Object(fields) if fields.is_empty() => Ok(Ok(Step::Sql)),
-            _ => Err("sql takes nothing: {\"sql\": {}}.".into()),
+            _ => Err(SQL_FORM.into()),
         },
         Some(_) => match parts {
             Value::Null | Value::Bool(true) => Ok(Ok(Step::Undo)),
@@ -2474,18 +2491,22 @@ fn json_step(
                         )),
                     })
                     .collect::<Result<Vec<_>, _>>()?,
-                Value::Object(_) => match fields(&["columns"])?.get("columns") {
-                    Some(Value::Array(names)) => names
-                        .iter()
-                        .map(|name| match name {
-                            Value::String(name) => Ok(name.clone()),
-                            _ => Err(format!(
-                                "duplicates takes a list of columns' names: {FORM}."
-                            )),
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
-                    _ => return Err(format!("duplicates needs \"columns\": {FORM}.")),
-                },
+                Value::Object(_) => {
+                    match fields(&entry.parts.iter().map(|part| part.name).collect::<Vec<_>>())?
+                        .get("columns")
+                    {
+                        Some(Value::Array(names)) => names
+                            .iter()
+                            .map(|name| match name {
+                                Value::String(name) => Ok(name.clone()),
+                                _ => Err(format!(
+                                    "duplicates takes a list of columns' names: {FORM}."
+                                )),
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
+                        _ => return Err(format!("duplicates needs \"columns\": {FORM}.")),
+                    }
+                }
                 _ => {
                     return Err(format!(
                         "duplicates takes a list of columns' names: {FORM}."

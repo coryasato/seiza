@@ -7773,6 +7773,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "js-sys",
+ "regex",
  "seiza",
  "seiza-duckdb",
  "seiza-tall-table",

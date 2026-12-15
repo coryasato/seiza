@@ -1,0 +1,928 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "An action Tycho runs",
+  "description": "One step, an object of one verb, or several in order under \"actions\", run all or none. top, nulls, distinct, duplicates, undo, sql, export, and read are each sent alone, never under \"actions\". A column is its name as the file spells it, or its number, its place in the file counted from 1. The instructions: /llms.txt.",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/step"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/shared"
+          }
+        }
+      },
+      "required": [
+        "actions"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "column": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer",
+          "minimum": 1
+        }
+      ]
+    },
+    "value": {
+      "type": [
+        "number",
+        "string",
+        "boolean"
+      ]
+    },
+    "groupValue": {
+      "anyOf": [
+        {
+          "type": [
+            "number",
+            "string",
+            "boolean",
+            "null"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "other": {
+              "const": true
+            }
+          },
+          "required": [
+            "other"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "filter": {
+      "type": "object",
+      "properties": {
+        "filter": {
+          "type": "object",
+          "properties": {
+            "column": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              ]
+            },
+            "period": {
+              "enum": [
+                "year",
+                "quarter",
+                "month",
+                "week",
+                "day",
+                "weekday",
+                "hour"
+              ]
+            },
+            "op": {
+              "enum": [
+                "=",
+                "!=",
+                ">",
+                ">=",
+                "<",
+                "<=",
+                "contains",
+                "starts",
+                "in",
+                "not in",
+                "between",
+                "is null",
+                "not null"
+              ]
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/value"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "column",
+            "op"
+          ]
+        }
+      },
+      "required": [
+        "filter"
+      ],
+      "additionalProperties": false,
+      "description": "filter: keep the rows that match. \"op\" is one of = != > >= < <= between (a number, a date, or a timestamp), contains, starts (text, case ignored), in, not in (a list), is null, not null (no value). A true-or-false column takes =, !=, and the two nulls. A date is written \"2026-03-31\", a timestamp \"2026-03-31 14:05\". With \"period\", a date is compared by the period it falls in, written as the period's first day. Filters add up: each new one narrows the rows the last one kept."
+    },
+    "sort": {
+      "type": "object",
+      "properties": {
+        "sort": {
+          "type": "object",
+          "properties": {
+            "column": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              ]
+            },
+            "direction": {
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "column"
+          ]
+        }
+      },
+      "required": [
+        "sort"
+      ],
+      "additionalProperties": false,
+      "description": "sort: by one column, \"asc\" or \"desc\"."
+    },
+    "find": {
+      "type": "object",
+      "properties": {
+        "find": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "text"
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "find"
+      ],
+      "additionalProperties": false,
+      "description": "find: text anywhere in a row, in any column."
+    },
+    "clear": {
+      "type": "object",
+      "properties": {
+        "clear": {
+          "anyOf": [
+            {
+              "enum": [
+                "filters",
+                "sort",
+                "all"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "filter": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "filter"
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "clear"
+      ],
+      "additionalProperties": false,
+      "description": "clear: take filters or the sort away. Among other steps, one with nothing to clear passes."
+    },
+    "hide": {
+      "type": "object",
+      "properties": {
+        "hide": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/column"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/column"
+              },
+              "minItems": 1
+            }
+          ]
+        }
+      },
+      "required": [
+        "hide"
+      ],
+      "additionalProperties": false,
+      "description": "hide: columns, kept in their places."
+    },
+    "show": {
+      "type": "object",
+      "properties": {
+        "show": {
+          "anyOf": [
+            {
+              "enum": [
+                "all"
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/column"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/column"
+                  },
+                  "minItems": 1
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "show"
+      ],
+      "additionalProperties": false,
+      "description": "show: hidden columns, or all of them."
+    },
+    "pin": {
+      "type": "object",
+      "properties": {
+        "pin": {
+          "type": "object",
+          "properties": {
+            "column": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "column"
+          ]
+        }
+      },
+      "required": [
+        "pin"
+      ],
+      "additionalProperties": false,
+      "description": "pin: keep a column at the left."
+    },
+    "unpin": {
+      "type": "object",
+      "properties": {
+        "unpin": {
+          "type": "object",
+          "properties": {
+            "column": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "column"
+          ]
+        }
+      },
+      "required": [
+        "unpin"
+      ],
+      "additionalProperties": false,
+      "description": "unpin: let a pinned column go."
+    },
+    "jump": {
+      "type": "object",
+      "properties": {
+        "jump": {
+          "type": "object",
+          "properties": {
+            "row": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "row"
+          ]
+        }
+      },
+      "required": [
+        "jump"
+      ],
+      "additionalProperties": false,
+      "description": "jump: select a row by its number in the view, counted from 1."
+    },
+    "group": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "object",
+          "properties": {
+            "keys": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/column"
+                },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/column"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "column": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "integer",
+                                "minimum": 1
+                              }
+                            ]
+                          },
+                          "period": {
+                            "enum": [
+                              "year",
+                              "quarter",
+                              "month",
+                              "week",
+                              "day",
+                              "weekday",
+                              "hour"
+                            ]
+                          }
+                        },
+                        "additionalProperties": false,
+                        "required": [
+                          "column"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            "across": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/column"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "column": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      ]
+                    },
+                    "period": {
+                      "enum": [
+                        "year",
+                        "quarter",
+                        "month",
+                        "week",
+                        "day",
+                        "weekday",
+                        "hour"
+                      ]
+                    },
+                    "values": {
+                      "type": "array",
+                      "items": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "column"
+                  ]
+                }
+              ]
+            },
+            "summaries": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(count|(sum|avg|min|max|count|distinct|median)\\(.*\\S.*\\))$"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "keys"
+          ]
+        }
+      },
+      "required": [
+        "group"
+      ],
+      "additionalProperties": false,
+      "description": "group: one row per value of its keys, with a count, in a view of its own. A key is a column, or a date by a period: year, quarter, month, week, day, weekday, or (a timestamp's) hour. \"summaries\" are \"count\", or sum, avg, min, max, median, distinct, or count of a column, written with the column's name. \"across\" makes a pivot: one more column, its values across the top (the 24 most common, the rest as \"Other\"). A later reply that names the file's columns runs in the view the grouping came from."
+    },
+    "rows": {
+      "type": "object",
+      "properties": {
+        "rows": {
+          "anyOf": [
+            {
+              "enum": [
+                "all"
+              ]
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/groupValue"
+              }
+            },
+            {
+              "type": "object",
+              "properties": {
+                "values": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "$ref": "#/$defs/groupValue"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "values"
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "rows"
+      ],
+      "additionalProperties": false,
+      "description": "rows: in a grouped view, open the rows behind one group (a value for each key, in order), or behind every group shown."
+    },
+    "top": {
+      "type": "object",
+      "properties": {
+        "top": {
+          "type": "object",
+          "properties": {
+            "column": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              ]
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "column"
+          ]
+        }
+      },
+      "required": [
+        "top"
+      ],
+      "additionalProperties": false,
+      "description": "top: the most common values of one column; \"count\" up to 50, left out 5."
+    },
+    "nulls": {
+      "type": "object",
+      "properties": {
+        "nulls": {
+          "type": "object",
+          "properties": {
+            "column": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "column"
+          ]
+        }
+      },
+      "required": [
+        "nulls"
+      ],
+      "additionalProperties": false,
+      "description": "nulls: how many cells of one column are empty."
+    },
+    "distinct": {
+      "type": "object",
+      "properties": {
+        "distinct": {
+          "type": "object",
+          "properties": {
+            "column": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "column"
+          ]
+        }
+      },
+      "required": [
+        "distinct"
+      ],
+      "additionalProperties": false,
+      "description": "distinct: how many different values one column holds."
+    },
+    "duplicates": {
+      "type": "object",
+      "properties": {
+        "duplicates": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/column"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/column"
+                  },
+                  "minItems": 1
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "columns": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/column"
+                  },
+                  "minItems": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "columns"
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "duplicates"
+      ],
+      "additionalProperties": false,
+      "description": "duplicates: the values that repeat, over one column or several together, as a view of their groups."
+    },
+    "undo": {
+      "type": "object",
+      "properties": {
+        "undo": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      },
+      "required": [
+        "undo"
+      ],
+      "additionalProperties": false,
+      "description": "undo: go back one step: after a group or duplicates, back to the rows it came from."
+    },
+    "sql": {
+      "type": "object",
+      "properties": {
+        "sql": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      },
+      "required": [
+        "sql"
+      ],
+      "additionalProperties": false,
+      "description": "sql: the view in front written as SQL, for the person to copy into another tool. It runs nothing."
+    },
+    "export": {
+      "type": "object",
+      "properties": {
+        "export": {
+          "enum": [
+            "csv",
+            "parquet"
+          ]
+        }
+      },
+      "required": [
+        "export"
+      ],
+      "additionalProperties": false,
+      "description": "export: save the view in front as a file, on the person's device. Only when they asked for a file."
+    },
+    "read": {
+      "type": "object",
+      "properties": {
+        "read": {
+          "anyOf": [
+            {
+              "enum": [
+                "as found"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "columns": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "column": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "integer",
+                            "minimum": 1
+                          }
+                        ]
+                      },
+                      "as": {
+                        "enum": [
+                          "text",
+                          "numbers",
+                          "found"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "column",
+                      "as"
+                    ]
+                  }
+                },
+                "dates": {
+                  "enum": [
+                    "day first",
+                    "month first",
+                    "year first"
+                  ]
+                },
+                "numbers": {
+                  "enum": [
+                    "decimal point",
+                    "decimal comma",
+                    "as found"
+                  ]
+                },
+                "delimiter": {
+                  "enum": [
+                    "comma",
+                    "semicolon",
+                    "tab",
+                    "pipe"
+                  ]
+                },
+                "first_row": {
+                  "enum": [
+                    "names",
+                    "data"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "minProperties": 1
+            }
+          ]
+        }
+      },
+      "required": [
+        "read"
+      ],
+      "additionalProperties": false,
+      "description": "read: for a CSV alone, how it's read, when a column came out wrong (a ZIP code read as a number, dates read month first)."
+    },
+    "step": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/filter"
+        },
+        {
+          "$ref": "#/$defs/sort"
+        },
+        {
+          "$ref": "#/$defs/find"
+        },
+        {
+          "$ref": "#/$defs/clear"
+        },
+        {
+          "$ref": "#/$defs/hide"
+        },
+        {
+          "$ref": "#/$defs/show"
+        },
+        {
+          "$ref": "#/$defs/pin"
+        },
+        {
+          "$ref": "#/$defs/unpin"
+        },
+        {
+          "$ref": "#/$defs/jump"
+        },
+        {
+          "$ref": "#/$defs/group"
+        },
+        {
+          "$ref": "#/$defs/rows"
+        },
+        {
+          "$ref": "#/$defs/top"
+        },
+        {
+          "$ref": "#/$defs/nulls"
+        },
+        {
+          "$ref": "#/$defs/distinct"
+        },
+        {
+          "$ref": "#/$defs/duplicates"
+        },
+        {
+          "$ref": "#/$defs/undo"
+        },
+        {
+          "$ref": "#/$defs/sql"
+        },
+        {
+          "$ref": "#/$defs/export"
+        },
+        {
+          "$ref": "#/$defs/read"
+        }
+      ]
+    },
+    "shared": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/filter"
+        },
+        {
+          "$ref": "#/$defs/sort"
+        },
+        {
+          "$ref": "#/$defs/find"
+        },
+        {
+          "$ref": "#/$defs/clear"
+        },
+        {
+          "$ref": "#/$defs/hide"
+        },
+        {
+          "$ref": "#/$defs/show"
+        },
+        {
+          "$ref": "#/$defs/pin"
+        },
+        {
+          "$ref": "#/$defs/unpin"
+        },
+        {
+          "$ref": "#/$defs/jump"
+        },
+        {
+          "$ref": "#/$defs/group"
+        },
+        {
+          "$ref": "#/$defs/rows"
+        }
+      ]
+    }
+  }
+}

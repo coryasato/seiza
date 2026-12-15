@@ -1,8 +1,8 @@
 //! The catalog: the named questions Tycho can ask of a column, one table
 //! that every reader takes them from (the research's "The catalog"). The
 //! grammar reads it for its verbs, their parts, completion, and refusals
-//! (`command`); the capability schema and an agent's instructions will read
-//! it too, so none of them offers what Tycho can't run.
+//! (`command`); the capability schema and the instructions read it too
+//! (`crate::instructions`), so none of them offers what Tycho can't run.
 //!
 //! Each [`Entry`] is a name, the column types it takes, its parts, where
 //! it answers (the log, a view, or both, as `duplicates` will), and its

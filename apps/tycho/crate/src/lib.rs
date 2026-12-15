@@ -15,6 +15,7 @@ pub mod frame;
 pub mod group;
 pub mod group_editor;
 pub mod holds;
+pub mod instructions;
 pub mod jump;
 pub mod limits;
 pub mod log;
