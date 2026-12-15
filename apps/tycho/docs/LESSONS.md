@@ -1687,3 +1687,13 @@ Results: no results note (Tycho records no measurements); the evidence is the tw
 - **A check's script waited thirty seconds a case on a selector that wasn't there.** `textContent` on a closed bar waits out its timeout before it answers; read through `evaluate` where absence is an answer.
 
 Results: no results note (Tycho records no measurements); the evidence is the research, `docs/research/tycho-instructions.md` at the repo root, with the texts, the replies as copied, and each agent run's tool calls beside it (`docs/research/tycho-instructions/`).
+
+## M34, part B: what's left open, each read and proposed (2026-12-15)
+
+- **The mark that was queued is one neither trial's reader would have seen.** The spec proposed the file's text in an element with an attribute. One agent read `innerText` and the other read pixels, so the mark has to be in the words: quotes, and a cut. Reading a proposal against how it was just used changed it more than reading it against the code did.
+- **"Generated from the grammar" met a grammar that isn't data.** The catalog's four verbs carry their parts as a table; the other fifteen are arms of a function with their keys as literals. A plan that says "written from" names a table that may not exist yet: look before pricing.
+- **The reply an agent couldn't find was already published.** The frame's `answer` goes out whatever the bar and the panel do; only the bar's drawing of it is conditional. The fix is page code, and nothing of the seam.
+- **A specification changed its entry point the day before it was read.** WebMCP's registration moved to another object on 2026-12-14, the ninth break of the year by Chrome's own list. "Where it stands" for a draft is a date as much as a fact.
+- **The ask that stopped an agent was the one that named a loss.** "This page will read from any site" was pressed through; "gcat.parquet and its views close" was quoted back and waited on. That is the case for asking over an open file in either state.
+
+Results: no results note (Tycho records no measurements); the evidence is the research, `docs/research/tycho-instructions.md` and `docs/research/tycho-workbench.md`'s "Trust", at the repo root.
