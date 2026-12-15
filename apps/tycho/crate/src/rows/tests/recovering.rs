@@ -1951,3 +1951,75 @@ fn an_undo_to_a_task_views_every_row_while_its_task_makes_them_again_waits_for_i
     assert_eq!(*view.reply(cleared), Reply::Said(Said::Rows(None)));
     assert!(view.machine.pending().next().is_none());
 }
+
+#[test]
+fn a_going_back_to_other_rows_left_below_a_failure_over_rows_built_again_is_answered() {
+    // Seed 362748254454667. Sorted by `s`, then `t`, then `undo`: a going
+    // back to `s` waits under `C` added and a step changing no rows. A
+    // correction's read takes the rows on screen's table, and `C`'s index
+    // fails: what's asked is the rows on screen, sorted by `t`, which
+    // nothing went back to. The going back is answered then, and when
+    // their copy is refused it isn't read as the going back's: the rows
+    // land unsorted, once, and nothing is asked again.
+    let mut view = World::file();
+    view.step(rows(&[], Some("s")));
+    view.copy_in();
+    view.step(rows(&[], Some("t")));
+    view.copy_in();
+    let back = view.undo().expect("a going back to the sort by `s`");
+    let added = view.step(rows(&["C"], Some("s")));
+    let hide = view.step(rows(&["C"], Some("s")));
+    let mut bench = Bench::new(vec![view]);
+    bench.correct();
+    bench.reread(&[]);
+    let view = &mut bench.views[0];
+    assert!(view.machine.forgot());
+    view.fail(FULL);
+    assert_eq!(*view.reply(added), Reply::Ended(End::Failed(FULL.into())));
+    assert_eq!(view.controller, rows(&[], Some("t")));
+    let waiting: Vec<EntryId> = view.machine.pending().map(|entry| entry.entry).collect();
+    assert_eq!(waiting, [hide]);
+    // Its filters are the rows on screen's: counted with them.
+    assert!(view.counted(back, None));
+    let started = view.started.len();
+    view.fail(FULL);
+    assert_eq!(view.started.len(), started);
+    assert!(view.running.is_empty() && view.drawn);
+    assert_eq!(view.table, Rows::default());
+    assert!(matches!(
+        view.log.last().map(|entry| &entry.reply),
+        Some(Reply::Added(Added::CouldntKeepSort { .. }))
+    ));
+    assert!(view.counted(hide, None));
+    assert_eq!(view.machine.stage(), Stage::AtRest);
+}
+
+#[test]
+fn a_sort_step_left_by_undo_over_rows_built_again_is_answered_by_their_failure() {
+    // The engine stops with a sort by `t` waiting over `A`'s rows sorted
+    // by `s`, and `undo` goes back to them: the step by `t` is no one's
+    // way back now. Their index refused, it is answered as the rest
+    // answers it, its count kept; the way back on it is then a going
+    // back, refused as one, never the step said failed after its count.
+    let mut view = World::file();
+    view.step(rows(&["A"], Some("s")));
+    view.index_in(10);
+    view.copy_in();
+    let sorted = view.step(rows(&["A"], Some("t")));
+    let mut bench = Bench::new(vec![view]);
+    bench.restarted();
+    let view = &mut bench.views[0];
+    view.undo();
+    assert!(view.machine.forgot());
+    view.fail(FULL);
+    assert!(view.machine.rest().is_some());
+    assert!(view.machine.pending().next().is_none());
+    assert!(view.counted(sorted, Some(10)));
+    view.back(sorted);
+    view.fail(FULL);
+    assert!(view.counted(sorted, Some(10)));
+    assert!(matches!(
+        view.log.last().map(|entry| &entry.reply),
+        Some(Reply::Added(Added::CouldntGoBack { to, .. })) if *to == sorted
+    ));
+}

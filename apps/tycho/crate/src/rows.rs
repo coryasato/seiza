@@ -181,14 +181,17 @@
 //!   for nothing.
 //! - **A failure that leaves the rows on screen still to come** (they
 //!   lost their table with the engine: blamed as it stops, or failed while
-//!   they're built again), asking
-//!   nothing beyond them, with no step waiting over them but ones that
-//!   changed none: what waited for other rows is answered then, as the
-//!   rest an ordinary failure comes to answers it (a going back left as
-//!   it was, any other step "Not counted"), and a Stop after it meets
-//!   nothing (`docs/DECISIONS.md`, "Scope", 2026-12-06). A step over them
-//!   that changed rows keeps the steps it was taken from waiting: its
-//!   Stop or failure goes back through them.
+//!   they're built again), asking nothing beyond them, with no step
+//!   waiting over them but ones that changed none (a later step is over
+//!   them by their filters; any other only by their rows, so a going back
+//!   to their filters under another sort waits for other rows): what
+//!   waited for other rows is answered then, as the rest an ordinary
+//!   failure comes to answers it (a going back to their filters counted
+//!   with them, one to others left as it was, any other step "Not
+//!   counted"), and a Stop after it meets nothing (`docs/DECISIONS.md`,
+//!   "Scope", 2026-12-06). A step over them that changed rows keeps the
+//!   steps it was taken from waiting: its Stop or failure goes back
+//!   through them.
 //!
 //! **Ending the pending** (a Stop, a failure): the steps waiting, back from
 //! the current entry through the entries each was taken from while each is
@@ -1450,8 +1453,20 @@ impl Machine {
             && self
                 .pending
                 .iter()
-                .filter(|entry| entry.rows.filters == self.shown.filters)
+                .filter(|entry| self.over_shown(entry))
                 .all(|entry| entry.came == Came::Later)
+    }
+
+    /// The entry waits over the rows on screen: a later step by their
+    /// filters (it may carry an arrow's sort over them), any other by its
+    /// rows. A going back to their filters under another sort waits for
+    /// other rows, which nothing asks once a failure leaves only them.
+    fn over_shown(&self, entry: &Pending) -> bool {
+        if entry.came == Came::Later {
+            entry.rows.filters == self.shown.filters
+        } else {
+            entry.rows == self.shown
+        }
     }
 
     /// The engine stopped. `blamed`: this view's build was the one
@@ -1749,12 +1764,13 @@ impl Machine {
         }
     }
 
-    /// `settle` for the entries whose filters aren't the rows on screen's,
-    /// while those rows are still to come: the entries over them wait on.
+    /// `settle` for the entries not over the rows on screen
+    /// ([`Machine::over_shown`]), while those rows are still to come: the
+    /// entries over them wait on.
     fn settle_beyond(&mut self, out: &mut Vec<Effect>) {
         let (over, beyond) = std::mem::take(&mut self.pending)
             .into_iter()
-            .partition(|entry| entry.rows.filters == self.shown.filters);
+            .partition(|entry| self.over_shown(entry));
         self.pending = beyond;
         self.settle(out);
         self.pending = over;

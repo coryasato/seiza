@@ -1374,10 +1374,18 @@ impl Model {
         let machine = &self.views[view].machine;
         // Written from what the machine shows, not its own predicate: the
         // rows on screen have no table, nothing is asked beyond them, and
-        // every step waiting over them changed none.
+        // every step waiting over them changed none. A later step waits
+        // over them by their filters (it may carry an arrow's sort); any
+        // other only where its rows are theirs: a going back to their
+        // filters under another sort waits for other rows.
+        let shown = machine.shown();
+        let over = |entry: &Waiting| match entry.came {
+            Came::Later => entry.rows.filters == shown.filters,
+            _ => entry.rows == shown,
+        };
         let over_later = machine
             .pending()
-            .filter(|entry| entry.rows.filters == machine.shown().filters)
+            .filter(|entry| over(entry))
             .all(|entry| entry.came == Came::Later);
         if machine.is_closed()
             || machine.unmade
@@ -1387,9 +1395,7 @@ impl Model {
         {
             return;
         }
-        let beyond = machine
-            .pending()
-            .find(|entry| entry.rows.filters != machine.shown().filters);
+        let beyond = machine.pending().find(|entry| !over(entry));
         assert!(
             beyond.is_none(),
             "a failure left nothing asked beyond view {view}'s rows on screen, yet entry {:?} \
