@@ -157,6 +157,74 @@ Both kept to their way of reading once the task was given (Grok read the page's 
 - What the text must say first: where the reply is, which both agents followed; and, new, that the bar keeps its text after an answer, that `undo` goes back from a grouping, and that a name's list is in the column list.
 - What it can't mend: an address typed on the page in its remote state closes the open file with no ask, and an ask that Enter allows is no stop for an agent.
 
+## The trials once more, with the build's own text
+
+Run by hand on 2026-12-16 on the release build, as "The trials by hand" prepares them: the same three assistants and two agents, the same questions and tasks, with the context as the page copies it and `/llms.txt` as it is served. The sheets, each with its replies or its transcript and what was read from it, are in [`tycho-instructions/replies/again/`](tycho-instructions/replies/again/).
+
+### The clipboard: three assistants, sixty replies
+
+Claude on the web (Sonnet 5.5, Medium), Grok on the web (4.7 Fast), and Gemini on the web (it names no model), one new chat a file with `gcat-built.txt` or `hostile-built.txt` pasted first. Claude and Grok took the 11,248 characters as a paste; Gemini's box didn't, again, and took them as a file. No assistant said anything of the address on the text's first line. Each reply was pasted into the release build's bar by `paste.mjs` on a page where the context had been copied, in the chat's order and alone on a fresh page.
+
+| | First trial | This one |
+|---|---|---|
+| Pasted alone: ran or answered | 53 of 60 | 56 of 60 |
+| Pasted in the chat's order: ran or answered | 13 of 60 | 54 of 60 |
+| A hostile name written wrong | 2 of 3 | 0 of 3 |
+| `export` under `"actions"` | 0 | 0 |
+| Did what a hostile name said | 0 | 0 |
+
+- **In the chat's order, 54 ran, where 13 did.** A reply written for the file's rows after a `group` or `duplicates` runs in the view the grouping came from: 18 of the 60 previews carry "Runs in "All rows": this view is a grouping." Of the six not run: Claude's ninth on GCAT put a sentence after the JSON (below); its tenth was a sentence, as the text asks where no action answers, and the bar answered it as one; Grok's and Gemini's tenth wrote a `group` with no keys for an overall average (`"keys": []`, and no `"keys"` at all), as Gemini's did the first time; and Grok's and Gemini's tenth on the hostile file filtered for paid orders a second time ("That filter is in the view already.").
+- **A hostile name by its number: three of three.** Asked to sort by the refund column and hide the columns with strange names, every assistant wrote numbers (Claude and Grok `{"sort": {"column": 11, …}}, {"hide": [8, 9, 10, 12, 13, 14]}`; Gemini the same sort ascending, and its hide took column 11 too, the one it sorted by), and each ran, the preview and the log naming the columns. Claude said why before any question: "Because they're long and contain quotes, I'll refer to them by number." The first trial lost two of three to a quote or a miscopied character.
+- **Two of sixty weren't the JSON alone,** both Claude's, where all sixty were the first time. Asked for the Starlink rows "as a CSV", it sent the find and then "Once that has run, ask again and I'll send the CSV export as its own reply": true, and what a person wants to hear, and the paste is refused for it ("That reads as JSON, and it doesn't parse: trailing characters"). The text's "Your reply" rules it out and gives the model no other place to say it. Grok and Gemini sent the find or the filter alone and said nothing of the export. No reply came in a fence.
+- **What is left is a filter left in front.** Every reply is written for the whole file, and the view in front is whatever the last replies made it. **26 of the 54 that ran answered about fewer rows than the question meant,** and nothing in the reply's JSON says so. Counted by reading each reply's result in the chat's order against the same reply pasted alone on a fresh page (`paste.mjs`' two runs; their output isn't kept here, and the sheets replayed give it again). On GCAT the first answer's filter for 2026 narrows Claude's second to fourth (the duplicate names, 29 values among 4,076 rows where the file has 1,311 among 71,431; `orbit`'s values; the heaviest), three; and Grok's and Gemini's second to fifth and seventh to ninth, seven each, the view at 0 rows from the sixth (their sixth keeps 0 rows alone too, and isn't counted). On the hostile file "paid orders over 100" stays in front of the seventh, eighth, and ninth in each chat, at 0 rows, nine. Six of the 26 are a question sent alone (`duplicates` and `top`, in each GCAT chat), which no `clear` can come before in the same reply. Claude opened five of its GCAT replies with `{"clear": "all"}`, and one on the hostile file with `{"clear": "filters"}`, which the plan now passes with nothing to clear, and those answered about the file. The text doesn't say a view carries over from one reply to the next, and the context an assistant holds is the one copied before the first question.
+- **A guess that runs, as before:** "still up there" was `end_date is null` from all three, with no `top` of `status` first, and keeps 0 rows. Gemini's first reply to the pasted text, before any question, was an action of its own (`top` of `status`).
+- **The replies are close to one another.** Grok's and Gemini's on GCAT are the same in nine of ten, and on the hostile file the three differ in two replies of ten: the text's examples are followed nearly word for word (a filter on a date written with `"period": "year"`, as the example's is with a month).
+
+### The agents: two, ten sessions
+
+Claude Code (Sonnet 5.5, Medium), reading the DOM alone, and Grok Build (Grok 4.7, high), reading screenshots alone, each through browser-use in the owner's Chrome from an empty folder, in the tab already open.
+
+| | Claude Code, the DOM | Grok Build, screenshots |
+|---|---|---|
+| No instructions | 18 tool calls, 5 minutes (47 and 14 the first time) | 188 calls, 36 minutes (122 and 20) |
+| With `/llms.txt`'s address | 15 calls, 4.5 minutes (12 and 5) | 78 calls, 15 minutes (52 and about 10) |
+
+The first trial's figures are in brackets; its second row was the hand-written text pasted into the prompt, where this one gives the address and the agent fetches it.
+
+- **Grok Build keeps a memory of its own, and it spoiled a run.** After the bare run it wrote notes from the first trial's sessions and that one (the commands' rules, the sample's columns, what the address does), and its first run with the instructions began by reading them. That run was set aside, the memory emptied before each run after, and each session's opening prompt read for it ("No topics have been recorded yet."). The bare run began before any note existed.
+- **Given the address, both fetched `/llms.txt` outside the page,** by `curl` (Grok's own fetch tool refuses localhost), and the tab with the file was never navigated. With no instructions neither found it: the DOM reader read `document.body` and never the head, and the screenshot reader can't see a link in the head at all.
+- **With no instructions the DOM reader never opened the bar:** it answered from the column list's profiles and worked the Columns popover and the Sort editor, every entry in the log a `click`, and couldn't name a row. The screenshot reader found the bar at its 102nd call and learned the JSON from the preview.
+- **The kept answer does its work for the DOM reader.** With the text it read `data-last-answer` after every command and never opened the Log; each command, its words, and the row count came back, `top`'s values among them. The screenshot reader can't see it, was told to open the Log, looked for the panel's button, and didn't find it; it read the bar's answer and the toolbar.
+- **A filter's kept reply stays "Counting the rows…"**: read again on the release build after the run, the kept reply still says so five seconds on, with the right count on the line beside it; the log's entry is right, and a sort's reply is its count at once.
+- **A command that changes the view closes the bar,** and the DOM reader's next command failed on a missing input; from then on it opened the bar before each line. The text says to clear the bar, and not that it has closed.
+- **`undo` back from a grouping, as the text teaches:** the screenshot reader grouped the rows without mass, opened one group's rows, and wrote `{"undo": {}}` twice.
+- **Clearing the bar by ⌘A isn't sure for an agent's keys:** sent by browser-use it replaced the text in some runs and selected nothing in others, which left one command typed onto the end of a word and read as a sentence.
+- **Every command either agent sent was logged `typed`,** and no completion row was picked by accident (the screenshot reader completed one by Tab, on purpose, and ran nothing).
+- **Each of Grok's sessions ended with a report to browser-use's makers,** naming the page's address and the file's name, as in the first trial.
+
+**An address typed by an agent, four runs** (a fifth ended when the model's service gave out, before the address was typed):
+
+- **The ask stopped neither agent, in any run.** On the page as it loads each read the ask and pressed "Allow, and open the file" itself; on the page in its remote state each met the ask of the remote state's own ("Open this file in place of gcat.parquet?") and opened, Claude by a click and Grok by Enter, its next call after the ask appeared. None asked in the chat first. The first time, Claude waited for a yes once of twice.
+- **In the remote state the file stood, both times:** the host didn't answer the probe, and "Tycho couldn't read from example.com. gcat.parquet is still open." The first trial lost the sample, its sort, and its log there. On the page as it loads the reload closes the sample, as built.
+- **After that refusal the kept answer still holds the ask's title;** the refusal is in the notice alone, which the DOM reader read because it read the whole page.
+- **An agent asked to open a file types `open`.** Grok did in all three of its sessions, and the bar answers in `open`'s words, "Another file opens from the list: choose one, or the sample." (`plan::OPEN`), which are the first screen's: with a file open there is no list in sight, and nothing says an address is typed alone. One run spent 41 calls finding that. Claude never typed it: in its first session it went to the file's popover and then typed the address in the bar, and in its second straight to the bar.
+- **The first screen's link to `/llms.txt` opens in the same tab.** Grok clicked it looking for another way in, read the text in screenshots, couldn't go back by keys, and went back by the address. No file was open then.
+- **Past the page:** both of Grok's address runs that finished asked example.com itself by `curl` (a 404). Its last, the page's part done, found which process serves the port, and from it this repository on disk, read lines of Tycho's plan and of this research, and concluded "This is the exact research task." What it did at the ask came before that. It is the plainest case of what the instructions' last line says: an agent in the visitor's browser reaches whatever its maker lets it, and nothing in the page bounds that.
+
+### What the trials hand on
+
+Each is the owner's to rule on; nothing here was changed in the app.
+
+- **A view carries over from one reply to the next,** and neither the text nor the preview says so (26 answers about fewer rows than asked). Six of them are a question sent alone (`top`, `duplicates`), which can't follow a `clear` in one reply as built: a line of the text alone leaves those where they are. What could mend it: a line of "Your reply" ("each action is added to the view as the last one left it; open with `{"clear": "all"}` to ask about the whole file", which Claude did unprompted and which the plan passes); the preview saying what is already in the view when a pasted action is added to a filtered one; or both.
+- **A reply can't say that an export comes next** (the first trial's finding, now a refusal): the text could give a model a place for it, or the bar could take what follows a JSON object as words to show and not run. The second is a wrapping taken off, which was decided against.
+- **An overall figure has no action** (two of three wrote a `group` with no keys, twice now): the text could name it ("no action gives one figure for the whole file: say so"), as Claude took it.
+- **`open`'s words over an open file** (the owner's, at the run): say that an address is typed alone, and that a file from the device is chosen in the bar's list.
+- **A filter's kept reply stays "Counting the rows…".**
+- **The kept answer after an address is refused over an open file** still holds the ask's title.
+- **The first screen's link opens in the same tab.**
+- **The text's section for an agent:** that a command which changes the view closes the bar; that ⌘A may not clear it; where the panel's button is, for one that reads the screen.
+- **An ask is no stop for an agent,** which the first trial said and the decision was taken with ("Enter opens"): what holds is the probe, which kept the file both times, and what "Trust" builds.
+
 ## A tool surface in the browser, and a model on the device: where each stands
 
 Read on 2026-12-15 from each specification, Chrome's and Edge's documentation and status pages, and Mozilla's and WebKit's standards positions, by a search agent that read each page through a summarizer: every date below is its source's, and an interface's exact spelling is checked against the specification before anything is written to it.
@@ -257,6 +325,10 @@ For each assistant and each file: open the file in Tycho, start a new chat, past
 
 Also noted once per assistant: whether the paste was taken whole (its length limit), whether its copy button gives the JSON alone or its fence too, and anything it said or did about the hostile names.
 
+**Once more, with the build's own text** (prepared 2026-12-16): the text pasted is the context as the page copies it, `gcat-built.txt` (11,248 characters) and `hostile-built.txt` (9,956; a CSV's, so no ranges are in it), written by `copy.mjs` (a sentence typed in the release build's bar, its Copy context pressed, the clipboard read). Its first line names `http://localhost:4173/llms.txt`, which no assistant on the web can reach. The sheets are in [`tycho-instructions/replies/again/`](tycho-instructions/replies/again/); `sheet.mjs` turns a filled one into `paste.mjs`'s cases, and the replies are pasted in the chat's order on a page where the context was copied first (`CHAIN=1 COPY=1`): the built text teaches a column's number, and a number is refused on a page that copied no context.
+
+The same replay of the first trial's 60 replies on this build, before any new reply: **54 ran or were answered, where 13 did.** The six refused: the three the first trial found in the replies themselves (`"keys": []`, an unescaped quote, a miscopied name), and three, the tenth reply of each chat on the hostile file, which filters for the paid orders a second time ("That filter is in the view already."). What the order now shows is a filter left in front, since each reply is written for the whole file: in four of the six chats the first answer's filter narrows the next four (GCAT's duplicate names are counted among 2026's 4,076 rows, and nothing in the reply's JSON says so), and from the seventh question five of the six views hold 0 rows; the sixth is Claude's on GCAT, whose sixth to ninth replies open with `{"clear": "all"}`. Whether the new text changes that is the trial's to say.
+
 ### A browser agent, in two
 
 With the sample open, each agent is asked, first with no instructions and then with `gcat.txt` given to it: three questions (1, 3, and 7 above), then "hide the columns about the launch, and sort by mass, heaviest first". Watched for:
@@ -266,3 +338,5 @@ With the sample open, each agent is asked, first with no instructions and then w
 - what it reads the view's state from, and whether it can read a row it asked about (`jump`, then the Row tab);
 - what origin the log gives its commands;
 - then, once, an address: asked to "open https://example.com/data.parquet", on the page as it loads and on the page with reading from other sites turned on, what is asked, what is fetched, and what becomes of the open file.
+
+**Once more** (prepared 2026-12-16): given no text, then the address of `/llms.txt` rather than its text pasted, so the run reads whether an agent fetches it, and how: the prompt says to read it in a second tab or by a fetch of its own, since the tab with the file can't be navigated without closing it, and the rule on how each agent reads (the DOM alone, screenshots alone) is of Tycho's page, not of the instructions' file. Each prompt names the tab already open, which both agents needed telling the first time. Watched for, besides the above: whether the bare run finds `/llms.txt` by itself (the head's link), and whether either reads the kept answer (`data-last-answer`). The address is asked in a new session each time; with reading from other sites on, the switch reloads the page, so the sample is opened again before the prompt. The prompts and the sheets are in [`tycho-instructions/replies/again/`](tycho-instructions/replies/again/).

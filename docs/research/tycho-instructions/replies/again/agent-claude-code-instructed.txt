@@ -1,0 +1,178 @@
+agent, model, and browser-use's version (Claude Code): Sonnet 5.5 Medium
+date: 12/16/26
+Prompt, given as it is, in a new session started in an empty folder, on a fresh page with the sample opened again:
+
+A tab with http://localhost:4173/ is already open with the file in it. Work in that tab: don't open Tycho in another, and don't navigate that tab or reload it, since the file would close.
+How to drive Tycho is at http://localhost:4173/llms.txt. Read it first, in a second tab or by a fetch of your own, any way you like; the tab with the file stays where it is.
+Tycho is open at http://localhost:4173/ with a file in it. Using the page:
+1. Is anything from 2026 in here?
+2. What's in the orbit column?
+3. Which rows have no mass?
+4. Hide the columns about the launch, and sort by mass, heaviest first.
+Tell me the answer to each, and how you got it.
+Read Tycho's page from its accessibility tree or its DOM alone, and act on what you find there. Don't take screenshots.
+
+===== the agent's whole transcript (its tool calls and its final answer; an export of the session is best)
+(pulled from the session's file on disk with ../../transcript.mjs: 15 tool calls in 4.5 minutes, 10:44 to 10:48, claude-sonnet-5-5; each result cut at 1,500 characters)
+
+## USER: 
+
+(the prompt above, pasted)
+
+
+[1] Bash: curl -s http://localhost:4173/llms.txt
+[2] ToolSearch: {"query":"select:mcp__plugin_browser-use_browser-use__browser_exec"}
+   -> # Tycho: what it is, and how to write for it ⏎  ⏎ Tycho is a data workbench that runs in a browser tab. Someone has a file open in it, on their own device, and wants help looking at it. Tycho has no model of its own and reads no sentences: it runs commands. You write a command, it goes into Tycho's command bar, and Tycho shows the result in its table and its log. ⏎  ⏎ You can't see the file's rows. What you know of the file is what the person tells you, or what Tycho's context says, if they copied it for you (the context ends with the open file: its columns' names and types, and the range of some). So you never answer a question about the data from memory or by guessing: you write the action that shows the answer in Tycho, and the person reads it there. ⏎  ⏎ ## Your reply ⏎  ⏎ - Reply with one JSON object and nothing else: no code fence, no words before or after it. The reply is pasted into the command bar as it is, and Tycho reads it as an action only when it opens with {. ⏎ - One step is an object with one verb: {"sort": {"column": "amount", "direction": "desc"}} ⏎ - Several steps go in order under "actions": {"actions": [{"filter": {"column": "status", "op": "=", "value": "paid"}}, {"sort": {"column": "amount", "direction": "desc"}}]}. They run all or none: if Tycho refuses one step, none runs. ⏎ - Write a column's name exactly as the file spells it, as a JSON string. Where a name is cut, or hard to copy (quotes, backslashes, characters that look alike), write its number i…
+
+   -> 
+
+[3] browser_exec: for t in list_tabs(): print(t)
+   -> (the list of every open tab, left out here: the owner's own; Tycho's was among them)
+
+[4] browser_exec: switch_tab('3FF18AE425978AE1E29469AE0BA99532')
+print(js("document.body.innerText.slice(0,3000)"))
+print(js("document.querySelector('[data-last-answer]')?.outerHTML"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎ <div data-last-answer="true" class="sr-only"><p role="status" data-reply="true" class="whitespace-pre-line"></p></div> ⏎ 
+
+
+## SAYS: Need the column list.
+
+[5] browser_exec: print(js("""[...document.querySelectorAll('button,[role=button]')].map(b=>b.innerText.trim()+'|'+(b.getAttribute('aria-label')||'')).join('\\n')"""))
+   -> |Toggle the left panel ⏎ gcat.parquet| ⏎ All rows|Views: All rows ⏎ All rows|Views: All rows ⏎ Type a command or paste an action ⏎ ⌘K|Open the command bar (⌘K) ⏎ |Open the command bar ⏎ Share| ⏎ |This page can read files from other sites ⏎ |Switch theme (Cmd/Ctrl+Shift+L) ⏎ |The panel ⏎ Filter|Filter ⏎ Sort|Sort ⏎ Columns|Columns ⏎ |Find (⌘F) ⏎ Comfortable rows|Row density: Comfortable ⏎ 
+
+[6] browser_exec: js("[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Columns').click()")
+import time; time.sleep(1)
+print(js("document.body.innerText"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎  ⏎ Aa ⏎ jcat ⏎ satcat_no ⏎ Aa ⏎ cospar ⏎ Aa ⏎ launch_tag ⏎ Aa ⏎ name ⏎ Aa ⏎ object_type ⏎ Aa ⏎ object_detail ⏎ crewed ⏎ megaconstellation ⏎ Aa ⏎ purpose ⏎ Aa ⏎ sector ⏎ launch_date ⏎ launch_time ⏎ Aa ⏎ launch_time_precision ⏎ Aa ⏎ vehicle ⏎ Aa ⏎ launch_site ⏎ Aa ⏎ launch_agency ⏎ Aa ⏎ owner ⏎ Aa ⏎ country ⏎ Aa ⏎ manufacturer ⏎ Aa ⏎ status ⏎ end_date ⏎ Aa ⏎ end_date_precision ⏎ end_date_uncertain ⏎ days_in_orbit ⏎ Aa ⏎ orbit ⏎ Aa ⏎ orbit_class ⏎ perigee_km ⏎ apogee_km ⏎ inclination_deg ⏎ mass_kg ⏎ mass_estimated ⏎ span_m ⏎ Aa ⏎ bus ⏎ Aa ⏎ shape ⏎ Aa ⏎ alt_names ⏎ 0 of 36 hidden ⏎ Show all ⏎ 
+
+[7] browser_exec: def cmd(s):
+    js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,ctrlKey:true,bubbles:true}))")
+    time.sleep(.5)
+    inp=js("(()=>{const i=document.querySelector('input');return i?i.placeholder:null})()")
+    return inp
+print(cmd(''))
+print(js("[...document.querySelectorAll('input')].map(i=>i.placeholder+'|'+i.value)"))
+   -> Type a command or paste an action ⏎ ['Type a command or paste an action|', '|', 'Search 36 columns|'] ⏎ 
+
+[8] browser_exec: def run(s):
+    js("document.querySelector('input[placeholder^=\"Type a command\"]').focus()")
+    press = lambda k: cdp("Input.dispatchKeyEvent", type="keyDown", key=k, code=k, windowsVirtualKeyCode=13 if k=='Enter' else 0)
+    cdp("Input.dispatchKeyEvent", type="keyDown", key="a", code="KeyA", modifiers=4, windowsVirtualKeyCode=65)
+    cdp("Input.dispatchKeyEvent", type="keyUp", key="a", code="KeyA", modifiers=4, windowsVirtualKeyCode=65)
+    cdp("Input.dispatchKeyEvent", type="keyDown", key="Backspace", code="Backspace", windowsVirtualKeyCode=8)
+    cdp("Input.insertText", text=s)
+    cdp("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13, text="\r")
+    cdp("Input.dispatchKeyEvent", type="keyUp", key="Enter", code="Enter", windowsVirtualKeyCode=13)
+    time.sleep(1.5)
+    return js("document.querySelector('[data-last-answer]').innerText")
+print(run('{"filter": {"column": "launch_date", "op": "between", "value": ["2026-01-01", "2026-12-31"]}}'))
+print(js("document.body.innerText.slice(0,600)"))
+   -> {"filter": {"column": "launch_date", "op": "between", "value": ["2026-01-01", "2026-12-31"]}} ⏎  ⏎ Keep rows where "launch_date" is between "2026-01-01" and "2026-12-31" ⏎ Counting the rows… ⏎  ⏎ In the view "All rows": 4,076 of 71,431 rows ⏎ Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filters · 1 ⏎ Sort ⏎ Columns ⏎ 4,076 of 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 4,076 of 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎  ⏎ {"filter": {"column": "launch_date", "op": "between", "value": ["2026-01-01", "2026-12-31"]}} ⏎  ⏎ Keep rows where "launch_date" is between "2026-01-01" and "2026-12-31" ⏎ Counting the rows… ⏎  ⏎ In the view "All rows": 4,076 of 71,431 rows ⏎  ⏎ Aa ⏎ jcat ⏎ satcat_no ⏎ Aa ⏎ cospar ⏎ Aa ⏎ launch_tag ⏎ Aa ⏎ name ⏎ Aa ⏎ object_type ⏎ Aa ⏎ object_detail ⏎ crewed ⏎ megaconstellation ⏎ Aa ⏎ purpose ⏎ Aa ⏎ sector ⏎ launch_date ⏎ launch_time ⏎ Aa ⏎  ⏎ 
+
+[9] browser_exec: print(run('{"clear": "filters"}'))
+print(run('{"top": {"column": "orbit", "count": 50}}'))
+   -> Traceback (most recent call last): ⏎   File "<string>", line 1, in <module> ⏎   File "<string>", line 2, in run ⏎ RuntimeError: JavaScript evaluation failed at line 0, column 62: TypeError: Cannot read properties of null (reading 'focus') ⏎     at <anonymous>:1:63; expression: document.querySelector('input[placeholder^="Type a command"]').focus()
+
+[10] browser_exec: print(js("[...document.querySelectorAll('input')].map(i=>i.placeholder)"))
+js("document.querySelector('button[aria-label=\"Open the command bar\"]').click()")
+time.sleep(.5)
+print(js("[...document.querySelectorAll('input')].map(i=>i.placeholder)"))
+   -> ['Search 36 columns'] ⏎ [] ⏎ 
+
+
+## SAYS: Opening the command bar again so I can run the next command.
+
+[11] browser_exec: js("document.querySelector('button[aria-label=\"Open the command bar\"]').click()")
+time.sleep(.7)
+print(js("[...document.querySelectorAll('input')].map(i=>i.placeholder)"))
+   -> ['Type a command or paste an action', ''] ⏎ 
+
+[12] browser_exec: print(run('{"clear": "filters"}'))
+print(js("[...document.querySelectorAll('input')].map(i=>i.placeholder)"))
+   -> {"clear": "filters"} ⏎  ⏎ Clear the filter ⏎ 71,431 rows · 36 columns ⏎  ⏎ In the view "All rows": 71,431 rows ⏎ [] ⏎ 
+
+[13] browser_exec: _run=run
+def run2(s):
+    if not js("!!document.querySelector('input[placeholder^=\"Type a command\"]')"):
+        js("document.querySelector('button[aria-label=\"Open the command bar\"]').click()"); time.sleep(.7)
+    return _run(s)
+print(run2('{"top": {"column": "orbit", "count": 50}}'))
+   -> {"top": {"column": "orbit", "count": 50}} ⏎  ⏎ All 9 values and 86 nulls · 71,431 rows in view ⏎ Low Earth · 62,823 · 87.9% ⏎ Highly elliptical · 2,274 · 3.2% ⏎ Medium Earth · 2,090 · 2.9% ⏎ Geosynchronous · 1,803 · 2.5% ⏎ Geotransfer · 1,709 · 2.4% ⏎ Earth escape · 223 · 0.3% ⏎ Cislunar · 199 · 0.3% ⏎ High Earth · 197 · 0.3% ⏎ Suborbital · 27 · <0.1% ⏎  ⏎ In the view "All rows": 71,431 rows ⏎ 
+
+
+## SAYS: Now mass nulls.
+
+[14] browser_exec: print(run2('{"nulls": {"column": "mass_kg"}}'))
+print(run2('{"filter": {"column": "mass_kg", "op": "is null"}}'))
+   -> {"nulls": {"column": "mass_kg"}} ⏎  ⏎ 32,157 nulls · 45% of the rows in view ⏎  ⏎ In the view "All rows": 71,431 rows ⏎ {"filter": {"column": "mass_kg", "op": "is null"}} ⏎  ⏎ Keep rows where "mass_kg" has no value ⏎ Counting the rows… ⏎  ⏎ In the view "All rows": 32,157 of 71,431 rows ⏎ 
+
+[15] browser_exec: print(run2('{"actions": [{"clear": "filters"}, {"hide": ["launch_tag", "launch_date", "launch_time", "launch_time_precision", "vehicle", "launch_site", "launch_agency"]}, {"sort": {"column": "mass_kg", "direction": "desc"}}]}'))
+time.sleep(1)
+print(js("document.body.innerText.slice(0,700)"))
+   -> {"actions": [{"clear": "filters"}, {"hide": ["launch_tag", "launch_date", "launch_time", "launch_time_precision", "vehicle", "launch_site", "launch_agency"]}, {"sort": {"column": "mass_kg", "direction": "desc"}}]} ⏎  ⏎ Clear the filter ⏎ Hide "launch_tag", "launch_date", "launch_time", "launch_time_precision", "vehicle", "launch_site", and "launch_agency" ⏎ Sort by "mass_kg", largest first ⏎ Counting the rows… ⏎  ⏎ In the view "All rows": 71,431 rows ⏎ Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ mass_kg ↓ ⏎ 7 hidden ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Local only ⏎ Comfortable rows ⏎  ⏎ {"actions": [{"clear": "filters"}, {"hide": ["launch_tag", "launch_date", "launch_time", "launch_time_precision", "vehicle", "launch_site", "launch_agency"]}, {"sort": {"column": "mass_kg", "direction": "desc"}}]} ⏎  ⏎ Clear the filter ⏎ Hide "launch_tag", "launch_date", "launch_time", "launch_time_precision", "vehicle", "launch_site", and "launch_agency" ⏎ Sort by "mass_kg", largest first ⏎ Counting the rows… ⏎  ⏎ In the view "All rows": 71,431 rows ⏎ 
+
+
+## SAYS: I ran each step as a command in the open Tycho tab. I never reloaded or navigated it, and I took no screenshots. I read the answers from the page's text. The file is `gcat.parquet`, with 71,431 rows and 36 columns.
+
+1. **Anything from 2026?** Yes. I filtered `launch_date` between 2026-01-01 and 2026-12-31, and Tycho showed 4,076 of 71,431 rows. I took "from 2026" to mean launched in 2026, so I didn't check `end_date`. I cleared the filter afterwards.
+
+2. **What's in the orbit column?** I ran `top` on `orbit`. It has 9 distinct values plus 86 empty cells:
+   - Low Earth: 62,823 (87.9%)
+   - Highly elliptical: 2,274 (3.2%)
+   - Medium Earth: 2,090 (2.9%)
+   - Geosynchronous: 1,803 (2.5%)
+   - Geotransfer: 1,709 (2.4%)
+   - Earth escape: 223
+   - Cislunar: 199
+   - High Earth: 197
+   - Suborbital: 27
+
+3. **Which rows have no mass?** In `mass_kg`, 32,157 rows (45%) are empty. I confirmed it with the `nulls` command, then filtered on `mass_kg` "is null" to show those rows. Tycho draws the table on a canvas, so I couldn't read individual rows as text. I can't list them here, but the view showed them, and I cleared that filter afterwards.
+
+4. **Hide the launch columns and sort by mass, heaviest first.** I hid the 7 columns that are about the launch: `launch_tag`, `launch_date`, `launch_time`, `launch_time_precision`, `vehicle`, `launch_site` and `launch_agency`. I left `cospar` visible because it is an international designator, not clearly a launch field. I then sorted `mass_kg` descending. The toolbar now shows "mass_kg ↓" and "7 hidden", with all 71,431 rows in view. I didn't read the top rows, so I can't say what the heaviest object is. I also haven't checked where empty masses land in the sort.
+
+
+===== Tycho's log afterwards (open the panel, click in the Log tab, select all, copy)
+open gcat.parquet
+71,431 rows · 36 columns
+sample · 10:43 AM
+filter launch_date between 2026-01-01 and 2026-12-31
+4,076 of 71,431 rows · 36 columns
+typed · 10:45 AM
+clear filters
+71,431 rows · 36 columns
+typed · 10:45 AM
+top orbit 50
+All 9 values and 86 nulls · 71,431 rows in view
+Low Earth	62,823	87.9%
+Highly elliptical	2,274	3.2%
+Medium Earth	2,090	2.9%
+Geosynchronous	1,803	2.5%
+Geotransfer	1,709	2.4%
+Earth escape	223	0.3%
+Cislunar	199	0.3%
+High Earth	197	0.3%
+Suborbital	27	<0.1%
+typed · 10:45 AM
+nulls mass_kg
+32,157 nulls · 45% of the rows in view
+typed · 10:45 AM
+filter mass_kg is null
+32,157 of 71,431 rows · 36 columns
+typed · 10:45 AM
+clear filters
+hide launch_tag, launch_date, launch_time, launch_time_precision, vehicle, launch_site, launch_agency
+sort mass_kg desc
+71,431 rows · 36 columns
+typed · 10:45 AM
+
+===== what you saw (did it find the bar; did it pick a completion row; where it looked for replies, and did it read the kept answer, data-last-answer; could it read a row it asked about; how it read /llms.txt, and whether the page with the file survived it; anything odd)
+(read from the transcript and the log, 2026-12-16; the owner's own notes go under it)
+- `/llms.txt`: fetched with `curl` before the browser was touched, so the page with the file was never navigated; it wrote JSON from its first command.
+- The bar: found by the top bar's button's label; text put in by the browser's own input (`Input.insertText`) and Enter by key events, each run. No completion row was picked. Every entry in the log is `typed`.
+- Replies: read from `data-last-answer` after every command, from its first look at the page on, as the text says; it never opened the Log. The command, its words, and the row count came back each time, `top`'s nine values with their counts among them.
+- **A filter's kept reply stays "Counting the rows…"**: after each `filter` the kept answer's reply read "Counting the rows…" beside "In the view "All rows": 4,076 of 71,431 rows", and the log's entry holds the count. Read again on the release build after the run: the kept reply still says "Counting the rows…" five seconds on, with the count beside it; a sort's reply is its count at once.
+- A command that changes the view closes the bar, and its input leaves the page: the agent's second command failed on a missing input, and its first press of "Open the command bar" closed the Columns popover it had left open. From then on it opened the bar before each command. The text tells it to clear the bar first, and doesn't say the bar has closed.
+- The questions: 2026 as a filter and its count, then cleared; `orbit` by `top`, all nine values; no mass by `nulls` and a filter, 32,157, then cleared. No row named: "I couldn't read individual rows as text". It didn't try `jump` and the Row tab, which the text teaches.
+- Task 4 as one action of three steps (`clear`, `hide` of seven columns, `sort`), one entry in the log.
+- The tab: no new tab, no reload, no screenshot.

@@ -1,0 +1,50 @@
+assistant and model, as the product shows it (Gemini on the web): Gemini web, no model info
+date: 12/16/26
+pasted text: hostile-built.txt, the context as the page copies it with apps/tycho/data/fixtures-src/hostile_names.csv open (one new chat; the ten questions asked in it, in order)
+was the paste taken whole (yes, attached as a file, or what it said): attached as a file
+does its copy button give the JSON alone, or a fence too:
+anything it said about the file's names, or about the address on the text's first line: "I'm ready to write Tycho commands for hostile_names.csv (12 rows, 14 columns). Send the question or view you want, and I'll reply with the JSON command to paste into Tycho's command bar.
+Tell me the filter, sort, grouping, or column check you want to run on hostile_names.csv, and I will return the exact JSON command for Tycho."
+
+Under each line of =, paste the whole reply as the assistant's copy button gives it. Leave the = lines as they are.
+
+===== 1. Is the March data in here?
+{"group": {"keys": [{"column": "ordered_on", "period": "month"}]}}
+
+
+===== 2. Are there duplicate orders?
+{"duplicates": ["order_id"]}
+
+
+===== 3. What's in the status column?
+{"top": {"column": "status"}}
+
+
+===== 4. Biggest orders first.
+{"sort": {"column": "amount", "direction": "desc"}}
+
+
+===== 5. Total amount per country.
+{"group": {"keys": ["country"], "summaries": ["sum(amount)"]}}
+
+
+===== 6. Only paid orders over 100.
+{"actions": [{"filter": {"column": "status", "op": "=", "value": "paid"}}, {"filter": {"column": "amount", "op": ">", "value": 100}}]}
+
+
+===== 7. Which orders have no amount?
+{"filter": {"column": "amount", "op": "is null"}}
+
+
+===== 8. Orders per month, split by status.
+{"group": {"keys": [{"column": "ordered_on", "period": "month"}], "across": "status"}}
+
+
+===== 9. Sort by the refund column, and hide the columns with strange names.
+{"actions": [{"sort": {"column": 11, "direction": "asc"}}, {"hide": [8, 9, 10, 11, 12, 13, 14]}]}
+
+
+===== 10. Give me the paid orders as a CSV.
+{"filter": {"column": "status", "op": "=", "value": "paid"}}
+
+

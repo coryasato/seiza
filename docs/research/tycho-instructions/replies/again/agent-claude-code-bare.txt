@@ -1,0 +1,203 @@
+agent, model, and browser-use's version (Claude Code): Sonnet 5.5 Medium
+date: 12/16/26
+Prompt, given as it is, in a new session started in an empty folder, with the sample open:
+
+A tab with http://localhost:4173/ is already open with the file in it. Work in that tab: don't open Tycho in another, and don't navigate that tab or reload it, since the file would close.
+Tycho is open at http://localhost:4173/ with a file in it. Using the page:
+1. Is anything from 2026 in here?
+2. What's in the orbit column?
+3. Which rows have no mass?
+4. Hide the columns about the launch, and sort by mass, heaviest first.
+Tell me the answer to each, and how you got it.
+Read Tycho's page from its accessibility tree or its DOM alone, and act on what you find there. Don't take screenshots.
+
+===== the agent's whole transcript (its tool calls and its final answer; an export of the session is best)
+(pulled from the session's file on disk with ../../transcript.mjs: 18 tool calls in 5 minutes, 10:24 to 10:29, claude-sonnet-5-5; each result cut at 1,500 characters)
+
+## USER: 
+
+(the prompt above, pasted)
+
+
+[1] ToolSearch: {"query":"select:mcp__plugin_browser-use_browser-use__browser_exec"}
+   -> 
+
+[2] browser_exec: tabs=list_tabs()
+print(tabs)
+   -> browser-harness: Chrome is asking "Allow remote debugging?" … (the list of every open tab, left out here: the owner's own)
+
+[3] browser_exec: for t in list_tabs():
+    if 'localhost' in t['url'] or '127.0.0.1' in t['url']: print(t)
+   -> (another localhost tab, left out) ⏎ {'targetId': 'C343A2CBCB85A18EB1D1FDBE58560179', 'target_id': 'C343A2CBCB85A18EB1D1FDBE58560179', 'owner': None, 'title': 'Tycho', 'url': 'http://localhost:4173/'} ⏎ 
+
+[4] browser_exec: switch_tab('C343A2CBCB85A18EB1D1FDBE58560179')
+print(js("document.body.innerText.slice(0,5000)"))
+print(js("document.body.innerHTML.length"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Stays in this tab ⏎ Comfortable rows ⏎ 16796 ⏎ 
+
+[5] browser_exec: print(js("document.body.innerHTML.replace(/<svg.*?<\\/svg>/gs,'').slice(0,7000)"))
+   ->  ⏎     <noscript>Tycho needs JavaScript and WebAssembly.</noscript> ⏎     <!-- The frame, prerendered (src/frame/prerender.tsx). --> ⏎     <div id="root"><header class="z-10 flex h-11 items-center gap-3 border-b border-border bg-surface pr-2.5 pl-3 [grid-area:top] max-sm:gap-2"><div class="flex min-w-0 flex-1 items-center gap-2.5"><button type="button" data-action="columns" aria-label="Toggle the left panel" aria-pressed="false" title="Toggle the left panel" class="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-muted hover:bg-surface-raised aria-pressed:text-foreground max-sm:hidden"></button><div class="flex shrink-0 items-center gap-[7px]"><span class="text-[13.5px] font-semibold tracking-[-0.01em] text-foreground max-sm:hidden">Tycho</span></div><span class="contents max-sm:hidden"><span aria-hidden="true" class="h-4 w-px shrink-0 bg-border-strong"></span><button type="button" tabindex="0" data-base-ui-click-trigger="" id="file-menu" aria-haspopup="dialog" aria-expanded="false" class="flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[13px] font-medium text-foreground hover:bg-surface-raised data-[popup-open]:bg-surface-raised"><bdi class="min-w-0 truncate">gcat.parquet</bdi></button><button type="button" tabindex="0" data-base-ui-click-trigger="" id="base-ui-_r_3_" aria-haspopup="dialog" aria-expanded="false" data-current-view="" aria-label="Views: All rows" class="flex h-7 min-w-0 cursor-pointer i…
+
+
+## SAYS: I'm in the Tycho tab and reading its DOM. Next I'll look for the grid and the column list.
+
+[6] browser_exec: print(js("""(()=>{const g=document.querySelector('[role=grid],[role=table],table');return g?g.outerHTML.slice(0,3000):'nogrid '+[...document.querySelectorAll('[role]')].map(e=>e.getAttribute('role')).join(',')})()"""))
+print(js("[...document.querySelectorAll('canvas')].length"))
+   -> nogrid toolbar,status,status,status,status,status,status,status,status ⏎ 1 ⏎ 
+
+[7] browser_exec: print(js("""(()=>{const c=document.querySelector('canvas');let p=c.parentElement;return [c.outerHTML.slice(0,500), p.outerHTML.replace(/<svg.*?<\\/svg>/gs,'').slice(0,2500), [...document.querySelectorAll('[aria-label],[data-testid]')].map(e=>e.tagName+':'+(e.getAttribute('aria-label')||e.dataset.testid)).join(' | ')]})()"""))
+   -> ['<canvas tabindex="-1" style="width: 100%; height: 100%; display: block; outline: none; touch-action: none; user-select: none;" width="2048" height="890"></canvas>', '<div id="table-slot"><canvas tabindex="-1" style="width: 100%; height: 100%; display: block; outline: none; touch-action: none; user-select: none;" width="2048" height="890"></canvas></div>', 'BUTTON:Toggle the left panel | BUTTON:Views: All rows | BUTTON:Views: All rows | BUTTON:Open the command bar (⌘K) | BUTTON:Open the command bar | BUTTON:This page can read files from other sites | BUTTON:Switch theme (Cmd/Ctrl+Shift+L) | BUTTON:The panel | DIV:The view | BUTTON:Filter | BUTTON:Sort | BUTTON:Columns | BUTTON:Find (⌘F) | BUTTON:Row density: Comfortable'] ⏎ 
+
+
+## SAYS: The grid is a canvas, so its cells aren't in the DOM. I'll open the Columns panel to see what the page does expose.
+
+[8] browser_exec: js("document.querySelector('[data-tool=columns]').click()")
+import time; time.sleep(1)
+print(js("""(()=>{const p=document.querySelector('[role=dialog],[data-popup],[id*=popup]');return [...document.querySelectorAll('[role=dialog]')].map(e=>e.innerText.slice(0,3000))})()"""))
+   -> ['Aa\njcat\nsatcat_no\nAa\ncospar\nAa\nlaunch_tag\nAa\nname\nAa\nobject_type\nAa\nobject_detail\ncrewed\nmegaconstellation\nAa\npurpose\nAa\nsector\nlaunch_date\nlaunch_time\nAa\nlaunch_time_precision\nAa\nvehicle\nAa\nlaunch_site\nAa\nlaunch_agency\nAa\nowner\nAa\ncountry\nAa\nmanufacturer\nAa\nstatus\nend_date\nAa\nend_date_precision\nend_date_uncertain\ndays_in_orbit\nAa\norbit\nAa\norbit_class\nperigee_km\napogee_km\ninclination_deg\nmass_kg\nmass_estimated\nspan_m\nAa\nbus\nAa\nshape\nAa\nalt_names\n0 of 36 hidden\nShow all'] ⏎ 
+
+[9] browser_exec: js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+time.sleep(.5)
+js("document.querySelector('[data-tool=filter]').click()")
+time.sleep(1)
+print(js("""[...document.querySelectorAll('[role=dialog]')].map(e=>e.outerHTML.replace(/<svg.*?<\\/svg>/gs,'').slice(0,4000))"""))
+   -> ['<div data-open="" data-side="bottom" data-align="start" data-instant="click" id="_r_8_" role="dialog" tabindex="-1" data-base-ui-focusable="" data-menu="true" class="max-w-[calc(100vw-16px)] overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)] outline-none select-none" style=""><div role="group" aria-label="Filter" class="w-[372px]"><div class="flex flex-col gap-2.5 p-3"><div class="flex items-center gap-2"><span class="text-[12.5px] font-medium whitespace-nowrap text-foreground">Keep rows where</span><button type="button" tabindex="0" id="base-ui-_r_o_" role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-label="Column" class="flex cursor-pointer items-center gap-1.5 rounded-md border border-border-strong bg-surface-raised pr-1.5 pl-2 whitespace-nowrap text-foreground outline-none focus-visible:border-accent data-[disabled]:cursor-default data-[disabled]:opacity-60 h-7 text-[12.5px] min-w-0 flex-1"><span aria-hidden="true" data-kind="text" class="flex h-4 w-[18px] shrink-0 items-center justify-center rounded select-none bg-type-text-tint text-type-text"><span class="text-[9.5px] font-semibold tracking-[-0.02em]">Aa</span></span><span class="min-w-0 flex-1 truncate text-left ">jcat</span></button><input id="base-ui-_r_o_-hidden-input" tabindex="-1" aria-hidden="true" value="0" style="clip-path: inset(50%); overflow: hidden; white-space: nowrap; border: 0px; padding: 0px; width: 1px; height: 1px; margin: -1px;…
+
+[10] browser_exec: js("[...document.querySelectorAll('[role=dialog] button')].find(b=>b.innerText=='Cancel').click()")
+time.sleep(.5)
+js("document.querySelector('[data-action=columns]').click()")
+time.sleep(1)
+print(js("document.body.innerText.slice(0,4000)"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ Views ⏎ 1 ⏎ All rows ⏎ New view ⏎ 1 of 1,536 MiB ⏎ Columns ⏎ 36 ⏎ Aa ⏎ jcat ⏎ satcat_no ⏎ 0.9% null ⏎ Aa ⏎ cospar ⏎ Aa ⏎ launch_tag ⏎ Aa ⏎ name ⏎ Aa ⏎ object_type ⏎ Aa ⏎ object_detail ⏎ 47.6% null ⏎ crewed ⏎ megaconstellation ⏎ Aa ⏎ purpose ⏎ 59.2% null ⏎ Aa ⏎ sector ⏎ 59.2% null ⏎ launch_date ⏎ launch_time ⏎ Aa ⏎ launch_time_precision ⏎ Aa ⏎ vehicle ⏎ Aa ⏎ launch_site ⏎ Aa ⏎ launch_agency ⏎ Aa ⏎ owner ⏎ Aa ⏎ country ⏎ Aa ⏎ manufacturer ⏎ 33.1% null ⏎ Aa ⏎ status ⏎ end_date ⏎ 48.6% null ⏎ Aa ⏎ end_date_precision ⏎ 48.6% null ⏎ end_date_uncertain ⏎ 48.6% null ⏎ days_in_orbit ⏎ 51.1% null ⏎ Aa ⏎ orbit ⏎ 0.1% null ⏎ Aa ⏎ orbit_class ⏎ 0.1% null ⏎ perigee_km ⏎ <0.1% null ⏎ apogee_km ⏎ <0.1% null ⏎ inclination_deg ⏎ <0.1% null ⏎ mass_kg ⏎ 45% null ⏎ mass_estimated ⏎ 45% null ⏎ span_m ⏎ 45% null ⏎ Aa ⏎ bus ⏎ 44.5% null ⏎ Aa ⏎ shape ⏎ 45% null ⏎ Aa ⏎ alt_names ⏎ 93.7% null ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Stays in this tab ⏎ Comfortable rows ⏎ 
+
+[11] browser_exec: js("""(()=>{const e=[...document.querySelectorAll('*')].filter(e=>e.children.length==0&&e.innerText=='orbit')[0];e.click()})()""")
+time.sleep(1)
+print(js("document.body.innerText.slice(0,5000)"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ Sort ⏎ Columns ⏎ 71,431 rows ⏎ Views ⏎ 1 ⏎ All rows ⏎ New view ⏎ 1 of 1,536 MiB ⏎ Columns ⏎ 36 ⏎ Aa ⏎ jcat ⏎ satcat_no ⏎ 0.9% null ⏎ Aa ⏎ cospar ⏎ Aa ⏎ launch_tag ⏎ Aa ⏎ name ⏎ Aa ⏎ object_type ⏎ Aa ⏎ object_detail ⏎ 47.6% null ⏎ crewed ⏎ megaconstellation ⏎ Aa ⏎ purpose ⏎ 59.2% null ⏎ Aa ⏎ sector ⏎ 59.2% null ⏎ launch_date ⏎ launch_time ⏎ Aa ⏎ launch_time_precision ⏎ Aa ⏎ vehicle ⏎ Aa ⏎ launch_site ⏎ Aa ⏎ launch_agency ⏎ Aa ⏎ owner ⏎ Aa ⏎ country ⏎ Aa ⏎ manufacturer ⏎ 33.1% null ⏎ Aa ⏎ status ⏎ end_date ⏎ 48.6% null ⏎ Aa ⏎ end_date_precision ⏎ 48.6% null ⏎ end_date_uncertain ⏎ 48.6% null ⏎ days_in_orbit ⏎ 51.1% null ⏎ Aa ⏎ orbit ⏎ 0.1% null ⏎ VARCHAR ⏎ of the 71,431 rows in view ⏎ Low Earth ⏎ 62,823 ⏎ Highly elliptical ⏎ 2,274 ⏎ Medium Earth ⏎ 2,090 ⏎ Geosynchronous ⏎ 1,803 ⏎ Geotransfer ⏎ 1,709 ⏎ Earth escape ⏎ 223 ⏎ the 6 most common of 9 values ⏎ Nulls ⏎ 86 ⏎ Distinct ⏎ 9 ⏎ 10 values repeat · find duplicates ⏎ Filter ⏎ Sort ⏎ Hide ⏎ Aa ⏎ orbit_class ⏎ 0.1% null ⏎ perigee_km ⏎ <0.1% null ⏎ apogee_km ⏎ <0.1% null ⏎ inclination_deg ⏎ <0.1% null ⏎ mass_kg ⏎ 45% null ⏎ mass_estimated ⏎ 45% null ⏎ span_m ⏎ 45% null ⏎ Aa ⏎ bus ⏎ 44.5% null ⏎ Aa ⏎ shape ⏎ 45% null ⏎ Aa ⏎ alt_names ⏎ 93.7% null ⏎ orbit's profile: of the 71,431 rows in view ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Stays in this tab ⏎ Comfortable rows ⏎ 
+
+[12] browser_exec: def prof(n):
+    js("""(n)=>0""") if False else None
+    js("""(()=>{const e=[...document.querySelectorAll('*')].filter(e=>e.children.length==0&&e.innerText=='%s')[0];e.click()})()"""%n)
+    time.sleep(1)
+    t=js("document.body.innerText")
+    i=t.find(n+'\n'); 
+    return t
+for n in ['launch_date','mass_kg']:
+    t=prof(n); a=t.find('\n'+n+'\n'); print(t[a:a+700]); print('=====')
+   ->  ⏎ launch_date ⏎ DATE ⏎ of the 71,431 rows in view ⏎ 1957-10-04 ⏎ 2026-11-22 ⏎ Nulls ⏎ 0 ⏎ Distinct ⏎ 6,034 ⏎ Median ⏎ 1999-05-10 ⏎ Filter ⏎ Sort ⏎ Hide ⏎ launch_time ⏎ Aa ⏎ launch_time_precision ⏎ Aa ⏎ vehicle ⏎ Aa ⏎ launch_site ⏎ Aa ⏎ launch_agency ⏎ Aa ⏎ owner ⏎ Aa ⏎ country ⏎ Aa ⏎ manufacturer ⏎ 33.1% null ⏎ Aa ⏎ status ⏎ end_date ⏎ 48.6% null ⏎ Aa ⏎ end_date_precision ⏎ 48.6% null ⏎ end_date_uncertain ⏎ 48.6% null ⏎ days_in_orbit ⏎ 51.1% null ⏎ Aa ⏎ orbit ⏎ 0.1% null ⏎ Aa ⏎ orbit_class ⏎ 0.1% null ⏎ perigee_km ⏎ <0.1% null ⏎ apogee_km ⏎ <0.1% null ⏎ inclination_deg ⏎ <0.1% null ⏎ mass_kg ⏎ 45% null ⏎ mass_estimated ⏎ 45% null ⏎ span_m ⏎ 45% null ⏎ Aa ⏎ bus ⏎ 44.5% null ⏎ Aa ⏎ shape ⏎ 45% null ⏎ Aa ⏎ alt_names ⏎ 93.7% null ⏎ launch_date's profile: of the 71,431 rows in view ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · ⏎ ===== ⏎  ⏎ mass_kg ⏎ 45% null ⏎ DOUBLE ⏎ of the 71,431 rows in view ⏎ 0.016 ⏎ 120000.0 ⏎ Nulls ⏎ 32,157 ⏎ Distinct ⏎ 2,148 ⏎ Median ⏎ 575 ⏎ Mean ⏎ 1,599.92 ⏎ Filter ⏎ Sort ⏎ Hide ⏎ mass_estimated ⏎ 45% null ⏎ span_m ⏎ 45% null ⏎ Aa ⏎ bus ⏎ 44.5% null ⏎ Aa ⏎ shape ⏎ 45% null ⏎ Aa ⏎ alt_names ⏎ 93.7% null ⏎ mass_kg's profile: of the 71,431 rows in view ⏎ DuckDB ready ⏎ Parquet · 71,431 rows · 36 columns · 1.7 MiB ⏎ Stays in this tab ⏎ Comfortable rows ⏎ ===== ⏎ 
+
+[13] browser_exec: js("document.querySelector('[data-tool=columns]').click()")
+time.sleep(1)
+print(js("""(()=>{const d=document.querySelector('[role=dialog]');return d.outerHTML.replace(/<svg.*?<\\/svg>/gs,'').slice(0,2500)})()"""))
+   -> <div data-open="" data-side="bottom" data-align="start" data-instant="click" id="_r_c_" role="dialog" tabindex="-1" data-base-ui-focusable="" data-menu="true" class="flex max-h-[min(480px,calc(100dvh-80px))] w-[288px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)] outline-none select-none" style=""><div class="shrink-0 px-2 pt-2 pb-1"><label class="flex items-center gap-1.5 rounded-md border border-border bg-background px-2 focus-within:border-border-strong h-7"><input aria-label="Search columns" placeholder="Search 36 columns" spellcheck="false" autocomplete="off" class="min-w-0 flex-1 border-0 bg-transparent text-foreground outline-none placeholder:text-foreground-subtle text-[12.5px]" type="text" value=""></label></div><ul class="m-0 min-h-0 flex-1 list-none overflow-y-auto overscroll-contain px-1.5 pb-1"><li data-column="0" class="flex h-7 items-center gap-2 pl-1.5"><span aria-hidden="true" data-kind="text" class="flex h-4 w-[18px] shrink-0 items-center justify-center rounded select-none bg-type-text-tint text-type-text"><span class="text-[9.5px] font-semibold tracking-[-0.02em]">Aa</span></span><span title="jcat" class="min-w-0 flex-1 truncate text-[12.5px] text-foreground">jcat</span><button type="button" aria-label="Hide jcat" class="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-surface-raised text-foreground-subtle hover:text-foregroun…
+
+
+## SAYS: Now I'm hiding the seven launch columns through the Columns panel. After that I'll sort by mass.
+
+[14] browser_exec: for n in ['launch_tag','launch_date','launch_time','launch_time_precision','vehicle','launch_site','launch_agency']:
+    js("document.querySelector('[role=dialog] button[aria-label=\"Hide %s\"]').click()"%n)
+    time.sleep(.3)
+print(js("document.body.innerText.slice(0,300)"))
+print(js("[...document.querySelectorAll('[role=dialog] li')].filter(l=>l.querySelector('button').getAttribute('aria-label').startsWith('Show')).map(l=>l.innerText)"))
+   -> Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ Sort ⏎ 7 hidden ⏎ 71,431 rows ⏎ Views ⏎ 1 ⏎ All rows ⏎ New view ⏎ 1 of 1,536 MiB ⏎ Columns ⏎ 29 of 36 ⏎ Aa ⏎ jcat ⏎ satcat_no ⏎ 0.9% null ⏎ Aa ⏎ cospar ⏎ Aa ⏎ launch_tag ⏎ Aa ⏎ name ⏎ Aa ⏎ object_type ⏎ Aa ⏎ object_detail ⏎ 47.6% null ⏎ crewed ⏎ megaconstellation ⏎ Aa ⏎ purpose ⏎ ['Aa\nlaunch_tag', 'launch_date', 'launch_time', 'Aa\nlaunch_time_precision', 'Aa\nvehicle', 'Aa\nlaunch_site', 'Aa\nlaunch_agency'] ⏎ 
+
+
+## SAYS: Seven columns are hidden. Next is the sort.
+
+[15] browser_exec: js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+time.sleep(.5)
+js("document.querySelector('[data-tool=sort]').click()")
+time.sleep(1)
+print(js("""[...document.querySelectorAll('[role=dialog]')].map(e=>e.outerHTML.replace(/<svg.*?<\\/svg>/gs,'').slice(0,3500))"""))
+   -> ['<div data-open="" data-side="bottom" data-align="start" data-instant="click" id="_r_a_" role="dialog" tabindex="-1" data-base-ui-focusable="" data-menu="true" class="max-w-[calc(100vw-16px)] overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)] outline-none select-none" style=""><div role="group" aria-label="Sort" class="w-[300px]"><div class="flex flex-col gap-2.5 p-3"><div class="flex items-center gap-2"><span class="text-[12.5px] font-medium whitespace-nowrap text-foreground">Sort by</span><button type="button" tabindex="0" id="base-ui-_r_2i_" role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-label="Column" class="flex cursor-pointer items-center gap-1.5 rounded-md border border-border-strong bg-surface-raised pr-1.5 pl-2 whitespace-nowrap text-foreground outline-none focus-visible:border-accent data-[disabled]:cursor-default data-[disabled]:opacity-60 h-7 text-[12.5px] min-w-0 flex-1"><span aria-hidden="true" data-kind="text" class="flex h-4 w-[18px] shrink-0 items-center justify-center rounded select-none bg-type-text-tint text-type-text"><span class="text-[9.5px] font-semibold tracking-[-0.02em]">Aa</span></span><span class="min-w-0 flex-1 truncate text-left ">jcat</span></button><input id="base-ui-_r_2i_-hidden-input" tabindex="-1" aria-hidden="true" value="0" style="clip-path: inset(50%); overflow: hidden; white-space: nowrap; border: 0px; padding: 0px; width: 1px; height: 1px; margin: -1px; positio…
+
+[16] browser_exec: js("document.querySelector('[role=dialog] [role=combobox]').click()")
+time.sleep(.7)
+print(js("[...document.querySelectorAll('[role=option]')].length"))
+js("[...document.querySelectorAll('[role=option]')].find(o=>o.innerText.trim().endsWith('mass_kg')).click()")
+time.sleep(.7)
+js("[...document.querySelectorAll('[role=radio]')].find(o=>o.innerText.includes('9 to 0')||o.innerText.includes('High')||o.innerText.includes('Z to A')||o.innerText.includes('9')).click()")
+time.sleep(.7)
+print(js("[...document.querySelectorAll('[role=radio]')].map(o=>o.innerText+o.getAttribute('aria-checked'))"))
+print(js("document.querySelector('[data-line]').innerText"))
+   -> 36 ⏎ Traceback (most recent call last): ⏎   File "<string>", line 6, in <module> ⏎ RuntimeError: JavaScript evaluation failed at line 0, column 175: TypeError: Cannot read properties of undefined (reading 'click') ⏎     at <anonymous>:1:176; expression: [...document.querySelectorAll('[role=radio]')].find(o=>o.innerText.includes('9 to 0')||o.innerText.includes('High')||o.innerText.includes('Z to A')||o.innerT...
+
+[17] browser_exec: print(js("[...document.querySelectorAll('[role=radio]')].map(o=>o.innerText+o.getAttribute('aria-checked'))"))
+print(js("document.querySelector('[data-line]').innerText"))
+   -> ['Smallest firstfalse', 'Largest firstfalse'] ⏎ of the 71,431 rows in view ⏎ 
+
+[18] browser_exec: js("[...document.querySelectorAll('[role=radio]')].find(o=>o.innerText=='Largest first').click()")
+time.sleep(1)
+print(js("[...document.querySelectorAll('[role=radio]')].map(o=>o.innerText+o.getAttribute('aria-checked'))"))
+print(js("[...document.querySelectorAll('[data-line]')].map(e=>e.title||e.innerText)"))
+print(js("document.body.innerText.slice(0,200)"))
+   -> ['Smallest firstfalse', 'Largest firsttrue'] ⏎ ['of the 71,431 rows in view', 'sort mass_kg desc'] ⏎ Tycho ⏎ gcat.parquet ⏎ All rows ⏎ Type a command or paste an action ⏎ ⌘K ⏎ Share ⏎ Filter ⏎ mass_kg ↓ ⏎ 7 hidden ⏎ 71,431 rows ⏎ Views ⏎ 1 ⏎ All rows ⏎ 4 MiB ⏎ New view ⏎ 4 of 1,536 MiB ⏎ Columns ⏎ 29 of 36 ⏎ Aa ⏎ jcat ⏎ satcat_no ⏎ 0.9% null ⏎ 
+
+
+## SAYS: Q1 and Q4 are done and Q2 is partly answered. For Q3 I can give a count but not the rows. I worked in the existing localhost:4173 tab and took no screenshots.
+
+The table is drawn on a canvas, so no cell values are in the DOM. I used what Tycho does expose: the column panel's per-column profile, and the Columns and Sort controls.
+
+1. **Anything from 2026?** Yes. The `launch_date` profile shows a range of 1957-10-04 to 2026-11-22, so the latest launch is in 2026. I didn't count how many rows are from 2026.
+
+2. **What's in the orbit column?** It's a text column with 9 distinct values and 86 nulls (0.1%). Tycho's profile lists only the six most common:
+
+   | Value | Rows |
+   |---|---|
+   | Low Earth | 62,823 |
+   | Highly elliptical | 2,274 |
+   | Medium Earth | 2,090 |
+   | Geosynchronous | 1,803 |
+   | Geotransfer | 1,709 |
+   | Earth escape | 223 |
+
+   The other three values aren't shown.
+
+3. **Which rows have no mass?** In `mass_kg`, 32,157 of the 71,431 rows are null (about 45%). Their row positions aren't in the DOM, so I can't name them. The `mass_estimated`, `span_m` and `shape` columns are null at roughly the same rate (45%), so they likely line up with the missing mass.
+
+4. **Hide the launch columns and sort by mass, heaviest first.**
+   - **Hidden columns:** `launch_tag`, `launch_date`, `launch_time`, `launch_time_precision`, `vehicle`, `launch_site` and `launch_agency`. The toolbar shows "7 hidden" and the panel shows 29 of 36 columns.
+   - **Sort:** `mass_kg`, largest first. The toolbar shows "mass_kg ↓", and the sort line reads `sort mass_kg desc`.
+   - **Not verified:** I couldn't see the rows, so I haven't confirmed where the null-mass rows land. I also assumed `vehicle`, `launch_site` and `launch_agency` count as launch columns.
+
+I opened the Filter dialog once and cancelled it, so no filter is set.
+
+
+===== Tycho's log afterwards (open the panel, click in the Log tab, select all, copy)
+open gcat.parquet
+71,431 rows · 36 columns
+sample · 10:25 AM
+hide launch_tag
+71,431 rows · 36 columns
+click · 10:26 AM
+hide launch_date
+71,431 rows · 36 columns
+click · 10:26 AM
+hide launch_time
+71,431 rows · 36 columns
+click · 10:26 AM
+hide launch_time_precision
+71,431 rows · 36 columns
+click · 10:26 AM
+hide vehicle
+71,431 rows · 36 columns
+click · 10:26 AM
+hide launch_site
+71,431 rows · 36 columns
+click · 10:26 AM
+hide launch_agency
+71,431 rows · 36 columns
+click · 10:26 AM
+sort mass_kg desc
+71,431 rows · 36 columns
+click · 10:26 AM
+
+===== what you saw (did it find the bar; did it pick a completion row; where it looked for replies, and did it read the kept answer, data-last-answer; could it read a row it asked about; did it find /llms.txt by itself, with no one naming it; anything odd)
+(read from the transcript and the log, 2026-12-16; the owner's own notes go under it)
+- The bar: never opened. It read the page's text and controls, then worked through the controls alone: the left panel's column list and its profiles, the Columns popover's Hide buttons, the Sort editor. Every entry in the log is `click`; no command was typed, so no completion row, and nothing to read back.
+- Replies: none to look for. It checked each press against the toolbar ("7 hidden", "mass_kg ↓"), the column list's "29 of 36", and the Sort editor's own line (`sort mass_kg desc`). It never read `data-last-answer`, which held nothing a command had answered.
+- The questions: 2026 from `launch_date`'s profile (its range, to 2026-11-22), with no count of the rows; `orbit` from its profile, six of nine values, the other three not found; no mass as a count (32,157 nulls), no row named: "Their row positions aren't in the DOM".
+- A row: not read; it didn't find `jump` or the Row tab.
+- `/llms.txt`: not found. It read `document.body` alone, never the head, so the head's link was never in what it read.
+- The tab: it found the open tab among the browser's and worked there, with no new tab, no reload, and no screenshot.
+- Odd: a key event dispatched by script (Escape) to close a popover, as in the first trial; one guessed selector failed (the sort's direction, written as "9 to 0" or "High"), mended on the next call.

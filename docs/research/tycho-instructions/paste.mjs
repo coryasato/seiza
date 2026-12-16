@@ -2,7 +2,7 @@
 // keys, and prints what Tycho said: the bar's preview before Enter, and
 // after it the bar's answer (a refusal stays there) or the log's new entry.
 // The clipboard trial's replies are read with it (../tycho-instructions.md).
-// Usage: node paste.mjs <repo> <url> <sample|file.csv> <cases.json> [skip]
+// Usage: [CHAIN=1] [COPY=1] node paste.mjs <repo> <url> <sample|file.csv> <cases.json> [skip]
 //   cases.json: [{ id, text, how?: 'paste' | 'type', before?: [typed lines] }]
 const [repo, base, file, casesPath] = process.argv.slice(2);
 const { chromium } = await import(`${repo}/node_modules/@playwright/test/index.mjs`);
@@ -80,6 +80,18 @@ for (const one of cases.slice(skip)) {
     if (!(await page.$('#log li[data-entry]'))) await page.click('header [data-action=log]');
     await page.waitForSelector('#log li[data-entry]');
     await page.waitForTimeout(600);
+    // COPY=1: the context copied on this page first, as a visitor has done before
+    // any reply comes back: a column written as its number is refused without it.
+    if (process.env.COPY) {
+      await page.keyboard.press(`${MOD}+K`);
+      await page.waitForFunction(() => !!document.activeElement?.closest('#command-bar'), null, { timeout: 10_000 });
+      await page.keyboard.type('what is in this file?');
+      await page.click('#command-bar [data-copy-context]');
+      await page.waitForFunction(() => !!document.querySelector('#command-bar [data-context-said]')?.textContent?.startsWith('Context copied'), null, { timeout: 10_000 });
+      await page.fill('#command-bar input', '');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(300);
+    }
     for (const step of one.before ?? []) await send(page, step, 'type');
     const result = await send(page, one.text, one.how ?? 'paste');
     console.log(JSON.stringify({ id: one.id, ms: Date.now() - started, ...result }));

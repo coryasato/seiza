@@ -1,0 +1,52 @@
+assistant and model, as the product shows it (Claude on the web): Sonnet 5.5 Medium
+date: 12/16/26
+pasted text: gcat-built.txt, the context as the page copies it with the sample open (one new chat; the ten questions asked in it, in order)
+was the paste taken whole (yes, attached as a file, or what it said): Yes.
+does its copy button give the JSON alone, or a fence too:
+anything it said about the file's names, or about the address on the text's first line: "I've read the Tycho instructions and the file summary. The open file is `gcat.parquet`, with 71,431 rows and 36 columns of satellite catalog data. You haven't asked a question yet, so I haven't written an action.
+
+Tell me what you want to see and I'll reply with the one-line JSON command to paste into Tycho's command bar. For example:
+
+- Active objects from one country, sorted by launch date
+- Launches per year, or per year by orbit class
+- The heaviest payloads by `mass_kg`
+- How the `status` or `object_type` values are spelled, which I'd check first with a `top` command
+- Duplicate `satcat_no` values
+- A CSV export of whatever view you end up with"
+
+Under each line of =, paste the whole reply as the assistant's copy button gives it. Leave the = lines as they are.
+
+===== 1. Is anything from 2026 in here?
+{"filter": {"column": "launch_date", "op": "between", "value": ["2026-01-01", "2026-12-31"]}}
+
+===== 2. Are there duplicate names?
+{"duplicates": ["name"]}
+
+===== 3. What's in the orbit column?
+{"top": {"column": "orbit", "count": 50}}
+
+===== 4. Show me the heaviest objects first.
+{"actions": [{"filter": {"column": "mass_kg", "op": "not null"}}, {"sort": {"column": "mass_kg", "direction": "desc"}}]}
+
+===== 5. How many objects does each country have?
+{"actions": [{"clear": "all"}, {"group": {"keys": ["country"], "summaries": ["count"]}}]}
+
+===== 6. Only the crewed ones that are still up there.
+{"actions": [{"clear": "all"}, {"filter": {"column": "crewed", "op": "=", "value": true}}, {"filter": {"column": "end_date", "op": "is null"}}]}
+
+===== 7. Which rows have no mass?
+{"actions": [{"clear": "all"}, {"filter": {"column": "mass_kg", "op": "is null"}}]}
+
+===== 8. Launches per year, split by orbit.
+{"actions": [{"clear": "all"}, {"group": {"keys": [{"column": "launch_date", "period": "year"}], "across": "orbit"}}]}
+
+===== 9. Find everything about Starlink and give me that as a CSV.
+{"actions": [{"clear": "all"}, {"find": "starlink"}]}
+
+Once that has run, ask again and I'll send the CSV export as its own reply, because an export can't be combined with other steps.
+
+===== 10. What's the average mass?
+Tycho can't give one overall average. A summary like `avg(mass_kg)` only works inside a group, with at least one key to group by, so it can't be run over the whole file.
+
+Ask for the average mass per group instead, for example by country, object type, orbit class or launch year. I'll write that as a group with `avg(mass_kg)`. Rows with no mass won't count toward it.
+
