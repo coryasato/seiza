@@ -25,6 +25,12 @@
 // root, or none), and no request may leave the page's origin in the whole
 // run: nothing is pressed, so nothing may reach another host.
 //
+// The instructions (`/llms.txt`, and the schema, `/llms-actions.json`):
+// named in each state's document as served, before anything loads (the
+// head's `<link rel="alternate">` and the link under the first screen's
+// box), and requested by the page never, in the whole run, in every
+// browser.
+//
 // The paging switches (`crate/src/table.rs`, `CHECK_PAGING`), in Chromium:
 // the page opened with `?page=7&prefetch=0&budget_mib=1&drag_settle_ms=1`
 // in its address and the sample opened, its first page is the table's
@@ -79,6 +85,11 @@ interface Result {
   marked: boolean | null;
   /** Requests to any origin but the page's, in the whole run. */
   elsewhere: string[];
+  /** The page's requests for the instructions or the schema, in the whole
+   *  run: none, ever. */
+  instructions: string[];
+  /** The served document lacks the head's link or the first screen's. */
+  unnamed: string[];
   error?: string;
 }
 
@@ -200,6 +211,8 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
     earlyRequests: null,
     marked: null,
     elsewhere: [],
+    instructions: [],
+    unnamed: [],
   };
   const browser = await type.launch(launch);
   try {
@@ -243,6 +256,7 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
     page.on('request', (request) => {
       network.set(request, { url: request.url(), wallMs: Date.now() });
       if (!/^(data|blob):/.test(request.url()) && new URL(request.url()).origin !== target.origin) result.elsewhere.push(request.url());
+      if (/^\/llms(-actions\.json|\.txt)$/.test(new URL(request.url()).pathname)) result.instructions.push(request.url());
     });
     page.on('requestfinished', (request) => {
       const entry = network.get(request);
@@ -252,7 +266,9 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
 
     // The panel draws on the canvas: what `isPainted` looks for.
     target.searchParams.set('perf', '');
-    await page.goto(target.href);
+    const served = await (await page.goto(target.href))?.text();
+    if (!/<link rel="alternate" type="text\/plain" href="\/llms\.txt"/.test(served ?? '')) result.unnamed.push("the head's link");
+    if (!/<a href="\/llms\.txt" data-instructions=""/.test(served ?? '')) result.unnamed.push("the first screen's link");
     result.firstFrameMs = await page
       .waitForFunction(
         (mark) => performance.getEntriesByName(mark, 'mark')[0]?.startTime ?? false,
@@ -377,13 +393,15 @@ for (const r of results) {
       r.sizeMismatches.length === 0 &&
       (r.earlyRequests ?? []).length === 0 &&
       r.marked === remote &&
-      r.elsewhere.length === 0;
+      r.elsewhere.length === 0 &&
+      r.instructions.length === 0 &&
+      r.unnamed.length === 0;
   failed ||= !ok;
   console.log(
     `${ok ? 'PASS' : 'FAIL'} ${r.browser.padEnd(8)} dpr=${r.dpr} backing=${r.backingRatio}x first-frame=${r.firstFrameMs?.toFixed(0) ?? '—'}ms ` +
       `crossOriginIsolated=${r.crossOriginIsolated} consoleErrors=${r.consoleErrors.length} ` +
       `blankFrames=${r.blankFrames.length} sizeMismatches=${r.sizeMismatches.length} ` +
-      `state=${r.marked === null ? '—' : r.marked ? 'remote' : 'strict'}${r.marked !== null && r.marked !== remote ? ` (expected ${remote ? 'remote' : 'strict'})` : ''} elsewhere=${r.elsewhere.length}` +
+      `state=${r.marked === null ? '—' : r.marked ? 'remote' : 'strict'}${r.marked !== null && r.marked !== remote ? ` (expected ${remote ? 'remote' : 'strict'})` : ''} elsewhere=${r.elsewhere.length} instructions=${r.instructions.length} named=${r.unnamed.length === 0}` +
       (r.browser === 'chromium' ? ` requestsBeforeFirstFrame=${r.earlyRequests === null ? 'skipped (not a release build)' : r.earlyRequests.length}` : '') +
       (control && r.browser === 'chromium' ? ` control=${caught ? 'caught' : 'missed'}` : ''),
   );
@@ -393,5 +411,7 @@ for (const r of results) {
   for (const mismatch of r.sizeMismatches) console.log(`    canvas size mismatch at ${mismatch}`);
   for (const request of r.earlyRequests ?? []) console.log(`    request before the first frame: ${request}`);
   for (const request of r.elsewhere) console.log(`    request to another origin: ${request}`);
+  for (const request of r.instructions) console.log(`    the page requested the instructions: ${request}`);
+  for (const link of r.unnamed) console.log(`    the served document lacks ${link} to /llms.txt`);
 }
 process.exit(failed || pagingFailed ? 1 : 0);

@@ -46,9 +46,18 @@
 //    An example copied from the context's own text (a column as its
 //    number) pasted: shown as a pasted action, run on Enter, logged
 //    `pasted`; the same in a code fence refused, nothing run.
+// 8f. What an agent reads back (the agent trial's sequence, a value set by
+//    script with its input event and Enter by keys): two filters leave 0
+//    rows, the second sent again is refused, the bar left on it with its
+//    text not selected; `top launch_date` over the 0 rows answers "No row
+//    is in view." in the bar, never in the log alone, its text selected;
+//    the kept last answer (`[data-last-answer]`) holds the command, the
+//    reply, and the view's count, with the bar open and once it's closed;
+//    the reply is in one live region alone; the next answer replaces it.
 // 9. Another file, chosen from the bar's list, starts the log again: one
-//    entry, its opening, from a pick.
-// No console errors, in each browser.
+//    entry, its opening, from a pick; the kept answer is cleared.
+// No console errors, in each browser. Once the sample is open, the first
+// screen's box isn't in the page.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
@@ -295,6 +304,7 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
   if (!opened) return [...outcomes, { what: 'the sample opens', ok: false, detail: 'no view published' }];
   await page.click('header [data-action=log]');
   const first = await logWhere(page, (entries) => entries.length === 1);
+  check('no first-screen box with a file open', (await page.$('#first')) === null && (await page.$$('[role=combobox]')).length === 0, `${await page.locator('#first').count()} #first, ${await page.locator('[role=combobox]').count()} boxes`);
   check(
     'the log opened, its opening current',
     first.length === 1 && first[0]!.command === `open ${opened.source.name}` && first[0]!.origin === 'sample' && first[0]!.current,
@@ -352,10 +362,10 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
   await typeCommand(page, 'how many launches failed?');
   await page.keyboard.press('Enter');
   // The answer: the preview's block before Enter is the same, so the
-  // answer is told by its live region.
-  await page.waitForSelector('#command-bar [data-sentence] [role=status]', { timeout: STEP }).catch(() => null);
+  // answer is told by its mark (its live region is the kept answer's).
+  await page.waitForSelector('#command-bar [data-sentence][data-answered]', { timeout: STEP }).catch(() => null);
   const sentence = await barSays(page, /Tycho reads commands, not sentences/);
-  check('a sentence answered', /Tycho reads commands, not sentences/.test(sentence) && (await page.isVisible('#command-bar [data-sentence] [role=status]')), sentence.trim().slice(0, 100));
+  check('a sentence answered', /Tycho reads commands, not sentences/.test(sentence) && (await page.isVisible('#command-bar [data-sentence][data-answered]')), sentence.trim().slice(0, 100));
   await page.keyboard.press('Escape');
 
   // 5. `jump`.
@@ -649,6 +659,79 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
   );
   await page.keyboard.press('Escape');
 
+  // 8f. What an agent reads back.
+  const agentSends = async (text: string) => {
+    if (!(await page.$('#command-bar'))) {
+      await page.keyboard.press(`${MOD}+K`);
+      await focusWhere(page, 'bar');
+    }
+    await page.evaluate((text) => {
+      const input = document.querySelector<HTMLInputElement>('#command-bar [role=combobox]')!;
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
+      input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    }, text);
+    await page.keyboard.press('Enter');
+  };
+  const kept = () =>
+    page.evaluate(() => {
+      const at = document.querySelector('[data-last-answer]');
+      return at && { command: at.querySelector('[data-command]')?.textContent ?? null, reply: at.querySelector('[data-reply]')?.textContent ?? '', rows: at.querySelector('[data-rows]')?.textContent ?? null };
+    });
+  const keptWhere = async (test: (k: NonNullable<Awaited<ReturnType<typeof kept>>>) => boolean) => {
+    const until = Date.now() + STEP;
+    let k = await kept();
+    while (!(k && test(k)) && Date.now() < until) {
+      // wait: poll
+      await page.waitForTimeout(100);
+      k = await kept();
+    }
+    return k;
+  };
+  const textSelected = () =>
+    page.evaluate(() => {
+      const input = document.querySelector<HTMLInputElement>('#command-bar [role=combobox]');
+      return input ? input.value.length > 0 && input.selectionStart === 0 && input.selectionEnd === input.value.length : null;
+    });
+  /** The live regions whose text holds `text`. */
+  const saidIn = (text: string) => page.evaluate((text) => [...document.querySelectorAll('[role=status], [role=alert]')].filter((at) => at.textContent?.includes(text)).length, text);
+  await agentSends('filter launch_date >= 2026-01-01');
+  await viewWhere(page, '(v.filters ?? []).length === 1');
+  await focusWhere(page, 'table');
+  await agentSends('filter launch_date > 2026-12-31');
+  await viewWhere(page, '(v.filters ?? []).length === 2');
+  await focusWhere(page, 'table');
+  await agentSends('filter launch_date > 2026-12-31');
+  const again = await barSays(page, /in the view already/);
+  check('a refusal leaves its text as it is, not selected', /in the view already/.test(again) && (await textSelected()) === false, `${again.trim().slice(0, 80)}; selected ${await textSelected()}`);
+  const entriesBefore = (await logWhere(page, () => true)).length;
+  await agentSends('top launch_date');
+  const noRows = await barSays(page, /No row is in view/);
+  const noRowsLog = await logWhere(page, (entries) => entries.length === entriesBefore + 1 && entries.at(-1)?.reply === 'No row is in view.');
+  const keptNoRows = await keptWhere((k) => k.reply === 'No row is in view.');
+  check(
+    'a question over no rows: answered in the bar and the log, its text selected',
+    /No row is in view/.test(noRows) && noRowsLog.at(-1)?.reply === 'No row is in view.' && (await textSelected()) === true,
+    `${noRows.trim().slice(0, 80)}; ${showEntry(noRowsLog.at(-1))}; selected ${await textSelected()}`,
+  );
+  check(
+    "the kept answer: the command, its reply, the view's count, said once",
+    keptNoRows?.command === 'top launch_date' && keptNoRows.reply === 'No row is in view.' && /^In the view "All rows": 0 of [\d,]+ rows$/.test(keptNoRows.rows ?? '') && (await saidIn('No row is in view.')) === 1,
+    `${JSON.stringify(keptNoRows)}; in ${await saidIn('No row is in view.')} live region(s)`,
+  );
+  // The next key replaces the selected text, never adds to it.
+  await page.keyboard.type('top orbit');
+  const replaced = await page.inputValue('#command-bar [role=combobox]');
+  await page.keyboard.press('Escape');
+  await focusWhere(page, 'table');
+  const keptClosed = await kept();
+  check('typed over the selection, then closed: the kept answer stays', replaced === 'top orbit' && keptClosed?.reply === 'No row is in view.' && (await page.$('#command-bar')) === null, `${JSON.stringify(replaced)}; ${JSON.stringify(keptClosed)}`);
+  await agentSends('clear filters');
+  const cleared = await keptWhere((k) => k.command === 'clear filters');
+  await viewWhere(page, '(v.filters ?? []).length === 0');
+  check('the next answer replaces it', cleared?.command === 'clear filters' && cleared.reply !== 'No row is in view.' && (await page.$('#command-bar')) === null, JSON.stringify(cleared));
+  await focusWhere(page, 'table');
+
   // 9. Another file, from the bar's list.
   await page.keyboard.press(`${MOD}+K`);
   await focusWhere(page, 'bar');
@@ -661,6 +744,8 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
     csvView !== null && fresh.length === 1 && fresh[0]!.command === `open ${csvView.source.name}` && fresh[0]!.origin === 'pick' && fresh[0]!.current,
     `${fresh.length} entries: ${showEntry(fresh[0])}`,
   );
+  const afterOpen = await keptWhere((k) => k.command === null && k.reply === '');
+  check('another file clears the kept answer', afterOpen?.command === null && afterOpen.reply === '' && afterOpen.rows === null, JSON.stringify(afterOpen));
   return outcomes;
 }
 

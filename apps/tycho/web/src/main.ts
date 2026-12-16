@@ -86,7 +86,7 @@ import { createBridge } from '@seiza/duckdb/bridge';
 // when its row is pressed.
 import sampleUrl from '../../data/gcat.parquet?url';
 import { bindExports } from './frame/export.ts';
-import { askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, isRemote, slotCanvas } from './frame/core.ts';
+import { appNow, askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, isRemote, sendCommand, slotCanvas } from './frame/core.ts';
 import { type CellRows, type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues, type SpreadLine } from './frame/state.ts';
 // The page's other weights (the canvas draws Regular alone), the same
 // release of Plex Sans as the UI face; fetched after the first frame.
@@ -133,7 +133,10 @@ if (bench) {
   (globalThis as { __tychoProfileAsk?: typeof askProfiles }).__tychoProfileAsk = askProfiles;
   // A command sent as the bar sends one, typed, with focus left where it
   // is: how a check lands a sort under an open menu (`perf/filter.ts`).
-  (globalThis as { __tychoCommand?: (text: string) => number }).__tychoCommand = (text) => command(text, 'typed');
+  (globalThis as { __tychoCommand?: (text: string) => number }).__tychoCommand = (text) => {
+    const app = appNow();
+    return app ? sendCommand(app, text, 'typed') : 0;
+  };
 }
 
 const instantiate = async () => {

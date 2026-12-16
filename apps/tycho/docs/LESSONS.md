@@ -1750,3 +1750,13 @@ Results: no results note (Tycho records no measurements); the evidence is the te
 - **State completion reads is published at render, so a change between renders isn't seen.** The note changed what a number names, but the bar's preview read the catalog the last render left until a frame passed; the check's paste at once into the open bar showed it in two browsers of three. Publish at the change where the next keystroke reads it.
 
 Results: no results note (Tycho records no measurements); the evidence is the tests (`profile.rs`' and `views.rs`' new ones) and `perf/command.ts`' step 8e.
+
+## M34, part H: the agent route (2026-12-15)
+
+- **A fault seen once by an agent may not be the app's.** The question over no rows that "answered in the log alone" came from one trial's report; its own log replayed step by step, by keys and by script, answered in the bar in three browsers. The kept answer makes the reply readable whichever way the agent got there, so the replay became a check rather than a guess at a fix.
+- **One live region means taking roles away, not adding one.** The bar's answer, the sentence's block, and the first screen's line each spoke; the kept answer only made sense once they stopped. A check that counts the live regions holding a reply's words (one) holds it.
+- **A check that waits on a role breaks when the role moves.** Step 4 waited for the sentence block's `role=status`; the block's own mark (`data-answered`) is what the check meant.
+- **A list in a rule can be held by the lint.** Reading the `App` interface's names against the rule's bullets keeps "every call read once" true for the next call added, at no cost to the page.
+- **Vite's static servers send `text/plain` with no charset, Cloudflare's with UTF-8.** A text of the crate's with one "…" would read garbled from the local servers alone; the check asks for the charset, and the plugin gives it.
+
+Results: no results note (Tycho records no measurements); the evidence is `perf/command.ts`' step 8f, `perf/smoke.ts`' instructions' part, `worker/scripts/check.ts`' `checkInstructions`, and `web/scripts/page-rules.ts`' one path.

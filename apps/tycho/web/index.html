@@ -8,6 +8,11 @@
     <!-- No favicon yet; an empty one saves a 404 on every load. -->
     <link rel="icon" href="data:," />
     <meta name="description" content="A local-first data workbench. Drop a CSV or Parquet file and scroll every row. Nothing is uploaded." />
+    <!-- The instructions for an assistant or an agent (docs/DECISIONS.md,
+         "Scope", 2026-12-15): named here and under the first screen's box,
+         never requested by the page. `alternate` is a rel no browser
+         fetches by itself; never preload, prefetch, or a stylesheet's. -->
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="How an assistant or an agent drives Tycho" />
     <!-- The theme before the page paints: the system's, until the visitor
          picks one (src/frame/core.ts). The token file keys on it. -->
     <script>

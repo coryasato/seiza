@@ -225,6 +225,31 @@ function call(run: (app: App) => void): void {
  *  once, so it isn't queued. */
 export const appNow = (): App | null => app;
 
+/** What each command sent said, by the number its answer carries
+ *  (`Answer.ask`): the kept last answer names its command
+ *  (`bar.tsx`'s `LastAnswer`). The last few alone. */
+const sent = new Map<number, { text: string; source: 'typed' | 'pasted' | 'click' }>();
+const SENT_KEPT = 16;
+
+/**
+ * Every command the page sends goes through here, the one way an action
+ * reaches the app: the bar's Enter, the first screen's before React, a
+ * menu's click, the group editor's Pivot, and `?bench`'s probe. Each is
+ * the app's `command` (or `pivot`, which is `command` with the editor's
+ * switch), so the grammar reads every one (`.claude/rules/tycho/command.md`,
+ * "One path"; `web/scripts/page-rules.ts` fails on a call elsewhere).
+ */
+export function sendCommand(app: App, text: string, source: 'typed' | 'pasted' | 'click', shade?: boolean): number {
+  const ask = shade === undefined ? app.command(text, source) : app.pivot(text, shade);
+  sent.set(ask, { text, source });
+  for (const old of sent.keys()) if (sent.size > SENT_KEPT) sent.delete(old);
+  return ask;
+}
+
+/** Command `ask`, its text as it was sent and where from; null for none
+ *  (0) or one long gone. */
+export const commandOf = (ask: number): { text: string; source: 'typed' | 'pasted' | 'click' } | null => sent.get(ask) ?? null;
+
 /** The columns whose profiles are read (`App.profile`), queued until the
  *  first frame. */
 export function askProfiles(columns: string[]): void {
@@ -583,7 +608,7 @@ function firstKeys(input: HTMLInputElement, event: KeyboardEvent): void {
   // the first box's line); with none, Enter runs the highlighted row.
   else if (event.key === 'Enter' && text.trim() !== '') {
     const source = firstPasted ? 'pasted' : 'typed';
-    call((app) => setFirstAsk(app.command(text, source)));
+    call((app) => setFirstAsk(sendCommand(app, text, source)));
   } else if (event.key === 'Enter') rows[Math.max(at, 0)]?.click();
   else return;
   event.preventDefault();
@@ -891,7 +916,7 @@ export function copyField(rows: string, row: number, column: number, known: stri
  *  date"`): a click's, logged as one. A refusal is said in the frame's
  *  line, since no bar is open to answer it. */
 export function act(line: string): void {
-  call((app) => app.command(line, 'click'));
+  call((app) => sendCommand(app, line, 'click'));
 }
 
 /** The views list's calls (`crate/src/views.rs`): a view shown, renamed,
@@ -1208,8 +1233,9 @@ export function bindFrame(): void {
   let open = false;
   subscribe(() => {
     const now = getState().file !== null;
-    // The list may still hold focus here: the browser drops it from a
-    // hidden element only at its next style pass.
+    // The list may still hold focus here: React takes the first screen
+    // out at its next render (and before React, the prerendered one is
+    // hidden by CSS, which drops focus only at the next style pass).
     const active = document.activeElement;
     const lost = !active || active === document.body || !!active.closest('#first');
     if (now && !open && lost) canvasKeys()?.focus({ preventScroll: true });

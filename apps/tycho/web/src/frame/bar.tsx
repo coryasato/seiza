@@ -17,7 +17,7 @@ import { Autocomplete } from '@base-ui/react/autocomplete';
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import sample from 'virtual:tycho-sample';
 import { AskPanel, FooterAskPanel } from './ask.tsx';
-import { appNow, boxHydrated, closeBar, dismissAsk, focusTable, getOpenAsked, isBarOpen, modKey, openBar, setFirstAsk, subscribeBar, subscribeBarSeed, subscribeOpenAsked, takeBarSeed } from './core.ts';
+import { appNow, boxHydrated, closeBar, commandOf, dismissAsk, focusTable, getOpenAsked, isBarOpen, modKey, openBar, sendCommand, setFirstAsk, subscribeBar, subscribeBarSeed, subscribeOpenAsked, takeBarSeed } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { TopValues } from './log.tsx';
 import { copyContext, useContextSaidHere } from './share.tsx';
@@ -223,12 +223,13 @@ function RunsIn({ line }: { line: string }) {
  *  context alone) and See the commands, and the line under them, which a
  *  copy's outcome takes the place of, said once in the block's own region
  *  (a copy answers a press, not a command). `answered`: after Enter, when
- *  its words are the bar's answer and said as one. */
+ *  its words are the bar's answer, said by the kept last answer
+ *  (`LastAnswer`), never here. */
 function SentenceAnswer({ words, answered, onCommands }: { words: Sentence; answered: boolean; onCommands: () => void }) {
   const said = useContextSaidHere('bar');
   return (
-    <div data-sentence className="flex flex-col gap-3 px-4 pt-[18px] pb-4">
-      <div role={answered ? 'status' : undefined} className="flex flex-col gap-1">
+    <div data-sentence data-answered={answered || undefined} className="flex flex-col gap-3 px-4 pt-[18px] pb-4">
+      <div className="flex flex-col gap-1">
         <span className="text-sm font-medium text-foreground">{words.heading}</span>
         <span className="text-[13px] leading-[19px] text-pretty text-foreground-muted">{words.body}</span>
       </div>
@@ -265,9 +266,11 @@ function SentenceAnswer({ words, answered, onCommands }: { words: Sentence; answ
 function Preview({ completion, answer, onCommands }: { completion: Completion | null; answer: FrameState['answer']; onCommands: () => void }) {
   const sentence = answer?.sentence ?? completion?.preview.sentence ?? null;
   if (answer?.kind === 'sentence' && sentence) return <SentenceAnswer words={sentence} answered onCommands={onCommands} />;
+  // The answer's words, drawn; a screen reader hears them once, from the
+  // kept last answer (`LastAnswer`), so this holds no role.
   if (answer) {
     return (
-      <div role={answer.error ? 'alert' : 'status'} className={`flex flex-col gap-2 px-3.5 py-3 text-[13px] leading-[19px] ${answer.error ? 'text-error' : 'text-foreground-muted'}`}>
+      <div data-bar-answer className={`flex flex-col gap-2 px-3.5 py-3 text-[13px] leading-[19px] ${answer.error ? 'text-error' : 'text-foreground-muted'}`}>
         <span>{answer.text}</span>
         {answer.values.length > 0 && <TopValues values={answer.values} />}
       </div>
@@ -396,12 +399,19 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
   // other answer stays in it.
   useEffect(() => {
     if (asked.current === null || state.answer?.ask !== asked.current) return;
+    // A question's own answer comes after its `asking`: kept for it.
+    if (state.answer!.kind === 'asking') return;
     asked.current = null;
     // A file from a URL opening replaces the open one: the bar goes with it.
     if (place === 'bar' && (state.answer!.kind === 'done' || state.answer!.kind === 'undone' || state.answer!.kind === 'url')) closeBar('table');
     // The ask over the open file is drawn under the top bar's box, which
     // takes focus (URL 4).
     if (place === 'bar' && state.answer!.kind === 'switch') closeBar('none');
+    // In the bar, a question's answer or a sentence's: its command's text
+    // selected, so the next key or a paste replaces it, never adds to it
+    // (`docs/DECISIONS.md`, "Scope", 2026-12-15, "The last answer is kept
+    // in the page…"). A refusal's, or an ask's, is left as it is.
+    if (place === 'bar' && (state.answer!.kind === 'answer' || state.answer!.kind === 'sentence') && !state.answer!.error) input.current?.select();
   }, [state.answer, place]);
 
   useLayoutEffect(() => {
@@ -458,7 +468,7 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
       document.querySelector<HTMLButtonElement>('[data-ask-allow]')?.focus();
       return;
     }
-    const ask = app.command(text, pasted.current ? 'pasted' : 'typed');
+    const ask = sendCommand(app, text, pasted.current ? 'pasted' : 'typed');
     asked.current = ask;
     setShown(ask);
     if (place === 'first') setFirstAsk(ask);
@@ -624,6 +634,55 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
         </>
       )}
     </Autocomplete.Root>
+  );
+}
+
+/** A command kept whole up to this many characters, cut with "…" past
+ *  it: a pasted action may be 10,000 (`LINE_MOST`). */
+const KEPT_COMMAND_MOST = 300;
+
+/** An answer's words as one text: the steps that ran, then the reply; a
+ *  sentence's heading and its line; `top`'s values a line each. */
+function answerWords(answer: NonNullable<FrameState['answer']>): string {
+  if (answer.kind === 'sentence' && answer.sentence) return `${answer.sentence.heading}. ${answer.sentence.body}`;
+  const steps = answer.kind === 'done' ? answer.steps : [];
+  const values = answer.values.map((value) => `${value.value} · ${value.count} · ${value.share}`);
+  return [...steps, answer.text, ...values].join('\n');
+}
+
+/**
+ * The last answer, kept in the page whatever the bar and the panel are
+ * doing (`docs/DECISIONS.md`, "Scope", 2026-12-15, "The last answer is
+ * kept in the page…"): one element the frame always renders, not drawn
+ * (`sr-only`), marked `data-last-answer`, holding the command, its reply,
+ * and the view's row count. An agent that reads the page's text reads it
+ * after each command (the instructions name it); a screen reader hears
+ * each reply here once, the one live region for answers, the bar's own
+ * answer holding no role. A question still out is kept as asked, its
+ * answer replacing it; an answer to no command (a refusal of the way
+ * back's) has none. Replaced by the next answer, cleared when another
+ * file opens (the app clears its answer then), and left by a view switch,
+ * the row count then the shown view's. A click's refusal the notice says
+ * (`crate/src/workbench.rs`, `command`) is kept here unsaid, when it does.
+ */
+export function LastAnswer({ state }: { state: FrameState }) {
+  const answer = state.answer;
+  const command = answer ? commandOf(answer.ask) : null;
+  const view = state.file ? state.views.find((view) => view.current) : undefined;
+  const inNotice = command?.source === 'click' && answer !== null && state.notice?.text === answer.text;
+  const text = command && (command.text.length > KEPT_COMMAND_MOST ? `${command.text.slice(0, KEPT_COMMAND_MOST)}…` : command.text);
+  return (
+    <div data-last-answer className="sr-only">
+      {answer && text !== null && <p data-command>{text}</p>}
+      <p role="status" data-reply className="whitespace-pre-line">
+        {answer && (
+          <span key={answer.seq} aria-hidden={inNotice || undefined}>
+            {answerWords(answer)}
+          </span>
+        )}
+      </p>
+      {answer && view?.rows && <p data-rows>{`In the view "${view.name}": ${view.rows}`}</p>}
+    </div>
   );
 }
 

@@ -131,7 +131,8 @@ data-deps:
 # then against `wrangler dev` on the release build (`just tycho build`
 # first), its local R2 filled with the build's two DuckDB wasm bundles: each
 # served whole, byte for byte, with its headers; /data/* a 404; the page in
-# each state by the switch's cookie, and the switch's endpoints.
+# each state by the switch's cookie, and the switch's endpoints; the
+# instructions' two files at their paths, and a path beside them a 404.
 worker-check:
     node --test {{app_dir}}/worker/test/index.test.ts
     node {{worker_scripts}}/check.ts
@@ -226,7 +227,7 @@ wasm profile="debug":
 # before the first frame (Chromium). --control must fail that part. The
 # page in its strict state, or with --remote its remote one (the switch
 # turned on first by its form): its mark read, and no request to another
-# origin.
+# origin; the instructions named in the served document, never requested.
 smoke url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/smoke.ts {{url}} {{args}}
 
@@ -271,7 +272,9 @@ heap url="http://localhost:5173/" *args:
 # from the first screen and the table, `pin` read back from the view and the
 # log, a pasted action of two steps refused whole, a sentence answered,
 # `jump`, a drag as an entry, `undo` and a way back, Escape and select-all
-# in the log, and another file from the bar starting the log again. Against
+# in the log, what an agent reads back (the kept last answer, a question
+# over no rows, the text selected after an answer), and another file from
+# the bar starting the log again. Against
 # the dev server by default; pass the preview's URL for the release build.
 command url="http://localhost:5173/":
     node {{app_dir}}/perf/command.ts {{url}}

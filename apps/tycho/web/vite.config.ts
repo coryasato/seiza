@@ -142,6 +142,35 @@ function remoteSwitch(): Plugin {
   };
 }
 
+/**
+ * The instructions (`/llms.txt`) as Cloudflare's static assets serve them,
+ * on the dev and preview servers: UTF-8 said in its type, which Vite's own
+ * static servers leave off (the text holds a "…"). From `public/` in dev
+ * and the build's copy in preview; the schema's JSON needs nothing.
+ */
+function instructionsType(): Plugin {
+  const serve = (dir: () => string, headers: () => OutgoingHttpHeaders): Connect.NextHandleFunction => (req, res, next) => {
+    const path = new URL(req.url ?? '/', 'http://x').pathname;
+    if (path !== '/llms.txt' || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
+    const body = readFileSync(join(dir(), 'llms.txt'));
+    res.writeHead(200, { ...headers(), 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': body.length, 'Cache-Control': 'no-cache' });
+    res.end(req.method === 'HEAD' ? undefined : body);
+  };
+  let outDir = 'dist';
+  return {
+    name: 'tycho:instructions-type',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    configureServer(server) {
+      server.middlewares.use(serve(() => server.config.publicDir, () => server.config.server.headers ?? {}));
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(serve(() => outDir, () => server.config.preview.headers ?? {}));
+    },
+  };
+}
+
 export default defineConfig(
   seizaViteConfig(
     {
@@ -159,6 +188,7 @@ export default defineConfig(
         prerender<typeof Prerender>({ module: '/src/frame/prerender.tsx', render: ({ render }) => render(), plugins: [sampleFacts()] }),
         // The page's two states: the switch's endpoints and the page marked.
         remoteSwitch(),
+        instructionsType(),
         duckdb(),
       ],
       build: {

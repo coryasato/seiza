@@ -19,7 +19,7 @@ import { Popover } from '@base-ui/react/popover';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { Address } from './ask.tsx';
 import { getFirstAsk, subscribeFirstAsk, turnOff } from './core.ts';
-import { CommandBox, TopBarCommand } from './bar.tsx';
+import { CommandBox, LastAnswer, TopBarCommand } from './bar.tsx';
 import { ColumnsButton, ColumnsPanel, useColumnsOpen } from './columns.tsx';
 import { Icon, Logo } from './icons.tsx';
 import { LogButton, LogPanel } from './log.tsx';
@@ -359,6 +359,12 @@ function PhoneLine({ state }: { state: FrameState }) {
  *  the text stands, else the workbench's. */
 function FirstScreen({ state }: { state: FrameState }) {
   const firstAsk = useSyncExternalStore(subscribeFirstAsk, getFirstAsk, () => null);
+  // A file open: the table in its place, and its box not in the page at
+  // all, so nothing fills a box no one sees (`docs/DECISIONS.md`, "Scope",
+  // 2026-12-15, "The last answer is kept in the page…"). The prerendered
+  // page has no file, so hydration draws the box, then this takes it out;
+  // before React the prerendered one stays, hidden by CSS (`frame.css`).
+  if (state.file) return null;
   const answered = state.answer && firstAsk !== null && state.answer.ask === firstAsk && state.answer.kind !== 'switch' && state.answer.kind !== 'url' ? state.answer : null;
   const line: Line | null = answered ? { text: answered.text, error: answered.error } : state.message;
   // A file from a URL refused: the alert's heading and its line, wide and
@@ -394,7 +400,9 @@ function FirstScreen({ state }: { state: FrameState }) {
         {/* The footer's ask (URL 20) says what the open waits on in the
             box: no line above it. */}
         {line && !refused && !state.footer && (
-          <div data-first-line="" role={line.error ? 'alert' : 'status'} className={`flex w-full max-w-[560px] items-start gap-2.5 rounded-[10px] border bg-surface px-3.5 py-3 text-[13px] ${line.error ? 'border-error text-foreground' : 'border-border text-foreground-muted'}`}>
+          // The box's answer is said by the kept last answer
+          // (`LastAnswer`); the workbench's own line, here.
+          <div data-first-line="" role={answered ? undefined : line.error ? 'alert' : 'status'} className={`flex w-full max-w-[560px] items-start gap-2.5 rounded-[10px] border bg-surface px-3.5 py-3 text-[13px] ${line.error ? 'border-error text-foreground' : 'border-border text-foreground-muted'}`}>
             {line.error && <Icon name="x" size={16} className="mt-px text-error" />}
             {!answered && state.reopen && <Icon name="info" size={16} className="mt-px text-foreground-muted" />}
             <span className="min-w-0 flex-1">{line.text}</span>
@@ -438,6 +446,12 @@ function FirstScreen({ state }: { state: FrameState }) {
             </span>
           </div>
         </div>
+        {/* Where the page names its instructions (Instructions 2): a plain
+            link, prerendered, so it works before anything loads; the page
+            itself never requests the file. */}
+        <a href="/llms.txt" data-instructions="" className="text-[12.5px] text-foreground-subtle underline underline-offset-[3px] hover:text-foreground-muted">
+          For an assistant or an agent: how to drive Tycho
+        </a>
       </div>
     </main>
   );
@@ -512,6 +526,7 @@ export function Frame() {
       <TaskNews state={state} />
       <ReadNews state={state} />
       <ExportNews state={state} />
+      <LastAnswer state={state} />
       {/* A file from a URL, for a screen reader: opening, then open. */}
       <span role="status" data-opening="" className="sr-only">
         {state.opening ?? ''}

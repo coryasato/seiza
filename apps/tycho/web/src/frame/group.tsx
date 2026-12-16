@@ -39,7 +39,7 @@ import { Drawer } from '@base-ui/react/drawer';
 import { Popover } from '@base-ui/react/popover';
 import { Switch } from '@base-ui/react/switch';
 import { type ReactNode, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import { act, appNow, askProfileFor, canvasKeys, getFind, subscribeFind } from './core.ts';
+import { act, appNow, askProfileFor, canvasKeys, getFind, sendCommand, subscribeFind } from './core.ts';
 import { Icon } from './icons.tsx';
 import { usePhone } from './log.tsx';
 import type { ColumnFacts, FrameState, GroupWords, PeriodWords, SpreadLine } from './state.ts';
@@ -416,7 +416,8 @@ function Editor({ state, asked, form, phone, close }: { state: FrameState; asked
   const fault = !ready && preview?.text ? { text: preview.text, error: preview.error } : null;
   const run = () => {
     if (!ready) return;
-    if (across) appNow()?.pivot(line, shade);
+    const app = appNow();
+    if (across && app) sendCommand(app, line, 'click', shade);
     else act(line);
     close(true);
   };

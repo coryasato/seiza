@@ -23,7 +23,7 @@ worker/           # Cloudflare Worker (src/index.ts: the page in its state, asse
 What each covers and its flags are in its script's header (`worker/scripts/`) and the justfile's comment above its recipe.
 
 ```
-just tycho worker-check   # the Worker's unit tests, then the bundles from the local bucket and the switch (the page in each state, the endpoints) under `wrangler dev` (`just tycho build` first); `node worker/scripts/check.ts --url <origin>` checks a deployed build of this tree against its web/dist, so it fails on production until the rebuild ships (production's app is checked from the `tycho-v1` tag's script)
+just tycho worker-check   # the Worker's unit tests, then the bundles from the local bucket, the switch (the page in each state, the endpoints), and the instructions' two files (`/llms.txt`, `/llms-actions.json`: static assets, no Worker code) under `wrangler dev` (`just tycho build` first); `node worker/scripts/check.ts --url <origin>` checks a deployed build of this tree against its web/dist, so it fails on production until the rebuild ships (production's app is checked from the `tycho-v1` tag's script)
 just tycho deploy [flags] # release build, the bundles to R2, the .br copies, `wrangler deploy`, then checks production; needs `wrangler login` and TYCHO_R2_PROFILE (in the gitignored worker/.env.deploy). Refuses without `--rebuild-ships` (`--dry-run` aside): not before the rebuild ships
 just tycho pause / resume # production's samples off (every /data/* a 503, the app says to drop a file) / back on, on the Worker as deployed; needs `wrangler login`
 ```

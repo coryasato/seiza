@@ -5,7 +5,11 @@
 // under /data/ are 404s. And the switch (`src/switch.ts`): the page
 // byte for byte web/dist's in each state, by the cookie; its marked copy a
 // 404 at its own path; each endpoint's answer to a form's POST from the
-// page, and its refusal of another site's and of a GET. With --url, the deployed build instead
+// page, and its refusal of another site's and of a GET. The instructions
+// and the schema (`/llms.txt`, `/llms-actions.json`, `INSTRUCTIONS`), static
+// assets served without the Worker: each answers web/dist's text with its
+// type and the isolation and framing headers (`_headers`), and a path no
+// file matches beside them is still a 404. With --url, the deployed build instead
 // (`checkAssets`): every web/dist file, the oversize ones from R2, the
 // switch, and the WAF's 403s (`--no-waf` for an origin without the zone's rules).
 //
@@ -45,6 +49,39 @@ function headersFile(dist: string): string {
   return framing((name) => lines.get(name));
 }
 
+/** The files an agent reads, served at their own paths with no Worker
+ *  code (docs/DECISIONS.md, "Scope", 2026-12-15): each and its type. */
+const INSTRUCTIONS: [string, string][] = [
+  ['llms.txt', 'text/plain; charset=utf-8'],
+  ['llms-actions.json', 'application/json'],
+];
+
+/** The instructions' files from `origin`, against `dist`'s copies; one line
+ *  per failed check. */
+async function checkInstructions(origin: string, dist: string): Promise<string[]> {
+  const failures: string[] = [];
+  const expect = (name: string, ok: boolean, detail: string) => {
+    if (!ok) failures.push(`${name}: ${detail}`);
+  };
+  for (const [path, type] of INSTRUCTIONS) {
+    const local = readFileSync(join(dist, path));
+    const response = await fetch(`${origin}/${path}`, { headers: { 'Accept-Encoding': 'identity' } });
+    const body = new Uint8Array(await response.arrayBuffer());
+    const header = (name: string) => response.headers.get(name);
+    expect(path, response.status === 200, `status ${response.status}`);
+    expect(path, createHash('sha256').update(body).digest('hex') === createHash('sha256').update(local).digest('hex'), `${body.length} bytes differ from web/dist's ${local.length}`);
+    expect(path, header('Content-Type')?.startsWith(type) ?? false, `Content-Type ${header('Content-Type')}, expected ${type}`);
+    expect(path, header('Cross-Origin-Embedder-Policy') === 'require-corp', `COEP ${header('Cross-Origin-Embedder-Policy')}`);
+    expect(path, header('Cross-Origin-Resource-Policy') === 'same-origin', `CORP ${header('Cross-Origin-Resource-Policy')}`);
+    expect(path, framing(header) === '', framing(header));
+  }
+  // A path beside them no file matches: the Worker's 404, never a page.
+  const missing = await fetch(`${origin}/llms-full.txt`);
+  await missing.body?.cancel();
+  expect('/llms-full.txt', missing.status === 404, `status ${missing.status}, expected 404`);
+  return failures;
+}
+
 /** The oversize bundles from `origin`, against `dist`'s copies; one line per failed check. */
 export async function checkBundles(origin: string, dist: string): Promise<string[]> {
   const failures: string[] = [];
@@ -75,6 +112,7 @@ export async function checkBundles(origin: string, dist: string): Promise<string
   }
   expect('web/dist/_headers', headersFile(dist) === '', `its /* rule: ${headersFile(dist)}`);
   failures.push(...(await checkSwitch(origin, dist)));
+  failures.push(...(await checkInstructions(origin, dist)));
   for (const [name, target] of [
     ['missing asset', `${origin}/assets/missing-00000000.wasm`],
     ['a retired sample', `${origin}/data/asteroids.parquet`],
@@ -279,7 +317,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.error(`FAIL\n${failures.map((failure) => `  ${failure}`).join('\n')}`);
       process.exitCode = 1;
     } else {
-      console.log(`PASS: ${given ? 'the deployed build' : 'the bundles from the local bucket, and the switch'}`);
+      console.log(`PASS: ${given ? 'the deployed build' : 'the bundles from the local bucket, the switch, and the instructions'}`);
     }
   } finally {
     await worker?.close();
