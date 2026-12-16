@@ -322,6 +322,12 @@ export interface Answer {
   values: TopValue[];
   /** `sentence`: its words, as the preview's. */
   sentence: Sentence | null;
+  /** Its reply is still out (a step's rows counting, a question or a
+   *  grouping asking): the kept answer's region is busy until it lands. */
+  out: boolean;
+  /** The notice that says it too, by its `id`: kept unsaid while that
+   *  notice shows. */
+  notice: number | null;
 }
 
 /** The answer to a sentence, before Enter and after it (Command 5): its

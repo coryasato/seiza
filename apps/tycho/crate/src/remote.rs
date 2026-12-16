@@ -1011,6 +1011,20 @@ pub fn kept_open(title: &str, detail: &str, open: &str) -> String {
     line
 }
 
+/// An address typed over `open` turned down at its ask ("Keep
+/// gcat.parquet", or the strict page's "Not now"): what the kept answer
+/// says became of it, `opening` where `open` hadn't finished opening
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-16, "The kept answer follows
+/// what it holds…").
+pub fn kept_over(name: &str, open: &str, opening: bool) -> String {
+    let still = if opening {
+        "still opening"
+    } else {
+        "still open"
+    };
+    format!("{name} wasn't opened. {open} is {still}.")
+}
+
 /// A link whose address, after the page's `#`, doesn't read as one.
 pub const LINK_UNREAD: &str =
     "That link's address isn't one Tycho opens. Paste the file's address, starting https://.";

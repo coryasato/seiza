@@ -505,8 +505,7 @@ impl Workbench {
                     window,
                     cx,
                 );
-                let reply = self.reply_of(entry);
-                self.say("done", reply.text(), vec![step.words], false, cx);
+                self.say_done_of(entry, vec![step.words], cx);
             }
             Opening::AllRows => {
                 let (grouping, grouped) = match &self.load {

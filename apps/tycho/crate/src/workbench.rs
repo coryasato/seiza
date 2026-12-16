@@ -277,8 +277,9 @@ struct RemoteFile {
 pub(crate) enum Through {
     /// Typed or pasted in a box: asked about over a file it would replace.
     Typed,
-    /// "Open the file" pressed in that ask.
-    Pressed,
+    /// "Open the file" pressed in that ask: the command whose answer was
+    /// the ask's title (0 for none), where what became of it is said.
+    Pressed(u32),
     /// A link's, the page's own `#`.
     Link,
 }
@@ -1292,7 +1293,13 @@ impl Workbench {
                 Some((name, None)) => Ask::OverOpening(name),
                 None => Ask::Typed,
             };
-            self.ask = Some(crate::frame::AskView::of(&address, ask));
+            let mut view = crate::frame::AskView::of(&address, ask);
+            view.command = if through == Through::Typed {
+                self.asking
+            } else {
+                0
+            };
+            self.ask = Some(view);
             cx.notify();
             return;
         }
@@ -1317,14 +1324,20 @@ impl Workbench {
         if through == Through::Typed
             && let Some((name, views)) = &replaced
         {
-            self.ask = Some(crate::frame::AskView::replace(&address, name, *views, from));
+            let mut view = crate::frame::AskView::replace(&address, name, *views, from);
+            view.command = self.asking;
+            self.ask = Some(view);
             cx.notify();
             return;
         }
         // A file shown stays until the address reads; with DuckDB down
         // the open is held for it, as any open is.
         if matches!(self.load, Load::Open { .. }) && engine_ready(cx) {
-            self.probe_over(address, from, at, window, cx);
+            let command = match through {
+                Through::Pressed(command) => command,
+                Through::Typed | Through::Link => 0,
+            };
+            self.probe_over(address, from, at, command, window, cx);
             return;
         }
         // A dropped file still being sniffed is overtaken.
@@ -1375,6 +1388,7 @@ impl Workbench {
         address: crate::remote::Address,
         from: Origin,
         at: f64,
+        command: u32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1396,6 +1410,7 @@ impl Workbench {
                 crate::remote::refusal(crate::remote::Refused::Stalled, &held, &name, false);
             self.say_kept(
                 crate::remote::kept_open(&refused.title, &refused.detail, &open_name),
+                command,
                 cx,
             );
             cx.notify();
@@ -1447,7 +1462,7 @@ impl Workbench {
                                     address,
                                     from,
                                     at,
-                                    through: Through::Pressed,
+                                    through: Through::Pressed(command),
                                 },
                                 cx,
                             );
@@ -1496,7 +1511,7 @@ impl Workbench {
                                     )
                                 }
                             };
-                            this.say_kept(line, cx);
+                            this.say_kept(line, command, cx);
                         }
                     }
                     cx.notify();
@@ -1515,10 +1530,27 @@ impl Workbench {
     /// An address refused over the file shown, the file kept: said in the
     /// notice, unless the notice holds what waits on a press there (an
     /// ask, "Stop it?", DuckDB's state), when the kept answer says it.
+    /// `command` typed the address (0 for none).
     #[cfg(target_family = "wasm")]
-    fn say_kept(&mut self, line: String, cx: &mut Context<Self>) {
-        if !self.say_host(line.clone(), true, About::Host) {
-            self.say("refused", line, Vec::new(), true, cx);
+    fn say_kept(&mut self, line: String, command: u32, cx: &mut Context<Self>) {
+        // The kept answer, where it still holds this address's ask's
+        // title, holds the refusal under its command, unsaid while the
+        // notice that says it shows (one already showing these words says
+        // nothing again, so the kept answer does).
+        let asked = self.asked_answer(command);
+        let already = self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.as_ref() == line.as_str());
+        let noticed = self.say_host(line.clone(), true, About::Host);
+        if !noticed || asked.is_some() {
+            self.say_for(asked.unwrap_or(self.asking), "refused", line, true, cx);
+            if noticed
+                && !already
+                && let (Some(answer), Some(notice)) = (&mut self.answer, &self.notice)
+            {
+                answer.notice = Some(notice.id);
+            }
         }
     }
 
@@ -1591,7 +1623,7 @@ impl Workbench {
         let through = if ask.kind == "open" {
             Through::Link
         } else {
-            Through::Pressed
+            Through::Pressed(ask.command)
         };
         self.open_address(
             ask.address,
@@ -1604,12 +1636,37 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The ask's "Not now".
+    /// The ask's "Not now" (or "Keep gcat.parquet", or Escape in it):
+    /// `turned_down`; false where the ask is let go without a press (the
+    /// first box's text edited), which says nothing.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn dismiss_ask(&mut self, cx: &mut Context<Self>) {
-        if self.ask.take().is_some() {
-            cx.notify();
+    pub(crate) fn dismiss_ask(&mut self, turned_down: bool, cx: &mut Context<Self>) {
+        let Some(ask) = self.ask.take() else {
+            return;
+        };
+        // An address typed over a file, turned down: the kept answer,
+        // which held this ask's title, says what became of it, aloud,
+        // since no notice does.
+        if turned_down
+            && (ask.kind == "over" || ask.kind == "replace")
+            && let (Some(said), Some((open, views))) =
+                (self.asked_answer(ask.command), self.replaced())
+        {
+            let words = crate::remote::kept_over(&ask.name, &open, views.is_none());
+            self.say_for(said, "refused", words, false, cx);
         }
+        cx.notify();
+    }
+
+    /// `command`, where its kept answer is still the title of the ask it
+    /// drew (`switch`): what became of its address is said under it.
+    /// None for 0 (no command) or another answer since.
+    #[cfg(target_family = "wasm")]
+    fn asked_answer(&self, command: u32) -> Option<u32> {
+        self.answer
+            .as_ref()
+            .filter(|answer| command != 0 && answer.kind == "switch" && answer.ask == command)
+            .map(|answer| answer.ask)
     }
 
     /// A file was dropped or picked (`from`) at `at`. Its first and last
@@ -5159,7 +5216,7 @@ impl Workbench {
         );
         let steps: Vec<String> = plan.steps.iter().map(|step| step.words.clone()).collect();
         let words = shorten(&steps.join("\n"));
-        let reply = if plan.changed {
+        let (reply, entry) = if plan.changed {
             // What the rows or the sort refuse before a build is asked
             // refuses the whole action, all or none, said in the bar,
             // before anything is touched.
@@ -5222,7 +5279,7 @@ impl Workbench {
                 self.say("refused", why.clone(), Vec::new(), true, cx);
                 return false;
             }
-            reply
+            (reply, Some(entry))
         } else {
             // A jump alone, or steps that undo each other (`pin x`, then
             // `unpin x`): no state to keep.
@@ -5232,7 +5289,7 @@ impl Workbench {
                 (None, None) => "The view is as it was.".into(),
             });
             self.log.note(Some(lines), words, reply.clone(), origin, at);
-            reply
+            (reply, None)
         };
         if let Some(row) = plan.jump {
             table.update(cx, |table, cx| table.jump_to(row, cx));
@@ -5246,8 +5303,12 @@ impl Workbench {
         }
         let focus = table.read(cx).focus_handle().clone();
         window.focus(&focus, cx);
-        if say {
-            self.say("done", reply.text(), steps, false, cx);
+        // A step's reply still out (its rows counting) is followed until
+        // it lands.
+        match (say, entry) {
+            (true, Some(entry)) => self.say_done_of(entry, steps, cx),
+            (true, None) => self.say("done", reply.text(), steps, false, cx),
+            (false, _) => {}
         }
         true
     }
@@ -5457,8 +5518,23 @@ impl Workbench {
             error,
             values: Vec::new(),
             sentence: (kind == "sentence").then_some(crate::command::plan::SENTENCE),
+            out: kind == "asking",
+            entry: None,
+            notice: None,
         });
         cx.notify();
+    }
+
+    /// The bar's `done` answer for a step logged as entry `entry`: its
+    /// reply followed until it lands ([`Answer::follow`], at each publish).
+    #[cfg(target_family = "wasm")]
+    fn say_done_of(&mut self, entry: u32, steps: Vec<String>, cx: &mut Context<Self>) {
+        let reply = self.reply_of(entry);
+        self.say("done", reply.text(), steps, false, cx);
+        if let Some(answer) = &mut self.answer {
+            answer.out = Answer::out_reply(&reply);
+            answer.entry = Some(entry);
+        }
     }
 
     /// Asks a catalog entry's question of the rows in view (the
@@ -5608,6 +5684,9 @@ impl Workbench {
                     error: false,
                     values: Vec::new(),
                     sentence: None,
+                    out: false,
+                    entry: None,
+                    notice: None,
                 });
             }
         }
@@ -5984,6 +6063,19 @@ impl Workbench {
         self.refresh_columns();
         #[cfg(target_family = "wasm")]
         self.send_footing();
+        // The kept answer follows a step's reply until it lands, whichever
+        // way its entry was settled.
+        if let Some(answer) = &mut self.answer
+            && let Some(entry) = answer.entry
+        {
+            let reply = self
+                .log
+                .entries()
+                .iter()
+                .find(|logged| logged.id == entry)
+                .map(|logged| &logged.reply);
+            answer.follow(reply);
+        }
         let view = self.frame_view(cx);
         if self.shown_frame.as_ref() != Some(&view) {
             #[cfg(target_family = "wasm")]

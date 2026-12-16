@@ -721,6 +721,49 @@ pub struct Answer {
     pub values: Vec<crate::catalog::TopValue>,
     /// `sentence`: its words, as the preview's.
     pub sentence: Option<crate::command::plan::Sentence>,
+    /// Its reply is still out (a filter's "Counting the rows…", a
+    /// question or a grouping `asking`): the kept answer's live region is
+    /// busy until it lands, so it is said once, in its last words
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-16, "The kept answer follows
+    /// what it holds…").
+    pub out: bool,
+    /// The log entry whose reply a `done` answer says, followed while it's
+    /// out ([`Answer::follow`]); none for any other.
+    #[serde(skip)]
+    pub entry: Option<u32>,
+    /// The notice that says it too, by its number (`NoticeView::id`): the
+    /// kept answer holds it unsaid while that notice shows. None where no
+    /// notice said it (one already showing the same words says nothing
+    /// again).
+    pub notice: Option<u32>,
+}
+
+impl Answer {
+    /// A reply still out, as the log holds one: its rows counting, or a
+    /// question or a task asking.
+    pub fn out_reply(reply: &crate::log::Reply) -> bool {
+        matches!(
+            reply,
+            crate::log::Reply::Counting | crate::log::Reply::Asking(_)
+        )
+    }
+
+    /// A `done` answer still out takes its entry's reply, `reply`, once it
+    /// lands (a filter's count, its failure), and is followed no further:
+    /// a CSV's growth, which counts again in every entry's reply, isn't
+    /// said again. True where it changed.
+    pub fn follow(&mut self, reply: Option<&crate::log::Reply>) -> bool {
+        let Some(reply) = reply.filter(|_| self.out && self.entry.is_some()) else {
+            return false;
+        };
+        if Self::out_reply(reply) {
+            return false;
+        }
+        self.text = reply.text();
+        self.error = matches!(reply, crate::log::Reply::Error(_));
+        self.out = false;
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
@@ -851,6 +894,11 @@ pub struct AskView {
     /// once pressed (`replace`'s; a link's is `link`).
     #[serde(skip)]
     pub from: crate::log::Origin,
+    /// The command whose answer is this ask's title (`Answer::ask`, kind
+    /// `switch`), which says what became of the address; 0 for none (a
+    /// link's, or one asked again after an export's question).
+    #[serde(skip)]
+    pub command: u32,
 }
 
 impl AskView {
@@ -879,6 +927,7 @@ impl AskView {
             fragment: address.fragment(),
             address: address.clone(),
             from,
+            command: 0,
             host,
         }
     }
@@ -900,6 +949,7 @@ impl AskView {
             fragment: address.fragment(),
             address: address.clone(),
             from: crate::log::Origin::Link,
+            command: 0,
             host,
         }
     }
@@ -925,6 +975,7 @@ impl AskView {
             address: address.clone(),
             // The strict page's press reloads it: the open is the link's.
             from: crate::log::Origin::Link,
+            command: 0,
             host,
         }
     }
@@ -1472,10 +1523,14 @@ mod web {
         }));
     }
 
-    /// The ask's "Not now": the address let go, the page as it was.
+    /// The ask's "Not now" (or its Keep, or Escape), `turned_down`: the
+    /// address let go, the page as it was, and the kept answer saying so;
+    /// false where the first box's text was edited, which says nothing.
     #[wasm_bindgen]
-    pub fn ask_dismiss() {
-        send(on_workbench(|workbench, _, cx| workbench.dismiss_ask(cx)));
+    pub fn ask_dismiss(turned_down: bool) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.dismiss_ask(turned_down, cx)
+        }));
     }
 
     /// The command bar's Enter: `text` typed or pasted (`source`: `typed`,
@@ -2390,6 +2445,77 @@ mod fixture;
 mod tests {
     use super::*;
     use seiza_duckdb::sql::ColumnInfo;
+
+    /// A step's `done` answer, its reply `text`, still out or not.
+    fn done(text: &str, out: bool) -> Answer {
+        Answer {
+            seq: 3,
+            ask: 2,
+            kind: "done",
+            text: text.into(),
+            steps: vec!["Filter mass_kg".into()],
+            error: false,
+            values: Vec::new(),
+            sentence: None,
+            out,
+            entry: Some(7),
+            notice: None,
+        }
+    }
+
+    #[test]
+    fn the_kept_answer_follows_its_reply_until_it_lands() {
+        use crate::log::Reply;
+        let rows = Reply::Rows {
+            rows: 4_076,
+            of: Some(71_431),
+            columns: 30,
+            groups: false,
+        };
+        // Still counting: nothing changes, and it stays out.
+        let mut answer = done("Counting the rows…", true);
+        assert!(!answer.follow(Some(&Reply::Counting)));
+        assert_eq!(answer, done("Counting the rows…", true));
+        // Its entry gone: nothing changes.
+        assert!(!answer.follow(None));
+        assert!(answer.out);
+        // The count lands: its words, no longer out, the same answer.
+        assert!(answer.follow(Some(&rows)));
+        assert_eq!(answer.text, "4,076 of 71,431 rows · 30 columns");
+        assert!(!answer.out && !answer.error);
+        assert_eq!((answer.seq, answer.ask, answer.kind), (3, 2, "done"));
+        assert_eq!(answer.steps, ["Filter mass_kg"]);
+        // Landed, it's followed no further (a CSV's growth counts again).
+        let more = Reply::Rows {
+            rows: 5_000,
+            of: Some(80_000),
+            columns: 30,
+            groups: false,
+        };
+        assert!(!answer.follow(Some(&more)));
+        assert_eq!(answer.text, "4,076 of 71,431 rows · 30 columns");
+        // A failure lands as a fault.
+        let mut failed = done("Counting the rows…", true);
+        assert!(failed.follow(Some(&Reply::Error("Couldn't filter: it stopped.".into()))));
+        assert_eq!(failed.text, "Couldn't filter: it stopped.");
+        assert!(failed.error && !failed.out);
+        // An answer not out, or of no entry, is never changed.
+        let mut said = done("4,076 of 71,431 rows · 30 columns", false);
+        assert!(!said.follow(Some(&more)));
+        let mut asking = Answer {
+            entry: None,
+            ..done("Counting the nulls in \"end_date\"…", true)
+        };
+        assert!(!asking.follow(Some(&rows)));
+        assert!(asking.out);
+        // What is out, as the log holds it.
+        assert!(Answer::out_reply(&Reply::Counting));
+        assert!(Answer::out_reply(&Reply::Asking(
+            "Grouping by \"orbit\"…".into()
+        )));
+        assert!(!Answer::out_reply(&rows));
+        assert!(!Answer::out_reply(&Reply::Answer("Done.".into())));
+    }
 
     fn summary(row_groups: Option<u64>, columns: usize) -> FileSummary {
         FileSummary {

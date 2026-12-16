@@ -1219,4 +1219,13 @@ fn the_ask_over_a_file_and_its_probe() {
         kept_open("a.parquet is too large.", "", "gcat.parquet"),
         "a.parquet is too large. gcat.parquet is still open."
     );
+    // Turned down at its ask: what the kept answer says became of it.
+    assert_eq!(
+        kept_over("a.parquet", "gcat.parquet", false),
+        "a.parquet wasn't opened. gcat.parquet is still open."
+    );
+    assert_eq!(
+        kept_over("a.parquet", "gcat.parquet", true),
+        "a.parquet wasn't opened. gcat.parquet is still opening."
+    );
 }

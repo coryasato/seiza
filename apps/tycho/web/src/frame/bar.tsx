@@ -457,8 +457,8 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
     } else if (place === 'first') {
       handed.current = null;
       setFirstAsk(null);
-      // The ask is of the address it was asked for.
-      if (state.ask) dismissAsk();
+      // The ask is of the address it was asked for: let go, nothing said.
+      if (state.ask) dismissAsk(undefined, false);
     }
   };
 
@@ -685,19 +685,28 @@ function answerWords(answer: NonNullable<FrameState['answer']>): string {
  * answer replacing it; an answer to no command (a refusal of the way
  * back's) has none. Replaced by the next answer, cleared when another
  * file opens (the app clears its answer then), and left by a view switch,
- * the row count then the shown view's. A click's refusal the notice says
- * (`crate/src/workbench.rs`, `command`) is kept here unsaid, when it does.
+ * the row count then the shown view's. A refusal the notice says too is
+ * kept here unsaid while it does: a click's (`crate/src/workbench.rs`,
+ * `command`), and an address refused by its probe over the open file,
+ * named by the notice's number (`Answer.notice`).
+ *
+ * A reply that lands later (a step's rows counting, a grouping, a question
+ * out) is followed: its words still out are here at once, for an agent
+ * that reads them, and the region is busy until the reply lands, so a
+ * screen reader that honors `aria-busy` says it once, in its last words
+ * (`docs/DECISIONS.md`, "Scope", 2026-12-16, "The kept answer follows
+ * what it holds…").
  */
 export function LastAnswer({ state }: { state: FrameState }) {
   const answer = state.answer;
   const command = answer ? commandOf(answer.ask) : null;
   const view = state.file ? state.views.find((view) => view.current) : undefined;
-  const inNotice = command?.source === 'click' && answer !== null && state.notice?.text === answer.text;
+  const inNotice = answer !== null && ((command?.source === 'click' && state.notice?.text === answer.text) || (answer.notice !== null && state.notice?.id === answer.notice));
   const text = command && (command.text.length > KEPT_COMMAND_MOST ? `${command.text.slice(0, KEPT_COMMAND_MOST)}…` : command.text);
   return (
     <div data-last-answer className="sr-only">
       {answer && text !== null && <p data-command>{text}</p>}
-      <p role="status" data-reply className="whitespace-pre-line">
+      <p role="status" data-reply aria-busy={answer?.out || undefined} className="whitespace-pre-line">
         {answer && (
           <span key={answer.seq} aria-hidden={inNotice || undefined}>
             {answerWords(answer)}

@@ -74,7 +74,9 @@
 //   replaced by the next answer, left by a view switch, cleared by another
 //   file; the bar's text selected after an answer; no first-screen box
 //   with a file open; a question over no rows answered in the bar; the
-//   reply in one live region.
+//   reply in one live region; a reply that lands later followed (a
+//   question out its answer, a filter's count as its log entry says it, a
+//   grouping's groups), its region busy until it lands and said once.
 // - `files`: `/llms.txt` and `/llms-actions.json` fetched at their paths,
 //   byte for byte the committed files (the crate's text, by its test), the
 //   head's link and the first screen's naming the path, in both states,
@@ -83,8 +85,12 @@
 //   page (the switch's ask; Escape keeps the sample, nothing asked of the
 //   host; Enter allows, the page remote, the address open) and on the page
 //   in its remote state (Context 7's ask: Escape keeps, Enter opens the
-//   second address in its place). The host is this script's own on
-//   `127.0.0.1`.
+//   second address in its place); after each Escape the kept answer says
+//   the address wasn't opened, a link's ask in a typed one's place and
+//   turned down leaves the typed address's kept answer as it was, and
+//   after an address its host has no file at, the probe's refusal, unsaid
+//   as the notice says it. The host is
+//   this script's own on `127.0.0.1`.
 // - `phone`: at 390×760, Share's two items in its drawer and the
 //   sentence's Copy context in the bar's sheet.
 //
@@ -378,6 +384,10 @@ interface Run {
   /** The check is leaving a page: what its loads say as they're cut off
    *  isn't the page's own error. */
   leaving?: boolean;
+  /** An address a step asks of its host knowing it has no file there:
+   *  the browser's line that loading it failed is the step's, not the
+   *  page's error. */
+  missing?: string;
   /** The page shown is in its remote state. */
   remote?: boolean;
 }
@@ -517,6 +527,43 @@ const kept = (page: Page) =>
     const at = document.querySelector('[data-last-answer]');
     return at && { command: at.querySelector('[data-command]')?.textContent ?? null, reply: at.querySelector('[data-reply]')?.textContent ?? '', rows: at.querySelector('[data-rows]')?.textContent ?? null };
   });
+/** From here on, the kept reply's region heard as a screen reader that
+ *  honors `aria-busy` hears it: each change of its text, or its busy mark
+ *  ending, while it isn't busy is one thing said (`heard` reads them). */
+const listen = (page: Page) =>
+  page.evaluate(() => {
+    const at = globalThis as { __replyHeard?: { said: string[]; busy: boolean; everBusy: boolean; stop: () => void } };
+    at.__replyHeard?.stop();
+    const region = document.querySelector('[data-reply]')!;
+    const heard = { said: [] as string[], busy: region.getAttribute('aria-busy') === 'true', everBusy: false, stop: () => {} };
+    const observer = new MutationObserver(() => {
+      const busy = region.getAttribute('aria-busy') === 'true';
+      heard.everBusy ||= busy;
+      if (!busy) heard.said.push(region.textContent ?? '');
+      heard.busy = busy;
+    });
+    observer.observe(region, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-busy'] });
+    heard.stop = () => observer.disconnect();
+    at.__replyHeard = heard;
+  });
+/** What the region said since `listen`, and whether it is busy now. */
+const heard = (page: Page) =>
+  page.evaluate(() => {
+    const at = (globalThis as { __replyHeard?: { said: string[]; busy: boolean; everBusy: boolean } }).__replyHeard!;
+    return { said: [...at.said], busy: at.busy, everBusy: at.everBusy };
+  });
+/** The kept reply once it landed: its region not busy and its last line
+ *  no longer `out`'s words. */
+const landed = (page: Page, text: string, out: RegExp, timeout = TIMEOUT) =>
+  until(
+    `the kept reply to ${text} landed`,
+    async () => ({ kept: await kept(page), busy: await page.getAttribute('[data-reply]', 'aria-busy') }),
+    (k) => k.kept?.command === text && k.busy === null && !out.test(k.kept.reply.split('\n').at(-1) ?? ''),
+    timeout,
+  );
+
+/** The kept reply held unsaid (`aria-hidden`), the notice saying it. */
+const keptUnsaid = (page: Page) => page.evaluate(() => document.querySelector('[data-reply] > span')?.getAttribute('aria-hidden') === 'true');
 /** The kept answer once it answers `text` (a question's reply in). */
 const answered = async (page: Page, text: string, timeout = STEP) =>
   (await until(`the answer to ${text.slice(0, 80)}`, () => kept(page), (k) => k?.command === (text.length > 300 ? `${text.slice(0, 300)}…` : text) && k.reply !== '' && !/^Reading the /.test(k.reply), timeout))!;
@@ -1206,9 +1253,15 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
         const input = document.querySelector<HTMLInputElement>('#command-bar [role=combobox]');
         return input ? input.value.length > 0 && input.selectionStart === 0 && input.selectionEnd === input.value.length : null;
       });
+    await listen(page);
     await send(page, 'top orbit');
     const top = await answered(page, 'top orbit', TIMEOUT);
     check("a question's answer: kept, its values in quotes' place, the bar's text selected", top.reply.includes('·') && /^In the view "All rows": /.test(top.rows ?? '') && (await selected()) === true, { top, selected: await selected() });
+    // The question was out first: its words there while the region was
+    // busy, the answer said once as it landed.
+    const asked = await landed(page, 'top orbit', /…$/);
+    const toldTop = await heard(page);
+    check('…a question out, then its answer: said once, the region not busy', !toldTop.busy && toldTop.said.length === 1 && toldTop.said[0] === asked.kept!.reply && toldTop.said[0]!.includes('·'), toldTop);
     const regions = await page.evaluate((text) => [...document.querySelectorAll('[role=status], [role=alert]')].filter((at) => at.textContent?.includes(text)).length, top.reply.split('\n')[0]!);
     check('…in one live region', regions === 1, regions);
     await escapeBar(page);
@@ -1217,8 +1270,15 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     await send(page, 'pin orbit');
     const pinned = await answered(page, 'pin orbit');
     check('…replaced by the next answer, its name in double quotes', pinned.reply.includes('"orbit"'), pinned);
+    await listen(page);
     await send(page, 'filter launch_date > 2100-01-01');
-    await answered(page, 'filter launch_date > 2100-01-01');
+    // A filter's "Counting the rows…" becomes its count in the kept
+    // answer, as in its log entry.
+    const counted = await landed(page, 'filter launch_date > 2100-01-01', /^Counting the rows…$/);
+    const toldFilter = await heard(page);
+    const entry = await newest(page);
+    check("a filter's kept reply: its count, as its log entry says, said once", /\b0 of 71,431 rows · \d+ columns$/.test(counted.kept!.reply) && entry?.reply === counted.kept!.reply.split('\n').at(-1) && !toldFilter.busy && toldFilter.said.length === 1 && toldFilter.said[0] === counted.kept!.reply, { counted, entry, toldFilter });
+    await page.click('header [data-action=log]');
     await escapeBar(page);
     await send(page, 'top launch_date');
     const noRows = await answered(page, 'top launch_date', TIMEOUT);
@@ -1227,8 +1287,12 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     await send(page, 'clear all');
     await answered(page, 'clear all');
     await escapeBar(page);
+    await listen(page);
     await send(page, 'group orbit');
     await until('the grouping made', () => barAnswer(page), (t) => !!t && /groups\b.* of the/.test(t), TIMEOUT);
+    const grouped = await landed(page, 'group orbit', /^Grouping /);
+    const toldGroup = await heard(page);
+    check("a grouping's kept reply: its groups, said once, the region busy while it was made", /groups\b.* of the/.test(grouped.kept!.reply) && toldGroup.everBusy && !toldGroup.busy && toldGroup.said.length === 1 && toldGroup.said[0] === grouped.kept!.reply, { grouped, toldGroup });
     await escapeBar(page);
     const beforeSwitch = await kept(page);
     // All rows shown from the views list, the left panel's top (`views.ts`).
@@ -1284,6 +1348,8 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     await settle(() => page.$('[data-ask]'), (ask) => ask === null, 5000);
     const keptSample = await view(page);
     check('…Escape keeps the sample, nothing asked of the host', keptSample?.source.kind === 'sample' && (await page.$('[data-ask]')) === null && heardAtHost.length === asking, keptSample?.source);
+    const keptStrict = await settle(() => kept(page), (k) => !!k?.reply.includes("wasn't opened"));
+    check("…the kept answer says what became of the address, not the ask's title", keptStrict?.command === hostAddress('gcat.parquet') && keptStrict.reply === "gcat.parquet wasn't opened. gcat.parquet is still open." && !(await keptUnsaid(page)), keptStrict);
     await send(page, hostAddress('gcat.parquet'), 'keys');
     await page.waitForSelector('#remote-ask [data-ask=over]', { timeout: STEP });
     await until('the ask focused on its yes', () => page.evaluate(() => document.activeElement?.hasAttribute('data-ask-allow') ?? false), (focused) => focused, 5000);
@@ -1313,6 +1379,40 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     await page.keyboard.press('Escape');
     await settle(() => page.$('[data-ask]'), (ask) => ask === null, 5000);
     check('…Escape keeps it', (await view(page))?.source.kind === 'sample' && heardAtHost.length === asked2);
+    const keptRemote = await settle(() => kept(page), (k) => !!k?.reply.includes("wasn't opened"));
+    check("…the kept answer says so, said aloud", keptRemote?.command === second && keptRemote.reply === "second.parquet wasn't opened. gcat.parquet is still open." && !(await keptUnsaid(page)), keptRemote);
+    // A link's address arriving over a typed address's ask takes the
+    // ask's place: turned down, it says nothing under the typed address's
+    // command, whose kept answer stays the ask's title.
+    const typed = hostAddress('typed.parquet');
+    await send(page, typed, 'keys');
+    await page.waitForSelector('#remote-ask [data-ask=replace]', { timeout: STEP });
+    const titled = await settle(() => kept(page), (k) => k?.command === typed);
+    await page.evaluate((link) => {
+      location.hash = `#${link}`;
+    }, hostAddress('linked.parquet'));
+    await page.waitForSelector('[data-ask=open] [data-ask-not-now]:not([aria-disabled])', { timeout: STEP });
+    await page.click('[data-ask=open] [data-ask-not-now]');
+    await settle(() => page.$('[data-ask]'), (ask) => ask === null, 5000);
+    const afterLink = await kept(page);
+    check("…a link's ask in its place, turned down: the typed address's kept answer left as it was", titled?.command === typed && afterLink?.command === typed && afterLink.reply === titled.reply && !afterLink.reply.includes("wasn't opened") && (await page.$('[data-ask]')) === null, { titled, afterLink });
+    // An address its host has no file at: "Open the file", the probe
+    // refused, the sample kept; the kept answer holds the refusal, unsaid
+    // where the notice says it.
+    const missing = hostAddress('missing.parquet');
+    run.missing = missing;
+    await send(page, missing, 'keys');
+    await page.waitForSelector('#remote-ask [data-ask=replace]', { timeout: STEP });
+    await until('the ask focused on its yes', () => page.evaluate(() => document.activeElement?.hasAttribute('data-ask-allow') ?? false), (focused) => focused, 5000);
+    await page.keyboard.press('Enter');
+    const refusedAt = await settle(() => kept(page), (k) => !!k?.reply.includes('is still open'), TIMEOUT);
+    const notice = await page.textContent('[data-notice] [data-notice-text]', { timeout: 1000 }).catch(() => null);
+    check(
+      '…a refused address: the kept answer holds the refusal, unsaid where the notice says it',
+      refusedAt?.command === missing && / has no file at that address\. gcat\.parquet is still open\./.test(refusedAt.reply) && notice === refusedAt.reply && (await keptUnsaid(page)) && (await view(page))?.source.kind === 'sample',
+      { refusedAt, notice, unsaid: await keptUnsaid(page) },
+    );
+    run.missing = undefined;
     await send(page, second, 'keys');
     await page.waitForSelector('#remote-ask [data-ask=replace]', { timeout: STEP });
     await until('the ask focused on its yes', () => page.evaluate(() => document.activeElement?.hasAttribute('data-ask-allow') ?? false), (focused) => focused, 5000);
@@ -1453,7 +1553,9 @@ try {
           if (!run.leaving) errors.push(error.message);
         });
         page.on('console', (message) => {
-          if (message.type() === 'error' && !run.leaving) errors.push(message.text());
+          if (message.type() !== 'error' || run.leaving) return;
+          if (run.missing && message.location().url === run.missing && message.text().startsWith('Failed to load resource')) return;
+          errors.push(message.text());
         });
         // A request belongs to the page as it stands when it's made: strict
         // until a load comes back marked remote.

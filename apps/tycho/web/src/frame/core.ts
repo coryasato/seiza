@@ -28,8 +28,9 @@ export interface App {
   ask_open: () => void;
   /** Cancel while a file from a URL opens. */
   cancel_open: () => void;
-  /** The ask's "Not now". */
-  ask_dismiss: () => void;
+  /** The ask's "Not now" (or its Keep, or Escape), `turnedDown`; false
+   *  where the first box's text was edited, which says nothing. */
+  ask_dismiss: (turnedDown: boolean) => void;
   /** The footer's box (URL 20): its ask's id, the bytes it showed, and
    *  whether "Read about N MB" (or "Not now") was pressed. */
   footer_answer: (ask: number, shown: number, allow: boolean) => void;
@@ -403,7 +404,7 @@ const ACTIONS: Record<string, () => void> = {
   'try-again': () => call((app) => app.try_again()),
   'open-now': () => call((app) => app.open_now()),
   'cancel-open': () => call((app) => app.cancel_open()),
-  'ask-dismiss': () => call((app) => app.ask_dismiss()),
+  'ask-dismiss': () => call((app) => app.ask_dismiss(true)),
   // The URL row: the box's input is where an address goes.
   url: () => {
     closeBar('none');
@@ -538,10 +539,11 @@ export function turnOff(): void {
 
 /** The ask's "Not now", or Escape in it: a pending allow taken back, and
  *  a link's address (`fragment`) let go, the page's own back to the open
- *  file's, so a reload asks nothing. */
-export function dismissAsk(fragment?: string): void {
+ *  file's, so a reload asks nothing. `turnedDown` false: the ask let go
+ *  as the first box's text is edited, nothing said of it. */
+export function dismissAsk(fragment?: string, turnedDown = true): void {
   address?.dismiss(fragment);
-  call((app) => app.ask_dismiss());
+  call((app) => app.ask_dismiss(turnedDown));
 }
 
 /** "Allow, and open the file": the tab's note says this tab asked for it,

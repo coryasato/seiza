@@ -183,7 +183,9 @@ export const frame = {
       "heading": "Tycho reads commands, not sentences",
       "body": "There's no model here, so nothing can interpret this. Your own assistant can: copy the context for it, ask it your question, and paste back the action it writes.",
       "context": "The context holds the column names, their types, and number and date ranges. No cell text."
-    }
+    },
+    "out": true,
+    "notice": 4
   },
   "active": {
     "row": 5,

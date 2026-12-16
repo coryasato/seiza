@@ -708,7 +708,8 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
   await agentSends('top launch_date');
   const noRows = await barSays(page, /No row is in view/);
   const noRowsLog = await logWhere(page, (entries) => entries.length === entriesBefore + 1 && entries.at(-1)?.reply === 'No row is in view.');
-  const keptNoRows = await keptWhere((k) => k.reply === 'No row is in view.');
+  // The view's count can land after the answer (WebKit): waited for too.
+  const keptNoRows = await keptWhere((k) => k.reply === 'No row is in view.' && /^In the view "All rows": 0 of [\d,]+ rows$/.test(k.rows ?? ''));
   check(
     'a question over no rows: answered in the bar and the log, its text selected',
     /No row is in view/.test(noRows) && noRowsLog.at(-1)?.reply === 'No row is in view.' && (await textSelected()) === true,
