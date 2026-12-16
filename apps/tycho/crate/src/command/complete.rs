@@ -123,6 +123,17 @@ pub struct Preview {
     /// `command` or `action`: its last step opens a view of its own,
     /// which reads the shown view: the bar's foot names it (Review 7).
     pub opens: bool,
+    /// `command` or `action`: the view it runs in, where that isn't the
+    /// one in front (a grouping's, for an action written for the file's
+    /// rows), with the line the preview says it in (Context 6).
+    pub runs_in: Option<RunsIn>,
+}
+
+/// The view an action runs in, and the line that says so.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunsIn {
+    pub view: crate::views::ViewId,
+    pub line: String,
 }
 
 impl Preview {
@@ -134,15 +145,18 @@ impl Preview {
             error,
             json: None,
             opens: false,
+            runs_in: None,
         }
     }
 }
 
 /// What Enter would do with `text` read whole, never as a part still being
 /// typed: an editor's line (the group editor's), which is whole as made,
-/// so a refusal the bar holds back while a name is typed is said.
+/// so a refusal the bar holds back while a name is typed is said. Planned
+/// against the view in front alone: an editor acts on the view it was
+/// opened over, never the one a grouping came from (`plan::plan_here`).
 pub fn verdict(text: &str, catalog: Option<&Catalog>) -> Preview {
-    preview(text, catalog, false, false)
+    preview(text, catalog, false, false, true)
 }
 
 /// The completion of `text` with its caret at `caret` (UTF-16), against
@@ -161,8 +175,8 @@ pub fn complete(text: &str, caret: usize, catalog: Option<&Catalog>) -> Completi
     // whole yet, and what's wrong with it is said once something's typed.
     let incomplete =
         typing || (matches!(part, Part::Value | Part::Text) && after && span.is_empty());
-    let preview =
-        box_preview(text, catalog).unwrap_or_else(|| preview(text, catalog, typing, incomplete));
+    let preview = box_preview(text, catalog)
+        .unwrap_or_else(|| preview(text, catalog, typing, incomplete, false));
     let slots = slots(text, part, &preview);
     Completion {
         part,
@@ -1231,8 +1245,15 @@ fn box_preview(text: &str, catalog: Option<&Catalog>) -> Option<Preview> {
 
 /// What Enter would do: `typing` while the part being typed has matches,
 /// `incomplete` (`typing`, or a value or a term to come) hiding a line
-/// that doesn't parse yet.
-fn preview(text: &str, catalog: Option<&Catalog>, typing: bool, incomplete: bool) -> Preview {
+/// that doesn't parse yet; `here`, planned against the view in front
+/// alone.
+fn preview(
+    text: &str,
+    catalog: Option<&Catalog>,
+    typing: bool,
+    incomplete: bool,
+    here: bool,
+) -> Preview {
     match parse(text) {
         Parsed::Empty => Preview {
             kind: "empty",
@@ -1241,6 +1262,7 @@ fn preview(text: &str, catalog: Option<&Catalog>, typing: bool, incomplete: bool
             error: false,
             json: None,
             opens: false,
+            runs_in: None,
         },
         Parsed::Sentence => Preview::say("sentence", plan::SENTENCE, false),
         Parsed::Later { verb, goal, step } => {
@@ -1254,7 +1276,12 @@ fn preview(text: &str, catalog: Option<&Catalog>, typing: bool, incomplete: bool
                 // The bar's answered before this ([`box_preview`]).
                 return Preview::say("refused", crate::remote::FIRST_BOX, false);
             };
-            match plan::plan(&steps, catalog) {
+            let planned = if here {
+                plan::plan_here(&steps, catalog)
+            } else {
+                plan::plan(&steps, catalog)
+            };
+            match planned {
                 Ok(plan) => Preview {
                     kind: match form {
                         super::Form::Typed => "command",
@@ -1262,6 +1289,10 @@ fn preview(text: &str, catalog: Option<&Catalog>, typing: bool, incomplete: bool
                     },
                     json: Some(plan.json()),
                     opens: plan.opens.is_some(),
+                    runs_in: plan.runs_in.as_ref().map(|runs_in| RunsIn {
+                        view: runs_in.view,
+                        line: runs_in.line(),
+                    }),
                     steps: plan.steps.into_iter().map(|step| step.words).collect(),
                     text: None,
                     error: false,
@@ -1467,11 +1498,72 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            grouped_from: Default::default(),
         }
     }
 
     fn at_end(text: &str) -> Completion {
         complete(text, text.encode_utf16().count(), Some(&catalog()))
+    }
+
+    /// Typed or pasted, an action written for the file's rows over a
+    /// grouping says before Enter that it runs in the view the grouping
+    /// came from (Context 6).
+    #[test]
+    fn the_preview_says_where_an_action_over_a_grouping_runs() {
+        let file = catalog();
+        let Some(plan::Opening::Group(grouping)) = plan::plan(
+            &match parse("group magType") {
+                Parsed::Action { steps, .. } => steps,
+                other => panic!("{other:?}"),
+            },
+            &file,
+        )
+        .unwrap()
+        .opens
+        else {
+            panic!("no grouping");
+        };
+        let columns = grouping.columns(file.view.columns()).unwrap();
+        let by = Catalog {
+            view: Controller::made_of(
+                file.view.view().source,
+                &columns,
+                crate::view::Of::Grouping(grouping),
+            ),
+            grouped_from: plan::GroupedFrom {
+                columns: file.view.columns().to_vec(),
+                view: Some(Box::new(plan::Source {
+                    id: crate::views::ALL_ROWS,
+                    name: "All rows".into(),
+                    catalog: file.clone(),
+                })),
+            },
+            ..file.clone()
+        };
+        let line = r#"Runs in "All rows": this view is a grouping."#;
+        for text in [
+            "filter mag > 4",
+            r#"{"filter": {"column": "mag", "op": ">", "value": 4}}"#,
+        ] {
+            let preview = complete(text, text.encode_utf16().count(), Some(&by)).preview;
+            assert_eq!(
+                preview.runs_in,
+                Some(RunsIn {
+                    view: crate::views::ALL_ROWS,
+                    line: line.into()
+                }),
+                "{text}: {preview:?}"
+            );
+        }
+        // The grouping's own column runs in front, saying nothing more.
+        let own = complete("filter count > 4", 16, Some(&by)).preview;
+        assert_eq!((own.kind, own.runs_in), ("command", None));
+        // An editor's verdict is the view in front's alone: the group
+        // editor over a grouping is refused as before, never sent on.
+        let editor = verdict("group mag", Some(&by));
+        assert_eq!((editor.kind, editor.runs_in), ("refused", None));
+        assert_eq!(verdict("filter count > 4", Some(&by)).kind, "command");
     }
 
     #[test]
@@ -1862,6 +1954,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            grouped_from: Default::default(),
         };
         let at = |text: &str| complete(text, text.encode_utf16().count(), Some(&catalog));
         assert_eq!(
@@ -1902,6 +1995,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            grouped_from: Default::default(),
         };
         let refused = complete("sort ", 5, Some(&large));
         assert!(refused.items.is_empty());

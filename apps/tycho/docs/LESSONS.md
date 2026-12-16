@@ -1727,3 +1727,15 @@ Results: no results note (Tycho records no measurements); the evidence is the te
 - **A string that seems to be only a label can carry text elsewhere.** The sort's task name looked like the task component's alone; the recovery's notice and the Engine tab say its noun too, and quoting it there moved three checks. Grep where a string goes before changing how it's written.
 
 Results: no results note (Tycho records no measurements); the evidence is the tests (`crate/src/command/`'s, `plan.rs`' and `mod.rs`' new ones) and `perf/command.ts`' step 8c.
+
+## M34, part F: an action over a grouping (2026-12-15)
+
+- **Reading which step refused, after the plan, beat flagging every refusal.** About sixty places in the plan refuse a step; marking the ones a grouping causes would have touched each. Reading the refused step once afterwards (does it name a column of the file's the grouping hasn't, or is it a `group` or `duplicates`?) gave the same answer from one function, and kept the rule in one place to read.
+- **"Only because it names the file's columns" needed its edges named before it could be built.** A name both views have runs in front; a near name never sends an action elsewhere; a step the grouping refuses for its own reason (rows still being made) stays refused even when the file's view would take it. Each looked obvious alone and was decided only by writing its test.
+- **Escape means "cancel" while a grouping is made.** The check's Escape, pressed as soon as the view's name changed, stopped the grouping it had just asked for; the bar says "esc cancel" until the groups are in, then "esc close". A check presses Escape after the bar's answer, not after the view appears.
+- **The view is published before the bar's answer closes it.** In WebKit the next step's Cmd+K landed in that gap and the late close shut the bar it opened; the next press waits for focus on the table, as a visitor's would land after the close.
+
+- **A second route through `plan::plan` reached every caller of it, not only the bar.** The group editor's verdict and its read of a spread's values called the same function, and began passing lines that would run in another view; the fresh review found both. A change to what a shared function answers reads each of its callers, which `grep` lists in a minute.
+- **Undoing a switch isn't free.** Switching back after a refusal cleared the grouping's find and question; asking the parked view what would refuse, before switching, left nothing to undo.
+
+Results: no results note (Tycho records no measurements); the evidence is the tests (`plan.rs`' six new ones, `complete.rs`' preview test) and `perf/command.ts`' step 8d.

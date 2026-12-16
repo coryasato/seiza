@@ -4189,7 +4189,57 @@ impl Workbench {
             #[cfg(not(target_family = "wasm"))]
             export: Default::default(),
             numbered: self.numbered(),
+            #[cfg(target_family = "wasm")]
+            grouped_from: self.grouped_from(),
+            #[cfg(not(target_family = "wasm"))]
+            grouped_from: Default::default(),
         })
+    }
+
+    /// In a grouped view, the file's columns and the view the grouping
+    /// came from as an action is checked against it there
+    /// (`crate::command::plan::GroupedFrom`): its own rows' wait, and the
+    /// file's facts the shown view's catalog holds. Empty in any other
+    /// view.
+    #[cfg(target_family = "wasm")]
+    fn grouped_from(&self) -> crate::command::plan::GroupedFrom {
+        use crate::command::plan::{GroupedFrom, Source};
+        let Load::Open { view, csv, .. } = &self.load else {
+            return GroupedFrom::default();
+        };
+        let Some(crate::view::Of::Grouping(_)) = view.of() else {
+            return GroupedFrom::default();
+        };
+        let columns = self.file_columns().map(<[_]>::to_vec).unwrap_or_default();
+        let source = self.grouped_source().map(|(id, name, controller)| {
+            Box::new(Source {
+                id,
+                name,
+                catalog: Catalog {
+                    view: controller.clone(),
+                    loading: csv
+                        .as_ref()
+                        .is_some_and(|load| load.state == IngestState::Loading),
+                    // The bar's list and the filter editor's bars are the
+                    // shown view's: the plan reads neither.
+                    lines: Default::default(),
+                    spans: Default::default(),
+                    building: self.rows_wait_of(id),
+                    reading: csv.as_ref().map(|load| crate::command::plan::ReadFacts {
+                        sniffed: load.reading.sniffed.clone(),
+                        stopped: matches!(load.state, IngestState::Stopped(_)),
+                    }),
+                    // An export runs in the view in front, never here.
+                    export: Default::default(),
+                    numbered: self.numbered(),
+                    grouped_from: GroupedFrom::default(),
+                },
+            })
+        });
+        GroupedFrom {
+            columns,
+            view: source,
+        }
     }
 
     /// Gives completion the open file's view when it changed: compared in
@@ -4220,6 +4270,7 @@ impl Workbench {
                     && self.catalog_lines == lines
                     && shown.building == self.rows_wait()
                     && shown.numbered == self.numbered()
+                    && self.grouped_from_same(&shown.grouped_from)
                     && shown.view.drawn_alike(asked.as_ref().unwrap_or(view))
                     && shown.loading
                         == csv
@@ -4251,6 +4302,42 @@ impl Workbench {
         }
         self.shown_catalog = Some(catalog);
         self.catalog_lines = lines;
+    }
+
+    /// Whether `published`, a catalog's, is still what [`Self::grouped_from`]
+    /// would write: compared in place, since this runs every render.
+    fn grouped_from_same(&self, published: &crate::command::plan::GroupedFrom) -> bool {
+        #[cfg(target_family = "wasm")]
+        {
+            let Load::Open { view, csv, .. } = &self.load else {
+                return *published == Default::default();
+            };
+            if !matches!(view.of(), Some(crate::view::Of::Grouping(_))) {
+                return *published == Default::default();
+            }
+            if published.columns.as_slice() != self.file_columns().unwrap_or_default() {
+                return false;
+            }
+            match (&published.view, self.grouped_source()) {
+                (None, None) => true,
+                (Some(source), Some((id, name, controller))) => {
+                    source.id == id
+                        && source.name == name
+                        && source.catalog.view == *controller
+                        && source.catalog.building == self.rows_wait_of(id)
+                        && source.catalog.numbered == self.numbered()
+                        && source.catalog.loading
+                            == csv
+                                .as_ref()
+                                .is_some_and(|load| load.state == IngestState::Loading)
+                }
+                _ => false,
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            *published == Default::default()
+        }
     }
 
     /// The log starts again with the file just opened.
@@ -4509,6 +4596,38 @@ impl Workbench {
             self.refused(lines, words, &refusal, origin, at, cx);
             return;
         }
+        // An action written for the file's rows, sent while a grouping is
+        // in front, runs in the view the grouping came from, which comes
+        // to the front first: its steps are that view's log's, and `undo`
+        // takes them back there, not the switch. What can refuse it is
+        // asked of that view, parked, before anything is touched (the
+        // list's room for a view it opens, its rows' refusal), so a
+        // refusal leaves the grouping in front as it was; once switched,
+        // the view stays in front, and a refusal there (a pin its table
+        // can't draw) is said there.
+        if let Some(runs_in) = plan.runs_in.take() {
+            if let Some(why) = self.runs_in_refusal(runs_in.view, &plan, cx) {
+                let lines = plan.steps.iter().map(|step| step.line.as_str());
+                let lines = shorten(&lines.collect::<Vec<_>>().join("\n"));
+                let words = plan.steps.iter().map(|step| step.words.as_str());
+                let words = shorten(&words.collect::<Vec<_>>().join("\n"));
+                let refusal = crate::command::Refusal {
+                    step: None,
+                    written: lines.clone(),
+                    why,
+                    error: false,
+                };
+                self.refused(lines, words, &refusal, origin, at, cx);
+                return;
+            }
+            if !self.switch_view(runs_in.view, window, cx) {
+                // Closed since the plan: not expected, since the plan is
+                // made at Enter, but the bar still hears of it.
+                let closed = crate::views::Refused::NoView.to_string();
+                self.say("refused", closed, Vec::new(), true, cx);
+                return;
+            }
+        }
         // A step that opens a view is the action's last: the steps before
         // it change the view it's taken in, then it opens its own.
         if let Some(opening) = plan.opens.take() {
@@ -4522,6 +4641,28 @@ impl Workbench {
             return;
         }
         self.run_steps(plan, origin, at, true, window, cx);
+    }
+
+    /// Why an action planned for view `id`, parked, can't run there, asked
+    /// before it comes to the front: the list's room for a view the
+    /// action opens, and what its rows refuse of the view after it.
+    #[cfg(target_family = "wasm")]
+    fn runs_in_refusal(
+        &self,
+        id: crate::views::ViewId,
+        plan: &crate::command::Plan,
+        cx: &App,
+    ) -> Option<String> {
+        use crate::command::plan::Opening;
+        if !matches!(plan.opens, None | Some(Opening::Rows { .. }))
+            && let Err(why) = self.views()?.room()
+        {
+            return Some(why.to_string());
+        }
+        if plan.changed {
+            return self.rows_refusal(id, &plan.view, cx);
+        }
+        None
     }
 
     /// Runs a checked action's steps on the shown view, said in the bar if

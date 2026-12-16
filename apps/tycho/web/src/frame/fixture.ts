@@ -555,7 +555,11 @@ export const completion = {
     "text": "Filter mass kg",
     "error": true,
     "json": "{\"filter\":{}}",
-    "opens": true
+    "opens": true,
+    "runsIn": {
+      "view": 2,
+      "line": "Runs in \"All rows\": this view is a grouping."
+    }
   },
   "slots": [
     {

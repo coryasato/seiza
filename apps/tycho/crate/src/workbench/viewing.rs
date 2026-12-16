@@ -244,19 +244,48 @@ impl Workbench {
     /// made by a task, or never made (its grouping failed), as the catalog
     /// refuses a step that reads them.
     pub(super) fn rows_wait(&self) -> Option<String> {
-        if self.shown_building() {
+        self.rows_wait_of(self.views()?.current())
+    }
+
+    /// Why view `id`'s rows can't be read yet, shown or parked, as
+    /// [`Self::rows_wait`] says it.
+    pub(super) fn rows_wait_of(&self, id: crate::views::ViewId) -> Option<String> {
+        let slot = self.views()?.get(id)?;
+        if slot.payload.making || self.tasks.making(id).is_some() {
             return Some(format!("{}.", crate::table::MAKING));
         }
-        let why = self.views()?.shown().payload.failed.as_ref()?;
+        let why = slot.payload.failed.as_ref()?;
         Some(format!("{why} Group again for a fresh view of its groups."))
     }
 
-    /// Whether the shown view's rows are still being made by a task: it's
-    /// read by nothing until they are.
-    pub(super) fn shown_building(&self) -> bool {
-        self.views().is_some_and(|views| {
-            views.shown().payload.making || self.tasks.making(views.current()).is_some()
-        })
+    /// The view the shown grouping came from, where an action written for
+    /// the file's rows runs (`crate::command::plan::GroupedFrom`): back
+    /// through the views it came from (a grouping duplicated came from
+    /// another) to the first of the file's own rows, while each is open.
+    /// None for a view that isn't a grouping, one whose way back is
+    /// closed, and one whose rows aren't back after DuckDB stopped (they
+    /// come back when it's shown, and take no step meanwhile).
+    #[cfg(target_family = "wasm")]
+    pub(super) fn grouped_source(&self) -> Option<(ViewId, String, &Controller)> {
+        let views = self.views()?;
+        let (_, shown) = self.view_parts(views.current())?;
+        let Some(crate::view::Of::Grouping(_)) = shown.of() else {
+            return None;
+        };
+        let mut from = views.shown().from;
+        // Each step goes back one view, so the walk ends.
+        for _ in 0..views.list().len() {
+            let id = from.filter(|&id| views.is_open(id))?;
+            let slot = views.get(id)?;
+            let (_, controller) = self.view_parts(id)?;
+            match controller.of() {
+                Some(crate::view::Of::Grouping(_)) => from = slot.from,
+                Some(crate::view::Of::AllRows { .. }) => return None,
+                None if slot.payload.machine.down() => return None,
+                None => return Some((id, slot.name.text(), controller)),
+            }
+        }
+        None
     }
 }
 

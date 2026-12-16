@@ -28,6 +28,11 @@
 // 8c. A pasted action opening with `clear all` on a view with nothing to
 //    clear runs its other step, its words saying "Nothing to clear"; a
 //    column written as its number is refused while no context was copied.
+// 8d. `group orbit`, then an action on the file's columns, typed and
+//    pasted: the preview says it runs in All rows before Enter, its foot
+//    names the view; Enter brings All rows to the front with the filtered
+//    rows, the entry pasted and current there; `undo` takes the filter
+//    back and leaves All rows in front.
 // 9. Another file, chosen from the bar's list, starts the log again: one
 //    entry, its opening, from a pick.
 // No console errors, in each browser.
@@ -56,6 +61,7 @@ interface View {
   source: { kind: string; name: string };
   columns: { name: string }[];
   pinned?: number;
+  filters?: { column: string }[];
 }
 
 interface Layout {
@@ -80,6 +86,7 @@ type CheckGlobal = {
   __tychoView?: View | null;
   __tychoTable?: { marked?: number | null; first: number; end: number };
   __tychoTableLayout?: Layout;
+  __tychoViews?: { views: { id: number; name: string; current: boolean }[] };
 };
 
 interface Outcome {
@@ -434,6 +441,61 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
     numbered.trim().slice(0, 140),
   );
   await page.keyboard.press('Escape');
+
+  // 8d. A grouping in front, then an action written for the file's rows.
+  const shownView = () => page.evaluate(() => (globalThis as CheckGlobal).__tychoViews?.views.find((v) => v.current) ?? null);
+  const pinnedBefore = (await view(page))?.pinned ?? 0;
+  await typeCommand(page, 'group orbit');
+  await page.keyboard.press('Enter');
+  try {
+    await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoViews?.views.find((v) => v.current)?.name === 'by orbit', undefined, { timeout: STEP });
+  } catch {
+    // Reported below, from the views as they stand.
+  }
+  const grouping = await shownView();
+  check('group orbit opens its view', grouping?.name === 'by orbit', `shown: ${grouping?.name ?? 'none'}`);
+  // `group` answers in the bar once its groups are made, the bar open on
+  // its line: Escape before then would stop the grouping.
+  const grouped = await barSays(page, /groups of the/);
+  check('group orbit answers once its groups are made', /groups of the/.test(grouped), grouped.trim().slice(0, 100));
+  await page.keyboard.press('Escape');
+  const runsIn = 'Runs in "All rows": this view is a grouping.';
+  const filter = { column: 'mass_kg', op: '>=', value: 1000 };
+  const runsInLine = () => page.textContent('#command-bar [data-runs-in]', { timeout: STEP }).catch(() => null);
+  const footRight = () => page.textContent('#command-bar [data-foot-right]', { timeout: STEP }).catch(() => null);
+  await typeCommand(page, 'filter mass_kg >= 1000');
+  const typedLine = await runsInLine();
+  const typedFoot = await footRight();
+  check(
+    "a typed step on the file's columns says where it runs",
+    typedLine === runsIn && typedFoot === 'Added to the view "All rows"',
+    `${JSON.stringify(typedLine)}; foot ${JSON.stringify(typedFoot)}`,
+  );
+  await page.keyboard.press('Escape');
+  await pasteCommand(page, JSON.stringify({ filter }));
+  const pastedLine = await runsInLine();
+  await page.keyboard.press('Enter');
+  const filtered = await viewWhere(page, "(v.filters ?? []).length === 1 && v.filters[0].column === 'mass_kg'");
+  const front = await shownView();
+  const ranLog = await logWhere(page, (entries) => entries.at(-1)?.command === 'filter mass_kg >= 1000');
+  const ranEntry = ranLog.at(-1);
+  check(
+    "the action runs in All rows, brought to the front",
+    pastedLine === runsIn && front?.name === 'All rows' && filtered?.filters?.[0]?.column === 'mass_kg' && (filtered?.pinned ?? 0) === pinnedBefore && ranEntry?.origin === 'pasted' && ranEntry.current,
+    `${JSON.stringify(pastedLine)}; shown ${front?.name ?? 'none'}, filters ${JSON.stringify(filtered?.filters ?? [])}; ${showEntry(ranEntry)}`,
+  );
+  await typeCommand(page, 'undo');
+  await page.keyboard.press('Enter');
+  const undoneFilter = await viewWhere(page, '(v.filters ?? []).length === 0');
+  // The view is published before the bar's answer closes it: the next
+  // step's bar waits for that close.
+  const undoneFocus = await focusWhere(page, 'table');
+  const afterUndoFront = await shownView();
+  check(
+    'undo takes the filter back, not the switch',
+    (undoneFilter?.filters ?? []).length === 0 && afterUndoFront?.name === 'All rows' && undoneFocus === 'table',
+    `filters ${JSON.stringify(undoneFilter?.filters ?? [])}; shown ${afterUndoFront?.name ?? 'none'}; focus on ${undoneFocus}`,
+  );
 
   // 9. Another file, from the bar's list.
   await page.keyboard.press(`${MOD}+K`);

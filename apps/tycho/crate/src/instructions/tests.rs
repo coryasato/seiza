@@ -53,6 +53,7 @@ fn fresh() -> Catalog {
         }),
         export: Default::default(),
         numbered: Default::default(),
+        grouped_from: Default::default(),
     }
 }
 

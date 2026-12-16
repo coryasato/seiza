@@ -206,6 +206,17 @@ function BarRow({ entry, typed, onComplete }: { entry: Entry; typed: string; onC
   );
 }
 
+/** The view an action runs in, where it isn't the one in front: its line
+ *  over the steps (Context 6). */
+function RunsIn({ line }: { line: string }) {
+  return (
+    <div data-runs-in className="flex items-center gap-2 px-0.5 pb-1 text-[12.5px] text-foreground">
+      <Icon name="info" className="text-accent" />
+      <span>{line}</span>
+    </div>
+  );
+}
+
 /** What Enter would do, or what the last Enter was answered. */
 function Preview({ completion, answer, onCommands }: { completion: Completion | null; answer: FrameState['answer']; onCommands: () => void }) {
   if (answer) {
@@ -222,6 +233,7 @@ function Preview({ completion, answer, onCommands }: { completion: Completion | 
     case 'command':
       return (
         <div className="flex flex-col gap-3 px-3 py-3.5">
+          {preview.runsIn && <RunsIn line={preview.runsIn.line} />}
           {preview.steps.map((step) => (
             <div key={step} className="flex items-center gap-2 text-[13.5px] text-foreground">
               <Icon name={VERB_ICONS[completion.slots[0]?.text ?? ''] ?? 'prompt'} className="text-accent" />
@@ -248,6 +260,7 @@ function Preview({ completion, answer, onCommands }: { completion: Completion | 
             </span>
           </div>
           <div className="flex flex-col gap-1.5 p-3">
+            {preview.runsIn && <RunsIn line={preview.runsIn.line} />}
             {preview.steps.map((step, i) => (
               <div key={i} className="flex h-8 items-center gap-2.5 rounded-md border border-border bg-background px-2.5">
                 <span className="text-[11px] text-foreground-subtle tabular-nums">{i + 1}</span>
@@ -294,9 +307,11 @@ function Preview({ completion, answer, onCommands }: { completion: Completion | 
 function footKeys(completion: Completion | null, text: string, answered: FrameState['answer'], views: FrameState['views']): { pairs: [string, string][]; right?: string } {
   const kind = completion?.preview.kind ?? 'empty';
   // A command that makes a view names the view it reads (Review 7), as
-  // "+"'s menu and the group editor do.
-  const shown = completion?.preview.opens ? views.find((view) => view.current) : undefined;
-  const reads = shown && `Reads the view "${shown.name}"${shown.rows ? ` · ${shown.rows}` : ''}`;
+  // "+"'s menu and the group editor do; one that runs in the view a
+  // grouping came from names that view, whatever it does there (Context 6).
+  const runsIn = completion?.preview.runsIn;
+  const shown = runsIn ? views.find((view) => view.id === runsIn.view) : completion?.preview.opens ? views.find((view) => view.current) : undefined;
+  const reads = shown && (completion?.preview.opens ? `Reads the view "${shown.name}"${shown.rows ? ` · ${shown.rows}` : ''}` : `Added to the view "${shown.name}"`);
   if (answered?.kind === 'asking') return { pairs: [['esc', 'cancel']] };
   if (answered) return { pairs: [['esc', 'close']] };
   if (text.trim() === '') return { pairs: [['↑↓', 'move'], ['↵', 'choose'], ['esc', 'close']], right: 'Or paste an action from your assistant' };

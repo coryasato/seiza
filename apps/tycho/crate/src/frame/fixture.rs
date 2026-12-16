@@ -510,6 +510,10 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
                     error: true,
                     json: Some("{\"filter\":{}}".into()),
                     opens: true,
+                    runs_in: Some(crate::command::complete::RunsIn {
+                        view: 2,
+                        line: "Runs in \"All rows\": this view is a grouping.".into(),
+                    }),
                 },
                 slots: vec![crate::command::complete::Slot {
                     text: "column".into(),

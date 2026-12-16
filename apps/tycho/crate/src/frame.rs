@@ -2331,6 +2331,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            grouped_from: Default::default(),
         };
         plan(&steps, &catalog)
             .unwrap_or_else(|why| panic!("{line}: {why:?}"))

@@ -2185,6 +2185,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            grouped_from: Default::default(),
         };
         let plan = plan(&steps, &catalog).unwrap();
         let columns = !catalog.view.same_columns(&plan.view);

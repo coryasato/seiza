@@ -1461,7 +1461,10 @@ impl Workbench {
             let Parsed::Action { steps, .. } = crate::command::parse(line) else {
                 return None;
             };
-            let Some(Opening::Group(grouping)) = plan::plan(&steps, &catalog).ok()?.opens else {
+            // The editor's view in front alone: never one a grouping came
+            // from (`plan::plan_here`).
+            let Some(Opening::Group(grouping)) = plan::plan_here(&steps, &catalog).ok()?.opens
+            else {
                 return None;
             };
             let across = grouping.across.clone()?;

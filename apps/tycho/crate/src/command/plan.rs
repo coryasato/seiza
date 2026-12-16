@@ -43,6 +43,44 @@ pub struct Catalog {
     pub export: ExportFacts,
     /// What a column written as its number names.
     pub numbered: Numbered,
+    /// In a grouped view, the file's columns and the view the grouping
+    /// came from: where an action written for the file's rows runs.
+    pub grouped_from: GroupedFrom,
+}
+
+/// What a grouped view's action may run in instead (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-15, "A reply comes back through the one path…"):
+/// the file's columns, which say a name is the file's, and the view of
+/// the file's rows the grouping came from, while it's open and its rows
+/// are there. Empty in any other view.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GroupedFrom {
+    pub columns: Vec<ColumnInfo>,
+    pub view: Option<Box<Source>>,
+}
+
+/// The view a grouping came from, as an action is checked against it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    pub id: crate::views::ViewId,
+    /// Its name, as the views list draws it.
+    pub name: String,
+    pub catalog: Catalog,
+}
+
+/// An action that runs in the view the grouping in front came from: it
+/// comes to the front first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunsIn {
+    pub view: crate::views::ViewId,
+    pub name: String,
+}
+
+impl RunsIn {
+    /// What the preview says before Enter (Context 6).
+    pub fn line(&self) -> String {
+        format!("Runs in {}: this view is a grouping.", said(&self.name))
+    }
 }
 
 /// What a column written as its number names (`docs/DECISIONS.md`,
@@ -202,6 +240,9 @@ pub struct Plan {
     /// one step, changing nothing of the view.
     pub export: Option<Exporting>,
     pub steps: Vec<Checked>,
+    /// The view it runs in, where that isn't the one in front: the one a
+    /// grouping came from, for an action written for the file's rows.
+    pub runs_in: Option<RunsIn>,
 }
 
 /// A view a step opens (`crate::views`).
@@ -266,7 +307,149 @@ impl fmt::Display for Refusal {
 /// each long word of what it says cut (`super::cut_words`).
 /// `undo` runs on its own (the workbench takes it from the log), so here
 /// it's refused in an action of several and a no-op alone.
+///
+/// In a grouped view, an action refused only because it's written for the
+/// file's rows (it names a column of the file's that the grouping hasn't,
+/// a column by its number, or it's a `group` or `duplicates`) is planned
+/// whole again against the view the grouping came from, and runs there
+/// (`Plan::runs_in`): one view an action, so one whose steps suit the
+/// grouping in part and the file in part runs in neither, and the first
+/// refusal is said, in words that say the name is the file's
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-15, "A reply comes back through
+/// the one path…"). An action of the file's alone that the source view
+/// refuses too is answered with that view's refusal, the true one (a
+/// value of the wrong type, a name of neither). A name of neither is no
+/// reason to look elsewhere: its
+/// refusal stands, naming the file's nearest names where the grouping has
+/// none near.
 pub fn plan(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
+    let refusal = match plan_here(steps, catalog) {
+        Ok(plan) => return Ok(plan),
+        Err(refusal) => refusal,
+    };
+    let Some(Of::Grouping(_)) = catalog.view.of() else {
+        return Err(refusal);
+    };
+    let Some(step) = steps.get(refusal.step.map_or(0, |(index, _)| index)) else {
+        return Err(refusal);
+    };
+    let mend = |why: String| Refusal {
+        why: super::cut_words(&why),
+        ..refusal.clone()
+    };
+    let files = match files_step(step, catalog) {
+        Files::Not => return Err(refusal),
+        Files::Near(why) => return Err(mend(why)),
+        files => files,
+    };
+    if let Some(source) = &catalog.grouped_from.view {
+        match plan_here(steps, &source.catalog) {
+            Ok(mut plan) => {
+                plan.runs_in = Some(RunsIn {
+                    view: source.id,
+                    name: source.name.clone(),
+                });
+                return Ok(plan);
+            }
+            // Refused there for a step of the grouping's: the action
+            // suits neither view, and the first refusal is said.
+            Err(theirs) if !groupings_step(steps, &theirs, catalog) => return Err(theirs),
+            Err(_) => {}
+        }
+    }
+    Err(match files {
+        Files::Name(name) => mend(format!(
+            "{} is a column of the file's rows; this view is a grouping of them.",
+            said(&name)
+        )),
+        _ => refusal,
+    })
+}
+
+/// Why a grouped view refused a step, as far as the file's rows go.
+enum Files {
+    /// For nothing of the file's.
+    Not,
+    /// It's a `group` or `duplicates`, which read the file's rows.
+    Verb,
+    /// It names a column by its number, which is the file's.
+    Number,
+    /// It names this column of the file's, which the grouping hasn't.
+    Name(String),
+    /// It names a column of neither, near only names of the file's: what
+    /// its refusal says.
+    Near(String),
+}
+
+/// Whether `step`, refused in `catalog`'s grouped view, is written for the
+/// file's rows. A `read` names the file's columns in any view, so it's
+/// never refused for them.
+fn files_step(step: &Step, catalog: &Catalog) -> Files {
+    match step {
+        Step::Group { .. } | Step::Duplicates(_) => return Files::Verb,
+        Step::Read(_) => return Files::Not,
+        _ => {}
+    }
+    let file = &catalog.grouped_from.columns;
+    let mut step = step.clone();
+    let mut neither = None;
+    for name in step.names_mut() {
+        if name.number.is_some() {
+            return Files::Number;
+        }
+        if column_of(name, &catalog.view).is_ok() {
+            continue;
+        }
+        match resolve(name, file) {
+            Ok(index) => return Files::Name(file[index].name.clone()),
+            Err(_) => {
+                neither.get_or_insert_with(|| name.text.clone());
+            }
+        }
+    }
+    // A name of neither: the grouping's near names are its refusal's
+    // already; with none, the file's.
+    let Some(name) = neither else {
+        return Files::Not;
+    };
+    if !nearest(&name, catalog.view.columns()).is_empty() {
+        return Files::Not;
+    }
+    let near = nearest(&name, file);
+    match near.len() {
+        0 => Files::Not,
+        1 => Files::Near(format!(
+            "No column {}. Did you mean {}, a column of the file's rows?",
+            said(&name),
+            near[0]
+        )),
+        _ => Files::Near(format!(
+            "No column {}. Did you mean {}, columns of the file's rows?",
+            said(&name),
+            list(near.iter().map(String::as_str), "or")
+        )),
+    }
+}
+
+/// Whether the step the source view refused, `theirs`, names a column the
+/// grouping in front has and the file hasn't: an action written for both
+/// views in part.
+fn groupings_step(steps: &[Step], theirs: &Refusal, catalog: &Catalog) -> bool {
+    let Some(step) = steps.get(theirs.step.map_or(0, |(index, _)| index)) else {
+        return false;
+    };
+    let file = &catalog.grouped_from.columns;
+    let mut step = step.clone();
+    step.names_mut().into_iter().any(|name| {
+        name.number.is_none()
+            && resolve(name, file).is_err()
+            && column_of(name, &catalog.view).is_ok()
+    })
+}
+
+/// [`plan`] against `catalog`'s view alone, never another: what an editor
+/// of the view in front reads (`super::complete::verdict`).
+pub fn plan_here(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
     let numbered = steps.iter().any(|step| {
         step.clone()
             .names_mut()
@@ -378,8 +561,8 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 if let Some(why) = catalog.waiting() {
                     return Err(refuse(why, false));
                 }
-                if view.of().is_some() {
-                    return Err(refuse(not_the_files_rows("group"), false));
+                if let Some(of) = view.of() {
+                    return Err(refuse(not_the_files_rows("group", of), false));
                 }
                 let mut resolved = Vec::with_capacity(keys.len());
                 let mut shown = Vec::with_capacity(keys.len());
@@ -667,8 +850,8 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 if let Some(why) = catalog.waiting() {
                     return Err(refuse(why, false));
                 }
-                if view.of().is_some() {
-                    return Err(refuse(not_the_files_rows("duplicates"), false));
+                if let Some(of) = view.of() {
+                    return Err(refuse(not_the_files_rows("duplicates", of), false));
                 }
                 let mut columns: Vec<String> = Vec::with_capacity(names.len());
                 for name in names {
@@ -1258,6 +1441,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
         reads,
         export,
         steps: checked,
+        runs_in: None,
     })
 }
 
@@ -1428,11 +1612,19 @@ fn read_json(named: &[(ReadChange, String)]) -> serde_json::Value {
     serde_json::json!({ "read": parts })
 }
 
-/// Why `verb` isn't taken in a view not of the file's own rows.
-fn not_the_files_rows(verb: &str) -> String {
-    format!(
-        "{verb} reads a view of the file's own rows, and this one's are a grouping's: switch to All rows, or a view of its rows."
-    )
+/// Why `verb` isn't taken in a view not of the file's own rows: a
+/// grouping's (said where the view it came from is closed, or the action
+/// suits neither view), or "Show all rows"', which are the file's rows but
+/// every group's.
+fn not_the_files_rows(verb: &str, of: &Of) -> String {
+    match of {
+        Of::Grouping(_) => format!(
+            "{verb} reads a view of the file's own rows, and this one's are a grouping's: switch to All rows, or a view of its rows."
+        ),
+        Of::AllRows { .. } => format!(
+            "{verb} isn't taken in a view of every group's rows: switch to All rows, or a view of one group's rows."
+        ),
+    }
 }
 
 /// Why `verb` is taken in a grouped view only.
@@ -1552,7 +1744,10 @@ pub fn rows_opened(line: &str, catalog: &Catalog) -> Option<(Filters, String)> {
     let super::Parsed::Action { steps, .. } = super::parse(line) else {
         return None;
     };
-    match plan(&steps, catalog).ok()?.opens? {
+    let plan = plan(&steps, catalog)
+        .ok()
+        .filter(|plan| plan.runs_in.is_none())?;
+    match plan.opens? {
         Opening::Rows { filters, keys } => Some((filters, crate::views::rows_name(&keys))),
         _ => None,
     }
@@ -1784,6 +1979,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            grouped_from: Default::default(),
         }
     }
 
@@ -2758,6 +2954,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            grouped_from: Default::default(),
         };
         let refusal = run("top launch 2", &catalog).unwrap_err();
         assert_eq!(
@@ -4041,6 +4238,234 @@ mod tests {
             run(r#"{"pin": {"column": 3}}"#, &all).unwrap().steps[0].line,
             "pin mag"
         );
+    }
+
+    /// `catalog`'s file grouped by `group`, made from `catalog`'s view,
+    /// which is open as "All rows" where `open`.
+    fn grouped_from(catalog: &Catalog, group: &str, open: bool) -> Catalog {
+        Catalog {
+            grouped_from: GroupedFrom {
+                columns: catalog.view.columns().to_vec(),
+                view: open.then(|| {
+                    Box::new(Source {
+                        id: crate::views::ALL_ROWS,
+                        name: "All rows".into(),
+                        catalog: catalog.clone(),
+                    })
+                }),
+            },
+            ..grouped(catalog, group)
+        }
+    }
+
+    /// The view an action ran in, if not the one in front.
+    fn runs_in(text: &str, catalog: &Catalog) -> Option<String> {
+        run(text, catalog)
+            .unwrap_or_else(|refusal| panic!("{text}: {refusal}"))
+            .runs_in
+            .map(|runs_in| runs_in.name)
+    }
+
+    /// An action a grouped view refuses only because it's written for the
+    /// file's rows is planned whole against the view the grouping came
+    /// from, and runs there (`docs/DECISIONS.md`, "Scope", 2026-12-15, "A
+    /// reply comes back through the one path…").
+    #[test]
+    fn an_action_for_the_files_rows_runs_in_the_view_the_grouping_came_from() {
+        let file = copied(&catalog(false));
+        let by = grouped_from(&file, "group magType", true);
+        // A column of the file's the grouping hasn't.
+        let plan = run("filter mag > 4", &by).unwrap();
+        assert_eq!(
+            plan.runs_in,
+            Some(RunsIn {
+                view: crate::views::ALL_ROWS,
+                name: "All rows".into()
+            })
+        );
+        assert_eq!(
+            plan.runs_in.as_ref().unwrap().line(),
+            r#"Runs in "All rows": this view is a grouping."#
+        );
+        assert!(plan.view.of().is_none(), "the file's rows' view");
+        assert_eq!(plan.view.filters().len(), 1);
+        assert!(plan.changed);
+        // Several steps, pasted as an assistant writes them.
+        let pasted = run(
+            r#"{"actions": [{"filter": {"column": "mag", "op": ">=", "value": 4}}, {"sort": {"column": "launch date", "direction": "desc"}}]}"#,
+            &by,
+        )
+        .unwrap();
+        assert_eq!(
+            pasted.runs_in.map(|runs_in| runs_in.name).as_deref(),
+            Some("All rows")
+        );
+        assert_eq!(pasted.steps.len(), 2);
+        // A column written as its number, the file's.
+        assert_eq!(
+            run(r#"{"sort": {"column": 3}}"#, &by).unwrap().steps[0].line,
+            "sort mag desc"
+        );
+        assert_eq!(
+            runs_in(r#"{"sort": {"column": 3}}"#, &by).as_deref(),
+            Some("All rows")
+        );
+        // `group` and `duplicates`, which read the file's rows.
+        let grouped = run("group place", &by).unwrap();
+        assert!(matches!(grouped.opens, Some(Opening::Group(_))));
+        assert_eq!(
+            grouped.runs_in.map(|runs_in| runs_in.name).as_deref(),
+            Some("All rows")
+        );
+        assert_eq!(
+            runs_in("duplicates place", &by).as_deref(),
+            Some("All rows")
+        );
+        // The grouping's own columns are its own, a key the file's too:
+        // the view in front first.
+        assert_eq!(runs_in("filter count > 3", &by), None);
+        assert_eq!(runs_in("filter magType = ml", &by), None);
+        assert_eq!(runs_in("hide count", &by), None);
+        // A view of the file's rows has nowhere else to run.
+        assert_eq!(runs_in("filter mag > 4", &file), None);
+    }
+
+    /// One view an action: steps that suit the grouping in part and the
+    /// file in part run in neither, and the first refusal is said, in
+    /// words that say a name is the file's.
+    #[test]
+    fn an_action_suiting_both_views_in_part_runs_in_neither() {
+        let by = grouped_from(&catalog(false), "group magType", true);
+        let refused = |text: &str| run(text, &by).unwrap_err().to_string();
+        assert_eq!(
+            refused(
+                r#"{"actions": [{"filter": {"column": "count", "op": ">", "value": 3}}, {"filter": {"column": "mag", "op": ">", "value": 4}}]}"#
+            ),
+            r#"Step 2 of 2, filter mag > 4: "mag" is a column of the file's rows; this view is a grouping of them. Nothing ran."#
+        );
+        // The file's step first: the grouping refuses it, and the file's
+        // view refuses the grouping's.
+        assert_eq!(
+            refused(
+                r#"{"actions": [{"filter": {"column": "mag", "op": ">", "value": 4}}, {"sort": {"column": "count", "direction": "asc"}}]}"#
+            ),
+            r#"Step 1 of 2, filter mag > 4: "mag" is a column of the file's rows; this view is a grouping of them. Nothing ran."#
+        );
+        // A step that ends in a grouping after the file's steps: it's still
+        // one view's action, the file's.
+        assert_eq!(
+            run(
+                r#"{"actions": [{"filter": {"column": "mag", "op": ">", "value": 4}}, {"group": {"keys": ["place"]}}]}"#,
+                &by
+            )
+            .unwrap()
+            .runs_in
+            .map(|runs_in| runs_in.name)
+            .as_deref(),
+            Some("All rows")
+        );
+    }
+
+    /// An action of the file's alone that the view it would run in refuses
+    /// too is answered with that view's refusal, the true one.
+    #[test]
+    fn an_action_of_the_files_alone_says_the_source_views_refusal() {
+        let by = grouped_from(&catalog(false), "group magType", true);
+        let refused = |text: &str| run(text, &by).unwrap_err().to_string();
+        assert_eq!(
+            refused("filter mag > abc"),
+            r#""abc" isn't a number, and "mag" holds numbers."#
+        );
+        assert!(
+            refused("group nosuch").starts_with(r#"No column "nosuch""#),
+            "{}",
+            refused("group nosuch")
+        );
+        // A step of the grouping's refused there: both views in part, the
+        // first refusal said, as before.
+        assert!(refused(
+            r#"{"actions": [{"filter": {"column": "mag", "op": ">", "value": 4}}, {"sort": {"column": "count", "direction": "asc"}}]}"#
+        )
+        .starts_with("Step 1 of 2"));
+    }
+
+    /// Where the view a grouping came from is closed, the refusal stands,
+    /// in words that are true.
+    #[test]
+    fn with_the_view_it_came_from_closed_the_refusal_stands() {
+        let by = grouped_from(&catalog(false), "group magType", false);
+        let refused = |text: &str| run(text, &by).unwrap_err().to_string();
+        assert_eq!(
+            refused("filter mag > 4"),
+            r#""mag" is a column of the file's rows; this view is a grouping of them."#
+        );
+        assert_eq!(
+            refused("group place"),
+            "group reads a view of the file's own rows, and this one's are a grouping's: switch to All rows, or a view of its rows."
+        );
+        // And with no file's columns given at all, as before.
+        let bare = grouped(&catalog(false), "group magType");
+        assert_eq!(
+            run("filter mag > 4", &bare).unwrap_err().to_string(),
+            r#"No column "mag". Did you mean "magType"?"#
+        );
+    }
+
+    /// A name of neither view is no reason to look in the other: the
+    /// grouping's near names are said as built, or with none, the file's.
+    #[test]
+    fn a_near_name_is_said_before_any_second_plan() {
+        let by = grouped_from(&catalog(false), "group magType", true);
+        let refused = |text: &str| run(text, &by).unwrap_err().to_string();
+        // Near the grouping's own: its refusal as built, nothing run
+        // elsewhere.
+        assert_eq!(
+            refused("filter magTyp = ml"),
+            r#"No column "magTyp". Did you mean "magType"?"#
+        );
+        // Near the file's alone: said as the file's.
+        assert_eq!(
+            refused("filter plac = x"),
+            r#"No column "plac". Did you mean "place", a column of the file's rows?"#
+        );
+        // Near neither: as built.
+        assert_eq!(
+            refused("filter zzz = x"),
+            r#"No column "zzz" in this file."#
+        );
+    }
+
+    /// "Show all rows" holds the file's columns, so an action naming them
+    /// runs there; `group` and `duplicates` are still refused, in words
+    /// that are true of it.
+    #[test]
+    fn show_all_rows_takes_the_files_columns_and_refuses_a_grouping() {
+        let file = catalog(false);
+        let by = grouped_from(&file, "group magType", true);
+        let all = Catalog {
+            view: Controller::made_of(
+                by.view.view().source,
+                file.view.columns(),
+                Of::AllRows {
+                    grouping: match by.view.of() {
+                        Some(Of::Grouping(grouping)) => grouping.clone(),
+                        _ => unreachable!(),
+                    },
+                    filters: Filters::default(),
+                },
+            ),
+            ..file.clone()
+        };
+        assert_eq!(runs_in("filter mag > 4", &all), None);
+        for verb in ["group place", "duplicates place"] {
+            assert_eq!(
+                run(verb, &all).unwrap_err().to_string(),
+                format!(
+                    "{} isn't taken in a view of every group's rows: switch to All rows, or a view of one group's rows.",
+                    verb.split(' ').next().unwrap()
+                )
+            );
+        }
     }
 
     /// `clear` with nothing to clear passes as a step among others, its

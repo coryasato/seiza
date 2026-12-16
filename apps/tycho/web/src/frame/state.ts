@@ -880,6 +880,10 @@ export interface Completion {
     /** `command`, `action`: its last step opens a view of its own, which
      *  reads the shown view. */
     opens: boolean;
+    /** `command`, `action`: the view it runs in, where that isn't the one
+     *  in front (a grouping's, for an action written for the file's rows),
+     *  and the line that says so (Context 6). */
+    runsIn: { view: number; line: string } | null;
   };
   /** The command's parts, once its verb is one the bar runs. */
   slots: { text: string; state: 'done' | 'now' | 'next' }[];
