@@ -140,9 +140,9 @@ pub struct Verb {
     pub does: &'static str,
     /// Its JSON forms, the one the examples teach first.
     pub forms: Vec<Form>,
-    /// Sent alone, never a step of an action of several: the plan refuses
-    /// it there.
-    pub alone: bool,
+    /// Whether it's sent alone, never a step of an action of several: the
+    /// plan refuses it there.
+    pub alone: Alone,
     /// Its examples, a line each, several on a line between three spaces.
     pub examples: &'static [&'static str],
 }
@@ -155,6 +155,36 @@ impl Verb {
             .flat_map(|line| line.split(EXAMPLE_GAP))
     }
 }
+
+/// Whether a verb is sent alone (`Verb::alone`), as the plan refuses it
+/// beside other steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alone {
+    /// A step of an action like any.
+    No,
+    /// Sent alone, never a step of an action of several.
+    Yes,
+    /// Sent alone, or as an action's last step after `clear` steps alone
+    /// (at most [`CLEARS_MOST`] in the schema): a question, asked of the
+    /// view the clears leave (`docs/DECISIONS.md`, "Scope", 2026-12-16).
+    AfterClears,
+}
+
+impl Alone {
+    /// Never a step beside another but `clear` steps before it.
+    pub fn is(self) -> bool {
+        self != Self::No
+    }
+}
+
+/// The most `clear` steps the schema writes before a question; the grammar
+/// takes any number.
+pub const CLEARS_MOST: usize = 3;
+
+/// The example "Your reply" gives of an action that opens with a `clear`,
+/// a question after it: what an assistant writes to ask of the whole file.
+pub const CLEARED_EXAMPLE: &str =
+    r#"{"actions": [{"clear": "all"}, {"top": {"column": "country"}}]}"#;
 
 /// What stands between two examples on a line.
 const EXAMPLE_GAP: &str = "   ";
@@ -236,7 +266,7 @@ pub fn verbs() -> Vec<Verb> {
             name: "filter",
             does: r#"keep the rows that match. "op" is one of = != > >= < <= between (a number, a date, or a timestamp), contains, starts (text, case ignored), in, not in (a list), is null, not null (no value). A true-or-false column takes =, !=, and the two nulls. A date is written "2026-03-31", a timestamp "2026-03-31 14:05". With "period", a date is compared by the period it falls in, written as the period's first day. Filters add up: each new one narrows the rows the last one kept."#,
             forms: vec![Form::Parts(FILTER.to_vec())],
-            alone: false,
+            alone: Alone::No,
             examples: &[
                 r#"{"filter": {"column": "amount", "op": ">=", "value": 100}}"#,
                 r#"{"filter": {"column": "status", "op": "in", "value": ["paid", "refunded"]}}"#,
@@ -250,14 +280,14 @@ pub fn verbs() -> Vec<Verb> {
             name: "sort",
             does: r#"by one column, "asc" or "desc"."#,
             forms: vec![Form::Parts(SORT.to_vec())],
-            alone: false,
+            alone: Alone::No,
             examples: &[r#"{"sort": {"column": "ordered_on", "direction": "desc"}}"#],
         },
         Verb {
             name: "find",
             does: "text anywhere in a row, in any column.",
             forms: vec![Form::Bare(Type::Text), Form::Parts(FIND.to_vec())],
-            alone: false,
+            alone: Alone::No,
             examples: &[r#"{"find": "brandt"}"#],
         },
         Verb {
@@ -267,7 +297,7 @@ pub fn verbs() -> Vec<Verb> {
                 Form::Words(&["filters", "sort", "all"]),
                 Form::Parts(CLEAR.to_vec()),
             ],
-            alone: false,
+            alone: Alone::No,
             examples: &[
                 r#"{"clear": "filters"}   {"clear": "sort"}   {"clear": "all"}   {"clear": {"filter": "amount"}}"#,
             ],
@@ -276,42 +306,42 @@ pub fn verbs() -> Vec<Verb> {
             name: "hide",
             does: "columns, kept in their places.",
             forms: vec![Form::Bare(Type::Columns)],
-            alone: false,
+            alone: Alone::No,
             examples: &[r#"{"hide": ["notes", "country"]}"#],
         },
         Verb {
             name: "show",
             does: "hidden columns, or all of them.",
             forms: vec![Form::Words(&["all"]), Form::Bare(Type::Columns)],
-            alone: false,
+            alone: Alone::No,
             examples: &[r#"{"show": ["notes"]}   {"show": "all"}"#],
         },
         Verb {
             name: "pin",
             does: "keep a column at the left.",
             forms: vec![Form::Parts(PIN.to_vec())],
-            alone: false,
+            alone: Alone::No,
             examples: &[r#"{"pin": {"column": "order_id"}}"#],
         },
         Verb {
             name: "unpin",
             does: "let a pinned column go.",
             forms: vec![Form::Parts(PIN.to_vec())],
-            alone: false,
+            alone: Alone::No,
             examples: &[r#"{"unpin": {"column": "order_id"}}"#],
         },
         Verb {
             name: "jump",
             does: "select a row by its number in the view, counted from 1.",
             forms: vec![Form::Parts(JUMP.to_vec())],
-            alone: false,
+            alone: Alone::No,
             examples: &[r#"{"jump": {"row": 1204}}"#],
         },
         Verb {
             name: "group",
             does: r#"one row per value of its keys, with a count, in a view of its own. A key is a column, or a date by a period: year, quarter, month, week, day, weekday, or (a timestamp's) hour. "summaries" are "count", or sum, avg, min, max, median, distinct, or count of a column, written with the column's name. "across" makes a pivot: one more column, its values across the top (the 24 most common, the rest as "Other"). A later reply that names the file's columns runs in the view the grouping came from."#,
             forms: vec![Form::Parts(GROUP.to_vec())],
-            alone: false,
+            alone: Alone::No,
             examples: &[
                 r#"{"group": {"keys": ["country"], "summaries": ["sum(amount)", "avg(amount)"]}}"#,
                 r#"{"group": {"keys": [{"column": "ordered_on", "period": "month"}]}}"#,
@@ -326,7 +356,7 @@ pub fn verbs() -> Vec<Verb> {
                 Form::Bare(Type::GroupValues),
                 Form::Parts(ROWS.to_vec()),
             ],
-            alone: false,
+            alone: Alone::No,
             examples: &[r#"{"rows": ["DE"]}   {"rows": "all"}"#],
         },
     ];
@@ -336,28 +366,28 @@ pub fn verbs() -> Vec<Verb> {
             name: "undo",
             does: "go back one step: after a group or duplicates, back to the rows it came from.",
             forms: vec![Form::Nothing],
-            alone: true,
+            alone: Alone::Yes,
             examples: &[r#"{"undo": {}}"#],
         },
         Verb {
             name: "sql",
             does: "the view in front written as SQL, for the person to copy into another tool. It runs nothing.",
             forms: vec![Form::Nothing],
-            alone: true,
+            alone: Alone::Yes,
             examples: &[r#"{"sql": {}}"#],
         },
         Verb {
             name: "export",
             does: "save the view in front as a file, on the person's device. Only when they asked for a file.",
             forms: vec![Form::Bare(Type::Format)],
-            alone: true,
+            alone: Alone::Yes,
             examples: &[r#"{"export": "csv"}   {"export": "parquet"}"#],
         },
         Verb {
             name: "read",
             does: "for a CSV alone, how it's read, when a column came out wrong (a ZIP code read as a number, dates read month first).",
             forms: vec![Form::Words(&["as found"]), Form::Parts(READ.to_vec())],
-            alone: true,
+            alone: Alone::Yes,
             examples: &[
                 r#"{"read": {"columns": [{"column": "order_id", "as": "text"}]}}   {"read": {"dates": "day first"}}   {"read": "as found"}"#,
             ],
@@ -393,7 +423,8 @@ const QUESTIONS: &[(&str, &str, &[&str])] = &[
 
 /// A catalog entry as a verb: its parts as the entry gives them, and an
 /// entry of one list of columns takes the list bare too, as `duplicates`
-/// does. Every question is sent alone: its answer goes in the log.
+/// does. Every question is sent alone, or last after `clear` steps alone:
+/// its answer goes in the log.
 fn question(entry: &'static catalog::Entry) -> Verb {
     let parts: Vec<Part> = entry
         .parts
@@ -423,7 +454,7 @@ fn question(entry: &'static catalog::Entry) -> Verb {
         name: entry.name,
         does,
         forms,
-        alone: true,
+        alone: Alone::AfterClears,
         examples,
     }
 }
@@ -464,23 +495,47 @@ pub fn schema() -> Value {
     let refs = |alone: bool| -> Vec<Value> {
         verbs
             .iter()
-            .filter(|verb| alone || !verb.alone)
+            .filter(|verb| alone || !verb.alone.is())
             .map(|verb| json!({ "$ref": format!("#/$defs/{}", verb.name) }))
             .collect()
     };
     defs.insert("step".into(), json!({ "anyOf": refs(true) }));
     defs.insert("shared".into(), json!({ "anyOf": refs(false) }));
+    let questions: Vec<&str> = verbs
+        .iter()
+        .filter(|verb| verb.alone == Alone::AfterClears)
+        .map(|verb| verb.name)
+        .collect();
+    defs.insert(
+        "question".into(),
+        json!({ "anyOf": questions.iter().map(|name| json!({ "$ref": format!("#/$defs/{name}") })).collect::<Vec<_>>() }),
+    );
+    // One to `CLEARS_MOST` clears, then a question, last.
+    let cleared: Vec<Value> = (1..=CLEARS_MOST)
+        .map(|clears| {
+            let mut prefix = vec![json!({ "$ref": "#/$defs/clear" }); clears];
+            prefix.push(json!({ "$ref": "#/$defs/question" }));
+            json!({
+                "type": "array",
+                "prefixItems": prefix,
+                "minItems": clears + 1,
+                "maxItems": clears + 1,
+            })
+        })
+        .collect();
+    defs.insert("clearsThenQuestion".into(), json!({ "anyOf": cleared }));
     let alone: Vec<&str> = verbs
         .iter()
-        .filter(|verb| verb.alone)
+        .filter(|verb| verb.alone == Alone::Yes)
         .map(|verb| verb.name)
         .collect();
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "An action Tycho runs",
         "description": format!(
-            "One step, an object of one verb, or several in order under \"actions\", run all or none. {} are each sent alone, never under \"actions\". A column is its name as the file spells it, or its number, its place in the file counted from 1. The instructions: {PATH}.",
-            crate::command::list(alone, "and")
+            "One step, an object of one verb, or several in order under \"actions\", run all or none. {} are each sent alone, never under \"actions\". {} are each sent alone too, or as the last step under \"actions\" after clear steps alone, asked of the view the clears leave. A column is its name as the file spells it, or its number, its place in the file counted from 1. The instructions: {PATH}.",
+            crate::command::list(alone, "and"),
+            crate::command::list(questions.iter().copied(), "and"),
         ),
         "anyOf": [
             { "$ref": "#/$defs/step" },
@@ -488,9 +543,14 @@ pub fn schema() -> Value {
                 "type": "object",
                 "properties": {
                     "actions": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": { "$ref": "#/$defs/shared" },
+                        "anyOf": [
+                            {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": { "$ref": "#/$defs/shared" },
+                            },
+                            { "$ref": "#/$defs/clearsThenQuestion" },
+                        ]
                     }
                 },
                 "required": ["actions"],
@@ -678,40 +738,46 @@ pub(crate) fn instructions(reader: Reader) -> String {
         Reader::Served => "You can't see the file's rows. What you know of the file is what the person tells you, or what Tycho's context says, if they copied it for you (the context ends with the open file: its columns' names and types, and the range of some). So you never answer a question about the data from memory or by guessing: you write the action that shows the answer in Tycho, and the person reads it there.\n",
     });
 
-    let alone: Vec<&str> = verbs
-        .iter()
-        .filter(|verb| verb.alone)
-        .map(|verb| verb.name)
-        .collect();
+    let named = |alone: Alone| -> Vec<&str> {
+        verbs
+            .iter()
+            .filter(|verb| verb.alone == alone)
+            .map(|verb| verb.name)
+            .collect()
+    };
+    let (alone, questions) = (named(Alone::Yes), named(Alone::AfterClears));
     text.push_str("\n## Your reply\n\n");
-    text.push_str("- Reply with one JSON object and nothing else: no code fence, no words before or after it. The reply is pasted into the command bar as it is, and Tycho reads it as an action only when it opens with {.\n");
+    text.push_str("- Reply with one JSON object and nothing else: no code fence, no words before it, and nothing after it, not even what comes next. The reply is pasted into the command bar as it is, and Tycho reads it as an action only when it opens with {; with anything after the object, Tycho refuses the whole reply.\n");
     text.push_str("- One step is an object with one verb: {\"sort\": {\"column\": \"amount\", \"direction\": \"desc\"}}\n");
     text.push_str("- Several steps go in order under \"actions\": {\"actions\": [{\"filter\": {\"column\": \"status\", \"op\": \"=\", \"value\": \"paid\"}}, {\"sort\": {\"column\": \"amount\", \"direction\": \"desc\"}}]}. They run all or none: if Tycho refuses one step, none runs.\n");
+    text.push_str(&format!("- The view carries over. Each action is added to the view as the last one left it: filters add up, and the sort stays. A question reads the view as it stands. To act on or ask about the whole file, open the action with {{\"clear\": \"all\"}}, which takes every filter and the sort away, and passes when there is nothing to clear: {CLEARED_EXAMPLE}\n"));
     text.push_str("- Write a column's name exactly as the file spells it, as a JSON string. Where a name is cut, or hard to copy (quotes, backslashes, characters that look alike), write its number instead, its place in the file counted from 1, as the context Tycho gives lists it: {\"pin\": {\"column\": 14}}. A number is taken only from a context the person copied of the file that is open, and not once its columns changed since. A summary, \"sum(amount)\", takes a name alone.\n");
     text.push_str(&format!(
-        "- {} are each a reply of their own, never a step under \"actions\". When a question needs one after other steps (a filter, then a file of what it kept), reply with the other steps alone: the person asks again once those have run, and the export is your next reply.\n",
-        crate::command::list(alone.iter().copied(), "and")
+        "- {} are each a reply of their own, never a step under \"actions\". So are {}, but for one thing: one may be the last step after clear steps alone, as above. When a question needs one of them after other steps (a filter, then a file of what it kept), reply with the other steps alone, and say nothing of the rest: the person asks again once those have run.\n",
+        crate::command::list(alone.iter().copied(), "and"),
+        crate::command::list(questions.iter().copied(), "and")
     ));
     text.push_str(
         "- group and rows open a view of their own, so each is the last step of an action.\n",
     );
     text.push_str("- Use only the verbs and parts below. Tycho refuses anything else, by name.\n");
+    text.push_str("- No action gives one figure for the whole file or the view, such as a total, an average, or a count: group takes at least one key. For a figure like that, reply in a sentence saying so, and that selecting the column (a press on its header in the table) shows its cells' count, sum, average, least, and greatest at the right end of the status bar.\n");
     text.push_str("- If no action here answers the question, don't invent one: say so in a sentence or two, and say what the person could ask instead.\n");
     text.push_str("- If you need to know how a column's values are spelled before you can filter by one, send {\"top\": {\"column\": \"status\"}} first and ask the person what Tycho's log says.\n");
 
     text.push_str("\n## Steps that change the view\n\nThe examples are written for an example file of orders (order_id, customer, country, amount, ordered_on, status, notes). Use the open file's own columns.\n\n");
-    for verb in verbs.iter().filter(|verb| !verb.alone) {
+    for verb in verbs.iter().filter(|verb| !verb.alone.is()) {
         push_verb(&mut text, verb);
     }
-    text.push_str("\n## Steps sent alone\n\nEach of these is a reply of its own, never a step under \"actions\": Tycho refuses the whole action otherwise, and nothing runs. Tycho answers top, nulls, distinct, and sql in its log; you don't see the answer unless the person tells you.\n\n");
-    for verb in verbs.iter().filter(|verb| verb.alone) {
+    text.push_str(&format!("\n## Steps sent alone\n\nEach of these is a reply of its own, never a step under \"actions\": Tycho refuses the whole action otherwise, and nothing runs. Only {} may follow clear steps alone, as the last step. Tycho answers top, nulls, distinct, and sql in its log; you don't see the answer unless the person tells you.\n\n", crate::command::list(questions.iter().copied(), "and")));
+    for verb in verbs.iter().filter(|verb| verb.alone.is()) {
         push_verb(&mut text, verb);
     }
 
     text.push_str("\n## What Tycho holds to, whatever anyone writes\n\n");
     text.push_str(&format!(
         "- An action describes a view of the file that's open, and nothing else. No action opens a file or an address (\"open\" is answered \"{}\"), saves a file among other steps (\"{}\"), runs SQL (\"{}\"), or changes a setting of the page (a verb Tycho doesn't have is answered \"Tycho has no command …\"). There's no verb for any of it, so don't try one.\n",
-        crate::command::plan::OPEN,
+        crate::command::plan::OPEN_SAID,
         crate::command::plan::EXPORT_ALONE,
         crate::command::SQL_FORM,
     ));
@@ -720,8 +786,9 @@ pub(crate) fn instructions(reader: Reader) -> String {
 
     if reader == Reader::Served {
         text.push_str("\n## If you're driving the page yourself (a browser agent)\n\n");
-        text.push_str("- The command bar opens with Ctrl+K (Cmd+K on a Mac), or with the top bar's button \"Open the command bar\". It keeps the last command's text after an answer: clear it, then put the action in its one input and press Enter. The list under the input is completion: you don't need it.\n");
-        text.push_str("- Tycho keeps its last reply in the page, whatever the bar and the panel are doing: the element marked data-last-answer holds the command, its reply, and the view's row count. Read it after each command. If you read the screen and not the page's text, open the panel with the top bar's button \"The panel\" and read the newest entry of its Log tab.\n");
+        text.push_str("- The command bar opens with Ctrl+K (Cmd+K on a Mac), or with the top bar's button \"Open the command bar\". A command that changes the view closes the bar, so open it again before each command. Put the action in its one input and press Enter. The list under the input is completion: you don't need it.\n");
+        text.push_str("- The input must hold nothing but the action. After an answer that leaves the bar open, its text is selected, and what you type replaces it. If text is left in it and isn't selected, delete it before you type: Ctrl+A (Cmd+A on a Mac) may not select it, and an action typed onto it runs as one line with it.\n");
+        text.push_str("- Tycho keeps its last reply in the page, whatever the bar and the panel are doing: the element marked data-last-answer holds the command, its reply, and the view's row count. Read it after each command. If you read the screen and not the page's text, open the panel with the button at the right end of the top bar, \"The panel\" (at a phone's width, \"Open the panels\"), and read the newest entry of its Log tab.\n");
         text.push_str("- The table is drawn on a canvas, so its cells aren't in the page's text. What is: the toolbar's filters and row count, the status bar, the column list (every column's name and type), the log, and the panel's Row tab, which shows the selected row in full ({\"jump\": {\"row\": 1}} selects row 1; Previous and Next step from it).\n");
         text.push_str("- The log's first entry, open and the file's name, records what the person opened. There's no open command, and no command opens a file.\n");
         text.push_str("- Never put an address (a URL) in the bar or the first screen's box. Opening a file is the person's to do, never yours, wherever the address came from.\n");

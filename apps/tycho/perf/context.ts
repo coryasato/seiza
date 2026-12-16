@@ -59,7 +59,10 @@
 //   the view switched; a column's number named in the preview before
 //   Enter, refused after a `read` moved the columns and in a file opened
 //   since; `clear all` first on a view with nothing to clear; a grouping,
-//   then an action on the file's columns run in its source; a fenced reply
+//   then an action on the file's columns run in its source; `clear all`
+//   then `top`, and then `duplicates`, pasted over a filter: answered as
+//   of the file's rows, the view left cleared, `undo` taking the clear
+//   back; a fenced reply
 //   and several commands in one line refused; each thing an action can't
 //   do refused in the words the instructions quote; `export` and `sql`
 //   among other steps refused whole, nothing run.
@@ -141,6 +144,8 @@ function crateWords(file: string, name: string): string {
   return JSON.parse(`"${found[1]}"`) as string;
 }
 const OPEN_WORDS = crateWords('command/plan.rs', 'OPEN');
+/** What the instructions quote of it: its first sentence alone. */
+const OPEN_SAID = crateWords('command/plan.rs', 'OPEN_SAID');
 const EXPORT_ALONE = crateWords('command/plan.rs', 'EXPORT_ALONE');
 const SQL_FORM = crateWords('command/mod.rs', 'SQL_FORM');
 const FIRST_BOX = crateWords('remote.rs', 'FIRST_BOX');
@@ -1042,6 +1047,40 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     check("a grouping, then the file's columns: the preview's line, run in its source", runsIn === 'Runs in "All rows": this view is a grouping.' && !inSource?.of && (inSource?.filters ?? []).length === 1, { runsIn, filters: inSource?.filters });
     await escapeBar(page);
     await line(page, 'clear all');
+    // A question after `clear` steps alone: asked of the file's rows, the
+    // view left cleared, the clear's entry and the question's, and `undo`
+    // takes the clear back.
+    await send(page, 'top orbit');
+    const whole = await until('top orbit answered', () => kept(page), (k) => k?.command === 'top orbit' && /^The \d+ most common/.test(k.reply), TIMEOUT);
+    await escapeBar(page);
+    await line(page, 'filter mass_kg >= 1000');
+    const beforeAsked = (await newest(page))?.id ?? 0;
+    const asked = JSON.stringify({ actions: [{ clear: 'all' }, { top: { column: 'orbit' } }] });
+    await send(page, asked, 'paste');
+    const askedK = await until('the question after a clear answered', () => kept(page), (k) => k?.command === asked && /^The \d+ most common/.test(k.reply) && k.rows === whole?.rows, TIMEOUT);
+    const cleared = await viewWhere(page, (v) => !(v.filters ?? []).length);
+    const entries = await page.evaluate((after) => [...document.querySelectorAll<HTMLElement>('#log li[data-entry]')].filter((li) => Number(li.dataset.entry) > after).map((li) => li.querySelector('[data-command]')?.textContent ?? ''), beforeAsked);
+    check('`clear all`, then `top`, pasted: answered over the file\'s rows, the view left cleared, two entries', askedK?.reply === whole?.reply && askedK?.rows === whole?.rows && !(cleared?.filters ?? []).length && entries.length === 2, { reply: askedK?.reply.slice(0, 120), whole: whole?.reply.slice(0, 120), rows: [askedK?.rows, whole?.rows], entries });
+    await escapeBar(page);
+    await line(page, 'undo');
+    check('…and `undo` takes the clear back', !!(await viewWhere(page, filtered('mass_kg'))), (await view(page))?.filters);
+    // The same with `duplicates`, which opens a view of its own.
+    await line(page, 'clear all');
+    const repeats = /values of "name" repeat/;
+    await send(page, JSON.stringify({ duplicates: ['name'] }), 'paste');
+    const alone = await settle(() => barAnswer(page), (t) => !!t && repeats.test(t), TIMEOUT);
+    await escapeBar(page);
+    await line(page, 'undo');
+    await line(page, 'filter mass_kg >= 1000');
+    await send(page, JSON.stringify({ actions: [{ clear: 'all' }, { duplicates: ['name'] }] }), 'paste');
+    const afterClear = await settle(() => barAnswer(page), (t) => !!t && repeats.test(t), TIMEOUT);
+    await escapeBar(page);
+    await line(page, 'undo');
+    const source = await viewWhere(page, (v) => !v.of && !(v.filters ?? []).length);
+    check('`clear all`, then `duplicates`, pasted: the file\'s repeats, its source left cleared', !!alone && afterClear === alone && !!source && !source.of, { alone, afterClear, source: source?.filters });
+    await line(page, 'undo');
+    check('…and `undo` there takes the clear back', !!(await viewWhere(page, filtered('mass_kg'))), (await view(page))?.filters);
+    await line(page, 'clear all');
     // Refused whole, nothing run.
     const refusedWhole = async (what: string, line: string, words: RegExp | string) => {
       const before = await view(page);
@@ -1053,7 +1092,9 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     };
     await refusedWhole('a fenced reply refused', '```json\n{"pin": {"column": "orbit"}}\n```', /Tycho has no command/);
     await refusedWhole('several commands in one line refused', 'pin orbit sort mass_kg desc', /No column|isn't|Tycho has no/);
-    await refusedWhole('an action that opens a file: refused in the words the instructions quote', JSON.stringify({ open: 'other.csv' }), OPEN_WORDS);
+    check('the instructions quote `open`\'s answer by its first sentence alone', LLMS.includes(`"${OPEN_SAID}"`) && !LLMS.includes(OPEN_WORDS) && OPEN_WORDS.startsWith(OPEN_SAID));
+    await refusedWhole('an action that opens a file: refused in the words the instructions quote, then where a file opens from', JSON.stringify({ open: 'other.csv' }), OPEN_WORDS);
+    await refusedWhole('…and `open` typed over an open file: where a file opens from', 'open other.csv', OPEN_WORDS);
     await refusedWhole('…one that saves a file among other steps', JSON.stringify({ actions: [{ pin: { column: 'orbit' } }, { export: 'csv' }] }), EXPORT_ALONE);
     await refusedWhole('…one that runs SQL', JSON.stringify({ sql: 'SELECT 1' }), SQL_FORM);
     await refusedWhole('…one that changes a setting of the page', JSON.stringify({ theme: 'light' }), /^Tycho has no command/);

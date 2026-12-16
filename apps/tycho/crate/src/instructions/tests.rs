@@ -182,6 +182,7 @@ fn every_example_parses_and_plans() {
         r#"{"actions": [{"filter": {"column": "status", "op": "=", "value": "paid"}}, {"sort": {"column": "amount", "direction": "desc"}}]}"#,
         r#"{"top": {"column": "status"}}"#,
         r#"{"jump": {"row": 1}}"#,
+        CLEARED_EXAMPLE,
     ] {
         assert!(run(action, &fresh()).is_ok(), "{action}");
         assert!(text().contains(action), "{action} isn't in the text");
@@ -200,7 +201,7 @@ fn a_verb_sent_alone_is_the_one_the_plan_refuses_beside_another() {
         // After a step that runs in every view: `group` and `rows` open a
         // view, so each is an action's last step.
         let action = format!(r#"{{"actions": [{{"jump": {{"row": 1}}}}, {example}]}}"#);
-        match (verb.alone, run(&action, catalog)) {
+        match (verb.alone.is(), run(&action, catalog)) {
             (true, Err(refusal)) => assert_eq!(refusal.step, Some((1, 2)), "{action}"),
             (true, Ok(_)) => panic!("{} is taught as sent alone, and {action} plans", verb.name),
             (false, Err(refusal)) => {
@@ -210,6 +211,26 @@ fn a_verb_sent_alone_is_the_one_the_plan_refuses_beside_another() {
                 )
             }
             (false, Ok(_)) => {}
+        }
+        // After `clear` steps alone, a question plans and nothing else sent
+        // alone does: on a view with filters and a sort, and on one with
+        // nothing to clear.
+        for clears in [
+            r#"{"clear": "all"}"#,
+            r#"{"clear": "filters"}, {"clear": "sort"}"#,
+        ] {
+            let action = format!(r#"{{"actions": [{clears}, {example}]}}"#);
+            for catalog in [catalog, &arranged()] {
+                if run(example, catalog).is_err() {
+                    continue;
+                }
+                let planned = run(&action, catalog);
+                match verb.alone {
+                    Alone::AfterClears => assert!(planned.is_ok(), "{action}: {planned:?}"),
+                    Alone::Yes => assert!(planned.is_err(), "{action} plans"),
+                    Alone::No => {}
+                }
+            }
         }
     }
 }
@@ -232,6 +253,8 @@ const KEYWORDS: &[&str] = &[
     "additionalProperties",
     "items",
     "minItems",
+    "maxItems",
+    "prefixItems",
     "minimum",
     "maximum",
     "minLength",
@@ -322,7 +345,17 @@ fn valid(schema: &Value, root: &Value, value: &Value) -> bool {
         }
     }
     if let Value::Array(items) = value {
-        if count("minItems").is_some_and(|least| items.len() < least) {
+        if count("minItems").is_some_and(|least| items.len() < least)
+            || count("maxItems").is_some_and(|most| items.len() > most)
+        {
+            return false;
+        }
+        if let Some(Value::Array(prefix)) = schema.get("prefixItems")
+            && !prefix
+                .iter()
+                .zip(items)
+                .all(|(schema, item)| valid(schema, root, item))
+        {
             return false;
         }
         if let Some(schema) = schema.get("items")
@@ -370,9 +403,9 @@ fn the_schema_uses_only_the_keywords_its_validator_reads() {
                         walk(schema, &format!("{at}/{key}/{name}"));
                     }
                 }
-                "anyOf" => {
+                "anyOf" | "prefixItems" => {
                     for (index, schema) in value.as_array().unwrap().iter().enumerate() {
-                        walk(schema, &format!("{at}/anyOf/{index}"));
+                        walk(schema, &format!("{at}/{key}/{index}"));
                     }
                 }
                 "items" => walk(value, &format!("{at}/items")),
@@ -437,6 +470,10 @@ const ALLOWED: &[&str] = &[
     r#"{"clear": {"filter": 4}}"#,
     r#"{"duplicates": [2, 5]}"#,
     r#"{"read": {"columns": [{"column": 1, "as": "text"}]}}"#,
+    // A question last, after `clear` steps alone.
+    r#"{"actions": [{"clear": "all"}, {"top": {"column": "country", "count": 3}}]}"#,
+    r#"{"actions": [{"clear": "filters"}, {"clear": "sort"}, {"duplicates": ["customer"]}]}"#,
+    r#"{"actions": [{"clear": {"filter": 4}}, {"clear": "sort"}, {"clear": "filters"}, {"nulls": {"column": 4}}]}"#,
 ];
 
 /// Actions the grammar takes and the schema, stricter, refuses: it
@@ -447,6 +484,10 @@ const STRICTER: &[&str] = &[
     r#"{"jump": {"row": "1,204"}}"#,
     r#"{"sql": null}"#,
     r#"{"filter": {"column": "amount", "op": "is null", "value": null}}"#,
+    // A question alone under "actions", and after more clears than the
+    // schema writes.
+    r#"{"actions": [{"distinct": {"column": "customer"}}]}"#,
+    r#"{"actions": [{"clear": "all"}, {"clear": "all"}, {"clear": "all"}, {"clear": "all"}, {"top": {"column": "country"}}]}"#,
 ];
 
 /// Actions the schema refuses: each is refused by the grammar, or by the
@@ -499,6 +540,12 @@ const REFUSED: &[&str] = &[
     r#"{"actions": [{"undo": {}}, {"pin": {"column": "order_id"}}]}"#,
     r#"{"actions": [{"duplicates": ["customer"]}, {"pin": {"column": "order_id"}}]}"#,
     r#"{"actions": [{"read": "as found"}, {"pin": {"column": "order_id"}}]}"#,
+    // A question after anything but `clear` steps, or not last.
+    r#"{"actions": [{"pin": {"column": "order_id"}}, {"top": {"column": "country"}}]}"#,
+    r#"{"actions": [{"clear": "all"}, {"top": {"column": "country"}}, {"pin": {"column": "order_id"}}]}"#,
+    r#"{"actions": [{"clear": "all"}, {"top": {"column": "country"}}, {"nulls": {"column": "amount"}}]}"#,
+    r#"{"actions": [{"clear": "all"}, {"undo": {}}]}"#,
+    r#"{"actions": [{"clear": "all"}, {"export": "csv"}]}"#,
     r#"{"pin": {"column": "order_id"}, "sort": {"column": "amount"}}"#,
 ];
 
@@ -576,8 +623,13 @@ fn the_text_teaches_each_verb_once_and_what_no_action_does() {
         );
     }
     // What no action does, in the refusals' own words.
+    // `open`'s answer by its first sentence alone: how a file opens is
+    // the person's, never in what an agent reads.
+    assert!(crate::command::plan::OPEN.starts_with(crate::command::plan::OPEN_SAID));
+    assert!(!text.contains(crate::command::plan::OPEN));
+    assert!(!instructions(Reader::Context).contains(crate::command::plan::OPEN));
     for words in [
-        crate::command::plan::OPEN,
+        crate::command::plan::OPEN_SAID,
         crate::command::plan::EXPORT_ALONE,
         crate::command::SQL_FORM,
     ] {

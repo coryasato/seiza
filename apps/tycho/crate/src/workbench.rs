@@ -5029,6 +5029,20 @@ impl Workbench {
                 return;
             }
         }
+        // A question after `clear` steps (the plan takes nothing else before
+        // one): the steps run and are logged as any are, then it's asked of
+        // the view they leave, an entry of its own (`docs/DECISIONS.md`,
+        // "Scope", 2026-12-16).
+        if plan.ask.is_some() && plan.steps.len() > 1 {
+            let (Some(ask), Some(step)) = (plan.ask.take(), plan.steps.pop()) else {
+                return;
+            };
+            if !self.run_steps(plan, origin, at, false, window, cx) {
+                return;
+            }
+            self.ask(ask, step.line, step.words, origin, at, cx);
+            return;
+        }
         // A step that opens a view is the action's last: the steps before
         // it change the view it's taken in, then it opens its own.
         if let Some(opening) = plan.opens.take() {

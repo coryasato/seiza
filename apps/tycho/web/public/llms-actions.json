@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "An action Tycho runs",
-  "description": "One step, an object of one verb, or several in order under \"actions\", run all or none. top, nulls, distinct, duplicates, undo, sql, export, and read are each sent alone, never under \"actions\". A column is its name as the file spells it, or its number, its place in the file counted from 1. The instructions: /llms.txt.",
+  "description": "One step, an object of one verb, or several in order under \"actions\", run all or none. undo, sql, export, and read are each sent alone, never under \"actions\". top, nulls, distinct, and duplicates are each sent alone too, or as the last step under \"actions\" after clear steps alone, asked of the view the clears leave. A column is its name as the file spells it, or its number, its place in the file counted from 1. The instructions: /llms.txt.",
   "anyOf": [
     {
       "$ref": "#/$defs/step"
@@ -10,11 +10,18 @@
       "type": "object",
       "properties": {
         "actions": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/shared"
-          }
+          "anyOf": [
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/shared"
+              }
+            },
+            {
+              "$ref": "#/$defs/clearsThenQuestion"
+            }
+          ]
         }
       },
       "required": [
@@ -921,6 +928,74 @@
         },
         {
           "$ref": "#/$defs/rows"
+        }
+      ]
+    },
+    "question": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/top"
+        },
+        {
+          "$ref": "#/$defs/nulls"
+        },
+        {
+          "$ref": "#/$defs/distinct"
+        },
+        {
+          "$ref": "#/$defs/duplicates"
+        }
+      ]
+    },
+    "clearsThenQuestion": {
+      "anyOf": [
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/clear"
+            },
+            {
+              "$ref": "#/$defs/question"
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/clear"
+            },
+            {
+              "$ref": "#/$defs/clear"
+            },
+            {
+              "$ref": "#/$defs/question"
+            }
+          ],
+          "minItems": 3,
+          "maxItems": 3
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/clear"
+            },
+            {
+              "$ref": "#/$defs/clear"
+            },
+            {
+              "$ref": "#/$defs/clear"
+            },
+            {
+              "$ref": "#/$defs/question"
+            }
+          ],
+          "minItems": 4,
+          "maxItems": 4
         }
       ]
     }

@@ -227,8 +227,8 @@ pub struct Plan {
     pub jump: Option<u64>,
     /// The last `find`'s term.
     pub find: Option<String>,
-    /// A catalog entry's question, asked on its own: the workbench reads
-    /// its answer.
+    /// A catalog entry's question, asked on its own or after `clear`
+    /// steps alone: the workbench reads its answer.
     pub ask: Option<Ask>,
     /// The view the action's last step opens: the workbench makes it once
     /// the steps before it have changed the view they're taken in.
@@ -546,6 +546,13 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
             error,
         };
         let last = index + 1 == steps.len();
+        // A question may follow `clear` steps alone, as an action's last
+        // step: what an assistant writes to ask of the whole file
+        // (`docs/DECISIONS.md`, "Scope", 2026-12-16).
+        let after_clears = last
+            && steps[..index]
+                .iter()
+                .all(|step| matches!(step, Step::Clear(_)));
         match step {
             Step::Group { .. } | Step::Rows(_) | Step::RowsAll if !last => {
                 return Err(refuse(
@@ -840,7 +847,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 });
                 opens = Some(Opening::AllRows);
             }
-            Step::Duplicates(_) if several => {
+            Step::Duplicates(_) if several && !after_clears => {
                 return Err(refuse(
                     "duplicates runs on its own, not in an action of several: its answer goes in the log.".into(),
                     true,
@@ -1251,7 +1258,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                     pins: None,
                 });
             }
-            Step::Ask { .. } if several => {
+            Step::Ask { .. } if several && !after_clears => {
                 return Err(refuse(
                     "A question runs on its own, not in an action of several: its answer goes in the log.".into(),
                     true,
@@ -1920,8 +1927,16 @@ pub const SENTENCE: Sentence = Sentence {
     context: "The context holds the column names, their types, and number and date ranges. No cell text.",
 };
 
-/// The answer to `open`: another file opens from the bar's list.
-pub const OPEN: &str = "Another file opens from the list: choose one, or the sample.";
+/// The answer to `open`, which the grammar meets only with a file open
+/// (with none, the first screen's box answers first, `remote::FIRST_BOX`):
+/// a file from the device opens from the bar's list, one from the web by
+/// its address typed alone (`docs/DECISIONS.md`, "Scope", 2026-12-16).
+/// The instructions quote its first sentence alone ([`OPEN_SAID`]): how a
+/// file opens is the person's to read, never an agent's to follow.
+pub const OPEN: &str = "No command opens a file. One from this device opens from the bar's list: empty the bar, then Choose a file. One from the web opens by its address, typed or pasted alone.";
+
+/// The first sentence of [`OPEN`], what the instructions quote of it.
+pub const OPEN_SAID: &str = "No command opens a file.";
 
 /// The answer to a verb not built yet.
 pub fn later(verb: &str, goal: &str, step: Option<usize>) -> String {
@@ -2940,6 +2955,93 @@ mod tests {
         assert!(several.why.starts_with("A question runs on its own"));
         // A CSV still loading has rows to come: no exact answer yet.
         assert!(!run("nulls mag", &catalog_loading()).unwrap_err().error);
+    }
+
+    /// A question may follow `clear` steps alone, as the action's last
+    /// step, and is asked of the view they leave; anything else before
+    /// one, or a question not last, is refused as before
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-16).
+    #[test]
+    fn a_question_may_follow_clear_steps_alone() {
+        let fresh = catalog(false);
+        let filtered = Catalog {
+            view: run("filter mag > 4", &fresh).unwrap().view,
+            ..fresh.clone()
+        };
+        let arranged = Catalog {
+            view: run("sort mag desc", &filtered).unwrap().view,
+            ..fresh.clone()
+        };
+        assert_eq!(arranged.view.filters().len(), 1);
+        assert!(arranged.view.sort().is_some());
+        let questions = [
+            r#"{"top": {"column": "magType"}}"#,
+            r#"{"nulls": {"column": "mag"}}"#,
+            r#"{"distinct": {"column": "magType"}}"#,
+            r#"{"duplicates": ["magType"]}"#,
+        ];
+        for question in questions {
+            let action = |clears: &str| format!(r#"{{"actions": [{clears}, {question}]}}"#);
+            let asks = |plan: &Plan| {
+                if question.contains("duplicates") {
+                    matches!(plan.opens, Some(Opening::Duplicates { .. })) && plan.ask.is_none()
+                } else {
+                    plan.ask.is_some() && plan.opens.is_none()
+                }
+            };
+            // `clear all`: no filter or sort left.
+            let plan = run(&action(r#"{"clear": "all"}"#), &arranged).unwrap();
+            assert!(asks(&plan), "{question}");
+            assert_eq!(plan.steps.len(), 2);
+            assert!(plan.view.filters().is_empty() && plan.view.sort().is_none());
+            assert!(plan.changed);
+            // `clear filters`: the sort stays.
+            let plan = run(&action(r#"{"clear": "filters"}"#), &arranged).unwrap();
+            assert!(asks(&plan), "{question}");
+            assert!(plan.view.filters().is_empty() && plan.view.sort().is_some());
+            // Two clears, one with nothing left to clear.
+            let plan = run(
+                &action(r#"{"clear": "filters"}, {"clear": "filters"}"#),
+                &arranged,
+            )
+            .unwrap();
+            assert!(asks(&plan), "{question}");
+            assert_eq!(plan.steps[1].words, NOTHING_TO_CLEAR);
+            // A `clear` with nothing to clear passes: the view as it was.
+            let plan = run(&action(r#"{"clear": "all"}"#), &fresh).unwrap();
+            assert!(asks(&plan), "{question}");
+            assert_eq!(plan.steps[0].words, NOTHING_TO_CLEAR);
+            assert!(!plan.changed);
+            // Refused as before, in the same words: after another step,
+            // and when not last.
+            let alone = if question.contains("duplicates") {
+                "duplicates runs on its own"
+            } else {
+                "A question runs on its own"
+            };
+            for refused in [
+                action(r#"{"filter": {"column": "mag", "op": ">", "value": 5}}"#),
+                action(r#"{"clear": "all"}, {"pin": {"column": "mag"}}"#),
+                format!(r#"{{"actions": [{question}, {{"clear": "all"}}]}}"#),
+                format!(r#"{{"actions": [{{"clear": "all"}}, {question}, {{"clear": "sort"}}]}}"#),
+                format!(
+                    r#"{{"actions": [{{"clear": "all"}}, {question}, {{"nulls": {{"column": "mag"}}}}]}}"#
+                ),
+            ] {
+                let refusal = run(&refused, &arranged).unwrap_err();
+                assert!(
+                    refusal.why.starts_with(alone)
+                        || refusal.why.starts_with("A question runs on its own"),
+                    "{refused}: {}",
+                    refusal.why
+                );
+            }
+        }
+        // `undo`, `sql`, `export`, and `read` stay alone after a `clear`.
+        for alone in [r#"{"undo": {}}"#, r#"{"sql": {}}"#, r#"{"export": "csv"}"#] {
+            let action = format!(r#"{{"actions": [{{"clear": "all"}}, {alone}]}}"#);
+            assert!(run(&action, &arranged).is_err(), "{alone}");
+        }
     }
 
     fn catalog_loading() -> Catalog {

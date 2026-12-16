@@ -2179,6 +2179,20 @@ mod tests {
         assert_eq!(preview.kind, "refused");
         assert_eq!(preview.text.as_deref(), Some(crate::remote::FIRST_BOX));
         assert!(!preview.error);
+        // `open` over an open file says where a file opens from: typed, and
+        // in JSON alone and as a step; with none, the first box's line.
+        let open = at_end("open other.csv").preview;
+        assert_eq!(
+            (open.kind, open.text.as_deref()),
+            ("open", Some(plan::OPEN))
+        );
+        assert!(plan::OPEN.contains("Choose a file") && plan::OPEN.contains("address"));
+        let json = at_end(r#"{"open": "other.csv"}"#).preview;
+        assert_eq!(json.text.as_deref(), Some(plan::OPEN));
+        let step = at_end(r#"{"actions": [{"pin": {"column": "mag"}}, {"open": "x"}]}"#).preview;
+        assert_eq!(step.text, Some(format!("Step 2 of 2: {}", plan::OPEN)));
+        let none = complete("open other.csv", 14, None).preview;
+        assert_eq!(none.text.as_deref(), Some(crate::remote::FIRST_BOX));
         // An address not yet whole is an answer while typed; one refused
         // for what it holds, a fault; a whole one, asked about on the
         // strict page and opened on the remote one.
