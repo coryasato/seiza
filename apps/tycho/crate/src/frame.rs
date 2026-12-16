@@ -826,18 +826,20 @@ pub struct FooterAskView {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AskView {
-    /// `typed` (no file open), `over` (a file open, which the reload
-    /// closes), or `link` (an address a link carried); `open`, a link's
-    /// address on the page in its remote state, which waits for one press
-    /// ("Open the file") and has no heading.
+    /// `typed` (no file open), `over` (a file open or opening, which the
+    /// reload closes), or `link` (an address a link carried); `open`, a
+    /// link's address on the page in its remote state, which waits for
+    /// one press ("Open the file") and has no heading; `replace`, an
+    /// address typed or pasted over a file still shown on the page in its
+    /// remote state (Context 7), "Open the file" or "Keep gcat.parquet".
     pub kind: &'static str,
     /// [`crate::remote::LINK_LEAD`] over a link's file; none otherwise.
     pub lead: Option<&'static str>,
-    pub title: &'static str,
+    pub title: String,
     pub detail: String,
     pub foot: String,
     pub allow: &'static str,
-    pub not_now: &'static str,
+    pub not_now: String,
     pub name: String,
     pub host: String,
     pub shown: String,
@@ -845,9 +847,42 @@ pub struct AskView {
     /// What "Open the file" opens.
     #[serde(skip)]
     pub address: crate::remote::Address,
+    /// Where the address came from, the file's opening entry's origin
+    /// once pressed (`replace`'s; a link's is `link`).
+    #[serde(skip)]
+    pub from: crate::log::Origin,
 }
 
 impl AskView {
+    /// An address typed or pasted (`from`) over `open`, a file still
+    /// shown with its `views` (none while it's still opening), on the
+    /// page in its remote state (Context 7): nothing is asked of its host
+    /// before the press, and the file stays until the address reads.
+    pub fn replace(
+        address: &crate::remote::Address,
+        open: &str,
+        views: Option<usize>,
+        from: crate::log::Origin,
+    ) -> Self {
+        let host = address.host();
+        let words = crate::remote::replace_ask(open, views, &host);
+        Self {
+            kind: "replace",
+            lead: None,
+            title: words.title,
+            detail: words.detail,
+            foot: String::new(),
+            allow: crate::remote::OPEN_FILE,
+            not_now: words.keep,
+            name: address.name(),
+            shown: address.shown(),
+            fragment: address.fragment(),
+            address: address.clone(),
+            from,
+            host,
+        }
+    }
+
     /// A link's address on the page in its remote state: nothing is asked
     /// of its host before the press.
     pub fn open_link(address: &crate::remote::Address) -> Self {
@@ -855,15 +890,16 @@ impl AskView {
         Self {
             kind: "open",
             lead: Some(crate::remote::LINK_LEAD),
-            title: "",
+            title: String::new(),
             detail: crate::remote::open_detail(&host),
             foot: crate::remote::open_foot(&host),
             allow: crate::remote::OPEN_FILE,
-            not_now: crate::remote::NOT_NOW,
+            not_now: crate::remote::NOT_NOW.into(),
             name: address.name(),
             shown: address.shown(),
             fragment: address.fragment(),
             address: address.clone(),
+            from: crate::log::Origin::Link,
             host,
         }
     }
@@ -874,19 +910,21 @@ impl AskView {
         Self {
             kind: match ask {
                 Ask::Typed => "typed",
-                Ask::OverFile(_) => "over",
+                Ask::OverFile(_) | Ask::OverOpening(_) => "over",
                 Ask::Link => "link",
             },
             lead: (ask == Ask::Link).then_some(crate::remote::LINK_LEAD),
-            title: crate::remote::ASK_TITLE,
+            title: crate::remote::ASK_TITLE.into(),
             detail: crate::remote::ask_detail(ask, &host),
             foot: crate::remote::ask_foot(&host),
             allow: crate::remote::ALLOW,
-            not_now: crate::remote::NOT_NOW,
+            not_now: crate::remote::NOT_NOW.into(),
             name: address.name(),
             shown: address.shown(),
             fragment: address.fragment(),
             address: address.clone(),
+            // The strict page's press reloads it: the open is the link's.
+            from: crate::log::Origin::Link,
             host,
         }
     }
@@ -984,6 +1022,10 @@ pub struct NoticeView {
     pub try_now: bool,
     /// A try is out: "Try now" is drawn disabled until it lands.
     pub trying: bool,
+    /// An address opened over the file shown is asked of its host first
+    /// (`crate::dataset::probe`): its × is `App.cancel_open()`, which gives
+    /// the address up and keeps the file.
+    pub probe: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

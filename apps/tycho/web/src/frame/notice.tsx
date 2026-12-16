@@ -13,11 +13,12 @@
  * "An export is being written. Stop it?" ("Stop it"; its × drops the step
  * it held: an `undo`, a dropped file), runs a remote file's step asked
  * before it fetches ("Read 318 MB"; its × stops it), or asks a remote
- * file's host that stopped answering again at once ("Try now").
+ * file's host that stopped answering again at once ("Try now"). While an
+ * address opened over the file is asked of its host, its × gives it up.
  */
 
 import { useState } from 'react';
-import { exportCalls, fetchAnswer, openEngine, tryNow } from './core.ts';
+import { cancelOpen, exportCalls, fetchAnswer, openEngine, tryNow } from './core.ts';
 import { usePressable } from './hold.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState } from './state.ts';
@@ -84,8 +85,8 @@ export function Notice({ state }: { state: FrameState }) {
         )}
         <button
           type="button"
-          aria-label="Dismiss"
-          title="Dismiss"
+          aria-label={notice.probe ? 'Stop' : 'Dismiss'}
+          title={notice.probe ? 'Stop' : 'Dismiss'}
           onClick={() => {
             // A fetch's ask just drawn in another's place: not yet.
             if (asked && !pressable) return;
@@ -93,6 +94,8 @@ export function Notice({ state }: { state: FrameState }) {
             // The export's question dismissed: the step it held is dropped.
             if (notice.fetch && asked) fetchAnswer(asked, false);
             else if (notice.button === STOP_IT) exportCalls.stopAnswer(false);
+            // An address asked of its host over the file: given up.
+            else if (notice.probe) cancelOpen();
           }}
           className="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-subtle outline-none hover:bg-surface-active hover:text-foreground focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
         >

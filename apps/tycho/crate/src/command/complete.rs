@@ -1238,9 +1238,15 @@ fn box_preview(text: &str, catalog: Option<&Catalog>) -> Option<Preview> {
             crate::remote::enter_asks(&address),
             false,
         )),
+        // Over a file still shown, Enter asks first (Context 7).
         Answer::Open(address) => Some(Preview::say(
             "url",
-            crate::remote::enter_opens(&address),
+            match catalog {
+                Some(catalog) => {
+                    crate::remote::enter_asks_over(&address, &catalog.view.source().name)
+                }
+                None => crate::remote::enter_opens(&address),
+            },
             false,
         )),
     }

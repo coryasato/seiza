@@ -51,13 +51,19 @@
 //   against the file's size; a scroll to the end; the address in the
 //   page's own with no history entry; the log's `open` entry its name
 //   alone; the tab's own reload opening at once; a second address from
-//   the bar replacing it, one remote file left registered; the sample
+//   the bar asking first (Context 7: its words, its yes primary and
+//   focused, its foot's keys, nothing asked of the host), Escape keeping
+//   x3, a 404 pressed refused in the notice with x3 kept, a host that
+//   waits said in the notice and given up by its ×, then Enter replacing
+//   it, one remote file left registered; a drop while such a host waits
+//   opening and giving the address up; the sample
 //   after it, none; a dropped file's words, and gcat's credit shown on
 //   neither it nor the remote copy; the status bar's spot empty with no
 //   file.
 // - `links`: an address after the `#` followed onto the strict page (the
 //   ask, nothing asked of the host; Enter and a click on Allow as it
-//   draws answer nothing, focus on its group) and onto the remote one (one press,
+//   draws answer nothing, focus on its group, its foot saying Tab first)
+//   and onto the remote one (one press,
 //   nothing asked before it, then open).
 // - `notnow`: the strict page, x3 dropped and an export of it written (its
 //   `COPY`'s answer held back): an address's Allow asks "Stop it?", a
@@ -75,7 +81,8 @@
 //   403, a redirect on the same host, a preflight refused (none is sent
 //   for a simple range), and `Content-Range` not exposed each open.
 // - `stall`: a host that never answers: "Waiting for <host>…" and Cancel;
-//   its end at 20 s in its words; and one replaced by another address.
+//   its end at 20 s in its words; and one replaced by another address,
+//   asked first since a file still opening is one it would replace.
 // - `stalled`: a host that answers the probe and never answers the
 //   footer's read (DuckDB's worker held in it): the open's end at its
 //   deadline, in its words, with Restart DuckDB; another address typed
@@ -907,11 +914,59 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await opened(page, 'x3.parquet');
       say("the tab's reload opens at once", asked.length > beforeReload);
       await page.waitForTimeout(800); // wait: to convert (the reopened file's first rows)
-      // A second address from the bar replaces it.
-      await command(page, address('gcat.parquet'));
+      // A second address from the bar asks first (Context 7): its words
+      // name what closes, "Open the file" is the primary button and
+      // Enter's, "Keep x3.parquet" Escape's, the foot's keys in that order;
+      // nothing is asked of its host, and Escape keeps the file.
+      const before = asked.length;
+      const askOver = async (line: string) => {
+        await command(page, line);
+        await page.waitForSelector('#remote-ask [data-ask=replace]', { timeout: 10_000 });
+        await until('the ask focused on its yes', () => page.evaluate(() => document.activeElement?.hasAttribute('data-ask-allow') ?? false), (focused) => focused, 5000);
+      };
+      await askOver(address('gcat.parquet'));
+      const over = await page.evaluate(() => {
+        const ask = document.querySelector<HTMLElement>('#remote-ask [data-ask=replace]')!;
+        return {
+          text: ask.innerText.replace(/\s+/g, ' '),
+          allow: ask.querySelector<HTMLElement>('[data-ask-allow]')!.innerText,
+          primary: ask.querySelector('[data-ask-allow]')!.className.includes('bg-accent-fill'),
+          keep: ask.querySelector<HTMLElement>('[data-ask-not-now]')!.innerText,
+          foot: (ask.querySelector<HTMLElement>('[data-ask-foot]')?.innerText ?? '').replace(/\s+/g, ' '),
+        };
+      });
+      say('a second address over the file: the ask names what closes', over.text.includes('Open this file in place of x3.parquet?') && over.text.includes('x3.parquet, its view, and its log close when it opens.'), over.text);
+      say('…"Open the file" primary and focused, "Keep x3.parquet" plain', over.allow === 'Open the file' && over.primary && over.keep === 'Keep x3.parquet', over);
+      say("…the foot's keys: ↵ open, then esc keep x3.parquet", size.width < 640 || /↵ ?open.*esc ?keep x3\.parquet/.test(over.foot), over.foot);
+      say('…nothing asked of its host', asked.length === before, { asked: asked.length - before });
+      await page.keyboard.press('Escape');
+      await until('the ask gone', () => page.$('[data-ask]'), (ask) => ask === null, 5000);
+      const kept = await workbench(page);
+      say('Escape keeps x3.parquet, nothing asked of the host', kept?.state === 'open' && kept.name === 'x3.parquet' && asked.length === before, { kept: kept?.name, asked: asked.length - before });
+      // Pressed, an address that reads nothing leaves the file open: its
+      // host is asked for the file's size and ends first, the refusal said
+      // in the notice.
+      await askOver(address('gcat.parquet', '404'));
+      await page.keyboard.press('Enter');
+      const refusal = await until('the refusal in the notice', () => text(page, '[data-notice] [data-notice-text]'), (t) => !!t?.includes('has no file at that address'), 15_000).catch(() => text(page, '[data-notice]'));
+      say('Enter on an address that reads nothing: the refusal said, x3.parquet still open', !!refusal?.includes(`${HOST} has no file at that address. x3.parquet is still open.`) && (await workbench(page))?.name === 'x3.parquet', refusal);
+      say('…one remote file held, the refused one dropped', (await heldRemote(page)) === 1, await heldRemote(page));
+      // A host that doesn't answer: said in the notice while x3.parquet
+      // stays, and its × gives it up.
+      await askOver(address('gcat.parquet', 'stall'));
+      await page.keyboard.press('Enter');
+      const probing = await until('the probe said', () => text(page, '[data-notice=plain] [data-notice-text]'), (t) => !!t?.startsWith(`Asking ${HOST} for gcat.parquet`), 10_000).catch(() => text(page, '[data-notice]'));
+      say('…a host that waits: said in the notice, x3.parquet stays open meanwhile', probing === `Asking ${HOST} for gcat.parquet: x3.parquet stays open until it answers.` && (await workbench(page))?.name === 'x3.parquet', probing);
+      await page.getByRole('button', { name: 'Stop', exact: true }).click();
+      await until('the probe given up', () => page.$('[data-notice]'), (notice) => notice === null, 5000);
+      await page.waitForTimeout(500); // wait: fixed, nothing may open in this span
+      say('…its × gives it up: x3.parquet open, one remote file held', (await workbench(page))?.name === 'x3.parquet' && (await heldRemote(page)) === 1, { name: (await workbench(page))?.name, held: await heldRemote(page) });
+      // Enter on the ask opens it in the file's place.
+      await askOver(address('gcat.parquet'));
+      await page.keyboard.press('Enter');
       await opened(page, 'gcat.parquet');
       await page.waitForTimeout(800); // wait: to convert (one remote file held)
-      say('a second address replaces the first, one remote file held', (await heldRemote(page)) === 1, await heldRemote(page));
+      say('Enter opens a second address in place of the first, one remote file held', (await heldRemote(page)) === 1, await heldRemote(page));
       say('…still no history entry', (await page.evaluate(() => history.length)) === length);
       const credit = await page.evaluate(() => document.body.innerText.includes('planet4589'));
       say("gcat from a URL: no credit shown", !credit);
@@ -922,12 +977,19 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
         await go(page, BENCH);
         await hydrated(page);
       }
-      // A dropped file in the remote state, and its credit.
+      // A dropped file in the remote state, and its credit: dropped while
+      // an address over the file is asked of a host that waits, the drop
+      // is the newer choice and the address gives way.
       await locked(page);
+      if ((await workbench(page))?.state === 'open') {
+        await askOver(address('gcat.parquet', 'stall'));
+        await page.keyboard.press('Enter');
+        await until('the probe said', () => text(page, '[data-notice=plain] [data-notice-text]'), (t) => !!t?.startsWith(`Asking ${HOST}`), 10_000);
+      }
       await dropFile(page, FILES['gcat.parquet']!);
       await wbUntil(page, 'the dropped file open', (w) => w.state === 'open' && (w.name === 'gcat.parquet') && w.rows !== null);
       await page.waitForTimeout(1200); // wait: to convert (no remote file held, the status bar's words)
-      say('a dropped file: no remote file held', (await heldRemote(page)) === 0, await heldRemote(page));
+      say('a dropped file: no remote file held, an address asked of its host given up', (await heldRemote(page)) === 0 && !(await text(page, '[data-notice]'))?.startsWith('Asking'), await heldRemote(page));
       if (size.width >= 640) say('a dropped file in the remote state: "Stays in this tab"', (await whereFrom(page)) === 'Stays in this tab', await whereFrom(page));
       say("a dropped file's metadata credit: shown none", !(await page.evaluate(() => document.body.innerText.includes('planet4589'))));
       say('the address off the page\'s own', await page.evaluate(() => location.hash === ''));
@@ -955,6 +1017,9 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await page.waitForTimeout(500); // wait: fixed, nothing may answer the ask in this span
       say('…and Enter there answers nothing', !(await page.evaluate(() => document.documentElement.hasAttribute('data-remote'))) && !!(await page.$('[data-ask=link]')));
       say('a link onto the strict page: the ask', (await text(page, '[data-ask=link]'))?.includes('x3.parquet') ?? false, await text(page, '[data-ask=link]'));
+      // Its keys start on its group, so its foot says Tab first.
+      const foot = ((await text(page, '[data-ask=link] [data-ask-foot]')) ?? '').replace(/\s+/g, ' ');
+      say("…its foot: tab, then ↵ allow, then esc not now", /tab ?then ?↵ ?allow.*esc ?not now/.test(foot), foot);
       say('…nothing asked of the host', asked.length === 0);
       await turnOn(page);
       await locked(page);
@@ -1113,9 +1178,15 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       say('…nothing registered', (await heldRemote(page)) === 0);
       await typeFirst(page, address('gcat.parquet', 'stall'));
       await page.waitForTimeout(1500); // wait: to convert (the stalled open under way)
+      // A file still opening is one the open would replace: asked first.
       await typeFirst(page, address('gcat.parquet'));
+      await page.waitForSelector('[data-ask=replace]', { timeout: 10_000 });
+      const over = (await text(page, '[data-ask=replace]')) ?? '';
+      say('another address over a file still opening: asked first', over.includes('Open this file in place of gcat.parquet?') && over.includes('gcat.parquet stops opening when this one opens.'), over);
+      await until('the ask focused on its yes', () => page.evaluate(() => document.activeElement?.hasAttribute('data-ask-allow') ?? false), (focused) => focused, 5000);
+      await page.keyboard.press('Enter');
       await opened(page, 'gcat.parquet', 30_000);
-      say('one replaced by another address: it opens, one remote file held', (await heldRemote(page)) === 1, await heldRemote(page));
+      say('…Enter: it replaces the stalled one, one remote file held', (await heldRemote(page)) === 1, await heldRemote(page));
     },
   },
 

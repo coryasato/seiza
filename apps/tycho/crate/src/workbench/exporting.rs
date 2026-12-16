@@ -171,6 +171,7 @@ pub(super) enum Held {
         address: crate::remote::Address,
         from: Origin,
         at: f64,
+        through: super::Through,
     },
     /// A correction of how the CSV is read (`read`, `undo` of one, "Read
     /// the whole file"), which stops every task (`docs/DECISIONS.md`,
@@ -1654,9 +1655,14 @@ impl Workbench {
                     self.stop_exports_of(None, cx);
                     self.file_chosen(file, at, more, from, window, cx);
                 }
-                Held::OpenUrl { address, from, at } => {
+                Held::OpenUrl {
+                    address,
+                    from,
+                    at,
+                    through,
+                } => {
                     self.stop_exports_of(None, cx);
-                    self.open_address(address, from, at, false, window, cx);
+                    self.open_address(address, from, at, through, window, cx);
                 }
                 Held::Read { mut asked } => {
                     asked.replaced = asked.replaced.or(carried);

@@ -650,6 +650,10 @@ fn the_ask_in_its_words() {
         ask_detail(Ask::OverFile("gcat.parquet"), host),
         "The page reloads to allow it. Until you turn it off, the page can read from any site you open a file from. huggingface.co will see your network address and which parts of the file are read. gcat.parquet and its views close with the reload: open it again after."
     );
+    assert!(
+        ask_detail(Ask::OverOpening("the sample"), host)
+            .ends_with(" the sample stops opening with the reload: open it again after.")
+    );
     assert!(ask_detail(Ask::Link, host).starts_with(
         "Tycho connects to nothing but itself until you allow it, and the page reloads when you do."
     ));
@@ -983,7 +987,10 @@ fn a_links_one_press_and_what_a_screen_reader_hears() {
     // On the page in its remote state a link's file waits for one press,
     // with no heading, and its foot says so.
     let ask = crate::frame::AskView::open_link(&address);
-    assert_eq!((ask.kind, ask.title, ask.allow), ("open", "", OPEN_FILE));
+    assert_eq!(
+        (ask.kind, ask.title.as_str(), ask.allow),
+        ("open", "", OPEN_FILE)
+    );
     assert_eq!(ask.lead, Some(LINK_LEAD));
     assert_eq!(
         ask.foot,
@@ -1141,4 +1148,75 @@ fn a_stalled_footer_says_restart() {
     );
     assert!(Refused::Stalled.restarts());
     assert!(!Refused::Host(seiza_duckdb::Refusal::TimedOut).restarts());
+}
+
+/// An address typed over a file still shown, on the page in its remote
+/// state (Context 7): the ask names what closes, "Open the file" its yes
+/// and "Keep gcat.parquet" its no; the probe's line and a refusal's keep
+/// the file named.
+#[test]
+fn the_ask_over_a_file_and_its_probe() {
+    let address = Address::parse("https://example.com/data/a.parquet?token=x").unwrap();
+    let ask = crate::frame::AskView::replace(
+        &address,
+        "gcat.parquet",
+        Some(5),
+        crate::log::Origin::Pasted,
+    );
+    assert_eq!(ask.kind, "replace");
+    assert_eq!(ask.title, "Open this file in place of gcat.parquet?");
+    assert_eq!(
+        ask.detail,
+        "gcat.parquet, its 5 views, and its log close when it opens. example.com will see your network address and which parts of the file are read."
+    );
+    assert_eq!(
+        (ask.allow, ask.not_now.as_str()),
+        (OPEN_FILE, "Keep gcat.parquet")
+    );
+    // No lead, no lock line: the address is under the heading, and the
+    // foot holds the keys alone.
+    assert_eq!((ask.lead, ask.foot.as_str()), (None, ""));
+    assert_eq!(ask.shown, "https://example.com/data/a.parquet");
+    assert_eq!(ask.address, address);
+    assert_eq!(ask.from, crate::log::Origin::Pasted);
+    // One view, and a file still opening.
+    assert!(
+        replace_ask("gcat.parquet", Some(1), "h")
+            .detail
+            .starts_with("gcat.parquet, its view, and its log close when it opens.")
+    );
+    assert!(
+        replace_ask("the sample", None, "h")
+            .detail
+            .starts_with("the sample stops opening when this one opens.")
+    );
+    // A long name is cut in its button, never in the heading.
+    let long = "x".repeat(70);
+    let words = replace_ask(&long, Some(1), "h");
+    assert_eq!(words.keep, format!("Keep {}…", "x".repeat(39)));
+    assert!(words.title.contains(&long));
+    // The bar's line as it's typed over a file.
+    assert_eq!(
+        enter_asks_over(&address, "gcat.parquet"),
+        "Enter asks before a.parquet from example.com opens in place of gcat.parquet."
+    );
+    // While its host is asked, and where it reads nothing.
+    assert_eq!(
+        probing("a.parquet", "example.com", "gcat.parquet"),
+        "Asking example.com for a.parquet: gcat.parquet stays open until it answers."
+    );
+    let refused = refusal(
+        Refused::Host(seiza_duckdb::Refusal::Status(404)),
+        "example.com",
+        "a.parquet",
+        false,
+    );
+    assert_eq!(
+        kept_open(&refused.title, &refused.detail, "gcat.parquet"),
+        "example.com has no file at that address. gcat.parquet is still open. It answered 404. Check the address, then paste it again."
+    );
+    assert_eq!(
+        kept_open("a.parquet is too large.", "", "gcat.parquet"),
+        "a.parquet is too large. gcat.parquet is still open."
+    );
 }

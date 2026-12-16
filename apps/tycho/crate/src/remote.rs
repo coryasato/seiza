@@ -942,6 +942,75 @@ pub fn enter_asks(address: &Address) -> String {
     )
 }
 
+/// What Enter does with an address on the page in its remote state, as
+/// it's typed over a file still shown, `open`: the ask (Context 7) is
+/// drawn at Enter.
+pub fn enter_asks_over(address: &Address, open: &str) -> String {
+    format!(
+        "Enter asks before {} from {} opens in place of {open}.",
+        address.name(),
+        address.host()
+    )
+}
+
+/// The ask over a file still shown, on the page in its remote state
+/// (Context 7): an address typed or pasted while `open` is open (with its
+/// views' count) or still opening (`None`).
+pub struct ReplaceAsk {
+    pub title: String,
+    pub detail: String,
+    /// The plain button's, and Escape's: "Keep gcat.parquet".
+    pub keep: String,
+}
+
+/// [`ReplaceAsk`]'s words for a file from `host`.
+pub fn replace_ask(open: &str, views: Option<usize>, host: &str) -> ReplaceAsk {
+    let closes = match views {
+        Some(1) => format!("{open}, its view, and its log close when it opens."),
+        Some(views) => format!("{open}, its {views} views, and its log close when it opens."),
+        None => format!("{open} stops opening when this one opens."),
+    };
+    ReplaceAsk {
+        title: format!("Open this file in place of {open}?"),
+        detail: format!(
+            "{closes} {host} will see your network address and which parts of the file are read."
+        ),
+        keep: format!("Keep {}", cut_name(open, KEEP_NAME_MOST)),
+    }
+}
+
+/// The most characters of a file's name its Keep button holds.
+const KEEP_NAME_MOST: usize = 40;
+
+/// `name` cut to `most` characters, "…" its last.
+fn cut_name(name: &str, most: usize) -> String {
+    if name.chars().count() <= most {
+        return name.into();
+    }
+    let kept: String = name.chars().take(most - 1).collect();
+    format!("{kept}…")
+}
+
+/// The notice while an address opened over a file still shown is asked
+/// of its host first (`crate::dataset::probe`): the file stays until the
+/// address reads.
+pub fn probing(name: &str, host: &str, open: &str) -> String {
+    format!("Asking {host} for {name}: {open} stays open until it answers.")
+}
+
+/// The same address refused at its probe, `title` and `detail` its
+/// refusal's (`refusal`): one line for the notice, the file kept named
+/// before the way on, so a cut line still says it.
+pub fn kept_open(title: &str, detail: &str, open: &str) -> String {
+    let title = title.trim_end_matches('.');
+    let mut line = format!("{title}. {open} is still open.");
+    if !detail.is_empty() {
+        line.push(' ');
+        line.push_str(detail);
+    }
+    line
+}
+
 /// A link whose address, after the page's `#`, doesn't read as one.
 pub const LINK_UNREAD: &str =
     "That link's address isn't one Tycho opens. Paste the file's address, starting https://.";
@@ -987,6 +1056,9 @@ pub enum Ask<'a> {
     Typed,
     /// The same with a file open, named: it closes with the reload (URL 4).
     OverFile(&'a str),
+    /// The same with a file still opening, named: it stops with the
+    /// reload.
+    OverOpening(&'a str),
     /// An address a link carried, on the strict page (URL 6).
     Link,
 }
@@ -997,12 +1069,15 @@ pub fn ask_detail(ask: Ask, host: &str) -> String {
         Ask::Typed => format!(
             "Tycho connects to nothing but itself until you allow it. Opening this file means reading from {host}, and the page reloads to allow that."
         ),
-        Ask::OverFile(_) => "The page reloads to allow it.".into(),
+        Ask::OverFile(_) | Ask::OverOpening(_) => "The page reloads to allow it.".into(),
         Ask::Link => "Tycho connects to nothing but itself until you allow it, and the page reloads when you do.".into(),
     };
     let closes = match ask {
         Ask::OverFile(name) => {
             format!(" {name} and its views close with the reload: open it again after.")
+        }
+        Ask::OverOpening(name) => {
+            format!(" {name} stops opening with the reload: open it again after.")
         }
         _ => String::new(),
     };

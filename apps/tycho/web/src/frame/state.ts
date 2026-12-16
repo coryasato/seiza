@@ -71,7 +71,10 @@ export interface AskRef {
  *  (`crate/src/frame.rs`, `AskView`; URL 1, 4, 6, and 14), or a link's
  *  one press on the page in its remote state (`open`, no heading). */
 export interface AskState {
-  kind: 'typed' | 'over' | 'link' | 'open';
+  /** `replace`: an address typed over a file still shown on the page in
+   *  its remote state (Context 7), "Open the file" or "Keep gcat.parquet",
+   *  its address under its heading and its foot drawn in either place. */
+  kind: 'typed' | 'over' | 'link' | 'open' | 'replace';
   lead: string | null;
   title: string;
   detail: string;
@@ -612,6 +615,9 @@ export interface FrameState {
     tryNow: boolean;
     /** A try is out: "Try now" is disabled until it lands. */
     trying: boolean;
+    /** An address opened over the file shown is asked of its host first:
+     *  its × is `App.cancel_open()`, the file kept. */
+    probe: boolean;
   } | null;
   /** The perf panel is open (on the canvas, under the first screen). */
   panel: boolean;

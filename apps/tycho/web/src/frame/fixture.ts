@@ -124,7 +124,8 @@ export const frame = {
       "bytes": 318000000
     },
     "tryNow": true,
-    "trying": true
+    "trying": true,
+    "probe": true
   },
   "panel": true,
   "log": {

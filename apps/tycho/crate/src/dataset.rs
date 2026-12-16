@@ -128,27 +128,107 @@ pub async fn open(
     sent: impl Fn(seiza_duckdb::RequestId),
     gate: impl AsyncFnOnce(u64, u64) -> Option<crate::consent::Read>,
 ) -> Result<Opened, Unopened> {
+    open_from(
+        engine,
+        name,
+        display_name,
+        Registering::Source(source),
+        sent,
+        gate,
+    )
+    .await
+}
+
+/// A file registered and its two ends read, before DuckDB is asked
+/// anything of it ([`probe`]): what [`open_from`] goes on from.
+#[cfg(target_family = "wasm")]
+pub struct Probed {
+    info: seiza_duckdb::FileInfo,
+    /// A URL's size, facts, and the footer's length its tail claims.
+    remote: Option<(u64, seiza_duckdb::RemoteFacts, u64)>,
+}
+
+/// What [`open_from`] registers, or what was registered already.
+#[cfg(target_family = "wasm")]
+pub enum Registering {
+    Source(seiza_duckdb::FileSource),
+    Probed(Probed),
+}
+
+/// Registers a URL's `source` under `name` and reads what its host
+/// answered of the file's size and two ends, asking DuckDB nothing: an
+/// address that reads nothing (refused, not Parquet, past the limit, no
+/// answer in the probe's wait) is refused here, its name dropped. An open
+/// over a file still shown asks this first (`Workbench::open_address`), so
+/// the file stays where the address reads nothing.
+#[cfg(target_family = "wasm")]
+pub async fn probe(
+    engine: &seiza_duckdb::Engine,
+    name: &str,
+    display_name: &str,
+    source: seiza_duckdb::FileSource,
+) -> Result<Probed, Unopened> {
+    let probed = checked(engine.register_file(name, source).await, display_name);
+    if probed.is_err() {
+        // As an open's own failure: no name is left behind.
+        let _ = engine.drop_file(name).await;
+    }
+    probed
+}
+
+/// What a registration answered, read: a URL's two ends and its size
+/// checked before DuckDB is asked anything.
+#[cfg(target_family = "wasm")]
+fn checked(
+    info: Result<seiza_duckdb::FileInfo, seiza_duckdb::EngineError>,
+    display_name: &str,
+) -> Result<Probed, Unopened> {
+    let info = info.map_err(Unopened::Engine)?;
+    let remote = match &info.remote {
+        Some(facts) => {
+            let size = info.size.unwrap_or(0);
+            let footer = crate::remote::told(display_name, size, &facts.head, &facts.tail)
+                .map_err(Unopened::Told)?;
+            if let Some(words) = crate::limits::too_large(display_name, size, false) {
+                return Err(Unopened::TooLarge(words));
+            }
+            Some((size, facts.clone(), footer))
+        }
+        None => None,
+    };
+    Ok(Probed { info, remote })
+}
+
+/// [`open`], from a source or from a file [`probe`] registered already.
+#[cfg(target_family = "wasm")]
+pub async fn open_from(
+    engine: &seiza_duckdb::Engine,
+    name: &str,
+    display_name: &str,
+    registering: Registering,
+    sent: impl Fn(seiza_duckdb::RequestId),
+    gate: impl AsyncFnOnce(u64, u64) -> Option<crate::consent::Read>,
+) -> Result<Opened, Unopened> {
     use seiza_duckdb::FileSource;
 
-    let url = matches!(source, FileSource::Url(_) | FileSource::Remote(_));
+    let url = match &registering {
+        Registering::Source(source) => {
+            matches!(source, FileSource::Url(_) | FileSource::Remote(_))
+        }
+        Registering::Probed(probed) => probed.info.remote.is_some(),
+    };
     // Independent: the extension's download overlaps the registration.
     let parquet = engine.load_parquet();
-    let info = engine.register_file(name, source);
-    let (info, parquet) = (info.await, parquet.await);
+    let probed = match registering {
+        Registering::Source(source) => {
+            let info = engine.register_file(name, source);
+            checked(info.await, display_name)
+        }
+        Registering::Probed(probed) => Ok(probed),
+    };
+    let parquet = parquet.await;
     let opened = async {
-        let info = info.map_err(Unopened::Engine)?;
-        let remote = match &info.remote {
-            Some(facts) => {
-                let size = info.size.unwrap_or(0);
-                let footer = crate::remote::told(display_name, size, &facts.head, &facts.tail)
-                    .map_err(Unopened::Told)?;
-                if let Some(words) = crate::limits::too_large(display_name, size, false) {
-                    return Err(Unopened::TooLarge(words));
-                }
-                Some((size, facts.clone(), footer))
-            }
-            None => None,
-        };
+        let Probed { info, remote } = probed?;
         parquet.map_err(Unopened::Engine)?;
         // Nothing has read the footer yet: the probe read the file's ends.
         let _granted = match &remote {

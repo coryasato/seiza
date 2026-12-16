@@ -465,8 +465,12 @@ export function setFirstAsk(ask: number | null): void {
 /** The first box's text came from a paste, not keys (before React). */
 let firstPasted = false;
 
-/** "Open the file": a link's address, on the page in its remote state. */
+/** "Open the file": a link's address on the page in its remote state, or
+ *  an address typed over a file still shown. */
 export const openLinked = (): void => call((app) => app.ask_open());
+/** The notice's × while an address opened over the file shown is asked of
+ *  its host: the address given up, the file kept. */
+export const cancelOpen = (): void => call((app) => app.cancel_open());
 
 /** The page's address after its `#` and the tab's note, and the one
  *  pending allow (`address.ts`), over the page's own `location`, `history`,

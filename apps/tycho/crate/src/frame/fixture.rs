@@ -216,6 +216,7 @@ fn frame() -> FrameView {
             asked: Some(ask_ref()),
             try_now: true,
             trying: true,
+            probe: true,
         }),
         panel: true,
         log: crate::log::LogView {

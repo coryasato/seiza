@@ -1760,3 +1760,11 @@ Results: no results note (Tycho records no measurements); the evidence is the te
 - **Vite's static servers send `text/plain` with no charset, Cloudflare's with UTF-8.** A text of the crate's with one "…" would read garbled from the local servers alone; the check asks for the charset, and the plugin gives it.
 
 Results: no results note (Tycho records no measurements); the evidence is `perf/command.ts`' step 8f, `perf/smoke.ts`' instructions' part, `worker/scripts/check.ts`' `checkInstructions`, and `web/scripts/page-rules.ts`' one path.
+
+## M34, part I: an address typed over an open file (2026-12-15)
+
+- **A spec's clause can carry a cost no decision priced.** "An address that then reads nothing leaves the file open" sat in I1 as a check, but the decision behind it only said the file was lost before anything was read; keeping the file through a failure meant reordering the open. Asked at the build, the owner's own question ("is there a preflight?") found the cheap way: the engine's probe already reads a file's size and ends before DuckDB does, so it runs before the close rather than after, with no new bridge call.
+- **A guard's foot has to describe the guard.** A link's ask kept its keys off its yes so a held Enter answered nothing, yet its foot still drew "↵ allow". Read against the owner's rule (Enter, the primary, and the foot's first key are one action), the guard was right and the words weren't.
+- **"A file open" meant `Load::Open`, which a file still opening isn't.** The strict page's ask over a file named only an open one; a file opening (the sample downloading, a remote open waiting on its footer's ask) was given up by the reload with the plainer ask's words. The workbench's own question, "what would this open replace?", is the one the ask needs.
+
+Results: no results note (Tycho records no measurements); the evidence is `remote/tests.rs`' `the_ask_over_a_file_and_its_probe` and `perf/remote.ts`' `open`, `stall`, and `links`.

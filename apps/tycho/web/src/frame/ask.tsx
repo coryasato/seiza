@@ -7,7 +7,13 @@
  * one. "Allow, and open the file" posts the switch's form (`core.ts`'s
  * `allowRemote`), the address after the `#`; "Not now", or Escape, lets
  * it go. A labeled group focus moves into, its first button the press.
- * The footer's ask (URL 20) takes the same place while an open waits on it.
+ * On the page in its remote state an address typed over a file still
+ * shown asks the same way (Context 7): "Open the file", Enter's, or "Keep
+ * gcat.parquet", Escape's, its foot drawn in either place. Enter, the
+ * primary button, and the foot's first key are one action in every ask
+ * (`docs/DECISIONS.md`, "Scope", 2026-12-15); a link's takes Tab first,
+ * and its foot says so. The footer's ask (URL 20) takes the same place
+ * while an open waits on it.
  */
 
 import { type KeyboardEvent, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
@@ -31,8 +37,12 @@ export function Address({ shown, host, size = 12 }: { shown: string; host: strin
   );
 }
 
+/** "Keep gcat.parquet" as the foot's key says it. */
+const lowerFirst = (words: string): string => words.charAt(0).toLowerCase() + words.slice(1);
+
 /** `foot`: the keys and what nothing is asked of until the press (the
- *  first screen's box, wide). `back`: where focus goes on "Not now". */
+ *  first screen's box, wide; the ask over a file draws it in either
+ *  place). `back`: where focus goes on "Not now". */
 /** ms a link's ask takes no press as it draws, as a browser's own
  *  permission prompt holds its buttons: a key held or a click from the
  *  page the link was on never answers it. */
@@ -57,8 +67,10 @@ export function AskPanel({ ask, foot, back }: { ask: AskState; foot: boolean; ba
   const givenUp = useSyncExternalStore(subscribeAddress, getAllowGivenUp, () => null);
   // Allow reloads the page: an export being written is asked about first,
   // where it was pressed, as a row of the bar asks (`stop-ask.ts`). A
-  // link's one press on the remote page opens in place, and the app asks.
-  const writing = useWritingViews().length > 0 && ask.kind !== 'open';
+  // link's one press on the remote page, and the ask over a file there,
+  // open in place, and the app asks.
+  const opens = ask.kind === 'open' || ask.kind === 'replace';
+  const writing = useWritingViews().length > 0 && !opens;
   const [stopAsked, setStopAsked] = useState(false);
   const asking = writing && stopAsked;
   // A pending allow given up: the question is asked again on the next press.
@@ -84,7 +96,7 @@ export function AskPanel({ ask, foot, back }: { ask: AskState; foot: boolean; ba
   // given up.
   const press = () => {
     if (!pressable || allowing) return;
-    if (ask.kind === 'open') openLinked();
+    if (opens) openLinked();
     else if (writing && !stopAsked) setStopAsked(true);
     else if (writing || exportHoldsThePage()) stopExportsAndAllow(ask.fragment);
     else allowRemote(ask.fragment);
@@ -102,10 +114,11 @@ export function AskPanel({ ask, foot, back }: { ask: AskState; foot: boolean; ba
           </div>
         )}
         {ask.title && (
-          <span id={title} className="text-sm font-medium text-foreground">
+          <span id={title} className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">
             {ask.title}
           </span>
         )}
+        {ask.kind === 'replace' && <Address shown={ask.shown} host={ask.host} />}
         <span className="text-[13px] leading-[18px] text-pretty text-foreground-muted">{ask.detail}</span>
         {givenUp && !asking && (
           <span data-ask-given-up="" role="alert" className="flex items-start gap-2 pt-1 text-[12.5px] leading-[18px] text-foreground">
@@ -144,21 +157,30 @@ export function AskPanel({ ask, foot, back }: { ask: AskState; foot: boolean; ba
           </button>
         </div>
       </div>
-      {foot && (
-        <div className="flex items-center justify-between gap-3 border-t border-border px-3.5 py-2 text-[11.5px] text-foreground-subtle max-sm:hidden">
-          <span className="flex items-center gap-3">
-            <span className="flex items-center gap-[5px]">
+      {(foot || ask.kind === 'replace') && (
+        <div data-ask-foot="" className="flex items-center justify-between gap-3 border-t border-border px-3.5 py-2 text-[11.5px] text-foreground-subtle max-sm:hidden">
+          <span className="flex min-w-0 items-center gap-3">
+            {/* A link's yes takes Tab first: its keys start on the group. */}
+            <span className="flex shrink-0 items-center gap-[5px]">
+              {linked && (
+                <>
+                  <kbd className="kbd">tab</kbd>then
+                </>
+              )}
               <kbd className="kbd">↵</kbd>
-              {ask.kind === 'open' ? 'open' : 'allow'}
+              {opens ? 'open' : 'allow'}
             </span>
-            <span className="flex items-center gap-[5px]">
-              <kbd className="kbd">esc</kbd>not now
+            <span className="flex min-w-0 items-center gap-[5px]">
+              <kbd className="kbd">esc</kbd>
+              <span className="min-w-0 truncate">{lowerFirst(ask.notNow)}</span>
             </span>
           </span>
-          <span className="flex min-w-0 items-center gap-[5px]">
-            <Icon name="lock" size={12} className="shrink-0" />
-            <span className="min-w-0 truncate">{ask.foot}</span>
-          </span>
+          {ask.foot && (
+            <span className="flex min-w-0 items-center gap-[5px]">
+              <Icon name="lock" size={12} className="shrink-0" />
+              <span className="min-w-0 truncate">{ask.foot}</span>
+            </span>
+          )}
         </div>
       )}
     </div>
