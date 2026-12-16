@@ -378,6 +378,13 @@ enum Held {
 
 #[cfg(target_family = "wasm")]
 impl Held {
+    /// Whether it opens a kept handle (`Open::is_again`).
+    fn is_again(&self) -> bool {
+        match self {
+            Self::Parquet { open, .. } | Self::Csv { open, .. } => open.is_again(),
+        }
+    }
+
     fn name(&self) -> SharedString {
         match self {
             Self::Parquet { name, .. } | Self::Csv { name, .. } => name.clone(),
@@ -1745,6 +1752,23 @@ impl Workbench {
         true
     }
 
+    /// Replaces what's open for an open. One of a kept handle (`again`:
+    /// the file that was open, opened again after a stop, "Open it as it
+    /// is now", or read anew by a correction) keeps a context copied of it
+    /// noted, so a column's number is refused as moved where its columns
+    /// changed (`plan::Numbered`), never as uncopied; a file chosen lets
+    /// it go.
+    #[cfg(target_family = "wasm")]
+    fn replace_for(&mut self, again: bool, cx: &mut Context<Self>) {
+        let noted = if again {
+            self.context_columns.take()
+        } else {
+            None
+        };
+        self.replace_current(cx);
+        self.context_columns = noted;
+    }
+
     /// Holds `held` until the engine is ready, in place of what was open
     /// or opening: the file shows as opening, "waiting for the engine".
     #[cfg(target_family = "wasm")]
@@ -1753,7 +1777,7 @@ impl Workbench {
     /// (`open_sample`), as it marks a real open.
     fn hold(&mut self, held: Held, cx: &mut Context<Self>) {
         let name = held.name();
-        self.replace_current(cx);
+        self.replace_for(held.is_again(), cx);
         self.held = Some(held);
         self.load = Load::Opening {
             name,
@@ -1955,7 +1979,7 @@ impl Workbench {
         if self.refused_held(&name, cx) {
             return;
         }
-        self.replace_current(cx);
+        self.replace_for(open.is_again(), cx);
         self.remote = remote;
         // Kept from here, to be opened again if the engine stops.
         self.keep_parquet(name.clone(), lasting(&source), cx);
@@ -2273,7 +2297,7 @@ impl Workbench {
         if self.refused_held(&name, cx) {
             return;
         }
-        self.replace_current(cx);
+        self.replace_for(open.is_again(), cx);
         let open = open.get();
         // Kept from here, to be read again if the engine stops.
         self.keep_csv(name.clone(), file.clone(), corrections.clone(), cx);

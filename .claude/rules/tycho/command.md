@@ -6,6 +6,7 @@ paths:
   - "apps/tycho/web/src/frame/bar.tsx"
   - "apps/tycho/web/src/frame/log.tsx"
   - "apps/tycho/perf/command.ts"
+  - "apps/tycho/perf/context.ts"
 ---
 
 # The command bar and the log (Tycho)
@@ -53,3 +54,4 @@ The grammar, the plan, completion, jump, and the log; the bar and the log on the
 ## Its check
 
 - **The command bar and the log** (`just tycho command [url]`, `perf/command.ts`; steps in its header): keys, a paste, a drag, `undo` and the way back, another file, in three browsers. Run it on the release build after a change to the bar, the log, the grammar, or the controller.
+- **The clipboard and agent routes** (`just tycho context [url] [--only …] [--browsers …] [--port n]`, `perf/context.ts`; scenarios in its header): in three browsers on the release build's preview, the context copied from Share and from a sentence's answer, held to the file as native DuckDB reads it (types, the footer's ranges and nulls, no cell text) and to the committed instructions; the copy with sample rows, refused, mid-load, under a haze, and with DuckDB stopped, no query sent by the press; every example in `/llms.txt` typed by keys, set by script, and pasted (an example it doesn't know fails it); what comes back refused, in the words the instructions quote; what an agent reads back; the two files; an address over an open file in each state, against its own host on `127.0.0.1`. About 5 minutes a browser, most of it `examples`. Run it after a change to the instructions, the context, the grammar's JSON, the bar, or Share.

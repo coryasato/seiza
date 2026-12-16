@@ -516,6 +516,20 @@ remote-cost url="http://localhost:5173/" *args:
 remote url="http://localhost:4173/" *args:
     node {{app_dir}}/perf/remote.ts {{url}} {{args}}
 
+# The clipboard and agent routes through the page, in Chromium, Firefox, and
+# WebKit: the context copied from Share and from a sentence's answer, held
+# to the file as native DuckDB reads it and to the committed instructions;
+# the copy with sample rows, refused, mid-load, under a haze, and with
+# DuckDB stopped (no query sent); every example in /llms.txt typed, set by
+# script, and pasted; what comes back refused; what an agent reads back;
+# the instructions' two files; an address over an open file in each state.
+# --only copy,csv,hostile,wide,views,busy,sentence,examples,back,agent,
+# files,address,phone; --browsers; --port (its host's). Header of
+# perf/context.ts. Against the release build (`just tycho preview`), whose
+# server answers the switch.
+context url="http://localhost:4173/" *args: data-deps
+    node {{app_dir}}/perf/context.ts {{url}} {{args}}
+
 # Export and the view as SQL through the page, in Chromium, Firefox, and
 # WebKit, each saved file read on native DuckDB against the view's copied
 # SQL: Share's items and panel, the command and a paste, each shape of view,

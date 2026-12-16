@@ -2723,6 +2723,9 @@ fn json_step(
                 count,
             }))
         }
+        // No action opens a file: answered in the typed line's words, which
+        // the instructions quote.
+        None if verb.eq_ignore_ascii_case("open") => Err(plan::OPEN.to_owned()),
         None => match later(verb) {
             Some(later) => Ok(Err(later)),
             None => Err(format!("Tycho has no command {}.", said(verb))),
@@ -4632,6 +4635,16 @@ mod tests {
             panic!("no verb");
         };
         assert!(why.starts_with(r#"Tycho has no command "frob"."#), "{why}");
+        // `open` in JSON, alone or a step, is refused in the words the
+        // instructions quote, as the typed line is answered.
+        assert_eq!(
+            parse(r#"{"open": "other.csv"}"#),
+            Parsed::Error(plan::OPEN.into())
+        );
+        assert_eq!(
+            parse(r#"{"actions": [{"pin": {"column": "a"}}, {"Open": {"file": "x"}}]}"#),
+            Parsed::Error(format!("Step 2 of 2: {}", plan::OPEN))
+        );
         assert_eq!(
             parse("pni mag"),
             Parsed::Error(r#"Tycho has no command "pni". Did you mean pin?"#.into())

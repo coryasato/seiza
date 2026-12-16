@@ -34,6 +34,12 @@ impl Open {
     pub fn get(&self) -> u64 {
         self.0
     }
+
+    /// Whether it opens a kept handle ([`Opens::again`]): the file that was
+    /// open, opened again, never a file chosen.
+    pub fn is_again(&self) -> bool {
+        self.0 > AGAIN_FROM
+    }
 }
 
 impl Opens {
@@ -79,6 +85,7 @@ mod tests {
         let mut opens = Opens::default();
         let first = opens.chosen();
         let afresh = opens.again();
+        assert!(afresh.is_again() && !first.is_again());
         let next = opens.chosen();
         let again = opens.again();
         let numbers = [first.get(), afresh.get(), next.get(), again.get()];

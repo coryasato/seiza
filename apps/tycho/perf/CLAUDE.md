@@ -45,7 +45,7 @@ The checks read only what the crate publishes and the page's DOM, as a visitor w
 ## Files
 
 ```
-perf/             # size.ts (the wasm's size gate), wait-rules.ts (the timers' tags, in lint), smoke.ts, lockdown.ts, engine.ts, recovery.ts, heap.ts, view.ts, command.ts, table.ts, filter.ts, profile.ts, views.ts, group.ts, memory.ts, parked.ts, sizes.ts, peaks.ts, groupings.ts, pivots.ts, totals.ts, summary.ts, read-options.ts, export-routes.ts, remote-hosts.ts, remote-cost.ts (its filters' spreads in spreads.ts), remote.ts, export.ts, read.ts, selection.ts, sorts.ts, builds.ts, interplay.ts, and sort-rows.ts (each by hand, on a large file; duckdb-side.ts, what sorts.ts and interplay.ts share, and the build log filter.ts reads), budgets.json (the one budget), baseline.json, budget-notes.md, results/ (history)
+perf/             # size.ts (the wasm's size gate), wait-rules.ts (the timers' tags, in lint), smoke.ts, lockdown.ts, engine.ts, recovery.ts, heap.ts, view.ts, command.ts, table.ts, filter.ts, profile.ts, views.ts, group.ts, memory.ts, parked.ts, sizes.ts, peaks.ts, groupings.ts, pivots.ts, totals.ts, summary.ts, read-options.ts, export-routes.ts, remote-hosts.ts, remote-cost.ts (its filters' spreads in spreads.ts), remote.ts, context.ts (the clipboard and agent routes), export.ts, read.ts, selection.ts, sorts.ts, builds.ts, interplay.ts, and sort-rows.ts (each by hand, on a large file; duckdb-side.ts, what sorts.ts and interplay.ts share, and the build log filter.ts reads), budgets.json (the one budget), baseline.json, budget-notes.md, results/ (history)
 ```
 
 ## Commands
