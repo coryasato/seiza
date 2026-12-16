@@ -2185,6 +2185,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            name: "All rows".into(),
             grouped_from: Default::default(),
         };
         let plan = plan(&steps, &catalog).unwrap();

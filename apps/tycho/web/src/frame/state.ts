@@ -901,6 +901,10 @@ export interface Completion {
      *  in front (a grouping's, for an action written for the file's rows),
      *  and the line that says so (Context 6). */
     runsIn: { view: number; line: string } | null;
+    /** `command`, `action`: what the view it reads or is added to holds
+     *  already (its filters by column, and its sort), in one line; none
+     *  where it holds neither. */
+    holds: string | null;
     /** `sentence`: its words. */
     sentence: Sentence | null;
   };

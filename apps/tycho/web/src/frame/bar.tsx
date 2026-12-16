@@ -218,6 +218,29 @@ function RunsIn({ line }: { line: string }) {
   );
 }
 
+/** What the view an action reads or is added to holds already: its line
+ *  over the steps, under `RunsIn`'s where both show. */
+function Holds({ line }: { line: string }) {
+  return (
+    <div data-holds className="flex items-start gap-2 px-0.5 pb-1 text-[12.5px] text-foreground-muted">
+      <Icon name="info" className="mt-0.5 shrink-0 text-foreground-subtle" />
+      <span className="text-pretty">{line}</span>
+    </div>
+  );
+}
+
+/** The lines over an action's steps: where it runs, and what that view
+ *  holds. */
+function OverSteps({ preview }: { preview: Completion['preview'] }) {
+  if (!preview.runsIn && !preview.holds) return null;
+  return (
+    <div className="flex flex-col">
+      {preview.runsIn && <RunsIn line={preview.runsIn.line} />}
+      {preview.holds && <Holds line={preview.holds} />}
+    </div>
+  );
+}
+
 /** The answer to a sentence, one block before Enter and after it (Command
  *  5, Context 1 and 2), every word the app's: Copy context (the plain
  *  context alone) and See the commands, and the line under them, which a
@@ -282,7 +305,7 @@ function Preview({ completion, answer, onCommands }: { completion: Completion | 
     case 'command':
       return (
         <div className="flex flex-col gap-3 px-3 py-3.5">
-          {preview.runsIn && <RunsIn line={preview.runsIn.line} />}
+          <OverSteps preview={preview} />
           {preview.steps.map((step) => (
             <div key={step} className="flex items-center gap-2 text-[13.5px] text-foreground">
               <Icon name={VERB_ICONS[completion.slots[0]?.text ?? ''] ?? 'prompt'} className="text-accent" />
@@ -309,7 +332,7 @@ function Preview({ completion, answer, onCommands }: { completion: Completion | 
             </span>
           </div>
           <div className="flex flex-col gap-1.5 p-3">
-            {preview.runsIn && <RunsIn line={preview.runsIn.line} />}
+            <OverSteps preview={preview} />
             {preview.steps.map((step, i) => (
               <div key={i} className="flex h-8 items-center gap-2.5 rounded-md border border-border bg-background px-2.5">
                 <span className="text-[11px] text-foreground-subtle tabular-nums">{i + 1}</span>

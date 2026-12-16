@@ -25,6 +25,9 @@ use crate::view::{Controller, HideRefused, Of, PinRefused};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Catalog {
     pub view: Controller,
+    /// The view's name, as the views list draws it: the preview's line of
+    /// what the view holds names it.
+    pub name: String,
     pub loading: bool,
     /// Each column's line in the bar's list where the profile knows it
     /// (`Profiling::lines`), by name: else its type.
@@ -243,6 +246,11 @@ pub struct Plan {
     /// The view it runs in, where that isn't the one in front: the one a
     /// grouping came from, for an action written for the file's rows.
     pub runs_in: Option<RunsIn>,
+    /// What the view it reads or is added to already holds, as the
+    /// preview says it before Enter (`holds_line`): none where it holds
+    /// no filter or sort, and for `undo` and `read`, which neither read
+    /// the view nor add to it.
+    pub holds: Option<String>,
 }
 
 /// A view a step opens (`crate::views`).
@@ -538,7 +546,17 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
     // others: an action of such steps alone is refused with it.
     let mut nothing: Option<Refusal> = None;
     let mut passed = 0;
+    // What the view holds once the action's opening `clear` steps have
+    // run: said by the preview before Enter.
+    let clears = steps
+        .iter()
+        .take_while(|step| matches!(step, Step::Clear(_)))
+        .count();
+    let mut holds = None;
     for (index, step) in steps.iter().enumerate() {
+        if index == clears {
+            holds = holds_line(&view, &catalog.name, clears);
+        }
         let refuse = |why: String, error: bool| Refusal {
             step: several.then_some((index, steps.len())),
             written: step.written(),
@@ -1437,6 +1455,15 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
     {
         return Err(nothing);
     }
+    if clears == steps.len() {
+        holds = holds_line(&view, &catalog.name, clears);
+    }
+    if steps
+        .iter()
+        .any(|step| matches!(step, Step::Undo | Step::Read(_)))
+    {
+        holds = None;
+    }
     let changed = view != catalog.view;
     Ok(Plan {
         view,
@@ -1449,7 +1476,92 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
         export,
         steps: checked,
         runs_in: None,
+        holds,
     })
+}
+
+/// What `view`, named `name`, holds that changes what an action over it
+/// reads (`docs/DECISIONS.md`, "Scope", 2026-12-16, "The preview says
+/// what the view holds…"): its filters, by their columns (a grouping's
+/// and "Show all rows"' with its own), and its sort,
+/// but the one a grouping opens with. A find, and hidden and pinned
+/// columns, change no answer and aren't said. `clears`: how many `clear`
+/// steps the action opens with, which ran on `view` already. None where
+/// nothing is held.
+fn holds_line(view: &Controller, name: &str, clears: usize) -> Option<String> {
+    // Every filter that cuts the rows the view reads: a grouping's, made
+    // of the rows its source's filters kept, and "Show all rows"', the
+    // groups the grouped view's filters kept, before the view's own (a
+    // `clear` takes the view's own alone).
+    let cut: Vec<&Filter> = match view.of() {
+        None => Vec::new(),
+        Some(Of::Grouping(grouping)) => grouping.filters.iter().collect(),
+        Some(Of::AllRows { grouping, filters }) => {
+            grouping.filters.iter().chain(filters.iter()).collect()
+        }
+    };
+    let mut held: Vec<&Filter> = Vec::new();
+    for filter in cut.into_iter().chain(view.filters().iter()) {
+        if !held.contains(&filter) {
+            held.push(filter);
+        }
+    }
+    let mut columns: Vec<&str> = Vec::new();
+    for filter in &held {
+        if !columns.contains(&filter.column.as_str()) {
+            columns.push(&filter.column);
+        }
+    }
+    let filters = match (held.len(), columns.as_slice()) {
+        (0, _) => None,
+        (1, [column]) => Some(format!("a filter on {}", said(column))),
+        (_, columns) if columns.len() <= 3 => Some(format!(
+            "filters on {}",
+            and_list(
+                &columns
+                    .iter()
+                    .map(|column| said(column))
+                    .collect::<Vec<_>>()
+            )
+        )),
+        (_, columns) => Some(format!("filters on {} columns", columns.len())),
+    };
+    // A grouping opens sorted by its count, most first: its own, not
+    // something left in the view.
+    let opened = match view.of() {
+        Some(Of::Grouping(grouping)) => Some((grouping.keys.len(), crate::filter::Direction::Desc)),
+        _ => None,
+    };
+    let sort = view
+        .sort()
+        .filter(|&sort| Some(sort) != opened)
+        .map(|(column, _)| format!("a sort by {}", said(&view.columns()[column].name)));
+    let held = match (filters, sort) {
+        (None, None) => return None,
+        (Some(filters), Some(sort)) => format!("{filters} and {sort}"),
+        (Some(one), None) | (None, Some(one)) => one,
+    };
+    Some(match clears {
+        0 => format!("The view {} holds {held}.", said(name)),
+        1 => format!(
+            "After the clear, the view {} still holds {held}.",
+            said(name)
+        ),
+        _ => format!(
+            "After the clears, the view {} still holds {held}.",
+            said(name)
+        ),
+    })
+}
+
+/// "a", "a and b", "a, b, and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
 }
 
 /// A `clear` with nothing to clear, among other steps: its words.
@@ -2009,6 +2121,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            name: "All rows".into(),
             grouped_from: Default::default(),
         }
     }
@@ -3071,6 +3184,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            name: "All rows".into(),
             grouped_from: Default::default(),
         };
         let refusal = run("top launch 2", &catalog).unwrap_err();
@@ -4361,6 +4475,7 @@ mod tests {
     /// which is open as "All rows" where `open`.
     fn grouped_from(catalog: &Catalog, group: &str, open: bool) -> Catalog {
         Catalog {
+            name: format!("By {group}"),
             grouped_from: GroupedFrom {
                 columns: catalog.view.columns().to_vec(),
                 view: open.then(|| {

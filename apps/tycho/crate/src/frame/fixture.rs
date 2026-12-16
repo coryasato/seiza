@@ -516,6 +516,7 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
                         view: 2,
                         line: "Runs in \"All rows\": this view is a grouping.".into(),
                     }),
+                    holds: Some("The view \"All rows\" holds a filter on \"orbit\".".into()),
                     sentence: Some(crate::command::plan::SENTENCE),
                 },
                 slots: vec![crate::command::complete::Slot {

@@ -127,6 +127,10 @@ pub struct Preview {
     /// one in front (a grouping's, for an action written for the file's
     /// rows), with the line the preview says it in (Context 6).
     pub runs_in: Option<RunsIn>,
+    /// `command` or `action`: what the view it reads or is added to holds
+    /// already, its filters and its sort (`Plan::holds`); none where it
+    /// holds neither.
+    pub holds: Option<String>,
     /// `sentence`: its words.
     pub sentence: Option<plan::Sentence>,
 }
@@ -148,6 +152,7 @@ impl Preview {
             json: None,
             opens: false,
             runs_in: None,
+            holds: None,
             sentence: None,
         }
     }
@@ -1272,6 +1277,7 @@ fn preview(
             json: None,
             opens: false,
             runs_in: None,
+            holds: None,
             sentence: None,
         },
         Parsed::Sentence => Preview {
@@ -1306,6 +1312,7 @@ fn preview(
                         view: runs_in.view,
                         line: runs_in.line(),
                     }),
+                    holds: plan.holds,
                     steps: plan.steps.into_iter().map(|step| step.words).collect(),
                     text: None,
                     error: false,
@@ -1512,6 +1519,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            name: "All rows".into(),
             grouped_from: Default::default(),
         }
     }
@@ -1545,6 +1553,7 @@ mod tests {
                 &columns,
                 crate::view::Of::Grouping(grouping),
             ),
+            name: "By magType".into(),
             grouped_from: plan::GroupedFrom {
                 columns: file.view.columns().to_vec(),
                 view: Some(Box::new(plan::Source {
@@ -1578,6 +1587,245 @@ mod tests {
         let editor = verdict("group mag", Some(&by));
         assert_eq!((editor.kind, editor.runs_in), ("refused", None));
         assert_eq!(verdict("filter count > 4", Some(&by)).kind, "command");
+    }
+
+    /// `catalog` with `text` run in its view.
+    fn after(catalog: &Catalog, text: &str) -> Catalog {
+        let Parsed::Action { steps, .. } = parse(text) else {
+            panic!("{text} isn't an action");
+        };
+        Catalog {
+            view: plan::plan(&steps, catalog).unwrap().view,
+            ..catalog.clone()
+        }
+    }
+
+    /// The preview's line of what the view holds, for `text` over
+    /// `catalog`, typed and as JSON alike.
+    fn holds(texts: [&str; 2], catalog: &Catalog) -> Option<String> {
+        let [typed, json] = texts.map(|text| {
+            let preview = complete(text, text.encode_utf16().count(), Some(catalog)).preview;
+            assert!(
+                matches!(preview.kind, "command" | "action"),
+                "{text}: {preview:?}"
+            );
+            preview.holds
+        });
+        assert_eq!(typed, json, "{texts:?}");
+        typed
+    }
+
+    #[test]
+    fn the_preview_says_what_the_view_holds() {
+        let top = ["top magType", r#"{"top": {"column": "magType"}}"#];
+        let pin = ["pin mag", r#"{"pin": {"column": "mag"}}"#];
+        let fresh = catalog();
+        // Nothing held, nothing said: a fresh view, a find, hidden and
+        // pinned columns.
+        assert_eq!(holds(top, &fresh), None);
+        assert_eq!(holds(["find quake", r#"{"find": "quake"}"#], &fresh), None);
+        let hidden = after(&after(&fresh, "hide mag"), "pin magType");
+        assert_eq!(holds(top, &hidden), None);
+        // A filter by its column; a sort; both.
+        let filtered = after(&fresh, "filter mag > 4");
+        let said = r#"The view "All rows" holds a filter on "mag"."#;
+        assert_eq!(holds(top, &filtered).as_deref(), Some(said));
+        assert_eq!(holds(pin, &filtered).as_deref(), Some(said));
+        let sorted = after(&fresh, "sort mag desc");
+        assert_eq!(
+            holds(top, &sorted).as_deref(),
+            Some(r#"The view "All rows" holds a sort by "mag"."#)
+        );
+        let both = after(&filtered, r#"sort "launch date""#);
+        assert_eq!(
+            holds(top, &both).as_deref(),
+            Some(r#"The view "All rows" holds a filter on "mag" and a sort by "launch date"."#)
+        );
+        // Two filters on one column are one column named; three columns
+        // named; four counted.
+        let twice = after(&filtered, "filter mag < 6");
+        assert_eq!(
+            holds(top, &twice).as_deref(),
+            Some(r#"The view "All rows" holds filters on "mag"."#)
+        );
+        let three = after(&after(&twice, "filter id > 3"), "filter magType = ml");
+        assert_eq!(
+            holds(pin, &three).as_deref(),
+            Some(r#"The view "All rows" holds filters on "mag", "id", and "magType"."#)
+        );
+        let four = after(&three, r#"filter "launch date" >= 2020-01-01"#);
+        assert_eq!(
+            holds(pin, &four).as_deref(),
+            Some(r#"The view "All rows" holds filters on 4 columns."#)
+        );
+        // Opening with a clear: what's left after it.
+        assert_eq!(
+            holds(
+                [
+                    "clear all",
+                    r#"{"actions": [{"clear": "all"}, {"top": {"column": "magType"}}]}"#
+                ],
+                &both
+            ),
+            None
+        );
+        let after_clear =
+            r#"After the clear, the view "All rows" still holds a sort by "launch date"."#;
+        assert_eq!(
+            holds(
+                [
+                    "clear filters",
+                    r#"{"actions": [{"clear": "filters"}, {"top": {"column": "magType"}}]}"#
+                ],
+                &both
+            )
+            .as_deref(),
+            Some(after_clear)
+        );
+        // `clear filter mag` typed, and as JSON before a pin.
+        assert_eq!(
+            holds(
+                [
+                    "clear filter mag",
+                    r#"{"actions": [{"clear": {"filter": "mag"}}, {"pin": {"column": "mag"}}]}"#
+                ],
+                &both
+            )
+            .as_deref(),
+            Some(after_clear)
+        );
+        // Clears of everything leave nothing to say; of the sort alone,
+        // the filter; of two steps, "the clears".
+        assert_eq!(
+            complete(
+                r#"{"actions": [{"clear": "sort"}, {"clear": "filters"}, {"top": {"column": "magType"}}]}"#,
+                0,
+                Some(&after(&both, "filter id > 3"))
+            )
+            .preview
+            .holds,
+            None
+        );
+        assert_eq!(
+            complete(
+                r#"{"actions": [{"clear": "sort"}, {"top": {"column": "magType"}}]}"#,
+                0,
+                Some(&both)
+            )
+            .preview
+            .holds
+            .as_deref(),
+            Some(r#"After the clear, the view "All rows" still holds a filter on "mag"."#)
+        );
+        assert_eq!(
+            complete(
+                r#"{"actions": [{"clear": "sort"}, {"clear": {"filter": "id"}}, {"pin": {"column": "mag"}}]}"#,
+                0,
+                Some(&after(&both, "filter id > 3"))
+            )
+            .preview
+            .holds
+            .as_deref(),
+            Some(r#"After the clears, the view "All rows" still holds a filter on "mag"."#)
+        );
+        // `undo` neither reads the view nor adds to it.
+        assert_eq!(complete("undo", 4, Some(&both)).preview.holds, None);
+        // A grouping in front: its own filter said, the sort it opens with
+        // not; an action for the file's rows says what the view it runs in
+        // holds.
+        let grouped = |from: &Catalog| {
+            let Some(plan::Opening::Group(grouping)) = plan::plan(
+                &match parse("group magType") {
+                    Parsed::Action { steps, .. } => steps,
+                    other => panic!("{other:?}"),
+                },
+                from,
+            )
+            .unwrap()
+            .opens
+            else {
+                panic!("no grouping");
+            };
+            let columns = grouping.columns(from.view.columns()).unwrap();
+            Catalog {
+                view: Controller::made_of(
+                    from.view.view().source,
+                    &columns,
+                    crate::view::Of::Grouping(grouping),
+                ),
+                name: "By magType".into(),
+                grouped_from: plan::GroupedFrom {
+                    columns: from.view.columns().to_vec(),
+                    view: Some(Box::new(plan::Source {
+                        id: crate::views::ALL_ROWS,
+                        name: "All rows".into(),
+                        catalog: from.clone(),
+                    })),
+                },
+                ..from.clone()
+            }
+        };
+        let count = ["pin count", r#"{"pin": {"column": "count"}}"#];
+        assert_eq!(holds(count, &grouped(&fresh)), None);
+        assert_eq!(
+            holds(count, &after(&grouped(&fresh), "filter count > 3")).as_deref(),
+            Some(r#"The view "By magType" holds a filter on "count"."#)
+        );
+        // A grouping is made of the rows its source's filters kept: said
+        // with its own, and kept by a `clear`, which takes its own alone.
+        let by = grouped(&filtered);
+        assert_eq!(
+            holds(count, &by).as_deref(),
+            Some(r#"The view "By magType" holds a filter on "mag"."#)
+        );
+        let by_count = after(&by, "filter count > 3");
+        assert_eq!(
+            holds(count, &by_count).as_deref(),
+            Some(r#"The view "By magType" holds filters on "mag" and "count"."#)
+        );
+        assert_eq!(
+            complete("clear all", 9, Some(&by_count))
+                .preview
+                .holds
+                .as_deref(),
+            Some(r#"After the clear, the view "By magType" still holds a filter on "mag"."#)
+        );
+        let files = [
+            "filter id > 3",
+            r#"{"filter": {"column": "id", "op": ">", "value": 3}}"#,
+        ];
+        assert_eq!(holds(files, &by).as_deref(), Some(said));
+        assert_eq!(holds(files, &grouped(&fresh)), None);
+        // "Show all rows": every row of the groups the grouped view's
+        // filters kept, of rows its source's filters kept.
+        let all_rows = |by: &Catalog| {
+            let Some(crate::view::Of::Grouping(grouping)) = by.view.of() else {
+                panic!("no grouping");
+            };
+            Catalog {
+                view: Controller::made_of(
+                    by.view.view().source,
+                    fresh.view.columns(),
+                    crate::view::Of::AllRows {
+                        grouping: grouping.clone(),
+                        filters: by.view.filters().clone(),
+                    },
+                ),
+                name: "All rows of By magType".into(),
+                grouped_from: Default::default(),
+                ..fresh.clone()
+            }
+        };
+        let shown = all_rows(&after(&grouped(&fresh), "filter count > 3"));
+        assert_eq!(
+            holds(top, &shown).as_deref(),
+            Some(r#"The view "All rows of By magType" holds a filter on "count"."#)
+        );
+        assert_eq!(
+            holds(top, &all_rows(&by_count)).as_deref(),
+            Some(r#"The view "All rows of By magType" holds filters on "mag" and "count"."#)
+        );
+        assert_eq!(holds(top, &all_rows(&grouped(&fresh))), None);
     }
 
     #[test]
@@ -1968,6 +2216,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            name: "All rows".into(),
             grouped_from: Default::default(),
         };
         let at = |text: &str| complete(text, text.encode_utf16().count(), Some(&catalog));
@@ -2009,6 +2258,7 @@ mod tests {
             reading: None,
             export: Default::default(),
             numbered: Default::default(),
+            name: "All rows".into(),
             grouped_from: Default::default(),
         };
         let refused = complete("sort ", 5, Some(&large));

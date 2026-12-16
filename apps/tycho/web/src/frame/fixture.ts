@@ -566,6 +566,7 @@ export const completion = {
       "view": 2,
       "line": "Runs in \"All rows\": this view is a grouping."
     },
+    "holds": "The view \"All rows\" holds a filter on \"orbit\".",
     "sentence": {
       "heading": "Tycho reads commands, not sentences",
       "body": "There's no model here, so nothing can interpret this. Your own assistant can: copy the context for it, ask it your question, and paste back the action it writes.",

@@ -41,7 +41,9 @@
 //   confirmation's "200 of 1,000 columns".
 // - `views`: GCAT grouped and pivoted: "its_columns", the spread's labels
 //   left out of the plain copy and in the copy with sample rows, its line
-//   saying so.
+//   saying so; then "Show all rows" over a grouping's filter, the
+//   preview's line of what the view holds saying the filter, typed and
+//   pasted.
 // - `busy`: a press while a CSV loads ("loading", rows so far), while a
 //   sort's copy builds under a haze (no row loaded yet), and with DuckDB
 //   stopped: each answered, no query sent by it.
@@ -62,8 +64,10 @@
 //   then an action on the file's columns run in its source; `clear all`
 //   then `top`, and then `duplicates`, pasted over a filter: answered as
 //   of the file's rows, the view left cleared, `undo` taking the clear
-//   back; a fenced reply
-//   and several commands in one line refused; each thing an action can't
+//   back; the clipboard trial's order (a filter, a question, an action for
+//   the whole file), the preview's line of what the view holds read
+//   before each Enter, typed and pasted, and after `clear filters`; a
+//   fenced reply and several commands in one line refused; each thing an action can't
 //   do refused in the words the instructions quote; `export` and `sql`
 //   among other steps refused whole, nothing run.
 // - `agent`: the kept answer read with the bar and the log closed,
@@ -73,7 +77,8 @@
 //   reply in one live region.
 // - `files`: `/llms.txt` and `/llms-actions.json` fetched at their paths,
 //   byte for byte the committed files (the crate's text, by its test), the
-//   head's link and the first screen's naming the path, in both states.
+//   head's link and the first screen's naming the path, in both states,
+//   the first screen's opening a tab of its own as served and as drawn.
 // - `address`: an address typed over the open sample by keys, on the strict
 //   page (the switch's ask; Escape keeps the sample, nothing asked of the
 //   host; Enter allows, the page remote, the address open) and on the page
@@ -533,6 +538,23 @@ async function line(page: Page, text: string): Promise<void> {
   await answered(page, text, TIMEOUT);
   await escapeBar(page);
 }
+/** `text` put in the bar without Enter, and the preview's line of what
+ *  the view holds (`[data-holds]`) once the preview shows its action;
+ *  null with none. */
+async function holdsBefore(page: Page, text: string, way: Way): Promise<string | null> {
+  await send(page, text, way, false);
+  const shown = await until(
+    `the preview of ${text}`,
+    () =>
+      page.evaluate(() => {
+        const at = document.querySelector('#command-bar');
+        const words = at?.textContent ?? '';
+        return { ready: words.includes('The action it becomes') || words.includes('A pasted action'), holds: at?.querySelector('[data-holds]')?.textContent ?? null };
+      }),
+    (p) => p.ready,
+  );
+  return shown!.holds;
+}
 async function escapeBar(page: Page): Promise<void> {
   if (await page.$('#command-bar [role=combobox]')) await page.keyboard.press('Escape');
   await settle(() => page.$('#command-bar [role=combobox]'), (open) => open === null, 3000);
@@ -798,6 +820,21 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     const withRows = await copyFromShare(page, true);
     const labelsText = /"spread": (\{[^}]*\})/.exec(withRows.text)?.[1] ?? '';
     check('…and in the copy with sample rows, its line saying so', /"labels": \[/.test(labelsText) && /the pivot's labels/.test(withRows.line ?? '') && (withRows.line ?? '').includes('Cell text is in it.'), { labels: labelsText.slice(0, 120), line: withRows.line });
+    // "Show all rows" over a grouping's filter: its rows are the kept
+    // groups', which the preview's line says, typed and pasted.
+    await send(page, 'group orbit');
+    await until('the grouping made again', () => kept(page), (k) => k?.command === 'group orbit' && /groups\b.* of the/.test(k.reply), TIMEOUT);
+    await escapeBar(page);
+    await line(page, 'filter count > 100');
+    await viewWhere(page, (v) => !!v.of?.grouping && (v.filters ?? []).some((f) => f.column === 'count'), TIMEOUT);
+    await send(page, 'rows all');
+    await viewWhere(page, (v) => !!v.of?.allRows, TIMEOUT);
+    await escapeBar(page);
+    for (const [text, way] of [['top country', 'keys'], [JSON.stringify({ top: { column: 'country' } }), 'paste']] as const) {
+      const holds = await holdsBefore(page, text, way);
+      check(`"Show all rows" after a grouping's filter, ${way === 'keys' ? 'typed' : 'pasted'}: the preview's line says the filter`, /^The view ".+" holds a filter on "count"\.$/.test(holds ?? ''), holds);
+      await escapeBar(page);
+    }
   },
 
   async busy(run) {
@@ -1081,6 +1118,29 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     await line(page, 'undo');
     check('…and `undo` there takes the clear back', !!(await viewWhere(page, filtered('mass_kg'))), (await view(page))?.filters);
     await line(page, 'clear all');
+    // The clipboard trial's order: a filter, then a question, then an
+    // action for the whole file, the preview's line of what the view
+    // holds read before each Enter, typed and pasted.
+    const held = 'The view "All rows" holds a filter on "mass_kg".';
+    const trial: { text: string; way: Way; want: string | null }[] = [
+      { text: 'filter mass_kg >= 1000', way: 'keys', want: null },
+      { text: 'top orbit', way: 'keys', want: held },
+      { text: JSON.stringify({ top: { column: 'orbit' } }), way: 'paste', want: held },
+      { text: JSON.stringify({ actions: [{ clear: 'all' }, { top: { column: 'orbit' } }] }), way: 'paste', want: null },
+    ];
+    for (const { text, way, want } of trial) {
+      const holds = await holdsBefore(page, text, way);
+      check(`the trial's order, ${way === 'keys' ? 'typed' : 'pasted'}: before Enter on ${text}, ${want ? 'the line says the filter' : 'no line'}`, holds === want, holds);
+      await page.keyboard.press('Enter');
+      await answered(page, text, TIMEOUT);
+      await escapeBar(page);
+    }
+    await line(page, 'sort launch_date desc');
+    await line(page, 'filter mass_kg >= 1000');
+    const leftHolds = await holdsBefore(page, JSON.stringify({ actions: [{ clear: 'filters' }, { top: { column: 'orbit' } }] }), 'paste');
+    check('…and after `clear filters`, the sort still held', leftHolds === 'After the clear, the view "All rows" still holds a sort by "launch_date".', leftHolds);
+    await escapeBar(page);
+    await line(page, 'clear all');
     // Refused whole, nothing run.
     const refusedWhole = async (what: string, line: string, words: RegExp | string) => {
       const before = await view(page);
@@ -1194,17 +1254,22 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     const json = await served('/llms-actions.json');
     check('/llms.txt served byte for byte, as text', txt.status === 200 && txt.body === LLMS && /^text\/plain/.test(txt.type ?? ''), { status: txt.status, type: txt.type, same: txt.body === LLMS });
     check('/llms-actions.json served byte for byte, as JSON', json.status === 200 && json.body === SCHEMA && /json/.test(json.type ?? ''), { status: json.status, type: json.type, same: json.body === SCHEMA });
+    // The first screen's link opens a tab of its own, with no opener
+    // and no referrer, in the document as served (before React) and as
+    // React draws it.
+    const link = 'a[href="/llms.txt"][target="_blank"][rel="noreferrer"][data-instructions]';
     const named = async () => ({
       head: await page.getAttribute('head link[rel=alternate][type="text/plain"]', 'href'),
-      first: await page.getAttribute('#first a[data-instructions]', 'href'),
+      first: await page.getAttribute(`#first ${link}`, 'href'),
+      served: await page.evaluate(async (link) => new DOMParser().parseFromString(await (await fetch(location.href)).text(), 'text/html').querySelector(`#first ${link}`) !== null, link),
       remote: await page.evaluate(() => document.documentElement.hasAttribute('data-remote')),
     });
     await load(run);
     const strict = await named();
-    check('the strict page names /llms.txt in its head and under the first box', strict.head === '/llms.txt' && strict.first === '/llms.txt' && !strict.remote, strict);
+    check('the strict page names /llms.txt in its head and under the first box, in a tab of its own', strict.head === '/llms.txt' && strict.first === '/llms.txt' && strict.served && !strict.remote, strict);
     await turnOn(run);
     const remote = await named();
-    check('…and the page in its remote state', remote.head === '/llms.txt' && remote.first === '/llms.txt' && remote.remote, remote);
+    check('…and the page in its remote state', remote.head === '/llms.txt' && remote.first === '/llms.txt' && remote.served && remote.remote, remote);
   },
 
   async address(run) {

@@ -447,9 +447,10 @@ function FirstScreen({ state }: { state: FrameState }) {
           </div>
         </div>
         {/* Where the page names its instructions (Instructions 2): a plain
-            link, prerendered, so it works before anything loads; the page
-            itself never requests the file. */}
-        <a href="/llms.txt" data-instructions="" className="text-[12.5px] text-foreground-subtle underline underline-offset-[3px] hover:text-foreground-muted">
+            link, prerendered, so it works before anything loads, in a tab
+            of its own so the page stays; the page itself never requests the
+            file. */}
+        <a href="/llms.txt" target="_blank" rel="noreferrer" data-instructions="" className="text-[12.5px] text-foreground-subtle underline underline-offset-[3px] hover:text-foreground-muted">
           For an assistant or an agent: how to drive Tycho
         </a>
       </div>

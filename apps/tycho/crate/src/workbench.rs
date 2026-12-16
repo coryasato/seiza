@@ -4565,6 +4565,10 @@ impl Workbench {
             #[cfg(not(target_family = "wasm"))]
             export: Default::default(),
             numbered: self.numbered(),
+            name: self
+                .views()
+                .map(|views| views.shown().name.text())
+                .unwrap_or_default(),
             #[cfg(target_family = "wasm")]
             grouped_from: self.grouped_from(),
             #[cfg(not(target_family = "wasm"))]
@@ -4590,7 +4594,7 @@ impl Workbench {
         let source = self.grouped_source().map(|(id, name, controller)| {
             Box::new(Source {
                 id,
-                name,
+                name: name.clone(),
                 catalog: Catalog {
                     view: controller.clone(),
                     loading: csv
@@ -4608,6 +4612,7 @@ impl Workbench {
                     // An export runs in the view in front, never here.
                     export: Default::default(),
                     numbered: self.numbered(),
+                    name,
                     grouped_from: GroupedFrom::default(),
                 },
             })
@@ -4646,6 +4651,9 @@ impl Workbench {
                     && self.catalog_lines == lines
                     && shown.building == self.rows_wait()
                     && shown.numbered == self.numbered()
+                    && self
+                        .views()
+                        .is_some_and(|views| shown.name == views.shown().name.text())
                     && self.grouped_from_same(&shown.grouped_from)
                     && shown.view.drawn_alike(asked.as_ref().unwrap_or(view))
                     && shown.loading

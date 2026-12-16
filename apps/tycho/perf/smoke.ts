@@ -268,7 +268,7 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
     target.searchParams.set('perf', '');
     const served = await (await page.goto(target.href))?.text();
     if (!/<link rel="alternate" type="text\/plain" href="\/llms\.txt"/.test(served ?? '')) result.unnamed.push("the head's link");
-    if (!/<a href="\/llms\.txt" data-instructions=""/.test(served ?? '')) result.unnamed.push("the first screen's link");
+    if (!/<a href="\/llms\.txt" target="_blank" rel="noreferrer" data-instructions=""/.test(served ?? '')) result.unnamed.push("the first screen's link");
     result.firstFrameMs = await page
       .waitForFunction(
         (mark) => performance.getEntriesByName(mark, 'mark')[0]?.startTime ?? false,
