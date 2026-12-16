@@ -5,7 +5,7 @@
  * have a visitor press "Open the file" through the frame, the switch's
  * cookie going along from a same-site page (docs/hosting.md, "Headers on every answer").
  * Tycho's alone, not shared-web's: the observatory frames its own contenders.
- * The whole content policy is "Trust"'s (`queue/trust.md`), which starts
+ * The whole content policy is "Trust"'s (`PLAN.md`), which starts
  * from these.
  */
 export const FRAMING_HEADERS = {
