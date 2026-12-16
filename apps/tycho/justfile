@@ -530,6 +530,20 @@ remote url="http://localhost:4173/" *args:
 context url="http://localhost:4173/" *args: data-deps
     node {{app_dir}}/perf/context.ts {{url}} {{args}}
 
+# The connection policy's bench, by hand, in Chromium, Firefox, and WebKit: a
+# candidate Content-Security-Policy put on the release build by a proxy of
+# the script's own, with a second and a third origin that record what reaches
+# them. It serves web/dist itself (`just tycho build` first), judges nothing,
+# and prints: what the build needs a policy to allow, the tour under the
+# candidate, every way out tried from the page and from DuckDB's worker, the
+# engine without its lockdown under the policy alone, the page's remote
+# state, and every way of turning the switch on (`--worker`: against the
+# Worker under `wrangler dev`). --only plain,needs,candidate,enforced,
+# channels,hints,control,remote,switch; --browsers; --port; --policy;
+# --header; --short. Header of perf/policy.ts.
+policy *args:
+    node {{app_dir}}/perf/policy.ts {{args}}
+
 # Export and the view as SQL through the page, in Chromium, Firefox, and
 # WebKit, each saved file read on native DuckDB against the view's copied
 # SQL: Share's items and panel, the command and a paste, each shape of view,

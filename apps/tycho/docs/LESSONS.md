@@ -1812,3 +1812,14 @@ Results: no results note (Tycho records no measurements); the evidence is each s
 - **A research doc is held to the milestone-ID rule too.** The first draft of the research's "What was built of each proposal" named the milestone by its ID; `check-terms` reads every `docs/` file but the history ones, so it says the milestone's name instead.
 
 Results: no results note (Tycho records no measurements); the evidence is N1's line in `docs/milestones.md`.
+
+## M35, part A: the connection policy, tried (2026-12-16)
+
+- **`HttpOnly` keeps a script from reading a cookie, not from making one.** The switch's cookie was held to be the server's alone; a page's script that sets a cookie of that name, when none is there, turns the switch on with no request to the endpoint. The trials from other origins all failed as designed; the way in was from the page itself, which only a trial of "the page's own script" finds.
+- **A policy on a page does not stop WebRTC.** Every channel that makes an HTTP request was refused; a STUN datagram reached the other host with the policy on, in two browsers, and the directive written for it wasn't honored. A bench that hears only HTTP would have printed "nothing heard" and been wrong: it needed a UDP socket to hear it.
+- **"Nothing heard" is evidence only where the bench could have heard.** The control came first for that reason: an engine without its lockdown, with no policy, had to reach the other host before the policy's silence meant anything. A preconnect and a DNS hint were named as not heard, not as stopped.
+- **The inline styles weren't the frame's.** Eleven modules write `style={…}` and none of them reaches the policy; the five attributes refused were two dependencies' (GPUI's safe-area probes, Base UI's hidden input). Reading the code for what a policy would meet found the wrong list; the report-only run found the right one.
+- **A queued spec's "new option" can be a misreading of who serves what, and so can its correction.** The spec wanted `shared-web/` to tell the page from the rest in `_headers`; the Worker serves the page, so `_headers` never does. But the dev and preview servers send the same option's headers on the page, which the first reading missed and the cross-check found: "no new option" holds only if Tycho's plugin answers its own page there.
+- **A bench's helper that reads the page's address after a form post reads the page before the post.** The page is at `/` before and after the switch turns, so waiting for `/` waited for nothing, and a whole run's remote results read one navigation behind. The endpoint's own answer is the thing to wait for.
+
+Results: no results note (Tycho records no measurements); the evidence is `perf/policy.ts`' output, in `docs/research/tycho-trust.md` at the repo root.
