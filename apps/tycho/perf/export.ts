@@ -1162,8 +1162,8 @@ async function long(ctx: Ctx): Promise<void> {
   const restarting = await command(page, 'export csv');
   // With the log closed, the failure stays in the notice through the
   // recovery's, which says it after its own words.
-  const downNotice = await until('the recovery\'s notice with the failure', () => noticeNow(page), (n) => /started again\. Couldn't write [^:]+\.csv": DuckDB stopped\. Nothing was saved\.$/.test(n?.text ?? ''), LONG).catch(() => noticeNow(page));
-  check('DuckDB stopped mid-write: the failure in the notice, through the recovery', /started again\. Couldn't write [^:]+\.csv": DuckDB stopped\. Nothing was saved\.$/.test(downNotice?.text ?? ''), `${downNotice?.tone}: "${downNotice?.text}"`);
+  const downNotice = await until('the recovery\'s notice with the failure', () => noticeNow(page), (n) => /started again\. Couldn't write [^":]+\.csv: DuckDB stopped\. Nothing was saved\.$/.test(n?.text ?? ''), LONG).catch(() => noticeNow(page));
+  check('DuckDB stopped mid-write: the failure in the notice, through the recovery', /started again\. Couldn't write [^":]+\.csv: DuckDB stopped\. Nothing was saved\.$/.test(downNotice?.text ?? ''), `${downNotice?.tone}: "${downNotice?.text}"`);
   await ensureLog(page);
   const down = await ended(page, before, TIMEOUT);
   check('DuckDB stopped mid-write: the export fails', /^Couldn't write [^:]+\.csv": DuckDB stopped\. Nothing was saved\.$/.test(down.reply), down.reply);
@@ -1404,7 +1404,7 @@ async function ends(ctx: Ctx): Promise<void> {
   await download(page, dir, () => command(page, 'export csv'));
   const measured = await ended(page, count, TIMEOUT);
   seen.stop();
-  check("after a failed estimate, the storage route measures at its turn, its line saying why, and saves", seen.lines.includes("Measuring its size first: it's written only if it fits in this browser's storage") && seen.replies.some((r) => /^Measuring gcat-all-rows\.csv before it's written$/.test(r)) && /^Sent /.test(measured.reply), `lines ${JSON.stringify(seen.lines)}; replies ${JSON.stringify(seen.replies)}`);
+  check("after a failed estimate, the storage route measures at its turn, its line saying why, and saves", seen.lines.includes("Measuring its size first: it's written only if it fits in this browser's storage") && seen.replies.some((r) => /^Measuring "gcat-all-rows\.csv" before it's written$/.test(r)) && /^Sent /.test(measured.reply), `lines ${JSON.stringify(seen.lines)}; replies ${JSON.stringify(seen.replies)}`);
   // Its measuring read failing too (Export 12's words).
   await set(page, { __xEstimate: 'fail', __xEstimateFails: 100 });
   await command(page, 'show name');
@@ -1413,7 +1413,7 @@ async function ends(ctx: Ctx): Promise<void> {
   count = (await exportEntries(page)).length + 1;
   await command(page, 'export csv');
   const unmeasured = await ended(page, count, TIMEOUT);
-  check('a measuring read that fails fails the export', /^Couldn't measure the size of gcat-all-rows\.csv: .+ Nothing was saved\.$/.test(unmeasured.reply), unmeasured.reply);
+  check('a measuring read that fails fails the export', /^Couldn't measure the size of "gcat-all-rows\.csv": .+ Nothing was saved\.$/.test(unmeasured.reply), unmeasured.reply);
   await set(page, { __xEstimate: null, __xEstimateFails: 0 });
   await nothingHeld(page, check, 'after the measuring step', 1);
 
@@ -1482,7 +1482,7 @@ async function stops(ctx: Ctx): Promise<void> {
   await page.click('header [data-tasks]');
   const stopButton = task ? await page.$(`#tasks [data-task-stop="${task.id}"]`) : null;
   await page.keyboard.press('Escape');
-  check('its saving row (Export 10): no Stop', /^Saving [^ ]+\.parquet · copying .+ to the file you picked$/.test(saving?.reply ?? '') && !!task && !stopButton, `"${saving?.reply}"; ${task ? `task ${task.reads}` : 'no task'}${stopButton ? ', a Stop' : ''}`);
+  check('its saving row (Export 10): no Stop', /^Saving "[^"]+\.parquet" · copying .+ to the file you picked$/.test(saving?.reply ?? '') && !!task && !stopButton, `"${saving?.reply}"; ${task ? `task ${task.reads}` : 'no task'}${stopButton ? ', a Stop' : ''}`);
   await page.click(`#views li[data-view="${second}"] [data-view-menu]`);
   await page.locator('[data-row-menu] [role=menuitem]', { hasText: /^Close/ }).first().click();
   // wait: to convert (the row menu's export ask, or the view closed)

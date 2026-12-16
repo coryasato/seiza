@@ -1777,3 +1777,10 @@ Results: no results note (Tycho records no measurements); the evidence is `remot
 - **"No query sent" needs the press alone in its window.** Share's menu reads the room and the export's estimates as it opens, and a CSV's load polls DuckDB's memory: counted around the click, both read as the press's. Opened first and heard out, then counted, the press sends none.
 
 Results: no results note (Tycho records no measurements); the evidence is `perf/context.ts` in three browsers and `command/mod.rs`' parser test.
+
+## M34, part K: the checks (2026-12-16)
+
+- **A check's patterns written again without a run are a guess.** E3 read `export.ts` against the new quotes and left its run for this part; four of its patterns were still wrong, three still bare where a reply now quotes a name, and one quoted where the recovery's notice keeps it bare, as decided. Each failed in all three browsers alike, 12 of them, which is how a stale pattern looks rather than an app's fault. A pattern changed for new words is run in the session that changes it, if only the scenarios that read it (`--only`).
+- **A milestone that spans the crate meets the size gate at its end, not in its parts.** No part of D to J crossed the last accepted size on its own record; together they added 24.3 KiB brotli (3,309.0 to 3,333.3), past the line by 23.3, found only when `check` ran.
+
+Results: no results note (Tycho records no measurements); the evidence is each check's run on the release build, in K1's line in `PLAN.md`.
