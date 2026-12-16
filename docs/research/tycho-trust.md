@@ -4,6 +4,8 @@ Research for Tycho's "Trust" (`apps/tycho/PLAN.md`): the third layer between a v
 
 The bench is `apps/tycho/perf/policy.ts` (`just tycho policy`): a proxy of its own puts a candidate policy on the release build, a second origin (cross-site) and a third (same-site) record every request that reaches them, and every violation is heard three ways (the document's `securitypolicyviolation` event, the same event inside each worker made from a `blob:`, and the browser's own report). No context sets `bypassCSP`. Run 2026-12-16 on the build at `0416198`, in Playwright's Chromium, Firefox, and WebKit, headless, on macOS.
 
+The same bench tried what the policy's panel and "works offline" rest on, the same day on the same build: "Offline" and "What a page can count", below.
+
 ## The policy the build runs under
 
 The strict page's, as tried:
@@ -47,7 +49,7 @@ Read from the tour under `default-src 'none'`, report-only, which lists everythi
 - **`eval`: never called.** No browser reported one, on the page or in the worker. The wasm's glue imports `eval` for `wasm_thread`, which GPUI's web layer spawns threads with. Its `multithreaded` feature is compiled into Tycho's build (gpui-kit takes it by default), and `shared/src/bootstrap.rs` turns threads off as the platform starts (`false`, its first argument), so nothing is spawned: one worker is made in the whole tour, DuckDB's. DuckDB-Wasm's worker script holds five `eval` calls of Emscripten's (dynamic linking's `EM_ASM` path, `emscripten_run_script`); loading the Parquet extension reaches none of them. So no `'unsafe-eval'`, and a build that turns threads on, or an extension that links differently, would show here first.
 - **Inline styles from the frame: none.** Eleven of the frame's modules write `style={…}`; React sets each through the style object once it runs, which no policy stops, and the prerendered page holds none of them.
 - **A `blob:` download asks nothing of the policy** in any browser: both exports saved.
-- **The worker takes its maker's policy in all three browsers.** Chromium and Firefox fire the worker's violations inside the worker; WebKit fires them at the document. Either way the engine has no policy of its own to lose: the page's is the whole of layer 3 for it.
+- **The worker takes its maker's policy in all three browsers.** Chromium and Firefox fire the worker's violations inside the worker; WebKit fires them at the document while the policy is report-only, and nowhere once it is enforced ("What was refused", below). Either way the engine has no policy of its own to lose: the page's is the whole of layer 3 for it.
 
 ### Five style attributes, by hash
 
@@ -153,6 +155,127 @@ Each of these needs script on the page or markup written into it, which is what 
 ## What a Cloudflare zone could add to the page
 
 The page goes out `no-transform`, so the zone's Web Analytics injects nothing. Under the policy an injected script would be refused and reported, so a zone feature that rewrites HTML would break the page loudly. The zone's notes (the gitignored `docs/private/zone.md`) record its WAF rules, redirects, and rate limit, and none of the settings that rewrite a page, so the list for "Ship the rebuild" is to read in the dashboard: that nothing rewrites HTML on Tycho's hostname (Rocket Loader, email obfuscation, automatic rewrites, a bot product's injected script), and that a challenge is never served in the page's place to a browser.
+
+## Offline
+
+The bench's `offline` scenario: the release build served by the Worker under `wrangler dev`, whose `Cache-Control` is production's (`/assets/*` immutable, the page and `/duckdb-ext/*` `no-cache`), through a gate that can hold a request and refuse every connection; each browser in a profile on disk, so its HTTP cache is a visitor's. The network was cut two ways: Playwright's `setOffline`, and the gate refusing every connection, open ones included ("the server gone"). No policy of the bench's was sent.
+
+**What "loaded" is.** A load asks the server for 13 files: the page, the app's wasm, the stylesheet, the UI face, and the entry script before the first frame; after it React's chunk, three faces, the engine's chunk, DuckDB's worker script and wasm, and the Parquet extension. The sample is a fourteenth, on its row's press. Nothing else is fetched lazily. So the page can know it: the engine locked (the extension is loaded before the lock), React in, the three faces settled.
+
+**After the load, a file from the device asks nothing of the network.** With the network cut, a Parquet file dropped, filtered, sorted, a column profiled, a grouping made, and a CSV dropped over it and filtered: every step ran and the browser started no request during any of them, in Chromium and Firefox under both cuts and in WebKit with the server gone. Under Playwright's `setOffline` WebKit could not read a dropped file at all ("The I/O read operation failed"): its emulation fails the read of a local file, which a real loss of the network has no reason to. To confirm by hand in Safari with the network off.
+
+**What still needs the network, once loaded:**
+
+| What | With no network | In whose words |
+|---|---|---|
+| The sample's row | "Couldn't open the sample: Failed to fetch" (Chromium), "…NetworkError when attempting to fetch resource." (Firefox), "…Load failed" (WebKit, which with the server gone was still "Downloading the sample…" 30 s on) | The browser's, raw |
+| **A restart of DuckDB** (its own stop, or "Restart DuckDB") | The new worker's script and wasm come from the browser's cache; **the Parquet extension is asked of the server** (`no-cache`), so the lock fails, the open file closes, and the first screen says "The engine didn't load: couldn't lock the engine down: the Parquet extension didn't load (…)" with Retry. Chromium under both cuts, Firefox with the server gone | Tycho's, around the browser's |
+| The page opened again | The navigation fails: the page is `no-cache`, and nothing registers a service worker | The browser's own error page |
+
+With the network back, Retry loaded the engine (one request, the extension revalidated); the file that closed is not opened again by anything.
+
+**What the two cuts show of the bench itself.** Firefox's `setOffline` is its "work offline" mode, which answers from the cache without asking the server: under it the restart worked and the page even opened again. That is not a lost network, and the server-gone cut is the one read here. And `setOffline` ends no request already under way, in any of the three.
+
+**The network cut while the engine loads** (DuckDB's wasm held at the gate, then the cut):
+
+- **The connection refused:** in three browsers the first screen says "The engine didn't load: DuckDB worker: …" in the browser's words ("Uncaught TypeError: Failed to fetch", "TypeError: NetworkError when attempting to fetch resource.", "TypeError: Load failed") with Retry. Nothing tries again by itself once the network is back; Retry does, and the engine loads.
+- **The connection stalled** (`setOffline`, which leaves the held request open): the status bar says "Loading DuckDB" for as long as the request hangs, 45 s here, with nothing else said. The load has no deadline of Tycho's.
+
+**The network cut right after the first frame** (everything after it held, then refused), in three browsers: the engine's chunk fails and the app knows it (`engine failed`), **but the page goes on saying "Loading DuckDB", with no Retry**, because React's chunk failed too and the prerendered page has no words for a failed engine. React's chunk is imported once and never again, and the three faces stay the browser's synthesized ones: the network back changes nothing until the page is loaded again. Nothing says so.
+
+**`navigator.onLine` decides nothing:** it read `true` the whole time the server was gone, and `false` only under the emulation.
+
+**What a second visit asks for.** Chromium and Firefox: two requests, the page and the extension, each a revalidation; everything under `/assets/` from the cache, DuckDB's 34 MiB wasm included (sent uncompressed here: `wrangler dev` has no brotli copies). WebKit asked for both wasm files again in full on every load, and for the app's wasm twice: over plain `http` it asks for no brotli, so it was sent 12 and 34 MiB, and kept neither. So with the server gone a restart in WebKit failed one step earlier, at DuckDB's wasm. Production sends WebKit about 3 and 5 MiB of brotli over `https`; whether it keeps those is not known from here.
+
+Proposed, each for the owner's forms:
+
+1. **The page says when files from this device no longer need the network,** from the moment it is true: the engine locked, React in, the faces settled, a face that failed counting as settled (the page works in the synthesized weights). In the section, and on the first screen's foot if the forms take it. The line speaks of files from the device alone: a file from the web needs the network for every read, and says so in the ledger's own words.
+2. **A restart is said to need the network, and the extension stays `no-cache`.** Making its answer immutable would let a restart run from the cache, but the path can't carry what pins it: the engine pins the extension by DuckDB's version and a SHA-256, the path holds the version alone (`/duckdb-ext/v1.4.3/…`), and DuckDB fixes the path's form, so no hash can join it. The bytes at one path can change (a DuckDB-Wasm bump that stays on the same DuckDB, a hash pinned again), and a browser holding the old ones for a year would fail every lock. That is why the Worker revalidates it. Against it, to read in the engine before it is offered: the page keeps the extension's bytes from the first load and hands them to a new worker, if DuckDB-Wasm can load an extension it is given.
+3. **Whichever, the offline line is withdrawn while DuckDB is down,** and "Restart DuckDB" says before it is pressed that the open file is read again only if DuckDB loads: a browser may have dropped its copy, and WebKit's is not known to keep one.
+4. **The sample's row says what it needs:** "Couldn't download the sample. It needs the network; a file from your device doesn't." in place of the browser's words.
+5. **The page before React says when it didn't finish loading.** Two gaps found, neither the policy's: a failed engine is drawn only by React, and React's chunk is never asked for twice. Proposed: the prerendered status bar holds the failed state's words and Retry, shown by an attribute as the remote state's are, and Retry asks for React's chunk again too, under a new query as the engine's chunk is (`engines/duckdb/web/src/bridge.ts`: Chromium remembers a failed import). Against it: named in `README.md` and left.
+6. **A stalled load:** left to the browser's own timeout, and said ("Loading DuckDB" gains its size, so a long wait reads as a download). Against it: a line and Retry after a silence, as the Engine tab has for a task long unanswered.
+7. **Opening the page with no network: out of the first release,** the page saying it needs the network to open, a service worker in the roadmap. What one would hold: the 13 files, 9.3 MiB as brotli (DuckDB's wasm 4.9, the app's 3.3) and 49 MiB decoded, a cache's size on disk being the browser's to choose between the two; the sample another 1.7. What it costs: every answer it serves must carry the isolation headers and the policy, so the policy has a second place to be right; a fix to the policy reaches a returning visitor a visit late unless the update is forced; it registers after the first frame, scoped to Tycho's origin; and it is storage on the device the section must then list.
+8. **`navigator.onLine` is read by nothing.** The page reports what it has loaded.
+
+**Not run:** the machine's own network turned off by hand (the bench's servers are this machine's, so that cut needs a host that isn't: production's, by hand in three browsers); WebKit's cache of DuckDB's wasm over `https` with brotli; how a stalled load ends when the browser's own timeout comes; Safari reading a dropped file with the network off.
+
+## What a page can count
+
+The bench's `timing`, `refused`, and `stored` scenarios, on the release build through the bench's proxy with the candidate policy enforced, in three browsers.
+
+### What came in
+
+**The page's own Resource Timing lists the page's own requests and no worker's.** After a visit that opened the sample: 10 entries in Chromium and Firefox, and 12 in WebKit for the same ten addresses, each with its address and sizes. The document itself is the navigation's entry, not a resource's. **DuckDB's three (its script, its wasm, the Parquet extension) are in no page's timeline, and are in the worker's own,** in all three browsers, with their sizes: the script as `other` (it comes by `importScripts`), the wasm as `fetch`, the extension as `xmlhttprequest`, a synchronous one.
+
+**An observer registered late loses nothing.** A `PerformanceObserver` for `resource` with `buffered` returned every entry the timeline held (10 of 10, 7 of 7, 12 of 12), so it can be registered after the first frame.
+
+**The sizes are the browser's account, and the three disagree:**
+
+| | Chromium | Firefox | WebKit |
+|---|---|---|---|
+| A file sent as brotli (`transferSize`, the app's wasm) | 3,413,580 | 3,413,580 | 11,911,409: it asks for no brotli over `http` |
+| The same file's `decodedBodySize` | 11,911,109 | 11,911,109 | 11,911,109 |
+| A revalidated file on a second load | 300 for one, the first load's figure again for the rest | the first load's figure again; a face kept in memory has no entry | 300 / 0 / 0 |
+| Another host's file, `Timing-Allow-Origin` sent | 10,300 / 10,000 / 10,000 | the same | 0 / 0 / 0 |
+| …none sent | 0 / 0 / 0 | 0 / 10,000 / 10,000 | 0 / 0 / 0 |
+
+Only the decoded size reads the same in all three, and only for Tycho's own files. Whether a file crossed the network or came from the browser's cache cannot be read consistently.
+
+**A remote file's reads are the worker's.** A file opened from the second origin and sorted: 9 to 11 requests heard there; 3 in the page's timeline (the engine's probe, the page's own `fetch`es) and 6 in the worker's (its ranged reads, 1.4 MB of body in Chromium and Firefox, 0 in WebKit). The workbench's ledger already counts these by its own counter in the worker.
+
+### What went out
+
+**No browser gives a page the bytes it sent.** An entry's fields, in all three: times, the protocol, and three sizes of the *answer*. No request size, no method. A `POST` of 100,000 bytes to Tycho's own endpoint left an entry of `transferSize` 353, body 53: the refusal's, nothing of what was sent. So "0 bytes sent" is not a reading and can't become one.
+
+### What was refused
+
+- **A listener added after a violation hears nothing** (0 of 1, three browsers), so one refused before the listener exists is lost. A `ReportingObserver` asked for what it buffered returned the early one in Chromium alone (Firefox and WebKit: none).
+- **Nothing is merged by the browser:** 500 refusals of one address made 500 events, and 500 distinct ones 500, in each. The tries took 34 to 72 ms.
+- **The blocked address comes whole:** 7,038 characters of a 7,000-character address, its query kept, its fragment cut; a WebSocket's with its own scheme. It is text from outside.
+- **From DuckDB's worker:** Chromium and Firefox fire each event inside the worker (200 of 200), where only a listener in the worker's own source hears it. **WebKit, the policy enforced, fires none for a connection refused in the worker,** at the worker or the document, and sends no report of its own (`fetch`, both kinds of `XMLHttpRequest`, a WebSocket; the host heard nothing, so the refusal held). Report-only, WebKit does fire them, at the document. So in Safari a refused connection of the engine's cannot be shown from the browser's events.
+
+### The policy itself
+
+A page can't read the headers it was served with. Two ways around were tried, both working in three browsers: a `HEAD` of the page (the header read back, 587 characters), which is a request, fails offline, and reads a new answer's header, not the page's own; and a `Server-Timing` header, whose text the page read from its navigation's entry, which is the page's own answer but a second header to keep in step. Either is still the page describing itself.
+
+### Stored on this device
+
+Read from the page and from the browser, in a profile on disk:
+
+| What | When | How long | The page can read it |
+|---|---|---|---|
+| The switch's cookie (`on`, `HttpOnly`, `SameSite=Strict`) | While files from the web are on | 400 days, or until the switch is turned off | No: `document.cookie` is empty either way |
+| The tab's note (`sessionStorage`, two keys: the address this tab opened, about 55 characters, and the bytes allowed for its footer) | Once an address is opened | Until the file closes, the switch is turned off by the page's own control, or the tab closes. The bench turned the switch off by posting the form itself, past that control, and the note was still there | Yes |
+| A directory in the origin's private files (`tycho-export/`) | **From the first load,** exports or not: the start's sweep makes it | Until the site's data is cleared | Yes |
+| **An export's file, whole** (the sample as CSV: 20,606,493 bytes) | After the file is saved as a download, which is every browser without a save dialog and the bench's runs, where the dialog was hidden; saved through Chrome's dialog, the copy is removed at the save (read in `export.ts`, not run) | Until the tab's next export, the file's close, or the page's next open, which sweeps it: closing the tab leaves it on the disk | This tab's, with its size; another tab's by listing the directory |
+
+Nothing in `localStorage`, IndexedDB, or the Cache API; no service worker; the origin never asks for persistent storage. The browser's own HTTP cache holds Tycho's code and DuckDB as it does any site's.
+
+**The storage's size is not a reading in two browsers.** `navigator.storage.estimate` followed an 8 MiB file written and removed exactly in Chromium (170 bytes with the empty directory); in Firefox it moved but rests at 573,440 with nothing held; in WebKit it went up with a file and never came down (33,554,492 after the export's file was swept). A kept file's own size, read from its handle, is exact in all three.
+
+So the section can't say "nothing", and it can't say a file's rows are never kept: an export's copy is the rows.
+
+### Proposed, each for the owner's forms
+
+1. **The status bar's line stays "Local only",** a button that opens the section; "0 bytes sent" is drawn nowhere, since nothing reads it. Against it: the board's line kept as a claim.
+2. **The section says what is enforced, then what was counted:** that the browser allows this page connections to this site alone; the files fetched from it, by kind with each kind's size as the files' own (the decoded size, the one figure the three browsers agree on), never called bytes received; what was read from the device, said apart, from the counter the engine already keeps; what was refused; what is kept on the device; and that nothing is sent but those requests, by Tycho's code and not by a measurement.
+3. **The worker's requests come from the worker's own timeline,** read by the engine's wrapper and reported as an event that knows no app: no wrapping of `XMLHttpRequest`, and the sizes come with it. An option of the engine's, off unless a host asks.
+4. **A refused connection is a row,** merged by host and directive with a count, the list capped with "and N more" (the cap's number is the forms'), the address cut to its host and drawn as text, never a link; the page's listener added as the entry module starts, and Chromium's buffered reports read once for anything earlier. The engine's wrapper carries the worker's listener, so a new worker after a restart has it and the counts carry on (against it: starting over, said). Against the early listener: one line in the head's inline script, which hears from the first byte in every browser and changes that script's hash.
+5. **Safari's gap is said, not built around:** the section and `README.md` say that Safari reports no refused connection from DuckDB's worker. Against it: the engine's wrapper reporting each request it is asked to make to another origin, which sees only the calls it wraps.
+6. **The policy's text is quoted from the build's module,** with where the browser shows the one it enforces. Against it: the `Server-Timing` header, or a `HEAD`.
+7. **Kept on this device, each with a way to remove it:** the switch (turned off from the globe's menu), the tab's note (gone with the file, the switch, or the tab), and each export's copy in the directory, another tab's among them, with its size and a Remove. And whether that copy is kept at all once saved: it is what "Save again" reads; removing it at the save trades that button for nothing of the file left behind. Sizes from each file's handle, never the estimate.
+8. **Where:** a section of the Engine tab, as the roadmap has it, opened by the status bar's line and the phone's file head; a panel of its own, as the research decided, drawn beside it as the other option.
+9. **Who writes it:** the page collects (the timeline, the events, the storage are the browser's), hands the counts to the app in one call at most once a frame, and the app writes every word and publishes them with the frame.
+
+**The words, proposed:**
+
+- Status bar, strict: "Local only". Remote: the state's own words, as built.
+- The section's rows: "Connections: this site only. Your browser enforces it." · "Fetched from tycho.seiza.io: 13 files, 51 MB" (opening to the list by kind; counted by address, since WebKit gave two entries for one address and Firefox none for a face it had in memory, so the count is of what this visit's browser reported) · "Read from your device: 1.2 MB of orders.csv" · "Blocked: none" or "Blocked: 3 connections to example.com" · "Sent: only the requests above, and the switch's own form when you turn it. A page can't measure what it sends, so Tycho draws no figure." · "Kept on this device: your last export, 20.6 MB" with Remove, or "Kept on this device: no copy of a file", true only when the directory is empty, whichever tab is asked.
+- Offline: "Files from your device no longer need the network."
+- Said to a screen reader, once each and politely: "Blocked a connection to example.com." for a host's first refusal, and the offline line when it becomes true.
+
+**For what is stored later** (a kept view): the origin's storage is the place, the section lists it with its size from its own handle and a way to remove it, and a connection policy says nothing about any of it.
 
 ## For the part that builds it
 

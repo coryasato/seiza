@@ -67,15 +67,44 @@
 //   asked for at its own path. With `--worker` it runs against the Worker
 //   itself under `wrangler dev` (or `--url <origin>`, a server as it is),
 //   no proxy and no policy of the bench's.
+// - `timing`: what a page can count of what came in: the page's Resource
+//   Timing after the sample is open, beside every request Playwright heard
+//   (the worker's among them) and the worker's own timeline; a late
+//   observer's buffered entries; the sizes on a second load; a `POST`'s
+//   entry (what it says of the bytes sent); the navigation's entry and a
+//   `Server-Timing` header on it; a `HEAD` of the page for its policy; and,
+//   in the remote state, another host's entries with and without its
+//   `Timing-Allow-Origin`, and a remote file's reads in each timeline.
+// - `refused`: the `securitypolicyviolation` event as a row's source: a
+//   listener added after a violation, a `ReportingObserver` asked for what
+//   it buffered, a flood of the same address and of distinct ones, a long
+//   address, and a flood from DuckDB's worker (`--report-only`: the same
+//   tries with the policy reported, not enforced).
+// - `stored`: what the origin holds on the device, read from the page and
+//   from the browser, in a profile on disk: fresh, after an export, after
+//   the next open, with a file of the bench's own in the storage (whether
+//   `navigator.storage.estimate` moves), and in the remote state.
+// - `offline` (only when named; it starts the Worker under `wrangler dev`,
+//   whose `Cache-Control` is production's, behind a gate of its own that
+//   can hold a request and cut every connection; `--preview` puts the gate
+//   on `vite preview` instead, which sends `no-cache` on everything): in a
+//   profile on disk, the network cut two ways (Playwright's `setOffline`,
+//   and the gate refusing every connection) after the load (the sample's
+//   row, a Parquet file and a CSV dropped and worked, DuckDB stopped and
+//   started, the page opened again) and while the engine loads (DuckDB's
+//   wasm held, then everything after the first frame held).
 //
 // Usage: node apps/tycho/perf/policy.ts [--only needs,…] [--browsers chromium,firefox,webkit]
-//   [--port n] [--policy '<text>'] [--header 'Name: value']… [--rest off] [--no-style-hashes] [--short] [--worker | --url <origin>] [--json <file>]
-// It serves `web/dist` itself (`just tycho build` first).
+//   [--port n] [--policy '<text>'] [--header 'Name: value']… [--rest off] [--no-style-hashes] [--short] [--worker | --url <origin>] [--report-only] [--preview] [--json <file>]
+// It serves `web/dist` itself (`just tycho build` first). `stored` and
+// `offline` run in profiles on disk, temp directories listed at the end and
+// left there.
 
 import { createHash } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,11 +121,13 @@ const flag = (name: string) => {
   const at = args.indexOf(`--${name}`);
   return at < 0 ? undefined : args[at + 1];
 };
-const ALL = ['plain', 'needs', 'candidate', 'enforced', 'channels', 'hints', 'control', 'remote', 'switch'];
+const ALL = ['plain', 'needs', 'candidate', 'enforced', 'channels', 'hints', 'control', 'remote', 'switch', 'timing', 'refused', 'stored'];
+/** Run only when named: it starts the Worker. */
+const NAMED = ['offline'];
 /** `--short`: the tour ends once the sample is open and sorted. */
 const SHORT = args.includes('--short');
 const SCENARIOS = flag('only')?.split(',') ?? ALL;
-for (const name of SCENARIOS) if (!ALL.includes(name)) throw new Error(`no scenario "${name}": ${ALL.join(', ')}`);
+for (const name of SCENARIOS) if (!ALL.includes(name) && !NAMED.includes(name)) throw new Error(`no scenario "${name}": ${[...ALL, ...NAMED].join(', ')}`);
 const BROWSERS = flag('browsers')?.split(',') ?? ['chromium', 'firefox', 'webkit'];
 const PORT = Number(flag('port') ?? 4310);
 /** `--worker`: the Worker itself under `wrangler dev`, for `switch`. */
@@ -148,7 +179,7 @@ const candidate = (remote: boolean): string =>
 const BARE = "default-src 'none'; frame-ancestors 'none'";
 /** `--header 'Name: value'`, any number: sent on every answer, to try a
  *  header beside the policy (`Referrer-Policy`, `Permissions-Policy`). */
-const EXTRA = args.flatMap((arg, at) => (arg === '--header' ? [args[at + 1]!.split(/:\s*(.*)/s).slice(0, 2) as [string, string]] : [])).map(([name, value]) => [name.toLowerCase(), value] as const);
+const EXTRA: (readonly [string, string])[] = args.flatMap((arg, at) => (arg === '--header' ? [args[at + 1]!.split(/:\s*(.*)/s).slice(0, 2) as [string, string]] : [])).map(([name, value]) => [name.toLowerCase(), value] as const);
 const REST = "default-src 'none'; frame-ancestors 'none'";
 
 type Mode = { header: 'off' } | { header: 'report' | 'enforce'; text: (remote: boolean) => string };
@@ -238,7 +269,14 @@ function startHost(port: number, host: string, other: string): Promise<Server> {
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://x');
     heard.push({ at: `${host}:${port}`, method: req.method ?? '', path: url.pathname, origin: req.headers.origin ?? null, site: (req.headers['sec-fetch-site'] as string | undefined) ?? null });
-    const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Timing-Allow-Origin': '*' };
+    // A path that holds `/notao/` is answered without `Timing-Allow-Origin`.
+    const cors = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': '*',
+      'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
+      ...(url.pathname.includes('/notao/') ? {} : { 'Timing-Allow-Origin': '*' }),
+    };
     if (req.method === 'OPTIONS') return void res.writeHead(204, cors).end();
     if (url.pathname.startsWith('/attack/')) return void res.writeHead(200, { 'Content-Type': 'text/html' }).end(attackPage(url.pathname.slice('/attack/'.length)));
     if (url.pathname.startsWith('/redirect/')) return void res.writeHead(302, { ...cors, Location: `${other}/full/${url.pathname.slice('/redirect/'.length)}` }).end();
@@ -284,6 +322,8 @@ type BenchGlobal = {
   __tychoViews?: { tasks: unknown[] };
   __tychoWorkbench?: { state: string; engine: string; message: string | null };
   __tychoStopEngine?: () => void;
+  __tychoProfileAsk?: (columns: string[]) => void;
+  __tychoProfile?: { profiles: { column: string }[] } | null;
 };
 
 /** What a worker made from a `blob:` gains: a listener for its own
@@ -307,6 +347,9 @@ const WORKER_PREFIX = `(() => {
     // wait: fixed, a worker that starts says nothing
     worker: (to) => settle((end) => { const w = new Worker(to + '.js'); w.onerror = () => end('error event'); setTimeout(() => end('made, no error in 2 s'), 2000); }),
     webtransport: (to) => settle((end) => { if (typeof WebTransport !== 'function') return end('no WebTransport here'); const t = new WebTransport(to.replace(/^http/, 'https')); t.ready.then(() => end('ready'), (error) => end('rejected ' + error.name)); }),
+    // The worker's own Resource Timing: each entry's address and sizes.
+    timeline: () => JSON.stringify(performance.getEntriesByType('resource').map((e) => [e.name, e.initiatorType, e.transferSize, e.encodedBodySize, e.decodedBodySize])),
+    flood: (to) => Promise.all(Array.from({ length: 200 }, () => fetch(to, { mode: 'no-cors' }).catch(() => {}))).then(() => 'tried 200'),
   };
   channel.onmessage = async (message) => {
     if (message.data.kind !== 'try') return;
@@ -402,8 +445,8 @@ const kept = (page: Page) =>
     return at && { command: at.querySelector('[data-command]')?.textContent ?? null, reply: at.querySelector('[data-reply]')?.textContent ?? '' };
   });
 
-async function load(page: Page, query = '?bench'): Promise<void> {
-  await page.goto(`${APP}/${query}`);
+async function load(page: Page, query = '?bench', origin = APP): Promise<void> {
+  await page.goto(`${origin}/${query}`);
   await firstFrame(page);
   await locked(page);
   await hydrated(page);
@@ -481,8 +524,12 @@ interface Run {
   violations: Violation[];
   errors: string[];
   requests: string[];
+  /** Each request the browser says failed, with its reason. */
+  failed: string[];
   steps: { what: string; outcome: string }[];
 }
+/** The profiles on disk a run made, listed at the end and left there. */
+const LEFT: string[] = [];
 /** A step of a tour: what it did, or how it failed, the tour going on. */
 async function step(run: Run, what: string, action: () => Promise<unknown>): Promise<void> {
   try {
@@ -493,10 +540,15 @@ async function step(run: Run, what: string, action: () => Promise<unknown>): Pro
   }
 }
 
-async function open(type: BrowserType, browser: string, loose = false): Promise<Run & { close(): Promise<void> }> {
-  const launched = await type.launch();
-  const context = await launched.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
-  const run: Run = { browser, context, page: null as unknown as Page, violations: [], errors: [], requests: [], steps: [] };
+async function open(type: BrowserType, browser: string, loose = false, kept = false): Promise<Run & { close(): Promise<void> }> {
+  const settings = { viewport: { width: 1440, height: 900 }, acceptDownloads: true };
+  // `kept`: a profile on disk, so the HTTP cache and the origin's storage
+  // are a visitor's (WebKit's storage needs one).
+  const profile = kept ? mkdtempSync(join(tmpdir(), `tycho-policy-${browser}-`)) : null;
+  if (profile) LEFT.push(profile);
+  const launched = profile ? null : await type.launch();
+  const context = launched ? await launched.newContext(settings) : await type.launchPersistentContext(profile!, settings);
+  const run: Run = { browser, context, page: null as unknown as Page, violations: [], errors: [], requests: [], failed: [], steps: [] };
   await context.exposeBinding('__pvPush', (_source, violation: Violation) => void run.violations.push(violation));
   await context.addInitScript(instrument, { prefix: WORKER_PREFIX, loose });
   context.on('page', (page) => {
@@ -507,9 +559,10 @@ async function open(type: BrowserType, browser: string, loose = false): Promise<
     page.on('request', (request) => {
       if (!/^(data|blob):/.test(request.url())) run.requests.push(`${request.method()} ${request.url()}`);
     });
+    page.on('requestfailed', (request) => run.failed.push(`${request.method()} ${request.url()} (${request.failure()?.errorText ?? '?'})`));
   });
   run.page = await context.newPage();
-  return Object.assign(run, { close: () => launched.close() });
+  return Object.assign(run, { close: () => (launched ? launched.close() : context.close()) });
 }
 
 /** The tour: everything a visitor's session asks of the page. */
@@ -975,6 +1028,463 @@ async function hints(type: BrowserType, browser: string, rows: string[][]): Prom
   }
 }
 
+// ------------------------------------------------------------ what a page can count
+
+/** An address, short: no origin, a build's hash as `<hash>`. */
+const short = (address: string) =>
+  address
+    .replace(APP, '')
+    .replace(/^http:\/\/localhost:\d+/, '')
+    .replace(/-[\w-]{8}\.(\w+)$/, '-<hash>.$1')
+    .replace(/\?bench$/, '');
+const fetchTry = (page: Page, to: string, init: { mode?: RequestMode; headers?: Record<string, string> } = { mode: 'no-cors' }) =>
+  page.evaluate(([to, init]) => fetch(to, init).then(async (r) => `answered ${r.status}, ${(await r.arrayBuffer()).byteLength} bytes read`, (error: Error) => `rejected ${error.name}`), [to, init] as const);
+/** An address typed in the first screen's box, each ask allowed. */
+async function openAddress(page: Page, address: string, name: string): Promise<void> {
+  await page.focus('#first [role=combobox]');
+  await page.keyboard.type(address);
+  await page.keyboard.press('Enter');
+  for (let presses = 0; presses < 3; presses++) {
+    const opened = await until('the address open or asking', async () => ({ view: await view(page), ask: (await page.$('[data-ask-allow]')) !== null }), (s) => s.view?.source.name === name || s.ask, TIMEOUT);
+    if (opened.view?.source.name === name) return;
+    await page.click('[data-ask-allow]');
+  }
+}
+type Entry = [name: string, initiator: string, transfer: number, encoded: number, decoded: number];
+const entries = (page: Page) =>
+  page.evaluate(() => (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).map((e) => [e.name, e.initiatorType, e.transferSize, e.encodedBodySize, e.decodedBodySize] as [string, string, number, number, number]));
+/** Each worker's own Resource Timing, asked through the bench's prefix. */
+async function workerEntries(page: Page): Promise<Entry[]> {
+  const answers = await page.evaluate(() => (globalThis as BenchGlobal).__pvAsk!(['timeline'], ''));
+  return answers.flatMap((answer) => {
+    try {
+      return JSON.parse(answer.out['timeline']!) as Entry[];
+    } catch {
+      return [[`(unreadable: ${answer.out['timeline']})`, '', 0, 0, 0] as Entry];
+    }
+  });
+}
+
+async function timing(run: Run, rows: string[][], notes: string[][]): Promise<void> {
+  const { page, browser } = run;
+  const note = (what: string, saw: unknown) => notes.push([browser, what, typeof saw === 'string' ? saw : JSON.stringify(saw)]);
+  await load(page);
+  await openSample(page);
+  await idle(page);
+  const first = await entries(page);
+  const inWorker = await workerEntries(page);
+  const asked = [...new Set(run.requests.filter((request) => request.includes(APP)).map((request) => request.replace(/^\w+ /, '')))];
+  const names = [...new Set([...asked, ...first.map((e) => e[0]), ...inWorker.map((e) => e[0])])].filter((name) => !/^(blob|data):/.test(name) && !name.endsWith('/__csp'));
+  // The same visit again: what a cached or revalidated answer's sizes read.
+  await load(page);
+  await openSample(page);
+  await idle(page);
+  const second = await entries(page);
+  const sizes = (e: Entry | undefined) => (e ? `${e[2]} / ${e[3]} / ${e[4]}` : '');
+  for (const name of names) {
+    const mine = first.find((e) => e[0] === name);
+    const workers = inWorker.find((e) => e[0] === name);
+    rows.push([browser, short(name), asked.includes(name) ? 'yes' : 'no', mine ? mine[1] : 'not there', sizes(mine), workers ? `${workers[1]}: ${sizes(workers)}` : 'not there', sizes(second.find((e) => e[0] === name))]);
+  }
+  note(
+    'a late observer (buffered) against the timeline',
+    await page.evaluate(
+      () =>
+        new Promise<string>((resolve) => {
+          let seen = 0;
+          const observer = new PerformanceObserver((list) => (seen += list.getEntries().length));
+          observer.observe({ type: 'resource', buffered: true });
+          // wait: fixed, the buffered entries arrive in a later task
+          setTimeout(() => resolve(`${seen} observed, ${performance.getEntriesByType('resource').length} in the timeline`), 500);
+        }),
+    ),
+  );
+  note("an entry's fields", await page.evaluate(() => Object.keys((performance.getEntriesByType('resource')[0] as PerformanceResourceTiming).toJSON() as object).join(' ')));
+  note(
+    'a POST of 100,000 bytes to the origin: its entry',
+    await page.evaluate(async () => {
+      const answer = await fetch('/remote/on?sent', { method: 'POST', body: 'x'.repeat(100_000) }).then(async (r) => (await r.text(), String(r.status)), (error: Error) => error.name);
+      const entry = (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).find((e) => e.name.endsWith('/remote/on?sent'));
+      return `answered ${answer}; ${entry ? JSON.stringify(Object.fromEntries(Object.entries(entry.toJSON() as Record<string, unknown>).filter(([key, value]) => /size|type|protocol|status/i.test(key) && value !== ''))) : 'no entry'}`;
+    }),
+  );
+  note(
+    "the navigation's entry",
+    await page.evaluate(() => {
+      const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming;
+      return `transfer ${nav.transferSize}, encoded ${nav.encodedBodySize}, decoded ${nav.decodedBodySize}; serverTiming: ${nav.serverTiming ? nav.serverTiming.map((s) => `${s.name}="${s.description}"`).join(', ') || 'empty' : 'no such field'}`;
+    }),
+  );
+  note(
+    "a HEAD of the page: the policy's header read back",
+    await page.evaluate(() => fetch(location.pathname, { method: 'HEAD' }).then((r) => `${r.status}, ${r.headers.get('content-security-policy')?.length ?? 'no'} characters of policy`, (error: Error) => `rejected ${error.name}`)),
+  );
+  // The remote state: another host's entries, and a remote file's reads.
+  await turn(page, true);
+  await load(page);
+  note('the remote state', await isRemote(page));
+  const at = `${SECOND}/timing/${browser}`;
+  const ranged = { headers: { Range: 'bytes=0-9999' } };
+  note('a fetch of the other host, Timing-Allow-Origin sent', await fetchTry(page, `${at}/tao/full/x.parquet`, ranged));
+  note('a fetch of the other host, none sent', await fetchTry(page, `${at}/notao/full/x.parquet`, ranged));
+  const other = (await entries(page)).filter((e) => e[0].startsWith(at));
+  for (const e of other) rows.push([browser, e[0].replace(at, '<the other host>'), '', e[1], sizes(e), '', '']);
+  await openAddress(page, `${at}/open/full/gcat.parquet`, 'gcat.parquet');
+  await send(page, 'sort launch_date desc');
+  await idle(page);
+  const opened = (list: Entry[]) => list.filter((e) => e[0].startsWith(`${at}/open/`));
+  const mine = opened(await entries(page));
+  const workers = opened(await workerEntries(page));
+  note(
+    'a remote file opened and sorted: its reads',
+    `${heardAt(`/timing/${browser}/open/`).length} heard at the other host; ${mine.length} in the page's timeline (${mine.map((e) => `${e[1]} ${e[2]}/${e[3]}`).join(', ')}); ${workers.length} in the worker's (${[...new Set(workers.map((e) => e[1]))].join(', ')}; body bytes ${workers.reduce((sum, e) => sum + e[3], 0)})`,
+  );
+  await turn(page, false);
+}
+
+/** The violation event as a row's source, tried in the page. */
+function refusedTries(second: string): Promise<Record<string, string>> {
+  // wait: fixed, an event is given time to arrive before it is counted
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const refuse = (to: string) => fetch(to, { mode: 'no-cors' }).catch(() => {});
+  return (async () => {
+    const out: Record<string, string> = {};
+    await refuse(`${second}/refused/early`);
+    await wait(500);
+    const mine: SecurityPolicyViolationEvent[] = [];
+    document.addEventListener('securitypolicyviolation', (event) => void mine.push(event));
+    await wait(500);
+    out['a listener added after a violation'] = `${mine.length} heard of 1`;
+    type Report = { type: string; body?: { blockedURL?: string } };
+    const Observer = (globalThis as { ReportingObserver?: new (heard: (reports: Report[]) => void, options: object) => { observe(): void; takeRecords(): Report[] } }).ReportingObserver;
+    if (!Observer) out['a ReportingObserver, buffered'] = 'no ReportingObserver here';
+    else {
+      const got: Report[] = [];
+      const observer = new Observer((reports) => void got.push(...reports), { types: ['csp-violation'], buffered: true });
+      observer.observe();
+      await wait(500);
+      got.push(...observer.takeRecords());
+      out['a ReportingObserver, buffered'] = `${got.length} reports, ${got.filter((report) => report.body?.blockedURL?.includes('/refused/early')).length} of them the early one`;
+    }
+    const flood = async (what: string, address: (index: number) => string) => {
+      const from = mine.length;
+      const start = performance.now();
+      await Promise.all(Array.from({ length: 500 }, (_, index) => refuse(address(index))));
+      const tried = performance.now() - start;
+      await wait(1000);
+      out[what] = `${mine.length - from} events for 500 refusals, the tries done in ${Math.round(tried)} ms`;
+    };
+    await flood('500 of one address', () => `${second}/refused/same`);
+    await flood('500 distinct addresses', (index) => `${second}/refused/distinct/${index}`);
+    const from = mine.length;
+    await refuse(`${second}/refused/long/${'a'.repeat(5000)}?q=${'b'.repeat(2000)}#fragment`);
+    await wait(500);
+    const long = mine[from];
+    out['an address of 7,000 characters'] = long ? `blockedURI of ${long.blockedURI.length} characters, its query ${long.blockedURI.includes('?q=') ? 'kept' : 'cut'}, its fragment ${long.blockedURI.includes('#') ? 'kept' : 'cut'}` : 'no event';
+    const last = mine.at(-1);
+    out["an event's fields"] = last
+      ? `effectiveDirective ${last.effectiveDirective}; disposition ${last.disposition}; sourceFile ${last.sourceFile ? 'given' : 'empty'}; lineNumber ${last.lineNumber}; sample "${last.sample}"; statusCode ${last.statusCode}`
+      : 'no event';
+    const socket = mine.length;
+    try {
+      new WebSocket(`${second.replace(/^http/, 'ws')}/refused/socket`);
+    } catch {
+      // Refused as it's made, in some browsers.
+    }
+    await wait(500);
+    out["a WebSocket's blockedURI"] = mine[socket]?.blockedURI ?? 'no event';
+    return out;
+  })();
+}
+
+async function refused(run: Run, rows: string[][]): Promise<void> {
+  reports.length = 0;
+  const { page, browser } = run;
+  await load(page);
+  const out = await page.evaluate(refusedTries, SECOND);
+  for (const [what, saw] of Object.entries(out)) rows.push([browser, what, saw]);
+  const early = run.violations.filter((v) => v.blocked.includes('/refused/early')).length;
+  rows.push([browser, "…the early one, at the bench's own listener (there from the start)", `${early} heard`]);
+  const answers = await page.evaluate(({ base }) => (globalThis as BenchGlobal).__pvAsk!(['flood'], base), { base: `${SECOND}/refused/worker/` });
+  // wait: fixed, the worker's events cross a channel after its answer
+  await page.waitForTimeout(1500);
+  const fromWorker = run.violations.filter((v) => v.blocked.includes('/refused/worker/'));
+  rows.push([browser, "200 refusals in DuckDB's worker", `${answers.length} worker answered; ${fromWorker.length} events, heard at: ${[...new Set(fromWorker.map((v) => v.where.split(' ')[0]))].join(', ') || 'nowhere'}`]);
+  // One of each of the worker's ways, so a way that reports nothing is told
+  // from a flood that was merged.
+  const ways = ['fetch', 'xhr', 'xhr-sync', 'websocket'];
+  await page.evaluate(({ names, base }) => (globalThis as BenchGlobal).__pvAsk!(names, base), { names: ways, base: `${SECOND}/refused/one/` });
+  // wait: fixed, the worker's events cross a channel after its answer
+  await page.waitForTimeout(1500);
+  rows.push([browser, "one of each way in DuckDB's worker: events", ways.map((way) => `${way}: ${violationFor(run, `/refused/one/${way}`) || 'none'}`).join('; ')]);
+  rows.push([browser, "…and in the browser's own reports (report-uri, the bench's)", ways.map((way) => `${way}: ${reports.filter((report) => report.blocked.includes(`/refused/one/${way}`)).length}`).join('; ')]);
+  rows.push([browser, 'heard at the other host', String(heardAt('/refused/').length)]);
+}
+
+/** What the origin holds on the device, as the page can read it. */
+function storedRead(): Promise<Record<string, string>> {
+  const attempt = async (read: () => Promise<string> | string) => {
+    try {
+      return await read();
+    } catch (error) {
+      return `threw ${(error as Error).name}`;
+    }
+  };
+  const walk = async (directory: FileSystemDirectoryHandle, path: string): Promise<string[]> => {
+    const found: string[] = [];
+    for await (const [name, handle] of (directory as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
+      if (handle.kind === 'directory') found.push(`${path}${name}/`, ...(await walk(handle as FileSystemDirectoryHandle, `${path}${name}/`)));
+      else found.push(`${path}${name} (${(await (handle as FileSystemFileHandle).getFile()).size} bytes)`);
+    }
+    return found;
+  };
+  return (async () => ({
+    'document.cookie': await attempt(() => document.cookie || '(empty)'),
+    sessionStorage: await attempt(() => Object.keys(sessionStorage).map((key) => `${key} (${sessionStorage.getItem(key)!.length} characters)`).join(', ') || 'empty'),
+    localStorage: await attempt(() => `${localStorage.length} keys`),
+    IndexedDB: await attempt(async () => (indexedDB.databases ? (await indexedDB.databases()).map((db) => db.name).join(', ') || 'none' : 'no databases() here')),
+    'the Cache API': await attempt(async () => (await caches.keys()).join(', ') || 'none'),
+    'service workers': await attempt(async () => `${(await navigator.serviceWorker.getRegistrations()).length}`),
+    "the origin's private files": await attempt(async () => (await walk(await navigator.storage.getDirectory(), '')).join(', ') || 'none'),
+    'storage.estimate': await attempt(async () => JSON.stringify(await navigator.storage.estimate())),
+    'storage.persisted': await attempt(async () => String(await navigator.storage.persisted())),
+  }))();
+}
+
+async function stored(run: Run, rows: string[][]): Promise<void> {
+  const { page, browser, context } = run;
+  const read = async (when: string) => {
+    for (const [what, saw] of Object.entries(await page.evaluate(storedRead))) rows.push([browser, when, what, saw]);
+    const cookies = await context.cookies();
+    rows.push([browser, when, "the browser's cookies", cookies.map((c) => `${c.name}=${c.value} (httpOnly ${c.httpOnly}, secure ${c.secure}, sameSite ${c.sameSite}, ${c.expires < 0 ? 'the session' : `${Math.round((c.expires - Date.now() / 1000) / 86_400)} days`})`).join('; ') || 'none']);
+  };
+  await load(page);
+  await read('a fresh page');
+  await openSample(page);
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: TIMEOUT }), send(page, 'export csv', false)]);
+  await download.path();
+  await read('the sample open, a CSV exported');
+  await load(page);
+  // wait: fixed, the start's sweep of an earlier export's file has no probe
+  await page.waitForTimeout(2000);
+  await read('the page opened again');
+  const moved = await page.evaluate(async () => {
+    const estimate = async () => {
+      const { usage = 0, quota = 0 } = await navigator.storage.estimate();
+      return `${usage} of ${quota}`;
+    };
+    try {
+      const before = await estimate();
+      const root = await navigator.storage.getDirectory();
+      const file = await root.getFileHandle('policy-bench.bin', { create: true });
+      const writer = await (file as unknown as { createWritable(): Promise<{ write(data: Uint8Array): Promise<void>; close(): Promise<void> }> }).createWritable();
+      await writer.write(new Uint8Array(8 * 1024 * 1024));
+      await writer.close();
+      const held = await estimate();
+      await root.removeEntry('policy-bench.bin');
+      return `before ${before}; with 8 MiB written ${held}; removed ${await estimate()}`;
+    } catch (error) {
+      return `threw ${(error as Error).name}: ${(error as Error).message}`;
+    }
+  });
+  rows.push([browser, 'a file of 8 MiB in the private files', 'storage.estimate, usage of quota', moved]);
+  await turn(page, true);
+  await load(page);
+  await openAddress(page, `${SECOND}/stored/${browser}/full/gcat.parquet`, 'gcat.parquet');
+  await read('the remote state, an address open');
+  await turn(page, false);
+  await load(page);
+  await read('the switch off again');
+}
+
+// ------------------------------------------------------------ offline
+
+/** The gate the page is served through for `offline`: it can hold a
+ *  request, and cut every connection, new and open. */
+const gate = { cut: false, hold: null as RegExp | null, held: [] as (() => void)[], log: [] as string[], sockets: new Set<Socket>() };
+function startGate(upstream: URL, port: number): Promise<Server> {
+  const server = createServer((req, res) => {
+    const path = new URL(req.url ?? '/', 'http://x').pathname;
+    const go = () => {
+      if (gate.cut) return void req.socket.destroy();
+      gate.log.push(`${req.method} ${short(path)}${req.headers['if-none-match'] || req.headers['if-modified-since'] ? ' (revalidating)' : ''}`);
+      const ask = httpRequest({ host: upstream.hostname, port: upstream.port, path: req.url, method: req.method, headers: req.headers }, (response) => {
+        res.writeHead(response.statusCode ?? 502, response.headers);
+        response.pipe(res);
+      });
+      ask.on('error', (error) => res.destroy(error));
+      req.pipe(ask);
+    };
+    // Cut first: a browser asks again on a connection that was reset, and
+    // that second try must not be held for the network's return.
+    if (gate.cut) req.socket.destroy();
+    else if (gate.hold?.test(path)) gate.held.push(go);
+    else go();
+  });
+  server.on('connection', (socket) => {
+    gate.sockets.add(socket);
+    socket.on('close', () => gate.sockets.delete(socket));
+  });
+  return new Promise((resolve) => server.listen(port, 'localhost', () => resolve(server)));
+}
+type Cut = 'setOffline' | 'the server gone';
+async function cutNow(run: Run, how: Cut): Promise<void> {
+  // Under `setOffline` a held request stays held: whether the browser
+  // ends one already under way is its emulation's to show.
+  if (how === 'setOffline') return run.context.setOffline(true);
+  gate.held.length = 0;
+  gate.cut = true;
+  for (const socket of gate.sockets) socket.destroy();
+}
+async function restore(run: Run, how: Cut): Promise<void> {
+  gate.hold = null;
+  if (how === 'setOffline') await run.context.setOffline(false);
+  else gate.cut = false;
+  for (const go of gate.held.splice(0)) go();
+}
+/** What the page says of itself. */
+const reading = (page: Page) =>
+  page.evaluate(() => {
+    const text = (selector: string) => document.querySelector<HTMLElement>(selector)?.innerText.replace(/\s+/g, ' ').trim().slice(0, 200) ?? null;
+    return {
+      workbench: (globalThis as BenchGlobal).__tychoWorkbench ?? null,
+      line: text('[data-first-line]'),
+      status: text('footer [role=status]'),
+      retry: document.querySelector('[data-action=retry]') !== null,
+      react: Object.keys(document.querySelector('#first [role=combobox]') ?? {}).some((key) => key.startsWith('__react')) || document.documentElement.hasAttribute('data-file'),
+      faces: [...document.fonts].map((face) => `${face.weight} ${face.status}`).join(', '),
+      onLine: navigator.onLine,
+    };
+  });
+const said = (r: Awaited<ReturnType<typeof reading>>) =>
+  `engine ${r.workbench?.engine ?? '?'}, ${r.workbench?.state ?? '?'}${r.workbench?.message ? `; message "${r.workbench.message}"` : ''}; first screen "${r.line ?? ''}"; status bar "${r.status ?? ''}"; Retry ${r.retry ? 'shown' : 'not shown'}; React ${r.react ? 'in' : 'not in'}; faces ${r.faces}; onLine ${r.onLine}`;
+
+async function offlineAfter(type: BrowserType, browser: string, origin: string, how: Cut, rows: string[][]): Promise<void> {
+  const run = await open(type, browser, false, true);
+  const { page } = run;
+  const kase = `cut after the load (${how})`;
+  const note = (what: string, saw: string) => rows.push([browser, kase, what, saw]);
+  /** A step, with every request the browser started during it and every
+   *  one that reached the gate. */
+  const during = async (what: string, action: () => Promise<unknown>) => {
+    const from = run.requests.length;
+    const reached = gate.log.length;
+    let outcome: string;
+    try {
+      const out = await action();
+      outcome = out === undefined ? 'done' : typeof out === 'string' ? out : detail(out);
+    } catch (error) {
+      outcome = `FAILED: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`;
+    }
+    const asked = [...new Set(run.requests.slice(from).map((request) => short(request)))];
+    note(what, `${outcome} · ${asked.length ? `asked: ${asked.join(', ')}` : 'no request'}${gate.log.length > reached ? ` · reached the server: ${gate.log.slice(reached).join(', ')}` : ''}`);
+  };
+  try {
+    gate.log.length = 0;
+    await load(page, '?bench', origin);
+    await page.waitForFunction(() => document.fonts.size >= 4 && [...document.fonts].every((face) => face.status === 'loaded' || face.status === 'error'), null, { timeout: TIMEOUT });
+    note('the first load asked the server for', `${gate.log.length} requests: ${gate.log.join(', ')}`);
+    gate.log.length = 0;
+    await load(page, '?bench', origin);
+    note('a second load, the network on, asked the server for', `${gate.log.length} requests: ${gate.log.join(', ') || 'nothing'}`);
+    await cutNow(run, how);
+    note('navigator.onLine after the cut', String(await page.evaluate(() => navigator.onLine)));
+    await during("the sample's row pressed", async () => {
+      await page.click('#first [data-action=sample]');
+      const saw = await until('the sample open or a line said', async () => ({ page: await reading(page), view: await view(page) }), (s) => s.page.line !== null || s.view !== null, 30_000).catch(async () => ({ page: await reading(page), view: await view(page) }));
+      return `${saw.view ? `opened ${saw.view.source.kind}` : 'not opened'}; ${said(saw.page)}`;
+    });
+    await during('a Parquet file dropped', () => dropFile(page, SAMPLE));
+    await during('…filtered', () => send(page, 'filter launch_date > 2000-01-01'));
+    await during('…sorted', async () => {
+      const reply = await send(page, 'sort launch_date desc');
+      await idle(page);
+      return reply;
+    });
+    await during('…a column profiled', async () => {
+      await page.evaluate(() => (globalThis as BenchGlobal).__tychoProfileAsk!(['orbit']));
+      await until('the profile', () => page.evaluate(() => (globalThis as BenchGlobal).__tychoProfile?.profiles.some((p) => p.column === 'orbit') ?? false), (got) => got, TIMEOUT);
+    });
+    await during('…grouped (a view made)', async () => {
+      const reply = await send(page, 'group orbit');
+      await idle(page);
+      return reply;
+    });
+    await during('a CSV dropped over it', async () => {
+      const csv = join(mkdtempSync(join(tmpdir(), 'tycho-policy-')), 'orders.csv');
+      writeFileSync(csv, `id,placed,amount,city\n${Array.from({ length: 500 }, (_, i) => `${i + 1},2026-0${(i % 9) + 1}-1${i % 9},${(i * 7) % 100}.50,${['Hilo', 'Kona', 'Lihue'][i % 3]}`).join('\n')}\n`);
+      await dropFile(page, csv);
+      return send(page, 'filter amount > 50');
+    });
+    await during('DuckDB stopped, and what follows with nothing pressed', async () => {
+      await page.evaluate(() => (globalThis as BenchGlobal).__tychoStopEngine?.());
+      await until('the engine down', () => reading(page), (r) => r.workbench?.engine !== 'ready', STEP).catch(() => {});
+      const saw = await until('the engine ready again, or Retry offered', () => reading(page), (r) => r.workbench?.engine === 'ready' || r.retry, 60_000).catch(() => reading(page));
+      return said(saw);
+    });
+    const failed = [...new Set(run.failed.map((request) => short(request)))];
+    note('requests the browser says failed, so far', failed.join(', ') || 'none');
+    if ((await reading(page)).workbench?.engine !== 'ready') {
+      await restore(run, how);
+      await during('the network back, Retry or Restart pressed', async () => {
+        await page.locator('[data-action=retry]:visible, [data-action=restart-engine]:visible').first().click({ timeout: STEP });
+        const saw = await until('the engine ready', () => reading(page), (r) => r.workbench?.engine === 'ready', 60_000).catch(() => reading(page));
+        return said(saw);
+      });
+      await cutNow(run, how);
+    }
+    await during('the page opened again, no network', async () => {
+      const failure = await page.goto(`${origin}/?bench`, { timeout: 20_000 }).then(() => null, (error: Error) => error.message.split('\n')[0]!);
+      if (failure) return `the navigation failed: ${failure}`;
+      const drew = await firstFrame(page).then(() => true, () => false);
+      return `the navigation answered; a first frame ${drew ? 'drawn' : 'not drawn'}`;
+    });
+    await restore(run, how);
+    note('console errors', [...new Set(run.errors)].map((error) => error.slice(0, 160)).join(' | ') || 'none');
+  } catch (error) {
+    note('FAILED', error instanceof Error ? error.message.split('\n')[0]! : String(error));
+  } finally {
+    await restore(run, how).catch(() => {});
+    await run.close();
+  }
+}
+
+/** The network cut while a request of the load is held at the gate. */
+async function offlineDuring(type: BrowserType, browser: string, origin: string, how: Cut, held: string, hold: RegExp, rows: string[][]): Promise<void> {
+  const run = await open(type, browser, false, true);
+  const { page } = run;
+  const note = (what: string, saw: string) => rows.push([browser, `cut with ${held} held (${how})`, what, saw]);
+  try {
+    gate.hold = hold;
+    gate.log.length = 0;
+    await page.goto(`${origin}/?bench`);
+    await firstFrame(page);
+    await until('a request held', async () => gate.held.length, (count) => count > 0, TIMEOUT);
+    // wait: fixed, the load's other requests are given time to arrive and be held or answered
+    await page.waitForTimeout(1500);
+    note('held at the gate', `${gate.held.length} requests; answered: ${gate.log.join(', ')}`);
+    await cutNow(run, how);
+    const saw = await until('the engine no longer loading', () => reading(page), (r) => r.retry || (r.workbench !== null && r.workbench.engine !== 'loading'), 45_000).catch(() => reading(page));
+    note('what the page says', said(saw));
+    await restore(run, how);
+    // wait: fixed, whether anything comes back with nothing pressed
+    await page.waitForTimeout(5000);
+    note('the network back, nothing pressed, 5 s on', said(await reading(page)));
+    const press = page.locator('[data-action=retry]:visible').first();
+    if (await press.count()) {
+      await press.click({ timeout: STEP });
+      const after = await until('the engine ready', () => reading(page), (r) => r.workbench?.engine === 'ready', 60_000).catch(() => reading(page));
+      note('Retry pressed', said(after));
+    } else note('Retry pressed', 'no Retry on the page to press');
+    note('console errors', [...new Set(run.errors)].map((error) => error.slice(0, 160)).join(' | ') || 'none');
+  } catch (error) {
+    note('FAILED', error instanceof Error ? error.message.split('\n')[0]! : String(error));
+  } finally {
+    await restore(run, how).catch(() => {});
+    await run.close();
+  }
+}
+
 // ------------------------------------------------------------ printing
 
 function table(title: string, head: string[], rows: string[][]): void {
@@ -1100,9 +1610,88 @@ try {
       table(`switch: every way of turning it on, against ${APP}`, ['browser', 'from', 'way', 'what happened', 'the page after', 'requests the attacker heard'], rows);
       out.switch = rows;
     }
+    if (scenario === 'timing') {
+      mode = { header: 'enforce', text: candidate };
+      // A second header a page could read its policy's hash from.
+      const timed = ['server-timing', 'policy;desc="sha256-of-the-text"'] as const;
+      EXTRA.push(timed);
+      const rows: string[][] = [];
+      const notes: string[][] = [];
+      for (const name of BROWSERS) {
+        const run = await open(ENGINES[name]!, name);
+        try {
+          await timing(run, rows, notes);
+        } catch (error) {
+          notes.push([name, 'FAILED', error instanceof Error ? error.message.split('\n')[0]! : String(error)]);
+        } finally {
+          await run.close();
+        }
+      }
+      EXTRA.splice(EXTRA.indexOf(timed), 1);
+      table("timing: each request of a visit (the sample opened), in the page's timeline and the worker's; sizes are transfer / encoded / decoded", ['browser', 'request', 'Playwright heard it', "the page's entry", 'its sizes', "the worker's entry", 'on a second load'], rows);
+      table('timing: the rest', ['browser', 'what', 'saw'], notes);
+      out.timing = { rows, notes };
+    }
+    if (scenario === 'refused') {
+      // `--report-only`: the same tries with the policy reported, not enforced.
+      mode = { header: args.includes('--report-only') ? 'report' : 'enforce', text: candidate };
+      const rows: string[][] = [];
+      for (const name of BROWSERS) {
+        const run = await open(ENGINES[name]!, name);
+        try {
+          await refused(run, rows);
+        } catch (error) {
+          rows.push([name, 'FAILED', error instanceof Error ? error.message.split('\n')[0]! : String(error)]);
+        } finally {
+          await run.close();
+        }
+      }
+      table("refused: the violation event as a row's source", ['browser', 'what', 'saw'], rows);
+      out.refused = rows;
+    }
+    if (scenario === 'stored') {
+      mode = { header: 'enforce', text: candidate };
+      const rows: string[][] = [];
+      for (const name of BROWSERS) {
+        const run = await open(ENGINES[name]!, name, false, true);
+        try {
+          await stored(run, rows);
+        } catch (error) {
+          rows.push([name, 'FAILED', '', error instanceof Error ? error.message.split('\n')[0]! : String(error)]);
+        } finally {
+          await run.close();
+        }
+      }
+      table('stored: what the origin holds on the device', ['browser', 'when', 'what', 'read'], rows);
+      out.stored = rows;
+    }
+    if (scenario === 'offline') {
+      // The Worker's own caching headers, unless `--preview`; no policy of
+      // the bench's either way.
+      const worker = args.includes('--preview') ? null : await startWorkerDev({ port: PORT + 5 });
+      const upstream = new URL(worker?.url ?? `http://localhost:${PORT}`);
+      const origin = `http://localhost:${PORT + 6}`;
+      const server = await startGate(upstream, PORT + 6);
+      const rows: string[][] = [];
+      try {
+        for (const name of BROWSERS) {
+          for (const how of ['setOffline', 'the server gone'] as const) {
+            await offlineAfter(ENGINES[name]!, name, origin, how, rows);
+            await offlineDuring(ENGINES[name]!, name, origin, how, "DuckDB's wasm", /\/assets\/duckdb-(eh|mvp)-[\w-]+\.wasm$/, rows);
+          }
+          await offlineDuring(ENGINES[name]!, name, origin, 'the server gone', 'everything after the first frame', /\/assets\/(engine-|duckdb-|hydrate-)|\.woff2$|\/duckdb-ext\//, rows);
+        }
+      } finally {
+        server.close();
+        await worker?.close();
+      }
+      table(`offline: the network cut, against ${worker ? 'the Worker (wrangler dev)' : 'vite preview'}`, ['browser', 'case', 'what', 'saw'], rows);
+      out.offline = rows;
+    }
   }
   const json = flag('json');
   if (json) writeFileSync(json, JSON.stringify(out, null, 2));
+  if (LEFT.length) console.log(`\nProfiles left on disk:\n${LEFT.map((path) => `  ${path}`).join('\n')}`);
 } finally {
   for (const server of servers) server.close();
   stun.close();

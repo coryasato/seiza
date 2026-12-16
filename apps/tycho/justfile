@@ -537,10 +537,14 @@ context url="http://localhost:4173/" *args: data-deps
 # and prints: what the build needs a policy to allow, the tour under the
 # candidate, every way out tried from the page and from DuckDB's worker, the
 # engine without its lockdown under the policy alone, the page's remote
-# state, and every way of turning the switch on (`--worker`: against the
-# Worker under `wrangler dev`). --only plain,needs,candidate,enforced,
-# channels,hints,control,remote,switch; --browsers; --port; --policy;
-# --header; --short. Header of perf/policy.ts.
+# state, every way of turning the switch on (`--worker`: against the
+# Worker under `wrangler dev`), what a page can count of what came in, what
+# was refused, and what is stored, and, only when named, the network cut
+# (`offline`: the Worker under `wrangler dev` behind a gate; profiles on disk
+# listed at the end and left). --only plain,needs,candidate,enforced,
+# channels,hints,control,remote,switch,timing,refused,stored,offline;
+# --browsers; --port; --policy; --header; --short; --report-only; --preview.
+# Header of perf/policy.ts.
 policy *args:
     node {{app_dir}}/perf/policy.ts {{args}}
 
