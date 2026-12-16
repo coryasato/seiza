@@ -1739,3 +1739,14 @@ Results: no results note (Tycho records no measurements); the evidence is the te
 - **Undoing a switch isn't free.** Switching back after a refusal cleared the grouping's find and question; asking the parked view what would refuse, before switching, left nothing to undo.
 
 Results: no results note (Tycho records no measurements); the evidence is the tests (`plan.rs`' six new ones, `complete.rs`' preview test) and `perf/command.ts`' step 8d.
+
+## M34, part G: the clipboard route, in the workbench and on the page (2026-12-15)
+
+- **"From what is already read" had to say whose rows each figure is of.** The footer, the profiles, and the table's pages all live beside the view in front, but only some speak for the file: the footer always, a profile only of every row of an unfiltered view of the file's rows, the table's rows only while no build has the view's rows in flight. Each was a line of code once named; naming them took reading three machines.
+- **A view's name can be cell text.** A group's rows' view is named for its keys' values, and nothing in the list said so; the mark had to be set where the view is made, carried by a duplicate, and ended by a rename, or the plain copy's "no cell text" would have been false for it.
+- **The bar's textContent joins spans without a space.** "A pasted action" and "· 1 step" are two spans, so a pattern written as the eye reads it failed in every browser while the app did right; the failure's detail, widened to print the pin count, showed it at once.
+- **Words carried as a struct beat words split from one string.** The sentence's heading, line, and context line cross as one `Sentence` on both the preview and the answer, so the page draws one block before Enter and after it, and React keeps its state (a copy's outcome) across the Enter.
+- **A press and its outcome are two moments.** The context's press noted the file's columns before the browser answered the clipboard; the fresh review found a refused copy could then make an older context's numbers name moved columns. What a press changes on the strength of something leaving the tab waits for the word that it left.
+- **State completion reads is published at render, so a change between renders isn't seen.** The note changed what a number names, but the bar's preview read the catalog the last render left until a frame passed; the check's paste at once into the open bar showed it in two browsers of three. Publish at the change where the next keystroke reads it.
+
+Results: no results note (Tycho records no measurements); the evidence is the tests (`profile.rs`' and `views.rs`' new ones) and `perf/command.ts`' step 8e.

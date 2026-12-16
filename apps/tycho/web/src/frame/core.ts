@@ -147,6 +147,15 @@ export interface App {
    *  as SQL text, or why it can't be written so; null before the first
    *  frame. */
   view_sql: () => { sql: string } | { refused: string } | null;
+  /** At once, in the press's task: "Copy context", the view in front's
+   *  context for an assistant (with sample rows where `cells`) and the
+   *  confirmation's words, said once the clipboard took it; or why not,
+   *  with no file open. It sends no query. Null before the first frame. */
+  context: (cells: boolean) => { context: { text: string; confirmation: string; unwritten: string } } | { refused: string } | null;
+  /** The clipboard took the context `context` last answered with: a
+   *  column written as its number names the columns it listed from now.
+   *  Never for a refused copy. */
+  context_copied: () => void;
   /** A waiting chip's ×: `sort`, the one chip that waits (a filter's row
    *  has its own Stop, `stop_filter`). */
   stop_chip: (chip: 'sort') => void;

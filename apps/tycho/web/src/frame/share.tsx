@@ -1,8 +1,10 @@
 /**
  * Share, in the top bar at the right (Export 1 to 3, 5, 8, and 9; "Share ·
- * in the top bar" on the Views page): its items act on the view in front,
- * each with a line saying what it does. "Copy as SQL" writes the clipboard
- * in the press's own task (`App.view_sql`); "Export as CSV" and "Export as
+ * in the top bar" on the Views page; Context 3): its items act on the view
+ * in front, each with a line saying what it does. "Copy as SQL" and the two
+ * "Copy context" items write the clipboard in the press's own task
+ * (`App.view_sql`, `App.context`), each saying what became of it in its own
+ * line; a refused context is kept nowhere. "Export as CSV" and "Export as
  * Parquet" run the command a click runs (`export csv`), the one path the
  * bar's command takes. An item refused for its size (no room in the
  * browser's storage, or over a private window's 100 MB) says so in its
@@ -73,6 +75,70 @@ export function copySql(): void {
   );
 }
 
+/** Where a "Copy context" was pressed: the sentence's answer in the bar,
+ *  or one of Share's two items. Its outcome is said there alone. */
+export type ContextFrom = 'bar' | 'plain' | 'rows';
+
+/** What a "Copy context" press said last, and where it was pressed. */
+export interface ContextSaid {
+  seq: number;
+  from: ContextFrom;
+  text: string;
+  error: boolean;
+}
+let contextSaid: ContextSaid | null = null;
+const contextListeners = new Set<() => void>();
+export const useContextSaid = (): ContextSaid | null =>
+  useSyncExternalStore(
+    (listener) => {
+      contextListeners.add(listener);
+      return () => contextListeners.delete(listener);
+    },
+    () => contextSaid,
+    () => null,
+  );
+function sayContext(from: ContextFrom, text: string, error: boolean): void {
+  contextSaid = { seq: (contextSaid?.seq ?? 0) + 1, from, text, error };
+  for (const listener of contextListeners) listener();
+}
+
+/** What a place shows of "Copy context": its last press's outcome, if it
+ *  was pressed there since the place was drawn. */
+export function useContextSaidHere(from: ContextFrom | ContextFrom[]): ContextSaid | null {
+  const said = useContextSaid();
+  const [since] = useState(() => said?.seq ?? 0);
+  const here = Array.isArray(from) ? from : [from];
+  return said && said.seq > since && here.includes(said.from) ? said : null;
+}
+
+/** "Copy context": the view in front's context for an assistant, with
+ *  sample rows where `cells`, to the clipboard at once, in the press's
+ *  task (a write a browser counts as its gesture). The app writes it from
+ *  what it holds and sends no query (`App.context`); every word said is
+ *  its: the confirmation, or the clipboard's refusal, and nothing kept. */
+export function copyContext(cells: boolean, from: ContextFrom): void {
+  const answer = appNow()?.context(cells);
+  if (!answer) return;
+  if ('refused' in answer) {
+    sayContext(from, answer.refused, true);
+    return;
+  }
+  const { text, confirmation, unwritten } = answer.context;
+  // No async clipboard (an insecure origin, an embed).
+  if (!navigator.clipboard?.writeText) {
+    sayContext(from, unwritten, true);
+    return;
+  }
+  navigator.clipboard.writeText(text).then(
+    () => {
+      // Only a context the assistant can hold numbers columns.
+      appNow()?.context_copied();
+      sayContext(from, confirmation, false);
+    },
+    () => sayContext(from, unwritten, true),
+  );
+}
+
 /** An export's press: the command a click runs, the table given the keys. */
 function exportAs(format: Format): void {
   act(`export ${format}`);
@@ -81,13 +147,13 @@ function exportAs(format: Format): void {
 
 const ITEM = 'flex w-full cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-2 text-left outline-none hover:bg-surface-active focus-visible:bg-surface-active aria-disabled:cursor-default aria-disabled:hover:bg-transparent max-sm:px-3 max-sm:py-2.5';
 
-function Item({ icon, label, line, error, disabled, onPress, data }: { icon: IconName; label: string; line: string; error?: boolean; disabled?: boolean; onPress: () => void; data: string }) {
+function Item({ icon, label, line, error, said, disabled, onPress, data }: { icon: IconName; label: string; line: string; error?: boolean; said?: boolean; disabled?: boolean; onPress: () => void; data: string }) {
   return (
     <button type="button" data-share={data} aria-disabled={disabled || undefined} onClick={disabled ? undefined : onPress} className={`group ${ITEM}`}>
       <Icon name={icon} className={`mt-0.5 ${disabled ? 'text-foreground-subtle' : 'text-foreground-muted group-hover:text-accent group-focus-visible:text-accent'}`} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={`text-[13px] font-medium ${disabled ? 'text-foreground-subtle' : 'text-foreground'}`}>{label}</span>
-        <span data-share-line className={`text-xs leading-4 text-pretty tabular-nums ${error ? 'text-error' : 'text-foreground-muted'}`}>
+        <span data-share-line className={`text-xs leading-4 text-pretty tabular-nums ${error ? 'text-error' : said ? 'text-accent' : 'text-foreground-muted'}`}>
           {line}
         </span>
       </span>
@@ -95,12 +161,29 @@ function Item({ icon, label, line, error, disabled, onPress, data }: { icon: Ico
   );
 }
 
-/** The menu's items: "Copy as SQL", then the two formats. */
+/** The menu's items: "Copy as SQL", the two "Copy context" items, then
+ *  the two formats. */
 function Items({ state, panel, done }: { state: FrameState; panel: (format: Format) => void; done: () => void }) {
   const said = useCopied();
   // What "Copy as SQL" said since the menu opened, in its line.
   const [since] = useState(() => said?.seq ?? 0);
   const copiedNow = said && said.seq > since ? said : null;
+  // And each "Copy context", in its own item's line.
+  const context = useContextSaidHere(['plain', 'rows']);
+  const contextItem = (from: 'plain' | 'rows', label: string, line: string) => {
+    const now = context?.from === from ? context : null;
+    return (
+      <Item
+        data={from === 'plain' ? 'context' : 'context-rows'}
+        icon={from === 'plain' ? 'copy' : 'rows'}
+        label={label}
+        line={now ? now.text : line}
+        error={now?.error}
+        said={!!now && !now.error}
+        onPress={() => copyContext(from === 'rows', from)}
+      />
+    );
+  };
   const { export: ex } = state;
   const exportItem = (format: Format, item: ExportItem | null) => {
     if (!item) return null;
@@ -133,6 +216,8 @@ function Items({ state, panel, done }: { state: FrameState; panel: (format: Form
         error={copiedNow?.error}
         onPress={copySql}
       />
+      {contextItem('plain', 'Copy context', 'Column names, types, and number and date ranges for your assistant. No cell text.')}
+      {contextItem('rows', 'Copy context with sample rows', "Adds the first 5 rows in view and the common values of text columns you've profiled. Cell text leaves with it.")}
       {exportItem('csv', ex.csv)}
       {exportItem('parquet', ex.parquet)}
     </div>
@@ -311,10 +396,12 @@ export function ShareButton({ state }: { state: FrameState }) {
 }
 
 /** What a screen reader hears of an export (the app's `export.news`: its
- *  start, then its end) and of "Copy as SQL", once each, each a new node
- *  so the same words twice are heard. */
+ *  start, then its end), of "Copy as SQL", and of Share's "Copy context"
+ *  items (the bar's says its own), once each, each a new node so the same
+ *  words twice are heard. */
 export function ExportNews({ state }: { state: FrameState }) {
   const said = useCopied();
+  const context = useContextSaid();
   const news = state.export.news;
   const [last, setLast] = useState({ key: '', text: '' });
 
@@ -329,6 +416,11 @@ export function ExportNews({ state }: { state: FrameState }) {
   useEffect(() => {
     if (copyKey) setLast({ key: copyKey, text: copyText });
   }, [copyKey, copyText]);
+  const contextKey = context && context.from !== 'bar' ? `x${context.seq}` : '';
+  const contextText = context?.text ?? '';
+  useEffect(() => {
+    if (contextKey) setLast({ key: contextKey, text: contextText });
+  }, [contextKey, contextText]);
   return (
     <div role="status" data-export-news className="sr-only">
       <span key={last.key}>{last.text}</span>

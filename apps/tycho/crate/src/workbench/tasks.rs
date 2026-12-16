@@ -491,6 +491,10 @@ impl Workbench {
                     Ok(id) => id,
                     Err(why) => return refuse(self, why, cx),
                 };
+                // Named by its keys' values: cell text.
+                if let Load::Open { views, .. } = &mut self.load {
+                    views.mark_of_values(id);
+                }
                 let entry = self.opened_view(
                     id,
                     from,

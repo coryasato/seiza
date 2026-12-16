@@ -127,6 +127,8 @@ pub struct Preview {
     /// one in front (a grouping's, for an action written for the file's
     /// rows), with the line the preview says it in (Context 6).
     pub runs_in: Option<RunsIn>,
+    /// `sentence`: its words.
+    pub sentence: Option<plan::Sentence>,
 }
 
 /// The view an action runs in, and the line that says so.
@@ -146,6 +148,7 @@ impl Preview {
             json: None,
             opens: false,
             runs_in: None,
+            sentence: None,
         }
     }
 }
@@ -1263,8 +1266,12 @@ fn preview(
             json: None,
             opens: false,
             runs_in: None,
+            sentence: None,
         },
-        Parsed::Sentence => Preview::say("sentence", plan::SENTENCE, false),
+        Parsed::Sentence => Preview {
+            sentence: Some(plan::SENTENCE),
+            ..Preview::say("sentence", plan::SENTENCE.heading, false)
+        },
         Parsed::Later { verb, goal, step } => {
             Preview::say("later", plan::later(verb, goal, step), false)
         }
@@ -1296,6 +1303,7 @@ fn preview(
                     steps: plan.steps.into_iter().map(|step| step.words).collect(),
                     text: None,
                     error: false,
+                    sentence: None,
                 },
                 Err(_) if typing => Preview::say("typing", "", false),
                 Err(refusal) => Preview::say("refused", refusal.to_string(), refusal.error),

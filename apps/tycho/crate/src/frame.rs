@@ -680,6 +680,20 @@ pub enum ViewSql {
     Refused(String),
 }
 
+/// "Copy context" answered (`web::context`): its text, the confirmation
+/// said once the clipboard took it, and the words for a clipboard the
+/// browser refused; or `{ refused }` with the reason.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContextCopy {
+    Context {
+        text: String,
+        confirmation: String,
+        unwritten: String,
+    },
+    Refused(String),
+}
+
 /// What the bar answered on Enter (`web/src/frame/state.ts`, `Answer`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Answer {
@@ -705,6 +719,8 @@ pub struct Answer {
     pub error: bool,
     /// `top`'s values, for an `answer` to it.
     pub values: Vec<crate::catalog::TopValue>,
+    /// `sentence`: its words, as the preview's.
+    pub sentence: Option<crate::command::plan::Sentence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
@@ -1880,6 +1896,66 @@ mod web {
                 .flatten()
                 .map_or(JsValue::NULL, |answer| json(&answer))
         })
+    }
+
+    /// "Copy context", at once, so the page writes the clipboard in the
+    /// press's own task (Share's two items, the sentence's answer): the view
+    /// in front's context, with sample rows where `cells`, written from what
+    /// the workbench holds and sending nothing (`Workbench::context`), its
+    /// first line naming the instructions at the page's origin; or
+    /// `{ refused }` with no file open. Null before the first frame.
+    #[wasm_bindgen]
+    pub fn context(cells: bool) -> JsValue {
+        use super::ContextCopy as Answer;
+        let instructions = format!("{}{}", page_origin(), crate::instructions::PATH);
+        LINK.with_borrow(|link| {
+            let Some(Link {
+                workbench,
+                window,
+                cx,
+            }) = link
+            else {
+                return JsValue::NULL;
+            };
+            let mut app = cx.clone();
+            window
+                .update(&mut app, |_, _, cx| {
+                    let workbench = workbench.upgrade()?;
+                    Some(workbench.update(cx, |workbench, cx| {
+                        match workbench.context(cells, &instructions, cx) {
+                            Ok(context) => Answer::Context {
+                                confirmation: context.confirmation(),
+                                text: context.text,
+                                unwritten: crate::instructions::context::UNWRITTEN.into(),
+                            },
+                            Err(why) => Answer::Refused(why),
+                        }
+                    }))
+                })
+                .ok()
+                .flatten()
+                .map_or(JsValue::NULL, |answer| json(&answer))
+        })
+    }
+
+    /// The clipboard took the context `context` last answered with: a
+    /// column written as its number names the columns it listed from now
+    /// (`Workbench::context_copied`), at once, so completion reads it
+    /// before the next paste. Never called for a refused copy.
+    #[wasm_bindgen]
+    pub fn context_copied() {
+        send_now(on_workbench(|workbench, _, cx| {
+            workbench.context_copied(cx)
+        }));
+    }
+
+    /// The page's origin (`location.origin`), empty where there's none.
+    fn page_origin() -> String {
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("location"))
+            .and_then(|location| js_sys::Reflect::get(&location, &JsValue::from_str("origin")))
+            .ok()
+            .and_then(|origin| origin.as_string())
+            .unwrap_or_default()
     }
 
     /// A column's menu's "Fit to its values": column `column` (its index)

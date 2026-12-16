@@ -40,6 +40,8 @@ import init, {
   summary_fetch,
   task_allow,
   view_sql,
+  context,
+  context_copied,
   stop_chip,
   stop_filter,
   profile,
@@ -246,6 +248,8 @@ const hydrate = () => {
     summary_fetch,
     task_allow,
     view_sql,
+    context,
+    context_copied,
     stop_chip,
     stop_filter,
   });

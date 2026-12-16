@@ -20,8 +20,9 @@ import { AskPanel, FooterAskPanel } from './ask.tsx';
 import { appNow, boxHydrated, closeBar, dismissAsk, focusTable, getOpenAsked, isBarOpen, modKey, openBar, setFirstAsk, subscribeBar, subscribeBarSeed, subscribeOpenAsked, takeBarSeed } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { TopValues } from './log.tsx';
+import { copyContext, useContextSaidHere } from './share.tsx';
 import { STOP_IT } from './stop-ask.ts';
-import { type Completion, type CompletionItem, type FrameState, takeBarFrom } from './state.ts';
+import { type Completion, type CompletionItem, type FrameState, type Sentence, takeBarFrom } from './state.ts';
 
 type Place = 'first' | 'bar';
 
@@ -217,8 +218,53 @@ function RunsIn({ line }: { line: string }) {
   );
 }
 
+/** The answer to a sentence, one block before Enter and after it (Command
+ *  5, Context 1 and 2), every word the app's: Copy context (the plain
+ *  context alone) and See the commands, and the line under them, which a
+ *  copy's outcome takes the place of, said once in the block's own region
+ *  (a copy answers a press, not a command). `answered`: after Enter, when
+ *  its words are the bar's answer and said as one. */
+function SentenceAnswer({ words, answered, onCommands }: { words: Sentence; answered: boolean; onCommands: () => void }) {
+  const said = useContextSaidHere('bar');
+  return (
+    <div data-sentence className="flex flex-col gap-3 px-4 pt-[18px] pb-4">
+      <div role={answered ? 'status' : undefined} className="flex flex-col gap-1">
+        <span className="text-sm font-medium text-foreground">{words.heading}</span>
+        <span className="text-[13px] leading-[19px] text-pretty text-foreground-muted">{words.body}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-copy-context
+          onClick={() => copyContext(false, 'bar')}
+          className="flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[7px] bg-accent-fill px-3 text-[13px] font-semibold text-accent-on outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)]"
+        >
+          <Icon name="copy" />
+          Copy context
+        </button>
+        <button
+          type="button"
+          onClick={onCommands}
+          className="h-[30px] cursor-pointer rounded-[7px] border border-border-strong px-3 text-[13px] text-foreground outline-none hover:bg-surface-raised focus-visible:border-accent"
+        >
+          See the commands
+        </button>
+      </div>
+      <div data-context-line className={`flex items-start gap-1.5 text-xs leading-[18px] ${said?.error ? 'text-error' : said ? 'text-foreground' : 'text-foreground-subtle'}`}>
+        {said && !said.error && <Icon name="check" size={13} className="mt-0.5 shrink-0 text-ok" />}
+        <span className="text-pretty">{said?.text ?? words.context}</span>
+      </div>
+      <div role="status" data-context-said className="sr-only">
+        {said && <span key={said.seq}>{said.text}</span>}
+      </div>
+    </div>
+  );
+}
+
 /** What Enter would do, or what the last Enter was answered. */
 function Preview({ completion, answer, onCommands }: { completion: Completion | null; answer: FrameState['answer']; onCommands: () => void }) {
+  const sentence = answer?.sentence ?? completion?.preview.sentence ?? null;
+  if (answer?.kind === 'sentence' && sentence) return <SentenceAnswer words={sentence} answered onCommands={onCommands} />;
   if (answer) {
     return (
       <div role={answer.error ? 'alert' : 'status'} className={`flex flex-col gap-2 px-3.5 py-3 text-[13px] leading-[19px] ${answer.error ? 'text-error' : 'text-foreground-muted'}`}>
@@ -273,21 +319,7 @@ function Preview({ completion, answer, onCommands }: { completion: Completion | 
       );
     }
     case 'sentence':
-      return (
-        <div className="flex flex-col gap-3 px-4 pt-[18px] pb-4">
-          <div className="flex flex-col gap-1">
-            <span className="text-sm font-medium text-foreground">Tycho reads commands, not sentences</span>
-            <span className="text-[13px] leading-[19px] text-pretty text-foreground-muted">There's no model here, so nothing can interpret this. Type a command, or paste an action your own assistant wrote.</span>
-          </div>
-          <button
-            type="button"
-            onClick={onCommands}
-            className="h-[30px] cursor-pointer self-start rounded-[7px] border border-border-strong px-3 text-[13px] text-foreground hover:bg-surface-raised"
-          >
-            See the commands
-          </button>
-        </div>
-      );
+      return sentence && <SentenceAnswer words={sentence} answered={false} onCommands={onCommands} />;
     case 'refused':
     case 'later':
     case 'open':

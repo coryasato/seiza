@@ -317,6 +317,17 @@ export interface Answer {
   error: boolean;
   /** `top`'s values, for its `answer`. */
   values: TopValue[];
+  /** `sentence`: its words, as the preview's. */
+  sentence: Sentence | null;
+}
+
+/** The answer to a sentence, before Enter and after it (Command 5): its
+ *  heading, its line, and the line under Copy context and See the
+ *  commands, which a copy's outcome takes the place of. */
+export interface Sentence {
+  heading: string;
+  body: string;
+  context: string;
 }
 
 /** The table's active cell: its selection's anchor (`crate/src/frame.rs`,
@@ -884,6 +895,8 @@ export interface Completion {
      *  in front (a grouping's, for an action written for the file's rows),
      *  and the line that says so (Context 6). */
     runsIn: { view: number; line: string } | null;
+    /** `sentence`: its words. */
+    sentence: Sentence | null;
   };
   /** The command's parts, once its verb is one the bar runs. */
   slots: { text: string; state: 'done' | 'now' | 'next' }[];

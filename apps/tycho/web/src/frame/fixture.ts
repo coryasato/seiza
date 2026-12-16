@@ -177,7 +177,12 @@ export const frame = {
         "count": "12,031",
         "share": "16.8%"
       }
-    ]
+    ],
+    "sentence": {
+      "heading": "Tycho reads commands, not sentences",
+      "body": "There's no model here, so nothing can interpret this. Your own assistant can: copy the context for it, ask it your question, and paste back the action it writes.",
+      "context": "The context holds the column names, their types, and number and date ranges. No cell text."
+    }
   },
   "active": {
     "row": 5,
@@ -559,6 +564,11 @@ export const completion = {
     "runsIn": {
       "view": 2,
       "line": "Runs in \"All rows\": this view is a grouping."
+    },
+    "sentence": {
+      "heading": "Tycho reads commands, not sentences",
+      "body": "There's no model here, so nothing can interpret this. Your own assistant can: copy the context for it, ask it your question, and paste back the action it writes.",
+      "context": "The context holds the column names, their types, and number and date ranges. No cell text."
     }
   },
   "slots": [
@@ -649,6 +659,19 @@ export const viewSql = [
     "refused": "DuckDB is restarting."
   }
 ] satisfies ReturnType<App['view_sql']>[];
+
+export const contextCopy = [
+  {
+    "context": {
+      "text": "From Tycho, for your assistant.",
+      "confirmation": "Context copied: 36 columns, no cell text.",
+      "unwritten": "The browser refused the clipboard. Nothing was copied."
+    }
+  },
+  {
+    "refused": "No file is open."
+  }
+] satisfies ReturnType<App['context']>[];
 
 export const variants = {
   delimiter: ["comma","semicolon","tab","pipe"] satisfies NonNullable<ReadSettings['delimiter']>[],

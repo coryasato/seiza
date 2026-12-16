@@ -42,6 +42,11 @@ pub const COLUMNS_MOST: usize = 200;
 /// What the plain copy writes in a value's place.
 const LEFT_OUT: &str = "left out";
 
+/// What a press says where the browser refused the clipboard: the text
+/// is kept nowhere (`docs/DECISIONS.md`, "Scope", 2026-12-15, "A sentence
+/// is answered with Copy context…").
+pub const UNWRITTEN: &str = "The browser refused the clipboard. Nothing was copied.";
+
 /// The most rows the copy with sample rows carries.
 pub const SAMPLE_ROWS: usize = 5;
 
@@ -570,13 +575,14 @@ impl Actions {
 fn made_by(view: &Controller, file: &[ColumnInfo], cells: bool) -> Made {
     let mut actions = Actions::default();
     let mut left_out = 0;
-    // A filter, its value left out where it's cell text.
+    // A filter, its value left out where it's cell text, or where its
+    // column isn't found to say it isn't.
     let filter = |filter: &Filter, columns: &[ColumnInfo]| -> Value {
         let mut json = json!({ "filter": filter });
         let text = columns
             .iter()
             .find(|info| info.name == filter.column)
-            .is_some_and(|info| type_word(info) == "text");
+            .is_none_or(|info| type_word(info) == "text");
         if !cells && text && !filter.value.is_none() {
             json["filter"]["value"] = json!(LEFT_OUT);
         }

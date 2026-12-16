@@ -24,6 +24,8 @@
 //! the Row tab (`Workbench::row_values`).
 
 #[cfg(target_family = "wasm")]
+mod contexting;
+#[cfg(target_family = "wasm")]
 mod exporting;
 #[cfg(target_family = "wasm")]
 mod holding;
@@ -852,6 +854,10 @@ pub struct Workbench {
     /// them: what a column written as its number names while they stand
     /// (`Catalog::numbered`). Let go with the file.
     context_columns: Option<Vec<String>>,
+    /// The file's columns as the context written last listed them, noted
+    /// only once the page says the clipboard took it
+    /// (`Workbench::context_copied`): a refused copy leaves the note.
+    context_written: Option<Vec<String>>,
     /// The profiles' revision its column lines were written at.
     catalog_lines: u64,
     /// The table's active cell, by the column's index: its selection's
@@ -1068,6 +1074,7 @@ impl Workbench {
             drawn: Vec::new(),
             shown_catalog: None,
             context_columns: None,
+            context_written: None,
             catalog_lines: 0,
             active: None,
             open_after_frame: None,
@@ -1490,6 +1497,7 @@ impl Workbench {
         self.held = None;
         // A context copied of this file numbers no other's columns.
         self.context_columns = None;
+        self.context_written = None;
         self.forget_fetching();
         self.summing = None;
         self.doubles.clear();
@@ -3008,14 +3016,40 @@ impl Workbench {
     /// what says a grouping's column is a zoned timestamp, and what a
     /// column's number names.
     fn file_columns(&self) -> Option<&[seiza_duckdb::sql::ColumnInfo]> {
+        Some(self.file_view()?.columns())
+    }
+
+    /// All rows' controller, shown or parked: the file's columns, and its
+    /// rows (so far, while a CSV loads).
+    fn file_view(&self) -> Option<&Controller> {
         let Load::Open { views, view, .. } = &self.load else {
             return None;
         };
         if views.current() == crate::views::ALL_ROWS {
-            return Some(view.columns());
+            return Some(view);
         }
         let parked = views.get(crate::views::ALL_ROWS)?.payload.parked.as_ref()?;
-        Some(parked.view.columns())
+        Some(&parked.view)
+    }
+
+    /// The shown view's rows, as the toolbar counts them: the rows on
+    /// screen, or, their index built and only their sort's copy to come,
+    /// the count known before they are; none while they're counted.
+    fn shown_count(&self, cx: &App) -> Option<u64> {
+        let Load::Open { table, .. } = &self.load else {
+            return None;
+        };
+        self.views()
+            .map(|views| &views.shown().payload.machine)
+            .and_then(crate::rows::Machine::counted)
+            .unwrap_or_else(|| {
+                table
+                    .read(cx)
+                    .delegate()
+                    .view()
+                    .filtered()
+                    .then(|| table.read(cx).rows())
+            })
     }
 
     /// What the toolbar of the shown grouped view (`view`, its table
@@ -3862,16 +3896,7 @@ impl Workbench {
                         stage,
                         Some(crate::rows::Stage::Index | crate::rows::Stage::RowsCopy)
                     );
-                    let shown = machine
-                        .and_then(crate::rows::Machine::counted)
-                        .unwrap_or_else(|| {
-                            table
-                                .read(cx)
-                                .delegate()
-                                .view()
-                                .filtered()
-                                .then(|| table.read(cx).rows())
-                        });
+                    let shown = self.shown_count(cx);
                     let on_screen = machine.map(|machine| &machine.shown().filters);
                     let mut tools =
                         crate::frame::Tools::of(view, shown, on_screen.filter(|_| building));
@@ -4134,17 +4159,33 @@ impl Workbench {
         true
     }
 
-    /// A context was copied of the open file: a column written as its
-    /// number names one of its columns as they stand now, until a `read`
-    /// moves them or another file opens.
-    #[expect(
-        dead_code,
-        reason = "the context's press calls it, once the page has one"
+    /// A context was written of the open file: its columns as they stand
+    /// now, held until the page says the clipboard took it
+    /// ([`Workbench::context_copied`]).
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        expect(dead_code, reason = "the context's press is the page's")
     )]
     pub(crate) fn note_context(&mut self) {
-        self.context_columns = self
+        self.context_written = self
             .file_columns()
             .map(|columns| columns.iter().map(|info| info.name.clone()).collect());
+    }
+
+    /// The clipboard took the context written last: a column written as
+    /// its number names one of the columns it listed, until a `read` moves
+    /// them or another file opens. The catalog is published again now, not
+    /// at the next render, so the bar's preview takes a number at once.
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        expect(dead_code, reason = "the clipboard's answer is the page's")
+    )]
+    pub(crate) fn context_copied(&mut self, cx: &mut Context<Self>) {
+        if let Some(columns) = self.context_written.take() {
+            self.context_columns = Some(columns);
+            self.publish_catalog(cx);
+            cx.notify();
+        }
     }
 
     /// What a column written as its number names (`Catalog::numbered`):
@@ -4494,7 +4535,13 @@ impl Workbench {
         let written = shorten(text.trim());
         match parsed {
             Parsed::Empty => {}
-            Parsed::Sentence => self.say("sentence", plan::SENTENCE.into(), Vec::new(), false, cx),
+            Parsed::Sentence => self.say(
+                "sentence",
+                plan::SENTENCE.heading.into(),
+                Vec::new(),
+                false,
+                cx,
+            ),
             Parsed::Open => self.say("open", plan::OPEN.into(), Vec::new(), false, cx),
             Parsed::Later { verb, goal, step } => {
                 let answer = plan::later(verb, goal, step);
@@ -5033,6 +5080,7 @@ impl Workbench {
             steps,
             error,
             values: Vec::new(),
+            sentence: (kind == "sentence").then_some(crate::command::plan::SENTENCE),
         });
         cx.notify();
     }
@@ -5183,6 +5231,7 @@ impl Workbench {
                     steps: Vec::new(),
                     error: false,
                     values: Vec::new(),
+                    sentence: None,
                 });
             }
         }

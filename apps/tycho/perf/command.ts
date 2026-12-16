@@ -12,7 +12,7 @@
 // 3. A pasted JSON action of two steps, the second naming a column the file
 //    doesn't have: neither runs, the bar names step 2 and the name in
 //    double quotes, the log's entry is an error, pasted.
-// 4. A sentence is answered "Tycho reads commands, not sentences."; the
+// 4. A sentence is answered "Tycho reads commands, not sentences"; the
 //    answer is waited for, so it can't arrive in the next bar.
 // 5. `jump 1204` marks row 1,204 (0-based 1203) and brings it into view.
 // 6. A header dragged: the log's newest entry is the drag in words, from a
@@ -33,6 +33,19 @@
 //    names the view; Enter brings All rows to the front with the filtered
 //    rows, the entry pasted and current there; `undo` takes the filter
 //    back and leaves All rows in front.
+// 8e. Copy context (the clipboard's `writeText` stubbed by an init script,
+//    kept or refused): a sentence's answer draws Copy context and its line
+//    before Enter and after it; its press copies the plain context (its
+//    first line naming the instructions at the page's origin, a column by
+//    its number and name), the line giving way to the confirmation, said
+//    once in the bar's own region; the clipboard refused, the line says so
+//    and nothing is noted (a column's number still refused), and the
+//    example below pasted at once into the bar still open is taken.
+//    Share's "Copy context with sample rows" copies the first rows too, its
+//    line saying cell text is in it, and the live region says the same.
+//    An example copied from the context's own text (a column as its
+//    number) pasted: shown as a pasted action, run on Enter, logged
+//    `pasted`; the same in a code fence refused, nothing run.
 // 9. Another file, chosen from the bar's list, starts the log again: one
 //    entry, its opening, from a pick.
 // No console errors, in each browser.
@@ -87,6 +100,9 @@ type CheckGlobal = {
   __tychoTable?: { marked?: number | null; first: number; end: number };
   __tychoTableLayout?: Layout;
   __tychoViews?: { views: { id: number; name: string; current: boolean }[] };
+  /** What the stubbed clipboard took, and whether it refuses (8e). */
+  __xClip?: string[];
+  __xClipRefuse?: boolean;
 };
 
 interface Outcome {
@@ -193,6 +209,19 @@ async function barSays(page: Page, pattern: RegExp): Promise<string> {
 async function pasteCommand(page: Page, text: string): Promise<void> {
   await page.keyboard.press(`${MOD}+K`);
   await focusWhere(page, 'bar');
+  await page.evaluate((text) => {
+    const input = document.activeElement as HTMLInputElement;
+    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
+    input.setSelectionRange(text.length, text.length);
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: text }));
+  }, text);
+}
+
+/** Pastes `text` into the bar already open, in place of what it holds,
+ *  as `pasteCommand` pastes. */
+async function pasteInBar(page: Page, text: string): Promise<void> {
+  await page.focus('#command-bar [role=combobox]');
   await page.evaluate((text) => {
     const input = document.activeElement as HTMLInputElement;
     input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true }));
@@ -322,10 +351,11 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
   // 4. A sentence.
   await typeCommand(page, 'how many launches failed?');
   await page.keyboard.press('Enter');
-  // The answer, with its period: the preview before Enter says the same
-  // words as a heading, without one.
-  const sentence = await barSays(page, /Tycho reads commands, not sentences\./);
-  check('a sentence answered', /Tycho reads commands, not sentences\./.test(sentence), sentence.trim().slice(0, 100));
+  // The answer: the preview's block before Enter is the same, so the
+  // answer is told by its live region.
+  await page.waitForSelector('#command-bar [data-sentence] [role=status]', { timeout: STEP }).catch(() => null);
+  const sentence = await barSays(page, /Tycho reads commands, not sentences/);
+  check('a sentence answered', /Tycho reads commands, not sentences/.test(sentence) && (await page.isVisible('#command-bar [data-sentence] [role=status]')), sentence.trim().slice(0, 100));
   await page.keyboard.press('Escape');
 
   // 5. `jump`.
@@ -497,6 +527,128 @@ async function run(page: Page, csv: string): Promise<Outcome[]> {
     `filters ${JSON.stringify(undoneFilter?.filters ?? [])}; shown ${afterUndoFront?.name ?? 'none'}; focus on ${undoneFocus}`,
   );
 
+  // 8e. Copy context: the sentence's answer, then Share's.
+  const clip = () => page.evaluate(() => (globalThis as CheckGlobal).__xClip ?? []);
+  const clipped = (count: number) =>
+    page
+      .waitForFunction((count) => ((globalThis as CheckGlobal).__xClip ?? []).length > count, count, { timeout: STEP })
+      .then(() => clip())
+      .catch(() => clip());
+  const contextLine = () => page.textContent('#command-bar [data-context-line]', { timeout: STEP }).catch(() => null);
+  await typeCommand(page, 'which orbits have the most payloads');
+  const asked = await contextLine();
+  const before8e = (await clip()).length;
+  check(
+    "a sentence's answer, before Enter: Copy context and its line",
+    (await page.isVisible('#command-bar [data-copy-context]')) && asked === 'The context holds the column names, their types, and number and date ranges. No cell text.',
+    JSON.stringify(asked),
+  );
+  await page.keyboard.press('Enter');
+  await barSays(page, /Your own assistant can/);
+  // Refused first: nothing kept, and nothing noted, so a column's number
+  // is still refused.
+  await page.evaluate(() => ((globalThis as CheckGlobal).__xClipRefuse = true));
+  await page.click('#command-bar [data-copy-context]');
+  const refusedLine = await page
+    .waitForFunction(() => /refused the clipboard/.test(document.querySelector('#command-bar [data-context-line]')?.textContent ?? ''), undefined, { timeout: STEP })
+    .then(() => contextLine())
+    .catch(() => contextLine());
+  const refusedRed = await page.evaluate(() => document.querySelector('#command-bar [data-context-line]')?.classList.contains('text-error') ?? false);
+  check(
+    'the clipboard refused: said in the same place, nothing kept',
+    refusedLine === 'The browser refused the clipboard. Nothing was copied.' && refusedRed && (await clip()).length === before8e,
+    `${JSON.stringify(refusedLine)}, red ${refusedRed}`,
+  );
+  await page.evaluate(() => ((globalThis as CheckGlobal).__xClipRefuse = false));
+  const byNumber = JSON.stringify({ pin: { column: 14 } }).replaceAll(':', ': ').replaceAll(',', ', ');
+  await pasteInBar(page, byNumber);
+  const unnoted = await barSays(page, /no context of this file was copied/);
+  check("a refused copy notes nothing: a column's number still refused", /no context of this file was copied/.test(unnoted), unnoted.trim().slice(0, 120));
+  await page.keyboard.press('Escape');
+  await focusWhere(page, 'table');
+
+  // Taken: the plain context, its line confirming in place.
+  await typeCommand(page, 'which orbits have the most payloads');
+  await page.keyboard.press('Enter');
+  const answeredSentence = await barSays(page, /Your own assistant can/);
+  await page.click('#command-bar [data-copy-context]');
+  const copied = (await clipped(before8e)).at(-1) ?? '';
+  const fileColumns = names(opened);
+  const fourteenth = fileColumns[13]!;
+  const confirmed = await page
+    .waitForFunction(() => /^Context copied/.test(document.querySelector('#command-bar [data-context-line]')?.textContent ?? ''), undefined, { timeout: STEP })
+    .then(() => contextLine())
+    .catch(() => contextLine());
+  const saidOnce = await page.textContent('#command-bar [data-context-said]').catch(() => null);
+  const origin = new URL(page.url()).origin;
+  check(
+    "a sentence's Copy context: the plain context copied, the line confirming in place",
+    /Tycho reads commands, not sentences/.test(answeredSentence) &&
+      copied.startsWith(`From Tycho, for your assistant. These instructions in full, with a section for a browser agent: ${origin}/llms.txt`) &&
+      copied.includes(`{"n": 14, "name": ${JSON.stringify(fourteenth)}`) &&
+      !copied.includes('"sample"') &&
+      confirmed === `Context copied: ${fileColumns.length} columns, no cell text.` &&
+      saidOnce === confirmed,
+    `${copied.length} characters, "${copied.slice(0, 60)}…"; line ${JSON.stringify(confirmed)}; said ${JSON.stringify(saidOnce)}`,
+  );
+  // An example from the copied text, its column as a number, pasted into
+  // the bar still open on the answer: its preview takes the number at once.
+  const example = copied.includes(byNumber) ? byNumber : '';
+  const pinnedNow = (await view(page))?.pinned ?? 0;
+  await pasteInBar(page, example);
+  const exampleShown = await barSays(page, /A pasted action/);
+  await page.keyboard.press('Enter');
+  const examplePinned = await viewWhere(page, `(v.pinned ?? 0) === ${pinnedNow + 1}`);
+  const exampleLog = await logWhere(page, (entries) => entries.at(-1)?.command === `pin ${fourteenth}`);
+  const exampleEntry = exampleLog.at(-1);
+  check(
+    "an example from the context pasted at once: shown, run on Enter, logged pasted",
+    example !== '' &&
+      /A pasted action\s*· 1 step/.test(exampleShown) &&
+      exampleShown.includes(`"${fourteenth}"`) &&
+      names(examplePinned).slice(0, pinnedNow + 1).includes(fourteenth) &&
+      exampleEntry?.origin === 'pasted' &&
+      exampleEntry.current,
+    `${JSON.stringify(example)}: ${exampleShown.trim().slice(0, 80)}; pinned ${examplePinned?.pinned ?? 'none'} of ${pinnedNow + 1}, first ${names(examplePinned).slice(0, pinnedNow + 1).join(', ')}; ${showEntry(exampleEntry)}`,
+  );
+  await focusWhere(page, 'table');
+
+  // Share's copy with sample rows.
+  await page.click('[data-share-open]');
+  await page.click('#share [data-share=context-rows]');
+  const withRows = (await clipped(before8e + 1)).at(-1) ?? '';
+  const rowsLine = await page
+    .waitForFunction(() => /^Context copied/.test(document.querySelector('#share [data-share=context-rows] [data-share-line]')?.textContent ?? ''), undefined, { timeout: STEP })
+    .then(() => page.textContent('#share [data-share=context-rows] [data-share-line]'))
+    .catch(() => page.textContent('#share [data-share=context-rows] [data-share-line]'));
+  const plainLine = await page.textContent('#share [data-share=context] [data-share-line]');
+  // The live region is written by an effect after the line's render.
+  const news = await page
+    .waitForFunction((line) => document.querySelector('[data-export-news]')?.textContent === line, rowsLine, { timeout: STEP })
+    .then(() => page.textContent('[data-export-news]'))
+    .catch(() => page.textContent('[data-export-news]'));
+  check(
+    'Share\'s "Copy context with sample rows": the rows copied, its line saying cell text is in it',
+    withRows.includes('"sample": {"columns": [') &&
+      /^Context copied: \d+ columns, with 5 rows\b.*Cell text is in it\.$/.test(rowsLine ?? '') &&
+      plainLine === 'Column names, types, and number and date ranges for your assistant. No cell text.' &&
+      news === rowsLine,
+    `${withRows.length} characters; its line ${JSON.stringify(rowsLine)}; the plain item's ${JSON.stringify(plainLine)}; said ${JSON.stringify(news)}`,
+  );
+  await page.keyboard.press('Escape');
+  await focusWhere(page, 'table');
+  const entriesBeforeFence = (await logWhere(page, () => true)).length;
+  await pasteCommand(page, '```json\n{"jump": {"row": 1204}}\n```');
+  await page.keyboard.press('Enter');
+  const fenced = await barSays(page, /Tycho has no command/);
+  const afterFence = await logWhere(page, (entries) => entries.length === entriesBeforeFence + 1);
+  check(
+    'the same in a code fence: refused, nothing run',
+    /Tycho has no command/.test(fenced) && afterFence.at(-1)?.replyKind === 'error' && !afterFence.at(-1)?.current,
+    `${fenced.trim().slice(0, 100)}; ${showEntry(afterFence.at(-1))}`,
+  );
+  await page.keyboard.press('Escape');
+
   // 9. Another file, from the bar's list.
   await page.keyboard.press(`${MOD}+K`);
   await focusWhere(page, 'bar');
@@ -530,7 +682,19 @@ try {
     const errors: string[] = [];
     let outcomes: Outcome[] = [];
     try {
-      const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      // The clipboard's write, kept or refused as a step asks (8e).
+      await context.addInitScript(() => {
+        const g = globalThis as CheckGlobal;
+        g.__xClip = [];
+        if (navigator.clipboard)
+          navigator.clipboard.writeText = (text: string) => {
+            if (g.__xClipRefuse) return Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'));
+            g.__xClip!.push(text);
+            return Promise.resolve();
+          };
+      });
+      const page = await context.newPage();
       page.on('pageerror', (error) => errors.push(error.message));
       page.on('console', (message) => {
         if (message.type() === 'error') errors.push(message.text());

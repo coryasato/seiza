@@ -231,6 +231,7 @@ fn frame() -> FrameView {
             steps: vec!["Filter".into()],
             error: true,
             values: vec![top_value()],
+            sentence: Some(crate::command::plan::SENTENCE),
         }),
         active: Some(ActiveCell { row: 5, column: 2 }),
         rows: Some("4294967297.3".into()),
@@ -514,6 +515,7 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
                         view: 2,
                         line: "Runs in \"All rows\": this view is a grouping.".into(),
                     }),
+                    sentence: Some(crate::command::plan::SENTENCE),
                 },
                 slots: vec![crate::command::complete::Slot {
                     text: "column".into(),
@@ -609,6 +611,18 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
             json(&vec![
                 ViewSql::Sql("SELECT 1".into()),
                 ViewSql::Refused("DuckDB is restarting.".into()),
+            ]),
+        ),
+        (
+            "contextCopy",
+            "ReturnType<App['context']>[]",
+            json(&vec![
+                ContextCopy::Context {
+                    text: "From Tycho, for your assistant.".into(),
+                    confirmation: "Context copied: 36 columns, no cell text.".into(),
+                    unwritten: crate::instructions::context::UNWRITTEN.into(),
+                },
+                ContextCopy::Refused("No file is open.".into()),
             ]),
         ),
     ]

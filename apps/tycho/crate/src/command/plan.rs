@@ -1902,8 +1902,23 @@ pub fn nearest(name: &str, columns: &[ColumnInfo]) -> Vec<String> {
         .collect()
 }
 
-/// The answer to a sentence (`docs/DECISIONS.md`, "Scope", 2026-11-24).
-pub const SENTENCE: &str = "Tycho reads commands, not sentences.";
+/// The answer to a sentence, before Enter and after it (Command 5;
+/// `docs/DECISIONS.md`, "Scope", 2026-12-15, "A sentence is answered with
+/// Copy context…"): its heading, its line, and the line under its buttons,
+/// Copy context and See the commands, which a copy's outcome takes the
+/// place of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Sentence {
+    pub heading: &'static str,
+    pub body: &'static str,
+    pub context: &'static str,
+}
+
+pub const SENTENCE: Sentence = Sentence {
+    heading: "Tycho reads commands, not sentences",
+    body: "There's no model here, so nothing can interpret this. Your own assistant can: copy the context for it, ask it your question, and paste back the action it writes.",
+    context: "The context holds the column names, their types, and number and date ranges. No cell text.",
+};
 
 /// The answer to `open`: another file opens from the bar's list.
 pub const OPEN: &str = "Another file opens from the list: choose one, or the sample.";

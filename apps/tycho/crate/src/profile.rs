@@ -1261,6 +1261,82 @@ impl Profiling {
         counts
     }
 
+    /// What the context says of the file's columns with no read of its
+    /// own (`crate::instructions::context::Known`), by name: the footer's
+    /// null count and range, which are the file's whatever the view's
+    /// filters; over them, where the table shown reads the file's rows
+    /// (`of_file`: not a grouping's) and the view keeps every row, what an
+    /// exact profile read of every row, its range only where it holds no
+    /// infinity or NaN (it's the finite values'). A sample's figures and a
+    /// filtered view's are never the file's.
+    pub fn known(&self, of_file: bool) -> HashMap<String, crate::instructions::context::Known> {
+        use crate::instructions::context::Known;
+        let mut known: HashMap<String, Known> = match &self.footer {
+            Some(Footer {
+                columns: Some(columns),
+                ..
+            }) => columns
+                .iter()
+                .map(|(name, column)| {
+                    (
+                        name.clone(),
+                        Known {
+                            nulls: column.nulls,
+                            range: column.range.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            _ => HashMap::new(),
+        };
+        if !of_file || !self.unfiltered || self.loading || self.refused.is_some() {
+            return known;
+        }
+        for (name, profile) in self.exact(of_file) {
+            let entry = known.entry(name.clone()).or_default();
+            if profile.nulls.is_some() {
+                entry.nulls = profile.nulls;
+            }
+            // Its range is of the finite values: one holding an infinity
+            // keeps the footer's.
+            if let (Some(lo), Some(hi), 0) = (&profile.lo, &profile.hi, profile.nonfinite) {
+                entry.range = Some((lo.clone(), hi.clone()));
+            }
+        }
+        known
+    }
+
+    /// The most common values of each column an exact profile has read of
+    /// the rows in view, most first, each with its rows: what the copy with
+    /// sample rows adds. None of a grouping's table (`of_file` false), whose
+    /// columns aren't the file's, and none from a sample, whose counts are
+    /// the sample's.
+    pub fn common(&self, of_file: bool) -> HashMap<String, Vec<(String, u64)>> {
+        if self.loading || self.refused.is_some() {
+            return HashMap::new();
+        }
+        self.exact(of_file)
+            .filter_map(
+                |(name, profile)| match (&profile.shape, profile.shape_stage) {
+                    (Some(Shape::Top(top)), Some(Stage::Exact)) if !top.is_empty() => {
+                        Some((name.clone(), top.clone()))
+                    }
+                    _ => None,
+                },
+            )
+            .collect()
+    }
+
+    /// Each column's exact profile of the rows in view, where the table
+    /// shown reads the file's rows.
+    fn exact(&self, of_file: bool) -> impl Iterator<Item = (&String, &Profile)> {
+        let key = self.key.as_ref().filter(|_| of_file);
+        self.entries.iter().filter_map(move |(name, entry)| {
+            let profile = entry.profile.as_ref()?;
+            (Some(&entry.key) == key && profile.stage == Stage::Exact).then_some((name, profile))
+        })
+    }
+
     /// What `facts` and `null_counts` are drawn from at page time `now`,
     /// as a key compared cheaply: the panel's profiles are written again
     /// only when it changes, not on every frame of a scroll.
@@ -2210,6 +2286,164 @@ mod tests {
         let some = key(1, 71_431, Some("true"));
         profiling.due(Some(&some), Some("tycho/f.parquet"), &columns, false, 1.0);
         assert!(profiling.footer_nulls().is_empty());
+    }
+
+    #[test]
+    fn what_the_context_knows_is_the_footers_and_every_rows_of_the_file_alone() {
+        use crate::instructions::context::Known;
+        let columns = [
+            column("apogee_km", "DOUBLE"),
+            column("inclination_deg", "DOUBLE"),
+            column("orbit", "VARCHAR"),
+        ];
+        let mut profiling = Profiling::default();
+        profiling.ask(vec!["inclination_deg".into(), "orbit".into()]);
+        let all = key(1, 71_431, None);
+        let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 0.0);
+        let footer = due.iter().find(|due| due.column.is_none()).unwrap().clone();
+        profiling.answer(
+            &footer,
+            &columns,
+            Ok(result(vec![
+                (
+                    "name",
+                    strings(&[Some("apogee_km"), Some("inclination_deg")]),
+                ),
+                ("nulls", ints(&[61, 0])),
+                (
+                    "nulls_known",
+                    Arc::new(BooleanArray::from(vec![true, true])),
+                ),
+                ("lo", strings(&[None, Some("0.0")])),
+                ("hi", strings(&[None, Some("151.0")])),
+                (
+                    "range_known",
+                    Arc::new(BooleanArray::from(vec![false, true])),
+                ),
+            ])),
+        );
+        let footer_only = |known: &HashMap<String, Known>| {
+            known["apogee_km"]
+                == Known {
+                    nulls: Some(61),
+                    range: None,
+                }
+                && known["inclination_deg"]
+                    == Known {
+                        nulls: Some(0),
+                        range: Some(("0.0".into(), "151.0".into())),
+                    }
+        };
+        assert!(footer_only(&profiling.known(true)));
+        assert!(profiling.common(true).is_empty());
+        // Every row read: its range over the footer's, its values common.
+        let exact = |due: &[Due], name: &str| {
+            due.iter()
+                .find(|due| due.column.as_deref() == Some(name))
+                .unwrap()
+                .clone()
+        };
+        profiling.answer(
+            &exact(&due, "inclination_deg"),
+            &columns,
+            Ok(figures(71_431, 6_382, 0.0, 150.97)),
+        );
+        let values = result(vec![
+            ("n", ints(&[71_431, 71_431])),
+            ("present", ints(&[71_345, 71_345])),
+            ("distinct_values", ints(&[9, 9])),
+            ("v", strings(&[Some("Low Earth"), Some("Geosynchronous")])),
+            ("c", ints(&[60_000, 1_364])),
+            ("repeated", ints(&[9, 9])),
+        ]);
+        profiling.answer(&exact(&due, "orbit"), &columns, Ok(values.clone()));
+        let known = profiling.known(true);
+        assert_eq!(
+            known["inclination_deg"],
+            Known {
+                nulls: Some(0),
+                range: Some(("0.0".into(), "150.97".into()))
+            }
+        );
+        assert_eq!(known["orbit"].nulls, Some(86));
+        assert_eq!(
+            profiling.common(true)["orbit"],
+            [
+                ("Low Earth".to_owned(), 60_000),
+                ("Geosynchronous".to_owned(), 1_364)
+            ]
+        );
+        // A grouping's table: its profiles aren't the file's columns.
+        assert!(footer_only(&profiling.known(false)));
+        assert!(profiling.common(false).is_empty());
+        // A filter: the footer is still the file's; a profile of the rows
+        // in view isn't, until it's read of them, and then only its values.
+        let some = key(1, 71_431, Some("true"));
+        profiling.due(Some(&some), Some("tycho/f.parquet"), &columns, false, 1.0);
+        assert!(footer_only(&profiling.known(true)));
+        assert!(profiling.common(true).is_empty());
+        let (due, _) = profiling.due(
+            Some(&some),
+            Some("tycho/f.parquet"),
+            &columns,
+            false,
+            1.0 + PAUSE_MS,
+        );
+        profiling.answer(&exact(&due, "orbit"), &columns, Ok(values));
+        assert!(footer_only(&profiling.known(true)));
+        assert_eq!(profiling.common(true)["orbit"].len(), 2);
+    }
+
+    #[test]
+    fn a_finite_range_never_stands_for_a_column_holding_an_infinity() {
+        use crate::instructions::context::Known;
+        let columns = [column("H", "DOUBLE")];
+        let mut profiling = Profiling::default();
+        profiling.ask(vec!["H".into()]);
+        let all = key(1, 1_000, None);
+        let (due, _) = profiling.due(Some(&all), Some("tycho/f.parquet"), &columns, false, 0.0);
+        let footer = due.iter().find(|due| due.column.is_none()).unwrap().clone();
+        let exact = due.iter().find(|due| due.column.is_some()).unwrap().clone();
+        profiling.answer(
+            &footer,
+            &columns,
+            Ok(result(vec![
+                ("name", strings(&[Some("H")])),
+                ("nulls", ints(&[0])),
+                ("nulls_known", Arc::new(BooleanArray::from(vec![true]))),
+                ("lo", strings(&[Some("0.0")])),
+                ("hi", strings(&[Some("inf")])),
+                ("range_known", Arc::new(BooleanArray::from(vec![true]))),
+            ])),
+        );
+        // Every row read: 3 infinities, counted apart from its range.
+        profiling.answer(
+            &exact,
+            &columns,
+            Ok(result(vec![
+                ("n", ints(&[1_000])),
+                ("present", ints(&[1_000])),
+                ("nonfinite", ints(&[3])),
+                ("lo", strings(&[Some("0.0")])),
+                ("hi", strings(&[Some("150.97")])),
+                ("mean", strings(&[Some("68.6")])),
+                ("median", strings(&[Some("70.0")])),
+                ("distinct_values", ints(&[900])),
+                ("lo_at", Arc::new(Float64Array::from(vec![0.0]))),
+                ("hi_at", Arc::new(Float64Array::from(vec![150.97]))),
+            ])),
+        );
+        assert_eq!(
+            profiling.facts(1.0)[0].profile.as_ref().unwrap().nonfinite,
+            3
+        );
+        assert_eq!(
+            profiling.known(true)["H"],
+            Known {
+                nulls: Some(0),
+                range: Some(("0.0".into(), "inf".into()))
+            }
+        );
     }
 
     #[test]

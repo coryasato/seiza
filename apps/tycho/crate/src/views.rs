@@ -65,6 +65,10 @@ pub struct Name {
     /// A name met before's number (`by orbit 2`); never cut.
     number: Option<u32>,
     renamed: bool,
+    /// Made of the file's values (a group's rows', [`rows_name`]): cell
+    /// text, which the plain context leaves out. A duplicate keeps it; a
+    /// rename ends it.
+    of_values: bool,
 }
 
 impl Name {
@@ -73,6 +77,7 @@ impl Name {
             base: base.into(),
             number,
             renamed: false,
+            of_values: false,
         }
     }
 
@@ -98,6 +103,11 @@ impl Name {
     /// Whether the visitor named it.
     pub fn renamed(&self) -> bool {
         self.renamed
+    }
+
+    /// Whether it's made of the file's values ([`Views::mark_of_values`]).
+    pub fn of_values(&self) -> bool {
+        self.of_values
     }
 }
 
@@ -268,6 +278,7 @@ impl<P> Views<P> {
             .position(|view| view.id == id)
             .ok_or(Refused::NoView)?;
         let base = self.list[at].name.base.clone();
+        let of_values = self.list[at].name.of_values;
         let kind = self.list[at].kind;
         // Always numbered, the least number no view of its base has: the
         // unnumbered one may be closed while "<base> 2" is open.
@@ -278,7 +289,10 @@ impl<P> Views<P> {
             at + 1,
             View {
                 id: new,
-                name: Name::automatic(base, number),
+                name: Name {
+                    of_values,
+                    ..Name::automatic(base, number)
+                },
                 kind,
                 from: Some(id),
                 payload,
@@ -307,8 +321,17 @@ impl<P> Views<P> {
                 .to_owned(),
             number: None,
             renamed: true,
+            of_values: false,
         };
         Ok(())
+    }
+
+    /// Marks view `id`'s automatic name as made of the file's values (a
+    /// group's rows', [`rows_name`]).
+    pub fn mark_of_values(&mut self, id: ViewId) {
+        if let Some(view) = self.get_mut(id) {
+            view.name.of_values = true;
+        }
     }
 
     /// Shows view `id`: whether it's in the list.
@@ -665,6 +688,24 @@ mod tests {
         views.close(a).unwrap();
         views.duplicate(b, ()).unwrap();
         assert_eq!(names(&views), ["All rows", "by orbit 2", "by orbit 3"]);
+    }
+
+    #[test]
+    fn a_name_of_values_stays_so_in_a_duplicate_until_renamed() {
+        let mut views = Views::new(());
+        let rows = views
+            .add("orbit = Geosynchronous", Kind::Rows, ALL_ROWS, ())
+            .unwrap();
+        let other = views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        views.mark_of_values(rows);
+        let copy = views.duplicate(rows, ()).unwrap();
+        let of_values = |views: &Views<()>, id| views.get(id).unwrap().name.of_values();
+        assert!(of_values(&views, rows));
+        assert!(of_values(&views, copy));
+        assert!(!of_values(&views, other));
+        assert!(!of_values(&views, ALL_ROWS));
+        views.rename(copy, "the high ones").unwrap();
+        assert!(!of_values(&views, copy));
     }
 
     #[test]
