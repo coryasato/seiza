@@ -28,7 +28,8 @@
 //   the build asks a policy for, by directive and source.
 // - `candidate`: the tour under the candidate, report-only: what is left.
 // - `enforced`: the tour under the candidate, enforced: each step's
-//   outcome, the console's errors, and what was refused.
+//   outcome, the console's errors (each filed under the step it came in,
+//   with where it was printed from), and what was refused.
 //   The tour: the theme, the sample, a filter, a sort, a grouping, the
 //   panel's tabs, the columns list, Share's two copies of the context, a
 //   sentence's Copy context, a row copied, `export csv` and `export
@@ -507,11 +508,15 @@ interface Run {
   /** Each request the browser says failed, with its reason. */
   failed: string[];
   steps: { what: string; outcome: string }[];
+  /** The tour's step under way, which each console error is filed under
+   *  (with where it was printed from), so an error is told by its step. */
+  during: string;
 }
 /** The profiles on disk a run made, listed at the end and left there. */
 const LEFT: string[] = [];
 /** A step of a tour: what it did, or how it failed, the tour going on. */
 async function step(run: Run, what: string, action: () => Promise<unknown>): Promise<void> {
+  run.during = what;
   try {
     const out = await action();
     run.steps.push({ what, outcome: out === undefined ? 'done' : detail(out) });
@@ -528,13 +533,15 @@ async function open(type: BrowserType, browser: string, loose = false, kept = fa
   if (profile) LEFT.push(profile);
   const launched = profile ? null : await type.launch();
   const context = launched ? await launched.newContext(settings) : await type.launchPersistentContext(profile!, settings);
-  const run: Run = { browser, context, page: null as unknown as Page, violations: [], errors: [], requests: [], failed: [], steps: [] };
+  const run: Run = { browser, context, page: null as unknown as Page, violations: [], errors: [], requests: [], failed: [], steps: [], during: '' };
   await context.exposeBinding('__pvPush', (_source, violation: Violation) => void run.violations.push(violation));
   await context.addInitScript(instrument, { prefix: WORKER_PREFIX, loose });
   context.on('page', (page) => {
-    page.on('pageerror', (error) => run.errors.push(error.message));
+    const filed = (text: string, at?: string) => (run.during ? `[${run.during}] ${text}${at ? ` (at ${at})` : ''}` : text);
+    page.on('pageerror', (error) => run.errors.push(filed(error.message)));
     page.on('console', (message) => {
-      if (message.type() === 'error') run.errors.push(message.text());
+      const { url, lineNumber } = message.location();
+      if (message.type() === 'error') run.errors.push(filed(message.text(), url ? `${url.replace(/^blob:.*/, 'blob:').replace(/^https?:\/\/[^/]+/, '')}:${lineNumber}` : undefined));
     });
     page.on('request', (request) => {
       if (!/^(data|blob):/.test(request.url())) run.requests.push(`${request.method()} ${request.url()}`);
@@ -607,7 +614,7 @@ async function tour(run: Run): Promise<void> {
     await until('the engine down', () => page.evaluate(() => (globalThis as BenchGlobal).__tychoWorkbench?.engine ?? ''), (engine) => engine !== 'ready', STEP).catch(() => {});
     const restart = await page.$('[data-action=restart-engine]');
     if (restart) await restart.click().catch(() => {});
-    return until('the engine ready again', () => page.evaluate(() => (globalThis as BenchGlobal).__tychoWorkbench ?? null), (w) => w?.engine === 'ready', TIMEOUT).then((w) => `${w?.engine}, ${w?.state}`);
+    return until('the engine ready again', () => page.evaluate(() => (globalThis as BenchGlobal).__tychoWorkbench ?? null), (w) => w?.engine === 'ready', TIMEOUT).then(async (w) => `${w?.engine}, ${w?.state}, ${await page.evaluate(() => (globalThis as BenchGlobal).__pvWorkers?.length ?? 0)} workers made from a blob`);
   });
   await step(run, 'a Parquet file dropped, in a fresh page', async () => {
     await load(page);
