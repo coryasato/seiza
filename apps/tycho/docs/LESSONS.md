@@ -1836,3 +1836,12 @@ Results: no results note (Tycho records no measurements); the evidence is `perf/
 - **Of a request's three sizes, one agrees across browsers.** Transfer and encoded sizes differ by browser, by cache, and by whether the connection is `https`; another host's read zero in WebKit with its leave given. No entry holds anything of what was sent.
 
 Results: no results note (Tycho records no measurements); the evidence is `perf/policy.ts`' output (`offline`, `timing`, `refused`, `stored`), in `docs/research/tycho-trust.md` at the repo root.
+
+## M35, part C: the boards and the owner's forms (2026-12-16)
+
+- **The owner kept the first screen as it is, against the recommendation.** The case for the section before a file (the careful visitor checks, cuts the network, then drops) was drawn as the right panel over the first screen; the owner chose the line as text until a file opens. A choice that adds a new state to something built (the panels before a file) costs more than its board shows; the offline line on the first screen's foot, which the owner did take, carries the same promise without it.
+- **A shared piece changed once redraws forty boards, and that is the check.** The status bar's "Local only · 0 bytes sent" was one string in one function; changing it redrew 42 boards across the canvas. Making the new hook in the Engine tab's piece produce the same bytes when unused let the diff before the publish show exactly the boards the decision touched, and nothing else.
+- **A patch that deletes "up to the next block" has to know every kind of block.** Removing the last option board cut through the notes that followed it, since the end it looked for was the next board or comment; the generator's assert-each-replacement-once refused the following edit before anything was written. Each kind of block that can follow is an end.
+- **A scrolled drawing obeys the whole-rows rule too.** The phone's sheet drawn scrolled to the section cut a row at its top; the scroll was set from the wide panel's, where the rows wrap differently.
+
+Results: no results note (Tycho records no measurements); the evidence is C1's line in `PLAN.md`, the Trust page on the design canvas, and `docs/DECISIONS.md`, "Scope", the seven Trust entries of 2026-12-16.
