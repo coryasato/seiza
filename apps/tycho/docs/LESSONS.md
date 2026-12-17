@@ -1795,3 +1795,12 @@ Results: no results note (Tycho records no measurements); the evidence is each c
 - **An agent told to work from screenshots alone still has the machine.** One, its task done, found which process served the port, and from it the repository, and read the trial's own plan. Nothing it did at the page came after that, which is why the run stands; a prompt bounds how a page is read, and nothing else.
 
 Results: no results note (Tycho records no measurements); the evidence is the sheets in `docs/research/tycho-instructions/replies/again/` and the research's "The trials once more, with the build's own text".
+
+## M34, part M: what the trials handed on (2026-12-16)
+
+- **Two rules of the text, each true, read together as a way round one.** The instructions quoted `open`'s whole answer, whose "one from the web opens by its address, typed or pasted alone" stood a few lines from "never put an address in the bar". The review read the two as an agent would; the text now quotes the answer's first sentence alone, and a test holds it. Words written for a person stuck in the bar's answer read as permission when they're copied into an agent's text.
+- **A reply that changes after it's said makes a check's read a race.** Once the kept answer followed its entry, `command`'s step for the kept answer over no rows read the view's count before it landed, and failed once in WebKit of three runs; the step now waits for the count. A check that reads a reply the page updates waits for the words it means, not the first ones there.
+- **A check that fetches can fail on code that hasn't changed.** `check` passed at K1 and failed at M4 on the same lockfile: a critical advisory against Vite's dev server was published between them. The advisories step reads the day's database, not the repo, so its failure says nothing about the session's own diff.
+- **The smallest bump of a parent moves what it pins.** Vite 8.3.3 to 8.3.7 is a patch, and it took Rolldown from 1.2.13 to 1.2.19 with it, so the page's bundler changed and its first chunk moved 0.1 KiB. A bump made for an advisory is a toolchain change, and the page's checks run again on its build, not on the one before.
+
+Results: no results note (Tycho records no measurements); the evidence is each sub-part's line in `PLAN.md`, M4's runs among them.

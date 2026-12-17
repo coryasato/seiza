@@ -56,7 +56,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M31 | What a review found outside its diff: a view's builds written from its source as it is, after a registration again | Done 2026-12-14 |
 | M32 | What a review found outside its diff: a going back left below a failure over rows built again | Done 2026-12-14 |
 | M33 | What a review found outside its diff: the engine's index and shared copy held to the rows they were built over | Done 2026-12-14 |
-| M34 | The instructions, and the clipboard and agent routes: "Copy context", the text an agent reads, and the capability schema | Open since 2026-12-15, in fourteen parts; A to L passed, and M1 to M3 |
+| M34 | The instructions, and the clipboard and agent routes: "Copy context", the text an agent reads, and the capability schema | Open since 2026-12-15, in fourteen parts; A to M passed |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -236,8 +236,9 @@ Four sessions, one a group. The text's changes are one session, so `llms.txt` is
 
 #### M4: the checks the change meets (on the build the review of M3's code reviewed)
 
-- [ ] **M4a. The checks:** `just tycho lint`, the crate's native tests, and on the release build `command`, `context`, `smoke` (strict and `--remote`), and `remote`'s scenarios that read the ask, in three browsers.
-- [ ] **M4b. The wasm's size:** `just tycho check`, the added size noted in `perf/budget-notes.md` if over its gate.
+- [x] **M4a. The checks:** `just tycho lint`, the crate's native tests, and on the release build `command`, `context`, `smoke` (strict and `--remote`), and `remote`'s scenarios that read the ask, in three browsers.
+- [x] **M4b. The wasm's size:** `just tycho check`, the added size noted in `perf/budget-notes.md` if over its gate.
+  **M4a and M4b passed 2026-12-16** (on the release build's preview, each in Chromium, Firefox, and WebKit; no crate or page code changed). **Passed as they stand:** `lint`; the crate's 776 native tests (13 ignored, the models'); `smoke` strict and `--remote` (no request before the first frame, the instructions named in both states and never requested); `command`; `context` whole (every scenario, 427 checks, no failure); and `remote --only switch,paste,open,links,notnow,refusals,failures,stall,stalled,footer --phone` (558 checks, no failure). **`check`** failed twice, neither on this milestone's checks: the wasm, 3,336.2 KiB brotli, was 2.2 over the gate, +2.9 over K1's accepted 3,333.3 (M1 to M3's crate work), accepted in `perf/budget-notes.md`'s row of 2026-12-16; and the dependencies' advisories found Vite 8.3.3's GHSA-p4f5-76q4-ffq7 (critical: the dev server, exposed on the network, runs code), published since K1. That one was mended by the smallest bump that clears it, as the toolchain rule says: Vite 8.3.7 in the root `package.json`, with its own pins moved by the lock (Rolldown 1.2.13 to 1.2.19, PostCSS 8.5.28 to 8.5.35). `check` then passed whole: the wasm byte for byte the same, the page's first chunk 31.3 KiB brotli (31.2 before). On the rebuilt page, `smoke` strict and `--remote`, `command`, and `context --only copy,files,agent` passed again in three browsers. The bump reaches every app's build (Vite is the workspace's): the observatory's and Kirkwood's builds weren't run here.
 
 ### Part N: the docs and the close
 
