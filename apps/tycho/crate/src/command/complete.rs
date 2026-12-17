@@ -1236,7 +1236,10 @@ fn box_preview(text: &str, catalog: Option<&Catalog>) -> Option<Preview> {
         Answer::Refused { words, address } => Some(Preview::say(
             "refused",
             words,
-            matches!(address, Some(NotTaken::Insecure | NotTaken::Credentials)),
+            matches!(
+                address,
+                Some(NotTaken::Insecure | NotTaken::Loopback | NotTaken::Credentials)
+            ),
         )),
         Answer::Ask(address) => Some(Preview::say(
             "url",

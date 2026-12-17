@@ -1,14 +1,15 @@
 // Checks the Worker's R2 half end to end: DuckDB's oversize wasm bundles
 // come from the bucket whole (GET and HEAD), byte for byte web/dist's, with
-// their type, the isolation and framing headers (`src/headers.ts`, in
-// web/dist/_headers too), and `immutable`; a missing asset and anything
+// their type, the isolation headers and the connection policy with the
+// headers beside it (`src/policy.ts`: the rest's text, in web/dist/_headers
+// too; the page's in its state), and `immutable`; a missing asset and anything
 // under /data/ are 404s. And the switch (`src/switch.ts`): the page
 // byte for byte web/dist's in each state, by the cookie; its marked copy a
 // 404 at its own path; each endpoint's answer to a form's POST from the
 // page, and its refusal of another site's and of a GET. The instructions
 // and the schema (`/llms.txt`, `/llms-actions.json`, `INSTRUCTIONS`), static
 // assets served without the Worker: each answers web/dist's text with its
-// type and the isolation and framing headers (`_headers`), and a path no
+// type, the isolation headers, and the rest's policy (`_headers`), and a path no
 // file matches beside them is still a 404. With --url, the deployed build instead
 // (`checkAssets`): every web/dist file, the oversize ones from R2, the
 // switch, and the WAF's 403s (`--no-waf` for an origin without the zone's rules).
@@ -26,26 +27,28 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { oversizeAssets, walk } from './assets.ts';
 import { startWorkerDev } from './dev.ts';
-import { FRAMING_HEADERS } from '../src/headers.ts';
+import { pageHeaders, REST_HEADERS } from '../src/policy.ts';
 import { COOKIE, REMOTE_PAGE, SWITCH_OFF, SWITCH_ON } from '../src/switch.ts';
 
 const workerDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** The framing headers (`src/headers.ts`) an answer lacks or spells another
- *  way, as one detail; empty when it has them all. */
-function framing(get: (name: string) => string | null | undefined): string {
-  return Object.entries(FRAMING_HEADERS)
+/** The policy and the headers beside it (`src/policy.ts`) an answer lacks
+ *  or spells another way, as one detail; empty when it has them all. The
+ *  rest's by default; the page's in its state where `expected` says. */
+function framing(get: (name: string) => string | null | undefined, expected: Record<string, string> = REST_HEADERS): string {
+  return Object.entries(expected)
     .filter(([name, value]) => get(name) !== value)
     .map(([name]) => `${name} ${get(name) ?? 'missing'}`)
     .join(', ');
 }
 
 /** The build's `_headers` (what static assets serve a file with when the
- *  Worker doesn't run): its every-path rule holds the framing headers. */
+ *  Worker doesn't run): its every-path rule holds the rest's policy and the
+ *  headers beside it. */
 function headersFile(dist: string): string {
   const source = readFileSync(join(dist, '_headers'), 'utf8');
   const every = source.split(/\n(?=\S)/).find((rule) => rule.startsWith('/*\n')) ?? '';
-  const lines = new Map(every.split('\n').slice(1).map((line) => line.trim().split(/:\s*/, 2) as [string, string]));
+  const lines = new Map(every.split('\n').slice(1).map((line) => /^\s*([^:]+):\s*(.*)$/.exec(line)!.slice(1, 3) as [string, string]));
   return framing((name) => lines.get(name));
 }
 
@@ -152,7 +155,8 @@ export async function checkSwitch(origin: string, dist: string, options: { behin
       expect(`${name} at ${path}`, response.headers.get('Vary')?.includes('Cookie') ?? false, `Vary ${response.headers.get('Vary')}`);
       // It differs by a cookie: no shared cache keeps it.
       expect(`${name} at ${path}`, response.headers.get('Cache-Control')?.startsWith('private,') ?? false, `Cache-Control ${response.headers.get('Cache-Control')}`);
-      expect(`${name} at ${path}`, framing((header) => response.headers.get(header)) === '', framing((header) => response.headers.get(header)));
+      const page = pageHeaders(file === REMOTE_PAGE ? 'remote' : 'strict');
+      expect(`${name} at ${path}`, framing((header) => response.headers.get(header), page) === '', framing((header) => response.headers.get(header), page));
     }
   }
   // The marked copy at its own path, spelled every way a server might
@@ -265,7 +269,8 @@ export async function checkAssets(origin: string, dist: string, oversize?: strin
     if (type) expect(name, header('Content-Type')?.startsWith(type) ?? false, `Content-Type ${header('Content-Type')}, expected ${type}`);
     expect(name, header('Cross-Origin-Opener-Policy') === 'same-origin', `COOP ${header('Cross-Origin-Opener-Policy')}`);
     expect(name, header('Cross-Origin-Embedder-Policy') === 'require-corp', `COEP ${header('Cross-Origin-Embedder-Policy')}`);
-    expect(name, framing(header) === '', framing(header));
+    const expected = path === 'index.html' ? pageHeaders('strict') : path === REMOTE_PAGE ? pageHeaders('remote') : REST_HEADERS;
+    expect(name, framing(header, expected) === '', framing(header, expected));
     if (path.startsWith('assets/')) expect(name, header('Cache-Control')?.includes('immutable') ?? false, `Cache-Control ${header('Cache-Control')}`);
     if (path === 'index.html' || path === REMOTE_PAGE) {
       // Nothing may load before first paint: no injected scripts (Cloudflare's

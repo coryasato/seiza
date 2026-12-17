@@ -95,11 +95,12 @@
 import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { chromium, type Page, type Worker } from '@playwright/test';
+import { chromium, type Browser, type Page, type Worker } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { FAST_4G } from '../../../shared-web/perf/protocol.ts';
 import { startThrottlingProxy } from '../../../shared-web/perf/serve.ts';
 import { SPREADS } from './spreads.ts';
+import { turnSwitchOn } from './switch-on.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -214,6 +215,16 @@ const server = createServer((request, response) => {
 await new Promise<void>((resolve) => server.listen(port, 'localhost', resolve));
 const proxy = nets.includes('4g') ? await startThrottlingProxy(port + 1, port, FAST_4G) : null;
 /** `file` is the control: the dropped `File` read as it is, nothing asked of a host. */
+/** A page of the remote state: the hosts are this script's own, which the
+ *  strict page's policy refuses (`worker/src/policy.ts`), so the switch is
+ *  turned on first, in a page of its own closed after. */
+async function remotePage(browser: Browser): Promise<Page> {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const switcher = await context.newPage();
+  await turnSwitchOn(switcher, url.origin);
+  await switcher.close();
+  return context.newPage();
+}
 const ORIGINS: Record<string, string | null> = { file: null, local: `http://localhost:${port}/`, '4g': proxy?.url ?? '' };
 
 interface Sent {
@@ -448,7 +459,7 @@ async function opened(net: string, which: string, run: (page: Page, target: Targ
   const size = statSync(target.path).size;
   context = { net, file: which, size };
   const browser = await chromium.launch();
-  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  const page = await remotePage(browser);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {
@@ -785,7 +796,7 @@ async function filtered(net: string, which: string): Promise<void> {
   const target = TARGETS[which]!;
   context = { net, file: which, size: statSync(target.path).size };
   const browser = await chromium.launch();
-  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  const page = await remotePage(browser);
   try {
     await page.addInitScript(wrapBridge);
     await setPaging(page, PAGING);
@@ -980,7 +991,7 @@ async function holds(net: string): Promise<void> {
   if (!existsSync(TARGETS.x3!.path)) return void console.log('holds: skipped, no file (x3)');
   context = { net, file: 'x3', size: statSync(TARGETS.x3!.path).size };
   const browser = await chromium.launch();
-  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  const page = await remotePage(browser);
   try {
     await page.addInitScript(wrapBridge);
     await setPaging(page, PAGING);
@@ -1083,7 +1094,7 @@ async function footers(net: string, which: string) {
   if (!origin) return void console.log(`${net} footers: needs a host (--net local or 4g)`);
   context = { net, file: which, size: statSync(TARGETS[which]!.path).size };
   const browser = await chromium.launch();
-  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  const page = await remotePage(browser);
   try {
     await page.addInitScript(wrapBridge);
     await page.goto(url.href);

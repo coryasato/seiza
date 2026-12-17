@@ -95,12 +95,11 @@ const workbench = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal
 
 const waitWorkbench = (page: Page, test: string, timeout = TIMEOUT) =>
   page.waitForFunction(
-    // A predicate over the probe, as text: Playwright can't pass a closure.
-    (test) => {
-      const w = (globalThis as CheckGlobal).__tychoWorkbench;
-      return w ? (new Function('w', `return ${test}`) as (w: unknown) => boolean)(w) : false;
-    },
-    test,
+    // A predicate over the probe, as text (Playwright can't pass a
+    // closure), made a function here and sent as its source: the page's
+    // policy refuses a string the page would evaluate itself.
+    new Function(`const w = globalThis.__tychoWorkbench; return w ? (${test}) : false;`) as () => boolean,
+    undefined,
     { timeout },
   );
 

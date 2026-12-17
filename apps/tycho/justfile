@@ -127,14 +127,14 @@ figure-check *args: data-deps
 data-deps:
     @cd {{app_dir}}/data && if ! cmp -s package-lock.json node_modules/.seiza-installed-lock; then npm ci --no-audit --no-fund --silent && cp package-lock.json node_modules/.seiza-installed-lock; fi
 
-# The Worker's checks: its unit tests (fakes of the build and the bucket),
+# The Worker's checks: its unit tests (fakes of the build and the bucket; the policy's texts),
 # then against `wrangler dev` on the release build (`just tycho build`
 # first), its local R2 filled with the build's two DuckDB wasm bundles: each
 # served whole, byte for byte, with its headers; /data/* a 404; the page in
 # each state by the switch's cookie, and the switch's endpoints; the
 # instructions' two files at their paths, and a path beside them a 404.
 worker-check:
-    node --test {{app_dir}}/worker/test/index.test.ts
+    node --test {{app_dir}}/worker/test/index.test.ts {{app_dir}}/worker/test/policy.test.ts
     node {{worker_scripts}}/check.ts
 
 # Lint, release build, then: the dependencies' advisories (cargo deny's

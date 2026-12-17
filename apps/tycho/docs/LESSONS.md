@@ -1845,3 +1845,12 @@ Results: no results note (Tycho records no measurements); the evidence is `perf/
 - **A scrolled drawing obeys the whole-rows rule too.** The phone's sheet drawn scrolled to the section cut a row at its top; the scroll was set from the wide panel's, where the rows wrap differently.
 
 Results: no results note (Tycho records no measurements); the evidence is C1's line in `PLAN.md`, the Trust page on the design canvas, and `docs/DECISIONS.md`, "Scope", the seven Trust entries of 2026-12-16.
+
+## M35, part D: the policy, sent (2026-12-17)
+
+- **A source the grammar has no room for is ignored, not refused.** `http://[::1]:*`, decided from the bench's reading of the app's loopback forms, is no host source at all: every browser drops it, two of them with a console error on every page. The bench had tried the loopback source over `127.0.0.1` alone. A policy's text is checked as each browser parses it, not as it reads (`worker/test/policy.test.ts` now holds the source's form).
+- **The checks met the policy before the page did.** Of the six refusals sending it found, one was the page's (Base UI's `<style>`); the rest were the checks': Playwright's string predicates evaluated in the page, a `DOMParser` and a clipboard read of their own, and Playwright's WebKit screenshot adding a `<style>`. A check runs inside the page it checks, so a policy binds it too; `page.evaluate` of a string is the one exception, compiled over the protocol.
+- **A library's CSP switch beat a hash.** Base UI's `<style>` had a fixed text and so a hash, but the library also offers to leave its elements out (`CSPProvider`'s `disableStyleElements`) with the rule taken into the page's own sheet, which keeps the decided text whole. Look for the library's own switch before widening a policy by a hash.
+- **A module imported again is a new instance.** The engine's Trusted Types policy, made once a module, was made again after a Retry's import under a new query, and a name made twice throws: the review found it, a scratch run of refused chunk, Retry, stop, Retry showed it, and its fix keeps the policy on the global by its name.
+
+Results: no results note (Tycho records no measurements); the evidence is D1 to D4's lines in `PLAN.md`, and the observatory's size note for the engine's option (`apps/observatory/perf/results/2026-12-17-engine-trusted-types.md`).

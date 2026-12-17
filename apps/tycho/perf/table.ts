@@ -291,10 +291,37 @@ async function command(page: Page, text: string, how: 'typed' | 'pasted'): Promi
 const copySettled = (page: Page, before: Copy | null) =>
   until(page, copied, (now) => !!now && now.id !== before?.id && now.state !== 'copying' && now.state !== 'writing');
 
-/** The clipboard's text where the browser lets the check read it
- *  (Chromium, granted), else null. */
+/** The text the page last wrote to the clipboard, in Chromium (granted
+ *  its write), else null: recorded as it's written (`recordClipboard`),
+ *  since the page's `Permissions-Policy` refuses a read of the clipboard
+ *  (`clipboard-read=()`, worker/src/policy.ts) and says so in the console. */
 const clipboardText = (page: Page, browser: string) =>
-  browser === 'chromium' ? page.evaluate(() => navigator.clipboard.readText()).catch(() => null) : Promise.resolve(null);
+  browser === 'chromium'
+    ? page
+        .evaluate(async () => {
+          const last = (globalThis as { __checkClipWrites?: (string | Promise<string>)[] }).__checkClipWrites?.at(-1);
+          return last === undefined ? null : await last;
+        })
+        .catch(() => null)
+    : Promise.resolve(null);
+
+/** An init script: each text the page writes to the clipboard, kept in
+ *  order (`writeText`, or a `write` of a `text/plain` item), the write
+ *  itself going on as it would. */
+function recordClipboard(): void {
+  const g = globalThis as { __checkClipWrites?: (string | Promise<string>)[] };
+  g.__checkClipWrites = [];
+  const writeText = Clipboard.prototype.writeText;
+  Clipboard.prototype.writeText = function (text: string) {
+    g.__checkClipWrites!.push(text);
+    return writeText.call(this, text);
+  };
+  const write = Clipboard.prototype.write;
+  Clipboard.prototype.write = function (items: ClipboardItem[]) {
+    for (const item of items) if (item.types.includes('text/plain')) g.__checkClipWrites!.push(item.getType('text/plain').then((blob) => blob.text()));
+    return write.call(this, items);
+  };
+}
 
 async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
@@ -644,7 +671,10 @@ for (const { name, type } of ENGINES) {
   let outcomes: Outcome[] = [];
   try {
     const desk = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    if (name === 'chromium') await desk.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url.origin });
+    if (name === 'chromium') {
+      await desk.grantPermissions(['clipboard-write'], { origin: url.origin });
+      await desk.addInitScript(recordClipboard);
+    }
     outcomes = await runIn(desk, name, wide, '1440');
     await desk.close();
     const touch = await browser.newContext({ viewport: { width: 390, height: 760 }, hasTouch: true });

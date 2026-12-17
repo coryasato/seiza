@@ -220,11 +220,11 @@ const probe = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__
 const steps = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__checkSteps ?? []);
 const waitProbe = (page: Page, test: string, timeout = TIMEOUT) =>
   page.waitForFunction(
-    (test) => {
-      const w = (globalThis as CheckGlobal).__tychoWorkbench;
-      return w ? (new Function('w', `return ${test}`) as (w: unknown) => boolean)(w) : false;
-    },
-    test,
+    // A predicate over the probe, as text (Playwright can't pass a
+    // closure), made a function here and sent as its source: the page's
+    // policy refuses a string the page would evaluate itself.
+    new Function(`const w = globalThis.__tychoWorkbench; return w ? (${test}) : false;`) as () => boolean,
+    undefined,
     { timeout },
   );
 
@@ -917,7 +917,7 @@ async function reading(page: Page, check: Check): Promise<void> {
   const all = await page.evaluate(() => (globalThis as CheckGlobal).__tychoWorkbench as unknown as { rows: number; ingest: string });
   check('Stop keeps the rows read so far', all.ingest === 'stopped' && all.rows > 0 && all.rows < 1_567_531, `${all.ingest}, ${all.rows} rows`);
   check('the notice offers the whole file', (await page.locator('[data-notice-button]').getAttribute('data-action')) === 'read-whole' && (await page.locator('[data-notice-button]').innerText()) === 'Read the whole file', await page.locator('[data-notice-button]').innerText());
-  check('and says so, with the way to the rest', /^Stopped reading after row [\d,]+\. The rows before it are shown, spkid as numbers(, \w+ as numbers)*\.$/.test(stopped?.notice ?? ''), String(stopped?.notice));
+  check('and says so, with the way to the rest', /^Stopped reading after row [\d,]+\. The rows before it are shown, "spkid" as numbers(, "\w+" as numbers)*\.$/.test(stopped?.notice ?? ''), String(stopped?.notice));
   await stopWorker(page);
   await waitProbe(page, "w.recovery === 'closed'", STEP);
   const line = (await probe(page))?.status ?? '';

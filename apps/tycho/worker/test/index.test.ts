@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import worker from '../src/index.ts';
+import { BESIDE, pagePolicy, REST_POLICY } from '../src/policy.ts';
 
 const ORIGIN = 'https://tycho.example';
 const SIZE = 100;
@@ -260,34 +261,37 @@ test('every other path is still a 404: nothing in the Worker fetches for a visit
   }
 });
 
-// Who may frame the page, and the types as sent (docs/hosting.md, "Headers on every answer").
+// The connection policy and the headers beside it, on every answer
+// (`src/policy.ts`; docs/hosting.md, "Headers on every answer").
 
-/** On every answer, whatever its status. */
-const FRAMING: Record<string, string> = {
-  'Content-Security-Policy': "frame-ancestors 'none'",
-  'X-Frame-Options': 'DENY',
-  'X-Content-Type-Options': 'nosniff',
-};
-
-test('every answer says no page may frame it, and its type is as sent', async () => {
-  const cases: [string, string, Record<string, string>, string][] = [
-    ['the strict page', '/', { 'Accept-Encoding': 'br' }, 'GET'],
-    ['the remote page', '/', { 'Accept-Encoding': 'gzip', Cookie: ON_COOKIE }, 'GET'],
-    ['a build file as .br', '/assets/app-1.wasm', { 'Accept-Encoding': 'br' }, 'GET'],
-    ['a build file as itself', '/assets/app-1.wasm', { 'Accept-Encoding': 'gzip' }, 'GET'],
-    ['a revalidation', '/assets/app-1.wasm', { 'Accept-Encoding': 'br', 'If-None-Match': '"e"' }, 'GET'],
-    ['a type the Worker does not know', '/assets/style-1.css', {}, 'GET'],
-    ['an R2 bundle', '/assets/big-abc123.wasm', {}, 'GET'],
-    ['an R2 HEAD', '/assets/big-abc123.wasm', {}, 'HEAD'],
-    ['a 404', '/nope', {}, 'GET'],
-    ['a 405', '/assets/app-1.wasm', {}, 'POST'],
-    ["the switch's 303", '/remote/on', FROM_PAGE, 'POST'],
-    ["the switch's 403", '/remote/on', { ...FROM_PAGE, 'Sec-Fetch-Site': 'cross-site' }, 'POST'],
-    ["the switch's 405", '/remote/off', FROM_PAGE, 'GET'],
+test("every answer carries its policy and the headers beside it: the page its state's, everything else the rest's", async () => {
+  const cases: [string, string, Record<string, string>, string, string][] = [
+    ['the strict page', '/', { 'Accept-Encoding': 'br' }, 'GET', pagePolicy('strict')],
+    ['the strict page as itself', '/index.html', { 'Accept-Encoding': 'gzip' }, 'GET', pagePolicy('strict')],
+    ['the strict page revalidated', '/', { 'Accept-Encoding': 'br', 'If-None-Match': '"e"' }, 'GET', pagePolicy('strict')],
+    ['the strict page, HEAD', '/', { 'Accept-Encoding': 'br' }, 'HEAD', pagePolicy('strict')],
+    ['the remote page', '/', { 'Accept-Encoding': 'br', Cookie: ON_COOKIE }, 'GET', pagePolicy('remote')],
+    ['the remote page as itself', '/', { 'Accept-Encoding': 'gzip', Cookie: ON_COOKIE }, 'GET', pagePolicy('remote')],
+    ['a build file as .br', '/assets/app-1.wasm', { 'Accept-Encoding': 'br' }, 'GET', REST_POLICY],
+    ['a build file as itself', '/assets/app-1.wasm', { 'Accept-Encoding': 'gzip' }, 'GET', REST_POLICY],
+    ['a build file with the cookie', '/assets/app-1.wasm', { 'Accept-Encoding': 'br', Cookie: ON_COOKIE }, 'GET', REST_POLICY],
+    ['a revalidation', '/assets/app-1.wasm', { 'Accept-Encoding': 'br', 'If-None-Match': '"e"' }, 'GET', REST_POLICY],
+    ['a type the Worker does not know', '/assets/style-1.css', {}, 'GET', REST_POLICY],
+    ['an extension', '/duckdb-ext/v1/wasm_eh/parquet.duckdb_extension.wasm', { 'Accept-Encoding': 'br' }, 'GET', REST_POLICY],
+    ['an R2 bundle', '/assets/big-abc123.wasm', {}, 'GET', REST_POLICY],
+    ['an R2 HEAD', '/assets/big-abc123.wasm', {}, 'HEAD', REST_POLICY],
+    ['a 404', '/nope', {}, 'GET', REST_POLICY],
+    ["the marked copy's 404", '/index.remote.html', { Cookie: ON_COOKIE }, 'GET', REST_POLICY],
+    ['a 405', '/assets/app-1.wasm', {}, 'POST', REST_POLICY],
+    ["the switch's 303", '/remote/on', FROM_PAGE, 'POST', REST_POLICY],
+    ["the switch's 403", '/remote/on', { ...FROM_PAGE, 'Sec-Fetch-Site': 'cross-site' }, 'POST', REST_POLICY],
+    ["the switch's 405", '/remote/off', FROM_PAGE, 'GET', REST_POLICY],
   ];
-  for (const [name, path, headers, method] of cases) {
+  for (const [name, path, headers, method, policy] of cases) {
     const { response } = await fetchPath(path, headers, method);
-    for (const [header, value] of Object.entries(FRAMING)) assert.equal(response.headers.get(header), value, `${name}: ${header}`);
+    assert.equal(response.headers.get('Content-Security-Policy'), policy, `${name}: the policy`);
+    assert.equal(response.headers.get('Content-Security-Policy-Report-Only'), null, `${name}: nothing report-only`);
+    for (const [header, value] of Object.entries(BESIDE)) assert.equal(response.headers.get(header), value, `${name}: ${header}`);
   }
 });
 

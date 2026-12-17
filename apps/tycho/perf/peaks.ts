@@ -207,7 +207,7 @@ const busy = () => {
 async function idle(page: Page): Promise<void> {
   // wait: to convert (the asked work under way: its task listed)
   await page.waitForTimeout(500);
-  await page.waitForFunction(`!(${busy.toString()})()`, null, { timeout: LONG, polling: 100 }).catch(async (error: unknown) => {
+  await page.waitForFunction(new Function(`return !(${busy.toString()})()`) as () => boolean, null, { timeout: LONG, polling: 100 }).catch(async (error: unknown) => {
     // What still looks busy, so a wait that never ends says why.
     const state = await page.evaluate(() => {
       const g = globalThis as CheckGlobal;

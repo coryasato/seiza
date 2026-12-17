@@ -7,9 +7,10 @@ import { defineConfig, type Connect, type Plugin } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
 import { duckdb } from '@seiza/duckdb/vite';
 import { prerender } from '@seiza/web/prerender';
+import { brotli } from '@seiza/web/brotli';
 import { seizaViteConfig } from '@seiza/web/vite';
 import type * as Prerender from './src/frame/prerender.tsx';
-import { FRAMING_HEADERS } from '../worker/src/headers.ts';
+import { pageHeaders, REST_HEADERS, SCRIPT_HASHES, STYLE_ATTRIBUTE_HASHES, type PageState } from '../worker/src/policy.ts';
 import { isOn, LOCAL_COOKIE, markRemote, refusal, REMOTE_PAGE, setCookie, SWITCH_OFF, SWITCH_ON } from '../worker/src/switch.ts';
 
 /**
@@ -51,18 +52,21 @@ function sampleFacts(): Plugin {
 }
 
 /**
- * The switch between the page's two states, as the Worker answers it
- * (`worker/src/switch.ts`), on the dev and preview servers: its two
- * endpoints, a form's `POST` from the page alone, setting or clearing the
- * cookie (`LOCAL_COOKIE`, not `Secure`: Safari doesn't hold
- * `http://localhost` secure) and sending the page; and the page served
- * marked remote while it's on. The build writes the page's marked copy
- * beside it (`REMOTE_PAGE`), which the Worker and the preview serve in the
- * page's place and never at its own path; dev marks each request's page as
- * it renders it. Before every other middleware (`enforce: 'pre'`): the
- * preview's brotli and Vite's fallback would otherwise answer first.
+ * The page in its state, and the switch between the two, as the Worker
+ * answers them (`worker/src/switch.ts`, `worker/src/policy.ts`), on the dev
+ * and preview servers: the switch's two endpoints, a form's `POST` from
+ * the page alone, setting or clearing the cookie (`LOCAL_COOKIE`, not
+ * `Secure`: Safari doesn't hold `http://localhost` secure) and sending the
+ * page; and the page itself, answered here in either state with its
+ * state's connection policy (dev's widened for Vite's own client), since
+ * every other answer carries the policy for the rest (`REST_HEADERS`, the
+ * servers' headers). The build writes the page's marked copy beside it
+ * (`REMOTE_PAGE`), which the Worker and the preview serve in the page's
+ * place and never at its own path; dev marks each request's page as it
+ * renders it. Before every other middleware (`enforce: 'pre'`): the
+ * preview's brotli and Vite's own index would otherwise answer first.
  */
-function remoteSwitch(): Plugin {
+function pageInItsState(): Plugin {
   const header = (req: IncomingMessage) => (name: string) => {
     const value = req.headers[name];
     return Array.isArray(value) ? value.join(', ') : (value ?? null);
@@ -81,8 +85,8 @@ function remoteSwitch(): Plugin {
     res.end(body);
   };
   /** The endpoints, and the marked copy refused at its own path; else
-   *  whether the request is for the page with the switch on. */
-  const handle = (req: IncomingMessage, res: ServerResponse, headers: OutgoingHttpHeaders, scheme: string): 'page' | 'answered' | null => {
+   *  the page's state if the request is for the page. */
+  const handle = (req: IncomingMessage, res: ServerResponse, headers: OutgoingHttpHeaders, scheme: string): PageState | 'answered' | null => {
     const path = pathOf(req);
     if (path === null) return null;
     if (path === SWITCH_ON || path === SWITCH_OFF) {
@@ -98,11 +102,20 @@ function remoteSwitch(): Plugin {
       return 'answered';
     }
     const page = (path === '/' || path === '/index.html') && (req.method === 'GET' || req.method === 'HEAD');
-    return page && isOn(header(req), LOCAL_COOKIE) ? 'page' : null;
+    if (!page) return null;
+    return isOn(header(req), LOCAL_COOKIE) ? 'remote' : 'strict';
   };
+  /** The page's own headers beside the server's, as the Worker sends them. */
+  const pageAnswer = (headers: OutgoingHttpHeaders, state: PageState, dev: boolean): OutgoingHttpHeaders => ({
+    ...headers,
+    ...pageHeaders(state, { dev }),
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'private, no-cache, no-transform',
+    Vary: 'Accept-Encoding, Cookie',
+  });
   let outDir = 'dist';
   return {
-    name: 'tycho:remote-switch',
+    name: 'tycho:page-in-its-state',
     enforce: 'pre',
     configResolved(config) {
       outDir = resolve(config.root, config.build.outDir);
@@ -116,9 +129,9 @@ function remoteSwitch(): Plugin {
         if (handled === null) return next();
         try {
           const source = readFileSync(join(server.config.root, 'index.html'), 'utf8');
-          const html = markRemote(await server.transformIndexHtml(req.url ?? '/', source, req.originalUrl));
-          res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', Vary: 'Cookie' });
-          res.end(req.method === 'HEAD' ? undefined : html);
+          const html = await server.transformIndexHtml(req.url ?? '/', source, req.originalUrl);
+          res.writeHead(200, pageAnswer(headers, handled, true));
+          res.end(req.method === 'HEAD' ? undefined : handled === 'remote' ? markRemote(html) : html);
         } catch (error) {
           next(error);
         }
@@ -128,16 +141,70 @@ function remoteSwitch(): Plugin {
       const headers = server.config.preview.headers ?? {};
       const scheme = server.config.preview.https ? 'https' : 'http';
       server.middlewares.use((req, res, next) => {
-        // The marked copy in the page's place; the preview's brotli and
-        // static server send it.
-        if (handle(req, res, headers, scheme) === 'page') req.url = `/${REMOTE_PAGE}`;
-        if (!res.writableEnded) next();
+        const handled = handle(req, res, headers, scheme);
+        if (handled === 'answered') return;
+        if (handled === null) return next();
+        let body: Buffer;
+        try {
+          body = readFileSync(join(outDir, handled === 'remote' ? REMOTE_PAGE : 'index.html'));
+        } catch (error) {
+          return next(error);
+        }
+        // Brotli at quality 11, as the deploy writes it and the preview
+        // sends the rest of the build.
+        const br = String(req.headers['accept-encoding'] ?? '').includes('br');
+        if (br) body = brotli(body);
+        res.writeHead(200, { ...pageAnswer(headers, handled, false), ...(br ? { 'Content-Encoding': 'br' } : {}), 'Content-Length': body.length });
+        res.end(req.method === 'HEAD' ? undefined : body);
       });
     },
     writeBundle(_options, bundle) {
       const page = bundle['index.html'];
       if (page?.type !== 'asset') throw new Error('the build wrote no index.html to mark remote');
       writeFileSync(join(outDir, REMOTE_PAGE), markRemote(String(page.source)));
+    },
+  };
+}
+
+/** `text` with the character references a prerender writes in an
+ *  attribute read back, as the browser hashes the attribute's value. */
+const unescapeAttribute = (text: string) =>
+  text.replace(/&(?:quot|amp|lt|gt|#39|#x27);/g, (entity) => ({ '&quot;': '"', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&#39;': "'", '&#x27;': "'" })[entity]!);
+const sha256 = (text: string) => `'sha256-${createHash('sha256').update(text).digest('base64')}'`;
+
+/**
+ * The build fails on a built page the connection policy would refuse a
+ * part of (`worker/src/policy.ts`): an inline script or a `style`
+ * attribute whose hash the policy doesn't name (a change to
+ * `index.html`'s theme script, or to Base UI's hidden input, without its
+ * hash), an inline `<style>`, or an inline event handler. GPUI's four
+ * `style` attributes are set at run time, never in the built page.
+ */
+function policyHashes(): Plugin {
+  return {
+    name: 'tycho:policy-hashes',
+    apply: 'build',
+    writeBundle(_options, bundle) {
+      const page = bundle['index.html'];
+      if (page?.type !== 'asset') throw new Error('the build wrote no index.html to read against the connection policy');
+      const html = String(page.source);
+      const refused: string[] = [];
+      for (const match of html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)) {
+        const hash = sha256(match[1]!);
+        if (!(SCRIPT_HASHES as readonly string[]).includes(hash)) refused.push(`an inline script, ${hash}: ${match[1]!.trim().slice(0, 80)}`);
+      }
+      for (const match of html.matchAll(/\sstyle=(?:"([^"]*)"|'([^']*)')/gi)) {
+        const value = unescapeAttribute(match[1] ?? match[2]!);
+        const hash = sha256(value);
+        if (!(STYLE_ATTRIBUTE_HASHES as readonly string[]).includes(hash)) refused.push(`a style attribute, ${hash}: ${value.slice(0, 80)}`);
+      }
+      for (const match of html.matchAll(/<style\b[^>]*>/gi)) refused.push(`an inline <style>: ${match[0]}`);
+      for (const match of html.matchAll(/<[a-z][^>]*\son[a-z]+\s*=/gi)) refused.push(`an inline event handler: ${match[0].slice(0, 80)}`);
+      if (refused.length > 0) {
+        throw new Error(
+          `the built page holds what its connection policy would refuse (worker/src/policy.ts names each hash it allows; add one there only for a source read and decided):\n  ${refused.join('\n  ')}`,
+        );
+      }
     },
   };
 }
@@ -177,8 +244,10 @@ export default defineConfig(
       // What first paint waits on. DuckDB's bundles and React (`src/main.ts`)
       // load after it and must not be listed here.
       preload: ['tycho_bg.wasm', 'IBMPlexSans-Regular.ttf'],
-      // No page may frame Tycho, on every server as on the Worker.
-      headers: FRAMING_HEADERS,
+      // Every answer but the page's carries the policy for the rest, with
+      // the headers beside it, on every server and in `_headers` as on the
+      // Worker; the page is answered with its own (`pageInItsState`).
+      headers: REST_HEADERS,
     },
     {
       plugins: [
@@ -186,8 +255,9 @@ export default defineConfig(
         sampleFacts(),
         // The frame, as HTML: the page before the wasm and before React.
         prerender<typeof Prerender>({ module: '/src/frame/prerender.tsx', render: ({ render }) => render(), plugins: [sampleFacts()] }),
-        // The page's two states: the switch's endpoints and the page marked.
-        remoteSwitch(),
+        // The page in its state, with its policy, and the switch's endpoints.
+        pageInItsState(),
+        policyHashes(),
         instructionsType(),
         duckdb(),
       ],

@@ -6,6 +6,7 @@
   "description": "DuckDB-Wasm behind a three-call bridge (registerFile, query, cancel), self-hosted, loaded on first use; and the Vite plugin a host serves it with.",
   "exports": {
     "./bridge": "./src/bridge.ts",
+    "./trusted-types": "./src/trusted-types.ts",
     "./vite": "./src/vite.ts"
   },
   "scripts": {

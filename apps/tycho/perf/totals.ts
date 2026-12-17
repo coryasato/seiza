@@ -322,7 +322,7 @@ const busy = () => {
 async function idle(page: Page): Promise<void> {
   // wait: to convert (the asked work under way: its task listed)
   await page.waitForTimeout(500);
-  await page.waitForFunction(`!(${busy.toString()})()`, null, { timeout: LONG, polling: 100 });
+  await page.waitForFunction(new Function(`return !(${busy.toString()})()`) as () => boolean, null, { timeout: LONG, polling: 100 });
   // wait: to convert (what is read next: the table drawn at rest)
   await page.waitForTimeout(1500);
 }

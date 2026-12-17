@@ -59,6 +59,10 @@ pub enum NotTaken {
     NotAnAddress,
     /// `http://` to a host that isn't the visitor's own machine.
     Insecure,
+    /// `http://` to the visitor's own machine in a form the page's policy
+    /// can't name (`[::1]`, or `127.x.x.x` but `127.0.0.1`): every browser
+    /// would refuse it in its own words (`loopback`).
+    Loopback,
     /// A user or a password before the host.
     Credentials,
 }
@@ -78,6 +82,9 @@ impl NotTaken {
             Self::NotAnAddress => FIRST_BOX,
             Self::Insecure => {
                 "Tycho opens https:// addresses: a browser blocks an http:// file from a page served over https://."
+            }
+            Self::Loopback => {
+                "Tycho opens a file from this computer's own server at localhost or 127.0.0.1 alone: write its address with one of those."
             }
             Self::Credentials => {
                 "That address holds a user name or a password. Tycho sends no sign-in to a file's host: paste a public address."
@@ -156,7 +163,11 @@ impl Address {
         };
         let (host, port) = host_port(authority, secure).ok_or(NotAnAddress)?;
         if !secure && !loopback(&host) {
-            return Err(Insecure);
+            return Err(if unnamed_loopback(&host) {
+                Loopback
+            } else {
+                Insecure
+            });
         }
         Ok(Self {
             secure,
@@ -413,11 +424,22 @@ fn dotted_quad(labels: &[String]) -> bool {
 }
 
 /// The visitor's own machine, which every browser holds trustworthy over
-/// `http://` as over `https://`.
+/// `http://` as over `https://`, in the two forms the page's policy in its
+/// remote state can name (`worker/src/policy.ts`, `REMOTE_SOURCES`): a
+/// policy can't write a range or an IPv6 literal, so the rest of
+/// `127.0.0.0/8` and `[::1]` are refused here, in Tycho's words, rather
+/// than by the browser in its own (`docs/DECISIONS.md`, "Scope", 2026-12-16
+/// and 2026-12-17).
 fn loopback(host: &str) -> bool {
     // `localhost.` isn't: not every browser keeps it from DNS.
+    matches!(host, "localhost" | "127.0.0.1")
+}
+
+/// The visitor's own machine in a form `loopback` refuses: `[::1]`, and the
+/// rest of `127.0.0.0/8`, refused with words that name the two forms taken.
+fn unnamed_loopback(host: &str) -> bool {
     let labels: Vec<String> = host.split('.').map(str::to_owned).collect();
-    host == "localhost" || host == "[::1]" || (labels[0] == "127" && dotted_quad(&labels))
+    host == "[::1]" || (labels[0] == "127" && dotted_quad(&labels))
 }
 
 /// RFC 3492's encoding of one label (without its `xn--`).

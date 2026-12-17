@@ -335,11 +335,11 @@ const views = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__
 const news = (page: Page) => page.evaluate(() => [...(globalThis as CheckGlobal).__checkNews!]);
 const waitProbe = (page: Page, test: string, timeout = TIMEOUT) =>
   page.waitForFunction(
-    (test) => {
-      const w = (globalThis as CheckGlobal).__tychoWorkbench;
-      return w ? (new Function('w', `return ${test}`) as (w: unknown) => boolean)(w) : false;
-    },
-    test,
+    // A predicate over the probe, as text (Playwright can't pass a
+    // closure), made a function here and sent as its source: the page's
+    // policy refuses a string the page would evaluate itself.
+    new Function(`const w = globalThis.__tychoWorkbench; return w ? (${test}) : false;`) as () => boolean,
+    undefined,
     { timeout, polling: 50 },
   );
 const typesOf = async (page: Page) => Object.fromEntries(((await view(page))?.columns ?? []).map((column) => [column.name, column.type]));
@@ -971,7 +971,7 @@ async function stop(page: Page, check: Check): Promise<void> {
   await underHaze(page, "a read replacing undo's");
   const replacing = (await haze(page))?.text ?? '';
   const changes = /· (.+?) The rows come back/.exec(replacing)?.[1] ?? '';
-  check("a read replacing undo's names its changes from the reading on screen", /spkid as (found|numbers)/.test(changes) && /pdes as (found|numbers)/.test(changes), replacing);
+  check("a read replacing undo's names its changes from the reading on screen", /"spkid" as (found|numbers)/.test(changes) && /"pdes" as (found|numbers)/.test(changes), replacing);
   await slow(page, 0);
   await waitProbe(page, "w.recovery === 'running'", TIMEOUT);
   await idle(page);

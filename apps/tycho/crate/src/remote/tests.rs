@@ -67,18 +67,36 @@ fn https_and_loopback_http_alone() {
         Address::parse("http://example.com/a.parquet"),
         Err(Insecure)
     );
-    for host in [
-        "localhost",
-        "127.0.0.1",
-        "127.0.0.1.",
-        "127.8.9.10",
-        "[::1]",
-        "[0:0:0:0:0:0:0:1]",
-    ] {
+    // The two forms the page's policy in its remote state names.
+    for host in ["localhost", "127.0.0.1", "127.0.0.1."] {
         let file = address(&format!("http://{host}:4191/a.parquet"));
         assert!(file.href().starts_with("http://"), "{host}");
     }
-    assert_eq!(address("http://[0::1]/a").host(), "[::1]");
+    assert_eq!(address("https://[0::1]/a").host(), "[::1]");
+    // The rest of 127.0.0.0/8 and [::1] are loopback too, but a policy
+    // can't write a range or an IPv6 literal: refused here, in words that
+    // name the two forms taken, not by the browser in its own.
+    for host in [
+        "127.0.0.2",
+        "127.8.9.10",
+        "127.255.255.255",
+        "[::1]",
+        "[0:0:0:0:0:0:0:1]",
+    ] {
+        assert_eq!(
+            Address::parse(&format!("http://{host}:4191/a.parquet")),
+            Err(Loopback),
+            "{host}"
+        );
+        // Over https it's an address like any other.
+        assert!(
+            Address::parse(&format!("https://{host}/a.parquet")).is_ok(),
+            "{host}"
+        );
+    }
+    for file_open in [false, true] {
+        assert!(Loopback.words(file_open).contains("localhost or 127.0.0.1"));
+    }
     // `localhost.` isn't kept from DNS by every browser.
     assert_eq!(Address::parse("http://localhost.:4191/a"), Err(Insecure));
     // A name that only looks like the machine's own isn't it.

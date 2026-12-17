@@ -1,3 +1,5 @@
+// First, before any other module runs: what the policy can't stop, taken away.
+import './first.ts';
 import './frame.css';
 import { boot } from '@seiza/web/bootstrap';
 import fontUrl from '@seiza/web/fonts/IBMPlexSans-Regular.ttf?url';
@@ -106,7 +108,9 @@ slotCanvas(document.getElementById('table-slot')!);
 // A stop is told to the app when it happens, never at its next call
 // (`crate/src/workbench/recovering.rs`): the wasm is in by then, since
 // nothing starts the engine before `start`.
-const bridge = createBridge({ sliceMs: 10, stopped: () => engine_stopped() });
+// `trustedTypes`: the page requires Trusted Types for scripts, and its
+// policy names the engine's two (`worker/src/policy.ts`).
+const bridge = createBridge({ sliceMs: 10, stopped: () => engine_stopped(), trustedTypes: true });
 const params = new URLSearchParams(location.search);
 // The probe of ungranted queries, while measuring (`?perf` or `?bench`, as
 // the crate's `targets::measuring`): a query that names a remote file

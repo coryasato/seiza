@@ -129,11 +129,11 @@ const same = (a: string[], b: string[]) => a.length === b.length && a.every((nam
 async function viewWhere(page: Page, test: string, timeout = STEP): Promise<View | null> {
   try {
     await page.waitForFunction(
-      (test) => {
-        const v = (globalThis as CheckGlobal).__tychoView;
-        return v ? (new Function('v', `return ${test}`) as (v: View) => boolean)(v) : false;
-      },
-      test,
+      // A predicate over the probe, as text (Playwright can't pass a
+      // closure), made a function here and sent as its source: the page's
+      // policy refuses a string the page would evaluate itself.
+      new Function(`const v = globalThis.__tychoView; return v ? (${test}) : false;`) as () => boolean,
+      undefined,
       { timeout },
     );
   } catch {

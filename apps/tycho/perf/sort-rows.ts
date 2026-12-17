@@ -49,7 +49,7 @@ const busy = () => {
 async function idle(page: Page): Promise<void> {
   // wait: to convert (the asked work under way: its task listed)
   await page.waitForTimeout(500);
-  await page.waitForFunction(`!(${busy.toString()})()`, null, { timeout: 120_000, polling: 100 }).catch(async (error: unknown) => {
+  await page.waitForFunction(new Function(`return !(${busy.toString()})()`) as () => boolean, null, { timeout: 120_000, polling: 100 }).catch(async (error: unknown) => {
     const state = await page.evaluate(() => {
       const g = globalThis as Record<string, unknown>;
       return JSON.stringify({ count: document.querySelector('[data-count]')?.textContent, view: (g.__tychoView as { sort?: unknown })?.sort, tasks: (g.__tychoViews as { tasks: unknown })?.tasks, built: g.__tychoBuilt, status: (g.__tychoWorkbench as { status?: unknown })?.status });

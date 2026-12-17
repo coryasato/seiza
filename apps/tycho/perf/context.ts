@@ -1321,11 +1321,24 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     // The first screen's link opens a tab of its own, with no opener
     // and no referrer, in the document as served (before React) and as
     // React draws it.
+    /** Whether `html` holds `selector`, read by a browser's HTML parser in
+     *  a blank page beside `page`, closed after. */
+    const parsedHas = async (page: Page, html: string, selector: string) => {
+      const blank = await page.context().newPage();
+      try {
+        return await blank.evaluate(([html, selector]) => new DOMParser().parseFromString(html!, 'text/html').querySelector(selector!) !== null, [html, selector]);
+      } finally {
+        await blank.close();
+      }
+    };
     const link = 'a[href="/llms.txt"][target="_blank"][rel="noreferrer"][data-instructions]';
     const named = async () => ({
       head: await page.getAttribute('head link[rel=alternate][type="text/plain"]', 'href'),
       first: await page.getAttribute(`#first ${link}`, 'href'),
-      served: await page.evaluate(async (link) => new DOMParser().parseFromString(await (await fetch(location.href)).text(), 'text/html').querySelector(`#first ${link}`) !== null, link),
+      // The document as served, fetched by the page (its cookie, its
+      // state) and parsed in a blank page of the same context: the page's
+      // own policy refuses a `DOMParser` (Trusted Types).
+      served: await parsedHas(page, await page.evaluate(async () => (await fetch(location.href)).text()), `#first ${link}`),
       remote: await page.evaluate(() => document.documentElement.hasAttribute('data-remote')),
     });
     await load(run);

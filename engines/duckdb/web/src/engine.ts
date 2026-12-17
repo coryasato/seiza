@@ -17,6 +17,7 @@ import mvpModule from '@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url';
 import type { FileInfo, RemoteFacts } from './bridge.ts';
 import { extensionDir } from './extensions.ts';
 import { Lanes } from './lanes.ts';
+import { TRUSTED_TYPES_POLICIES } from './trusted-types.ts';
 
 /** `base`, if it's a path ending in `/`; Vite's `BASE_URL` without one. */
 function extensionBase(base: string = import.meta.env.BASE_URL): string {
@@ -182,6 +183,16 @@ export interface EngineOptions {
    * in a microtask, never inside the call that stopped the worker.
    */
   stopped?: (message: string) => void;
+  /**
+   * Pass the engine's two script addresses through its Trusted Types
+   * policies (`TRUSTED_TYPES_POLICIES`, `trusted-types.ts`), for a host
+   * whose page requires Trusted Types for scripts and names both in its
+   * `trusted-types` directive: `new Worker` of the wrapper's `blob:` address
+   * on the page, and `importScripts` of DuckDB's worker script in the
+   * wrapper. Each policy passes only the address the engine built. Off by
+   * default; in a browser without Trusted Types it changes nothing.
+   */
+  trustedTypes?: boolean;
 }
 
 /** The name of the error every call rejects with once DuckDB's worker has
@@ -211,7 +222,7 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
     eh: { mainModule: ehModule, mainWorker: ehWorker },
   });
   if (stopping?.aborted) throw stopError(STOP_ASKED);
-  const worker = startWorker(bundle.mainWorker!);
+  const worker = startWorker(bundle.mainWorker!, options.trustedTypes ?? false);
   const countReads = readCounter(worker);
   // Rejects on the worker's first error, at load or any time after, or at a
   // stop asked for. Every call races it: DuckDB-Wasm never settles a pending
@@ -898,9 +909,11 @@ function checkOpens(worker: Worker): Promise<void> {
  * it in a promise nothing awaits), would leave the load pending forever and
  * the UI on "Engine loading…". Both now fire `error` on the `Worker`. The
  * wrapper is a blob: URL, not a Vite worker entry, because Vite's dev server
- * serves workers as ES modules, and those can't `importScripts`.
+ * serves workers as ES modules, and those can't `importScripts`. With
+ * `trusted` (`EngineOptions.trustedTypes`), both script addresses pass
+ * through the engine's Trusted Types policies.
  */
-function startWorker(scriptUrl: string): Worker {
+function startWorker(scriptUrl: string, trusted: boolean): Worker {
   const script = new URL(scriptUrl, location.href).href;
   const source =
     `self.addEventListener('unhandledrejection', (event) => self.reportError(event.reason));\n` +
@@ -908,9 +921,60 @@ function startWorker(scriptUrl: string): Worker {
     REMOTE_SIZE_SOURCE +
     OPEN_FILE_SOURCE +
     STORAGE_SOURCE +
-    `importScripts(${JSON.stringify(script)});\n`;
+    `importScripts(${trusted ? scriptPolicySource(script) : JSON.stringify(script)});\n`;
   // Not revoked: that could race the worker's own fetch of it; it's one small blob.
-  return new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+  const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+  return new Worker((trusted ? workerScriptUrl(url) : url) as string);
+}
+
+/** The browser's Trusted Types, where it has them (no lib types needed). */
+interface TrustedTypes {
+  createPolicy(name: string, rules: { createScriptURL: (input: string) => string }): { createScriptURL(input: string): unknown };
+}
+
+/** The page's policy and the `blob:` addresses it passes (each one
+ *  `startWorker` made, once), made once a page: a name made twice throws.
+ *  Kept on the global, not in this module, since a Retry after a failed
+ *  chunk imports this module again under a new query (`bridge.ts`), a new
+ *  instance whose own variables start empty. */
+interface WorkerPolicy {
+  policy: { createScriptURL(input: string): unknown };
+  made: Set<string>;
+}
+const WORKER_POLICY_SLOT = Symbol.for(TRUSTED_TYPES_POLICIES.WORKER);
+
+/** `url`, a `blob:` address `startWorker` just made, as the page's policy
+ *  passes it; itself where the browser has no Trusted Types. */
+function workerScriptUrl(url: string): unknown {
+  const types = (globalThis as { trustedTypes?: TrustedTypes }).trustedTypes;
+  if (!types) return url;
+  const slot = globalThis as unknown as Record<symbol, WorkerPolicy | undefined>;
+  let kept = slot[WORKER_POLICY_SLOT];
+  if (!kept) {
+    const made = new Set<string>();
+    const policy = types.createPolicy(TRUSTED_TYPES_POLICIES.WORKER, {
+      createScriptURL: (input) => {
+        if (!made.delete(input)) throw new TypeError(`${TRUSTED_TYPES_POLICIES.WORKER} passes only a worker address the engine made`);
+        return input;
+      },
+    });
+    kept = slot[WORKER_POLICY_SLOT] = { policy, made };
+  }
+  kept.made.add(url);
+  return kept.policy.createScriptURL(url);
+}
+
+/** The wrapper's expression for DuckDB's script `script`, through a
+ *  policy the wrapper makes once (one worker, one policy) that passes that
+ *  address alone; the address itself where the worker has no Trusted Types. */
+function scriptPolicySource(script: string): string {
+  const address = JSON.stringify(script);
+  const name = JSON.stringify(TRUSTED_TYPES_POLICIES.SCRIPT);
+  return (
+    `(self.trustedTypes ? self.trustedTypes.createPolicy(${name}, { createScriptURL: (input) => { ` +
+    `if (input !== ${address}) throw new TypeError(${JSON.stringify(`${TRUSTED_TYPES_POLICIES.SCRIPT} passes only DuckDB's own worker script`)}); return input; } })` +
+    `.createScriptURL(${address}) : ${address})`
+  );
 }
 
 /** What a canceled query's connection runs so DuckDB rolls it back

@@ -179,3 +179,13 @@
 [data-dragging] .haze {
   display: flex;
 }
+
+/* Base UI's own rule for a select's or a scroll area's list, which it
+   would add as a `<style>` the page's policy refuses: the frame turns
+   that off (`view.tsx`, `CSPProvider`) and keeps the rule here. */
+.base-ui-disable-scrollbar {
+  scrollbar-width: none;
+}
+.base-ui-disable-scrollbar::-webkit-scrollbar {
+  display: none;
+}

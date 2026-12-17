@@ -49,6 +49,7 @@ import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { chromium, firefox, webkit, type Browser, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { turnSwitchOn } from './switch-on.ts';
 
 const url = new URL(process.argv.find((arg, at) => /^https?:/.test(arg) && process.argv[at - 1] !== '--real') ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -322,6 +323,11 @@ const print = (browser: string, pass: string, what: string, step: string, result
 
 async function fresh(browser: Browser, run: (page: Page) => Promise<void>): Promise<void> {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  // The hosts are this script's own: the strict page's policy refuses
+  // them, so the page is the remote state's (`worker/src/policy.ts`).
+  const switcher = await context.newPage();
+  await turnSwitchOn(switcher, url.origin);
+  await switcher.close();
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));

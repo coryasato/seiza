@@ -6,9 +6,11 @@
 // what it doesn't, as the evidence "Trust" decides its policy's text from
 // (`PLAN.md`; the notes, `docs/research/tycho-trust.md` at the repo root).
 //
-// The page's origin is the proxy's (`http://localhost:<port + 1>`), in front
-// of `vite preview` on `<port>`. The proxy takes the preview's own
-// `Content-Security-Policy` off and sends the candidate: on the page, the
+// The candidate is the policy as sent (`worker/src/policy.ts`), unless
+// `--policy` gives another text. The page's origin is the proxy's
+// (`http://localhost:<port + 1>`), in front of `vite preview` on `<port>`.
+// The proxy takes the preview's own `Content-Security-Policy` off and
+// sends the candidate: on the page, the
 // strict text or, while the switch's cookie is on, the remote state's; on
 // every other answer `default-src 'none'` (`--rest off` leaves those bare).
 // Every violation is heard three ways: the `securitypolicyviolation` event
@@ -100,7 +102,6 @@
 // `offline` run in profiles on disk, temp directories listed at the end and
 // left there.
 
-import { createHash } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -111,6 +112,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { serveApp } from '../../../shared-web/perf/serve.ts';
 import { startWorkerDev } from '../worker/scripts/dev.ts';
+import { pagePolicy, REST_POLICY, SCRIPT_HASHES } from '../worker/src/policy.ts';
 import { isOn, LOCAL_COOKIE } from '../worker/src/switch.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -143,44 +145,22 @@ const MOD = 'ControlOrMeta';
 
 // ------------------------------------------------------------ the policy
 
-/** Each inline script of the built page, as the hash a `script-src` names. */
-const inlineHashes = (): string[] => {
-  const html = readFileSync(join(WEB, 'dist/index.html'), 'utf8');
-  return [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((match) => `'sha256-${createHash('sha256').update(match[1]!).digest('base64')}'`);
-};
-const HASHES = GIVEN ? [] : inlineHashes();
-const sha = (text: string) => `'sha256-${createHash('sha256').update(text).digest('base64')}'`;
-/** The `style` attributes the policy names by hash: each one the built
- *  page holds (Base UI's hidden input), and the four GPUI's web layer
- *  sets on its safe-area probes (`gpui-pre-web`, `viewport.rs`). */
-const STYLE_HASHES = GIVEN
-  ? []
-  : [
-      ...[...readFileSync(join(WEB, 'dist/index.html'), 'utf8').matchAll(/\sstyle="([^"]*)"/g)].map((match) => sha(match[1]!)),
-      ...['top', 'right', 'bottom', 'left'].map((edge) => sha(`position:fixed;left:0;top:0;width:0;padding:0;border:0;visibility:hidden;pointer-events:none;height:env(safe-area-inset-${edge},0px)`)),
-    ];
-/** The candidate, as proposed: the strict page's, and the remote
- *  state's, which differs in `connect-src` alone. */
+/** The inline scripts' hashes the policy names (printed with the run). */
+const HASHES = GIVEN ? [] : [...SCRIPT_HASHES];
+/** The candidate: the policy as sent (`worker/src/policy.ts`), the strict
+ *  page's or the remote state's; `--no-style-hashes` takes its
+ *  `style-src-attr` away, `--policy` puts a text of its own in its place. */
 const candidate = (remote: boolean): string =>
   flag('policy') ??
-  [
-    "default-src 'none'",
-    `script-src 'self' 'wasm-unsafe-eval' ${HASHES.join(' ')}`,
-    "style-src 'self'",
-    ...(args.includes('--no-style-hashes') ? [] : [`style-src-attr 'unsafe-hashes' ${[...new Set(STYLE_HASHES)].join(' ')}`]),
-    "img-src 'self' data:",
-    "font-src 'self'",
-    `connect-src 'self'${remote ? ' https: http://localhost:* http://127.0.0.1:*' : ''}`,
-    'worker-src blob:',
-    "base-uri 'none'",
-    "form-action 'self'",
-    "frame-ancestors 'none'",
-  ].join('; ');
+  pagePolicy(remote ? 'remote' : 'strict')
+    .split('; ')
+    .filter((directive) => !(args.includes('--no-style-hashes') && directive.startsWith('style-src-attr ')))
+    .join('; ');
 const BARE = "default-src 'none'; frame-ancestors 'none'";
 /** `--header 'Name: value'`, any number: sent on every answer, to try a
  *  header beside the policy (`Referrer-Policy`, `Permissions-Policy`). */
 const EXTRA: (readonly [string, string])[] = args.flatMap((arg, at) => (arg === '--header' ? [args[at + 1]!.split(/:\s*(.*)/s).slice(0, 2) as [string, string]] : [])).map(([name, value]) => [name.toLowerCase(), value] as const);
-const REST = "default-src 'none'; frame-ancestors 'none'";
+const REST = REST_POLICY;
 
 type Mode = { header: 'off' } | { header: 'report' | 'enforce'; text: (remote: boolean) => string };
 let mode: Mode = { header: 'off' };

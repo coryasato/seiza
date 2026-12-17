@@ -16,7 +16,7 @@ How it works, with its numbers, is in `docs/hosting.md`.
 ## Files
 
 ```
-worker/           # Cloudflare Worker (src/index.ts: the page in its state, assets/, duckdb-ext/ as their .br; the two oversize bundles from R2; src/switch.ts: the switch's endpoints, cookie, and the page's mark, and src/headers.ts: the framing headers on every answer, each shared with web/vite.config.ts's dev and preview servers) + wrangler.toml; scripts/ (wrangler dev launcher that fills the local bucket, the bundle and deployed-asset checks, deploy)
+worker/           # Cloudflare Worker (src/index.ts: the page in its state, assets/, duckdb-ext/ as their .br; the two oversize bundles from R2; src/switch.ts: the switch's endpoints, cookie, and the page's mark, and src/policy.ts: the connection policy, the page's in its state and the rest's, and the headers beside it, on every answer, each shared with web/vite.config.ts's dev and preview servers) + wrangler.toml; scripts/ (wrangler dev launcher that fills the local bucket, the bundle and deployed-asset checks, deploy)
 ```
 
 ## Commands

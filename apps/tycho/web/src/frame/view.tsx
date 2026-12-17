@@ -15,6 +15,7 @@
  * (`hydrate.tsx`).
  */
 
+import { CSPProvider } from '@base-ui/react/csp-provider';
 import { Popover } from '@base-ui/react/popover';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { Address } from './ask.tsx';
@@ -508,8 +509,12 @@ const Haze = () => (
 
 export function Frame() {
   const state = useFrame();
+  // `disableStyleElements`: Base UI adds a `<style>` of its own to a
+  // select's or a scroll area's popup, which the page's policy refuses
+  // (`style-src 'self'`, worker/src/policy.ts); its rule is in frame.css
+  // instead (`.base-ui-disable-scrollbar`).
   return (
-    <>
+    <CSPProvider disableStyleElements>
       <TopBar state={state} />
       <Toolbar state={state} />
       <PhoneLine state={state} />
@@ -533,6 +538,6 @@ export function Frame() {
         {state.opening ?? ''}
       </span>
       <Haze />
-    </>
+    </CSPProvider>
   );
 }

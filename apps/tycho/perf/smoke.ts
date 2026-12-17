@@ -199,6 +199,9 @@ const ENGINES: { name: string; type: BrowserType; launch: LaunchOptions; deviceS
 ];
 
 async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[number]): Promise<Result> {
+  // Screenshots taken in this browser: as many of WebKit's refusals of
+  // Playwright's own `<style>` are dropped (`PLAYWRIGHTS_STYLE`).
+  let screenshots = 0;
   const result: Result = {
     browser: name,
     firstFrameMs: null,
@@ -245,6 +248,12 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
       await page.close();
     }
     const page = await context.newPage();
+    // Playwright's WebKit adds a `<style>` to the page for each screenshot
+    // (`body {}`, to keep animations in step), which the page's policy
+    // refuses (`style-src 'self'`) with a console error: Playwright's, not
+    // the page's. Its console event may land after the screenshot resolves,
+    // so the refusals are counted, and at most one a screenshot is dropped
+    // once the run ends (`screenshots`); any beyond that count stays.
     page.on('console', (message) => {
       if (message.type() === 'error') result.consoleErrors.push(message.text());
     });
@@ -291,6 +300,7 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
       // passed, WebKit's screenshot can hold the last size's image,
       // stretched.
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      screenshots += 1;
       const png = await page.screenshot();
       const label = `${size.width}x${size.height}`;
       if (outDir) writeFileSync(join(outDir, `${name}-${label}.png`), png);
@@ -304,8 +314,15 @@ async function run({ name, type, launch, deviceScaleFactor }: (typeof ENGINES)[n
   } finally {
     await browser.close();
   }
+  if (name === 'webkit') {
+    let dropped = 0;
+    result.consoleErrors = result.consoleErrors.filter((error) => !(error.startsWith(PLAYWRIGHTS_STYLE) && dropped++ < screenshots));
+  }
   return result;
 }
+
+/** WebKit's words for the `<style>` Playwright adds at each screenshot. */
+const PLAYWRIGHTS_STYLE = 'Refused to apply a stylesheet because';
 
 const results: Result[] = [];
 for (const engine of ENGINES) {

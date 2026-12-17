@@ -22,7 +22,7 @@
  */
 
 import { accepts } from '../../../../shared-web/src/encoding.ts';
-import { FRAMING_HEADERS } from './headers.ts';
+import { pageHeaders, REST_HEADERS } from './policy.ts';
 import { PRECOMPRESSED } from './precompressed.ts';
 import { isOn, refusal, REMOTE_PAGE, setCookie, SWITCH_OFF, SWITCH_ON, COOKIE } from './switch.ts';
 
@@ -37,12 +37,13 @@ interface Env {
 const ASSET_PREFIX = 'assets/';
 
 /** Every response is same-origin, cross-origin isolated content that no
- *  page may frame (`headers.ts`). */
+ *  page may frame, under a connection policy (`policy.ts`): the page's own
+ *  in its state, `REST_POLICY` on everything else. */
 const ISOLATION_HEADERS = {
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Embedder-Policy': 'require-corp',
   'Cross-Origin-Resource-Policy': 'same-origin',
-  ...FRAMING_HEADERS,
+  ...REST_HEADERS,
 };
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -73,13 +74,16 @@ async function serveBuild(request: Request, env: Env, url: URL): Promise<Respons
   // The page in its state: the build's copy marked remote while the switch
   // is on (wrangler.toml's `html_handling = "none"` serves each file at its
   // own path alone, so the Worker names the one it means).
-  const path = page ? (isOn((name) => request.headers.get(name), COOKIE) ? `/${REMOTE_PAGE}` : '/index.html') : url.pathname;
+  const remote = page && isOn((name) => request.headers.get(name), COOKIE);
+  const path = page ? (remote ? `/${REMOTE_PAGE}` : '/index.html') : url.pathname;
   const extension = path.split('.').pop() ?? '';
   // Only types this Worker knows; static assets type everything else
   // themselves (a future .css or .mjs must keep its own).
   const type = CONTENT_TYPES[extension];
   const headers = {
     ...ISOLATION_HEADERS,
+    // The page's own policy, in its state.
+    ...(page ? pageHeaders(remote ? 'remote' : 'strict') : {}),
     ...(type ? { 'Content-Type': type } : {}),
     // assets/ names are content-hashed; the page and duckdb-ext/ (pinned by
     // version, not by content) revalidate. The page is no-transform too:

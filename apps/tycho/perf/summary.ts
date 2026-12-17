@@ -270,7 +270,7 @@ const busy = () => {
 async function idle(page: Page): Promise<void> {
   // wait: to convert (the step's work begun: a task queued or a status)
   await page.waitForTimeout(500);
-  await page.waitForFunction(`!(${busy.toString()})()`, null, { timeout: LONG, polling: 100 });
+  await page.waitForFunction(new Function(`return !(${busy.toString()})()`) as () => boolean, null, { timeout: LONG, polling: 100 });
   // wait: to convert (the drops after a task sent: the log quiet)
   await page.waitForTimeout(1500);
 }

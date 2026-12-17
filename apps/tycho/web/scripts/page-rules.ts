@@ -9,8 +9,19 @@
 //   `createContextualFragment`, `srcdoc`): a file's text is drawn as text,
 //   never parsed as HTML (.claude/rules/tycho/frame.md);
 // - no `href` built from an expression (JSX `href={…}`, `.href =`,
-//   `setAttribute('href', …)`) but the sites `HREFS` names, each with why
-//   its value can't be a file's or a link's: a stale entry fails too;
+//   `setAttribute('href', …)`) in web/src/ but the sites `HREFS` names,
+//   each with why its value can't be a file's or a link's: a stale entry
+//   fails too;
+// - no way out the connection policy can't stop, in web/src/: a WebRTC
+//   connection (`RTCPeerConnection` and its prefixed names, which
+//   src/first.ts deletes as the entry's first import, the one place they
+//   may be named), a frame made or reached (an `iframe`, `contentWindow`,
+//   `contentDocument`, `frames`: a fresh `about:blank` frame is a realm of
+//   its own, with WebRTC's constructors whole), a window opened
+//   (`window.open`, `['open']`, `open` taken from an object), or the page
+//   navigated by script (an assignment to `location`, `window.location`, or
+//   one of its parts, `location.assign`, `replace`, or `reload`)
+//   (docs/DECISIONS.md, "Scope", 2026-12-16, "What the policy can't stop…");
 // - one path for an action (.claude/rules/tycho/command.md, "One path"):
 //   the app's `command` and `pivot` are called in web/src/ only by
 //   core.ts' `sendCommand`, and every call of core.ts' `App` is in that
@@ -43,6 +54,10 @@ const HREFS: { file: string; text: string; why: string }[] = [
 
 // The fixture is the crate's JSON, read by tsc alone (crate/src/frame/fixture.rs).
 const files = walk(frame).filter((file) => /\.tsx?$/.test(file) && !file.endsWith('fixture.ts'));
+const src = join(web, 'src');
+const srcFiles = walk(src).filter((file) => /\.tsx?$/.test(file) && !file.endsWith('fixture.ts') && !file.endsWith('.d.ts'));
+const first = join(src, 'first.ts');
+const RTC = /\b(?:webkit|moz)?RTCPeerConnection\b/g;
 let steps = 0;
 const allowed = new Set<string>();
 for (const file of files) {
@@ -54,14 +69,6 @@ for (const file of files) {
   for (const match of text.matchAll(/\b(?:innerHTML|outerHTML|insertAdjacentHTML|dangerouslySetInnerHTML|createContextualFragment|srcdoc)\b|\bdocument\.write(?:ln)?\b/g)) {
     hit(file, text, match.index, "an HTML sink: draw a file's text as text");
   }
-  for (const match of text.matchAll(/\bhref\s*=\s*\{|\.href\s*=(?!=)|setAttribute\(\s*['"]href['"]/g)) {
-    const line = text.slice(text.lastIndexOf('\n', match.index) + 1, text.indexOf('\n', match.index));
-    // A JSX string, `href={'…'}`, holds no data.
-    if (/\bhref\s*=\s*\{\s*(['"])[^'"`$]*\1\s*\}/.test(line)) continue;
-    const allow = HREFS.find((each) => file.endsWith(`/${each.file}`) && line.includes(each.text));
-    if (allow) allowed.add(`${allow.file}: ${allow.text}`);
-    else hit(file, text, match.index, "an href built from data: a file's or a link's text can't choose where a link goes (name it in HREFS, with why, if it can't be)");
-  }
   // Each opening tag that carries data-row-step.
   for (const match of text.matchAll(/<[A-Za-z][\w.]*\b(?:[^>"'{]|"[^"]*"|'[^']*'|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*\bdata-row-step\b(?:[^>"'{]|"[^"]*"|'[^']*'|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*>/g)) {
     steps += 1;
@@ -70,11 +77,46 @@ for (const file of files) {
     else if (!/\baria-disabled=/.test(tag)) hit(file, text, match.index, 'a row step has no aria-disabled');
   }
 }
+// Across web/src/: an href built from data, and the ways out the policy
+// can't stop.
+for (const file of srcFiles) {
+  const text = readFileSync(file, 'utf8');
+  for (const match of text.matchAll(/\bhref\s*=\s*\{|\.href\s*=(?!=)|setAttribute\(\s*['"]href['"]/g)) {
+    const line = text.slice(text.lastIndexOf('\n', match.index) + 1, text.indexOf('\n', match.index));
+    // A JSX string, `href={'…'}`, holds no data.
+    if (/\bhref\s*=\s*\{\s*(['"])[^'"`$]*\1\s*\}/.test(line)) continue;
+    const allow = HREFS.find((each) => file.endsWith(`/frame/${each.file}`) && line.includes(each.text));
+    if (allow) allowed.add(`${allow.file}: ${allow.text}`);
+    else hit(file, text, match.index, "an href built from data: a file's or a link's text can't choose where a link goes (name it in HREFS, with why, if it can't be)");
+  }
+  for (const match of text.matchAll(RTC)) {
+    // first.ts names each in its list of what it deletes.
+    if (file === first && text[match.index - 1] === "'") continue;
+    hit(file, text, match.index, "a WebRTC connection reaches another host whatever the policy says: Tycho never makes one (src/first.ts deletes it)");
+  }
+  for (const match of text.matchAll(/\b(?:window|globalThis|self|top|parent|opener)\s*\.\s*open\s*\(|(?<![\w.$])open\(|\[\s*['"`]open['"`]\s*\]|\{[^{}]*\bopen\b[^{}]*\}\s*=\s*(?:window|globalThis|self|top|parent)\b/g)) {
+    hit(file, text, match.index, 'a window opened by script: no policy stops it; a link the visitor presses is the one way to another page');
+  }
+  for (const match of text.matchAll(/\b(?:contentWindow|contentDocument)\b|createElement\(\s*['"`]iframe['"`]|<iframe\b|\b(?:window|globalThis|self)\s*\.\s*frames\b/gi)) {
+    hit(file, text, match.index, "a frame made or reached by script: a fresh frame's realm has WebRTC's constructors whole (src/first.ts deletes the page's alone)");
+  }
+  for (const match of text.matchAll(/(?<![\w$])location\s*=(?!=)|\blocation\s*\.\s*(?:href|protocol|host|hostname|port|pathname|search|hash)\s*=(?!=)|\blocation\s*\.\s*(?:assign|replace|reload)\s*\(|\[\s*['"`]location['"`]\s*\]\s*=(?!=)/g)) {
+    hit(file, text, match.index, "the page navigated by script: no policy stops it (the page's address changes by history.replaceState alone)");
+  }
+}
+// The deletion itself, and that it runs first.
+const firstText = readFileSync(first, 'utf8');
+for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection']) {
+  if (!firstText.includes(`'${name}'`)) hits.push(`${relative(root, first)}: doesn't delete ${name}`);
+}
+if (!/^(?:\/\/[^\n]*\n)*import '\.\/first\.ts';/.test(readFileSync(join(src, 'main.ts'), 'utf8'))) {
+  hits.push(`${relative(root, join(src, 'main.ts'))}: its first import isn't './first.ts', so another module could run before WebRTC is taken away`);
+}
+
 // One path: `command(` and `pivot(` called through a property only in
 // core.ts' `sendCommand`, anywhere in web/src/ (main.ts's probe included).
-const src = join(web, 'src');
 const core = join(frame, 'core.ts');
-for (const file of walk(src).filter((file) => /\.tsx?$/.test(file) && !file.endsWith('fixture.ts') && !file.endsWith('.d.ts'))) {
+for (const file of srcFiles) {
   const text = readFileSync(file, 'utf8');
   const own = file === core ? /export function sendCommand\([^]*?\n\}/.exec(text) : null;
   for (const match of text.matchAll(/\.(?:command|pivot)\s*\(/g)) {
@@ -107,4 +149,4 @@ if (hits.length > 0) {
   console.error(`\n${hits.length} break(s) of the page's rules (each rule's why: this script's header).`);
   process.exit(1);
 }
-console.log(`page-rules: no scrollIntoView or HTML sink in web/src/frame/; ${steps} row steps aria-disabled; ${allowed.size} hrefs from an expression, each named; one path for an action, ${calls.size} page calls listed`);
+console.log(`page-rules: no scrollIntoView or HTML sink in web/src/frame/; ${steps} row steps aria-disabled; ${allowed.size} hrefs from an expression, each named; no WebRTC, frame, window opened, or navigation by script in web/src/, WebRTC deleted first; one path for an action, ${calls.size} page calls listed`);

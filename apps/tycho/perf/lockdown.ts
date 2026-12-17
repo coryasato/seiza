@@ -56,6 +56,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, firefox, webkit, type BrowserType, type LaunchOptions, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { turnSwitchOn } from './switch-on.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -230,12 +231,11 @@ const markTime = (page: Page, name: string) =>
 
 const waitWorkbench = (page: Page, test: string) =>
   page.waitForFunction(
-    // A predicate over the probe, as text: Playwright can't pass a closure.
-    (test) => {
-      const w = (globalThis as CheckGlobal).__tychoWorkbench;
-      return w ? (new Function('w', `return ${test}`) as (w: unknown) => boolean)(w) : false;
-    },
-    test,
+    // A predicate over the probe, as text (Playwright can't pass a
+    // closure), made a function here and sent as its source: the page's
+    // policy refuses a string the page would evaluate itself.
+    new Function(`const w = globalThis.__tychoWorkbench; return w ? (${test}) : false;`) as () => boolean,
+    undefined,
     { timeout: TIMEOUT },
   );
 
@@ -854,8 +854,11 @@ const ENGINES: { name: string; type: BrowserType; launch: LaunchOptions }[] = [
 const profiles: string[] = [];
 
 /** `storage`: on a profile on disk, so the origin has a private file system
- *  in every browser. */
-async function inBrowser(type: BrowserType, launch: LaunchOptions, fault: Fault, storage: boolean, run: (page: Page) => Promise<void>): Promise<string[]> {
+ *  in every browser. `remote`: the switch turned on first, in a page of its
+ *  own closed after, so the run's page is the remote state's, whose policy
+ *  lets it read from this script's own hosts (the strict page's refuses
+ *  them: `worker/src/policy.ts`). */
+async function inBrowser(type: BrowserType, launch: LaunchOptions, fault: Fault, storage: boolean, remote: boolean, run: (page: Page) => Promise<void>): Promise<string[]> {
   const viewport = { width: 1440, height: 900 };
   let close: () => Promise<void>;
   let page: Page;
@@ -872,6 +875,11 @@ async function inBrowser(type: BrowserType, launch: LaunchOptions, fault: Fault,
   }
   const errors: string[] = [];
   try {
+    if (remote) {
+      const switcher = await page.context().newPage();
+      await turnSwitchOn(switcher, url.origin);
+      await switcher.close();
+    }
     page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript(wrapBridge, fault);
     await page.goto(url.href);
@@ -892,16 +900,16 @@ const print = (browser: string, part: string, outcome: Outcome) => {
 for (const { name, type, launch } of ENGINES) {
   try {
     let tried: Outcome[] = [];
-    const lockedErrors = await inBrowser(type, launch, 'none', true, async (page) => {
+    const lockedErrors = await inBrowser(type, launch, 'none', true, true, async (page) => {
       const result = await lockedRun(page, csv);
       result.outcomes.forEach((outcome) => print(name, 'locked', outcome));
       tried = result.tried;
     });
     for (const outcome of tried) console.log(`${name.padEnd(9)}tried   ${outcome.ok ? 'works' : 'no   '}  ${outcome.what}: ${outcome.detail}`);
-    const heldErrors = await inBrowser(type, launch, 'load', false, async (page) => {
+    const heldErrors = await inBrowser(type, launch, 'load', false, false, async (page) => {
       (await heldRun(page, csv)).forEach((outcome) => print(name, 'held', outcome));
     });
-    const looseErrors = await inBrowser(type, launch, 'loose', false, async (page) => {
+    const looseErrors = await inBrowser(type, launch, 'loose', false, false, async (page) => {
       (await looseRun(page, csv)).forEach((outcome) => print(name, 'loose', outcome));
     });
     for (const error of [...lockedErrors, ...heldErrors, ...looseErrors]) print(name, 'page', { what: 'no page error', ok: false, detail: error });
