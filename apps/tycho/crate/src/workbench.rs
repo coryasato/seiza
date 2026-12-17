@@ -250,6 +250,9 @@ enum Load {
     Failed {
         name: SharedString,
         message: SharedString,
+        /// `message` is the whole line, not what follows "Couldn't open
+        /// {name}: " (the sample with no network, `files::Unfetched`).
+        whole: bool,
         /// A file from a URL refused: the first screen's alert, its
         /// heading and its line wide and at a phone (URL 12 and 15).
         refused: Option<crate::frame::RefusedView>,
@@ -825,6 +828,9 @@ pub struct Workbench {
     focus_handle: FocusHandle,
     /// What the page's frame was last sent (`crate::frame::publish`).
     shown_frame: Option<FrameView>,
+    /// What the page counted of its connections, and what the
+    /// Connections section's live region has said (`crate::trust`).
+    trust: crate::trust::Trust,
     /// Each grouped view's table's layout and sideways scroll as it last
     /// reported them, for the totals row the page draws under the shown
     /// one ([`Workbench::footing_event`]); and the table they were last
@@ -1099,6 +1105,7 @@ impl Workbench {
 
             focus_handle: cx.focus_handle(),
             shown_frame: None,
+            trust: Default::default(),
             #[cfg(target_family = "wasm")]
             footings: Default::default(),
             #[cfg(target_family = "wasm")]
@@ -1239,10 +1246,11 @@ impl Workbench {
                         }
                         this.kept_is_sample();
                     }
-                    Err(message) => {
+                    Err(failed) => {
                         this.load = Load::Failed {
                             name: "the sample".into(),
-                            message: message.into(),
+                            whole: failed.is_network(),
+                            message: failed.words().into(),
                             refused: None,
                         };
                     }
@@ -1798,6 +1806,7 @@ impl Workbench {
         self.notice = None;
         self.load = Load::Failed {
             name: name.clone(),
+            whole: false,
             message: SharedString::default(),
             refused: Some(crate::frame::RefusedView::from_refused(
                 crate::remote::Refused::Stalled,
@@ -2290,6 +2299,7 @@ impl Workbench {
                             }
                             Load::Failed {
                                 name,
+                                whole: false,
                                 message: match error {
                                     Unopened::Engine(error) => error.to_string(),
                                     Unopened::TooLarge(words) => words,
@@ -2412,6 +2422,7 @@ impl Workbench {
                             this.notice = None;
                             this.load = Load::Failed {
                                 name,
+                                whole: false,
                                 message: error.to_string().into(),
                                 refused: None,
                             };
@@ -4070,11 +4081,85 @@ impl Workbench {
                 },
                 _,
             ) => line(format!("{}. {}", refused.title, refused.detail), true),
+            (
+                _,
+                Load::Failed {
+                    message,
+                    whole: true,
+                    ..
+                },
+                _,
+            ) => line(message.to_string(), true),
             (_, Load::Failed { name, message, .. }, _) => {
                 line(format!("Couldn't open {name}: {message}"), true)
             }
             (EngineStatus::Loading | EngineStatus::Ready { .. }, _, _) => None,
         }
+    }
+
+    /// The page's counts of its connections (`App.page_counts`, at most
+    /// once a frame), kept for the Connections section.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn take_counts(&mut self, counts: crate::trust::Counts, cx: &mut Context<Self>) {
+        self.trust.take(counts);
+        cx.notify();
+    }
+
+    /// The Connections section, written from the page's counts and what
+    /// the workbench knows: the page's state, DuckDB's, and the open
+    /// file's reads (a file from the device read from the disk, never the
+    /// sample, which came over the network; a file from the web as the
+    /// ledger counts it).
+    fn trust_view(
+        &self,
+        engine: &EngineStatus,
+        file: Option<&FileView>,
+        cx: &App,
+    ) -> crate::trust::TrustView {
+        let sample = cx
+            .try_global::<crate::dataset::sample::Url>()
+            .map(|url| url.0.to_string())
+            .unwrap_or_default();
+        // The sample's address on the page's origin, as the page counts it.
+        let sample_path = match sample.find("://") {
+            Some(at) => sample[at + 3..]
+                .find('/')
+                .map_or(String::new(), |slash| sample[at + 3 + slash..].to_owned()),
+            None => sample,
+        };
+        let read = match &self.load {
+            Load::Open {
+                csv: Some(load), ..
+            } => Some(load.read),
+            #[cfg(target_family = "wasm")]
+            Load::Open { .. } => Some(
+                self.read_counter
+                    .as_ref()
+                    .map_or(0, seiza_duckdb::ReadCounter::get),
+            ),
+            _ => None,
+        };
+        let remote_figure = file.and_then(|file| file.remote.as_ref()).map(|remote| {
+            (
+                remote.host.as_str(),
+                crate::remote::read_of(remote.read, remote.size),
+            )
+        });
+        let device = match (file, read) {
+            (Some(file), Some(read)) if !file.sample && file.remote.is_none() => {
+                Some((file.name.as_str(), read))
+            }
+            _ => None,
+        };
+        self.trust.view(crate::trust::Context {
+            remote: crate::remote::served_remote(),
+            engine_ready: matches!(engine, EngineStatus::Ready { .. }),
+            sample_path: &sample_path,
+            device,
+            remote_read: remote_figure
+                .as_ref()
+                .map(|(host, figure)| (*host, figure.as_str())),
+        })
     }
 
     /// The notice over the table's foot: what was refused, or said of a
@@ -4213,7 +4298,9 @@ impl Workbench {
             _ => None,
         };
         let panel = self.panel();
+        let trust = std::rc::Rc::new(self.trust_view(&engine, file.as_ref(), cx));
         FrameView {
+            trust,
             #[cfg(target_family = "wasm")]
             engine: self.engine_view(&engine),
             #[cfg(not(target_family = "wasm"))]
@@ -6076,6 +6163,11 @@ impl Workbench {
                 .map(|logged| &logged.reply);
             answer.follow(reply);
         }
+        let ready = matches!(
+            cx.try_global::<EngineStatus>(),
+            Some(EngineStatus::Ready { .. })
+        );
+        self.trust.settle(ready);
         let view = self.frame_view(cx);
         if self.shown_frame.as_ref() != Some(&view) {
             #[cfg(target_family = "wasm")]

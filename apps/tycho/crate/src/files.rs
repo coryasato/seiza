@@ -148,27 +148,69 @@ pub(crate) async fn read(file: &web_sys::File, start: f64, end: f64) -> Result<V
     Ok(Uint8Array::new(&buffer).to_vec())
 }
 
+/// Why the sample's download failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unfetched {
+    /// The request or its body threw a `TypeError`: the browser's words for
+    /// a network that isn't there (no answer, the connection cut), which
+    /// say nothing a visitor can use ("Failed to fetch", "NetworkError when
+    /// attempting to fetch resource.", "Load failed").
+    Network,
+    /// The server answered something other than the file.
+    Answered(u16),
+    /// Anything else, in the browser's words.
+    Other(String),
+}
+
+/// The sample with no network: in place of the browser's words
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-16, "Offline…").
+pub const SAMPLE_NEEDS_NETWORK: &str =
+    "Couldn't download the sample. It needs the network; a file from your device doesn't.";
+
+impl Unfetched {
+    pub fn is_network(&self) -> bool {
+        matches!(self, Self::Network)
+    }
+
+    /// Its words: the whole line for [`Unfetched::Network`], else what
+    /// follows "Couldn't open the sample: ".
+    pub fn words(&self) -> String {
+        match self {
+            Self::Network => SAMPLE_NEEDS_NETWORK.into(),
+            Self::Answered(status) => format!("the server answered {status}"),
+            Self::Other(words) => words.clone(),
+        }
+    }
+}
+
 /// Downloads `url` whole and hands it back as a `File` named `name`, held in
 /// memory, so it opens as a file from this device does: the sample is read
 /// from memory, never by range over the network (`docs/DECISIONS.md`,
 /// "Sample data", 2026-11-17).
 #[cfg(target_family = "wasm")]
-pub(crate) async fn download(url: &str, name: &str) -> Result<web_sys::File, String> {
+pub(crate) async fn download(url: &str, name: &str) -> Result<web_sys::File, Unfetched> {
+    // A `TypeError` from the fetch or its body is the network's; anything
+    // else is said in the browser's words.
     let error = |error: JsValue| {
-        error
-            .dyn_ref::<js_sys::Error>()
-            .map(|error| String::from(error.message()))
-            .or_else(|| error.as_string())
-            .unwrap_or_else(|| "the download failed".into())
+        if error.is_instance_of::<js_sys::TypeError>() {
+            return Unfetched::Network;
+        }
+        Unfetched::Other(
+            error
+                .dyn_ref::<js_sys::Error>()
+                .map(|error| String::from(error.message()))
+                .or_else(|| error.as_string())
+                .unwrap_or_else(|| "the download failed".into()),
+        )
     };
-    let window = web_sys::window().ok_or("no window")?;
+    let window = web_sys::window().ok_or_else(|| Unfetched::Other("no window".into()))?;
     let response: web_sys::Response = JsFuture::from(window.fetch_with_str(url))
         .await
         .map_err(error)?
         .dyn_into()
         .map_err(error)?;
     if !response.ok() {
-        return Err(format!("the server answered {}", response.status()));
+        return Err(Unfetched::Answered(response.status()));
     }
     let blob = JsFuture::from(response.blob().map_err(error)?)
         .await
@@ -193,6 +235,17 @@ mod tests {
     use super::*;
 
     const UTF8_MARK: &[u8] = &[0xEF, 0xBB, 0xBF, b'i'];
+
+    #[test]
+    fn the_sample_with_no_network_says_what_needs_it() {
+        assert_eq!(
+            Unfetched::Network.words(),
+            "Couldn't download the sample. It needs the network; a file from your device doesn't."
+        );
+        assert!(Unfetched::Network.is_network());
+        assert_eq!(Unfetched::Answered(404).words(), "the server answered 404");
+        assert!(!Unfetched::Other("x".into()).is_network());
+    }
 
     #[test]
     fn a_files_ends_and_its_name_say_what_it_is() {

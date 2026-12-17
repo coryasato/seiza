@@ -117,6 +117,9 @@ export interface App {
   view_close: (id: number) => void;
   view_close_all: () => void;
   holds_read: () => void;
+  /** What the page counted of its connections, as JSON (`web/src/trust.ts`,
+   *  `PageCounts`), at most once a frame: the Connections section's. */
+  page_counts: (json: string) => void;
   view_move: (id: number, up: boolean) => void;
   task_stop: (id: number) => void;
   /** An export (`crate/src/workbench/exporting.rs`): the log's "Save
@@ -379,6 +382,12 @@ function asksFirst(action: 'pick' | 'sample'): boolean {
   return asks;
 }
 
+/** React's chunk asked for again (`main.ts`, `loadReact`). */
+let retryLoad: (() => void) | null = null;
+export function onRetryLoad(load: () => void): void {
+  retryLoad = load;
+}
+
 const ACTIONS: Record<string, () => void> = {
   // A row pressed in the bar closes it and gives the table the keys: the
   // table's input stays across files, so they're there when the next one
@@ -395,6 +404,12 @@ const ACTIONS: Record<string, () => void> = {
     call((app) => app.open_sample(at));
   },
   retry: () => call((app) => app.retry_engine()),
+  // The page didn't finish loading (`data-unloaded`): React's chunk asked
+  // for again, and the engine started again if it failed too.
+  'retry-load': () => {
+    retryLoad?.();
+    if (getState().engine.retry) call((app) => app.retry_engine());
+  },
   // When DuckDB stops (`crate/src/recovery.rs`): the offer's two presses,
   // the Engine tab's restart once confirmed, and rows that couldn't be
   // built again.

@@ -193,7 +193,41 @@ export interface EngineOptions {
    * default; in a browser without Trusted Types it changes nothing.
    */
   trustedTypes?: boolean;
+  /**
+   * Hears what DuckDB's worker fetched (a request that failed is none) and
+   * what its page's connection policy refused there, which no page sees: a
+   * worker's requests are in
+   * the worker's own Resource Timing, never the page's, and a
+   * `securitypolicyviolation` fires inside the worker alone. With it set,
+   * the worker's wrapper observes its own timeline (buffered, so nothing
+   * before the observer is lost) and listens for refusals, and posts each
+   * to the page as a `WorkerReport` through a port of its own; nothing is
+   * wrapped, and each worker started again (a restart) does the same.
+   * Called on the page, in the order the worker posted them. Off by
+   * default: without it the wrapper holds none of this. WebKit, the policy
+   * enforced, fires no event for a connection refused in a worker, so a
+   * host there hears none of those.
+   */
+  watch?: (report: WorkerReport) => void;
+  /**
+   * Called as DuckDB's wasm arrives, with its bytes so far (decoded, as
+   * the worker compiles them), through DuckDB-Wasm's own instantiation
+   * progress: at most every 20 ms while chunks come, and not at all where
+   * they come faster (DuckDB-Wasm's own throttle), so a quick load may say
+   * nothing; with 0 as each load starts. There is no total: the one
+   * DuckDB-Wasm reads is the `Content-Length` of a compressed answer. Off
+   * by default.
+   */
+  loading?: (bytes: number) => void;
 }
+
+/** What DuckDB's worker reported (`EngineOptions.watch`): a request its
+ *  own timeline lists, by its address and its body's decoded size (the
+ *  one size every browser gives alike; 0 for another origin's that
+ *  doesn't allow its timing), or a connection its policy refused, with the
+ *  address as the browser gives it (whole, text from outside) and the
+ *  directive that refused it. */
+export type WorkerReport = { kind: 'fetched'; url: string; size: number } | { kind: 'refused'; url: string; directive: string };
 
 /** The name of the error every call rejects with once DuckDB's worker has
  *  stopped after loading (Rust: `EngineError::Stopped`). */
@@ -222,7 +256,9 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
     eh: { mainModule: ehModule, mainWorker: ehWorker },
   });
   if (stopping?.aborted) throw stopError(STOP_ASKED);
-  const worker = startWorker(bundle.mainWorker!, options.trustedTypes ?? false);
+  const worker = startWorker(bundle.mainWorker!, options.trustedTypes ?? false, options.watch !== undefined);
+  // Its port posted first, before DuckDB's messages (`WATCH_SOURCE`).
+  if (options.watch) watchWorker(worker, options.watch);
   const countReads = readCounter(worker);
   // Rejects on the worker's first error, at load or any time after, or at a
   // stop asked for. Every call races it: DuckDB-Wasm never settles a pending
@@ -268,7 +304,11 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
   try {
     await guard(
       (async () => {
-        await db.instantiate(mainModule);
+        // 0 as this load starts, so a host never shows the last load's
+        // figure for this one.
+        const loading = options.loading;
+        loading?.(0);
+        await db.instantiate(mainModule, null, loading && (({ bytesLoaded }) => loading(bytesLoaded)));
         await db.open({
           filesystem: RANGE_READS_ONLY,
           ...(options.sliceMs === undefined ? {} : { query: { queryPollingInterval: options.sliceMs } }),
@@ -902,7 +942,8 @@ function checkOpens(worker: Worker): Promise<void> {
  * (`readCounter`), sizes a URL's file whose host answers no ranged HEAD
  * (`REMOTE_SIZE_SOURCE`), keeps a file opened past 2 GiB of heap whole
  * (`OPEN_FILE_SOURCE`), and opens a file to write by its path
- * (`STORAGE_SOURCE`).
+ * (`STORAGE_SOURCE`); with `watch` (`EngineOptions.watch`), first of all,
+ * it reports the worker's own requests and refusals (`WATCH_SOURCE`).
  *
  * DuckDB-Wasm 1.32.0 doesn't reject `instantiate` when its worker fails: a
  * worker script that doesn't load, or a wasm fetch that fails (DuckDB fetches
@@ -913,10 +954,11 @@ function checkOpens(worker: Worker): Promise<void> {
  * `trusted` (`EngineOptions.trustedTypes`), both script addresses pass
  * through the engine's Trusted Types policies.
  */
-function startWorker(scriptUrl: string, trusted: boolean): Worker {
+function startWorker(scriptUrl: string, trusted: boolean, watch: boolean): Worker {
   const script = new URL(scriptUrl, location.href).href;
   const source =
     `self.addEventListener('unhandledrejection', (event) => self.reportError(event.reason));\n` +
+    (watch ? WATCH_SOURCE : '') +
     COUNT_READS_SOURCE +
     REMOTE_SIZE_SOURCE +
     OPEN_FILE_SOURCE +
@@ -925,6 +967,61 @@ function startWorker(scriptUrl: string, trusted: boolean): Worker {
   // Not revoked: that could race the worker's own fetch of it; it's one small blob.
   const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
   return new Worker((trusted ? workerScriptUrl(url) : url) as string);
+}
+
+/** The message `watchWorker` sends the worker, with the port its reports
+ *  come back on; the worker's wrapper keeps it from DuckDB. */
+const WATCH_MESSAGE = '__seizaWatch';
+
+/**
+ * The worker's side of `EngineOptions.watch`, run first in the wrapper, so
+ * its listener is there before DuckDB's script is imported: each request
+ * the worker's own timeline lists (a buffered observer, so the import's
+ * own entry, made before it, is heard too) and each connection the
+ * policy refuses there, posted to the page as a `WorkerReport` once its
+ * port arrives (`WATCH_MESSAGE`, the page's first message), queued until
+ * then. Nothing is wrapped. The timeline is cleared as it is read, so a
+ * long read of a remote file never fills its buffer. Runs as worker
+ * source, so it's plain JS.
+ */
+const WATCH_SOURCE = `{
+const queue = [];
+let port = null;
+const post = (report) => (port ? port.postMessage(report) : queue.push(report));
+self.addEventListener('message', (event) => {
+  const given = event.data && event.data[${JSON.stringify(WATCH_MESSAGE)}];
+  if (!given) return;
+  event.stopImmediatePropagation();
+  port = given;
+  for (const report of queue.splice(0)) port.postMessage(report);
+});
+self.addEventListener('securitypolicyviolation', (event) =>
+  post({ kind: 'refused', url: String(event.blockedURI || ''), directive: String(event.effectiveDirective || event.violatedDirective || '') }),
+);
+try {
+  // A request that failed (the network cut) fetched nothing: its status
+  // where the browser gives one, else no body and no bytes over the wire.
+  const arrived = (entry) =>
+    entry.responseStatus > 0 ? entry.responseStatus < 400 : (entry.decodedBodySize || 0) > 0 || (entry.transferSize || 0) > 0;
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) if (arrived(entry)) post({ kind: 'fetched', url: entry.name, size: entry.decodedBodySize || 0 });
+    performance.clearResourceTimings();
+  }).observe({ type: 'resource', buffered: true });
+} catch (error) {
+  // No timeline in this worker: nothing to report of it.
+}
+}
+`;
+
+/** Hands the worker's wrapper the port its reports come on
+ *  (`WATCH_SOURCE`), and passes each one on to `watch`. Posted before any
+ *  of DuckDB's messages, which the wrapper keeps it from. */
+function watchWorker(worker: Worker, watch: (report: WorkerReport) => void): void {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = ({ data }: MessageEvent<WorkerReport>) => {
+    if (data && (data.kind === 'fetched' || data.kind === 'refused')) watch(data);
+  };
+  worker.postMessage({ [WATCH_MESSAGE]: port2 }, [port2]);
 }
 
 /** The browser's Trusted Types, where it has them (no lib types needed). */

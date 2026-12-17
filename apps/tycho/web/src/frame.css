@@ -173,6 +173,19 @@
   display: none;
 }
 
+/* The page didn't finish loading (`data-unloaded`, set by `main.ts` when
+   React's chunk fails): the prerendered status bar's words for it, in
+   place of the engine's, which nothing can update without React. */
+.unloaded-only {
+  display: none;
+}
+[data-unloaded] .unloaded-only {
+  display: flex;
+}
+[data-unloaded] .unloaded-hide {
+  display: none;
+}
+
 .haze {
   display: none;
 }

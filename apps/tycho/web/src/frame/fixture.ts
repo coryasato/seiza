@@ -6,6 +6,7 @@
 // Nothing imports it: it is read by the type check alone.
 
 import type { App } from './core.ts';
+import type { PageCounts } from '../trust.ts';
 import type { Room } from './export.ts';
 import type { CellRows, Completion, Footing, FrameState, GroupWords, Origin, PeriodWords, ReadSettings, RowValues, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';
 
@@ -500,6 +501,91 @@ export const frame = {
     "view": "Scroll freely (up to about 980 MB)",
     "top": 120.0,
     "at": 160.0
+  },
+  "trust": {
+    "title": "Connections",
+    "scope": "Any https site",
+    "remote": true,
+    "lead": "While files from the web are on, this page may send requests to any https address, and to this computer's own.",
+    "fetched": {
+      "label": "Fetched from tycho.seiza.io",
+      "value": "1 file · 2 MiB",
+      "note": "Counted by address."
+    },
+    "kinds": [
+      {
+        "label": "The sample, gcat.parquet",
+        "files": "1 file",
+        "size": "2 MiB"
+      }
+    ],
+    "device": {
+      "label": "Read from your device",
+      "value": "61 MiB",
+      "note": "orders.csv, read from the disk: no network"
+    },
+    "remoteRead": {
+      "label": "Read from huggingface.co",
+      "value": "6.2 of 412 MB",
+      "note": "A host it sends a read on to isn't known to the page, and sees your network address too."
+    },
+    "blocked": {
+      "value": "26 connections",
+      "rows": [
+        {
+          "host": "example.com",
+          "kind": "connect",
+          "count": "26×"
+        }
+      ],
+      "more": "and 2 more sites, 2 connections"
+    },
+    "sent": {
+      "label": "Sent",
+      "value": "No figure",
+      "note": "Only the requests above: Tycho's own, and the reads from huggingface.co. A page can't measure what it sends, so Tycho draws no figure."
+    },
+    "kept": [
+      {
+        "label": "Kept on this device",
+        "value": "",
+        "note": "Kept.",
+        "remove": "k3j2-1.csv"
+      },
+      {
+        "label": "Files from the web: on",
+        "value": "",
+        "note": "Kept until you turn it off from the globe's menu.",
+        "remove": "k3j2-1.csv"
+      },
+      {
+        "label": "This tab's note",
+        "value": "its address",
+        "note": "Gone with the file, the switch, or the tab.",
+        "remove": "k3j2-1.csv"
+      },
+      {
+        "label": "gcat-all-rows.csv",
+        "value": "20 MiB",
+        "note": "Your last export's copy, kept for Save again. Gone at the next export, the file's close, or the page's next open.",
+        "remove": "k3j2-2.csv"
+      }
+    ],
+    "offline": "Files from your device no longer need the network.",
+    "foot": "A file from this device stays in this tab, and no longer needs the network",
+    "remoteNote": "A file from this device, opened here, is still read by Tycho's engine alone, but your browser no longer holds this page to tycho.seiza.io.",
+    "webkit": "This browser (Safari's engine, as every browser on iPhone and iPad) doesn't report a connection refused inside DuckDB's worker, so none of those is counted here. It is refused all the same.",
+    "ruleTitle": "The rule, as Tycho's build writes it",
+    "rule": [
+      "default-src 'none';",
+      "connect-src 'self'"
+    ],
+    "ruleWhere": "Your browser shows the one it enforces: in its developer tools, Network, the page's first request, its response headers.",
+    "limits": "What the rule doesn't cover: a link you press; a browser extension or an AI agent you run here, which can read what the page shows and send it its own way; other tabs; the browser itself. And three ways out have no rule a browser enforces here (opening another page, a WebRTC connection, a connection opened ahead of a request): those are closed by Tycho's code never using them.",
+    "news": {
+      "id": 3,
+      "text": "Blocked a connection to example.com."
+    }
   }
 } satisfies FrameState;
 
@@ -649,6 +735,38 @@ export const groupWords = {
   },
   "oneValue": "A pivot takes one value."
 } satisfies GroupWords;
+
+export const counts = {
+  "host": "tycho.seiza.io",
+  "fetched": [
+    {
+      "path": "/assets/gcat.parquet",
+      "size": 1800000.0,
+      "worker": false
+    }
+  ],
+  "blocked": [
+    {
+      "host": "example.com",
+      "directive": "connect-src",
+      "count": 26.0
+    }
+  ],
+  "kept": [
+    {
+      "file": "k3j2-2.csv",
+      "name": "gcat-all-rows.csv",
+      "size": 20606493.0,
+      "mine": true,
+      "busy": false
+    }
+  ],
+  "note": true,
+  "loaded": true,
+  "duckdb": 12000000.0,
+  "webkit": true,
+  "rule": "default-src 'none'; connect-src 'self'"
+} satisfies PageCounts;
 
 export const room = {
   "free": 5000000000.0,

@@ -129,6 +129,10 @@ pub struct FrameView {
     /// A remote file's filtered page held for the press: the ask in the
     /// table's place (`crate::table::ask`); none while nothing is held.
     pub rows_ask: Option<RowsAskView>,
+    /// The Engine tab's Connections section, every word the app's, and the
+    /// first screen's foot once the page needs no network for a file from
+    /// the device (`crate::trust`). Shared.
+    pub trust: std::rc::Rc<crate::trust::TrustView>,
 }
 
 /// The ask in the table's place (URL 16 to 19, 21, and 22): its words,
@@ -1099,6 +1103,17 @@ impl EngineView {
             text: text.into(),
             retry: status.is_down(),
         }
+    }
+
+    /// DuckDB loading, its wasm's `bytes` so far: "Loading DuckDB · 12
+    /// MiB" from 1 MiB, so a stalled load reads as a figure that stops
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-16, "Offline…"). Any other
+    /// state is as it was.
+    pub fn arriving(mut self, bytes: u64) -> Self {
+        if self.state == "loading" && bytes >= crate::holds::MIB {
+            self.text = format!("{} · {}", self.text, crate::holds::size_text(bytes));
+        }
+        self
     }
 
     /// While DuckDB starts again by itself, or reads a file again: the
@@ -2301,6 +2316,25 @@ mod web {
         }));
     }
 
+    /// What the page counted of its connections (`web/src/trust.ts`'s
+    /// `PageCounts`, as JSON), at most once a frame: kept for the
+    /// Connections section (`crate::trust`). Counts that don't read by
+    /// their keys are refused, nothing kept.
+    #[wasm_bindgen]
+    pub fn page_counts(json: String) {
+        let counts: crate::trust::Counts = match serde_json::from_str(&json) {
+            Ok(counts) => counts,
+            Err(error) => {
+                return web_sys::console::error_1(&JsValue::from_str(&format!(
+                    "tycho: page_counts refused its counts: {error}"
+                )));
+            }
+        };
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.take_counts(counts, cx)
+        }));
+    }
+
     /// Share's menu opened: the storage's room read again for its lines.
     #[wasm_bindgen]
     pub fn export_room() {
@@ -2903,6 +2937,25 @@ mod tests {
         assert_eq!(
             EngineView::of(&EngineStatus::Loading).text,
             "Loading DuckDB"
+        );
+        assert_eq!(
+            EngineView::of(&EngineStatus::Loading)
+                .arriving(12 * 1_048_576 + 1)
+                .text,
+            "Loading DuckDB · 12 MiB"
+        );
+        // Under 1 MiB it says nothing of it yet.
+        assert_eq!(
+            EngineView::of(&EngineStatus::Loading)
+                .arriving(900_000)
+                .text,
+            "Loading DuckDB"
+        );
+        assert_eq!(
+            EngineView::of(&EngineStatus::Ready { ready_ms: 1.0 })
+                .arriving(12 * 1_048_576)
+                .text,
+            "DuckDB ready"
         );
         assert_eq!(
             EngineView::of(&EngineStatus::Ready { ready_ms: 1.0 }).state,

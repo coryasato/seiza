@@ -38,6 +38,7 @@ mod targets;
 pub mod task;
 pub mod theme;
 pub mod totals;
+pub mod trust;
 pub mod view;
 pub mod views;
 mod workbench;

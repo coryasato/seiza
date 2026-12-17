@@ -49,6 +49,7 @@ The grammar, the plan, completion, jump, and the log; the bar and the log on the
 - **`profile`:** column names, each matched against the file's; one that matches none reads nothing.
 - **`row`, `row_text`, `group_rows`, `open_row`, `keep_value`:** a row's number and a column's index, with the rows' name the press held, refused once the shown rows changed (`rows_are`); `keep_value`'s filter is written by the crate from the value it reads and sent as a click's `command`.
 - **`view_sql`, `context`:** read the workbench and answer at once, sending no query; `context`'s one flag is the sample rows.
+- **`page_counts`:** the page's counts of its connections, JSON read whole by its keys (`trust::Counts`, refused if any is missing or new), kept for the Connections section's words alone; it runs nothing and asks nothing of DuckDB.
 
 ## Its check
 

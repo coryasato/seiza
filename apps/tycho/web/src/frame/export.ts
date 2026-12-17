@@ -27,12 +27,34 @@ let count = 0;
 /** Each file this tab writes or keeps: its handle, the lock's release, its
  *  download's URL, and whether it's the copy kept for "Save again" (which
  *  the next export frees first) rather than one being written. */
-const held = new Map<string, { handle: FileSystemFileHandle; release: () => void; url: string | null; kept: boolean }>();
+const held = new Map<string, { handle: FileSystemFileHandle; release: () => void; unbusy: () => void; url: string | null; kept: boolean; as: string | null }>();
+
+/** Who hears that this tab's exports changed the storage: the
+ *  Connections section's count of what is kept (`web/src/trust.ts`). */
+const changeListeners = new Set<() => void>();
+export function onExportsChanged(listener: () => void): void {
+  changeListeners.add(listener);
+}
+const changedStorage = (): void => {
+  for (const listener of changeListeners) listener();
+};
 
 /** Whether a file is being written: the prompt on leaving. */
 let writing = false;
 
 const lockOf = (name: string): string => `${DIR}/${name}`;
+/** A second lock, held from a file's make until it's saved or removed:
+ *  while an export still writes or saves it. Every tab reads it
+ *  (`navigator.locks.query`), so another tab's Connections section offers
+ *  no Remove on a file under way (`exportKept`); a kept copy holds only
+ *  its first lock. */
+const busyOf = (name: string): string => `${lockOf(name)}#busy`;
+
+/** Lock `name`, held until the function this resolves to is called. */
+const hold = (name: string): Promise<() => void> =>
+  new Promise((resolve, reject) => {
+    navigator.locks.request(name, () => new Promise<void>((done) => resolve(done))).catch(reject);
+  });
 
 async function directory(): Promise<FileSystemDirectoryHandle> {
   const root = await navigator.storage.getDirectory();
@@ -92,16 +114,18 @@ export async function exportMake(format: 'csv' | 'parquet'): Promise<{ name: str
   if (!tab) tab = Math.random().toString(36).slice(2, 10);
   count += 1;
   const name = `${tab}-${count}.${format}`;
-  const release = await new Promise<() => void>((resolve, reject) => {
-    navigator.locks
-      .request(lockOf(name), () => new Promise<void>((done) => resolve(done)))
-      .catch(reject);
+  const release = await hold(lockOf(name));
+  const unbusy = await hold(busyOf(name)).catch((error: unknown) => {
+    release();
+    throw error;
   });
   try {
     const handle = await (await directory()).getFileHandle(name, { create: true });
-    held.set(name, { handle, release, url: null, kept: false });
+    held.set(name, { handle, release, unbusy, url: null, kept: false, as: null });
+    changedStorage();
     return { name, path: `${DIR}/${name}` };
   } catch (error) {
+    unbusy();
     release();
     throw error;
   }
@@ -137,7 +161,11 @@ export async function exportSave(name: string, picked: FileSystemFileHandle | nu
     return size;
   }
   file.kept = true;
+  file.as = as;
   download(name, new Blob(mark ? [MARK, stored] : [stored]), as);
+  // Saved: a kept copy now, no longer under way.
+  file.unbusy();
+  changedStorage();
   return size;
 }
 
@@ -202,8 +230,62 @@ export async function exportRemove(name: string): Promise<void> {
   } catch {
     // No storage: nothing to remove.
   } finally {
+    file?.unbusy();
     file?.release();
+    changedStorage();
   }
+}
+
+/** A file in the storage's export directory, as the Connections section
+ *  lists it (`web/src/trust.ts`, the crate's `trust::Kept`): its name in
+ *  the directory (`file`, what a Remove names); the name this tab saved it
+ *  as, null for one being written or another tab's; its size from its own
+ *  file, never the storage's estimate (exact in Chromium alone), null
+ *  where it can't be read (a file another tab's DuckDB holds open);
+ *  whether it's this tab's; and whether an export still writes or saves
+ *  it: its busy lock held, by any tab (`busyOf`), or its size unreadable. */
+export interface Kept {
+  file: string;
+  name: string | null;
+  size: number | null;
+  mine: boolean;
+  busy: boolean;
+}
+
+/** Every file in the export directory, another tab's too; null where the
+ *  browser gives no storage. */
+export async function exportKept(): Promise<Kept[] | null> {
+  if (!navigator.storage?.getDirectory) return null;
+  let dir: FileSystemDirectoryHandle;
+  try {
+    dir = await directory();
+  } catch {
+    return null;
+  }
+  const kept: Kept[] = [];
+  // Every tab's locks: a file whose busy lock is held is under way.
+  let busy = new Set<string>();
+  try {
+    busy = new Set(((await navigator.locks?.query?.())?.held ?? []).map((lock) => lock.name ?? ''));
+  } catch {
+    // No locks to read: only an unreadable size says a file is under way.
+  }
+  try {
+    for await (const [file, handle] of (dir as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
+      if (handle.kind !== 'file') continue;
+      const mine = held.get(file);
+      let size: number | null = null;
+      try {
+        size = (await (handle as FileSystemFileHandle).getFile()).size;
+      } catch {
+        size = null;
+      }
+      kept.push({ file, name: mine?.kept ? mine.as : null, size, mine: !!mine, busy: busy.has(busyOf(file)) || size === null || (!!mine && !mine.kept) });
+    }
+  } catch {
+    return null;
+  }
+  return kept;
 }
 
 /** A file is being written, or none is: the prompt on leaving. */
@@ -244,4 +326,5 @@ async function sweep(): Promise<void> {
       if (lock) await dir.removeEntry(name).catch(() => {});
     });
   }
+  changedStorage();
 }

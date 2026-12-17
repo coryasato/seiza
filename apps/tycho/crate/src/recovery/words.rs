@@ -122,6 +122,13 @@ pub fn rows_read(read: u64, of: u64) -> String {
     format!("{} of {} rows", format_count(read), format_count(of))
 }
 
+/// What every restart's ask ends with: a restart asks the server for the
+/// Parquet extension again (`no-cache`), so with no network the lock fails
+/// and the open file closes (`docs/DECISIONS.md`, "Scope", 2026-12-16,
+/// "Offline…").
+pub const RESTART_NEEDS_NETWORK: &str =
+    "DuckDB loads again, which may need the network: with none, the open file closes.";
+
 /// What "Restart DuckDB" asks, once, in place. `building`: what is being
 /// built and in which view ("the sort by rating", "All rows 3"); `slow`:
 /// the file and how long its first open took, where it was slow.
@@ -140,6 +147,8 @@ pub fn restart_ask(building: Option<(&str, &str)>, slow: Option<(&str, u32)>) ->
             about(took_ms)
         ));
     }
+    said.push(' ');
+    said.push_str(RESTART_NEEDS_NETWORK);
     said
 }
 
@@ -149,7 +158,7 @@ pub fn restart_ask(building: Option<(&str, &str)>, slow: Option<(&str, u32)>) ->
 pub fn restart_ask_afresh(file: &str) -> String {
     format!(
         "Restart DuckDB? {file} isn't read whole yet, so it is opened again from the start, as a \
-         new open: its views and the log start over."
+         new open: its views and the log start over. {RESTART_NEEDS_NETWORK}"
     )
 }
 
@@ -557,17 +566,20 @@ mod tests {
         assert_eq!(
             restart_ask_afresh("big.csv"),
             "Restart DuckDB? big.csv isn't read whole yet, so it is opened again from the start, \
-             as a new open: its views and the log start over."
+             as a new open: its views and the log start over. DuckDB loads again, which may need \
+             the network: with none, the open file closes."
         );
         assert_eq!(
             restart_ask(Some(("the sort by rating", "All rows 3")), None),
             "Restart DuckDB? The sort by rating in All rows 3 starts over, and each view is \
-             built again as it's shown."
+             built again as it's shown. DuckDB loads again, which may need the network: with \
+             none, the open file closes."
         );
         assert_eq!(
             restart_ask(None, Some(("big.csv", 15_400))),
             "Restart DuckDB? Each view is built again as it's shown. Reading big.csv again takes \
-             about 15 s, as it did the first time."
+             about 15 s, as it did the first time. DuckDB loads again, which may need the \
+             network: with none, the open file closes."
         );
         assert_eq!(
             unanswered("the sort by rating", 45, false),

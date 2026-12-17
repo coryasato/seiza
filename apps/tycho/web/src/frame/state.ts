@@ -687,6 +687,58 @@ export interface FrameState {
    *  table's place (`crate/src/frame.rs`, `RowsAskView`); null while
    *  nothing is held. */
   rowsAsk: RowsAsk | null;
+  /** The Engine tab's Connections section and the first screen's foot
+   *  once a file from the device needs no network (`crate/src/trust.rs`,
+   *  `TrustView`): every word the app's. */
+  trust: TrustView;
+}
+
+/** A line of the Connections section: its label, its figure, a note. */
+export interface TrustRow {
+  label: string;
+  value: string;
+  note: string | null;
+}
+
+/** The Connections section (`crate/src/trust.rs`, `TrustView`). */
+export interface TrustView {
+  title: string;
+  /** "This site only", or "Any https site" on the page in its remote
+   *  state. */
+  scope: string;
+  remote: boolean;
+  /** The rule in one sentence. */
+  lead: string;
+  /** "Fetched from tycho.seiza.io · 14 files · 51 MiB", opening to the
+   *  files by kind. */
+  fetched: TrustRow;
+  kinds: { label: string; files: string; size: string }[];
+  /** What was read from the device, said apart. */
+  device: TrustRow | null;
+  /** A file from the web: its host's reads, as the ledger says them. */
+  remoteRead: TrustRow | null;
+  /** Refused connections: each host text from outside, drawn as text,
+   *  never a link. */
+  blocked: { value: string; rows: { host: string; kind: string; count: string }[]; more: string | null };
+  sent: TrustRow;
+  /** "Kept on this device": its head, then each thing kept; `remove`, the
+   *  storage's file a Remove removes. */
+  kept: { label: string; value: string; note: string | null; remove: string | null }[];
+  /** "Files from your device no longer need the network.", from the
+   *  moment it's true. */
+  offline: string | null;
+  /** The first screen's foot from the same moment. */
+  foot: string | null;
+  remoteNote: string | null;
+  /** Where the browser is WebKit: the refusals it doesn't report. */
+  webkit: string | null;
+  ruleTitle: string;
+  /** The policy as Tycho's build writes it, a directive a line. */
+  rule: string[];
+  ruleWhere: string;
+  limits: string;
+  /** What the section's live region says once: a new number each time. */
+  news: { id: number; text: string } | null;
 }
 
 /** The ask in the table's place (`rowsask.tsx`). */
@@ -967,6 +1019,28 @@ export const INITIAL: FrameState = {
   readout: null,
   export: { csv: null, parquet: null, refused: null, writing: [], asking: null, news: null },
   rowsAsk: null,
+  trust: {
+    title: 'Connections',
+    scope: 'This site only',
+    remote: false,
+    lead: '',
+    fetched: { label: '', value: '', note: null },
+    kinds: [],
+    device: null,
+    remoteRead: null,
+    blocked: { value: 'None', rows: [], more: null },
+    sent: { label: 'Sent', value: 'No figure', note: null },
+    kept: [],
+    offline: null,
+    foot: null,
+    remoteNote: null,
+    webkit: null,
+    ruleTitle: '',
+    rule: [],
+    ruleWhere: '',
+    limits: '',
+    news: null,
+  },
 };
 
 let state = INITIAL;

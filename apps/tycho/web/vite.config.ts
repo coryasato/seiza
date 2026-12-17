@@ -10,7 +10,7 @@ import { prerender } from '@seiza/web/prerender';
 import { brotli } from '@seiza/web/brotli';
 import { seizaViteConfig } from '@seiza/web/vite';
 import type * as Prerender from './src/frame/prerender.tsx';
-import { pageHeaders, REST_HEADERS, SCRIPT_HASHES, STYLE_ATTRIBUTE_HASHES, type PageState } from '../worker/src/policy.ts';
+import { pageHeaders, pagePolicy, REST_HEADERS, SCRIPT_HASHES, STYLE_ATTRIBUTE_HASHES, type PageState } from '../worker/src/policy.ts';
 import { isOn, LOCAL_COOKIE, markRemote, refusal, REMOTE_PAGE, setCookie, SWITCH_OFF, SWITCH_ON } from '../worker/src/switch.ts';
 
 /**
@@ -47,6 +47,26 @@ function sampleFacts(): Plugin {
       this.addWatchFile(manifest);
       const entry = (JSON.parse(readFileSync(manifest, 'utf8')) as Record<string, { rows: number; bytes: number }>)['gcat.parquet']!;
       return `export default ${JSON.stringify({ title: 'GCAT, every object launched to orbit', rows: entry.rows, bytes: entry.bytes })};`;
+    },
+  };
+}
+
+/**
+ * `virtual:tycho-rule`: the page's connection policy in each state, as
+ * Tycho's build writes it (`worker/src/policy.ts`), for the Connections
+ * section to quote. Its text alone: imported by React's chunk, so it adds
+ * no file of its own and nothing before the first frame (the module
+ * itself imports the engine's Trusted Types names, which a chunk would
+ * otherwise share with the engine's).
+ */
+function ruleText(): Plugin {
+  const id = 'virtual:tycho-rule';
+  return {
+    name: 'tycho:rule',
+    resolveId: (source) => (source === id ? `\0${id}` : undefined),
+    load(resolved) {
+      if (resolved !== `\0${id}`) return;
+      return `export default ${JSON.stringify({ strict: pagePolicy('strict'), remote: pagePolicy('remote') })};`;
     },
   };
 }
@@ -253,6 +273,7 @@ export default defineConfig(
       plugins: [
         tailwindcss(),
         sampleFacts(),
+        ruleText(),
         // The frame, as HTML: the page before the wasm and before React.
         prerender<typeof Prerender>({ module: '/src/frame/prerender.tsx', render: ({ render }) => render(), plugins: [sampleFacts()] }),
         // The page in its state, with its policy, and the switch's endpoints.

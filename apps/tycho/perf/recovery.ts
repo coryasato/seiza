@@ -592,7 +592,7 @@ async function restart(page: Page, check: Check): Promise<void> {
   await page.getByRole('tab', { name: 'Engine' }).click();
   await page.click('[data-restart-button]');
   const ask = page.locator('[data-restart-ask]');
-  check('Restart asks once, in place', (await ask.getAttribute('aria-label')) === "Restart DuckDB? Each view is built again as it's shown.", String(await ask.getAttribute('aria-label')));
+  check('Restart asks once, in place', (await ask.getAttribute('aria-label')) === "Restart DuckDB? Each view is built again as it's shown. DuckDB loads again, which may need the network: with none, the open file closes.", String(await ask.getAttribute('aria-label')));
   check('the ask takes the focus on Restart', (await focus(page)) === 'restart-engine', await focus(page));
   await ask.getByRole('button', { name: 'Cancel' }).click();
   check('Cancel leaves it', (await ask.count()) === 0 && (await probe(page))?.recovery === 'running', 'asked no more');
@@ -837,7 +837,7 @@ async function firstRead(page: Page, check: Check): Promise<void> {
   await page.getByRole('tab', { name: 'Engine' }).click();
   await page.click('[data-restart-button]');
   const asks = (await page.locator('[data-restart-ask]').getAttribute('aria-label')) ?? '';
-  check('Restart during the first read says it opens the file afresh', asks === "Restart DuckDB? asteroids.csv isn't read whole yet, so it is opened again from the start, as a new open: its views and the log start over.", asks);
+  check('Restart during the first read says it opens the file afresh', asks === "Restart DuckDB? asteroids.csv isn't read whole yet, so it is opened again from the start, as a new open: its views and the log start over. DuckDB loads again, which may need the network: with none, the open file closes.", asks);
   await page.locator('[data-restart-ask]').getByRole('button', { name: 'Cancel' }).click();
   await stopWorker(page);
   await waitProbe(page, "w.recovery === 'closed'", STEP);

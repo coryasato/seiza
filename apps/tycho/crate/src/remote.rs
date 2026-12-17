@@ -1167,6 +1167,12 @@ pub fn read_from(host: &str, read: u64, size: u64) -> String {
     format!("Read from {host} · {}", of(read, size))
 }
 
+/// What's been read of the file, and its size, in the size's unit: "6.2 of
+/// 412 MB" (the Connections section's line, `crate::trust`).
+pub fn read_of(read: u64, size: u64) -> String {
+    of(read, size)
+}
+
 /// The same in the file's menu (URL 10), "so far" after it.
 pub fn read_so_far(host: &str, read: u64, size: u64) -> String {
     format!("{} so far", read_from(host, read, size))

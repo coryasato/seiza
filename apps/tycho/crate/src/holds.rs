@@ -35,7 +35,7 @@ pub const READ_SQL: &str = "SELECT \
      coalesce(sum(memory_usage_bytes) FILTER (WHERE tag = 'EXTERNAL_FILE_CACHE'), 0)::BIGINT AS cache \
      FROM duckdb_memory()";
 
-const MIB: u64 = 1 << 20;
+pub const MIB: u64 = 1 << 20;
 
 /// One reading of DuckDB's memory, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

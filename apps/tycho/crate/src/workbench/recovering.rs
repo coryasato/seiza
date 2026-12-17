@@ -1961,7 +1961,7 @@ impl Workbench {
             }
             State::Opening(_) => EngineView::starting(words::STARTING.into()),
             State::Restoring(_) | State::Running | State::Rereading(_) | State::Closed(_) => {
-                EngineView::of(status)
+                EngineView::of(status).arriving(self.trust.duckdb_bytes())
             }
         }
     }

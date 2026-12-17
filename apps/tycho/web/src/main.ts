@@ -1,5 +1,7 @@
 // First, before any other module runs: what the policy can't stop, taken away.
 import './first.ts';
+// Second: the page's refusals heard from here on (the Connections section).
+import { facesLoaded, reactLoaded, reportLoading, reportWorker, startCounting } from './trust.ts';
 import './frame.css';
 import { boot } from '@seiza/web/bootstrap';
 import fontUrl from '@seiza/web/fonts/IBMPlexSans-Regular.ttf?url';
@@ -68,6 +70,7 @@ import init, {
   read_whole,
   engine_stopped,
   live_reads,
+  page_counts,
   row,
   row_let_go,
   row_text,
@@ -88,7 +91,7 @@ import { createBridge } from '@seiza/duckdb/bridge';
 // when its row is pressed.
 import sampleUrl from '../../data/gcat.parquet?url';
 import { bindExports } from './frame/export.ts';
-import { appNow, askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, isRemote, sendCommand, slotCanvas } from './frame/core.ts';
+import { appNow, askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, isRemote, onRetryLoad, sendCommand, slotCanvas } from './frame/core.ts';
 import { type CellRows, type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues, type SpreadLine } from './frame/state.ts';
 // The page's other weights (the canvas draws Regular alone), the same
 // release of Plex Sans as the UI face; fetched after the first frame.
@@ -110,7 +113,10 @@ slotCanvas(document.getElementById('table-slot')!);
 // nothing starts the engine before `start`.
 // `trustedTypes`: the page requires Trusted Types for scripts, and its
 // policy names the engine's two (`worker/src/policy.ts`).
-const bridge = createBridge({ sliceMs: 10, stopped: () => engine_stopped(), trustedTypes: true });
+// `watch` and `loading`: what DuckDB's worker fetched and had refused, and
+// its wasm as it arrives, for the Connections section and the status bar
+// (`trust.ts`).
+const bridge = createBridge({ sliceMs: 10, stopped: () => engine_stopped(), trustedTypes: true, watch: reportWorker, loading: reportLoading });
 const params = new URLSearchParams(location.search);
 // The probe of ungranted queries, while measuring (`?perf` or `?bench`, as
 // the crate's `targets::measuring`): a query that names a remote file
@@ -170,15 +176,18 @@ const painted = () => performance.getEntriesByName(FIRST_FRAME, 'mark').length >
  *  from Regular until now, and Plex Mono: after the first frame, so first
  *  paint waits on none of them. */
 function loadWeights(): void {
-  for (const [family, url, weight] of [
+  const loads = [
     ['IBM Plex Sans', mediumUrl, '500'],
     ['IBM Plex Sans', semiBoldUrl, '600'],
     ['IBM Plex Mono', monoUrl, '400'],
-  ] as const) {
-    const face = new FontFace(family, `url(${url}) format('woff2')`, { weight, display: 'swap' });
+  ].map(([family, url, weight]) => {
+    const face = new FontFace(family!, `url(${url}) format('woff2')`, { weight, display: 'swap' });
     document.fonts.add(face);
-    void face.load();
-  }
+    return face.load();
+  });
+  // A face that failed counts as settled: the page works in the weights
+  // the browser synthesizes (`docs/DECISIONS.md`, "Scope", 2026-12-16).
+  void Promise.allSettled(loads).then(facesLoaded);
 }
 
 const hydrate = () => {
@@ -244,6 +253,7 @@ const hydrate = () => {
     view_close,
     view_close_all,
     holds_read,
+    page_counts,
     view_move,
     task_stop,
     export_save_again,
@@ -267,8 +277,53 @@ const hydrate = () => {
   // the storage removed: after the first frame, as nothing else may come
   // before it.
   bindExports();
-  void import('./frame/hydrate.tsx').then(({ hydrate }) => hydrate(document.getElementById('root')!));
+  // What came in, what was refused, and what is kept, counted from now
+  // (`trust.ts`): the timeline's observer after the first frame.
+  startCounting((json) => appNow()?.page_counts(json));
+  onRetryLoad(loadReact);
+  loadReact();
 };
+
+/**
+ * React's chunk, which draws everything the app says from the first frame
+ * on. Where it fails (the network cut after the first frame), the page
+ * can't draw a failed engine or anything else, so the prerendered status
+ * bar's words for it show (`data-unloaded` on the root, `view.tsx`'s
+ * `Unloaded`) with a Retry that asks for the chunk again, under a new
+ * query since Chromium remembers a failed import (as the engine's own
+ * chunk is: `engines/duckdb/web/src/bridge.ts`), and starts the engine
+ * again where it failed too (`core.ts`, `retry-load`). The chunk imports
+ * nothing but the entry, which is in.
+ */
+let failedReact: string | null = null;
+let reactTries = 0;
+/** One load at a time, and none once React is in: a second Retry pressed
+ *  while the first's import is out, or after it, would hydrate the root
+ *  twice, each `?retry=N` a module instance of its own. */
+let react: 'loading' | 'in' | null = null;
+function loadReact(): void {
+  if (react !== null) return;
+  react = 'loading';
+  const chunk = (
+    failedReact ? import(/* @vite-ignore */ `${failedReact}?retry=${++reactTries}`) : import('./frame/hydrate.tsx')
+  ) as Promise<typeof import('./frame/hydrate.tsx')>;
+  chunk.then(
+    ({ hydrate, rule }) => {
+      react = 'in';
+      document.documentElement.removeAttribute('data-unloaded');
+      hydrate(document.getElementById('root')!);
+      reactLoaded(rule());
+    },
+    (error: unknown) => {
+      // Chromium and Firefox name the module; Safari doesn't, and then the
+      // plain import is tried again.
+      const url = /dynamically imported module: (\S+?\.[jt]sx?)\b/.exec(error instanceof Error ? error.message : '')?.[1];
+      if (url) failedReact = url;
+      react = null;
+      document.documentElement.setAttribute('data-unloaded', '');
+    },
+  );
+}
 // Looked for each animation frame: a PerformanceObserver's callback came
 // as much as 0.7 s after the mark, and a press made before the first frame
 // waits on it.

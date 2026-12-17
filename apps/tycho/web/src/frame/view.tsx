@@ -72,6 +72,24 @@ const RetryButton = () => (
 
 const engineDown = (state: FrameState) => state.engine.state === 'failed' || state.engine.state === 'stopped';
 
+/** The page didn't finish loading: React's chunk failed after the first
+ *  frame, so nothing else here can say what the app says. Prerendered,
+ *  shown by the root's `data-unloaded` (`main.ts`, `loadReact`), its
+ *  Retry `core.ts`'s `retry-load`, which works before React. Its words are
+ *  the page's: the app's can't be drawn without React. */
+const UNLOADED = "Tycho didn't finish loading";
+function Unloaded() {
+  return (
+    <span className="unloaded-only items-center gap-1.5">
+      <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-error" />
+      <span className="text-error">{UNLOADED}</span>
+      <button type="button" data-action="retry-load" className="h-[18px] cursor-pointer rounded border border-border-strong px-1.5 text-[11px] text-foreground hover:bg-surface-raised">
+        Retry
+      </button>
+    </span>
+  );
+}
+
 /** At a phone, the views list's head (Views at a phone): the file's name
  *  and facts, the engine's state, and the sample's credit, which the
  *  file's menu holds at a wide page. */
@@ -345,9 +363,12 @@ function PhoneLine({ state }: { state: FrameState }) {
   if (!line) return null;
   return (
     <div role="status" className="flex min-h-[26px] items-center gap-1.5 border-b border-border bg-surface px-3 py-1 text-[11.5px] text-foreground-muted [grid-area:line] sm:hidden">
-      {state.engine.state !== 'ready' && <Dot state={state.engine.state} />}
-      <span className={line.error ? 'text-error' : ''}>{line.text}</span>
-      {state.engine.retry && <RetryButton />}
+      <span className="unloaded-hide flex items-center gap-1.5">
+        {state.engine.state !== 'ready' && <Dot state={state.engine.state} />}
+        <span className={line.error ? 'text-error' : ''}>{line.text}</span>
+        {state.engine.retry && <RetryButton />}
+      </span>
+      <Unloaded />
     </div>
   );
 }
@@ -464,9 +485,12 @@ function StatusBar({ state }: { state: FrameState }) {
   return (
     <footer className="flex h-[26px] items-center gap-3.5 border-t border-border bg-surface px-3 text-[11.5px] whitespace-nowrap text-foreground-subtle [grid-area:status] max-sm:hidden">
       <span role="status" className="flex items-center gap-1.5">
-        <Dot state={state.engine.state} />
-        <span>{state.engine.text}</span>
-        {state.engine.retry && <RetryButton />}
+        <span className="unloaded-hide flex items-center gap-1.5">
+          <Dot state={state.engine.state} />
+          <span>{state.engine.text}</span>
+          {state.engine.retry && <RetryButton />}
+        </span>
+        <Unloaded />
       </span>
       {state.file && (
         <span className="tabular-nums">

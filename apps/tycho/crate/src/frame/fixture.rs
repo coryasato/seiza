@@ -449,6 +449,65 @@ fn frame() -> FrameView {
             top: 120.0,
             at: 160.0,
         }),
+        trust: Rc::new(trust()),
+    }
+}
+
+/// The Connections section with every option set: written from counts
+/// that fill each of its lines, the page in its remote state with a file
+/// from the web and one from the device both named.
+fn trust() -> crate::trust::TrustView {
+    let mut view = crate::trust::written(
+        &counts(),
+        crate::trust::Context {
+            remote: true,
+            engine_ready: true,
+            sample_path: "/assets/gcat.parquet",
+            device: Some(("orders.csv", 64_000_000)),
+            remote_read: Some(("huggingface.co", "6.2 of 412 MB")),
+        },
+        Some(crate::trust::News {
+            id: 3,
+            text: "Blocked a connection to example.com.".into(),
+        }),
+    );
+    view.blocked.more = Some("and 2 more sites, 2 connections".into());
+    // Options no one state sets: a row's note, and every row's Remove.
+    view.fetched.note = Some("Counted by address.".into());
+    for row in &mut view.kept {
+        row.note.get_or_insert_with(|| "Kept.".into());
+        row.remove.get_or_insert_with(|| "k3j2-1.csv".into());
+    }
+    view
+}
+
+/// What the page counted, every option set.
+fn counts() -> crate::trust::Counts {
+    use crate::trust::{Blocked, Counts, Fetched, Kept};
+    Counts {
+        host: "tycho.seiza.io".into(),
+        fetched: vec![Fetched {
+            path: "/assets/gcat.parquet".into(),
+            size: 1_800_000.0,
+            worker: false,
+        }],
+        blocked: vec![Blocked {
+            host: "example.com".into(),
+            directive: "connect-src".into(),
+            count: 26.0,
+        }],
+        kept: Some(vec![Kept {
+            file: "k3j2-2.csv".into(),
+            name: Some("gcat-all-rows.csv".into()),
+            size: Some(20_606_493.0),
+            mine: true,
+            busy: false,
+        }]),
+        note: true,
+        loaded: true,
+        duckdb: 12_000_000.0,
+        webkit: true,
+        rule: Some("default-src 'none'; connect-src 'self'".into()),
     }
 }
 
@@ -602,6 +661,7 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
                 one_value: "A pivot takes one value.".into(),
             }),
         ),
+        ("counts", "PageCounts", json(&counts())),
         (
             "room",
             "Room",
@@ -767,6 +827,7 @@ fn written() -> String {
          // `TYCHO_FIXTURE=write cargo test -p tycho --lib frame::fixture`.\n\
          // Nothing imports it: it is read by the type check alone.\n\n\
          import type { App } from './core.ts';\n\
+         import type { PageCounts } from '../trust.ts';\n\
          import type { Room } from './export.ts';\n\
          import type { CellRows, Completion, Footing, FrameState, GroupWords, Origin, PeriodWords, ReadSettings, RowValues, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';\n\n",
     );

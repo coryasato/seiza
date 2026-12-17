@@ -11,7 +11,7 @@
 
 import type { Engine, EngineOptions, FileSource, QueryOptions } from './engine.ts';
 
-export type { EngineOptions as BridgeOptions, FileSource, QueryOptions, RemoteRefusalKind, RemoteSource, StoragePath } from './engine.ts';
+export type { EngineOptions as BridgeOptions, FileSource, QueryOptions, RemoteRefusalKind, RemoteSource, StoragePath, WorkerReport } from './engine.ts';
 
 /** What `registerFile` read of a URL's file as it asked its host. */
 export interface RemoteFacts {
