@@ -1804,3 +1804,11 @@ Results: no results note (Tycho records no measurements); the evidence is the sh
 - **The smallest bump of a parent moves what it pins.** Vite 8.3.3 to 8.3.7 is a patch, and it took Rolldown from 1.2.13 to 1.2.19 with it, so the page's bundler changed and its first chunk moved 0.1 KiB. A bump made for an advisory is a toolchain change, and the page's checks run again on its build, not on the one before.
 
 Results: no results note (Tycho records no measurements); the evidence is each sub-part's line in `PLAN.md`, M4's runs among them.
+
+## M34, part N: the docs and the close (2026-12-16)
+
+- **A feature that spans the grammar, the bar, and Share had no rule of its own until its close.** Each part wrote what it built into the rule of the file it touched, so most of the instructions' and the context's facts were already in `command.md` and `frame.md`, and the new rule (`instructions.md`) was mostly a move. That kept every part's docs true as it landed, and left the one place a reader would look for the routes empty until the end. A feature whose module is new gets its rule at the part that makes the module.
+- **The scrubbing written at part L held, and the scan found nothing to take out.** The trials' transcripts were read again for personal or sensitive data before the close: every tab list was left out, the home directory was `~` and the username `user` in every shell's output, no assistant's share link or account was kept, and the CDP target ids and process ids they hold name nothing. The one finding worth a line, an agent reading this repository from disk, was in the research already.
+- **A research doc is held to the milestone-ID rule too.** The first draft of the research's "What was built of each proposal" named the milestone by its ID; `check-terms` reads every `docs/` file but the history ones, so it says the milestone's name instead.
+
+Results: no results note (Tycho records no measurements); the evidence is N1's line in `docs/milestones.md`.

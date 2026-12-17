@@ -1004,8 +1004,10 @@ impl Said {
         }
     }
 
-    /// What its task's line says, where it isn't its entry's words: while
-    /// it measures, what it's measured for (Export 11).
+    /// What its task's line says: while it measures, what it's measured
+    /// for (Export 11); else its entry's words with the file's name bare,
+    /// as every task's name is (`docs/DECISIONS.md`, "Scope", 2026-12-15,
+    /// "What a column's number names…").
     pub fn task_line(&self) -> String {
         match self {
             Said::Measuring {
@@ -1018,7 +1020,7 @@ impl Said {
                 in_memory: false, ..
             } => "Measuring its size first: it's written only if it fits in this browser's storage"
                 .into(),
-            _ => self.words(),
+            _ => self.plain_words(),
         }
     }
 

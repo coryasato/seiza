@@ -44,7 +44,8 @@ Each feature's crate, page, and checks are one rule in `.claude/rules/tycho/`, w
 | `controller.md` | The controller and the view state; its check |
 | `rows.md` | A view's rows: the state machine, its contract with the workbench, the model test |
 | `recovery.md` | When DuckDB stops under an open file: the recovery's machine, "Restart DuckDB", their check |
-| `command.md` | The command bar, the log, jump; the bar and the log on the page; their check |
+| `command.md` | The command bar, the log, jump; the bar, the log, and the kept answer on the page; their check |
+| `instructions.md` | What an assistant or an agent reads: the instructions, the capability schema, the context and its presses, the two files served; their check |
 | `find-filter.md` | Find; the toolbar and find's bar; the check of sort, filter, and find |
 | `menus.md` | The menus and the row view; the check of the menus, the column list, the popover, and the row view |
 | `profile.md` | The profile, the catalog's questions, the panel's words, the column list; their check |

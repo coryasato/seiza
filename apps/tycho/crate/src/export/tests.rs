@@ -951,6 +951,22 @@ fn a_measuring_tasks_line_says_what_it_is_measured_for() {
 }
 
 #[test]
+fn a_saving_tasks_line_names_its_file_bare_where_its_entry_quotes_it() {
+    let saving = Said::Saving {
+        name: "gcat-all-rows.csv".into(),
+        bytes: Some(20_000_000),
+    };
+    assert_eq!(
+        saving.task_line(),
+        "Saving gcat-all-rows.csv · copying 20 MB to the file you picked"
+    );
+    assert_eq!(
+        saving.words(),
+        r#"Saving "gcat-all-rows.csv" · copying 20 MB to the file you picked"#
+    );
+}
+
+#[test]
 fn a_name_duckdb_would_read_as_a_pattern_is_bracketed_with_a_line_saying_why() {
     // `r[1].parquet` reads `r1.parquet` unbracketed, another file.
     assert_eq!(bracketed("gcat.parquet"), ("gcat.parquet".into(), None));

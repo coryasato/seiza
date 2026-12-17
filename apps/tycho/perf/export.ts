@@ -1483,6 +1483,7 @@ async function stops(ctx: Ctx): Promise<void> {
   const stopButton = task ? await page.$(`#tasks [data-task-stop="${task.id}"]`) : null;
   await page.keyboard.press('Escape');
   check('its saving row (Export 10): no Stop', /^Saving "[^"]+\.parquet" · copying .+ to the file you picked$/.test(saving?.reply ?? '') && !!task && !stopButton, `"${saving?.reply}"; ${task ? `task ${task.reads}` : 'no task'}${stopButton ? ', a Stop' : ''}`);
+  check('its saving task line names the file bare, as a task does', /^Saving [^"]+\.parquet · copying .+ to the file you picked$/.test(task?.reads ?? ''), `"${task?.reads}"`);
   await page.click(`#views li[data-view="${second}"] [data-view-menu]`);
   await page.locator('[data-row-menu] [role=menuitem]', { hasText: /^Close/ }).first().click();
   // wait: to convert (the row menu's export ask, or the view closed)
