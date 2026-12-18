@@ -548,6 +548,20 @@ context url="http://localhost:4173/" *args: data-deps
 policy *args:
     node {{app_dir}}/perf/policy.ts {{args}}
 
+# Trust through the page, judged, in Chromium, Firefox, and WebKit, on the
+# release build it serves itself (`just tycho build` first) through a gate of
+# its own, with a second and a third origin that record what reaches them:
+# the policy as served against worker/src/policy.ts, the Connections section's
+# words against the crate's and its counts against what Playwright heard, its
+# doors, refusals merged and capped, every way out from the page and DuckDB's
+# worker, the engine without its lockdown, what is stored against the
+# section's list, the remote state, the switch from elsewhere, the network
+# cut after the load and during it. Profiles on disk listed at the end and
+# left. --only headers,tour,refused,channels,control,stored,remote,switch,
+# offline,load; --browsers; --port. Header of perf/trust.ts.
+trust *args:
+    node {{app_dir}}/perf/trust.ts {{args}}
+
 # Export and the view as SQL through the page, in Chromium, Firefox, and
 # WebKit, each saved file read on native DuckDB against the view's copied
 # SQL: Share's items and panel, the command and a paste, each shape of view,

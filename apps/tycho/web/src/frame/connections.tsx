@@ -27,6 +27,7 @@
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { readStoredAgain } from '../trust.ts';
 import { exportCalls, getConnectionsAsks, subscribeConnections, takeConnectionsAsk } from './core.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState, TrustRow, TrustView } from './state.ts';
@@ -135,6 +136,11 @@ export function Connections({ trust, shown }: { trust: TrustView; shown: boolean
   const [rule, setRule] = useState(false);
   const section = useRef<HTMLElement>(null);
   const asks = useSyncExternalStore(subscribeConnections, getConnectionsAsks, () => 0);
+  // Shown, or its door pressed: the storage read again, which another tab
+  // may have changed (its export, or its Remove of this tab's copy).
+  useEffect(() => {
+    if (shown) readStoredAgain();
+  }, [asks, shown]);
   useEffect(() => {
     if (!shown || !takeConnectionsAsk()) return;
     // After the tab (or the phone's sheet) has laid out; never canceled,

@@ -251,6 +251,10 @@ export function startCounting(to: (json: string) => void): void {
   }
   onExportsChanged(() => void readKept());
   void readKept();
+  // Back to this tab: another may have changed the storage meanwhile.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void readKept();
+  });
   // The tab's note follows the file from a URL, which the frame says.
   let note = noted();
   subscribe(() => {
@@ -261,6 +265,6 @@ export function startCounting(to: (json: string) => void): void {
   changed();
 }
 
-/** The section shown, or anything else that may have changed the storage
- *  from another tab: read again. */
+/** The section shown or its door pressed (`connections.tsx`): read again,
+ *  since another tab may have changed the storage. */
 export const readStoredAgain = (): void => void readKept();

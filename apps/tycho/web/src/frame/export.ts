@@ -74,7 +74,14 @@ export async function exportRoom(): Promise<Room | null> {
     await directory();
     const { quota = 0, usage = 0 } = await navigator.storage.estimate();
     let kept = 0;
-    for (const file of held.values()) if (file.kept) kept += (await file.handle.getFile()).size;
+    // A copy another tab's Connections section removed is gone, not the
+    // storage: it counts nothing.
+    for (const file of held.values())
+      if (file.kept)
+        kept += await file.handle.getFile().then(
+          (stored) => stored.size,
+          () => 0,
+        );
     return { free: Math.max(0, quota - usage), kept };
   } catch {
     return null;

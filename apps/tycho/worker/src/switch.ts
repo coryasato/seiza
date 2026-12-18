@@ -2,9 +2,12 @@
  * The switch between the page's two states (`docs/DECISIONS.md`, "Scope",
  * 2026-12-10, "A file from a URL opens on the one page…"): strict, the
  * default, and remote, the visitor's choice, where a file from a URL opens.
- * One bit, kept in a cookie only the server sets and reads; the page can't
- * read it, so the server serves the page marked with its state
- * (`data-remote` on the root). The Worker (`index.ts`) and the dev and
+ * One bit, kept in a cookie the server sets and reads; the page can't read
+ * it (`HttpOnly`), so the server serves the page marked with its state
+ * (`data-remote` on the root). The page's own script could still make a
+ * cookie of that name, or post the form unpressed: what bounds that is
+ * the connection policy's `script-src` (`policy.ts`; `docs/DECISIONS.md`,
+ * "Scope", 2026-12-16). The Worker (`index.ts`) and the dev and
  * preview servers (`web/vite.config.ts`) share this module, so both answer
  * alike; it knows no runtime of its own.
  */
