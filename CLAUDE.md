@@ -33,6 +33,7 @@ A folder's own `CLAUDE.md` loads when a file in that folder is read ("Repo layou
 | `.claude/rules/perf-harness.md` | `shared-web/perf/`'s helpers, headless Chromium's DPR traps, and the traps every app's scripts meet (WebKit's clicks, the placeholder's fade, the panel, an A/B's worktree) | any `perf/`, Kirkwood's and the engine's `checks/` |
 | `.claude/rules/cloudflare.md` | The gotchas every Worker meets | a `worker/`, a `wrangler.toml` |
 | `.claude/rules/apex-site.md` | seiza.io's pages, its shell, its theme and fonts | `site/`, the observatory's `web/` and `worker/`, Tycho's `web/`, `shared-web/` |
+| `.claude/rules/duckdb-gate.md` | The DuckDB engine's bare host and its browser checks: what they publish, their rules and gotchas | the engine's `host/` and `checks/` |
 | `.claude/rules/comparison-protocol.md` | How the observatory compares a component with a DOM equivalent | `apps/observatory/`, a component's `fixtures/` |
 | `.claude/rules/tycho/` | Tycho's features, one rule each (its crate, page, and checks), listed in `apps/tycho/CLAUDE.md` | each feature's module, component, and check |
 

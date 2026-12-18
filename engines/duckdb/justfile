@@ -52,8 +52,9 @@ test:
 # it loads, a retry after each, a lockdown of the host's own directory, a
 # start under a policy that requires Trusted Types, with its control, and
 # the plugins' slot (their order, a held `inPlace`, each way one fails).
-# About 2 minutes for the three. --only chromium,firefox,webkit; --case
-# <name>[,<name>] (the script's header). Run `just duckdb build` first.
+# How long it takes: the engine's CLAUDE.md, "Tests". --only
+# chromium,firefox,webkit; --case <name>[,<name>] (the script's header).
+# Run `just duckdb build` first.
 browsers *args:
     node {{engine_dir}}/checks/engine.ts {{args}}
 

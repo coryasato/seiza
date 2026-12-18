@@ -1,6 +1,12 @@
-# The engine's bare host (`host/`) and its checks (`checks/`)
+---
+paths:
+  - "engines/duckdb/host/**"
+  - "engines/duckdb/checks/**"
+---
 
-Where the engine is checked by itself, in a browser. Claude Code loads this file when a file under `host/` is read. The engine's rules are in `engines/duckdb/CLAUDE.md`, the repo's in the root `CLAUDE.md`; both apply here. Paths are relative to `engines/duckdb/`.
+# The DuckDB engine's bare host (`host/`) and its checks (`checks/`)
+
+Where the engine is checked by itself, in a browser. This rule loads when a file under either folder is read: the two are one gate, and a change to one is read against the other. The engine's rules are in `engines/duckdb/CLAUDE.md`, the repo's in the root `CLAUDE.md`; both apply here. Paths are relative to `engines/duckdb/`.
 
 ## Architecture
 

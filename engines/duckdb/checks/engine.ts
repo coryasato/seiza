@@ -255,6 +255,16 @@ async function waitEvent(page: Page, name: string, before = 0): Promise<void> {
   }
 }
 
+/** Awaits a wait of Playwright's; fails saying what never happened, with
+ *  Playwright's own words after it. */
+async function waitUntil(what: string, waiting: Promise<unknown>): Promise<void> {
+  try {
+    await waiting;
+  } catch (error) {
+    throw new Error(`${what} never happened (${said(error)})`);
+  }
+}
+
 /** A query through `Engine::query`: its answer, or its refusal's name. */
 const ask = (page: Page, sql: string, background = false): Promise<Answered | Refused> =>
   page.evaluate(
@@ -291,16 +301,28 @@ const heard = (log: LogEntry[]) => log.map((entry) => `${entry.kind}:${entry.nam
 
 const count = (log: LogEntry[], kind: string, name: string) => log.filter((entry) => entry.kind === kind && entry.name === name).length;
 
-/** The run's console and page errors, and how many of the first are the
- *  case's doing: those before its retry (`retry` sets it) may match the
- *  case's `expected`. Any other fails it. */
+/** The case's console and page errors, and the spans of them that are the
+ *  case's doing: from where it breaks the engine on purpose to its retry.
+ *  One is open from the case's start; `retry` closes it, and a case that
+ *  breaks the engine again after a retry opens another (`breaksAgain`), so
+ *  an error between a retry and the next break is never excused. An error
+ *  in a span may match the case's `expected`; any other fails it. */
 const pageErrors: string[] = [];
-let expectedErrorsEnd = 0;
+const excused: [from: number, to: number][] = [];
+let excusedFrom: number | null = 0;
+
+/** Errors from here to the next retry are the case's doing. */
+function breaksAgain(): void {
+  excusedFrom = pageErrors.length;
+}
+
+const isExcused = (at: number) => (excusedFrom !== null && at >= excusedFrom) || excused.some(([from, to]) => at >= from && at < to);
 
 /** `seiza_duckdb::retry`, then `Ready` again: a new `Loading` event and the
  *  status ready. Console errors are expected only until here. */
 async function retry(page: Page): Promise<Outcome> {
-  expectedErrorsEnd = pageErrors.length;
+  if (excusedFrom !== null) excused.push([excusedFrom, pageErrors.length]);
+  excusedFrom = null;
   const before = { loading: count(await hostLog(page), 'event', 'Loading'), ready: count(await hostLog(page), 'event', 'Ready'), at: await now(page) };
   await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.retry());
   await waitEvent(page, 'Ready', before.ready);
@@ -345,7 +367,7 @@ async function throwInWorker(page: Page): Promise<void> {
       throw new Error('test: the worker stopped');
     });
   });
-  await page.waitForFunction(() => ((globalThis as HostGlobal).__checkWorkerErrors ?? 0) > 0, null, { timeout: TIMEOUT });
+  await waitUntil('the page hearing the worker\'s error', page.waitForFunction(() => ((globalThis as HostGlobal).__checkWorkerErrors ?? 0) > 0, null, { timeout: TIMEOUT }));
 }
 
 // --- The cases ------------------------------------------------------------
@@ -450,7 +472,11 @@ async function startCase(page: Page): Promise<Outcome[]> {
   outcomes.push({ what: `a long query stops within ${CANCEL_BUDGET_MS} ms of its cancel`, ok: canceled.name === 'Cancelled' && canceled.ms <= CANCEL_BUDGET_MS, detail: `${canceled.name} in ${canceled.ms.toFixed(1)} ms` });
   outcomes.push(await fortyTwo(page, 'a query after the cancel answers'));
 
-  // An answer dropped unanswered cancels its query; a kept one runs.
+  // An answer dropped unanswered cancels its query; a kept one runs. Each
+  // held query is read among the calls made after its `hold` alone: the
+  // cancel above sent the same SQL, and its entry would pass for one never
+  // sent.
+  let sentBefore = (await bridgeCalls(page)).length;
   await page.evaluate(async (sql) => {
     const host = (globalThis as HostGlobal).__duckdbHost!;
     const handle = host.hold(sql, false);
@@ -458,18 +484,23 @@ async function startCase(page: Page): Promise<Outcome[]> {
     await new Promise((resolve) => setTimeout(resolve, 300));
     host.release(handle);
   }, LONG_SQL);
-  await page.waitForFunction((sql) => (globalThis as HostGlobal).__duckdbHostCalls!.findLast((call) => call.what === sql)?.outcome !== 'pending', LONG_SQL, { timeout: TIMEOUT });
-  let after = await bridgeCalls(page);
-  const dropped = after.findLast((call) => call.what === LONG_SQL)!;
-  const itsCancel = after.find((call) => call.call === 'cancel' && call.id === dropped.id && call.at >= dropped.at);
+  const settled = ({ sql, from }: { sql: string; from: number }) => {
+    const sent = (globalThis as HostGlobal).__duckdbHostCalls!.slice(from).find((call) => call.call === 'query' && call.what === sql);
+    return sent !== undefined && sent.outcome !== 'pending';
+  };
+  await waitUntil('the dropped answer\'s query sent and settled', page.waitForFunction(settled, { sql: LONG_SQL, from: sentBefore }, { timeout: TIMEOUT }));
+  let after = (await bridgeCalls(page)).slice(sentBefore);
+  const dropped = after.find((call) => call.call === 'query' && call.what === LONG_SQL)!;
+  const itsCancel = after.find((call) => call.call === 'cancel' && call.id === dropped.id);
   outcomes.push({ what: 'an answer dropped unanswered cancels its query', ok: dropped.outcome === 'AbortError' && !!itsCancel, detail: `query ${dropped.id}: ${dropped.outcome}; ${itsCancel ? 'its cancel sent' : 'no cancel sent'}` });
+  sentBefore += after.length;
   await page.evaluate(() => {
     const host = (globalThis as HostGlobal).__duckdbHost!;
     host.release(host.hold('SELECT 8 AS kept', true));
   });
-  await page.waitForFunction(() => (globalThis as HostGlobal).__duckdbHostCalls!.findLast((call) => call.what === 'SELECT 8 AS kept')?.outcome !== 'pending', null, { timeout: TIMEOUT });
-  after = await bridgeCalls(page);
-  const kept = after.findLast((call) => call.what === 'SELECT 8 AS kept')!;
+  await waitUntil('the kept answer\'s query sent and settled', page.waitForFunction(settled, { sql: 'SELECT 8 AS kept', from: sentBefore }, { timeout: TIMEOUT }));
+  after = (await bridgeCalls(page)).slice(sentBefore);
+  const kept = after.find((call) => call.call === 'query' && call.what === 'SELECT 8 AS kept')!;
   const keptCancel = after.some((call) => call.call === 'cancel' && call.id === kept.id);
   outcomes.push({ what: 'a kept answer dropped runs its query', ok: kept.outcome === 'ok' && !keptCancel, detail: `query ${kept.id}: ${kept.outcome}; ${keptCancel ? 'a cancel sent' : 'no cancel sent'}` });
   outcomes.push(await fortyTwo(page, 'a query after both answers'));
@@ -660,8 +691,9 @@ async function askedCase(page: Page): Promise<Outcome[]> {
   outcomes.push(await fortyTwo(page));
   outcomes.push(await stillUp(page));
   // Asked once more on the new engine: its own stop, and its own retry.
+  breaksAgain();
   await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.stop());
-  await page.waitForFunction(() => ((globalThis as HostGlobal).__duckdbHostLog ?? []).filter((entry) => entry.kind === 'status' && entry.name === 'stopped').length === 2, null, { timeout: TIMEOUT });
+  await waitUntil('the second stop reported', page.waitForFunction(() => ((globalThis as HostGlobal).__duckdbHostLog ?? []).filter((entry) => entry.kind === 'status' && entry.name === 'stopped').length === 2, null, { timeout: TIMEOUT }));
   outcomes.push(await retry(page));
   outcomes.push(await fortyTwo(page, 'stopped again and retried, it answers'));
   return outcomes;
@@ -669,7 +701,7 @@ async function askedCase(page: Page): Promise<Outcome[]> {
 
 async function loadingCase(page: Page): Promise<Outcome[]> {
   const outcomes: Outcome[] = [];
-  await page.waitForFunction((name) => performance.getEntriesByName(name, 'mark').length > 0, ENGINE_START_MARK, { timeout: TIMEOUT });
+  await waitUntil('the engine starting', page.waitForFunction((name) => performance.getEntriesByName(name, 'mark').length > 0, ENGINE_START_MARK, { timeout: TIMEOUT }));
   const before = await page.evaluate(() => {
     const g = globalThis as HostGlobal;
     const shown = g.__duckdbHostStatus?.name;
@@ -784,7 +816,7 @@ async function pluginsCase(page: Page): Promise<Outcome[]> {
 
 async function holdCase(page: Page): Promise<Outcome[]> {
   const outcomes: Outcome[] = [];
-  await page.waitForFunction(() => ((globalThis as HostGlobal).__duckdbHostPlugins ?? []).includes('inPlace:a'), null, { timeout: TIMEOUT });
+  await waitUntil('the first plugin asked whether it is in place', page.waitForFunction(() => ((globalThis as HostGlobal).__duckdbHostPlugins ?? []).includes('inPlace:a'), null, { timeout: TIMEOUT }));
   // wait: fixed, the engine may not turn ready in this span
   await page.waitForTimeout(1_000);
   const held = { status: (await status(page))?.name, log: heard(await hostLog(page)).join(', '), did: ((await pluginLog(page)) ?? []).join(', ') };
@@ -927,7 +959,8 @@ for (const { name, type } of browsers) {
   try {
     for (const { name: part, query, run, before, expected } of cases) {
       pageErrors.length = 0;
-      expectedErrorsEnd = Number.POSITIVE_INFINITY;
+      excused.length = 0;
+      excusedFrom = 0;
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       try {
         const page = await context.newPage();
@@ -938,10 +971,10 @@ for (const { name, type } of browsers) {
         await context.addInitScript(countWorkerErrors);
         await before?.(context);
         await page.goto(`${origin}/${query}`);
-        await page.waitForFunction(() => !!(globalThis as HostGlobal).__duckdbHost, null, { timeout: TIMEOUT });
+        await waitUntil('the host publishing its calls', page.waitForFunction(() => !!(globalThis as HostGlobal).__duckdbHost, null, { timeout: TIMEOUT }));
         for (const outcome of await run(page)) print(name, part, outcome);
-        // Before its retry a case broke the engine on purpose; after it, nothing may err.
-        const unexpected = pageErrors.filter((error, at) => !(expected && at < expectedErrorsEnd && expected.test(error)));
+        // Between a break on purpose and its retry an error may be expected; anywhere else, nothing may err.
+        const unexpected = pageErrors.filter((error, at) => !(expected && isExcused(at) && expected.test(error)));
         for (const error of unexpected) print(name, part, { what: 'no console error', ok: false, detail: error.split('\n')[0]! });
       } catch (error) {
         print(name, part, { what: 'the case finished', ok: false, detail: said(error) });
