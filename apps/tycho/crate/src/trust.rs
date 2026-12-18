@@ -37,9 +37,11 @@ pub struct Counts {
     pub loaded: bool,
     /// DuckDB's wasm, its bytes so far in the load under way.
     pub duckdb: f64,
-    /// The browser is WebKit, which reports no connection refused in a
-    /// worker.
+    /// The browser is WebKit, some of whose versions report no connection
+    /// refused in a worker.
     pub webkit: bool,
+    /// DuckDB's worker has reported a refusal this visit.
+    pub worker_refused: bool,
     /// The page's connection policy, as Tycho's build writes it for the
     /// page's state; none until React's chunk hands it in.
     pub rule: Option<String>,
@@ -147,10 +149,12 @@ pub const FOOT: &str = "Your file stays in this tab, and no longer needs the net
 pub const FOOT_REMOTE: &str = "A file from this device stays in this tab, and no longer needs the \
      network";
 
-/// Where the browser is WebKit: the refusals it doesn't report.
+/// Where the browser is WebKit, until DuckDB's worker reports a refusal:
+/// some of its versions report none, and a version that does proves it
+/// with the first.
 pub const WEBKIT: &str = "This browser (Safari's engine, as every browser on iPhone and iPad) \
-     doesn't report a connection refused inside DuckDB's worker, so none of those is counted \
-     here. It is refused all the same.";
+     may not report a connection refused inside DuckDB's worker, so those may not be counted \
+     here. Each is refused all the same.";
 
 /// What a file from the device gives up on the page in its remote state
 /// (Trust 7).
@@ -442,7 +446,7 @@ pub fn written(counts: &Counts, cx: Context, news: Option<News>) -> TrustView {
         offline: offline.then_some(OFFLINE),
         foot: offline.then_some(if cx.remote { FOOT_REMOTE } else { FOOT }),
         remote_note: cx.remote.then(|| remote_note(host)),
-        webkit: counts.webkit.then_some(WEBKIT),
+        webkit: (counts.webkit && !counts.worker_refused).then_some(WEBKIT),
         rule_title: RULE_TITLE,
         rule: counts.rule.as_deref().map(rule_lines).unwrap_or_default(),
         rule_where: RULE_WHERE,

@@ -41,6 +41,7 @@ fn visit() -> Counts {
         loaded: true,
         duckdb: 0.0,
         webkit: false,
+        worker_refused: false,
         rule: Some("default-src 'none'; connect-src 'self'; frame-ancestors 'none'".into()),
     }
 }
@@ -392,6 +393,9 @@ fn webkit_says_what_it_cant_count() {
     let mut counts = visit();
     counts.webkit = true;
     assert_eq!(written(&counts, strict(), None).webkit, Some(WEBKIT));
+    // A refusal from DuckDB's worker proves this one reports them.
+    counts.worker_refused = true;
+    assert_eq!(written(&counts, strict(), None).webkit, None);
 }
 
 #[test]

@@ -38,7 +38,7 @@
 //   shown in Firefox and WebKit; a flood of refusals merged by site and
 //   capped at five sites; a long address cut to its host and drawn as
 //   text, never a link; the worker's refusals shown in Chromium and Firefox,
-//   Safari's line in WebKit; the counts carried across a restart of
+//   and in WebKit either shown or Safari's line said, never both; the counts carried across a restart of
 //   DuckDB, the new worker's refusals heard; the live region's "Blocked";
 //   at most one update a frame through the flood.
 // - `channels`: every way out tried from the page and from DuckDB's worker,
@@ -890,6 +890,10 @@ async function refused(browser: string): Promise<void> {
       }
     });
     let before = '';
+    // Whether this browser reports a refusal in DuckDB's worker: Chromium
+    // and Firefox do, WebKit by its version (27.2 does, the Safari Tycho
+    // was built against didn't).
+    let workerReports = browser !== 'webkit';
     await step(run, 'a long address cut to its host, inert', async () => {
       await page.evaluate((to) => void fetch(to, { mode: 'no-cors' }).catch(() => {}), `http://long.example/${'a'.repeat(5000)}?secret=1#fragment`);
       const t = await until('the long one a row', () => trust(page), (x) => x?.blocked.rows.some((r) => r.host === 'long.example') ?? false, STEP);
@@ -902,11 +906,11 @@ async function refused(browser: string): Promise<void> {
       const tried = await workerFetch(page, 'https://worker.example/w');
       check(browser, "a fetch tried in DuckDB's worker", tried > 0, `${tried} workers`);
       if (browser === 'webkit') {
-        // wait: fixed, WebKit reports none: a span with nothing arriving
-        await page.waitForTimeout(1500);
-        const t = (await trust(page))!;
-        check(browser, "WebKit: not shown, Safari's line said", !hasHost(t, 'worker.example') && t.webkit === WORDS.webkit);
-        name(browser, "a refusal in DuckDB's worker", "not shown: WebKit reports none; the section's line says so");
+        // A WebKit that reports none: 1.5 s with nothing arriving.
+        const t = await until("the worker's refusal shown", () => trust(page), (x) => x !== null && hasHost(x, 'worker.example'), 1500).catch(() => trust(page));
+        workerReports = hasHost(t!, 'worker.example');
+        check(browser, "WebKit: the line said until the worker's refusal is heard", t!.webkit === (workerReports ? null : WORDS.webkit), `${workerReports ? 'shown' : 'not shown'}; line ${t!.webkit === null ? 'withdrawn' : 'said'}`);
+        name(browser, "a refusal in DuckDB's worker", workerReports ? "shown: this WebKit reports it; the line withdrawn" : "not shown: this WebKit reports none; the section's line says so");
       } else {
         const t = await until("the worker's refusal shown", () => trust(page), (x) => x !== null && hasHost(x, 'worker.example'), STEP).catch(() => trust(page));
         check(browser, "the worker's refusal shown", hasHost(t!, 'worker.example'));
@@ -921,7 +925,7 @@ async function refused(browser: string): Promise<void> {
       const t = (await trust(page))!;
       check(browser, 'the counts carried on', t.blocked.value === before, `${before} → ${t.blocked.value}`);
       await workerFetch(page, 'https://second.example/w');
-      if (browser === 'webkit') return name(browser, "the new worker's refusals", 'not shown in WebKit');
+      if (!workerReports) return name(browser, "the new worker's refusals", 'not shown in this WebKit');
       const after = await until("the new worker's refusal shown", () => trust(page), (x) => x !== null && hasHost(x, 'second.example'), STEP).catch(() => trust(page));
       check(browser, "the new worker's listener in place", hasHost(after!, 'second.example'));
     });
@@ -939,7 +943,7 @@ async function refused(browser: string): Promise<void> {
       // The worker's two, where the browser reports them.
       // Less the refusal before the entry module, where the browser keeps
       // no report of it (the check's own listener heard it).
-      const expected = mine + (browser === 'webkit' ? 0 : 2) - (browser === 'chromium' ? 0 : 1);
+      const expected = mine + (workerReports ? 2 : 0) - (browser === 'chromium' ? 0 : 1);
       const total = t!.blocked.value;
       check(browser, 'five sites shown, the rest said', t!.blocked.rows.length <= 10 && new Set(t!.blocked.rows.map((r) => r.host)).size === 5 && /^and \d+ more sites?, /.test(t!.blocked.more ?? ''), `${t!.blocked.rows.map((r) => `${r.host} ${r.kind} ${r.count}`).join(', ')}; ${t!.blocked.more}`);
       const flood = t!.blocked.rows.find((row) => row.host === SECOND_HOST && row.kind === 'connect');
@@ -1455,6 +1459,9 @@ async function switchTrials(browser: string): Promise<void> {
     await step(run, "the page's own script", async () => {
       await page.goto(`${APP}/`);
       await page.evaluate((cookie) => (document.cookie = `${cookie}=on; Path=/`), LOCAL_COOKIE);
+      // Chromium hands a script's cookie to its network store a moment
+      // later: a navigation sent at once can leave without it.
+      await until('the cookie in the store', () => run.context.cookies(APP), (all) => all.some((c) => c.name === LOCAL_COOKIE && c.value === 'on'), STEP);
       const set = await state();
       check(browser, 'a cookie set by script turns it on, as decided (script-src bounds it)', set === 'on', set);
       name(browser, "the switch, by the page's own script setting the cookie", `${set}: left as decided; only the page's own scripts run (script-src)`);

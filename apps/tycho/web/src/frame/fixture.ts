@@ -578,7 +578,7 @@ export const frame = {
     "offline": "Files from your device no longer need the network.",
     "foot": "A file from this device stays in this tab, and no longer needs the network",
     "remoteNote": "A file from this device, opened here, is still read by Tycho's engine alone, but your browser no longer holds this page to tycho.seiza.io.",
-    "webkit": "This browser (Safari's engine, as every browser on iPhone and iPad) doesn't report a connection refused inside DuckDB's worker, so none of those is counted here. It is refused all the same.",
+    "webkit": "This browser (Safari's engine, as every browser on iPhone and iPad) may not report a connection refused inside DuckDB's worker, so those may not be counted here. Each is refused all the same.",
     "ruleTitle": "The rule, as Tycho's build writes it",
     "rule": [
       "default-src 'none';",
@@ -769,6 +769,7 @@ export const counts = {
   "loaded": true,
   "duckdb": 12000000.0,
   "webkit": true,
+  "workerRefused": false,
   "rule": "default-src 'none'; connect-src 'self'"
 } satisfies PageCounts;
 

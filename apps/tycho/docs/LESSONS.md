@@ -1884,3 +1884,11 @@ Results: no results note (Tycho records no measurements); the evidence is F1 to 
 - **A refusal recorded before it's logged can't fail a "nothing asked" check.** The gate refused a request while cut before logging it, so counting its log after the cut held whatever the page asked; the review found it, and a control (a fetch right after the cut) now fails it.
 
 Results: no results note (Tycho records no measurements); the evidence is G1 to G3's lines in `docs/milestones.md`; the checks by hand moved to "Ship the rebuild" (`docs/DECISIONS.md`, "Scope", 2026-12-17).
+
+## The dependency upgrade's runs (2026-12-18)
+
+- **A browser bump can make a sentence of the page false.** Playwright 1.66's WebKit (27.2) reports a connection refused inside DuckDB's worker, which the WebKit the Connections section was written against didn't, so the section drew the refusal beside a line saying it couldn't be counted. A line about what a browser can't do is decided from what it did this visit, never from its name: the line now says "may not" and goes once the worker reports one (`docs/DECISIONS.md`, "Scope", 2026-12-18). `just tycho policy`'s `refused` table showed it first.
+- **Chromium 161 hands a script's cookie to its network store a moment later.** A navigation sent right after `document.cookie` was set left without the cookie, every time, and the switch's check read "strict"; a trace that only read `context.cookies()` between the two passed, which was the clue. The check now waits until the store holds the cookie.
+- **Nothing else moved.** Under the policy enforced, the bench's tour heard no refusal in any browser: neither gpui-kit 1.0 nor Base UI 1.9 needs a source beyond the hash already moved. Smoke, `view`, and `table` passed in three browsers on the release build, with the window opening a task later and Shift dropped from a symbol's keystroke.
+
+Results: no results note (Tycho records no measurements); `just tycho check` (the wasm 2982.0 KiB brotli against a 3350 KiB limit), `trust` (596 of 596), `policy`, `smoke`, `view`, and `table` all passed.

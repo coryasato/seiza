@@ -79,18 +79,6 @@ None open. M35, Trust: the connection policy, offline, and the panel, closed 202
 
 ---
 
-## The dependency upgrade's runs
-
-Before the next milestone opens. gpui-kit 1.0.0 is in, and so are the rest of the bumps; the list, and why three are held, is in the root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-17. Tycho times nothing (root `CLAUDE.md`), so its runs are checks, not measurements.
-
-- [x] **Wait for the tall table's runs first.** Tycho builds the table with every feature on, and what the new GPUI changed in its cells (an end cut that trims the punctuation before its "…", glyphs at their shaping offsets) is read there, against the commit before, before Tycho's checks meet it. Done 2026-12-18: the table's screens and fixtures are unchanged (none has a cut after a space or punctuation, or a script that shapes with offsets), its base 13% smaller, and its frame work level or lower ([its results](../../components/tall-table/perf/results/2026-12-18-gpui-kit-1.0.0.md)).
-- [ ] `just tycho check` on the final tree (lint, release build, advisories, home paths, the wasm's size).
-- [ ] `just tycho trust` (about 8 minutes) and `just tycho policy`: the bench after a bump of gpui-kit or Base UI (`.claude/rules/tycho/trust.md`). Base UI 1.9.0's hidden input already moved one hash (`worker/src/policy.ts`); GPUI's four safe-area probe hashes are dropped, since 0.3.0 styles them through CSSOM, and `trust`'s console confirms nothing refuses them.
-- [ ] `just tycho smoke`, `view`, and `table`: the canvas's slot, its keys, and the table dragged, resized, and pinned under `gpui_platform_web` (Shift is now dropped from a symbol's keystroke, and the window opens a task later).
-- [ ] What surprised, in `docs/LESSONS.md`; nothing else is recorded.
-
----
-
 ## Roadmap
 
 Each item becomes a milestone when it's opened. Each links to its section of [the research](../../docs/research/tycho-workbench.md), which holds the reasoning and what's marked decided, proposed, or open; a proposed part is checked and reviewed when its item is opened, before it's built.
@@ -136,6 +124,7 @@ Built locally; production stays as deployed until its last item. The order is de
 12. **The whole context as a file.** The copied context lists 200 columns at most, a cap set by what an assistant's paste box takes (`docs/DECISIONS.md`, "Scope", 2026-12-15), and its confirmation says how many it listed. Asked by the owner at that decision: a way to take every column. Proposed: one thing, a saved file, offered where a file passes the cap ("200 of 1,000 columns. Save the whole context as a file"), since an assistant takes a long text as an attachment (one in the clipboard trial took about 8,000 pasted characters only as one); against a second, uncapped clipboard copy, which is two copies for one job. Open: whether the file also carries the sample rows, and its name.
 13. **A tool surface in the browser,** when a browser ships one by default and an agent in use calls it (`docs/DECISIONS.md`, "Scope", 2026-12-15; the research, `tycho-instructions.md`, "A tool surface in the browser, and a model on the device: where each stands"). The capability schema is shaped for it: each verb's object is a tool's input schema, and a tool's call goes through `App.command`, the one path.
 14. **The page opened with no network: a service worker.** Today the page needs the network to open (a reload or a visit offline fails at the navigation), and says so in `README.md`; once loaded, a file from the device needs none (decided out of the first release at Trust, `docs/DECISIONS.md`, "Scope", 2026-12-16). Priced at Trust ([the notes](../../docs/research/tycho-trust.md), "Offline", 7): it would hold the 13 files of a load, 9.3 MiB as brotli (DuckDB's wasm 4.9, the app's 3.3) and 49 MiB decoded, the sample another 1.7; every answer it serves must carry the isolation headers and the connection policy, so the policy has a second place to be right; a fix to the policy reaches a returning visitor a visit late unless the update is forced; it registers after the first frame (rule 2), scoped to Tycho's own origin; and it is storage on the device the Connections section must then list, with its way out. A restart of DuckDB with no network (the Parquet extension, `no-cache`) is its question too.
+15. **The policy tested at DuckDB's start, proposed:** DuckDB's worker tries one connection the policy must refuse as it starts, so the section knows before any refusal is heard whether this browser reports one from the worker (WebKit's line said or not, with the confidence of a test), and a connection *not* refused says the policy isn't holding, an alarm in the section, not a footnote. Suggested at the dependency upgrade's runs (`docs/DECISIONS.md`, "Scope", 2026-12-18), where the line is decided from a refusal heard. Open: an address refused in both states (`http://`, since the remote state allows `https:`; `.invalid`, so no lookup answers); the console error each browser logs for it, which every check fails on today and a visitor opening the tools would read on a page whose point is trust; the section and the live region leaving it out of the counts; and its place in the engine's start, before or after the lockdown (`lockdown.ts` hears what is sent before the lock).
 
 ---
 

@@ -53,9 +53,12 @@ export interface PageCounts {
   loaded: boolean;
   /** DuckDB's wasm, its bytes so far in the load under way. */
   duckdb: number;
-  /** The browser is WebKit (Safari, and every browser on iOS), which
-   *  reports no connection refused in a worker. */
+  /** The browser is WebKit (Safari, and every browser on iOS), some of
+   *  whose versions report no connection refused in a worker. */
   webkit: boolean;
+  /** DuckDB's worker has reported a refusal this visit, a worker started
+   *  again's too. */
+  workerRefused: boolean;
   /** The page's connection policy as Tycho's build writes it, for its
    *  state; null until React's chunk hands it in. */
   rule: string | null;
@@ -67,6 +70,7 @@ let kept: Kept[] | null = null;
 let reactIn = false;
 let facesSettled = false;
 let duckdb = 0;
+let workerRefused = false;
 let rule: string | null = null;
 let send: ((json: string) => void) | null = null;
 let scheduled = false;
@@ -164,6 +168,7 @@ function flush(): void {
     loaded: reactIn && facesSettled,
     duckdb,
     webkit: isWebKit(),
+    workerRefused,
     rule,
   };
   send?.(JSON.stringify(counts));
@@ -197,7 +202,13 @@ if (typeof document !== 'undefined') listen();
  *  and refusals, a worker started again's too. */
 export function reportWorker(report: { kind: 'fetched'; url: string; size: number } | { kind: 'refused'; url: string; directive: string }): void {
   if (report.kind === 'fetched') fetchedOne(report.url, report.size, true);
-  else refused(report.url, report.directive);
+  else {
+    // A refused connection alone proves the line wrong: a browser may
+    // report the worker's other refusals (`blob:`, `eval`) and not those.
+    // `refused` then hands the flag in with the count it changes.
+    if (hostOf(report.url) !== null) workerRefused = true;
+    refused(report.url, report.directive);
+  }
 }
 
 /** DuckDB's wasm, its bytes so far (the engine's `loading`): 0 as a load
