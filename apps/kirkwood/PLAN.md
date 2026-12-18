@@ -54,7 +54,7 @@ None. The next one is specced from the open questions below, when the owner pick
 
 ## The dependency upgrade's runs
 
-gpui-kit 1.0.0 is in, and the rest of the bumps come in a session of their own; the list is in [the tall table's `PLAN.md`](../../components/tall-table/PLAN.md), "The dependency upgrade's runs". These checks wait only on those bumps. A showcase records no numbers.
+gpui-kit 1.0.0 is in, and so are the rest of the bumps; the list is in the root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-17. These checks may run any time. A showcase records no numbers.
 
 - [ ] `just kirkwood test` and `just kirkwood lint` on the final tree.
 - [ ] `just kirkwood build && just kirkwood see` (about 30 minutes), with `checks/out/belt.jpg` looked at: a gpui-kit bump can break GPUI's transparent canvas and its grayscale text (`CLAUDE.md`, "When something outside a folder changes it"). Then the title and the axes' numbers in a real browser.

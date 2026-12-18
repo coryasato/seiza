@@ -976,10 +976,7 @@ fn a_copy_ending_on_the_caches_page_frees_its_own_read(cx: &mut TestAppContext) 
     );
     assert_eq!(Sheet::text_of(&events), tsv(0..=499, 0..=3, grid));
     let log = sheet.take_log();
-    assert!(
-        log.contains(&"cancel 4".to_string()),
-        "its own read: {log:?}"
-    );
+    assert!(log.iter().any(|l| l == "cancel 4"), "its own read: {log:?}");
     sheet.answer_all();
     // Every place back: no read of the copy's holds one.
     assert_eq!(sheet.places_held(), (0, 0));
@@ -993,10 +990,7 @@ fn a_page_passed_on_the_caches_copy_is_let_go(cx: &mut TestAppContext) {
         500
     );
     let log = sheet.take_log();
-    assert!(
-        log.contains(&"cancel 4".to_string()),
-        "its own read: {log:?}"
-    );
+    assert!(log.iter().any(|l| l == "cancel 4"), "its own read: {log:?}");
     sheet.answer(4);
     assert!(!sheet.landed().contains(&4), "behind the turn");
     while !sheet.open_pages().is_empty() {
@@ -1039,7 +1033,7 @@ fn a_page_the_cache_stops_reading_is_read_by_the_copy(cx: &mut TestAppContext) {
     // The reader leaves: the cache's read of page 3 is cancelled.
     sheet.take_log();
     sheet.update(|table, cx| table.jump_to(900, cx));
-    assert!(sheet.take_log().contains(&"cancel 3".to_string()));
+    assert!(sheet.take_log().iter().any(|l| l == "cancel 3"));
     while !sheet.open_pages().is_empty() {
         sheet.answer_all();
     }
@@ -1099,7 +1093,7 @@ fn a_resting_drag_lets_the_copy_read(cx: &mut TestAppContext) {
         table.drag_resting = true;
     });
     sheet.answer(3);
-    assert!(sheet.take_log().contains(&"load 5".to_string()));
+    assert!(sheet.take_log().iter().any(|l| l == "load 5"));
     // Moving: no read until it rests or ends.
     sheet.update(|table, _| table.drag_resting = false);
     sheet.answer(4);
@@ -1129,7 +1123,7 @@ fn a_cache_read_the_plan_cancels_is_the_copys_at_once(cx: &mut TestAppContext) {
     sheet.answer(5);
     let log = sheet.take_log();
     assert!(
-        log.contains(&"load 4".to_string()),
+        log.iter().any(|l| l == "load 4"),
         "prefetch reads page 4: {log:?}"
     );
     // The copy waits for the cache's read of page 4.
@@ -1515,11 +1509,11 @@ fn a_grown_last_page_is_read_and_its_rows_copied(cx: &mut TestAppContext) {
     sheet.update(|table, cx| table.set_rows(250, cx));
     // The cache reads the grown page again; the copy waits for that read
     // rather than reading the page a second time.
-    assert!(sheet.take_log().contains(&"load 1".to_string()));
+    assert!(sheet.take_log().iter().any(|l| l == "load 1"));
     sheet.select(rows(0, 249));
     sheet.copy();
     let log = sheet.take_log();
-    assert!(!log.contains(&"load 1".to_string()), "{log:?}");
+    assert!(!log.iter().any(|l| l == "load 1"), "{log:?}");
     while !sheet.open_pages().is_empty() {
         sheet.answer_all();
     }
@@ -1544,7 +1538,7 @@ fn a_grown_page_whose_reread_failed_is_read_by_the_copy(cx: &mut TestAppContext)
         read_failure: false,
     };
     sheet.answer_with(1, Some(Err(failure)));
-    assert!(sheet.take_log().contains(&"load 1".to_string()));
+    assert!(sheet.take_log().iter().any(|l| l == "load 1"));
     while !sheet.open_pages().is_empty() {
         sheet.answer_all();
     }

@@ -130,16 +130,9 @@ None. Every candidate waits for a host ("Candidates").
 
 ## The dependency upgrade's runs
 
-gpui-kit 0.10.0 → 1.0.0 is in (2026-12-17, uncommitted until the owner commits it): GPUI is now Zed's own crates (`gpui`, `gpui_platform_web`, `gpui_renderer_wgpu` 0.3.0) in place of gpui-pre 0.3.12, with wgpu 31, arrow 60.2, and the npm minors. Every long run waits until the rest of the bumps are in, so each app measures once. The table's runs go first: Tycho's wait on them, since Tycho builds the table with every feature on; the observatory's and Kirkwood's wait only on the bumps (each its `PLAN.md`).
+gpui-kit 0.10.0 → 1.0.0 is in: GPUI is now Zed's own crates (`gpui`, `gpui_platform_web`, `gpui_renderer_wgpu` 0.3.0) in place of gpui-pre 0.3.12, with wgpu 31, arrow 60.2, and the npm minors. The rest of the bumps are in too (wasm-bindgen 0.2.130, `nightly-2026-12-15`, Playwright 1.66.1, TanStack Virtual 3.15.3), and three are held; both are in the root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-17. Each app now measures once. The table's runs go first: Tycho's wait on them, since Tycho builds the table with every feature on; the observatory's and Kirkwood's may run any time (each its `PLAN.md`).
 
-**First, a session of its own: the remaining bumps,** one commit, quick checks only (each app's `lint`, the native tests, `just tall-table smoke`, `just tycho check`, the observatory's `tanstack-contract` and `tanstack-parity`):
-- wasm-bindgen 0.2.127 → 0.2.130, with js-sys, web-sys, and wasm-bindgen-futures; `wasm-bindgen-cli` reinstalled at the locked version (`.claude/rules/toolchain.md`).
-- The dated nightly in `rust-toolchain.toml`, to a recent one.
-- Playwright 1.63 → 1.66, so every later number is read in its Chromium.
-- TanStack Virtual 3.14 → 3.15, the TanStack contender's own code.
-- Held, and why (each a line in the root `docs/DECISIONS.md`, "Toolchain and build", in that session): apache-arrow stays 17, since DuckDB-Wasm 1.32 requires `^17` and the TanStack contender decodes what the engine sends; DuckDB-Wasm stays 1.32.0, the newest stable (newer tags are dev builds); `@duckdb/node-api` stays 1.4.5, since 2.0 is DuckDB 2.0 and the data scripts stay on the engine's generation. The three move together once a stable DuckDB-Wasm on DuckDB 2 ships.
-
-**Then the table's session** (~30+ min; a long run, root `CLAUDE.md`, "Working agreements"), against `a57aaa5`, the last commit before the upgrade:
+**The table's session** (~30+ min; a long run, root `CLAUDE.md`, "Working agreements"), against `a57aaa5`, the last commit before the upgrade:
 - [ ] `just tall-table test` and `just tall-table lint` on the final tree.
 - [ ] `just tall-table build && just tall-table size --against a57aaa5 --label gpui-kit-1.0.0-size`: the base's change and each feature's cost against it. `size`'s "the base changed" gate fails, as it's meant to on a bump.
 - [ ] `just tall-table smoke --screens a57aaa5`: the cells' pixels against the commit before. Expected to differ, each to be read and accepted or chased: an end cut now trims the spaces and ASCII punctuation before its "…" and cuts at grapheme boundaries (gpui 0.3.0's `truncation_range`, which `truncate_line` calls), and each glyph now sits at cosmic-text's `x_offset` and `y_offset`.

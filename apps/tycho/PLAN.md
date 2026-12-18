@@ -81,7 +81,7 @@ None open. M35, Trust: the connection policy, offline, and the panel, closed 202
 
 ## The dependency upgrade's runs
 
-Before the next milestone opens. gpui-kit 1.0.0 is in, and the rest of the bumps come in a session of their own; the list, and why three are held, is in [the tall table's `PLAN.md`](../../components/tall-table/PLAN.md), "The dependency upgrade's runs". Tycho times nothing (root `CLAUDE.md`), so its runs are checks, not measurements.
+Before the next milestone opens. gpui-kit 1.0.0 is in, and so are the rest of the bumps; the list, and why three are held, is in the root `docs/DECISIONS.md`, "Toolchain and build", 2026-12-17. Tycho times nothing (root `CLAUDE.md`), so its runs are checks, not measurements.
 
 - [ ] **Wait for the tall table's runs first.** Tycho builds the table with every feature on, and what the new GPUI changed in its cells (an end cut that trims the punctuation before its "…", glyphs at their shaping offsets) is read there, against the commit before, before Tycho's checks meet it.
 - [ ] `just tycho check` on the final tree (lint, release build, advisories, home paths, the wasm's size).

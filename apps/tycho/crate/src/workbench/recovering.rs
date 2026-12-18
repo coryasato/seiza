@@ -301,7 +301,7 @@ impl Recovering {
         let reading = self.reading.as_ref()?;
         match self.rows_then() {
             Some(rows) => Some(reading.rows as f64 / rows as f64),
-            None => (reading.bytes > 0.0).then(|| reading.read / reading.bytes),
+            None => (reading.bytes > 0.0).then_some(reading.read / reading.bytes),
         }
         .map(|share| share.clamp(0.0, 1.0))
     }

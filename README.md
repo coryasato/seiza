@@ -87,7 +87,7 @@ Reusable pieces leave an app once a second consumer needs them: UI to `component
 Prerequisites:
 
 - [rustup](https://rustup.rs). `rust-toolchain.toml` installs the pinned nightly and the `wasm32-unknown-unknown` target on first build.
-- `wasm-bindgen-cli` matching the locked version: `cargo install wasm-bindgen-cli --version 0.2.127 --locked`
+- `wasm-bindgen-cli` matching the locked version: `cargo install wasm-bindgen-cli --version 0.2.130 --locked`
 - [`just`](https://github.com/casey/just) and `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen) (`brew install just binaryen`)
 - Node.js 22.18+ (scripts are TypeScript run by Node's built-in type stripping)
 - For the measurement suites, Playwright's browsers: `npx playwright install chromium firefox webkit`
