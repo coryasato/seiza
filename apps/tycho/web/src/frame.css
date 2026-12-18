@@ -173,6 +173,25 @@
   display: none;
 }
 
+/* The first screen's foot at a phone: its words once the page needs no
+   network take two lines where they don't fit one, so the foot holds two
+   from the start and the link under the box doesn't move. Plex Sans
+   Regular at 11.5px, the same in the three browsers: "Your file stays in
+   this tab, and no longer needs the network" is 300px, the remote
+   state's "A file from this device…" 369px, each with the lock's 17px,
+   in a foot 54px narrower than a phone's page; so the strict words wrap
+   below 371px and the remote ones below 440px, past the phone's 40rem. */
+@media (width < 40rem) {
+  [data-remote] .first-foot {
+    min-height: calc(2lh + 1rem + 1px);
+  }
+}
+@media (width < 23.25rem) {
+  .first-foot {
+    min-height: calc(2lh + 1rem + 1px);
+  }
+}
+
 /* The page didn't finish loading (`data-unloaded`, set by `main.ts` when
    React's chunk fails): the prerendered status bar's words for it, in
    place of the engine's, which nothing can update without React. */

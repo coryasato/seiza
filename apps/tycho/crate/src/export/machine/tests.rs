@@ -740,6 +740,33 @@ fn a_file_closed_drops_the_kept_copy() {
 }
 
 #[test]
+fn a_kept_copy_forgotten_is_removed_and_its_entry_says_so() {
+    let mut exports = Exports::new();
+    assert!(exports.forget_kept().is_empty());
+    let first = copying(&mut exports);
+    on(&mut exports, first, Event::Copied(Ok(())));
+    on(&mut exports, first, Event::Released(Ok(())));
+    on(&mut exports, first, Event::Saved(Ok(10)));
+    assert_eq!(
+        only(exports.forget_kept()),
+        [
+            Effect::Remove(Stored(1)),
+            Effect::Settle {
+                entry: 7,
+                said: Said::Sent {
+                    name: NAME.into(),
+                    bytes: 10,
+                    copy: Copy::Gone,
+                },
+            },
+            Effect::Unkeep,
+        ]
+    );
+    assert!(exports.kept().is_none());
+    assert!(exports.forget_kept().is_empty());
+}
+
+#[test]
 fn a_download_saving_as_its_file_closes_keeps_no_copy_and_says_no_notice() {
     let mut exports = Exports::new();
     let id = copying(&mut exports);

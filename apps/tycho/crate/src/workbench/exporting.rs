@@ -1189,13 +1189,44 @@ impl Workbench {
                 };
                 let reply = match saved {
                     Ok(()) => Reply::Answer(kept.said().words()),
-                    Err(why) => Reply::Error(export::save_again_failed(kept.said(), &why)),
+                    // Removed outside this tab's exports (another tab's
+                    // Remove): its entry says it's no longer kept.
+                    Err(page::SaveAgain::Gone) => {
+                        let effects = this.exports.machines.forget_kept();
+                        this.carry_exports(effects, cx);
+                        cx.notify();
+                        return;
+                    }
+                    Err(page::SaveAgain::Failed(why)) => {
+                        Reply::Error(export::save_again_failed(kept.said(), &why))
+                    }
                 };
                 this.log.settle(entry, reply);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The Connections section's Remove of stored file `file`: this tab's
+    /// kept copy goes through the machine, its entry saying it's no longer
+    /// kept; another tab's, or one this tab no longer keeps, is removed by
+    /// the page alone, and that tab's "Save again" finds it gone.
+    pub(crate) fn remove_kept(&mut self, file: String, cx: &mut Context<Self>) {
+        // Only a file the section offered a Remove on.
+        if !self.trust.removable(&file) {
+            return;
+        }
+        let mine = self.exports.machines.kept().is_some_and(|kept| {
+            matches!(self.exports.files.get(&kept.stored), Some(File::Made { name, .. }) if *name == file)
+        });
+        if mine {
+            let effects = self.exports.machines.forget_kept();
+            self.carry_exports(effects, cx);
+            cx.notify();
+        } else {
+            page::remove(&file);
+        }
     }
 
     /// Reads the storage's room from the page, then the facts again.
@@ -1850,17 +1881,25 @@ mod page {
         Ok(saved.map_err(why)? as u64)
     }
 
+    /// Why "Save again" didn't start a download.
+    pub(super) enum SaveAgain {
+        /// Its stored file is gone: removed by another tab, or no longer
+        /// this tab's.
+        Gone,
+        Failed(String),
+    }
+
     /// "Save again": `Ok` once the page has started its download.
     pub(super) fn save_again(
         stored: &str,
         save_as: &str,
         mark: bool,
-    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+    ) -> impl std::future::Future<Output = Result<(), SaveAgain>> + 'static {
         let promise = sink(|frame| frame.export_save_again(stored, save_as, mark));
         async move {
-            match settle(promise).await?.as_bool() {
+            match settle(promise).await.map_err(SaveAgain::Failed)?.as_bool() {
                 Some(true) => Ok(()),
-                _ => Err("its copy is gone".into()),
+                _ => Err(SaveAgain::Gone),
             }
         }
     }

@@ -434,3 +434,63 @@ fn a_figure_from_the_page_never_goes_below_zero() {
     trust.take(counts);
     assert_eq!(trust.duckdb_bytes(), 0);
 }
+
+#[test]
+fn a_remove_names_only_a_file_listed_with_one() {
+    let kept = |file: &str, busy: bool| Kept {
+        file: file.into(),
+        name: None,
+        size: Some(10.0),
+        mine: false,
+        busy,
+    };
+    let mut trust = Trust::default();
+    assert!(!trust.removable("t1-1.csv"));
+    trust.take(Counts {
+        kept: Some(vec![kept("t1-1.csv", false), kept("t2-1.csv", true)]),
+        ..visit()
+    });
+    assert!(trust.removable("t1-1.csv"));
+    // An export still writes or saves it: no Remove.
+    assert!(!trust.removable("t2-1.csv"));
+    assert!(!trust.removable("../t1-1.csv"));
+    assert!(!trust.removable(""));
+}
+
+#[test]
+fn two_exports_under_way_are_two_rows_by_their_files() {
+    let busy = |file: &str| Kept {
+        file: file.into(),
+        name: None,
+        size: None,
+        mine: false,
+        busy: true,
+    };
+    let view = written(
+        &Counts {
+            kept: Some(vec![busy("t1-1.csv"), busy("t2-1.csv")]),
+            ..visit()
+        },
+        Context::default(),
+        None,
+    );
+    let rows: Vec<(&str, Option<&str>, Option<&str>)> = view
+        .kept
+        .iter()
+        .map(|row| {
+            (
+                row.label.as_str(),
+                row.file.as_deref(),
+                row.remove.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Kept on this device", None, None),
+            ("An export under way", Some("t1-1.csv"), None),
+            ("An export under way", Some("t2-1.csv"), None),
+        ]
+    );
+}

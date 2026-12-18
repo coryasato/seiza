@@ -176,11 +176,19 @@ export function exportSaveBytes(bytes: Uint8Array, as: string, mark: boolean): n
   return bytes.length + (mark ? MARK.length : 0);
 }
 
-/** "Save again": stored file `name`, downloaded once more. */
+/** "Save again": stored file `name`, downloaded once more; false where
+ *  it's gone (another tab's Connections section removed it), which the app
+ *  says as a copy no longer kept. */
 export async function exportSaveAgain(name: string, as: string, mark: boolean): Promise<boolean> {
   const file = held.get(name);
   if (!file) return false;
-  const stored = await file.handle.getFile();
+  let stored: File;
+  try {
+    stored = await file.handle.getFile();
+  } catch (error) {
+    if ((error as DOMException)?.name === 'NotFoundError') return false;
+    throw error;
+  }
   download(name, new Blob(mark ? [MARK, stored] : [stored]), as);
   return true;
 }

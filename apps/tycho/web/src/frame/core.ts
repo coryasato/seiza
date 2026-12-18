@@ -129,6 +129,9 @@ export interface App {
   export_save_again: (entry: number) => void;
   export_stop_answer: (stop: boolean) => void;
   export_room: () => void;
+  /** The Connections section's Remove of an export's copy, by its name in
+   *  the storage (`crate/src/workbench/exporting.rs`, `remove_kept`). */
+  remove_kept: (file: string) => void;
   /** Every press on an ask names it: the ledger's id (`ask`) and the
    *  bytes it showed (`shown`); a press on an ask that's gone, or whose
    *  bytes changed, does nothing.
@@ -428,6 +431,7 @@ const ACTIONS: Record<string, () => void> = {
   'stop-read': () => call((app) => app.stop_read()),
   'read-whole': () => call((app) => app.read_whole()),
   log: () => setLogOpen(!logOpen),
+  connections: () => openConnections(),
   columns: () => setColumnsOpen(!columnsOpen),
   theme: () => {
     followSystem = false;
@@ -838,6 +842,31 @@ export function openEngine(): void {
   setLogOpen(true);
 }
 
+/** The Engine tab opened at its Connections section: the status bar's
+ *  "Local only" and the phone's file head (Trust 1, 8, and 9). The ask
+ *  waits until the section is drawn in a shown tab, which takes it once
+ *  (`takeConnectionsAsk`), scrolls to itself, and takes focus
+ *  (`connections.tsx`); the tab may mount after the press. */
+let connectionsAsked = false;
+let connectionsAsks = 0;
+const connectionsListeners = new Set<() => void>();
+export const getConnectionsAsks = (): number => connectionsAsks;
+export function subscribeConnections(listener: () => void): () => void {
+  connectionsListeners.add(listener);
+  return () => connectionsListeners.delete(listener);
+}
+export function takeConnectionsAsk(): boolean {
+  const asked = connectionsAsked;
+  connectionsAsked = false;
+  return asked;
+}
+export function openConnections(): void {
+  connectionsAsked = true;
+  connectionsAsks++;
+  for (const listener of connectionsListeners) listener();
+  openEngine();
+}
+
 /** A row's values for the Row tab (`App.row`). */
 export function rowValues(row: number): Promise<RowValues | null> {
   return new Promise((resolve) => call((app) => app.row(row).then(resolve, () => resolve(null))));
@@ -966,6 +995,7 @@ export const exportCalls = {
   saveAgain: (entry: number) => call((app) => app.export_save_again(entry)),
   stopAnswer: (stop: boolean) => call((app) => app.export_stop_answer(stop)),
   room: () => call((app) => app.export_room()),
+  removeKept: (file: string) => call((app) => app.remove_kept(file)),
 };
 
 /** The answer to a remote file's step asked before it fetches

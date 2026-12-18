@@ -721,9 +721,10 @@ export interface TrustView {
    *  never a link. */
   blocked: { value: string; rows: { host: string; kind: string; count: string }[]; more: string | null };
   sent: TrustRow;
-  /** "Kept on this device": its head, then each thing kept; `remove`, the
-   *  storage's file a Remove removes. */
-  kept: { label: string; value: string; note: string | null; remove: string | null }[];
+  /** "Kept on this device": its head, then each thing kept; `file`, an
+   *  export's copy's name in the storage, busy or not (its row's key);
+   *  `remove`, the file a Remove removes. */
+  kept: { label: string; value: string; note: string | null; file: string | null; remove: string | null }[];
   /** "Files from your device no longer need the network.", from the
    *  moment it's true. */
   offline: string | null;

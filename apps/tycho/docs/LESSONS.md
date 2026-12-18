@@ -1866,3 +1866,11 @@ Results: no results note (Tycho records no measurements); the evidence is D1 to 
 - **The board's figure came out exactly:** "14 files · 51 MiB" in three browsers, counted by address at each address's largest decoded size, the document's own navigation entry among them.
 
 Results: no results note (Tycho records no measurements); the evidence is E1 to E4's lines in `PLAN.md`, and the observatory's size note for the engine's options (`apps/observatory/perf/results/2026-12-17-engine-watch.md`).
+
+## M35, part F: the page (2026-12-17)
+
+- **A count of asks loses the first one to a component that mounts after it.** The door counted its presses and the section answered a count it hadn't seen, but the section mounts with the tab the press opens, so it took the count as already seen and never scrolled. An ask the next view must answer is a flag that view takes once, not a number it compares.
+- **Removing a file under another part's state is that part's event.** The section's Remove could have deleted the stored copy from the page alone; the export's machine would then have kept a copy it no longer had, and "Save again" would have failed in the browser's words with its button still there. Sent through the machine, the entry says what it says at the next export's make, and another tab's Remove ends the same way, at "Save again".
+- **A line's longer words are measured at the narrowest phone, in each state, before they ship.** The strict foot fit one line at 390 px and the remote one took two, so the remote foot alone was given two; the review found the strict one wrapping below 371 px, which a 390 px board and a 390 px measurement couldn't show. Measure the text's own width once and work out where it wraps, rather than trying widths one at a time.
+
+Results: no results note (Tycho records no measurements); the evidence is F1 to F3's lines in `PLAN.md`.

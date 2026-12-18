@@ -472,10 +472,12 @@ fn trust() -> crate::trust::TrustView {
         }),
     );
     view.blocked.more = Some("and 2 more sites, 2 connections".into());
-    // Options no one state sets: a row's note, and every row's Remove.
+    // Options no one state sets: a row's note, and every row's file and
+    // Remove.
     view.fetched.note = Some("Counted by address.".into());
     for row in &mut view.kept {
         row.note.get_or_insert_with(|| "Kept.".into());
+        row.file.get_or_insert_with(|| "k3j2-1.csv".into());
         row.remove.get_or_insert_with(|| "k3j2-1.csv".into());
     }
     view

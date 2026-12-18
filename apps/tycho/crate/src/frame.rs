@@ -2239,6 +2239,16 @@ mod web {
         }));
     }
 
+    /// The Connections section's Remove of stored file `file` (its name in
+    /// the storage's export directory): this tab's kept copy goes through
+    /// its export's machine, another tab's is removed by the page.
+    #[wasm_bindgen]
+    pub fn remove_kept(file: String) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.remove_kept(file, cx)
+        }));
+    }
+
     /// The answer to "An export is being written. Stop it?", asked before
     /// a step that would stop it (`undo` of its view's opening, a drop):
     /// `stop` stops it and takes the step; else the step is dropped.

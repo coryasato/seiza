@@ -15,6 +15,8 @@
  *   no Close: its line says what to clear.
  * - **The rest,** a row each: queries under way, the shown table's loaded
  *   rows, and the file's bytes DuckDB keeps, marked "not counted".
+ * - **Connections** (`connections.tsx`): what the page connects to, what
+ *   came in, what was refused, and what is kept on the device.
  * - **Freeing memory:** what frees it, and "Restart DuckDB" (the Frame
  *   page's "When DuckDB runs out" 11 to 13): it asks once in place, saying
  *   what starts over and, for a file slow to open, what reading it again
@@ -27,6 +29,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { Connections } from './connections.tsx';
 import { canvasKeys, readHolds, viewCalls } from './core.ts';
 import { Icon, kindIcon } from './icons.tsx';
 import type { FrameState, Restart } from './state.ts';
@@ -192,7 +195,8 @@ export function EngineTab({ state, shown }: { state: FrameState; shown: boolean 
   const writing = useWritingViews();
   const stops = holds.built.some((view) => !view.fixed && writing.includes(view.id));
   return (
-    <div id="engine" data-select-all className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain text-[12.5px]">
+    // Positioned, so the Connections section's offset is the scroll's.
+    <div id="engine" data-select-all data-engine-scroll className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain text-[12.5px]">
       <section aria-label="DuckDB's memory" className="flex flex-col gap-2 border-b border-border px-3 py-3">
         <div className="flex items-baseline justify-between gap-3">
           <h3 className={`m-0 ${HEAD}`}>DuckDB's memory</h3>
@@ -244,6 +248,8 @@ export function EngineTab({ state, shown }: { state: FrameState; shown: boolean 
           ))}
         </dl>
       )}
+
+      <Connections trust={state.trust} shown={shown} />
 
       <section aria-label="Freeing memory" className="flex flex-col gap-1.5 px-3 py-3">
         <h3 className={`m-0 ${HEAD}`}>Freeing memory</h3>

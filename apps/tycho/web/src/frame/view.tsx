@@ -36,6 +36,7 @@ import { ExportNews, ShareButton } from './share.tsx';
 import { TotalsRow } from './totals.tsx';
 import { RowsAsk } from './rowsask.tsx';
 import { TopBarViews } from './views.tsx';
+import { TrustNews } from './connections.tsx';
 
 /** The app's state; the prerendered page's while hydrating. */
 const useFrame = (): FrameState => useSyncExternalStore(subscribe, getState, () => INITIAL);
@@ -114,7 +115,7 @@ function PhoneFileHead({ state, close }: { state: FrameState; close: () => void 
       <span className="flex items-center gap-1.5">
         <Dot state={state.engine.state} />
         <span>{state.engine.text}</span>
-        <WhereFrom state={state} dot />
+        <WhereFrom state={state} dot close={close} />
       </span>
       {file.credit && (
         <span className="leading-[18px]">
@@ -285,15 +286,45 @@ function Globe({ state }: { state: FrameState }) {
  *  remote state, a remote file's host and what's been read (URL 2), a
  *  file from the device "Stays in this tab" (URL 7), and with none,
  *  nothing (URL 5). By the page's mark, so the prerendered page draws
- *  either. */
-function WhereFrom({ state, dot }: { state: FrameState; dot?: boolean }) {
-  const words = (icon: 'lock' | 'link', text: string, className: string) => (
-    <span data-where-from="" className={`flex min-w-0 items-center gap-[5px] ${className}`}>
-      {dot && <span className="mr-1">·</span>}
-      <Icon name={icon} size={12} className="shrink-0" />
-      <span className="min-w-0 truncate tabular-nums">{text}</span>
-    </span>
-  );
+ *  either. With a file open the line is the door to the Engine tab's
+ *  Connections section (Trust 1, 8, and 9), in either state; before one
+ *  it's text, since the panels come with a file (Option C2). `close`: the
+ *  phone's views list, which the press closes as the sheet opens. */
+const DOOR = 'What this page connects to: the Engine tab';
+function WhereFrom({ state, dot, close }: { state: FrameState; dot?: boolean; close?: () => void }) {
+  const phone = !!close;
+  const words = (icon: 'lock' | 'link', text: string, className: string) => {
+    const inner = (
+      <>
+        <Icon name={icon} size={12} className="shrink-0" />
+        <span className="min-w-0 truncate tabular-nums">{text}</span>
+      </>
+    );
+    return (
+      <span data-where-from="" className={`flex min-w-0 items-center gap-[5px] ${className}`}>
+        {dot && <span className="mr-1">·</span>}
+        {state.file ? (
+          <button
+            type="button"
+            data-action="connections"
+            aria-label={`${text}: what this page connects to, in the Engine tab`}
+            title={DOOR}
+            onClick={close}
+            className={
+              phone
+                ? '-ml-0.5 flex h-[22px] min-w-0 cursor-pointer items-center gap-[5px] rounded border border-border-strong px-1.5 text-foreground-muted outline-none hover:bg-surface-raised focus-visible:border-accent'
+                : '-mx-1.5 flex h-5 min-w-0 cursor-pointer items-center gap-[5px] rounded px-1.5 outline-none hover:bg-surface-active hover:text-foreground focus-visible:ring-1 focus-visible:ring-accent'
+            }
+          >
+            {inner}
+            {phone && <Icon name="chevr" size={11} className="shrink-0 text-foreground-subtle" />}
+          </button>
+        ) : (
+          inner
+        )}
+      </span>
+    );
+  };
   const remote = state.file?.remote;
   return (
     <>
@@ -452,7 +483,7 @@ function FirstScreen({ state }: { state: FrameState }) {
           <CommandBox place="first" state={state} />
           {/* The ask has its own foot (URL 1, 14); a refusal at a phone
               leaves the one way on (URL 15). */}
-          <div hidden={state.ask !== null || state.footer !== null} className={`${state.refused ? 'max-sm:hidden' : ''} flex items-center justify-between gap-3 border-t border-border px-3.5 py-2 text-[11.5px] text-foreground-subtle`}>
+          <div hidden={state.ask !== null || state.footer !== null} className={`${state.refused ? 'max-sm:hidden' : ''} first-foot flex items-center justify-between gap-3 border-t border-border px-3.5 py-2 text-[11.5px] text-foreground-subtle`}>
             <span className="flex items-center gap-3 max-sm:hidden">
               <span className="flex items-center gap-[5px]">
                 <kbd className="kbd">↑↓</kbd>move
@@ -463,8 +494,17 @@ function FirstScreen({ state }: { state: FrameState }) {
             </span>
             <span className="flex items-center gap-[5px]">
               <Icon name="lock" size={12} />
-              <span className="strict-only">Your file stays in this tab</span>
-              <span className="remote-only">A file from this device stays in this tab</span>
+              {/* Once the page needs no network for a file from the
+                  device (Trust 10, Option D1): the app's words, in the
+                  page's state; prerendered absent. */}
+              {state.trust.foot ? (
+                <span data-first-foot="offline">{state.trust.foot}</span>
+              ) : (
+                <>
+                  <span className="strict-only">Your file stays in this tab</span>
+                  <span className="remote-only">A file from this device stays in this tab</span>
+                </>
+              )}
             </span>
           </div>
         </div>
@@ -556,6 +596,7 @@ export function Frame() {
       <TaskNews state={state} />
       <ReadNews state={state} />
       <ExportNews state={state} />
+      <TrustNews state={state} />
       <LastAnswer state={state} />
       {/* A file from a URL, for a screen reader: opening, then open. */}
       <span role="status" data-opening="" className="sr-only">

@@ -550,24 +550,28 @@ export const frame = {
         "label": "Kept on this device",
         "value": "",
         "note": "Kept.",
+        "file": "k3j2-1.csv",
         "remove": "k3j2-1.csv"
       },
       {
         "label": "Files from the web: on",
         "value": "",
         "note": "Kept until you turn it off from the globe's menu.",
+        "file": "k3j2-1.csv",
         "remove": "k3j2-1.csv"
       },
       {
         "label": "This tab's note",
         "value": "its address",
         "note": "Gone with the file, the switch, or the tab.",
+        "file": "k3j2-1.csv",
         "remove": "k3j2-1.csv"
       },
       {
         "label": "gcat-all-rows.csv",
         "value": "20 MiB",
         "note": "Your last export's copy, kept for Save again. Gone at the next export, the file's close, or the page's next open.",
+        "file": "k3j2-2.csv",
         "remove": "k3j2-2.csv"
       }
     ],

@@ -1051,6 +1051,19 @@ impl Exports {
         effects
     }
 
+    /// The kept copy gone outside an export: removed by the Connections
+    /// section's Remove, or found gone at "Save again" (another tab's
+    /// Remove). Its entry says it's no longer kept, as at the next
+    /// export's make.
+    pub fn forget_kept(&mut self) -> Effects {
+        let mut effects = Vec::new();
+        if let Some(kept) = &self.kept {
+            let id = kept.id;
+            self.drop_kept(id, &mut effects);
+        }
+        effects
+    }
+
     /// DuckDB stopped: every export it fails, one notice for them all, the
     /// one that held its turn named first.
     pub fn engine_down(&mut self) -> Effects {

@@ -234,6 +234,9 @@ pub struct KeptRow {
     pub label: String,
     pub value: String,
     pub note: Option<String>,
+    /// An export's copy: its name in the storage, busy or not, which keys
+    /// its row; none for the head, the switch, and the tab's note.
+    pub file: Option<String>,
     /// The file a Remove removes (its name in the storage); none where
     /// there is no Remove.
     pub remove: Option<String>,
@@ -338,6 +341,17 @@ impl Trust {
             id: self.next,
             text,
         });
+    }
+
+    /// Whether stored file `file` is one the section offers a Remove on:
+    /// listed in the page's last counts, no export writing or saving it.
+    /// A Remove names nothing else.
+    pub fn removable(&self, file: &str) -> bool {
+        self.counts
+            .kept
+            .iter()
+            .flatten()
+            .any(|kept| kept.file == file && !kept.busy)
     }
 
     /// The bytes of DuckDB's wasm in the load under way: the status bar's
@@ -611,6 +625,7 @@ fn kept(counts: &Counts, remote: bool) -> Vec<KeptRow> {
         label: "Kept on this device".into(),
         value: value.into(),
         note: None,
+        file: None,
         remove: None,
     };
     let mut rows = Vec::new();
@@ -619,6 +634,7 @@ fn kept(counts: &Counts, remote: bool) -> Vec<KeptRow> {
             label: "Files from the web: on".into(),
             value: String::new(),
             note: Some("Kept until you turn it off from the globe's menu.".into()),
+            file: None,
             remove: None,
         });
         if counts.note {
@@ -626,6 +642,7 @@ fn kept(counts: &Counts, remote: bool) -> Vec<KeptRow> {
                 label: "This tab's note".into(),
                 value: "its address".into(),
                 note: Some("Gone with the file, the switch, or the tab.".into()),
+                file: None,
                 remove: None,
             });
         }
@@ -651,6 +668,7 @@ fn kept(counts: &Counts, remote: bool) -> Vec<KeptRow> {
             label,
             value,
             note: Some(note.into()),
+            file: Some(file.file.clone()),
             remove: (!file.busy).then(|| file.file.clone()),
         });
     }
