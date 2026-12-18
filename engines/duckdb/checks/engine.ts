@@ -1,0 +1,823 @@
+// The engine's own browser checks: `seiza-duckdb` and `@seiza/duckdb` in the
+// bare host (`engines/duckdb/host/`), on its release build, in Chromium,
+// Firefox, and WebKit. No app's page and no app's file: every call goes
+// through the Rust client (`__duckdbHost`, `host/crate/src/host.rs`), the
+// data is written by SQL, and the script serves the build itself (so it can
+// count a URL's requests at the server and put a policy on the page).
+//
+// A case is a fresh page:
+//
+// - start: nothing crosses the bridge before the first frame; the events
+//   and the status in order; SELECT 42; a row of every type the Arrow
+//   reader reads, and of the ones it names without reading, each as its
+//   text; a result of several batches; a failed query in DuckDB's words; a
+//   background query; a long query stopped within 200 ms of its cancel and
+//   a query after it; an answer dropped unanswered (its query canceled, by
+//   its id), and one kept (it runs).
+// - files: a Parquet file written by a `COPY` and read out (`readFile`),
+//   dropped (`dropFile`: then no longer read out), a name DuckDB doesn't
+//   hold dropped without an error; its bytes registered as a dropped `File`
+//   and read; and served by this script, registered by its URL and read,
+//   every request of it a ranged one.
+// - chunk: the engine's chunk refused: `Failed`, the client down and
+//   refusing calls without reaching the bridge; let through, a retry loads.
+// - stopped: the worker throws with nothing in flight: Rust hears at its
+//   next call (refused as stopped), one stop reported, no engine started
+//   until the retry.
+// - heard: the same under `?heard` (`createBridge`'s `stopped` passed to
+//   `Engine::stop_heard`): the stop reported with nothing asked.
+// - asked: `Engine::stop` twice at once under a query in flight: the query
+//   refused as stopped, one stop reported, a retry, and the new engine
+//   still up a second later.
+// - loading: `Engine::stop` while the engine loads: `Stopped`, never
+//   `Failed`, no engine started until the retry.
+// - lock: `?lock` (a lockdown of the host's own directory): `Ready` set only
+//   at `Locked`, the lock read back, a `SET` refused, a file under the
+//   directory written, read, and read out, one outside it refused.
+// - trusted: the page served with a policy that requires Trusted Types and
+//   names the engine's two, started with `?trusted`: it loads and answers.
+//   Its control, the same policy without `?trusted`: `Failed` where the
+//   browser has Trusted Types (said where it hasn't).
+//
+// A console error fails its case unless the case broke the engine on
+// purpose, and then only before its retry.
+//
+// Usage: node engines/duckdb/checks/engine.ts [--only chromium,firefox,webkit] [--case start,files,…]
+// Run `just duckdb build` first.
+
+import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { extname, join, normalize, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { TRUSTED_TYPES_POLICIES } from '../web/src/trusted-types.ts';
+
+const DIST = fileURLToPath(new URL('../host/web/dist', import.meta.url));
+const TIMEOUT = 60_000;
+const ENGINE_START_MARK = 'duckdb:engine-start';
+const FIRST_FRAME_MARK = 'gpui:first-frame';
+/** The engine's chunk; a retry asks for it again under `?retry=<n>`. */
+const ENGINE_CHUNK = /\/assets\/engine-[\w-]+\.js(\?|$)/;
+/** Cancel must stop a query within this long, as Tycho's self-test holds it. */
+const CANCEL_BUDGET_MS = 200;
+const LONG_SQL = 'SELECT count(*) FROM range(10000000000)';
+
+// --- The server -----------------------------------------------------------
+
+interface DataRequest {
+  method: string;
+  path: string;
+  range: string | null;
+  status: number;
+}
+
+/** Files the cases put up, by name, and every request of them. */
+const data = new Map<string, Uint8Array>();
+const dataLog: DataRequest[] = [];
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.wasm': 'application/wasm',
+  '.ttf': 'font/ttf',
+};
+
+/** The policy the trusted cases' page is served with: Trusted Types
+ *  required for scripts, the engine's two policies the only ones allowed. */
+const POLICY = `require-trusted-types-for 'script'; trusted-types ${TRUSTED_TYPES_POLICIES.WORKER} ${TRUSTED_TYPES_POLICIES.SCRIPT}`;
+
+function serveData(req: IncomingMessage, res: ServerResponse, name: string): void {
+  const bytes = data.get(name);
+  const entry: DataRequest = { method: req.method ?? '', path: name, range: req.headers.range ?? null, status: 404 };
+  dataLog.push(entry);
+  if (!bytes) {
+    res.writeHead(404).end();
+    return;
+  }
+  const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+  const headers: Record<string, string | number> = { 'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Last-Modified': 'Thu, 29 Feb 2024 12:34:56 GMT' };
+  if (!range) {
+    entry.status = 200;
+    res.writeHead(200, { ...headers, 'Content-Length': bytes.length });
+    res.end(req.method === 'HEAD' ? undefined : bytes);
+    return;
+  }
+  const first = Number(range[1]);
+  const last = Math.min(range[2] ? Number(range[2]) : bytes.length - 1, bytes.length - 1);
+  if (first > last) {
+    entry.status = 416;
+    res.writeHead(416, { ...headers, 'Content-Range': `bytes */${bytes.length}` }).end();
+    return;
+  }
+  entry.status = 206;
+  res.writeHead(206, { ...headers, 'Content-Length': last - first + 1, 'Content-Range': `bytes ${first}-${last}/${bytes.length}` });
+  res.end(req.method === 'HEAD' ? undefined : bytes.subarray(first, last + 1));
+}
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url ?? '/', 'http://x');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('Cache-Control', 'no-store');
+  if (url.pathname.startsWith('/data/')) return serveData(req, res, decodeURIComponent(url.pathname.slice('/data/'.length)));
+  const path = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname);
+  const file = join(DIST, normalize(path));
+  // A missing file is a 404, never the page: a missing extension must be one
+  // (the engine's rule 7).
+  if (!file.startsWith(DIST + sep) || !existsSync(file) || !statSync(file).isFile()) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end(`No such file: ${path}`);
+    return;
+  }
+  if (path === '/index.html' && url.searchParams.has('policy')) res.setHeader('Content-Security-Policy', POLICY);
+  res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream' });
+  res.end(req.method === 'HEAD' ? undefined : readFileSync(file));
+});
+
+// --- The page's side ------------------------------------------------------
+
+interface Outcome {
+  what: string;
+  ok: boolean;
+  detail: string;
+}
+
+interface LogEntry {
+  kind: 'event' | 'status';
+  name: string;
+  message: string | null;
+  at: number;
+}
+
+interface BridgeCall {
+  call: string;
+  what: string;
+  id: number | null;
+  outcome: string;
+  message: string | null;
+  at: number;
+  endedAt: number | null;
+}
+
+interface Answered {
+  fields: { name: string; type: string }[];
+  rows: string[][];
+}
+
+type Refused = { refused: string; message: string };
+
+type HostGlobal = {
+  __duckdbHost?: {
+    query(sql: string, background: boolean): { handle: number; answer: Promise<Answered> };
+    cancel(handle: number): void;
+    hold(sql: string, kept: boolean): number;
+    release(handle: number): void;
+    register(name: string, source: File | string): Promise<{ name: string; size: number | null; counted: boolean; remote: boolean }>;
+    dropFile(name: string): Promise<void>;
+    readFile(name: string): Promise<Uint8Array>;
+    loadParquet(): Promise<void>;
+    stop(): void;
+    isDown(): boolean;
+    retry(): void;
+  };
+  __duckdbHostLog?: LogEntry[];
+  __duckdbHostStatus?: { name: string; message: string | null };
+  __duckdbHostCalls?: BridgeCall[];
+  /** Error events the page's workers have dispatched (`countWorkerErrors`). */
+  __checkWorkerErrors?: number;
+  /** Bytes a case keeps on the page between steps. */
+  __checkBytes?: Uint8Array;
+};
+
+/** Counts the error events every worker the page makes dispatches to the
+ *  page, so a case goes on once the page has heard a throw. */
+function countWorkerErrors() {
+  const g = globalThis as HostGlobal;
+  g.__checkWorkerErrors = 0;
+  const Base = globalThis.Worker;
+  globalThis.Worker = class extends Base {
+    constructor(...args: ConstructorParameters<typeof Worker>) {
+      super(...args);
+      this.addEventListener('error', () => {
+        g.__checkWorkerErrors = (g.__checkWorkerErrors ?? 0) + 1;
+      });
+    }
+  };
+}
+
+const said = (error: unknown) => (error instanceof Error ? error.message.split('\n')[0]! : String(error));
+
+const hostLog = (page: Page) => page.evaluate(() => (globalThis as HostGlobal).__duckdbHostLog ?? []);
+const bridgeCalls = (page: Page) => page.evaluate(() => (globalThis as HostGlobal).__duckdbHostCalls ?? []);
+const status = (page: Page) => page.evaluate(() => (globalThis as HostGlobal).__duckdbHostStatus ?? null);
+const marks = (page: Page, name: string) => page.evaluate((name) => performance.getEntriesByName(name, 'mark').map((mark) => mark.startTime), name);
+const now = (page: Page) => page.evaluate(() => performance.now());
+
+/** Waits for the status to be `name`; fails in its own words. */
+async function waitStatus(page: Page, name: string): Promise<void> {
+  try {
+    await page.waitForFunction((name) => (globalThis as HostGlobal).__duckdbHostStatus?.name === name, name, { timeout: TIMEOUT });
+  } catch {
+    const shown = await status(page).catch(() => null);
+    throw new Error(`the status never turned ${name}: it is ${shown?.name ?? 'unpublished'}${shown?.message ? ` (${shown.message})` : ''}`);
+  }
+}
+
+/** Waits for more than `before` events named `name`. */
+async function waitEvent(page: Page, name: string, before = 0): Promise<void> {
+  try {
+    await page.waitForFunction(({ name, before }) => ((globalThis as HostGlobal).__duckdbHostLog ?? []).filter((entry) => entry.kind === 'event' && entry.name === name).length > before, { name, before }, { timeout: TIMEOUT });
+  } catch {
+    throw new Error(`no ${name} event came: heard ${(await hostLog(page)).map((entry) => entry.name).join(', ')}`);
+  }
+}
+
+/** A query through `Engine::query`: its answer, or its refusal's name. */
+const ask = (page: Page, sql: string, background = false): Promise<Answered | Refused> =>
+  page.evaluate(
+    async ({ sql, background }) => {
+      try {
+        return await (globalThis as HostGlobal).__duckdbHost!.query(sql, background).answer;
+      } catch (error) {
+        return { refused: error instanceof Error ? error.name : 'unknown', message: error instanceof Error ? error.message : String(error) };
+      }
+    },
+    { sql, background },
+  );
+
+const cells = (answer: Answered | Refused): string => ('refused' in answer ? `${answer.refused}: ${answer.message.split('\n')[0]}` : answer.rows.map((row) => row.join(', ')).join(' | '));
+
+/** `sql` answers one row of `expected`. */
+async function reads(page: Page, what: string, sql: string, expected: string[]): Promise<Outcome> {
+  const answer = await ask(page, sql);
+  const ok = !('refused' in answer) && answer.rows.length === 1 && answer.rows[0]!.join('\u0000') === expected.join('\u0000');
+  return { what, ok, detail: cells(answer) };
+}
+
+/** `sql` is refused as `name`, its message matching `message`. */
+async function refuses(page: Page, what: string, sql: string, name: string, message: RegExp): Promise<Outcome> {
+  const answer = await ask(page, sql);
+  const ok = 'refused' in answer && answer.refused === name && message.test(answer.message);
+  return { what, ok, detail: cells(answer) };
+}
+
+const fortyTwo = (page: Page, what = 'a query answers') => reads(page, what, 'SELECT 42 AS x', ['42']);
+
+/** The names heard, in order: `event:<Name>` and `status:<name>`. */
+const heard = (log: LogEntry[]) => log.map((entry) => `${entry.kind}:${entry.name}`);
+
+const count = (log: LogEntry[], kind: string, name: string) => log.filter((entry) => entry.kind === kind && entry.name === name).length;
+
+/** The run's console and page errors, and how many of the first are the
+ *  case's doing: those before its retry (`retry` sets it) may match the
+ *  case's `expected`. Any other fails it. */
+const pageErrors: string[] = [];
+let expectedErrorsEnd = 0;
+
+/** `seiza_duckdb::retry`, then `Ready` again: a new `Loading` event and the
+ *  status ready. Console errors are expected only until here. */
+async function retry(page: Page): Promise<Outcome> {
+  expectedErrorsEnd = pageErrors.length;
+  const before = { loading: count(await hostLog(page), 'event', 'Loading'), ready: count(await hostLog(page), 'event', 'Ready'), at: await now(page) };
+  await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.retry());
+  await waitEvent(page, 'Ready', before.ready);
+  await waitStatus(page, 'ready');
+  const log = await hostLog(page);
+  const started = (await marks(page, ENGINE_START_MARK)).filter((at) => at >= before.at).length;
+  return { what: 'a retry starts one new engine, ready', ok: count(log, 'event', 'Loading') === before.loading + 1 && started === 1, detail: `${started} started; ${heard(log.filter((entry) => entry.at >= before.at)).join(', ')}` };
+}
+
+/** No engine starts in the second after `since`, and the status holds. */
+async function noneStarts(page: Page, since: number, held: string): Promise<Outcome> {
+  // wait: fixed, no engine may start in this span
+  await page.waitForTimeout(1_000);
+  const started = (await marks(page, ENGINE_START_MARK)).filter((at) => at >= since).length;
+  const shown = await status(page);
+  return { what: 'no engine starts before the retry', ok: started === 0 && shown?.name === held, detail: `${started} started; status ${shown?.name}` };
+}
+
+/** The engine stays up past a second: no late report of an old stop. */
+async function stillUp(page: Page): Promise<Outcome> {
+  // wait: fixed, no late report may arrive in this span
+  await page.waitForTimeout(1_000);
+  const shown = await status(page);
+  const down = await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.isDown());
+  return { what: 'the new engine stays up', ok: shown?.name === 'ready' && !down, detail: `status ${shown?.name}, ${down ? 'down' : 'up'}` };
+}
+
+/** DuckDB's worker throws, and the page hears its error. */
+async function throwInWorker(page: Page): Promise<void> {
+  const worker = page.workers().find((worker) => worker.url().startsWith('blob:'));
+  if (!worker) throw new Error(`no DuckDB worker found among ${page.workers().length}`);
+  await worker.evaluate(() => {
+    // wait: fixed, thrown in a later task, outside the evaluate
+    setTimeout(() => {
+      throw new Error('test: the worker stopped');
+    });
+  });
+  await page.waitForFunction(() => ((globalThis as HostGlobal).__checkWorkerErrors ?? 0) > 0, null, { timeout: TIMEOUT });
+}
+
+// --- The cases ------------------------------------------------------------
+
+/** A row of every type the Arrow reader reads (each width and unit), then
+ *  the ones it names without reading. `[column SQL, Arrow type, text]`. */
+const TYPES: [string, string, string][] = [
+  // DuckDB sends an untyped NULL as an int32 column.
+  ['NULL AS n', 'int32', 'NULL'],
+  ['true AS b', 'bool', 'true'],
+  ['-8::TINYINT AS i8', 'int8', '-8'],
+  ['-300::SMALLINT AS i16', 'int16', '-300'],
+  ['-70000::INTEGER AS i32', 'int32', '-70000'],
+  ['-9007199254740993::BIGINT AS i64', 'int64', '-9007199254740993'],
+  ['200::UTINYINT AS u8', 'uint8', '200'],
+  ['60000::USMALLINT AS u16', 'uint16', '60000'],
+  ['4000000000::UINTEGER AS u32', 'uint32', '4000000000'],
+  ['18446744073709551615::UBIGINT AS u64', 'uint64', '18446744073709551615'],
+  ['1.5::FLOAT AS f32', 'float32', '1.5'],
+  ['0.1::DOUBLE AS f64', 'float64', '0.1'],
+  ['12.345::DECIMAL(10, 3) AS dec', 'decimal(10, 3)', '12.345'],
+  ['-0.05::DECIMAL(4, 2) AS dec_small', 'decimal(4, 2)', '-0.05'],
+  ['12345678901234567890.123456789::DECIMAL(38, 9) AS dec_wide', 'decimal(38, 9)', '12345678901234567890.123456789'],
+  ["'héllo, \"x\"' AS s", 'utf8', 'héllo, "x"'],
+  ["'\\xAA\\x00'::BLOB AS bin", 'binary', '\\xAA\\x00'],
+  ["DATE '2024-02-29' AS d", 'date32', '2024-02-29'],
+  ["TIME '12:34:56.000001' AS t", 'time[us]', '12:34:56.000001'],
+  ["TIMESTAMP_S '2024-02-29 12:34:56' AS ts_s", 'timestamp[s]', '2024-02-29 12:34:56'],
+  ["TIMESTAMP_MS '2024-02-29 12:34:56.123' AS ts_ms", 'timestamp[ms]', '2024-02-29 12:34:56.123'],
+  ["TIMESTAMP '2024-02-29 12:34:56.123456' AS ts", 'timestamp[us]', '2024-02-29 12:34:56.123456'],
+  ["TIMESTAMP_NS '2024-02-29 12:34:56.123456789' AS ts_ns", 'timestamp[ns]', '2024-02-29 12:34:56.123456789'],
+  ["TIMESTAMPTZ '2024-02-29 12:34:56+00' AS tstz", 'timestamp[us, UTC]', '2024-02-29 12:34:56 UTC'],
+  ["TIMESTAMP '1969-12-31 23:59:59.5' AS before_epoch", 'timestamp[us]', '1969-12-31 23:59:59.500000'],
+  ['NULL::INTEGER AS null_int', 'int32', 'NULL'],
+  ['[1, 2] AS list', 'list', '<list>'],
+  ["{'a': 1} AS record", 'struct', '<struct>'],
+  ["MAP {'k': 1} AS map", 'map', '<map>'],
+  ['INTERVAL 1 DAY AS span', 'interval', '<interval>'],
+];
+
+async function startCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitEvent(page, 'ParquetReady');
+  const log = await hostLog(page);
+  const calls = await bridgeCalls(page);
+  const firstFrame = (await marks(page, FIRST_FRAME_MARK)).at(-1);
+  const firstCall = calls[0];
+  outcomes.push({
+    what: 'nothing crosses the bridge before the first frame, and the warm-up is the first call',
+    ok: firstFrame !== undefined && !!firstCall && firstCall.at >= firstFrame && firstCall.call === 'query' && firstCall.what === 'SELECT 42 AS x',
+    detail: `first frame at ${firstFrame?.toFixed(0)} ms, ${firstCall?.call} "${firstCall?.what}" at ${firstCall?.at.toFixed(0)} ms`,
+  });
+  const order = heard(log).join(', ');
+  outcomes.push({ what: 'the events and the status, in order', ok: order === 'status:loading, event:Loading, event:Ready, status:ready, event:ParquetReady', detail: order });
+  outcomes.push({
+    what: 'after the warm-up, the Parquet extension loaded and its footer cache set, and nothing else sent',
+    ok: calls.map((call) => call.what).join(' | ') === 'SELECT 42 AS x | LOAD parquet | SET GLOBAL parquet_metadata_cache = true' && calls.every((call) => call.outcome === 'ok'),
+    detail: calls.map((call) => `${call.what} (${call.outcome})`).join(' | '),
+  });
+  outcomes.push(await fortyTwo(page, 'SELECT 42'));
+
+  const types = await ask(page, `SELECT ${TYPES.map(([sql]) => sql).join(', ')}`);
+  if ('refused' in types) outcomes.push({ what: 'every type reads', ok: false, detail: cells(types) });
+  else {
+    const wrong = TYPES.flatMap(([, type, text], at) => {
+      const field = types.fields[at];
+      const shown = types.rows[0]?.[at];
+      return field?.type === type && shown === text ? [] : [`${field?.name} is ${field?.type} "${shown}", expected ${type} "${text}"`];
+    });
+    if (types.fields.length !== TYPES.length) wrong.push(`${types.fields.length} columns, expected ${TYPES.length}`);
+    outcomes.push({ what: 'every type reads as its text', ok: wrong.length === 0, detail: wrong.join('; ') || `${TYPES.length} columns` });
+  }
+
+  const many = await ask(page, 'SELECT i FROM range(5000) t(i)');
+  outcomes.push({
+    what: 'a result of several batches reads whole, in order',
+    ok: !('refused' in many) && many.rows.length === 5000 && many.rows.every((row, at) => row[0] === String(at)),
+    detail: 'refused' in many ? cells(many) : `${many.rows.length} rows, the last ${many.rows.at(-1)?.[0]}`,
+  });
+  outcomes.push(await refuses(page, 'a failed query is refused in DuckDB\'s words', 'SELECT nope', 'Engine', /nope/));
+  const background = await ask(page, 'SELECT 7 AS x', true);
+  outcomes.push({ what: 'a background query answers', ok: !('refused' in background) && background.rows[0]?.[0] === '7', detail: cells(background) });
+
+  // A cancel: timed on the page, from the cancel to the rejection.
+  const canceled = await page.evaluate(async (sql) => {
+    const host = (globalThis as HostGlobal).__duckdbHost!;
+    const sent = host.query(sql, false);
+    // wait: fixed, the query runs this long before its cancel
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const at = performance.now();
+    host.cancel(sent.handle);
+    try {
+      await sent.answer;
+      return { name: 'answered', ms: performance.now() - at };
+    } catch (error) {
+      return { name: error instanceof Error ? error.name : 'unknown', ms: performance.now() - at };
+    }
+  }, LONG_SQL);
+  outcomes.push({ what: `a long query stops within ${CANCEL_BUDGET_MS} ms of its cancel`, ok: canceled.name === 'Cancelled' && canceled.ms <= CANCEL_BUDGET_MS, detail: `${canceled.name} in ${canceled.ms.toFixed(1)} ms` });
+  outcomes.push(await fortyTwo(page, 'a query after the cancel answers'));
+
+  // An answer dropped unanswered cancels its query; a kept one runs.
+  await page.evaluate(async (sql) => {
+    const host = (globalThis as HostGlobal).__duckdbHost!;
+    const handle = host.hold(sql, false);
+    // wait: fixed, the query runs this long before its answer is dropped
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    host.release(handle);
+  }, LONG_SQL);
+  await page.waitForFunction((sql) => (globalThis as HostGlobal).__duckdbHostCalls!.findLast((call) => call.what === sql)?.outcome !== 'pending', LONG_SQL, { timeout: TIMEOUT });
+  let after = await bridgeCalls(page);
+  const dropped = after.findLast((call) => call.what === LONG_SQL)!;
+  const itsCancel = after.find((call) => call.call === 'cancel' && call.id === dropped.id && call.at >= dropped.at);
+  outcomes.push({ what: 'an answer dropped unanswered cancels its query', ok: dropped.outcome === 'AbortError' && !!itsCancel, detail: `query ${dropped.id}: ${dropped.outcome}; ${itsCancel ? 'its cancel sent' : 'no cancel sent'}` });
+  await page.evaluate(() => {
+    const host = (globalThis as HostGlobal).__duckdbHost!;
+    host.release(host.hold('SELECT 8 AS kept', true));
+  });
+  await page.waitForFunction(() => (globalThis as HostGlobal).__duckdbHostCalls!.findLast((call) => call.what === 'SELECT 8 AS kept')?.outcome !== 'pending', null, { timeout: TIMEOUT });
+  after = await bridgeCalls(page);
+  const kept = after.findLast((call) => call.what === 'SELECT 8 AS kept')!;
+  const keptCancel = after.some((call) => call.call === 'cancel' && call.id === kept.id);
+  outcomes.push({ what: 'a kept answer dropped runs its query', ok: kept.outcome === 'ok' && !keptCancel, detail: `query ${kept.id}: ${kept.outcome}; ${keptCancel ? 'a cancel sent' : 'no cancel sent'}` });
+  outcomes.push(await fortyTwo(page, 'a query after both answers'));
+  return outcomes;
+}
+
+const ROWS = 1000;
+const ROWS_SQL = `SELECT i AS n, 'row ' || i AS s FROM range(${ROWS}) t(i)`;
+const SUM = String((ROWS * (ROWS - 1)) / 2);
+const TALLY = (name: string) => `SELECT count(*) AS rows, sum(n) AS total, max(s) AS last FROM '${name}'`;
+const TALLIED = [String(ROWS), SUM, 'row 999'];
+
+/** Writes the rows to `name` with a `COPY`, reads the file out, and keeps
+ *  its bytes on the page: `{ size, magic }`, or the refusal. */
+const writeAndReadOut = (page: Page, name: string): Promise<{ size: number; magic: string } | Refused> =>
+  page.evaluate(
+    async ({ name, sql }) => {
+      const g = globalThis as HostGlobal;
+      const host = g.__duckdbHost!;
+      try {
+        await host.query(`COPY (${sql}) TO '${name}' (FORMAT parquet)`, false).answer;
+        const bytes = await host.readFile(name);
+        g.__checkBytes = bytes.slice();
+        const ascii = (part: Uint8Array) => String.fromCharCode(...part);
+        return { size: bytes.length, magic: `${ascii(bytes.subarray(0, 4))}…${ascii(bytes.subarray(-4))}` };
+      } catch (error) {
+        return { refused: error instanceof Error ? error.name : 'unknown', message: error instanceof Error ? error.message : String(error) };
+      }
+    },
+    { name, sql: ROWS_SQL },
+  );
+
+/** A host call that answers nothing: `ok`, or its refusal. */
+const tried = (page: Page, call: 'dropFile' | 'readFile', name: string) =>
+  page.evaluate(
+    async ({ call, name }) => {
+      try {
+        await (globalThis as HostGlobal).__duckdbHost![call](name);
+        return 'ok';
+      } catch (error) {
+        return `${error instanceof Error ? error.name : 'unknown'}: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`;
+      }
+    },
+    { call, name },
+  );
+
+/** Registers the page's kept bytes as a dropped `File`. */
+const registerKept = (page: Page, name: string) =>
+  page.evaluate(async (name) => {
+    const g = globalThis as HostGlobal;
+    try {
+      return await g.__duckdbHost!.register(name, new File([g.__checkBytes! as BlobPart], 'kept.parquet'));
+    } catch (error) {
+      return { refused: error instanceof Error ? error.name : 'unknown', message: error instanceof Error ? error.message : String(error) };
+    }
+  }, name);
+
+async function filesCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitEvent(page, 'ParquetReady');
+  const written = await writeAndReadOut(page, 'made.parquet');
+  if ('refused' in written) return [{ what: 'a file a COPY wrote is read out', ok: false, detail: `${written.refused}: ${written.message.split('\n')[0]}` }];
+  outcomes.push({ what: 'a file a COPY wrote is read out whole (readFile)', ok: written.magic === 'PAR1…PAR1' && written.size > 8, detail: `${written.size} bytes, ${written.magic}` });
+  outcomes.push(await reads(page, 'the written file reads from SQL', TALLY('made.parquet'), TALLIED));
+  const droppedIt = await tried(page, 'dropFile', 'made.parquet');
+  const gone = await tried(page, 'readFile', 'made.parquet');
+  outcomes.push({ what: 'dropped (dropFile), it is no longer read out', ok: droppedIt === 'ok' && gone.startsWith('Engine:'), detail: `dropFile ${droppedIt}; readFile then ${gone}` });
+  const unknown = await tried(page, 'dropFile', 'never-held.parquet');
+  outcomes.push({ what: 'a name DuckDB does not hold drops without an error', ok: unknown === 'ok', detail: unknown });
+
+  const file = await registerKept(page, 'dropped.parquet');
+  outcomes.push({
+    what: 'its bytes register as a dropped File, with its size and a read counter',
+    ok: !('refused' in file) && file.name === 'dropped.parquet' && file.size === written.size && file.counted && !file.remote,
+    detail: JSON.stringify(file),
+  });
+  outcomes.push(await reads(page, 'the dropped File reads', TALLY('dropped.parquet'), TALLIED));
+
+  // By its URL: the bytes put up on this script's server.
+  data.set('made.parquet', Uint8Array.from(await page.evaluate(() => Array.from((globalThis as HostGlobal).__checkBytes!))));
+  dataLog.length = 0;
+  const remote = await page.evaluate(async () => {
+    try {
+      return await (globalThis as HostGlobal).__duckdbHost!.register('remote.parquet', new URL('/data/made.parquet', location.href).href);
+    } catch (error) {
+      return { refused: error instanceof Error ? error.name : 'unknown', message: error instanceof Error ? error.message : String(error) };
+    }
+  });
+  const asRegistered = dataLog.length;
+  outcomes.push({ what: 'a URL registers, with its size', ok: !('refused' in remote) && remote.size === written.size, detail: `${JSON.stringify(remote)}; ${asRegistered} requests as it registered` });
+  outcomes.push(await reads(page, 'the URL\'s file reads', TALLY('remote.parquet'), TALLIED));
+  const unranged = dataLog.filter((request) => request.range === null);
+  outcomes.push({
+    what: 'every request of the URL is a ranged one, answered 206',
+    ok: dataLog.length > asRegistered && unranged.length === 0 && dataLog.every((request) => request.status === 206),
+    detail: `${dataLog.length} requests (${dataLog.length - asRegistered} by the query): ${dataLog.map((request) => `${request.method} ${request.range} ${request.status}`).join('; ')}`,
+  });
+  return outcomes;
+}
+
+/** Paths of the engine's chunk refused in the chunk case. */
+const refusedChunks: string[] = [];
+
+/** Before the chunk case's page loads: the engine starts after the first
+ *  frame, which may come before `goto` returns. */
+async function refuseChunk(context: BrowserContext): Promise<void> {
+  refusedChunks.length = 0;
+  await context.route(ENGINE_CHUNK, (route) => {
+    refusedChunks.push(new URL(route.request().url()).pathname);
+    return route.abort('failed');
+  });
+}
+
+async function chunkCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitStatus(page, 'failed');
+  const log = await hostLog(page);
+  const order = heard(log).join(', ');
+  outcomes.push({ what: 'the chunk refused: Failed', ok: refusedChunks.length > 0 && order === 'status:loading, event:Loading, event:Failed, status:failed', detail: `refused ${refusedChunks.join(', ')}; ${order}; ${(await status(page))?.message}` });
+  const before = (await bridgeCalls(page)).length;
+  const down = await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.isDown());
+  const refusal = await refuses(page, 'x', 'SELECT 1', 'Engine', /isn't running/);
+  const reached = (await bridgeCalls(page)).length - before;
+  outcomes.push({ what: 'down, the client refuses a call without reaching the bridge', ok: down && refusal.ok && reached === 0, detail: `${down ? 'down' : 'up'}; ${refusal.detail}; ${reached} calls reached the bridge` });
+  await page.context().unroute(ENGINE_CHUNK);
+  outcomes.push(await retry(page));
+  outcomes.push(await fortyTwo(page));
+  return outcomes;
+}
+
+/** The worker stopped with nothing in flight, then what each way of hearing
+ *  it does. */
+async function stoppedCase(page: Page, heardAtOnce: boolean): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitEvent(page, 'ParquetReady');
+  outcomes.push(await fortyTwo(page));
+  const thrownAt = await now(page);
+  await throwInWorker(page);
+  if (heardAtOnce) {
+    await waitStatus(page, 'stopped');
+    const calls = (await bridgeCalls(page)).filter((call) => call.at >= thrownAt);
+    outcomes.push({
+      what: 'the stop is reported with nothing asked: one call sent for the dead worker to refuse',
+      ok: calls.length === 1 && calls[0]!.outcome === 'EngineStopped',
+      detail: calls.map((call) => `${call.call} "${call.what}" (${call.outcome})`).join('; '),
+    });
+  } else {
+    // wait: fixed, nothing may report the stop in this span
+    await page.waitForTimeout(500);
+    const shown = await status(page);
+    outcomes.push({ what: 'with nothing in flight and no `stopped` passed on, Rust has not heard', ok: shown?.name === 'ready', detail: `status ${shown?.name}` });
+    outcomes.push(await refuses(page, 'its next call is refused as stopped', 'SELECT 1', 'Stopped', /test: the worker stopped/));
+    await waitStatus(page, 'stopped');
+  }
+  const stops = count(await hostLog(page), 'status', 'stopped');
+  const down = await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.isDown());
+  outcomes.push({ what: 'one stop reported, the client down', ok: stops === 1 && down, detail: `${stops} reported; ${down ? 'down' : 'up'}; ${(await status(page))?.message}` });
+  outcomes.push(await noneStarts(page, thrownAt, 'stopped'));
+  outcomes.push(await retry(page));
+  await waitEvent(page, 'ParquetReady', 1);
+  outcomes.push(await fortyTwo(page, 'the new engine answers, its Parquet extension loaded again'));
+  outcomes.push(await stillUp(page));
+  return outcomes;
+}
+
+async function askedCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitEvent(page, 'ParquetReady');
+  const askedAt = await now(page);
+  const inFlight = await page.evaluate(async (sql) => {
+    const host = (globalThis as HostGlobal).__duckdbHost!;
+    const sent = host.query(sql, false);
+    host.stop();
+    host.stop();
+    try {
+      await sent.answer;
+      return 'answered';
+    } catch (error) {
+      return error instanceof Error ? `${error.name}: ${error.message}` : 'unknown';
+    }
+  }, LONG_SQL);
+  outcomes.push({ what: 'a query in flight under the stop is refused as stopped', ok: inFlight.startsWith('Stopped:'), detail: inFlight });
+  await waitStatus(page, 'stopped');
+  outcomes.push(await noneStarts(page, askedAt, 'stopped'));
+  const stops = count(await hostLog(page), 'status', 'stopped');
+  outcomes.push({ what: 'two stops asked at once report one', ok: stops === 1, detail: `${stops} reported` });
+  outcomes.push(await retry(page));
+  outcomes.push(await fortyTwo(page));
+  outcomes.push(await stillUp(page));
+  // Asked once more on the new engine: its own stop, and its own retry.
+  await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.stop());
+  await page.waitForFunction(() => ((globalThis as HostGlobal).__duckdbHostLog ?? []).filter((entry) => entry.kind === 'status' && entry.name === 'stopped').length === 2, null, { timeout: TIMEOUT });
+  outcomes.push(await retry(page));
+  outcomes.push(await fortyTwo(page, 'stopped again and retried, it answers'));
+  return outcomes;
+}
+
+async function loadingCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await page.waitForFunction((name) => performance.getEntriesByName(name, 'mark').length > 0, ENGINE_START_MARK, { timeout: TIMEOUT });
+  const before = await page.evaluate(() => {
+    const g = globalThis as HostGlobal;
+    const shown = g.__duckdbHostStatus?.name;
+    g.__duckdbHost!.stop();
+    return { status: shown, at: performance.now() };
+  });
+  await waitStatus(page, 'stopped');
+  const log = await hostLog(page);
+  outcomes.push({
+    what: 'stopped while it loads: Stopped, never Failed',
+    ok: before.status === 'loading' && count(log, 'status', 'failed') === 0 && count(log, 'status', 'stopped') === 1 && count(log, 'status', 'ready') === 0,
+    detail: `asked while ${before.status}; ${heard(log).join(', ')}; ${(await status(page))?.message}`,
+  });
+  outcomes.push(await noneStarts(page, before.at, 'stopped'));
+  outcomes.push(await retry(page));
+  outcomes.push(await fortyTwo(page));
+  outcomes.push(await stillUp(page));
+  return outcomes;
+}
+
+async function lockCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitEvent(page, 'Locked');
+  await waitStatus(page, 'ready');
+  const order = heard(await hostLog(page)).join(', ');
+  // The status is set in the update that reports `Locked`, and its observer
+  // (the host's log) runs as that update ends: after the event.
+  outcomes.push({ what: 'Ready is set only at Locked', ok: order === 'status:loading, event:Loading, event:Ready, event:ParquetReady, event:Locked, status:ready', detail: order });
+  const steps = (await bridgeCalls(page)).map((call) => call.what);
+  outcomes.push({
+    what: 'the lock\'s three statements sent after the extension loaded, then its read-back',
+    ok: steps.slice(3, 6).join(' | ') === "SET allowed_directories = ['host/'] | SET enable_external_access = false | SET lock_configuration = true" && steps.length === 7 && /^SELECT current_setting\('enable_external_access'\)/.test(steps[6]!),
+    detail: steps.map((step) => step.slice(0, 48)).join(' | '),
+  });
+  outcomes.push(await reads(page, 'the lock reads back on', "SELECT current_setting('enable_external_access') AS access, current_setting('lock_configuration') AS locked", ['false', 'true']));
+  outcomes.push(await refuses(page, 'a SET is refused', 'SET threads = 2', 'Engine', /configuration has been locked/i));
+  const written = await writeAndReadOut(page, 'host/made.parquet');
+  outcomes.push({
+    what: 'a file under the directory is written and read out',
+    ok: !('refused' in written) && written.magic === 'PAR1…PAR1',
+    detail: 'refused' in written ? `${written.refused}: ${written.message.split('\n')[0]}` : `${written.size} bytes, ${written.magic}`,
+  });
+  outcomes.push(await reads(page, 'and read from SQL', TALLY('host/made.parquet'), TALLIED));
+  if (!('refused' in written)) {
+    const inside = await registerKept(page, 'host/dropped.parquet');
+    outcomes.push({ what: 'a File registered under the directory', ok: !('refused' in inside), detail: JSON.stringify(inside) });
+    outcomes.push(await reads(page, 'reads', TALLY('host/dropped.parquet'), TALLIED));
+    const outside = await registerKept(page, 'outside.parquet');
+    outcomes.push({ what: 'a File registered outside it', ok: !('refused' in outside), detail: JSON.stringify(outside) });
+    outcomes.push(await refuses(page, 'is refused its read', TALLY('outside.parquet'), 'Engine', /Permission Error/));
+  }
+  const shown = await status(page);
+  outcomes.push({ what: 'the engine is Ready after', ok: shown?.name === 'ready', detail: `status ${shown?.name}` });
+  return outcomes;
+}
+
+async function trustedCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  const policy = await page.evaluate(async () => (await fetch(location.href)).headers.get('Content-Security-Policy'));
+  await waitStatus(page, 'ready');
+  outcomes.push({ what: 'under a policy that requires Trusted Types, the engine loads', ok: policy === POLICY, detail: `served: ${policy}` });
+  outcomes.push(await fortyTwo(page));
+  return outcomes;
+}
+
+async function untrustedCase(page: Page): Promise<Outcome[]> {
+  const has = await page.evaluate(() => 'trustedTypes' in globalThis);
+  if (!has) {
+    await waitStatus(page, 'ready');
+    return [{ what: 'the control: this browser has no Trusted Types, so the policy asks nothing', ok: true, detail: 'ready without `?trusted`' }];
+  }
+  await waitStatus(page, 'failed');
+  const shown = await status(page);
+  return [{ what: 'the control: without `?trusted`, the same policy fails the load', ok: shown?.name === 'failed', detail: `${shown?.name}: ${shown?.message}` }];
+}
+
+const BROKEN_CHUNK = /engine-[\w-]+\.js|dynamically imported module|Importing a module script failed|error loading dynamically imported|Failed to load resource|net::ERR_FAILED/;
+/** Firefox logs the worker's error event as an object, which Playwright
+ *  prints as its handle. */
+const BROKEN_WORKER = /test: the worker stopped|DuckDB's worker was stopped|^ErrorEvent$|^JSHandle@object$|Uncaught/;
+const BROKEN_POLICY = /TrustedScriptURL|Trusted Type|trusted-types|Content.Security.Policy|Refused to/i;
+
+const CASES: { name: string; query: string; run: (page: Page) => Promise<Outcome[]>; before?: (context: BrowserContext) => Promise<void>; expected?: RegExp }[] = [
+  { name: 'start', query: '', run: startCase },
+  { name: 'files', query: '', run: filesCase },
+  { name: 'chunk', query: '', run: chunkCase, before: refuseChunk, expected: BROKEN_CHUNK },
+  { name: 'stopped', query: '', run: (page) => stoppedCase(page, false), expected: BROKEN_WORKER },
+  { name: 'heard', query: '?heard', run: (page) => stoppedCase(page, true), expected: BROKEN_WORKER },
+  { name: 'asked', query: '', run: askedCase, expected: BROKEN_WORKER },
+  { name: 'loading', query: '', run: loadingCase, expected: BROKEN_WORKER },
+  { name: 'lock', query: '?lock', run: lockCase },
+  { name: 'trusted', query: '?policy&trusted', run: trustedCase },
+  { name: 'untrusted', query: '?policy', run: untrustedCase, expected: BROKEN_POLICY },
+];
+
+// --- The run --------------------------------------------------------------
+
+const BROWSERS: { name: string; type: BrowserType }[] = [
+  { name: 'chromium', type: chromium },
+  { name: 'firefox', type: firefox },
+  { name: 'webkit', type: webkit },
+];
+
+/** `--flag a,b` or `--flag=a,b`. */
+function list(flag: string): string[] | undefined {
+  const at = process.argv.findIndex((arg) => arg === flag || arg.startsWith(`${flag}=`));
+  if (at < 0) return undefined;
+  const value = process.argv[at]!.includes('=') ? process.argv[at]!.slice(flag.length + 1) : process.argv[at + 1];
+  return (value ?? '').split(',').filter(Boolean);
+}
+
+const FLAGS = ['--only', '--case'];
+const stray = process.argv.slice(2).filter((arg, at, all) => (arg.startsWith('-') ? !FLAGS.includes(arg.split('=')[0]!) : !FLAGS.includes(all[at - 1] ?? '')));
+if (stray.length) {
+  console.error(`unknown argument ${stray.join(', ')}; takes [--only chromium,firefox,webkit] [--case ${CASES.map((each) => each.name).join(',')}]`);
+  process.exit(2);
+}
+const pick = <T extends { name: string }>(flag: string, all: T[]): T[] => {
+  const names = list(flag);
+  if (!names) return all;
+  const unknown = names.filter((name) => !all.some((each) => each.name === name));
+  if (unknown.length || !names.length) {
+    console.error(`${flag} takes ${all.map((each) => each.name).join(', ')}; got ${unknown.join(', ') || 'none'}`);
+    process.exit(2);
+  }
+  return all.filter((each) => names.includes(each.name));
+};
+const browsers = pick('--only', BROWSERS);
+const cases = pick('--case', CASES);
+
+if (!existsSync(join(DIST, 'index.html'))) {
+  console.error('engines/duckdb/host/web/dist has no build: run `just duckdb build` first');
+  process.exit(2);
+}
+
+await new Promise<void>((resolve, reject) => {
+  server.once('error', reject);
+  server.listen(0, 'localhost', resolve);
+});
+const origin = `http://localhost:${(server.address() as AddressInfo).port}`;
+
+let failures = 0;
+const print = (browser: string, part: string, outcome: Outcome) => {
+  if (!outcome.ok) failures += 1;
+  console.log(`${browser.padEnd(9)}${part.padEnd(10)}${outcome.ok ? 'ok  ' : 'FAIL'}  ${outcome.what}: ${outcome.detail}`);
+};
+
+const startedAt = Date.now();
+for (const { name, type } of browsers) {
+  const browser = await type.launch();
+  try {
+    for (const { name: part, query, run, before, expected } of cases) {
+      pageErrors.length = 0;
+      expectedErrorsEnd = Number.POSITIVE_INFINITY;
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      try {
+        const page = await context.newPage();
+        page.on('pageerror', (error) => pageErrors.push(error.message));
+        page.on('console', (message) => {
+          if (message.type() === 'error') pageErrors.push(message.text());
+        });
+        await context.addInitScript(countWorkerErrors);
+        await before?.(context);
+        await page.goto(`${origin}/${query}`);
+        await page.waitForFunction(() => !!(globalThis as HostGlobal).__duckdbHost, null, { timeout: TIMEOUT });
+        for (const outcome of await run(page)) print(name, part, outcome);
+        // Before its retry a case broke the engine on purpose; after it, nothing may err.
+        const unexpected = pageErrors.filter((error, at) => !(expected && at < expectedErrorsEnd && expected.test(error)));
+        for (const error of unexpected) print(name, part, { what: 'no console error', ok: false, detail: error.split('\n')[0]! });
+      } catch (error) {
+        print(name, part, { what: 'the case finished', ok: false, detail: said(error) });
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+}
+server.close();
+console.log(`${failures ? `\nFAIL: ${failures} check(s)` : '\nPASS'} in ${((Date.now() - startedAt) / 1000).toFixed(0)} s`);
+process.exit(failures ? 1 : 0);

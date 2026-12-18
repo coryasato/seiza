@@ -5,6 +5,7 @@
   "workspaces": [
     "shared-web",
     "engines/*/web",
+    "engines/*/host/web",
     "components/*/host/web",
     "site/*",
     "apps/*/web",

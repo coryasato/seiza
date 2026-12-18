@@ -1903,3 +1903,14 @@ Results: no results note (Tycho records no measurements); `just tycho check` (th
 - **Everything repeated.** The earlier research had only the bare host's wasm repeating across checkouts; both contenders' whole builds did, JS chunks and HTML included, a worktree's fresh `npm ci` and all, so the byte check needs no list of files it can't trust.
 
 Results: no results note (Tycho records no measurements); the findings are in [`docs/research/engine-core.md`](../../../docs/research/engine-core.md) and the evidence in A1 to A6's lines in `PLAN.md`.
+
+## M36, part B: the core's own host and browser tests (2026-12-18)
+
+- **The engine needed no change to be tested alone.** Every case went through public items as they stood: the host keeps its own handle for a query because `RequestId` shows no number, and that was the only seam it had to step around. What the client couldn't say (whether a dropped answer's cancel was sent) the page could, by logging the bridge's calls with their ids.
+- **The file the checks read is one the engine wrote.** A `COPY` read out through `readFile` gave the bytes for the dropped `File` and the URL, so the data needed no native DuckDB and no app's sample, and `readFile` was checked by being used.
+- **The host's log isn't the engine's order of sets.** `Ready` is set before `Locked` is emitted, in one update, and a global's observer runs as the update ends: the log reads `Locked`, then ready. The check pins what a host hears, which is the order any host's observer sees.
+- **An untyped `NULL` arrives as an int32 column,** so the reader's `null` type has no way in from SQL; the wide decimal, each timestamp unit, and a time before the epoch all read right the first time.
+- **The Trusted Types control bites in all three browsers.** Firefox and WebKit refuse the worker's address under the policy as Chromium does, in their own words; the control was written to pass a browser without Trusted Types and met none.
+- **A URL's five requests are now a number the core prints:** three as it registers (the probe's), two at its first query (DuckDB's own ranged `HEAD` and one `GET`). The part that moves the probe out has its before.
+
+Results: no results note (Tycho records no measurements); the evidence is in B1 to B3's lines in `PLAN.md`, and the decision in [`engines/duckdb/docs/DECISIONS.md`](../../../engines/duckdb/docs/DECISIONS.md), "Engine and bridge", 2026-12-18.

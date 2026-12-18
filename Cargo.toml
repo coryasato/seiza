@@ -6,6 +6,7 @@ members = [
     "components/tall-table/bridge",
     "components/tall-table/host/crate",
     "engines/duckdb/crate",
+    "engines/duckdb/host/crate",
     "apps/tycho/crate",
     "apps/observatory/contenders/tall-table/gpui/crate",
     "apps/kirkwood/crate",

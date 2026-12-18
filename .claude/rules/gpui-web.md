@@ -5,6 +5,7 @@ paths:
   - "shared-web/src/**"
   - "apps/*/web/**"
   - "components/*/host/**"
+  - "engines/*/host/**"
   - "apps/observatory/contenders/**"
 ---
 

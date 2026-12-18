@@ -2,6 +2,7 @@
 paths:
   - "**/perf/**"
   - "apps/kirkwood/checks/**"
+  - "engines/*/checks/**"
 ---
 
 # The perf harness (`shared-web/perf/`) and headless Chromium

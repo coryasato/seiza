@@ -30,7 +30,7 @@ A folder's own `CLAUDE.md` loads when a file in that folder is read ("Repo layou
 |---|---|---|
 | `.claude/rules/toolchain.md` | Bumping the pins (DuckDB-Wasm's too), the nightly, the release profile, `wasm-opt` | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, a justfile, the engine's `package.json` |
 | `.claude/rules/gpui-web.md` | GPUI Kit's web gotchas, to check before debugging, and where a workaround goes | any `.rs`, a `Cargo.toml`, `shared-web/src/`, an app's `web/`, a host, the observatory's contenders |
-| `.claude/rules/perf-harness.md` | `shared-web/perf/`'s helpers, headless Chromium's DPR traps, and the traps every app's scripts meet (WebKit's clicks, the placeholder's fade, the panel, an A/B's worktree) | any `perf/`, Kirkwood's `checks/` |
+| `.claude/rules/perf-harness.md` | `shared-web/perf/`'s helpers, headless Chromium's DPR traps, and the traps every app's scripts meet (WebKit's clicks, the placeholder's fade, the panel, an A/B's worktree) | any `perf/`, Kirkwood's and the engine's `checks/` |
 | `.claude/rules/cloudflare.md` | The gotchas every Worker meets | a `worker/`, a `wrangler.toml` |
 | `.claude/rules/apex-site.md` | seiza.io's pages, its shell, its theme and fonts | `site/`, the observatory's `web/` and `worker/`, Tycho's `web/`, `shared-web/` |
 | `.claude/rules/comparison-protocol.md` | How the observatory compares a component with a DOM equivalent | `apps/observatory/`, a component's `fixtures/` |
@@ -85,7 +85,7 @@ seiza/
   shared-web/           # the JS hosts' shared half: bootstrap, Vite config (COOP/COEP, the fonts at `/fonts/`), the placeholder shell, prerender, fonts/, scripts/ (asset sizes, the report, check-terms, word counts), perf/ (the harness)
   site/ui/              # `@seiza/site-ui`, the apex site's shell (site/ui/CLAUDE.md)
   components/tall-table/ # `seiza-tall-table` (components/tall-table/CLAUDE.md)
-  engines/duckdb/       # DuckDB-Wasm, crate/ and web/ (engines/duckdb/CLAUDE.md)
+  engines/duckdb/       # DuckDB-Wasm: crate/ and web/, its bare host (host/) and its own browser checks (checks/) (engines/duckdb/CLAUDE.md)
   apps/observatory/     # the comparison page (apps/observatory/CLAUDE.md)
   apps/kirkwood/        # the showcase (apps/kirkwood/CLAUDE.md)
   apps/tycho/           # the data workbench (apps/tycho/CLAUDE.md)
@@ -98,6 +98,7 @@ seiza/
 ```
 just <app> <recipe>        # e.g. just tycho dev, just observatory check; each app's recipes are in its CLAUDE.md
 just tall-table <recipe>   # the tall table's bare host: build, size, perf (its CLAUDE.md)
+just duckdb <recipe>       # the engine's own gate, in its bare host: check (lint, test, build, browsers) (its CLAUDE.md)
 just kirkwood <recipe>     # the showcase: dev, build, worker, deploy, deployed, test, see, lint (no check, perf, or report)
 just <app> report          # every app but a showcase and Tycho: the numbers in its README, its PLAN.md, and the root README's headlines, from perf/budgets.json and perf/results/
 ```

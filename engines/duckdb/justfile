@@ -1,0 +1,70 @@
+# The DuckDB engine's recipes. Run from the repo root: `just duckdb <recipe>`.
+# Its bare host (host/) is where the engine's own browser checks run
+# (checks/); it's never deployed.
+
+engine_dir := source_directory()
+root := source_directory() / "../.."
+host_web := engine_dir / "host/web"
+target_dir := root / "target/wasm32-unknown-unknown"
+
+# The bare host's wasm (debug) and its Vite dev server with COOP/COEP.
+# `?lock` starts the engine locked; `?heard` passes a stop on to Rust as it
+# happens; `?trusted` starts it with its Trusted Types policies.
+dev: (wasm "debug") extensions
+    npm run dev --workspace @seiza/duckdb-host
+
+# The bare host's release build: wasm (+ wasm-opt), then the Vite build.
+build: (wasm "release") extensions
+    npm run build --workspace @seiza/duckdb-host
+
+# Serve the bare host's release build.
+preview:
+    npm run preview --workspace @seiza/duckdb-host
+
+# Compile the bare host alone (`-p`: Cargo unifies features across the
+# packages in one build) and generate its JS bindings into host/web/pkg/,
+# with the apps' wasm-opt flags in release.
+wasm profile="debug":
+    cargo build -p duckdb-host --target wasm32-unknown-unknown {{ if profile == "release" { "--release" } else { "" } }}
+    wasm-bindgen {{target_dir}}/{{profile}}/duckdb_host.wasm --out-dir {{host_web}}/pkg --target web
+    {{ if profile == "release" { "wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue --enable-threads " + host_web + "/pkg/duckdb_host_bg.wasm -o " + host_web + "/pkg/duckdb_host_bg.wasm" } else { "true" } }}
+
+# Download the DuckDB extensions the engine pins (web/duckdb-extensions.json)
+# into the host's public/duckdb-ext/, checking each SHA-256. A no-op once
+# they're there.
+extensions:
+    node {{engine_dir}}/web/scripts/extensions.ts {{host_web}}/public
+
+# Native tests: the Rust client's (the Arrow reader, errors, SQL helpers, the
+# table source, the tall table's SQL fixture) and the lanes' over a fake
+# worker.
+test:
+    cargo test -p seiza-duckdb --all-features
+    node --test {{engine_dir}}/web/src/lanes.test.ts
+
+# The engine in its bare host's release build, in Chromium, Firefox, and
+# WebKit, through the Rust client (checks/engine.ts's header lists every
+# case): a start and its events, every type the Arrow reader reads, a
+# cancel, an answer dropped and one kept, a file written and read out
+# (`readFile`, `dropFile`), a dropped `File` and a URL registered and read,
+# the engine's chunk refused, its worker stopped (heard at the next call,
+# and at once under `?heard`), `Engine::stop` asked twice at once and while
+# it loads, a retry after each, a lockdown of the host's own directory, and
+# a start under a policy that requires Trusted Types, with its control.
+# About 2 minutes for the three. --only chromium,firefox,webkit; --case
+# <name>[,<name>] (the script's header). Run `just duckdb build` first.
+browsers *args:
+    node {{engine_dir}}/checks/engine.ts {{args}}
+
+# fmt, clippy for the client and the host (wasm32 and native, with
+# -D warnings), and TypeScript (the package, the host's page, checks/).
+lint:
+    cargo fmt --all --check
+    cargo clippy -p seiza-duckdb -p duckdb-host --target wasm32-unknown-unknown --all-features -- -D warnings
+    cargo clippy -p seiza-duckdb -p duckdb-host --all-features --all-targets -- -D warnings
+    npm run typecheck --workspace @seiza/duckdb
+    npm run typecheck --workspace @seiza/duckdb-host
+
+# The engine's own gate: lint, the native tests, the host's release build,
+# and the browser checks. No app's check runs it, and it runs no app's.
+check: lint test build browsers

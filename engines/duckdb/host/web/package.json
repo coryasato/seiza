@@ -1,0 +1,16 @@
+{
+  "name": "@seiza/duckdb-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p . && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p . && tsc -p ../../checks"
+  },
+  "dependencies": {
+    "@seiza/duckdb": "*",
+    "@seiza/web": "*"
+  }
+}
