@@ -46,6 +46,20 @@ None: M14 closed 2026-11-14 (its spec and evidence in [`docs/milestones.md`](doc
 
 ---
 
+## The dependency upgrade's runs
+
+gpui-kit 1.0.0 is in, and the rest of the bumps (Playwright's Chromium and TanStack Virtual among them) come in a session of their own; the list, and why apache-arrow, DuckDB-Wasm, and `@duckdb/node-api` are held, is in [the tall table's `PLAN.md`](../../components/tall-table/PLAN.md), "The dependency upgrade's runs". These runs wait only on those bumps: everything that moves the numbers moves once, and is measured once. About 1 to 1.5 hours, a long run (root `CLAUDE.md`, "Working agreements"); a cloud session is a fit. The commit before the upgrade is `a57aaa5`.
+
+- [ ] **Decide first, per the protocol** ("Next milestones", "Its versions"): re-measure each scenario or label its numbers with the versions they came from. Recommended: re-measure, since gpui-kit, GPUI itself, TanStack Virtual, and Chromium all move at once and no label would say which moved a number.
+- [ ] `just observatory fixtures`, `cell-fixture` first: an end cut now trims the spaces and ASCII punctuation before its "…" (gpui 0.3.0's `truncation_range`), so `cells.json`'s drawn cells and both contenders' tests may move; then `cargo test -p seiza-tall-table`.
+- [ ] `just observatory check`: each level's TTFP and wasm against `perf/baseline.json`, every scenario's checks, the placeholder against the first frame. The window now opens one task later (`gpui_kit::open_window` is a task since 1.0), so TTFP may move; a re-baseline goes in `docs/DECISIONS.md` with its reason. The page's first paint already fails ("Measurements"), unrelated to the bump.
+- [ ] `just observatory ab`, the GPUI contender's TTFP, a build of `a57aaa5` against the new, interleaved, as earlier bumps were.
+- [ ] The re-measured scenarios (or their labels), then `just observatory report`.
+- [ ] The shaping verdicts read again, now that the offsets are placed ("Measurements", "GPUI's lost mark offsets upstream").
+- [ ] The results note, a `docs/LESSONS.md` entry, and the bump's numbers in the root `docs/DECISIONS.md` bullet the tall table's session writes.
+
+---
+
 ## Next milestones
 
 None planned: the six scenarios the research laid out are built, measured, and live. A new milestone starts from a long-term goal or an open question below.
@@ -129,4 +143,4 @@ Found and not yet fixed; each gets a session of its own (a fix in the part that 
 - **Big file's fling, re-measured as the later scenarios read theirs.** Two gaps in the base level's numbers (last run 2026-10-19), settled by one measuring session:
   - **Its input.** A bare `mouse.wheel` reaches a native scroller's compositor every other frame in headless Chromium (`perf/results/2026-11-02-m9-a2.md`), and the base level's TanStack fling and Smooth were read through it; the scenarios use Chromium's gesture scroll (`docs/DECISIONS.md`, "Measurement"). Whether to re-measure them on the gesture, and say so on the page meanwhile, is open; so is whether a real trackpad in a headed Chromium matches the gesture's rate. One of these numbers is the root README's headline (the fling's per-frame work).
   - **The DOM's compositor.** The fling's late frames and lag are main-thread readings on both sides (`underLoad`), which on GPUI are the presented frames but on the DOM aren't: its compositor scrolls on through a late main-thread frame (the README says so). The admin table's Smooth already reads TanStack's compositor frames (`compositorScrolls`); whether Big file's fling reports them too (`cc`'s frames and `Scroll Delta This Frame`) beside the main-thread reading, and which the page headlines, is a protocol change for root `docs/DECISIONS.md`.
-- **GPUI's lost mark offsets upstream.** gpui-pre-wgpu 0.3.11 drops cosmic-text's `x_offset` and `y_offset` (`perf/results/2026-11-09-m12-a2.md`), and 0.3.12 (gpui-kit 0.9.1) still does: its `cosmic_text_system.rs` is byte-identical. The user files the issue upstream; whether a fix lands, and the admin table's shaping verdicts (Arabic, Khmer, Sinhala) are read again on it, is open.
+- **GPUI's lost mark offsets upstream.** gpui-pre-wgpu 0.3.11 drops cosmic-text's `x_offset` and `y_offset` (`perf/results/2026-11-09-m12-a2.md`), and 0.3.12 (gpui-kit 0.9.1) still does: its `cosmic_text_system.rs` is byte-identical. Fixed upstream: gpui_renderer_wgpu 0.3.0 (gpui-kit 1.0.0) places each glyph at its `x_offset` and `y_offset` (`cosmic_text_system.rs`). Open: the admin table's shaping verdicts (Arabic, Khmer, Sinhala) read again on it.

@@ -58,7 +58,7 @@ export const PROFILES: Profile[] = [
  * Init script for Chromium at DPR 2. Headless Chromium under
  * `deviceScaleFactor: 2` reports `devicePixelRatio` 2 but a
  * `device-pixel-content-box` in CSS pixels, so GPUI would draw 2× layout into
- * a 1× backing store. Hiding `devicePixelContentBoxSize` sends gpui-pre-web
+ * a 1× backing store. Hiding `devicePixelContentBoxSize` sends gpui_platform_web
  * down its Safari path (`contentRect × devicePixelRatio`), which gives a
  * consistent 2× backing store. Real browsers don't need it (.claude/rules/
  * perf-harness.md).

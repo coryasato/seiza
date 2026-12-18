@@ -2346,7 +2346,7 @@ impl<D: TallTableDelegate> TallTableState<D> {
             && cx
                 .text_system()
                 .line_wrapper(self.glyphs.font.clone(), self.glyphs.font_size)
-                .should_truncate_line(
+                .truncation_range(
                     &start,
                     px(room),
                     crate::cells_text::ELLIPSIS,

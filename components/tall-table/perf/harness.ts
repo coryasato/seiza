@@ -901,7 +901,7 @@ export async function exactTexts(page: Page, cells: [number, number][]): Promise
 
 /** A real paste of the clipboard: a textarea put over the page, focused,
  *  given Cmd+V (Ctrl+V elsewhere), read, and removed, with the element
- *  that had the focus before (gpui-pre-web's key target) focused again for
+ *  that had the focus before (gpui_platform_web's key target) focused again for
  *  the table's keys. */
 export async function paste(page: Page): Promise<string> {
   await page.evaluate(() => {
@@ -1283,7 +1283,7 @@ export function selectOn(features = builtFeatures()): boolean {
 }
 
 /** How far right of a drag's press (`moveGripAt`) a press that selects the
- *  column lands (`reorder` with `select`): past gpui-pre-web's double-click
+ *  column lands (`reorder` with `select`): past gpui_platform_web's double-click
  *  distance (5 px, its `register_click`), so the drag's press is never a
  *  second click, which never moves. Its 400 ms are timed when each press
  *  is handled (`Date.now()`), so no wait in a script is sure to clear them. */

@@ -609,7 +609,7 @@ mod tests {
     }
 
     /// IBM Plex Sans, as the web's text system shapes it (cosmic-text,
-    /// hinting off, at gpui-pre-wgpu's locked version), lays out the pairs
+    /// hinting off, at gpui_renderer_wgpu's locked version), lays out the pairs
     /// of characters a format writes, and each beside a `%`, at their
     /// advances' sum (`format`), but for one: `e-` (a negative exponent,
     /// `1.5e-7`) kerns 0.01 em wider. A text holds it once at most, inside

@@ -1316,7 +1316,7 @@ export function focusFirstScreen(): void {
   firstInput()?.focus({ preventScroll: true });
 }
 
-/** What receives the canvas's keys: the hidden text field gpui-pre-web adds
+/** What receives the canvas's keys: the hidden text field gpui_platform_web adds
  *  to `<body>` and focuses on a press on the canvas (its `ImeMirror`). */
 export const canvasKeys = (): HTMLElement | null => document.querySelector('body > textarea');
 

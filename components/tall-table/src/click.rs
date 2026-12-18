@@ -79,7 +79,7 @@ pub struct TallTableClick {
     pub modifiers: Modifiers,
 }
 
-/// The table's count of left presses: gpui-pre-web's `click_count` counts
+/// The table's count of left presses: gpui_platform_web's `click_count` counts
 /// every button's presses (a right press then a left one within 400 ms and
 /// 5 px is 2), so a left press's count is the last left press's plus one
 /// only when `click_count` says it's a repeat and the last press the table

@@ -42,7 +42,7 @@ pub fn canvas_font_fallback() -> CanvasFontFallback {
 /// Adds `faces` (each a whole font file, checked by the JS host against its
 /// pin) to the window's text system and draws every view again, its lines
 /// shaped anew (their cache holds the boxes); the host's render in that
-/// frame marks it ([`drew`]). gpui-pre-wgpu's `add_fonts` skips bytes it
+/// frame marks it ([`drew`]). gpui_renderer_wgpu's `add_fonts` skips bytes it
 /// can't parse without an error, which is why the host checks them.
 #[wasm_bindgen(js_name = addFonts)]
 pub fn add_fonts(faces: Vec<js_sys::Uint8Array>) -> Result<(), JsError> {

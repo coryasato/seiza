@@ -72,7 +72,7 @@ test('each text parses, and the page names every directive it was decided with',
 test('each hash is a SHA-256 source, and none is named twice', () => {
   for (const hash of [...SCRIPT_HASHES, ...STYLE_ATTRIBUTE_HASHES]) assert.match(hash, /^'sha256-[A-Za-z0-9+/]{43}='$/, hash);
   assert.equal(new Set(STYLE_ATTRIBUTE_HASHES).size, STYLE_ATTRIBUTE_HASHES.length);
-  assert.equal(STYLE_ATTRIBUTE_HASHES.length, 5);
+  assert.equal(STYLE_ATTRIBUTE_HASHES.length, 1);
 });
 
 test('the strict page names no host, and the remote state only those decided', () => {

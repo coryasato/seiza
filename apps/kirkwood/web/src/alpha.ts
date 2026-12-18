@@ -1,7 +1,7 @@
 // Makes GPUI's canvas composite by its alpha, so the scene's canvas under
 // it shows wherever GPUI drew nothing.
 //
-// gpui-pre-web configures its surface opaque, and wgpu's WebGPU backend
+// gpui_platform_web configures its surface opaque, and wgpu's WebGPU backend
 // offers no other alpha mode. But the pixels are already right for it: the
 // renderer clears every frame to transparent and blends source-over, which
 // leaves premultiplied color and a true alpha in the canvas. So the only

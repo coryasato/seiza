@@ -6,14 +6,17 @@
 // Usage (from anywhere in the repo):
 //   node shared-web/scripts/deps.ts pins         offline: every package.json's versions exact (a workspace
 //                                                sibling's `*` aside); every lockfile entry from
-//                                                registry.npmjs.org with its sha512, or a link to a workspace;
+//                                                registry.npmjs.org with its sha512, a link to a workspace, or
+//                                                bundled in such an entry's tarball (`inBundle`, the nearest
+//                                                ancestor not itself bundled declaring `bundleDependencies`);
 //                                                each lockfile in step with its package.json files; and
 //                                                `cargo deny --frozen check bans sources` (Cargo.lock in step with
 //                                                the manifests, no `*` requirement, crates.io only)
 //   node shared-web/scripts/deps.ts advisories   fetched: `cargo deny check advisories` (RustSec) and `npm audit`
 //                                                over the root's lockfile and each other one (the data/ folders')
 //   node shared-web/scripts/deps.ts --control    each check above run on a planted fault, in a new temp
-//                                                directory: a floating version, a foreign source, a lockfile out
+//                                                directory: a floating version, a foreign source, a package
+//                                                marked bundled under no ancestor that bundles, a lockfile out
 //                                                of step, a `*` crate, a crate missing from Cargo.lock, and a
 //                                                known advisory in each ecosystem (smallvec 1.6.0, minimist
 //                                                1.2.5). Fails unless every one is caught. Fetches; leaves the
@@ -93,6 +96,24 @@ export function checkLock(lockFile: string): string[] {
     if (entry.link) {
       if (typeof entry.resolved !== 'string' || /^[a-z]+:|^\/|(^|\/)\.\.(\/|$)/.test(entry.resolved)) {
         problems.push(`${lockFile}: ${key} links outside the project: ${entry.resolved}`);
+      }
+      continue;
+    }
+    if (entry.inBundle) {
+      // Shipped inside a tarball up the tree, so that tarball's sha512
+      // covers it: the nearest ancestor not itself bundled must be a
+      // checked registry entry that bundles. The project bundles nothing.
+      let ancestorKey = key;
+      let ancestor: Json | undefined = entry;
+      while (ancestor?.inBundle) {
+        const at = ancestorKey.lastIndexOf('/node_modules/');
+        ancestorKey = at === -1 ? '' : ancestorKey.slice(0, at);
+        ancestor = ancestorKey ? lock.packages[ancestorKey] : undefined;
+      }
+      const checked =
+        typeof ancestor?.resolved === 'string' && ancestor.resolved.startsWith(REGISTRY) && String(ancestor.integrity).startsWith('sha512-');
+      if (!checked || !(ancestor!.bundleDependencies ?? []).length) {
+        problems.push(`${lockFile}: ${key} is marked bundled, but ${ancestorKey || 'the project'} doesn't bundle it from ${REGISTRY}`);
       }
       continue;
     }
@@ -198,6 +219,15 @@ function control(): string[] {
   lock.packages[planted].resolved = 'https://example.com/a.tgz';
   writeFileSync(join(source, 'package-lock.json'), JSON.stringify(lock));
   expect('a package from another host', checkLock(join(source, 'package-lock.json')), /comes from https:\/\/example\.com/);
+
+  // A package claiming to be bundled by a parent that doesn't bundle it.
+  const bundled = join(dir, 'npm-bundled');
+  mkdirSync(bundled);
+  writeFileSync(join(bundled, 'package.json'), readFileSync(join(base, 'package.json')));
+  const unbundled = readJson(join(base, 'package-lock.json'));
+  unbundled.packages[`${planted}/node_modules/stowaway`] = { version: '1.0.0', inBundle: true };
+  writeFileSync(join(bundled, 'package-lock.json'), JSON.stringify(unbundled));
+  expect('a package marked bundled that its parent does not bundle', checkLock(join(bundled, 'package-lock.json')), /stowaway is marked bundled/);
 
   const step = join(dir, 'npm-step');
   mkdirSync(step);

@@ -125,7 +125,7 @@ impl FindPaint {
 #[cfg(test)]
 pub(crate) type DrawnTexts = std::rc::Rc<std::cell::RefCell<Vec<DrawnText>>>;
 
-/// GPUI's device-pixel rounding (gpui-pre's `round_half_toward_zero`,
+/// GPUI's device-pixel rounding (GPUI's `round_half_toward_zero`,
 /// crate-private): midpoints toward zero.
 #[inline(always)]
 fn round_half_toward_zero(value: f32) -> f32 {
@@ -197,7 +197,7 @@ fn paint(
     );
     let text_system = cx.text_system().clone();
     let mut wrapper = text_system.line_wrapper(font.clone(), font_size);
-    window.paint_layer(bounds, |window| {
+    window.paint_layer(|window| {
         for cell in cells {
             let (left, top, width) = (snap(cell.left), snap(cell.top), snap(cell.width));
             let clip = Bounds::new(

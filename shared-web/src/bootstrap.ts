@@ -38,6 +38,9 @@ export async function boot({ init, start, fontUrl, wasmUrl }: BootOptions): Prom
   try {
     const instantiated = init().then(() => markWasm(wasmUrl));
     const [, font] = await Promise.all([instantiated, fetchBytes(fontUrl)]);
+    // What fails after `start` returns (the window opens in a task of its
+    // own) reaches the page through this: `shared/`'s `report_boot_error`.
+    (globalThis as { __seizaBootError?: (message: string) => void }).__seizaBootError = (message) => showBootError(new Error(message));
     start(new Uint8Array(font));
   } catch (error) {
     showBootError(error);

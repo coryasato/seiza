@@ -33,7 +33,7 @@ pub(super) struct ClicksState {
     /// window takes it in the capture phase, so a press the table never
     /// counts (a band's, a scrollbar's, one outside) makes the next a first.
     before: Count,
-    /// A long press was reported and nothing claimed it: gpui-pre turns
+    /// A long press was reported and nothing claimed it: GPUI turns
     /// its touch, lifted, into a tap (a left press), which isn't a press of
     /// the reader's. Forgotten when a phase after its start comes (someone
     /// claimed it, a host's `ContextMenuExt`) or the touch pans.

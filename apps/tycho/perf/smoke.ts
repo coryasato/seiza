@@ -159,7 +159,7 @@ async function isPainted(page: Page, png: Buffer, slot: CanvasSize['slot']): Pro
 
 /**
  * Each engine runs where its devicePixelRatio and the canvas's
- * device-pixel-content-box agree, since gpui-pre-web sizes the backing store
+ * device-pixel-content-box agree, since gpui_platform_web sizes the backing store
  * from the latter:
  * - Chromium at DPR 1. Under DPR-2 emulation (old and new headless), the
  *   device-pixel-content-box reports CSS pixels, so GPUI draws 2× layout into

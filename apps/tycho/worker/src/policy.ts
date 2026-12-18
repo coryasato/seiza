@@ -29,17 +29,14 @@ import { TRUSTED_TYPES_POLICIES } from '../../../../engines/duckdb/web/src/trust
  *  before the page paints. A change to its text changes this hash. */
 export const SCRIPT_HASHES = ["'sha256-uOvnVU7xCoxbSl90w+KmP7spZw4NEGK3AMLpkOou9og='"] as const;
 
-/** The five `style` attributes the page meets, none of them Tycho's own
- *  (`'unsafe-hashes'` lets a hash name an attribute). */
+/** The one `style` attribute the page meets, not Tycho's own
+ *  (`'unsafe-hashes'` lets a hash name an attribute). GPUI's safe-area
+ *  probes need none since gpui_platform_web 0.3.0: they're styled through
+ *  CSSOM (`viewport.rs`, `safe_area_probe`), which the policy allows. */
 export const STYLE_ATTRIBUTE_HASHES = [
-  // Base UI's Autocomplete's hidden input, prerendered into the first screen.
-  "'sha256-A00EQjUsWzyVOsK+NV2wGoWqwrAPYUwrA2yXGUl/eQo='",
-  // GPUI's safe-area probes (gpui-pre-web 0.3.12, `viewport.rs`,
-  // `safe_area_probe`): top, right, bottom, left. Set at run time.
-  "'sha256-f7k/zkE0F5tLJydN2gyZQ4AOODzhaXhLLMp11FaIh5k='",
-  "'sha256-tUiyeK8Byfwc/oNxmI63Upo8EZy+Z4dQfKT3FPt4Qq4='",
-  "'sha256-MnlFZhszarHl/R/A2EWXa+4M/Hs8g3j+PBNaIrrscZ8='",
-  "'sha256-KVR0sJO9NDObqCUVDwC9L9fIyWNaULEbUQPAXIyMyx4='",
+  // Base UI's Autocomplete's hidden input, prerendered into the first screen
+  // (@base-ui/utils 0.5.0's `visuallyHidden`, `margin: 0` since Base UI 1.9.0).
+  "'sha256-5F9GrKBhqyaNOeYUtJnXqF6zx18El+yIK5QJdjPDOus='",
 ] as const;
 
 /** Where the page in its remote state may connect besides its own origin:

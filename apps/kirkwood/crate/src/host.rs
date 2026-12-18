@@ -85,7 +85,7 @@ pub static FLY_IN: LazyLock<bool> =
 /// a double click's first: a second press in that time, or any other input
 /// that moves a camera, and the click picks nothing. 200 ms, by the
 /// owner's hand: 400 felt laggy. The platform counts two presses as a
-/// double click when they're under [`DOUBLE_CLICK_MS`] apart (gpui-pre-web's
+/// double click when they're under [`DOUBLE_CLICK_MS`] apart (gpui_platform_web's
 /// `register_click`), so a slow one's second press can come after the
 /// wait: it takes the pick back (`undo_click`).
 const CLICK_WAITS: Duration = Duration::from_millis(200);

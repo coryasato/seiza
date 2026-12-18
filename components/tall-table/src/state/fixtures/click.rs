@@ -526,7 +526,7 @@ fn ctrl_press_with_the_setting_off_is_a_press(cx: &mut TestAppContext) {
 }
 
 /// A Mac browser's Ctrl+click reaches GPUI as a left press with Ctrl
-/// (gpui-pre-web maps the DOM's button 0 to `Left`, and the smoke check
+/// (gpui_platform_web maps the DOM's button 0 to `Left`, and the smoke check
 /// sees it so in each browser): with the setting on, the table reports a
 /// context press, but a host's `ContextMenuExt`, which opens on the right
 /// button alone, opens nothing.
@@ -679,7 +679,7 @@ fn a_right_press_reaches_the_host_and_focuses_hiding_the_tooltip(cx: &mut TestAp
 fn an_unclaimed_long_press_drops_its_tap(cx: &mut TestAppContext) {
     let mut sheet = short(cx);
     let (at, other) = (sheet.cell(1, 1), sheet.cell(2, 2));
-    // Lifted where it was: gpui-pre's tap, a left press at the lift.
+    // Lifted where it was: GPUI's tap, a left press at the lift.
     sheet.long_press(at, TouchPhase::Started);
     let lift = at + point(px(2.), px(1.));
     sheet.click(lift, Modifiers::default(), 1);

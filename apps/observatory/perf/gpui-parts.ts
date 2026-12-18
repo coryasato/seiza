@@ -52,7 +52,7 @@ const STD = new Set(['core', 'alloc', 'std', 'compiler_builtins']);
 
 // ---------------------------------------------------------------- which crate is which part
 
-/** Each package's library name (`gpui-pre` builds `gpui`), as symbols spell it. */
+/** Each package's library name (`gpui-kit` builds `gpui_kit`), as symbols spell it. */
 function libNames(): Map<string, string> {
   const metadata = JSON.parse(run('cargo', ['metadata', '--format-version', '1', '--filter-platform', 'wasm32-unknown-unknown'])) as { packages: { name: string; targets: { name: string; kind: string[] }[] }[] };
   const names = new Map<string, string>();

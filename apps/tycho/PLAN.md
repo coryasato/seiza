@@ -79,6 +79,18 @@ None open. M35, Trust: the connection policy, offline, and the panel, closed 202
 
 ---
 
+## The dependency upgrade's runs
+
+Before the next milestone opens. gpui-kit 1.0.0 is in, and the rest of the bumps come in a session of their own; the list, and why three are held, is in [the tall table's `PLAN.md`](../../components/tall-table/PLAN.md), "The dependency upgrade's runs". Tycho times nothing (root `CLAUDE.md`), so its runs are checks, not measurements.
+
+- [ ] **Wait for the tall table's runs first.** Tycho builds the table with every feature on, and what the new GPUI changed in its cells (an end cut that trims the punctuation before its "…", glyphs at their shaping offsets) is read there, against the commit before, before Tycho's checks meet it.
+- [ ] `just tycho check` on the final tree (lint, release build, advisories, home paths, the wasm's size).
+- [ ] `just tycho trust` (about 8 minutes) and `just tycho policy`: the bench after a bump of gpui-kit or Base UI (`.claude/rules/tycho/trust.md`). Base UI 1.9.0's hidden input already moved one hash (`worker/src/policy.ts`); GPUI's four safe-area probe hashes are dropped, since 0.3.0 styles them through CSSOM, and `trust`'s console confirms nothing refuses them.
+- [ ] `just tycho smoke`, `view`, and `table`: the canvas's slot, its keys, and the table dragged, resized, and pinned under `gpui_platform_web` (Shift is now dropped from a symbol's keystroke, and the window opens a task later).
+- [ ] What surprised, in `docs/LESSONS.md`; nothing else is recorded.
+
+---
+
 ## Roadmap
 
 Each item becomes a milestone when it's opened. Each links to its section of [the research](../../docs/research/tycho-workbench.md), which holds the reasoning and what's marked decided, proposed, or open; a proposed part is checked and reviewed when its item is opened, before it's built.

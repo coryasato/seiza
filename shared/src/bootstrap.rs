@@ -139,7 +139,10 @@ impl<A: AssetSource> Bootstrap<A> {
             };
             // Kit wraps the shell in `Root`, which hosts dialogs, sheets, and
             // notifications itself (since 0.7.0).
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            // Opening is a task since gpui-kit 1.0 (GPUI spawns it on the
+            // foreground executor), so it fails after `start` returned:
+            // held until it runs, its failure told to the page.
+            let window = gpui_kit::open_window(options, cx, move |window, cx| {
                 let content = content(window, cx);
                 // The shell always arms the first-frame mark; the post-paint
                 // callback is optional.
@@ -147,8 +150,15 @@ impl<A: AssetSource> Bootstrap<A> {
                 cx.new(|cx| {
                     AppShell::new(title, content, window, cx).on_first_frame(after_first_paint)
                 })
+            });
+            cx.spawn(async move |_| {
+                if let Err(error) = window.await {
+                    let message = format!("failed to open the window: {error:#}");
+                    report_boot_error(&message);
+                    panic!("{message}");
+                }
             })
-            .expect("failed to open the window");
+            .detach();
             cx.activate(true);
         });
 
@@ -180,6 +190,23 @@ fn web_application(assets: impl AssetSource) -> Application {
     Application::with_platform(platform)
         .with_http_client(http_client)
         .with_assets(assets)
+}
+
+/// Says on the page that the app failed to start (`shared-web`'s `boot`
+/// sets `__seizaBootError` before it calls `start`). For a failure after
+/// `start` returned, which `boot`'s own catch can't see: the window opening
+/// in its task.
+fn report_boot_error(message: &str) {
+    use wasm_bindgen::{JsCast, JsValue};
+
+    if let Ok(report) =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("__seizaBootError"))
+        && let Some(report) = report.dyn_ref::<js_sys::Function>()
+    {
+        report
+            .call1(&JsValue::NULL, &JsValue::from_str(message))
+            .ok();
+    }
 }
 
 /// Whether the page runs in a Mac browser (`navigator.platform`), where Cmd

@@ -991,7 +991,7 @@ const dimArrows = new Map<string, Partial<Record<SortRun, string>>>();
  *  and the arrow checked at each step. */
 async function checkSort(page: Page, label: string, layout: Layout, shape: string, key: string, sorting: SortRun): Promise<string> {
   const notes: string[] = [];
-  // Off the arrows, into the body: at the page's corner sits gpui-pre-web's
+  // Off the arrows, into the body: at the page's corner sits gpui_platform_web's
   // key textarea, and a move over it never reaches the canvas.
   const away = () => page.mouse.move(layout.left + 300, layout.top + 300);
   for (const column of SORT_COLUMNS[shape]!) {
@@ -2960,7 +2960,7 @@ async function checkGroups(page: Page, label: string, opened: Layout, shape: Sha
 
 /** With `clicks`: each `pointerdown` the page saw (its button, Ctrl, and
  *  type) and each `contextmenu` (and whether it came prevented, read in
- *  the window's bubble phase, after gpui-pre-web's canvas listener). */
+ *  the window's bubble phase, after gpui_platform_web's canvas listener). */
 function recordPointers(): void {
   const g = globalThis as unknown as { __smokePointers: { button: number; ctrl: boolean; type: string }[]; __smokeMenus: { seen: number; prevented: number } };
   g.__smokePointers = [];
@@ -2978,11 +2978,11 @@ const menusSeen = (page: Page) => page.evaluate(() => ({ ...(globalThis as unkno
 /** The widest the clicks run makes the view for a blank past the last
  *  column. */
 const BLANK_VIEW_PX = 3_000;
-/** Past gpui-pre-web's double-click window (400 ms, timed at handling). */
+/** Past gpui_platform_web's double-click window (400 ms, timed at handling). */
 const APART_MS = 500;
 /** How long a press that reports nothing is waited on. */
 const QUIET_MS = 400;
-/** A long press held this long: gpui-pre's is 500 ms. */
+/** A long press held this long: GPUI's is 500 ms. */
 const LONG_PRESS_MS = 800;
 
 /** With `clicks`: each kind on each target, published at the pointer
@@ -3105,7 +3105,7 @@ async function checkClicks(page: Page, label: string, opened: Layout, opening: S
     const downs = (await pointersSeen(page)).slice(pointers);
     const menus = await menusSeen(page);
     // What `.claude/rules/gpui-web.md`'s Ctrl+click line rests on: the
-    // browser's press is button 0 with Ctrl, which gpui-pre-web makes a
+    // browser's press is button 0 with Ctrl, which gpui_platform_web makes a
     // left press (a `ContextMenuExt` doesn't open on it).
     if (downs.length !== 2 || downs.some(({ button, ctrl }) => button !== 0 || !ctrl)) failed(`${label}: Ctrl+click's pointerdowns ${JSON.stringify(downs)}, not two of button 0 with Ctrl`);
     if (off && on) notes.push(`Ctrl+click a press, and a context press with the setting on (the page's pointerdowns: ${JSON.stringify(downs.map(({ button, ctrl }) => ({ button, ctrl })))}, ${menus.seen - menusBefore.seen} contextmenu events)`);
@@ -3193,7 +3193,7 @@ async function checkClicks(page: Page, label: string, opened: Layout, opening: S
 let touchId = 100;
 
 /** A touch the page's script makes, as touch `PointerEvent`s dispatched on
- *  the canvas (gpui-pre-web reads their type and position, nothing that
+ *  the canvas (gpui_platform_web reads their type and position, nothing that
  *  needs a trusted event): a tap, a hold of `LONG_PRESS_MS`, or a pan to
  *  `to` in 12 moves 16 ms apart. */
 async function madeTouch(page: Page, kind: 'tap' | 'hold' | 'pan', at: { x: number; y: number }, to = at): Promise<void> {
