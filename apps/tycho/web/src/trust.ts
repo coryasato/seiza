@@ -9,13 +9,13 @@
  * - **What came in:** the page's own requests, from a buffered Resource
  *   Timing observer registered after the first frame, and the document's
  *   own entry; DuckDB's worker's, from its own timeline through the
- *   engine's `watch` (`reportWorker`). Each of Tycho's origin's alone, by
+ *   watch (`engine/watch.ts`, `reportWorker`). Each of Tycho's origin's alone, by
  *   its address, its decoded size (the one size every browser gives
  *   alike). Another host's reads are the ledger's, never counted here.
  * - **What was refused:** each `securitypolicyviolation` on the page, its
  *   listener added as the entry module starts (this module is its second
  *   import), and the reports Chromium buffered before it, read once;
- *   DuckDB's worker's through `watch`. Merged by host and directive, the
+ *   DuckDB's worker's through the watch. Merged by host and directive, the
  *   address cut to its host here: text from outside, never more.
  * - **What is kept on the device:** the export directory's files, each with
  *   its size from its own file (`export.ts`, `exportKept`), read as the
@@ -28,6 +28,7 @@
  * observer are no request.
  */
 
+import type { WorkerReport } from './engine/watch.ts';
 import { OPENS_NOTE } from './frame/address.ts';
 import { exportKept, type Kept, onExportsChanged } from './frame/export.ts';
 import { subscribe } from './frame/state.ts';
@@ -198,9 +199,9 @@ function listen(): void {
 }
 if (typeof document !== 'undefined') listen();
 
-/** What DuckDB's worker reported (the engine's `watch`), its own requests
- *  and refusals, a worker started again's too. */
-export function reportWorker(report: { kind: 'fetched'; url: string; size: number } | { kind: 'refused'; url: string; directive: string }): void {
+/** What DuckDB's worker reported (the watch, `engine/watch.ts`), its own
+ *  requests and refusals, a worker started again's too. */
+export function reportWorker(report: WorkerReport): void {
   if (report.kind === 'fetched') fetchedOne(report.url, report.size, true);
   else {
     // A refused connection alone proves the line wrong: a browser may

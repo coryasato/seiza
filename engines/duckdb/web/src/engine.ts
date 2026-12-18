@@ -194,21 +194,21 @@ export interface EngineOptions {
    */
   trustedTypes?: boolean;
   /**
-   * Hears what DuckDB's worker fetched (a request that failed is none) and
-   * what its page's connection policy refused there, which no page sees: a
-   * worker's requests are in
-   * the worker's own Resource Timing, never the page's, and a
-   * `securitypolicyviolation` fires inside the worker alone. With it set,
-   * the worker's wrapper observes its own timeline (buffered, so nothing
-   * before the observer is lost) and listens for refusals, and posts each
-   * to the page as a `WorkerReport` through a port of its own; nothing is
-   * wrapped, and each worker started again (a restart) does the same.
-   * Called on the page, in the order the worker posted them. Off by
-   * default: without it the wrapper holds none of this. WebKit, the policy
-   * enforced, fires no event for a connection refused in a worker, so a
-   * host there hears none of those.
+   * The host's plugins (`EnginePlugin`): code of its own that runs with
+   * DuckDB's worker. A function that answers the list, called at each load
+   * (the first call's, and each retry's) as the engine's own chunk arrives
+   * and awaited before the worker is made, so a host imports its plugins
+   * there and their source loads after the first frame, as the engine's does.
+   * Each fragment runs in the worker's wrapper in the list's order, before
+   * DuckDB's script; each `attach`, then each `inPlace`, in the same order.
+   * A loader that rejects, a list that isn't one, a fragment or an
+   * `attach` that throws, and an `inPlace` that rejects each fail the load
+   * as any failed load (never ready; a retry starts over, and calls this
+   * again). Importing a chunk that failed again under a new address is the
+   * loader's to do (`importAgain`, bridge.ts). None by default: the worker
+   * then runs nothing of a host's.
    */
-  watch?: (report: WorkerReport) => void;
+  plugins?: () => EnginePlugin[] | Promise<EnginePlugin[]>;
   /**
    * Called as DuckDB's wasm arrives, with its bytes so far (decoded, as
    * the worker compiles them), through DuckDB-Wasm's own instantiation
@@ -221,13 +221,41 @@ export interface EngineOptions {
   loading?: (bytes: number) => void;
 }
 
-/** What DuckDB's worker reported (`EngineOptions.watch`): a request its
- *  own timeline lists, by its address and its body's decoded size (the
- *  one size every browser gives alike; 0 for another origin's that
- *  doesn't allow its timing), or a connection its policy refused, with the
- *  address as the browser gives it (whole, text from outside) and the
- *  directive that refused it. */
-export type WorkerReport = { kind: 'fetched'; url: string; size: number } | { kind: 'refused'; url: string; directive: string };
+/**
+ * A host's plugin: code of the host's own that runs with DuckDB's worker
+ * (`EngineOptions.plugins`). The engine knows nothing of what one does:
+ * it runs each fragment, hands each `attach` the worker, waits for each
+ * `inPlace`, and says when the worker is gone.
+ */
+export interface EnginePlugin {
+  /** Named in the error when it fails; one plugin a name. */
+  name: string;
+  /** Plain JS, run in the worker's wrapper before DuckDB's script, in a
+   *  block of its own, in the list's order. One that throws fails the
+   *  load under its plugin's name; one that doesn't parse stops the whole
+   *  wrapper, and the load fails in the browser's words. */
+  fragment?: string;
+  /** Called on the page for each new worker (a first load, a retry, a
+   *  restart), once it's made and before DuckDB's first message to it, in
+   *  the list's order. One that throws fails the load. */
+  attach?(worker: PluginWorker): PluginLife | void;
+}
+
+/** All a plugin gets of the worker: answers come back on a port it posts. */
+export interface PluginWorker {
+  postMessage(message: unknown, transfer?: Transferable[]): void;
+}
+
+/** What a plugin's `attach` answers: its life with that one worker. */
+export interface PluginLife {
+  /** Awaited once DuckDB is open and before the engine is ready, in the
+   *  list's order; rejects with why the fragment isn't in place, which
+   *  fails the load. A wait on the worker is the plugin's to bound. */
+  inPlace?(): Promise<void>;
+  /** The worker stopped, or its load failed: end every wait on it. Called
+   *  once, for every plugin attached to that worker. */
+  ended?(): void;
+}
 
 /** The name of the error every call rejects with once DuckDB's worker has
  *  stopped after loading (Rust: `EngineError::Stopped`). */
@@ -242,6 +270,25 @@ function stopError(message: string): Error {
   return error;
 }
 
+/** `given`, what a host's loader answered, as a list of plugins; throws,
+ *  with the plugin's name where one is known, if it isn't one. Checked
+ *  before the worker is made. */
+function pluginList(given: unknown): EnginePlugin[] {
+  if (!Array.isArray(given)) throw new Error("DuckDB's plugins aren't a list");
+  const names = new Set<string>();
+  for (const plugin of given as unknown[]) {
+    const { name, fragment, attach } = (plugin ?? {}) as Record<string, unknown>;
+    if (typeof plugin !== 'object' || plugin === null || typeof name !== 'string' || !name) throw new Error("One of DuckDB's plugins has no name");
+    if (names.has(name)) throw new Error(`plugin "${name}" is listed twice`);
+    names.add(name);
+    if (fragment !== undefined && typeof fragment !== 'string') throw new Error(`plugin "${name}": its fragment isn't a string`);
+    if (attach !== undefined && typeof attach !== 'function') throw new Error(`plugin "${name}": its attach isn't a function`);
+  }
+  return given as EnginePlugin[];
+}
+
+const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 /** Starts DuckDB. If its worker stops after loading, the engine is dead,
  *  and every call rejects with `ENGINE_STOPPED` (bridge.ts then forgets it).
  *  `stopping`, aborted, stops it at any point, loading or loaded: the load
@@ -249,16 +296,66 @@ function stopError(message: string): Error {
 export async function startEngine(options: EngineOptions = {}, stopping?: AbortSignal): Promise<Engine> {
   if (stopping?.aborted) throw stopError(STOP_ASKED);
   performance.mark(ENGINE_START_MARK);
+  // The host's plugins, asked for now, beside the bundle's selection, and
+  // awaited before the worker is made. Here and not in bridge.ts, which is
+  // in every host's first-paint set: a host with no plugins pays nothing
+  // there for the slot.
+  const loading: Promise<unknown> = (async () => {
+    if (!options.plugins) return [];
+    try {
+      return await options.plugins();
+    } catch (error) {
+      throw new Error(`DuckDB's plugins didn't load: ${words(error)}`);
+    }
+  })();
+  loading.catch(() => {}); // Reported where it's awaited, below.
   // Before anything loads, so a bad name fails here, not at the first LOAD.
   const extensions = `${extensionBase(options.extensionBase)}${extensionDir(options.extensionDir)}`;
   const bundle = await selectBundle({
     mvp: { mainModule: mvpModule, mainWorker: mvpWorker },
     eh: { mainModule: ehModule, mainWorker: ehWorker },
   });
+  // A stop asked while the host's chunk is still on its way ends the wait.
+  const stopAsked = new Promise<never>((_, reject) => stopping?.addEventListener('abort', () => reject(stopError(STOP_ASKED)), { once: true }));
+  stopAsked.catch(() => {});
   if (stopping?.aborted) throw stopError(STOP_ASKED);
-  const worker = startWorker(bundle.mainWorker!, options.trustedTypes ?? false, options.watch !== undefined);
-  // Its port posted first, before DuckDB's messages (`WATCH_SOURCE`).
-  if (options.watch) watchWorker(worker, options.watch);
+  const loaded = await Promise.race([loading, stopAsked]);
+  // Again: a stop asked as the list arrived lost the race above, and the
+  // listener added below never hears a signal already aborted.
+  if (stopping?.aborted) throw stopError(STOP_ASKED);
+  const plugins = pluginList(loaded);
+  const worker = startWorker(bundle.mainWorker!, options.trustedTypes ?? false, plugins);
+  // Each plugin's life with this worker, in the list's order, and their
+  // end, told once: at a stop, or as the load fails.
+  const lives: { name: string; life: PluginLife }[] = [];
+  let pluginsEnded = false;
+  const endPlugins = () => {
+    if (pluginsEnded) return;
+    pluginsEnded = true;
+    for (const { life } of lives) {
+      try {
+        life.ended?.();
+      } catch (error) {
+        // A plugin's own fault, and never the stop's: said, and the rest
+        // still told.
+        reportError(error);
+      }
+    }
+  };
+  // Before DuckDB's first message: what an `attach` posts is the worker's
+  // first, in the list's order.
+  const pluginWorker: PluginWorker = { postMessage: (message, transfer = []) => worker.postMessage(message, transfer) };
+  for (const plugin of plugins) {
+    if (!plugin.attach) continue;
+    try {
+      const life = plugin.attach(pluginWorker);
+      if (life) lives.push({ name: plugin.name, life });
+    } catch (error) {
+      worker.terminate();
+      endPlugins();
+      throw new Error(`plugin "${plugin.name}" couldn't attach: ${words(error)}`);
+    }
+  }
   const countReads = readCounter(worker);
   // Rejects on the worker's first error, at load or any time after, or at a
   // stop asked for. Every call races it: DuckDB-Wasm never settles a pending
@@ -280,6 +377,7 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
       reject(stopError(message));
       worker.terminate();
       for (const end of opens) end();
+      endPlugins();
       // After the call that stopped it returns: `stop` may be Rust's,
       // inside an app update, and a host's `stopped` calls into Rust.
       if (ready) queueMicrotask(() => options.stopped?.(message));
@@ -313,12 +411,22 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
           filesystem: RANGE_READS_ONLY,
           ...(options.sliceMs === undefined ? {} : { query: { queryPollingInterval: options.sliceMs } }),
         });
-        await checkOpens(worker);
+        // DuckDB is open: each plugin says its fragment is in place, or
+        // the engine is never ready.
+        for (const { name, life } of lives) {
+          if (!life.inPlace) continue;
+          try {
+            await life.inPlace();
+          } catch (error) {
+            throw new Error(`plugin "${name}" isn't in place: ${words(error)}`);
+          }
+        }
         await useSelfHostedExtensions(db, extensions);
       })(),
     );
   } catch (error) {
     worker.terminate();
+    endPlugins();
     throw error;
   }
   ready = true;
@@ -644,168 +752,6 @@ XMLHttpRequest.prototype.send = function (...args) {
 }
 `;
 
-/** The message `checkOpens` sends the worker, with a port for the answer;
- *  the worker's wrapper keeps it from DuckDB. */
-const OPEN_CHECK_MESSAGE = '__duckdbOpenCheck';
-
-/**
- * A worker name that leaves part of `OPEN_FILE_SOURCE` out, for a check
- * that shows what it does (Tycho's `perf/heap.ts`): `without-wrapper`
- * leaves `openFile` as DuckDB-Wasm ships it, `without-patch` keeps the
- * guard alone. A host never names the worker.
- */
-export const WITHOUT_PREFIX = 'seiza-duckdb:';
-
-/** The property the wrapper sets on DuckDB-Wasm's runtime once it's
- *  installed: `patch`, or `guard` under `without-patch`; absent without
- *  the wrapper. A check reads it to know its control took effect, and the
- *  wrapper to install once. */
-export const OPEN_FILE_MARK = '__seizaOpenFile';
-
-/**
- * The worker's side of a file's open past 2 GiB of heap, run before DuckDB's
- * script. DuckDB-Wasm 1.32.0's runtime (`DUCKDB_RUNTIME.openFile`, which
- * DuckDB calls to open any registered file) mallocs 24 bytes and writes the
- * file's size, a data pointer, and a time into them as
- * `mod.HEAPF64[(ptr >> 3) + i]`: a signed shift, so for a pointer at or past
- * 2^31 the index is negative and the write does nothing. DuckDB then reads a
- * size nobody wrote, 0: a Parquet read fails ("file size: 0") and a
- * `CREATE TABLE … AS` over a CSV stores no rows and says nothing. A wasm
- * heap never shrinks, so once a build has taken it past 2 GiB, every open
- * after is a coin toss (`docs/DECISIONS.md`, "Engine and bridge",
- * 2026-12-04; fixed upstream on DuckDB-Wasm's main, in no release yet).
- *
- * - **The patch:** for the length of each `openFile` call, `mod.HEAPF64` is
- *   a view whose write at a negative index lands where it was meant (the
- *   index plus 2^29, the shift taken unsigned). It follows the heap if the
- *   call grows it (Emscripten assigns `Module.HEAPF64` anew), and the
- *   module's own array is put back after.
- * - **The guard:** after every open, each value the call wrote is read back
- *   where DuckDB reads it (the pointer taken unsigned). If one differs, the
- *   open fails as the runtime's own failures do (`duckdb_web_fail_with`,
- *   then a null answer), so a query fails loudly, never reads an empty file.
- * - **The self-check:** the main side asks once DuckDB is open
- *   (`checkOpens`); the answer is the reason the wrapper isn't in place
- *   (no runtime published, no `openFile` on it, no module seen, a `HEAPF64`
- *   it can't swap), and the engine fails to load with it rather than run
- *   unguarded. The module is taken from `testPlatformFeature`, which DuckDB
- *   calls as it opens.
- */
-const OPEN_FILE_SOURCE = `{
-const without = self.name.startsWith(${JSON.stringify(WITHOUT_PREFIX)}) ? self.name.slice(${WITHOUT_PREFIX.length}) : '';
-let runtime = null;
-let module = null;
-let installFailed = null;
-const SHIFT = 2 ** 29;
-const MARK = ${JSON.stringify(OPEN_FILE_MARK)};
-const unsigned = (index) => (index < 0 ? index + SHIFT : index);
-const swapHeap = (mod, onWrite) => {
-  let heap = mod.HEAPF64;
-  const view = () =>
-    new Proxy(heap, {
-      set(_, key, value) {
-        const index = typeof key === 'string' ? Number(key) : NaN;
-        if (!Number.isInteger(index)) return Reflect.set(heap, key, value);
-        onWrite(index, value);
-        heap[without === 'without-patch' ? index : unsigned(index)] = value;
-        return true;
-      },
-      get(_, key) {
-        const value = Reflect.get(heap, key);
-        return typeof value === 'function' ? value.bind(heap) : value;
-      },
-    });
-  let current = view();
-  Object.defineProperty(mod, 'HEAPF64', {
-    configurable: true,
-    enumerable: true,
-    get: () => current,
-    set(next) {
-      heap = next;
-      current = view();
-    },
-  });
-  return () => {
-    Object.defineProperty(mod, 'HEAPF64', { configurable: true, enumerable: true, writable: true, value: heap });
-    return heap;
-  };
-};
-const install = (given) => {
-  if (given && given[MARK]) return;
-  const open = given && given.openFile;
-  const feature = given && given.testPlatformFeature;
-  if (typeof open !== 'function') throw new Error("DuckDB-Wasm's runtime has no openFile");
-  if (typeof feature !== 'function') throw new Error("DuckDB-Wasm's runtime has no testPlatformFeature to find its module by");
-  given.testPlatformFeature = function (mod, ...rest) {
-    if (mod && typeof mod === 'object' && 'HEAPF64' in mod) module = mod;
-    return feature.call(this, mod, ...rest);
-  };
-  given.openFile = function (mod, ...rest) {
-    const writes = new Map();
-    const restore = swapHeap(mod, (index, value) => writes.set(index, value));
-    let answer;
-    let heap;
-    try {
-      answer = open.call(this, mod, ...rest);
-    } finally {
-      heap = restore();
-    }
-    for (const [index, value] of writes) {
-      if (Object.is(heap[unsigned(index)], value)) continue;
-      mod.ccall('duckdb_web_fail_with', null, ['string'], ['its size was lost opening it past 2 GiB of DuckDB\\'s memory']);
-      // Freed as the open would have been closed: its 24 bytes, and the
-      // buffer its second value points to, if any.
-      const data = writes.get((answer >> 3) + 1);
-      if (data) mod._free(data);
-      mod._free(answer);
-      return 0;
-    }
-    return answer;
-  };
-  given[MARK] = without === 'without-patch' ? 'guard' : 'patch';
-};
-Object.defineProperty(self, 'DUCKDB_RUNTIME', {
-  configurable: true,
-  get: () => runtime,
-  set(given) {
-    runtime = given;
-    if (without === 'without-wrapper') return;
-    try {
-      install(given);
-    } catch (error) {
-      installFailed = error.message;
-    }
-  },
-});
-const openCheck = () => {
-  if (without === 'without-wrapper') return null;
-  if (installFailed) return installFailed;
-  if (!runtime) return "DuckDB-Wasm published no runtime";
-  if (!module) return "DuckDB-Wasm's module wasn't seen";
-  if (typeof module.ccall !== 'function') return "DuckDB-Wasm's module has no ccall";
-  try {
-    // Swapped, assigned as a heap's growth assigns it, and put back: no
-    // write reaches the heap.
-    const own = module.HEAPF64;
-    const restore = swapHeap(module, () => {});
-    const swapped = module.HEAPF64 !== own;
-    module.HEAPF64 = own;
-    const back = restore();
-    if (!swapped || back !== own || module.HEAPF64 !== own) return "DuckDB-Wasm's HEAPF64 couldn't be swapped and put back";
-  } catch (error) {
-    return "DuckDB-Wasm's HEAPF64 couldn't be swapped: " + error.message;
-  }
-  return null;
-};
-self.addEventListener('message', (event) => {
-  const port = event.data && event.data[${JSON.stringify(OPEN_CHECK_MESSAGE)}];
-  if (!port) return;
-  event.stopImmediatePropagation();
-  port.postMessage(openCheck());
-});
-}
-`;
-
 /** The messages `openInWorker` and a refused register send the worker's
  *  wrapper (`STORAGE_SOURCE`), which keeps them from DuckDB; and the key of
  *  the token DuckDB's register message carries in place of a handle. */
@@ -911,39 +857,14 @@ function openInWorker(worker: Worker, path: string, opens: Set<() => void>): Pro
   return answer;
 }
 
-/** How long `checkOpens` waits for the worker's answer. */
-const OPEN_CHECK_MS = 10_000;
-
-/** Asks the worker's wrapper whether `OPEN_FILE_SOURCE` is in place; rejects
- *  with the reason if it isn't. Asked once DuckDB is open. */
-function checkOpens(worker: Worker): Promise<void> {
-  const { port1, port2 } = new MessageChannel();
-  const answer = new Promise<void>((resolve, reject) => {
-    // The worker answers at once, DuckDB being open; a wrapper that never
-    // ran never answers.
-    const timer = setTimeout(() => {
-      port1.close();
-      reject(new Error("DuckDB couldn't be made to open files safely: its worker didn't answer the check"));
-    }, OPEN_CHECK_MS);
-    port1.onmessage = ({ data }: MessageEvent<string | null>) => {
-      clearTimeout(timer);
-      port1.close();
-      if (data === null) resolve();
-      else reject(new Error(`DuckDB couldn't be made to open files safely: ${data}`));
-    };
-  });
-  worker.postMessage({ [OPEN_CHECK_MESSAGE]: port2 }, [port2]);
-  return answer;
-}
-
 /**
- * Starts DuckDB's worker script inside a small classic worker that reports
- * unhandled promise rejections as errors, counts the bytes DuckDB reads
- * (`readCounter`), sizes a URL's file whose host answers no ranged HEAD
- * (`REMOTE_SIZE_SOURCE`), keeps a file opened past 2 GiB of heap whole
- * (`OPEN_FILE_SOURCE`), and opens a file to write by its path
- * (`STORAGE_SOURCE`); with `watch` (`EngineOptions.watch`), first of all,
- * it reports the worker's own requests and refusals (`WATCH_SOURCE`).
+ * Starts DuckDB's worker script inside a small classic worker: a line that
+ * reports unhandled promise rejections as errors, each of the host's
+ * plugins' fragments in the list's order (`pluginSource`), what the engine
+ * still keeps of its own (the bytes DuckDB reads counted, `readCounter`; a
+ * URL's file sized where its host answers no ranged HEAD,
+ * `REMOTE_SIZE_SOURCE`; a file to write opened by its path,
+ * `STORAGE_SOURCE`), and DuckDB's script, imported last.
  *
  * DuckDB-Wasm 1.32.0 doesn't reject `instantiate` when its worker fails: a
  * worker script that doesn't load, or a wasm fetch that fails (DuckDB fetches
@@ -954,14 +875,13 @@ function checkOpens(worker: Worker): Promise<void> {
  * `trusted` (`EngineOptions.trustedTypes`), both script addresses pass
  * through the engine's Trusted Types policies.
  */
-function startWorker(scriptUrl: string, trusted: boolean, watch: boolean): Worker {
+function startWorker(scriptUrl: string, trusted: boolean, plugins: EnginePlugin[]): Worker {
   const script = new URL(scriptUrl, location.href).href;
   const source =
     `self.addEventListener('unhandledrejection', (event) => self.reportError(event.reason));\n` +
-    (watch ? WATCH_SOURCE : '') +
+    plugins.map(pluginSource).join('') +
     COUNT_READS_SOURCE +
     REMOTE_SIZE_SOURCE +
-    OPEN_FILE_SOURCE +
     STORAGE_SOURCE +
     `importScripts(${trusted ? scriptPolicySource(script) : JSON.stringify(script)});\n`;
   // Not revoked: that could race the worker's own fetch of it; it's one small blob.
@@ -969,59 +889,13 @@ function startWorker(scriptUrl: string, trusted: boolean, watch: boolean): Worke
   return new Worker((trusted ? workerScriptUrl(url) : url) as string);
 }
 
-/** The message `watchWorker` sends the worker, with the port its reports
- *  come back on; the worker's wrapper keeps it from DuckDB. */
-const WATCH_MESSAGE = '__seizaWatch';
-
-/**
- * The worker's side of `EngineOptions.watch`, run first in the wrapper, so
- * its listener is there before DuckDB's script is imported: each request
- * the worker's own timeline lists (a buffered observer, so the import's
- * own entry, made before it, is heard too) and each connection the
- * policy refuses there, posted to the page as a `WorkerReport` once its
- * port arrives (`WATCH_MESSAGE`, the page's first message), queued until
- * then. Nothing is wrapped. The timeline is cleared as it is read, so a
- * long read of a remote file never fills its buffer. Runs as worker
- * source, so it's plain JS.
- */
-const WATCH_SOURCE = `{
-const queue = [];
-let port = null;
-const post = (report) => (port ? port.postMessage(report) : queue.push(report));
-self.addEventListener('message', (event) => {
-  const given = event.data && event.data[${JSON.stringify(WATCH_MESSAGE)}];
-  if (!given) return;
-  event.stopImmediatePropagation();
-  port = given;
-  for (const report of queue.splice(0)) port.postMessage(report);
-});
-self.addEventListener('securitypolicyviolation', (event) =>
-  post({ kind: 'refused', url: String(event.blockedURI || ''), directive: String(event.effectiveDirective || event.violatedDirective || '') }),
-);
-try {
-  // A request that failed (the network cut) fetched nothing: its status
-  // where the browser gives one, else no body and no bytes over the wire.
-  const arrived = (entry) =>
-    entry.responseStatus > 0 ? entry.responseStatus < 400 : (entry.decodedBodySize || 0) > 0 || (entry.transferSize || 0) > 0;
-  new PerformanceObserver((list) => {
-    for (const entry of list.getEntries()) if (arrived(entry)) post({ kind: 'fetched', url: entry.name, size: entry.decodedBodySize || 0 });
-    performance.clearResourceTimings();
-  }).observe({ type: 'resource', buffered: true });
-} catch (error) {
-  // No timeline in this worker: nothing to report of it.
-}
-}
-`;
-
-/** Hands the worker's wrapper the port its reports come on
- *  (`WATCH_SOURCE`), and passes each one on to `watch`. Posted before any
- *  of DuckDB's messages, which the wrapper keeps it from. */
-function watchWorker(worker: Worker, watch: (report: WorkerReport) => void): void {
-  const { port1, port2 } = new MessageChannel();
-  port1.onmessage = ({ data }: MessageEvent<WorkerReport>) => {
-    if (data && (data.kind === 'fetched' || data.kind === 'refused')) watch(data);
-  };
-  worker.postMessage({ [WATCH_MESSAGE]: port2 }, [port2]);
+/** A plugin's fragment as the wrapper runs it: in a block of its own, and
+ *  what it throws as it installs thrown again under its plugin's name, so
+ *  the worker's `error` (the failed load's message) says whose it was. */
+function pluginSource({ name, fragment }: EnginePlugin): string {
+  if (fragment === undefined) return '';
+  const whose = JSON.stringify(`plugin ${JSON.stringify(name)}: `);
+  return `try {\n${fragment}\n} catch (error) {\n  throw new Error(${whose} + (error && error.message ? error.message : String(error)));\n}\n`;
 }
 
 /** The browser's Trusted Types, where it has them (no lib types needed). */

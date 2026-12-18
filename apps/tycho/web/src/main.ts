@@ -86,7 +86,7 @@ import init, {
 // The same asset wasm-bindgen would resolve; named here so the HTML preload and
 // `init` fetch one URL (instantiateStreaming needs `application/wasm`).
 import wasmUrl from '../pkg/tycho_bg.wasm?url';
-import { createBridge } from '@seiza/duckdb/bridge';
+import { createBridge, importAgain } from '@seiza/duckdb/bridge';
 // The sample, built by `just tycho data` (gitignored), emitted as a hashed
 // asset; vite.config.ts checks it against data/MANIFEST.json. Fetched only
 // when its row is pressed.
@@ -114,10 +114,20 @@ slotCanvas(document.getElementById('table-slot')!);
 // nothing starts the engine before `start`.
 // `trustedTypes`: the page requires Trusted Types for scripts, and its
 // policy names the engine's two (`worker/src/policy.ts`).
-// `watch` and `loading`: what DuckDB's worker fetched and had refused, and
-// its wasm as it arrives, for the Connections section and the status bar
-// (`trust.ts`).
-const bridge = createBridge({ sliceMs: 10, stopped: () => engine_stopped(), trustedTypes: true, watch: reportWorker, loading: reportLoading });
+// `loading`: DuckDB's wasm as it arrives, for the status bar (`trust.ts`).
+// `plugins`: Tycho's own code in DuckDB's worker (`engine/plugins.ts`: the
+// watch, which hands `reportWorker` what the worker fetched and had
+// refused, for the Connections section; and the 0-byte open's cure), a
+// chunk the bridge asks for as the engine loads, after the first frame,
+// and again under a new address if it failed (`importAgain`).
+const importPlugins = importAgain(() => import('./engine/plugins.ts'));
+const bridge = createBridge({
+  sliceMs: 10,
+  stopped: () => engine_stopped(),
+  trustedTypes: true,
+  loading: reportLoading,
+  plugins: () => importPlugins().then(({ plugins }) => plugins(reportWorker)),
+});
 const params = new URLSearchParams(location.search);
 // The probe of ungranted queries, while measuring (`?perf` or `?bench`, as
 // the crate's `targets::measuring`): a query that names a remote file

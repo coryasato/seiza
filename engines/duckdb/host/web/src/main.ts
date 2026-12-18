@@ -23,16 +23,37 @@ export interface BridgeCall {
   endedAt: number | null;
 }
 
-type Global = { __duckdbHost?: typeof calls; __duckdbHostCalls?: BridgeCall[] };
+type Global = { __duckdbHost?: typeof calls; __duckdbHostCalls?: BridgeCall[]; __duckdbHostPlugins?: string[] };
 
 // What the URL asks of the bridge: `?trusted` the engine's Trusted Types
 // policies (for a page served under a policy that requires them), `?heard`
 // a stop passed on to Rust when it happens (`Engine::stop_heard`); without
-// it Rust learns of a stop with nothing in flight at its next call.
+// it Rust learns of a stop with nothing in flight at its next call;
+// `?plugins=<mode>[,<mode>]` the host's test plugins (`plugins.ts`), one
+// mode a load in the order given and `order` for every load after, each
+// load and what its plugins did on the page logged (`__duckdbHostPlugins`).
+// Without it the bridge is given no `plugins` at all.
 const params = new URLSearchParams(location.search);
 const options: BridgeOptions = {};
 if (params.has('trusted')) options.trustedTypes = true;
 if (params.has('heard')) options.stopped = () => host.stopHeard();
+const asked = params.get('plugins');
+if (asked !== null) {
+  const pluginLog: string[] = [];
+  (globalThis as Global).__duckdbHostPlugins = pluginLog;
+  const modes = asked.split(',').filter(Boolean);
+  let loads = 0;
+  // Imported here, at the load: the plugins' chunk is asked for after the
+  // first frame, as the engine's is.
+  options.plugins = async () => {
+    const mode = modes[loads++] ?? 'order';
+    pluginLog.push(`loader:${mode}`);
+    const { PLUGIN_MODES, testPlugins } = await import('./plugins.ts');
+    const known = PLUGIN_MODES.find((each) => each === mode);
+    if (!known) throw new Error(`?plugins takes ${PLUGIN_MODES.join(', ')}; got ${mode}`);
+    return testPlugins(known, pluginLog);
+  };
+}
 
 const log: BridgeCall[] = [];
 (globalThis as Global).__duckdbHostCalls = log;

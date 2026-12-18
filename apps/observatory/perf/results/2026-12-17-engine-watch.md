@@ -21,3 +21,16 @@ Each change Tycho makes to the engine until M35 closes, one line: what it is, wh
 
 - **2026-12-17, `watch` and `loading`** (above): neither contender sets either; GPUI 44,630 B and TanStack 12,432 B brotli; lint passed.
 - **2026-12-17, `watch` skips a request that fetched nothing** (Tycho's code review: a failed request, the network cut, reported as no file): neither contender sets `watch`; GPUI 44,759 B and TanStack 12,571 B brotli (+129 B and +139 B over the line above); lint passed.
+
+**The rule above is carried on from M35's close to the close of Tycho's M36** (the engine split into a core and Tycho's plugins; 2026-12-18, root `docs/DECISIONS.md`, "Repo structure"): each part of it that changes the engine adds its line here and runs `just observatory lint` alone, and the observatory is re-measured once, after the split, in its own session, against every line of this list.
+
+- **2026-12-18, the plugins' slot; the watch and the 0-byte open's cure moved to Tycho** (Tycho M36 part C; `engines/duckdb/docs/DECISIONS.md`, "Engine and bridge", 2026-12-18, "The slot as built"): `createBridge` loses `watch` and gains `plugins`, which neither contender sets, so each contender's worker now runs nothing of the watch's and no wrap of DuckDB-Wasm's `openFile` (a `Proxy` over `HEAPF64` on every open, and a check awaited before `Ready`, both gone from their loads); the read counter's, the remote-size, and the storage fragments still run in both, until the next part. No Rust changed, so no wasm did. Each base build from this tree with the tracked files as at `dd23c5b`, then as they are (brotli at quality 11; Apple M1, macOS 26.6, machine `local`, gpui-kit 1.0.0):
+
+  | | Before | After | Change |
+  |---|---|---|---|
+  | GPUI contender, the engine's chunk | 213,676 B raw, 44,545 B brotli | 209,306 B, 43,250 B | −4,370 B raw, −1,295 B brotli |
+  | TanStack contender, the engine's chunk | 44,177 B raw, 12,506 B brotli | 39,770 B, 11,261 B | −4,407 B raw, −1,245 B brotli |
+  | GPUI contender, the entry (first paint) | 116,126 B raw, 24,767 B brotli | 116,213 B, 24,799 B | +87 B raw, +32 B brotli |
+  | TanStack contender, the entry (first paint) | 297,507 B raw, 79,673 B brotli | 297,587 B, 79,697 B | +80 B raw, +24 B brotli |
+
+  **The first-paint set changed on both sides, for the first time in this list:** the bridge is in each entry, and it now imports its chunk through a function a host's plugin loader uses too (`importAgain`); the entry also names the engine's chunk by its hash, so it changes with every line here. The "before" figures aren't the line above's: the dependency upgrade of 2026-12 came between. Named for the re-measure: both contenders' first-paint JS and their engine's load. `just observatory lint` passed.

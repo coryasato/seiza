@@ -4,7 +4,7 @@ Where the engine is checked by itself, in a browser. Claude Code loads this file
 
 ## Architecture
 
-`host/crate/` (package `duckdb-host`) and `host/web/` (`@seiza/duckdb-host`): `seiza-duckdb` alone, with no feature and no component, on `seiza` without the panel, in a window that draws one line of status. Never deployed. It starts the engine after the first frame (`start`, or `start_locked` over its own directory under `?lock`), publishes each `EngineEvent` and each `EngineStatus` set (`__duckdbHostLog`, `__duckdbHostStatus`), and exports each call into `Engine` by name (`__duckdbHost`: `host/crate/src/host.rs`'s doc comment lists both). The page (`host/web/src/main.ts`) makes the bridge from the URL (`?trusted`: `trustedTypes`; `?heard`: `stopped` passed to `Engine::stop_heard`) and logs every call Rust makes across it (`__duckdbHostCalls`: its SQL or name, its request id, how it answered).
+`host/crate/` (package `duckdb-host`) and `host/web/` (`@seiza/duckdb-host`): `seiza-duckdb` alone, with no feature and no component, on `seiza` without the panel, in a window that draws one line of status. Never deployed. It starts the engine after the first frame (`start`, or `start_locked` over its own directory under `?lock`), publishes each `EngineEvent` and each `EngineStatus` set (`__duckdbHostLog`, `__duckdbHostStatus`), and exports each call into `Engine` by name (`__duckdbHost`: `host/crate/src/host.rs`'s doc comment lists both). The page (`host/web/src/main.ts`) makes the bridge from the URL (`?trusted`: `trustedTypes`; `?heard`: `stopped` passed to `Engine::stop_heard`; `?plugins=<mode>[,<mode>]`: the host's test plugins, one mode a load and `order` after, `host/web/src/plugins.ts`, whose header lists the modes; each fragment logs what it saw to the worker's `__hostPluginLog`, the page's side to `__duckdbHostPlugins`) and logs every call Rust makes across it (`__duckdbHostCalls`: its SQL or name, its request id, how it answered).
 
 `checks/engine.ts` (`just duckdb browsers`) runs its cases on the release build in three browsers, each on a fresh page; its header lists them. It serves `host/web/dist` itself: it counts a URL's requests at the server (Playwright doesn't see DuckDB's), and puts the Trusted Types policy on the page for the cases that ask.
 
@@ -17,6 +17,7 @@ Where the engine is checked by itself, in a browser. Claude Code loads this file
 
 ## Gotchas
 
+- **A worker script that doesn't parse fails with a message in Chromium alone** ("Uncaught SyntaxError: …"); Firefox and WebKit fire `error` with none, so the load fails as "DuckDB's worker failed to load". And DuckDB-Wasm logs a failed worker itself ("error in duckdb worker"), which the `broken` case expects.
 - **DuckDB sends an untyped `NULL` as an int32 column,** so the Arrow reader's `null` type isn't reached from SQL.
 - **Firefox logs a worker's uncaught error as an object,** which Playwright prints as `JSHandle@object`: expected in the cases that throw in the worker, and only before their retry.
 - **The Trusted Types control fails in all three browsers** (Chromium, Firefox, and WebKit each refuse the worker's address under the policy without `?trusted`); a browser without Trusted Types would pass it saying so.

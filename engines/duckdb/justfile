@@ -49,21 +49,25 @@ test:
 # (`readFile`, `dropFile`), a dropped `File` and a URL registered and read,
 # the engine's chunk refused, its worker stopped (heard at the next call,
 # and at once under `?heard`), `Engine::stop` asked twice at once and while
-# it loads, a retry after each, a lockdown of the host's own directory, and
-# a start under a policy that requires Trusted Types, with its control.
+# it loads, a retry after each, a lockdown of the host's own directory, a
+# start under a policy that requires Trusted Types, with its control, and
+# the plugins' slot (their order, a held `inPlace`, each way one fails).
 # About 2 minutes for the three. --only chromium,firefox,webkit; --case
 # <name>[,<name>] (the script's header). Run `just duckdb build` first.
 browsers *args:
     node {{engine_dir}}/checks/engine.ts {{args}}
 
 # fmt, clippy for the client and the host (wasm32 and native, with
-# -D warnings), and TypeScript (the package, the host's page, checks/).
+# -D warnings), TypeScript (the package, the host's page, checks/), and no
+# import in the package from outside it (web/scripts/imports.ts): a host's
+# code comes in through its plugins, never by an import.
 lint:
     cargo fmt --all --check
     cargo clippy -p seiza-duckdb -p duckdb-host --target wasm32-unknown-unknown --all-features -- -D warnings
     cargo clippy -p seiza-duckdb -p duckdb-host --all-features --all-targets -- -D warnings
     npm run typecheck --workspace @seiza/duckdb
     npm run typecheck --workspace @seiza/duckdb-host
+    node {{engine_dir}}/web/scripts/imports.ts
 
 # The engine's own gate: lint, the native tests, the host's release build,
 # and the browser checks. No app's check runs it, and it runs no app's.

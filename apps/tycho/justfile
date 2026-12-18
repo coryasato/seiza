@@ -259,7 +259,8 @@ recovery url="http://localhost:5173/" *args:
 
 # A file opened past 2 GiB of DuckDB's heap: with a 2.3 GiB table held and
 # after it's dropped, a CSV and a Parquet file each read whole five times
-# (the engine's wrapper around DuckDB-Wasm's openFile). Chromium by default;
+# (the wrapper around DuckDB-Wasm's openFile, Tycho's plugin of the engine:
+# web/src/engine/open-file.ts). Chromium by default;
 # --only names browsers; --without wrapper|patch is the control (wrapper:
 # a read past 2 GiB short, the fault shown; patch: the guard alone, every
 # read past 2 GiB a failed open).

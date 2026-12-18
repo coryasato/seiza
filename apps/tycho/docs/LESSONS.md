@@ -1914,3 +1914,14 @@ Results: no results note (Tycho records no measurements); the findings are in [`
 - **A URL's five requests are now a number the core prints:** three as it registers (the probe's), two at its first query (DuckDB's own ranged `HEAD` and one `GET`). The part that moves the probe out has its before.
 
 Results: no results note (Tycho records no measurements); the evidence is in B1 to B3's lines in `PLAN.md`, and the decision in [`engines/duckdb/docs/DECISIONS.md`](../../../engines/duckdb/docs/DECISIONS.md), "Engine and bridge", 2026-12-18.
+
+## M36, part C: the slot, and the plugins that belong to the worker (2026-12-18)
+
+- **The bridge is first-paint JS, in every host.** The slot was decided as a loader the bridge calls beside its chunk's import. Built that way, each contender's entry grew about 280 B for a slot it never uses: `bridge.ts` is in the entry, and only what it imports is the chunk. The loader moved into the chunk, and "what does a host with no plugins pay" turned out to have two answers, one for each side of that import.
+- **A plugins' chunk that failed would have been asked for again as the engine.** The bridge read a failed chunk's address out of any rejection of the start, and a loader's rejection names the host's chunk in the same words. It only showed once Tycho's engine check refused the plugins' chunk in place of the engine's.
+- **A worker script that doesn't parse says so in one browser.** Chromium's `error` carries "Uncaught SyntaxError"; Firefox's and WebKit's carry nothing, so "in the browser's words" is, in two of three, no words. The check pins that it fails and names no plugin.
+- **The core built into two hosts is one file.** The engine's chunk in the bare host's build and in Tycho's has the same name and the same SHA-256, with Tycho's two plugins in a chunk beside it: nothing of either host is in it.
+- **The 0-byte open's check had a wait nothing ended.** As the engine's own it raced the worker's failure and its timer ran on regardless; as a plugin it had to say what `ended` does, and the answer was a list of one.
+- **The patch control of `heap` fails as the repo stood** (its "dropped" phase opens nothing past 2 GiB), on the build before this part too: found because the part ran both controls, and left in `PLAN.md`'s bugs.
+
+Results: no results note (Tycho records no measurements); the evidence is in C1 to C4's lines in `PLAN.md`, the engine's chunk on both contenders in the observatory's [drift note](../../observatory/perf/results/2026-12-17-engine-watch.md), and the slot as built in [`engines/duckdb/docs/DECISIONS.md`](../../../engines/duckdb/docs/DECISIONS.md), "Engine and bridge", 2026-12-18.

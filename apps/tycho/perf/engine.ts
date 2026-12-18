@@ -2,7 +2,7 @@
 // (`engines/duckdb/CLAUDE.md`, "Tests"): its self-test, the two ways it goes
 // down, and Retry after each. Every run has `?selftest`, which runs once the
 // engine's lockdown settles, after each Ready: so the self-test runs again
-// after every Retry. Three runs a browser:
+// after every Retry. Six runs a browser:
 //
 // 1. Self-test: `__tychoSelftest` passes (SELECT 42, every type the table
 //    shows, cancel within 200 ms and a query after it), after the lock.
@@ -10,7 +10,10 @@
 //    DuckDB-Wasm) is refused. The status bar says the engine didn't load and
 //    shows Retry; nothing is locked. Let through, the status bar's Retry
 //    loads it: the lock is reported, the self-test passes, and the sample
-//    opens.
+//    opens. Then the same with the chunk of Tycho's plugins refused in its
+//    place (`web/src/engine/plugins.ts`, which the bridge asks for beside
+//    the engine's): the engine is never ready without them, and Retry asks
+//    for the chunk again.
 // 3. Stopped worker: with the sample open, DuckDB's worker throws, and
 //    nothing is pressed. The bridge tells the app when it happens, and the
 //    sample, quick to open, is recovered by itself (`crate/src/recovery.rs`;
@@ -52,8 +55,10 @@ const ENGINE_START_MARK = 'duckdb:engine-start';
  *  server, the engine package's `engine.ts`. A retry asks for it again
  *  under `?retry=<n>`, which matches too. */
 const ENGINE_CHUNK = /\/(assets\/engine-[\w-]+\.js|engines\/duckdb\/web\/src\/engine\.ts)(\?|$)/;
+/** The chunk of Tycho's plugins of the engine, asked for again the same way. */
+const PLUGINS_CHUNK = /\/(assets\/plugins-[\w-]+\.js|src\/engine\/plugins\.ts)(\?|$)/;
 /** What the page logs because the check broke something on purpose. */
-const EXPECTED_ERRORS = /engine-[\w-]+\.js|engine\.ts|dynamically imported module|Importing a module script failed|error loading dynamically imported|test: the worker stopped|DuckDB's worker was stopped|^ErrorEvent$|Failed to load resource|net::ERR_FAILED|access control checks/;
+const EXPECTED_ERRORS = /engine-[\w-]+\.js|engine\.ts|plugins-[\w-]+\.js|plugins\.ts|dynamically imported module|Importing a module script failed|error loading dynamically imported|test: the worker stopped|DuckDB's worker was stopped|^ErrorEvent$|Failed to load resource|net::ERR_FAILED|access control checks/;
 
 interface Outcome {
   what: string;
@@ -173,30 +178,30 @@ async function selftestRun(page: Page): Promise<Outcome[]> {
 const pageErrors: string[] = [];
 let expectedErrorsEnd = 0;
 
-/** Paths of the engine's chunk refused in the failed run. */
+/** Paths of the chunk refused in a failed run. */
 const refused: string[] = [];
 
-/** Before the failed run's page loads: the engine starts after the first
+/** Before a failed run's page loads: the engine starts after the first
  *  frame, which may come before `goto` returns. */
-async function refuseChunk(context: BrowserContext): Promise<void> {
+const refuseChunk = (chunk: RegExp) => async (context: BrowserContext): Promise<void> => {
   refused.length = 0;
-  await context.route(ENGINE_CHUNK, (route) => {
+  await context.route(chunk, (route) => {
     refused.push(new URL(route.request().url()).pathname);
     return route.abort('failed');
   });
-}
+};
 
-async function failedLoadRun(page: Page): Promise<Outcome[]> {
+const failedLoadRun = (chunk: RegExp) => async (page: Page): Promise<Outcome[]> => {
   const outcomes: Outcome[] = [];
   outcomes.push(await retryShown(page, 'failed'));
   const locks = (await marks(page, LOCKED_MARK)).length;
   outcomes.push({ what: 'the chunk was refused, and nothing locked', ok: refused.length > 0 && locks === 0, detail: `refused ${refused.join(', ')}; ${locks} lock marks` });
-  await page.context().unroute(ENGINE_CHUNK);
+  await page.context().unroute(chunk);
   outcomes.push(await retry(page, locks));
   outcomes.push(await selftest(page));
   outcomes.push(await openSample(page));
   return outcomes;
-}
+};
 
 /** DuckDB's worker: the engine's blob: wrapper. */
 function duckdbWorker(page: Page): Worker | undefined {
@@ -349,7 +354,8 @@ const ENGINES_ALL: { name: string; type: BrowserType }[] = [
 
 const RUNS: { name: string; run: (page: Page) => Promise<Outcome[]>; before?: (context: BrowserContext) => Promise<void> }[] = [
   { name: 'selftest', run: selftestRun },
-  { name: 'failed', run: failedLoadRun, before: refuseChunk },
+  { name: 'failed', run: failedLoadRun(ENGINE_CHUNK), before: refuseChunk(ENGINE_CHUNK) },
+  { name: 'plugins', run: failedLoadRun(PLUGINS_CHUNK), before: refuseChunk(PLUGINS_CHUNK) },
   { name: 'stopped', run: stoppedRun },
   { name: 'asked', run: askedRun },
   { name: 'loading', run: loadingRun },

@@ -11,7 +11,7 @@
 
 import type { Engine, EngineOptions, FileSource, QueryOptions } from './engine.ts';
 
-export type { EngineOptions as BridgeOptions, FileSource, QueryOptions, RemoteRefusalKind, RemoteSource, StoragePath, WorkerReport } from './engine.ts';
+export type { EngineOptions as BridgeOptions, EnginePlugin, FileSource, PluginLife, PluginWorker, QueryOptions, RemoteRefusalKind, RemoteSource, StoragePath } from './engine.ts';
 
 /** What `registerFile` read of a URL's file as it asked its host. */
 export interface RemoteFacts {
@@ -97,6 +97,30 @@ export interface Bridge {
  *  stopped (`ENGINE_STOPPED` in engine.ts, which loads only on first use). */
 const ENGINE_STOPPED = 'EngineStopped';
 
+/**
+ * `load`, a dynamic import, as a function that imports its chunk again
+ * under a new address once it has failed. A browser remembers a failed
+ * dynamic import (Chromium does): importing the same URL again fails at
+ * once, without a request, so a retry would never ask the server. The
+ * chunk's address is read from the failure (Chromium and Firefox name the
+ * module in the message; Safari's doesn't, and then the plain import is
+ * tried again) and asked for under `?retry=<n>`, a new instance of the
+ * module: what must outlive it is kept outside it. The bridge imports its
+ * own chunk this way; a host's `plugins` loader does the same for its own.
+ */
+export function importAgain<T>(load: () => Promise<T>): () => Promise<T> {
+  let failedChunk: string | null = null;
+  let retries = 0;
+  return () => {
+    const imported: Promise<T> = failedChunk ? import(/* @vite-ignore */ `${failedChunk}?retry=${++retries}`) : load();
+    imported.catch((error: unknown) => {
+      const chunk = /dynamically imported module: (\S+?\.[jt]s)\b/.exec(error instanceof Error ? error.message : '')?.[1];
+      if (chunk) failedChunk = chunk;
+    });
+    return imported;
+  };
+}
+
 export function createBridge(options: EngineOptions = {}): Bridge {
   let engine: Promise<Engine> | null = null;
   // Aborted by `stop`: stops `engine`, loading or loaded.
@@ -106,24 +130,17 @@ export function createBridge(options: EngineOptions = {}): Bridge {
   // (rejected with `EngineStopped`): Rust then sends nothing until its
   // Retry, whose call starts the new engine. Forgetting it sooner would let
   // any stray call start one unseen.
-  // Where the engine chunk failed to load, if it did. A browser remembers a
-  // failed dynamic import (Chromium does): importing the same URL again
-  // fails at once, without a request. Retry imports it under a new query.
-  let failedChunk: string | null = null;
-  let retries = 0;
-  const importEngine = (): Promise<typeof import('./engine.ts')> =>
-    failedChunk ? import(/* @vite-ignore */ `${failedChunk}?retry=${++retries}`) : import('./engine.ts');
+  // Its own chunk's failure alone is read for an address to ask again: a
+  // start that fails later (a host's plugins' chunk among it) names other
+  // modules.
+  const importEngine = importAgain(() => import('./engine.ts'));
   const load = () => {
     if (!engine) {
       const controller = new AbortController();
       stopping = controller;
       const started: Promise<Engine> = importEngine().then(({ startEngine }) => startEngine(options, controller.signal));
-      started.catch((error: unknown) => {
+      started.catch(() => {
         if (engine === started) engine = null;
-        // Chromium and Firefox name the module in the message; Safari's
-        // doesn't, and then the plain import is tried again.
-        const chunk = /dynamically imported module: (\S+?\.[jt]s)\b/.exec(error instanceof Error ? error.message : '')?.[1];
-        if (chunk) failedChunk = chunk;
       });
       engine = started;
     }

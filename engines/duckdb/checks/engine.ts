@@ -38,6 +38,24 @@
 //   names the engine's two, started with `?trusted`: it loads and answers.
 //   Its control, the same policy without `?trusted`: `Failed` where the
 //   browser has Trusted Types (said where it hasn't).
+// - plugins: `?plugins=order` (the host's test plugins, `host/web/src/
+//   plugins.ts`): the loader asked once; each fragment run in the list's
+//   order before DuckDB's script is imported; each `attach`'s message the
+//   worker's first, before any of DuckDB's; each `inPlace` asked once
+//   DuckDB has had its messages, in order, before `Ready`; a plugin of a
+//   name alone; then a stop: each `ended` once, and at the retry the
+//   loader asked again and all of it again on the new worker.
+// - hold: `?plugins=hold`: an `inPlace` that hasn't answered holds the
+//   engine short of `Ready`, and its answer lets it through.
+// - broken: every way a plugin fails a load, one a load, each `Failed`
+//   (never `Ready`) in its own words, with the plugin's name where one is
+//   known, and each retry asking the loader again: a loader that rejects,
+//   a list that isn't one, a fragment that isn't a string, a name twice
+//   (those four before any worker is made: no `attach`), a fragment that
+//   throws, one that doesn't parse (the browser's words, no name), an
+//   `attach` that throws, an `inPlace` that rejects; every plugin attached
+//   to the failed worker told `ended`; then a load with nothing wrong.
+// (start also holds a worker with no plugin: nothing of a host's in it.)
 //
 // A console error fails its case unless the case broke the engine on
 // purpose, and then only before its retry.
@@ -185,6 +203,9 @@ type HostGlobal = {
   __duckdbHostLog?: LogEntry[];
   __duckdbHostStatus?: { name: string; message: string | null };
   __duckdbHostCalls?: BridgeCall[];
+  /** What the host's test plugins did on the page (`?plugins`). */
+  __duckdbHostPlugins?: string[];
+  __duckdbHostPluginRelease?: () => void;
   /** Error events the page's workers have dispatched (`countWorkerErrors`). */
   __checkWorkerErrors?: number;
   /** Bytes a case keeps on the page between steps. */
@@ -307,10 +328,17 @@ async function stillUp(page: Page): Promise<Outcome> {
   return { what: 'the new engine stays up', ok: shown?.name === 'ready' && !down, detail: `status ${shown?.name}, ${down ? 'down' : 'up'}` };
 }
 
+/** DuckDB's worker: the wrapper's, at a `blob:` address. The last made,
+ *  since a stopped one may still be listed a moment. */
+function duckdbWorker(page: Page) {
+  const worker = page.workers().findLast((worker) => worker.url().startsWith('blob:'));
+  if (!worker) throw new Error(`no DuckDB worker found among ${page.workers().length}`);
+  return worker;
+}
+
 /** DuckDB's worker throws, and the page hears its error. */
 async function throwInWorker(page: Page): Promise<void> {
-  const worker = page.workers().find((worker) => worker.url().startsWith('blob:'));
-  if (!worker) throw new Error(`no DuckDB worker found among ${page.workers().length}`);
+  const worker = duckdbWorker(page);
   await worker.evaluate(() => {
     // wait: fixed, thrown in a later task, outside the evaluate
     setTimeout(() => {
@@ -378,6 +406,9 @@ async function startCase(page: Page): Promise<Outcome[]> {
     detail: calls.map((call) => `${call.what} (${call.outcome})`).join(' | '),
   });
   outcomes.push(await fortyTwo(page, 'SELECT 42'));
+  const ofAHost = await duckdbWorker(page).evaluate(() => Object.keys(globalThis).filter((key) => key.startsWith('__')));
+  const pageLog = await pluginLog(page);
+  outcomes.push({ what: 'with no plugins given, the worker holds nothing of a host\'s', ok: ofAHost.length === 0 && pageLog === null, detail: `the worker's own "__" globals: ${ofAHost.join(', ') || 'none'}; the page's plugin log ${pageLog === null ? 'absent' : 'present'}` });
 
   const types = await ask(page, `SELECT ${TYPES.map(([sql]) => sql).join(', ')}`);
   if ('refused' in types) outcomes.push({ what: 'every type reads', ok: false, detail: cells(types) });
@@ -715,11 +746,112 @@ async function untrustedCase(page: Page): Promise<Outcome[]> {
   return [{ what: 'the control: without `?trusted`, the same policy fails the load', ok: shown?.name === 'failed', detail: `${shown?.name}: ${shown?.message}` }];
 }
 
+const pluginLog = (page: Page) => page.evaluate(() => (globalThis as HostGlobal).__duckdbHostPlugins ?? null);
+const workerLog = (page: Page) => duckdbWorker(page).evaluate(() => (globalThis as { __hostPluginLog?: string[] }).__hostPluginLog ?? []);
+
+/** What one worker's fragments saw, in order, with `a` and `b` in place. */
+const WORKER_SAW = 'fragment:a, fragment:b, import, message:a, message:b, message:duckdb, asked:a, asked:b';
+/** What the page's side did for one load of them. */
+const PAGE_DID = 'loader:order, attach:a, attach:b, inPlace:a, placed:a, inPlace:b, placed:b';
+
+async function pluginsCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitEvent(page, 'ParquetReady');
+  let did = (await pluginLog(page)) ?? [];
+  outcomes.push({ what: 'the loader asked once, then each attach and each inPlace in the list\'s order', ok: did.join(', ') === PAGE_DID, detail: did.join(', ') });
+  let saw = (await workerLog(page)).join(', ');
+  outcomes.push({ what: 'each fragment before DuckDB\'s script, each attach\'s message before DuckDB\'s first, each inPlace after', ok: saw === WORKER_SAW, detail: saw });
+  const order = heard(await hostLog(page)).join(', ');
+  outcomes.push({ what: 'the events and the status as with no plugin', ok: order === 'status:loading, event:Loading, event:Ready, status:ready, event:ParquetReady', detail: order });
+  outcomes.push(await fortyTwo(page));
+
+  const first = duckdbWorker(page);
+  await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.stop());
+  await waitStatus(page, 'stopped');
+  did = (await pluginLog(page)) ?? [];
+  const ended = did.slice(PAGE_DID.split(', ').length).join(', ');
+  outcomes.push({ what: 'at a stop, each plugin is told ended, once', ok: ended === 'ended:a, ended:b', detail: ended });
+  const before = did.length;
+  outcomes.push(await retry(page));
+  did = ((await pluginLog(page)) ?? []).slice(before);
+  outcomes.push({ what: 'at the retry, the loader is asked again and each plugin attached to the new worker', ok: did.join(', ') === PAGE_DID, detail: did.join(', ') });
+  const second = duckdbWorker(page);
+  saw = (await workerLog(page)).join(', ');
+  outcomes.push({ what: 'the new worker ran each fragment again, in order', ok: second !== first && saw === WORKER_SAW, detail: `${second === first ? 'the same worker' : 'a new worker'}: ${saw}` });
+  outcomes.push(await fortyTwo(page, 'the new engine answers'));
+  return outcomes;
+}
+
+async function holdCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await page.waitForFunction(() => ((globalThis as HostGlobal).__duckdbHostPlugins ?? []).includes('inPlace:a'), null, { timeout: TIMEOUT });
+  // wait: fixed, the engine may not turn ready in this span
+  await page.waitForTimeout(1_000);
+  const held = { status: (await status(page))?.name, log: heard(await hostLog(page)).join(', '), did: ((await pluginLog(page)) ?? []).join(', ') };
+  outcomes.push({
+    what: 'an inPlace that hasn\'t answered holds Ready, DuckDB open',
+    ok: held.status === 'loading' && held.log === 'status:loading, event:Loading' && held.did === 'loader:hold, attach:a, attach:b, inPlace:a',
+    detail: `status ${held.status}; ${held.log}; ${held.did}`,
+  });
+  await page.evaluate(() => (globalThis as HostGlobal).__duckdbHostPluginRelease!());
+  await waitEvent(page, 'ParquetReady');
+  const did = ((await pluginLog(page)) ?? []).join(', ');
+  outcomes.push({ what: 'answered, the next inPlace is asked and the engine is ready', ok: did === PAGE_DID.replace('loader:order', 'loader:hold') && (await status(page))?.name === 'ready', detail: did });
+  outcomes.push(await fortyTwo(page));
+  return outcomes;
+}
+
+/** Each way a plugin fails a load, in the order the `broken` case's URL
+ *  gives them: the failure's words, and what the page's side must have
+ *  done for that load. */
+const BROKEN: { mode: string; what: string; message: RegExp; did: string }[] = [
+  { mode: 'loader', what: 'a loader that rejects', message: /^DuckDB's plugins didn't load: test: the loader$/, did: 'loader:loader' },
+  { mode: 'nolist', what: 'a list that isn\'t one', message: /^DuckDB's plugins aren't a list$/, did: 'loader:nolist' },
+  { mode: 'shape', what: 'a fragment that isn\'t a string', message: /^plugin "b": its fragment isn't a string$/, did: 'loader:shape' },
+  { mode: 'twice', what: 'a name twice', message: /^plugin "a" is listed twice$/, did: 'loader:twice' },
+  { mode: 'throws', what: 'a fragment that throws', message: /plugin "b": test: the fragment/, did: 'loader:throws, attach:a, attach:b, ended:a, ended:b' },
+  // The browser's words, and no plugin's name: nothing ran to say whose.
+  { mode: 'parse', what: 'a fragment that doesn\'t parse', message: /^DuckDB worker: (?!.*plugin ").+|^DuckDB's worker failed to load$/, did: 'loader:parse, attach:a, attach:b, ended:a, ended:b' },
+  { mode: 'attach', what: 'an attach that throws', message: /^plugin "b" couldn't attach: test: the attach$/, did: 'loader:attach, attach:a, ended:a' },
+  { mode: 'unplaced', what: 'an inPlace that rejects', message: /^plugin "b" isn't in place: test: not in place$/, did: 'loader:unplaced, attach:a, attach:b, inPlace:a, placed:a, ended:a, ended:b' },
+];
+
+async function brokenCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  let before = 0;
+  for (const [at, { what, message, did }] of BROKEN.entries()) {
+    if (at > 0) await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.retry());
+    await waitEvent(page, 'Failed', at);
+    await waitStatus(page, 'failed');
+    const shown = await status(page);
+    const all = (await pluginLog(page)) ?? [];
+    const load = all.slice(before).join(', ');
+    before = all.length;
+    const log = await hostLog(page);
+    const down = await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.isDown());
+    outcomes.push({
+      what: `${what}: Failed, never Ready`,
+      ok: shown?.name === 'failed' && message.test(shown.message ?? '') && load === did && count(log, 'event', 'Ready') === 0 && count(log, 'event', 'Failed') === at + 1 && down,
+      detail: `${shown?.name}: ${shown?.message}; ${load}`,
+    });
+  }
+  outcomes.push(await retry(page));
+  const did = ((await pluginLog(page)) ?? []).slice(before).join(', ');
+  outcomes.push({ what: 'the load after them, with nothing wrong, is whole', ok: did === PAGE_DID, detail: did });
+  const saw = (await workerLog(page)).join(', ');
+  outcomes.push({ what: 'its worker ran each fragment', ok: saw === WORKER_SAW, detail: saw });
+  outcomes.push(await fortyTwo(page));
+  return outcomes;
+}
+
 const BROKEN_CHUNK = /engine-[\w-]+\.js|dynamically imported module|Importing a module script failed|error loading dynamically imported|Failed to load resource|net::ERR_FAILED/;
 /** Firefox logs the worker's error event as an object, which Playwright
  *  prints as its handle. */
 const BROKEN_WORKER = /test: the worker stopped|DuckDB's worker was stopped|^ErrorEvent$|^JSHandle@object$|Uncaught/;
 const BROKEN_POLICY = /TrustedScriptURL|Trusted Type|trusted-types|Content.Security.Policy|Refused to/i;
+/** DuckDB-Wasm logs its worker's error itself ("error in duckdb worker"),
+ *  with no message where the browser gives a script that didn't parse none. */
+const BROKEN_PLUGIN = /test: the |plugin "|SyntaxError|Unexpected|error in duckdb worker|^Event$|^ErrorEvent$|^JSHandle@object$|Uncaught/;
 
 const CASES: { name: string; query: string; run: (page: Page) => Promise<Outcome[]>; before?: (context: BrowserContext) => Promise<void>; expected?: RegExp }[] = [
   { name: 'start', query: '', run: startCase },
@@ -732,6 +864,9 @@ const CASES: { name: string; query: string; run: (page: Page) => Promise<Outcome
   { name: 'lock', query: '?lock', run: lockCase },
   { name: 'trusted', query: '?policy&trusted', run: trustedCase },
   { name: 'untrusted', query: '?policy', run: untrustedCase, expected: BROKEN_POLICY },
+  { name: 'plugins', query: '?plugins=order', run: pluginsCase, expected: BROKEN_WORKER },
+  { name: 'hold', query: '?plugins=hold', run: holdCase },
+  { name: 'broken', query: `?plugins=${BROKEN.map(({ mode }) => mode).join(',')}`, run: brokenCase, expected: BROKEN_PLUGIN },
 ];
 
 // --- The run --------------------------------------------------------------

@@ -1,6 +1,6 @@
-// A file opened past 2 GiB of DuckDB's heap, through the page: the engine's
-// wrapper around DuckDB-Wasm's `openFile` (`engines/duckdb/web/src/engine.ts`,
-// `OPEN_FILE_SOURCE`), which keeps the open whole where DuckDB-Wasm 1.32.0
+// A file opened past 2 GiB of DuckDB's heap, through the page: the wrapper
+// around DuckDB-Wasm's `openFile` that Tycho's plugin of the engine runs in
+// DuckDB's worker (`web/src/engine/open-file.ts`, `OPEN_FILE_SOURCE`), which keeps the open whole where DuckDB-Wasm 1.32.0
 // reads its size as 0 (`engines/duckdb/CLAUDE.md`, the gotchas). Below the
 // UI, through `?bench`'s `__tychoBridge`, in a fresh page a browser:
 //
@@ -59,10 +59,9 @@ if (only.some((name) => !(name in BROWSERS))) {
   process.exit(2);
 }
 const TIMEOUT = 60_000;
-/** The engine's `WITHOUT_PREFIX`, which names DuckDB's worker, and its
- *  `OPEN_FILE_MARK` with what it holds for each run: the mark is read
- *  first, so a renamed prefix fails the run (`engine.ts` can't be imported
- *  here: Vite's `?url` imports). */
+/** The plugin's `WITHOUT_PREFIX` (`web/src/engine/open-file.ts`), which
+ *  names DuckDB's worker, and its `OPEN_FILE_MARK` with what it holds for
+ *  each run: the mark is read first, so a renamed prefix fails the run. */
 const WITHOUT_PREFIX = 'seiza-duckdb:';
 const OPEN_FILE_MARK = '__seizaOpenFile';
 const EXPECTED_MARK = without === 'wrapper' ? null : without === 'patch' ? 'guard' : 'patch';
