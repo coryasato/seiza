@@ -1892,3 +1892,14 @@ Results: no results note (Tycho records no measurements); the evidence is G1 to 
 - **Nothing else moved.** Under the policy enforced, the bench's tour heard no refusal in any browser: neither gpui-kit 1.0 nor Base UI 1.9 needs a source beyond the hash already moved. Smoke, `view`, and `table` passed in three browsers on the release build, with the window opening a task later and Shift dropped from a symbol's keystroke.
 
 Results: no results note (Tycho records no measurements); `just tycho check` (the wasm 2982.0 KiB brotli against a 3350 KiB limit), `trust` (596 of 596), `policy`, `smoke`, `view`, and `table` all passed.
+
+## M36, part A: the inventory, the slot, and whether builds repeat (2026-12-18)
+
+- **What Tycho added to the engine didn't only ship to the observatory's contenders, it ran in them.** The drift notes weighed bytes in a chunk. Read by path, Tycho's code sat at five points of every contender's reads: three fragments' listeners on each worker message, two layers of wrappers on each range read, a `Proxy` on each open, the lanes on each query, and the probe's three requests at each open, there since the remote open was built. "A contender sets none of it" was true of the options and said nothing of what the wrapper installs for everyone.
+- **A page-side half that belongs to a call needs no hook in the core.** The plan expected the slot to carry each fragment's page side. Only two belong to the worker (a port posted first, a check before ready). The other three belong to a registration, and a host that holds the worker it was attached to and the bridge can post, then call: the worker takes messages in order, which was the only guarantee the core's own code leaned on.
+- **Nobody read what the probe answered but Tycho.** Neither contender reads a registered file's size, so the core's own registration of a URL needed no request at all, and "what does the core ask a host" had the answer nothing.
+- **A guard and a patch can be one mechanism.** The 0-byte open's guard looked like the cheap half that every consumer should get. It reads back what the patch's `Proxy` caught being written, so without the patch's machinery it knows nothing to compare.
+- **The dependency ran the other way too.** One of the observatory's scripts (`perf/data-read.ts`) drives Tycho's build through its `?bench` bridge and reads the counter there, so "what a contender uses" and "what the observatory's folder uses" were two searches.
+- **Everything repeated.** The earlier research had only the bare host's wasm repeating across checkouts; both contenders' whole builds did, JS chunks and HTML included, a worktree's fresh `npm ci` and all, so the byte check needs no list of files it can't trust.
+
+Results: no results note (Tycho records no measurements); the findings are in [`docs/research/engine-core.md`](../../../docs/research/engine-core.md) and the evidence in A1 to A6's lines in `PLAN.md`.
