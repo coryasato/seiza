@@ -58,6 +58,7 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 | M33 | What a review found outside its diff: the engine's index and shared copy held to the rows they were built over | Done 2026-12-14 |
 | M34 | The instructions, and the clipboard and agent routes: "Copy context", the text an agent reads, and the capability schema | Done 2026-12-16 |
 | M35 | Trust: the connection policy, offline, and the panel | Done 2026-12-17 |
+| M36 | The engine as a core, and Tycho's plugins: what only Tycho needs of DuckDB moved into Tycho, the core given its own tests, and a byte check in place of the observatory's check | Open 2026-12-18 |
 | Later | The roadmap below, in order | Each item becomes a milestone when it's opened |
 
 **Closing a milestone:** every "done when" check passes; new decisions are in `docs/DECISIONS.md`; a `docs/LESSONS.md` entry is written; and the milestone's spec and evidence move from here to the end of `docs/milestones.md`, leaving one row above. Tycho records no measurements (root `docs/DECISIONS.md`, "Measurement protocol", 2026-11-17); what it still checks is in M11.
@@ -75,7 +76,91 @@ What's next for Tycho: milestone status, the next milestone's "done when" checks
 
 ## Active milestone
 
-None open. M35, Trust: the connection policy, offline, and the panel, closed 2026-12-17 (`docs/milestones.md`); next is the roadmap's item 1, "Views kept on the device, and the link to a view".
+### M36: The engine as a core, and Tycho's plugins
+
+Opened 2026-12-18 by the owner, ahead of the roadmap's head, from a planning session (no code). The roadmap's item 1 follows it. It is local, as every item before "Ship the rebuild" is.
+
+**Why.** M34 and M35 changed the engine for Tycho alone, and each change had to be weighed against the observatory, whose check takes over 20 minutes. The two apps don't depend on each other: both depend on one engine with no gate of its own, whose JS is one chunk (`engines/duckdb/web/src/engine.ts` and the three modules beside it) where everything Tycho asked for ships to both of the observatory's contenders, set or not (M35's `watch` and `loading`: `apps/observatory/perf/results/2026-12-17-engine-watch.md`). The only way to learn whether a change reached the observatory was to measure it.
+
+**What it is:** the engine split into a small core that every app builds, and plugins that live in the app that needs them, so that only a change to the core is a cross-app event, and "this didn't reach the observatory" is shown by its built bytes, in a build's time, never by its check.
+
+- **The core** stays in `engines/duckdb/`: what the observatory's contenders use, and what every consumer needs. It never depends on a plugin, and with no plugin given it behaves plainly.
+- **A plugin** is Tycho's code, in Tycho's crate and `web/` (the owner's, 2026-12-18): a module that uses the core's public API, or a worker fragment with its page-side half (the fragment's source, run in the worker's wrapper before DuckDB's script, and what the page does with the worker for it: `watch`'s port, a storage file's open). It moves beside the core only when a second app needs it (root `CLAUDE.md`, "Tiers": code starts in an app). Separate code (the owner's): a plugin's code is never in the core behind a Cargo feature or a switch, since code in the core ships to every consumer. The slot a host hands its plugins through is an option of the core's like `extensionDir`; what it carries is the host's.
+- **The fragments run in the order the host gives them,** and the core knows no more of order than where a host's list runs beside what the core keeps of its own (A3): Tycho owns the order in one list, and each fragment can say it is in place, as the 0-byte open's does today, an engine whose fragment isn't in place never `Ready` (the owner's, 2026-12-18). No phases and no declared needs go into the core until a second host brings fragments.
+- **The core has its own gate:** a bare host and browser tests in `engines/duckdb/`, written before anything moves, so they pin today's behavior and no app's suite is the core's test.
+- **The byte check:** each contender's built artifacts hashed against a recorded list. Identical means the observatory's last numbers stand; different names the artifact that changed.
+
+Nothing a visitor sees changes: every move is a move, and Tycho's own checks hold it.
+
+**Not in it:**
+- **The observatory's check and its re-measure.** Every move out of the shared chunk changes the contenders' bytes once, so the observatory is re-measured once, after the split, in its own session, where it also records the byte check's first measured list (F3 records the list after the split, marked as not yet measured). Until then each part that changes the engine adds its line to the observatory's drift note and runs `just observatory lint` alone, as M35 did: root rule 1's gate on the contenders' builds is waived for the split's own changes (root `docs/DECISIONS.md`, "Repo structure", 2026-12-18), and C4 carries the note's rule, written to hold until M35 closed, on to this milestone.
+- **The observatory's check split into a fast part and its measured suite** (its own PLAN's).
+- **`shared/` and the tall table restructured.** The byte check covers a change to either; neither is split here.
+- **A DuckDB-Wasm bump, a new hook nobody uses, or any change to what Tycho does.**
+- **The lockdown moved.** It is already the core's mechanism with the host's settings (`Lockdown`, `start_locked`), and the observatory never calls it; Part A confirms it or says otherwise.
+
+**Split into parts,** one session each (the `milestone` skill). Part A's sort may split or reorder Parts C to E (Part C is likely two: the slot with the first fragment, then the rest); the lanes stay last of the moves.
+
+**Done when** every check below passes:
+
+### Part A: the inventory, the slot, and whether builds repeat (research; no code moved)
+
+- [ ] **A1. Every piece of the engine sorted,** in `docs/research/engine-core.md` (the repo's): each option of `createBridge`, each bridge call and `Engine` method, each kind of `FileSource`, each part of the worker's wrapper with its page-side half, `lanes.ts`, the Trusted Types policies, the Vite plugin and the extensions, each Rust module and the public items a plugin would lean on, as **core**, **the core's mechanism with a host's policy**, or **Tycho's**. Beside each: what uses it in each contender at every level it builds (the GPUI contender's crate and both contenders' `web/`, by a search, not from memory), whether it runs on the path of every query or every registration, and where it goes.
+  - **The wrapper's parts, as `startWorker` assembles them today:** the `unhandledrejection` line; `WATCH_SOURCE` (only with `watch`; its port is the page's first message); `COUNT_READS_SOURCE` (page side: a read counter on every registration); `REMOTE_SIZE_SOURCE` (it calls the read counter's wrappers, so it runs after them; its page-side twin is `probeRemote`, changed together with it); `OPEN_FILE_SOURCE` (page side: the check awaited before `Ready`, and the worker name that leaves part of it out for `perf/heap.ts`); `STORAGE_SOURCE` (page side: `registerFile`'s storage branch, its close messages, the opens a stop ends, and the `StoragePath` source kind).
+  - **Easy to miss in the contenders:** the tail level's dropped `File` on both sides (`FileSource::File`, `registerFile`), `Engine::cancel`, `EngineStatus`'s `Failed` and `Stopped`, `PageQuery`, and the read counter: `open_parquet` hands one back, a contender drops it, and the counting fragment still runs on each of its registrations. Neither contender passes `createBridge` any option but `extensionDir` and `extensionBase`.
+- [ ] **A2. Whether the observatory needs the remote-size fragment:** how its data's host answers DuckDB's ranged `HEAD`, read on the preview and the Worker under `wrangler dev`, and the answer written beside the fragment's row. A 206 with a length on both means the fragment is Tycho's.
+- [ ] **A3. The slot proposed,** in the research file:
+  - how a host hands the core its fragments and their page-side halves, and where a host's list runs beside any part of the wrapper the core keeps (the two orders above: `watch` first, the remote-size fragment after the read counter's);
+  - a plugin's life with the worker's: its fragments and page-side halves run again for each new worker (a retry, a restart), its pending waits end at a stop as the storage opens do today, and what it keeps when the engine's chunk is imported again for a retry (the Trusted Types policies stay on the global for that);
+  - a fragment that throws as it installs, or says it isn't in place: the engine is `Failed`, never `Ready`, and what the host is told;
+  - where a plugin's source loads: after the first frame, as the engine's chunk does (root rule 2; Tycho's smoke check fails a request before first paint);
+  - what happens to the calls only Tycho makes (`register_writable`, `drop_file`, `read_file`, `ReadCounter`) against the engine's "keep the bridge narrow";
+  - the core's public API for a plugin, as a list: each item a plugin may use, and each public item that isn't for plugins. `view.rs` uses only public items today (the crate has no `pub(crate)` item), among them `Engine` and its `query_background`, `Answer`, `RequestId`, `EngineError`, `ParquetFile`, `PageQuery`, the Arrow reader's `QueryResult` and `Value`, and the SQL helpers, so its move makes nothing public; the list says which of those the core then owes a plugin.
+- [ ] **A4. Builds repeat, or what doesn't is named.** Each contender's base level built twice in this checkout and once in a worktree, release, and every file of its `dist` compared by hash: the wasm, the engine's chunk, and the first-paint set. The bare host's wasm already repeats across checkouts (`docs/research/build-paths.md`); this reads the contenders' and the JS. A file that differs is named with why, and the byte check's design (Part F) follows what this finds. That research also found that two commits differ wherever a panic site's line number moves; F1 says how the check reads a core edit that moves lines and changes nothing else. No code changes in this part, so its builds run without the review question.
+- [ ] **A5. The core's gate proposed:** which of Tycho's engine checks hold the core's behavior today: every recipe of Tycho's justfile that starts the engine, listed, each marked the core's, a plugin's, or the page's (`perf/engine.ts`'s self-test, `perf/lockdown.ts`, and `perf/heap.ts` among them), which of that a core host takes over and which stays Tycho's, and the host's shape (the Rust client runs only in a browser, so the host is a small wasm, as the tall table's is).
+- [ ] **A6. The owner's forms:** each contested row of A1 decided (the lanes, each fragment, `trustedTypes`, `loading`, `sliceMs`, `stopped`, the `background` option), the slot, the gate's shape, whether `view.rs` leaving changes the root's rule that an adapter between an engine and a component lives in the engine (`tall_table.rs` stays one), whether the engine now takes a `PLAN.md` of its own, and Parts B to G confirmed or split again. Each logged in `engines/duckdb/docs/DECISIONS.md`.
+
+### Part B: the core's own host and browser tests, before anything moves
+
+- [ ] **B1. A bare host in `engines/duckdb/`** and `just duckdb check`, in Chromium, Firefox, and WebKit, on the engine as it stands: start, a file registered (a dropped `File`, a URL), a query of every type the Arrow reader reads, a cancel, an answer dropped (its query canceled), the engine's chunk refused, a stop and a retry. It passes on today's engine, unchanged; how long it takes is written beside its recipe in the engine's `CLAUDE.md`.
+- [ ] **B2. Nothing Tycho checks is lost:** each of Tycho's engine checks named in A5 as the core's passes there too, or stays in Tycho with the reason.
+- [ ] **B3. The engine's `CLAUDE.md` and the root justfile say how it is run.**
+
+### Part C: the slot, and the fragments and options moved to Tycho
+
+- [ ] **C1. The slot, as A6 decided it,** in the core, with the core's tests for it: a worker with no fragment; fragments run in the order given, before DuckDB's script, and again for a new worker after a stop; a fragment that throws or says it isn't in place leaving the engine `Failed`; and a lint line that fails if the core's package imports anything outside itself.
+- [ ] **C2. Each fragment and option A6 sorted as Tycho's lives in Tycho's `web/`,** with its page-side half, and the core holds none of its source. Tycho passes them in one list; each says it is in place.
+- [ ] **C3. Tycho behaves as before:** `just tycho check`, and on the release build in three browsers every check that touches a moved piece, each given the preview's URL (named in A5; at least `engine`, `lockdown`, `heap`, `trust`, `remote`, `remote-hosts`, `export`, `export-routes`).
+- [ ] **C4. The observatory's drift line:** what moved, the engine's chunk on both contenders' base builds and its change, and `just observatory lint` passing. Its check is not run. First, a line in the note carrying its rule on from M35's close to this milestone's.
+
+### Part D: the view, moved to Tycho's crate
+
+- [ ] **D1. `view.rs` is a module of Tycho's crate,** under a name that isn't Tycho's own `view.rs` or `engine.rs`, with its tests; the engine's `sort` and `find` features are gone, and `tall_table.rs`, the contenders' source, with its SQL fixture test, stays.
+- [ ] **D2. The tests moved, none lost:** the engine's and Tycho's native test counts before and after, the moved ones passing where they landed.
+- [ ] **D3. Tycho's wasm,** its size before and after by `perf/size.ts`, and its checks that read a filtered, sorted, or grouped view passing on the release build (named in A5; at least `table`, `filter`, `views`, `group`).
+- [ ] **D4. The GPUI contender's wasm compared by hash, before and after.** The view compiles into the contender today (its module is under `tall-table`, which the contender turns on; only its `sort` and `find` halves are left out), so whether any of it reaches the wasm is what this reads: identical, or what left it and a drift line.
+
+### Part E: the lanes
+
+- [ ] **E1. A scheduler slot in the core, plain by default, and `lanes.ts` with its test in Tycho;** or the lanes kept in the core, with what made the slot wrong. Decided either way in `engines/duckdb/docs/DECISIONS.md`. The seam is one call today (`lanes.run(background, sql, signal, run)` around `runQuery`), and cancellation and the slices' polling stay in the core.
+- [ ] **E2. If moved:** the core's tests with no scheduler (queries answer, a cancel lands); Tycho's `lanes.test.ts`, run by `just tycho lint` from where it lands, its builds' checks (a write never commits over a paused reader; `drop-waits`), and its recovery's wedge passing; the core's rules saying a host that writes needs a scheduler (the commit that wedges the worker); and the drift line. Either way a slot takes the query's signal (a cancel frees a parked query), and `background` stays in the core's API, since it crosses the bridge.
+
+### Part F: the byte check and its proof
+
+- [ ] **F1. The byte check,** a recipe of the observatory's: every file of each contender's build, at each level it builds, hashed and compared with a recorded list; it says "unchanged" or names each file that differs. Built as A4 found builds to repeat.
+- [ ] **F2. The proof, with no run of the observatory's check:** an edit to a Tycho fragment and an edit to Tycho's view module each leave both contenders' builds byte-identical; and the control, one edit to the core's JS and one to Rust a contender links (the Arrow reader or `tall_table.rs`, never code it doesn't call, which the build strips), each named by the check on the contenders it reaches.
+- [ ] **F3. The list after the split recorded as not yet measured,** and the observatory's PLAN given its catch-up: its check run against the drift note's list, and the first measured list recorded with it.
+
+### Part G: the rules, and the close
+
+- [ ] **G1. The rules say it:**
+  - the root `CLAUDE.md`: "Tiers" (an engine is a core, and a plugin lives in its app; the adapter sentence as A6 decided it), rule 1 and "When something outside a folder changes it" (a change outside the core is shown by the byte check, and only a change the check names is recorded or measured);
+  - `.claude/rules/comparison-protocol.md`;
+  - the engine's `CLAUDE.md`: its rules on options, the bridge's calls, a view's tables, a kept statement, and the connection policy's options, each as the split left it; its files list and tests; and each DuckDB-Wasm gotcha that a Tycho fragment, the moved view, or the lanes answers pointing to where that now lives, the 0-byte open's first;
+  - the engine's `README.md` (its API, and "A view of a source");
+  - Tycho's `CLAUDE.md` map and the rules of the features that took the moved code;
+  - the decisions: the engine's `docs/DECISIONS.md` for the split as built, its "Table source" bullets about the view moved to Tycho's file or the archive as the 2026-12-04 format rules, and the root's.
+- [ ] **G2. The close,** by "Closing a milestone" above.
 
 ---
 
