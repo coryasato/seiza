@@ -1,0 +1,409 @@
+{
+  "date": "2026-12-18",
+  "label": "gpui-kit-1.0.0-size",
+  "machine": "local",
+  "cpu": "Apple M1",
+  "os": "Darwin 25.6.0 arm64",
+  "versions": {
+    "gpui-kit": "1.0.0",
+    "react": "19.3.1",
+    "@tanstack/react-virtual": "3.15.3",
+    "apache-arrow": "17.0.0",
+    "@duckdb/duckdb-wasm": "1.32.0",
+    "chromium": "161.0.8219.4"
+  },
+  "build": "base",
+  "cargo": {
+    "engine": false,
+    "panel": false
+  },
+  "host": {
+    "rawKiB": 12325.2,
+    "optKiB": 8958.9,
+    "brotliKiB": 2398.9
+  },
+  "homePaths": {
+    "host": 0,
+    "untrimmedControl": 875
+  },
+  "features": {
+    "custom-cells": {
+      "rawKiB": 12336.8,
+      "optKiB": 8968.7,
+      "brotliKiB": 2400.6,
+      "moreOptKiB": 9.8,
+      "moreBrotliKiB": 1.7
+    },
+    "live": {
+      "rawKiB": 12341.9,
+      "optKiB": 8973.2,
+      "brotliKiB": 2402,
+      "moreOptKiB": 14.3,
+      "moreBrotliKiB": 3.1
+    },
+    "live,custom-cells": {
+      "rawKiB": 12369,
+      "optKiB": 8994.4,
+      "brotliKiB": 2412.8,
+      "moreOptKiB": 35.5,
+      "moreBrotliKiB": 13.9,
+      "against": {
+        "live": {
+          "moreOptKiB": 21.2,
+          "moreBrotliKiB": 10.8
+        },
+        "custom-cells": {
+          "moreOptKiB": 25.7,
+          "moreBrotliKiB": 12.2
+        }
+      }
+    },
+    "follow": {
+      "rawKiB": 12355.1,
+      "optKiB": 8984.4,
+      "brotliKiB": 2413.8,
+      "moreOptKiB": 25.5,
+      "moreBrotliKiB": 14.9,
+      "against": {
+        "live": {
+          "moreOptKiB": 11.2,
+          "moreBrotliKiB": 11.8
+        }
+      }
+    },
+    "resize": {
+      "rawKiB": 12331.3,
+      "optKiB": 8963.8,
+      "brotliKiB": 2400.1,
+      "moreOptKiB": 4.9,
+      "moreBrotliKiB": 1.2
+    },
+    "select": {
+      "rawKiB": 12364.2,
+      "optKiB": 8981.1,
+      "brotliKiB": 2404.6,
+      "moreOptKiB": 22.2,
+      "moreBrotliKiB": 5.7
+    },
+    "copy": {
+      "rawKiB": 12407.6,
+      "optKiB": 9015.5,
+      "brotliKiB": 2414.4,
+      "moreOptKiB": 56.6,
+      "moreBrotliKiB": 15.5,
+      "against": {
+        "select": {
+          "moreOptKiB": 34.4,
+          "moreBrotliKiB": 9.8
+        }
+      }
+    },
+    "sort": {
+      "rawKiB": 12417.3,
+      "optKiB": 9041.4,
+      "brotliKiB": 2418.4,
+      "moreOptKiB": 82.5,
+      "moreBrotliKiB": 19.5
+    },
+    "pin": {
+      "rawKiB": 12337.3,
+      "optKiB": 8968.5,
+      "brotliKiB": 2399.7,
+      "moreOptKiB": 9.6,
+      "moreBrotliKiB": 0.8
+    },
+    "density": {
+      "rawKiB": 12332.1,
+      "optKiB": 8964.6,
+      "brotliKiB": 2400.2,
+      "moreOptKiB": 5.7,
+      "moreBrotliKiB": 1.3
+    },
+    "format": {
+      "rawKiB": 12345.4,
+      "optKiB": 8974.6,
+      "brotliKiB": 2406.2,
+      "moreOptKiB": 15.7,
+      "moreBrotliKiB": 7.3
+    },
+    "reorder": {
+      "rawKiB": 12348.5,
+      "optKiB": 8976.6,
+      "brotliKiB": 2403.7,
+      "moreOptKiB": 17.7,
+      "moreBrotliKiB": 4.8
+    },
+    "clicks": {
+      "rawKiB": 12340.1,
+      "optKiB": 8970.6,
+      "brotliKiB": 2407.7,
+      "moreOptKiB": 11.7,
+      "moreBrotliKiB": 8.8
+    },
+    "group-headers": {
+      "rawKiB": 12335.2,
+      "optKiB": 8966.3,
+      "brotliKiB": 2400.9,
+      "moreOptKiB": 7.4,
+      "moreBrotliKiB": 2
+    },
+    "hide": {
+      "rawKiB": 12331.2,
+      "optKiB": 8963.7,
+      "brotliKiB": 2399.2,
+      "moreOptKiB": 4.8,
+      "moreBrotliKiB": 0.3
+    },
+    "find": {
+      "rawKiB": 12354.4,
+      "optKiB": 8981.8,
+      "brotliKiB": 2404.9,
+      "moreOptKiB": 22.9,
+      "moreBrotliKiB": 6
+    },
+    "popover": {
+      "rawKiB": 12458.2,
+      "optKiB": 9073.4,
+      "brotliKiB": 2430.2,
+      "moreOptKiB": 114.5,
+      "moreBrotliKiB": 31.3
+    },
+    "header-icon": {
+      "rawKiB": 12391.5,
+      "optKiB": 9021.1,
+      "brotliKiB": 2413.9,
+      "moreOptKiB": 62.2,
+      "moreBrotliKiB": 15
+    },
+    "footer": {
+      "rawKiB": 12336.4,
+      "optKiB": 8967.5,
+      "brotliKiB": 2399.6,
+      "moreOptKiB": 8.6,
+      "moreBrotliKiB": 0.7
+    }
+  },
+  "symbols": {
+    "custom-cells": {
+      "base": 0,
+      "feature": 29
+    },
+    "live": {
+      "base": 0,
+      "feature": 2
+    },
+    "live,custom-cells": {
+      "base": 0,
+      "feature": 28,
+      "alone": {
+        "live": 0,
+        "custom-cells": 0
+      }
+    },
+    "follow": {
+      "base": 0,
+      "feature": 25,
+      "alone": {
+        "live": 0
+      }
+    },
+    "resize": {
+      "base": 0,
+      "feature": 11
+    },
+    "select": {
+      "markers": {
+        "seiza_tall_table9selection": {
+          "base": 0,
+          "feature": 9
+        },
+        "seiza_tall_table5state6select": {
+          "base": 0,
+          "feature": 205
+        },
+        "seiza_tall_table5state3hit": {
+          "base": 0,
+          "feature": 2
+        }
+      }
+    },
+    "copy": {
+      "markers": {
+        "seiza_tall_table4copy": {
+          "base": 0,
+          "feature": 5,
+          "alone": {
+            "select": 0
+          }
+        },
+        "seiza_tall_table5state4copy": {
+          "base": 0,
+          "feature": 54,
+          "alone": {
+            "select": 0
+          }
+        }
+      }
+    },
+    "sort": {
+      "markers": {
+        "seiza_tall_table4sort": {
+          "base": 0,
+          "feature": 13
+        },
+        "seiza_tall_table5state4sort": {
+          "base": 0,
+          "feature": 14
+        }
+      }
+    },
+    "pin": {
+      "markers": {
+        "seiza_tall_table3pin": {
+          "base": 0,
+          "feature": 3
+        },
+        "seiza_tall_table5state3pin": {
+          "base": 0,
+          "feature": 8
+        }
+      }
+    },
+    "density": {
+      "markers": {
+        "seiza_tall_table7density": {
+          "base": 0,
+          "feature": 4
+        },
+        "seiza_tall_table5state7density": {
+          "base": 0,
+          "feature": 4
+        }
+      }
+    },
+    "format": {
+      "markers": {
+        "seiza_tall_table6format6number": {
+          "base": 0,
+          "feature": 16
+        },
+        "seiza_tall_table6format4date": {
+          "base": 0,
+          "feature": 16
+        },
+        "seiza_tall_table5state4date": {
+          "base": 0,
+          "feature": 2
+        }
+      }
+    },
+    "reorder": {
+      "markers": {
+        "seiza_tall_table7reorder": {
+          "base": 0,
+          "feature": 11
+        },
+        "seiza_tall_table5state7reorder": {
+          "base": 0,
+          "feature": 32
+        },
+        "seiza_tall_table5state3hit": {
+          "base": 0,
+          "feature": 1
+        }
+      }
+    },
+    "clicks": {
+      "markers": {
+        "seiza_tall_table5state5click": {
+          "base": 0,
+          "feature": 28
+        },
+        "seiza_tall_table5state3hit": {
+          "base": 0,
+          "feature": 3
+        }
+      }
+    },
+    "group-headers": {
+      "markers": {
+        "seiza_tall_table6groups": {
+          "base": 0,
+          "feature": 15
+        },
+        "seiza_tall_table5state6groups": {
+          "base": 0,
+          "feature": 10
+        }
+      }
+    },
+    "hide": {
+      "base": 0,
+      "feature": 3
+    },
+    "find": {
+      "markers": {
+        "seiza_tall_table4find": {
+          "base": 0,
+          "feature": 19
+        },
+        "seiza_tall_table5state4find": {
+          "base": 0,
+          "feature": 19
+        }
+      }
+    },
+    "popover": {
+      "markers": {
+        "seiza_tall_table7popover": {
+          "base": 0,
+          "feature": 27
+        },
+        "seiza_tall_table5state7popover": {
+          "base": 0,
+          "feature": 99
+        }
+      }
+    },
+    "header-icon": {
+      "markers": {
+        "seiza_tall_table11header_icon": {
+          "base": 0,
+          "feature": 10
+        },
+        "seiza_tall_table5state11header_icon": {
+          "base": 0,
+          "feature": 19
+        }
+      }
+    },
+    "footer": {
+      "base": 0,
+      "feature": 10
+    }
+  },
+  "against": {
+    "commit": "a57aaa5",
+    "then": {
+      "rawKiB": 13347.1,
+      "optKiB": 9854.8,
+      "brotliKiB": 2765.2
+    },
+    "now": {
+      "rawKiB": 12325.2,
+      "optKiB": 8958.9,
+      "brotliKiB": 2398.9
+    },
+    "moreOptKiB": -895.9,
+    "moreBrotliKiB": -366.3
+  },
+  "contender": {
+    "file": "tall_table_gpui_bg-CAUiDnTi.wasm",
+    "optKiB": 9018,
+    "brotliKiB": 2419.4,
+    "moreBrotliKiB": 20.5
+  },
+  "failures": [
+    "the base changed: -895.9 KiB after wasm-opt against a57aaa5"
+  ]
+}

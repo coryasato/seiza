@@ -1,0 +1,1756 @@
+{
+  "date": "2026-12-18",
+  "label": "gpui-kit-1.0.0-frames-a57aaa5-reference",
+  "machine": "local",
+  "cpu": "Apple M1",
+  "os": "Darwin 25.6.0 arm64",
+  "versions": {
+    "gpui-kit": "0.10.0",
+    "react": "19.3.1",
+    "@tanstack/react-virtual": "3.14.19",
+    "apache-arrow": "17.0.0",
+    "@duckdb/duckdb-wasm": "1.32.0",
+    "chromium": "161.0.8219.4"
+  },
+  "protocol": {
+    "browser": "chromium headless=new",
+    "viewport": "1440x900",
+    "dpr": 2,
+    "runs": 10,
+    "cold": true,
+    "scroll": {
+      "px": 300,
+      "everyMs": 16,
+      "steps": 125
+    },
+    "flingMs": 3000,
+    "restSliceMs": 10000,
+    "tailMs": 300,
+    "build": "base",
+    "cells": null
+  },
+  "results": {
+    "narrow": {
+      "reference": {
+        "runs": [
+          {
+            "scroll": {
+              "frames": 146,
+              "workP50Ms": 4.06,
+              "workP95Ms": 5.32,
+              "workMaxMs": 7.14,
+              "busyMs": 584.92,
+              "outsideFramesMs": 46,
+              "recorder": {
+                "frames": 125,
+                "p50Ms": 3.67,
+                "p95Ms": 4.74
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 125,
+                "perSecond": 58.79,
+                "ofRafsPct": 97.66
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 280,
+                "max": 280
+              },
+              "windowMs": 2426.35,
+              "reached": true
+            },
+            "fling": {
+              "frames": 200,
+              "workP50Ms": 4.41,
+              "workP95Ms": 5.59,
+              "workMaxMs": 13.9,
+              "busyMs": 1051.25,
+              "outsideFramesMs": 187.13,
+              "recorder": {
+                "frames": 181,
+                "p50Ms": 4.4,
+                "p95Ms": 5.18
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 181,
+                "perSecond": 59.36,
+                "ofRafsPct": 98.91
+              },
+              "placeholderPct": 44.78,
+              "cells": {
+                "p50": 280,
+                "max": 290
+              },
+              "windowMs": 3349.25,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 146,
+              "workP50Ms": 4.13,
+              "workP95Ms": 5.19,
+              "workMaxMs": 7.83,
+              "busyMs": 576.46,
+              "outsideFramesMs": 42.86,
+              "recorder": {
+                "frames": 121,
+                "p50Ms": 3.82,
+                "p95Ms": 4.71
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 121,
+                "perSecond": 56.55,
+                "ofRafsPct": 93.8
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 280,
+                "max": 280
+              },
+              "windowMs": 2439.63,
+              "reached": true
+            },
+            "fling": {
+              "frames": 201,
+              "workP50Ms": 4.61,
+              "workP95Ms": 6.09,
+              "workMaxMs": 10.18,
+              "busyMs": 1101.12,
+              "outsideFramesMs": 200.23,
+              "recorder": {
+                "frames": 183,
+                "p50Ms": 4.59,
+                "p95Ms": 5.6
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 183,
+                "perSecond": 59.76,
+                "ofRafsPct": 99.46
+              },
+              "placeholderPct": 45.05,
+              "cells": {
+                "p50": 280,
+                "max": 290
+              },
+              "windowMs": 3362.35,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 145,
+              "workP50Ms": 4.42,
+              "workP95Ms": 5.42,
+              "workMaxMs": 13.58,
+              "busyMs": 591.11,
+              "outsideFramesMs": 40.97,
+              "recorder": {
+                "frames": 116,
+                "p50Ms": 4.03,
+                "p95Ms": 5.13
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 116,
+                "perSecond": 55.14,
+                "ofRafsPct": 92.06
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 280,
+                "max": 280
+              },
+              "windowMs": 2403.69,
+              "reached": true
+            },
+            "fling": {
+              "frames": 200,
+              "workP50Ms": 4.22,
+              "workP95Ms": 5.98,
+              "workMaxMs": 21.43,
+              "busyMs": 1016.37,
+              "outsideFramesMs": 180.58,
+              "recorder": {
+                "frames": 179,
+                "p50Ms": 3.88,
+                "p95Ms": 5.44
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 179,
+                "perSecond": 58.89,
+                "ofRafsPct": 97.81
+              },
+              "placeholderPct": 44.28,
+              "cells": {
+                "p50": 280,
+                "max": 290
+              },
+              "windowMs": 3339.81,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 148,
+              "workP50Ms": 3.45,
+              "workP95Ms": 5.41,
+              "workMaxMs": 13.74,
+              "busyMs": 528.72,
+              "outsideFramesMs": 44.98,
+              "recorder": {
+                "frames": 120,
+                "p50Ms": 3.19,
+                "p95Ms": 4.75
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 120,
+                "perSecond": 55.37,
+                "ofRafsPct": 92.31
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 280,
+                "max": 280
+              },
+              "windowMs": 2467.13,
+              "reached": true
+            },
+            "fling": {
+              "frames": 201,
+              "workP50Ms": 4.41,
+              "workP95Ms": 6.08,
+              "workMaxMs": 9.85,
+              "busyMs": 1084.26,
+              "outsideFramesMs": 194.94,
+              "recorder": {
+                "frames": 181,
+                "p50Ms": 4.62,
+                "p95Ms": 5.67
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 181,
+                "perSecond": 59.37,
+                "ofRafsPct": 98.91
+              },
+              "placeholderPct": 44.78,
+              "cells": {
+                "p50": 280,
+                "max": 290
+              },
+              "windowMs": 3348.74,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 144,
+              "workP50Ms": 4.38,
+              "workP95Ms": 5.83,
+              "workMaxMs": 13.09,
+              "busyMs": 611.41,
+              "outsideFramesMs": 47.31,
+              "recorder": {
+                "frames": 121,
+                "p50Ms": 4.01,
+                "p95Ms": 5.43
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 121,
+                "perSecond": 57.28,
+                "ofRafsPct": 95.28
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 280,
+                "max": 280
+              },
+              "windowMs": 2412.42,
+              "reached": true
+            },
+            "fling": {
+              "frames": 202,
+              "workP50Ms": 4.76,
+              "workP95Ms": 6.07,
+              "workMaxMs": 9.81,
+              "busyMs": 1085.59,
+              "outsideFramesMs": 192.59,
+              "recorder": {
+                "frames": 183,
+                "p50Ms": 4.66,
+                "p95Ms": 5.58
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 183,
+                "perSecond": 59.64,
+                "ofRafsPct": 99.46
+              },
+              "placeholderPct": 45.05,
+              "cells": {
+                "p50": 280,
+                "max": 290
+              },
+              "windowMs": 3368.31,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 146,
+              "workP50Ms": 4.4,
+              "workP95Ms": 5.96,
+              "workMaxMs": 17.95,
+              "busyMs": 626.24,
+              "outsideFramesMs": 40.44,
+              "recorder": {
+                "frames": 120,
+                "p50Ms": 4.03,
+                "p95Ms": 5.49
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 120,
+                "perSecond": 56.4,
+                "ofRafsPct": 93.75
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 280,
+                "max": 280
+              },
+              "windowMs": 2427.81,
+              "reached": true
+            },
+            "fling": {
+              "frames": 200,
+              "workP50Ms": 4.35,
+              "workP95Ms": 5.49,
+              "workMaxMs": 6.58,
+              "busyMs": 1039.02,
+              "outsideFramesMs": 187.14,
+              "recorder": {
+                "frames": 181,
+                "p50Ms": 4.07,
+                "p95Ms": 5.12
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 181,
+                "perSecond": 59.35,
+                "ofRafsPct": 98.91
+              },
+              "placeholderPct": 44.78,
+              "cells": {
+                "p50": 280,
+                "max": 290
+              },
+              "windowMs": 3349.49,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 147,
+              "workP50Ms": 4.13,
+              "workP95Ms": 6.13,
+              "workMaxMs": 8.21,
+              "busyMs": 598.86,
+              "outsideFramesMs": 52.52,
+              "recorder": {
+                "frames": 122,
+                "p50Ms": 3.81,
+                "p95Ms": 5.47
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 33.34
+              },
+              "latePct": 0.68,
+              "presented": {
+                "frames": 122,
+                "perSecond": 56.21,
+                "ofRafsPct": 93.85
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 280,
+                "max": 280
+              },
+              "windowMs": 2470.39,
+              "reached": true
+            },
+            "fling": {
+              "frames": 202,
+              "workP50Ms": 4.49,
+              "workP95Ms": 5.97,
+              "workMaxMs": 10.03,
+              "busyMs": 1086.29,
+              "outsideFramesMs": 199.5,
+              "recorder": {
+                "frames": 183,
+                "p50Ms": 4.6,
+                "p95Ms": 5.45
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 183,
+                "perSecond": 59.86,
+                "ofRafsPct": 99.46
+              },
+              "placeholderPct": 45.05,
+              "cells": {
+                "p50": 280,
+                "max": 290
+              },
+              "windowMs": 3357.3,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 145,
+              "workP50Ms": 4.5,
+              "workP95Ms": 5.37,
+              "workMaxMs": 6.11,
+              "busyMs": 587.6,
+              "outsideFramesMs": 39.14,
+              "recorder": {
+                "frames": 117,
+                "p50Ms": 4.13,
+                "p95Ms": 5.09
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 117,
+                "perSecond": 55.48,
+                "ofRafsPct": 92.13
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 280,
+                "max": 280
+              },
+              "windowMs": 2408.94,
+              "reached": true
+            },
+            "fling": {
+              "frames": 201,
+              "workP50Ms": 4.41,
+              "workP95Ms": 5.95,
+              "workMaxMs": 10.58,
+              "busyMs": 1080.06,
+              "outsideFramesMs": 199.44,
+              "recorder": {
+                "frames": 183,
+                "p50Ms": 4.52,
+                "p95Ms": 5.44
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 183,
+                "perSecond": 59.85,
+                "ofRafsPct": 99.46
+              },
+              "placeholderPct": 45.05,
+              "cells": {
+                "p50": 280,
+                "max": 290
+              },
+              "windowMs": 3357.46,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 147,
+              "workP50Ms": 4.44,
+              "workP95Ms": 5.31,
+              "workMaxMs": 9.7,
+              "busyMs": 607.44,
+              "outsideFramesMs": 42.97,
+              "recorder": {
+                "frames": 122,
+                "p50Ms": 4.05,
+                "p95Ms": 4.72
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 122,
+                "perSecond": 57.07,
+                "ofRafsPct": 94.57
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 280,
+                "max": 280
+              },
+              "windowMs": 2437.76,
+              "reached": true
+            },
+            "fling": {
+              "frames": 201,
+              "workP50Ms": 4.4,
+              "workP95Ms": 5.37,
+              "workMaxMs": 6,
+              "busyMs": 1043.21,
+              "outsideFramesMs": 189.5,
+              "recorder": {
+                "frames": 183,
+                "p50Ms": 4.28,
+                "p95Ms": 5.07
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 183,
+                "perSecond": 59.71,
+                "ofRafsPct": 99.46
+              },
+              "placeholderPct": 45.05,
+              "cells": {
+                "p50": 280,
+                "max": 290
+              },
+              "windowMs": 3364.63,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 144,
+              "workP50Ms": 4.41,
+              "workP95Ms": 5.23,
+              "workMaxMs": 6.55,
+              "busyMs": 579.92,
+              "outsideFramesMs": 37.65,
+              "recorder": {
+                "frames": 119,
+                "p50Ms": 4.03,
+                "p95Ms": 4.82
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 119,
+                "perSecond": 56.65,
+                "ofRafsPct": 94.44
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 280,
+                "max": 280
+              },
+              "windowMs": 2400.48,
+              "reached": true
+            },
+            "fling": {
+              "frames": 201,
+              "workP50Ms": 4.32,
+              "workP95Ms": 5.37,
+              "workMaxMs": 6.04,
+              "busyMs": 1037.49,
+              "outsideFramesMs": 186.01,
+              "recorder": {
+                "frames": 183,
+                "p50Ms": 4.18,
+                "p95Ms": 5.06
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 183,
+                "perSecond": 59.99,
+                "ofRafsPct": 100
+              },
+              "placeholderPct": 45.27,
+              "cells": {
+                "p50": 280,
+                "max": 290
+              },
+              "windowMs": 3350.43,
+              "reached": true
+            }
+          }
+        ],
+        "summary": {
+          "scroll": {
+            "frames": 146,
+            "workP50Ms": 4.39,
+            "workP95Ms": 5.39,
+            "workMaxMs": 8.96,
+            "busyMs": 589.36,
+            "outsideFramesMs": 42.91,
+            "recorder.frames": 120.5,
+            "recorder.p50Ms": 4.02,
+            "recorder.p95Ms": 4.96,
+            "intervals.p50Ms": 16.66,
+            "intervals.p95Ms": 16.67,
+            "intervals.maxMs": 16.67,
+            "latePct": 0,
+            "presented.frames": 120.5,
+            "presented.perSecond": 56.47,
+            "presented.ofRafsPct": 93.82,
+            "placeholderPct": 0,
+            "cells.p50": 280,
+            "cells.max": 280,
+            "windowMs": 2427.08,
+            "notReached": 0
+          },
+          "fling": {
+            "frames": 201,
+            "workP50Ms": 4.41,
+            "workP95Ms": 5.96,
+            "workMaxMs": 9.94,
+            "busyMs": 1065.65,
+            "outsideFramesMs": 191.05,
+            "recorder.frames": 183,
+            "recorder.p50Ms": 4.46,
+            "recorder.p95Ms": 5.44,
+            "intervals.p50Ms": 16.66,
+            "intervals.p95Ms": 16.67,
+            "intervals.maxMs": 16.67,
+            "latePct": 0,
+            "presented.frames": 183,
+            "presented.perSecond": 59.67,
+            "presented.ofRafsPct": 99.46,
+            "placeholderPct": 45.05,
+            "cells.p50": 280,
+            "cells.max": 290,
+            "windowMs": 3353.86,
+            "notReached": 0
+          }
+        }
+      }
+    },
+    "wide": {
+      "reference": {
+        "runs": [
+          {
+            "scroll": {
+              "frames": 144,
+              "workP50Ms": 4.89,
+              "workP95Ms": 5.89,
+              "workMaxMs": 7.6,
+              "busyMs": 626.4,
+              "outsideFramesMs": 40.15,
+              "recorder": {
+                "frames": 114,
+                "p50Ms": 4.57,
+                "p95Ms": 5.74
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 114,
+                "perSecond": 54.2,
+                "ofRafsPct": 89.76
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 308,
+                "max": 308
+              },
+              "windowMs": 2403.42,
+              "reached": true
+            },
+            "fling": {
+              "frames": 200,
+              "workP50Ms": 4.2,
+              "workP95Ms": 5.78,
+              "workMaxMs": 11.95,
+              "busyMs": 1549.29,
+              "outsideFramesMs": 663.32,
+              "recorder": {
+                "frames": 181,
+                "p50Ms": 4.65,
+                "p95Ms": 5.39
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 181,
+                "perSecond": 59.36,
+                "ofRafsPct": 98.91
+              },
+              "placeholderPct": 44.78,
+              "cells": {
+                "p50": 308,
+                "max": 319
+              },
+              "windowMs": 3348.95,
+              "reached": true
+            },
+            "hfling": {
+              "frames": 180,
+              "workP50Ms": 4.44,
+              "workP95Ms": 5.96,
+              "workMaxMs": 10.12,
+              "busyMs": 806.05,
+              "outsideFramesMs": 38.59,
+              "recorder": {
+                "frames": 162,
+                "p50Ms": 4.08,
+                "p95Ms": 5.58
+              },
+              "intervals": {
+                "p50Ms": 16.67,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 162,
+                "perSecond": 59.86,
+                "ofRafsPct": 99.39
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 336,
+                "max": 336
+              },
+              "windowMs": 3006.26,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 145,
+              "workP50Ms": 4.54,
+              "workP95Ms": 5.88,
+              "workMaxMs": 8.29,
+              "busyMs": 636.45,
+              "outsideFramesMs": 44.87,
+              "recorder": {
+                "frames": 123,
+                "p50Ms": 4.15,
+                "p95Ms": 5.26
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 123,
+                "perSecond": 58.05,
+                "ofRafsPct": 96.09
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 308,
+                "max": 308
+              },
+              "windowMs": 2418.74,
+              "reached": true
+            },
+            "fling": {
+              "frames": 202,
+              "workP50Ms": 4.23,
+              "workP95Ms": 5.73,
+              "workMaxMs": 6.11,
+              "busyMs": 1558.38,
+              "outsideFramesMs": 674.48,
+              "recorder": {
+                "frames": 183,
+                "p50Ms": 4.51,
+                "p95Ms": 5.38
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 183,
+                "perSecond": 59.94,
+                "ofRafsPct": 100
+              },
+              "placeholderPct": 45.27,
+              "cells": {
+                "p50": 308,
+                "max": 319
+              },
+              "windowMs": 3353.27,
+              "reached": true
+            },
+            "hfling": {
+              "frames": 183,
+              "workP50Ms": 3.79,
+              "workP95Ms": 6.93,
+              "workMaxMs": 28.1,
+              "busyMs": 788.21,
+              "outsideFramesMs": 38.98,
+              "recorder": {
+                "frames": 162,
+                "p50Ms": 3.62,
+                "p95Ms": 6.34
+              },
+              "intervals": {
+                "p50Ms": 16.67,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 162,
+                "perSecond": 59.17,
+                "ofRafsPct": 98.18
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 336,
+                "max": 336
+              },
+              "windowMs": 3037.72,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 144,
+              "workP50Ms": 4.69,
+              "workP95Ms": 5.41,
+              "workMaxMs": 8.06,
+              "busyMs": 634.57,
+              "outsideFramesMs": 42.05,
+              "recorder": {
+                "frames": 121,
+                "p50Ms": 4.28,
+                "p95Ms": 5.24
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 121,
+                "perSecond": 57.64,
+                "ofRafsPct": 96.03
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 308,
+                "max": 308
+              },
+              "windowMs": 2399.28,
+              "reached": true
+            },
+            "fling": {
+              "frames": 201,
+              "workP50Ms": 4.45,
+              "workP95Ms": 5.83,
+              "workMaxMs": 8.28,
+              "busyMs": 1552.41,
+              "outsideFramesMs": 664.05,
+              "recorder": {
+                "frames": 182,
+                "p50Ms": 4.36,
+                "p95Ms": 5.49
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 182,
+                "perSecond": 59.65,
+                "ofRafsPct": 99.45
+              },
+              "placeholderPct": 44.78,
+              "cells": {
+                "p50": 308,
+                "max": 319
+              },
+              "windowMs": 3350.96,
+              "reached": true
+            },
+            "hfling": {
+              "frames": 181,
+              "workP50Ms": 4.38,
+              "workP95Ms": 6.06,
+              "workMaxMs": 10.88,
+              "busyMs": 788.58,
+              "outsideFramesMs": 38.21,
+              "recorder": {
+                "frames": 160,
+                "p50Ms": 4.05,
+                "p95Ms": 5.59
+              },
+              "intervals": {
+                "p50Ms": 16.67,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 160,
+                "perSecond": 59,
+                "ofRafsPct": 98.16
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 336,
+                "max": 336
+              },
+              "windowMs": 3011.93,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 147,
+              "workP50Ms": 4.58,
+              "workP95Ms": 5.5,
+              "workMaxMs": 25.36,
+              "busyMs": 649.74,
+              "outsideFramesMs": 40.01,
+              "recorder": {
+                "frames": 120,
+                "p50Ms": 4.32,
+                "p95Ms": 5.15
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 120,
+                "perSecond": 56.23,
+                "ofRafsPct": 93.75
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 308,
+                "max": 308
+              },
+              "windowMs": 2434.18,
+              "reached": true
+            },
+            "fling": {
+              "frames": 200,
+              "workP50Ms": 4.36,
+              "workP95Ms": 5.81,
+              "workMaxMs": 11.55,
+              "busyMs": 1581.12,
+              "outsideFramesMs": 673.81,
+              "recorder": {
+                "frames": 182,
+                "p50Ms": 4.93,
+                "p95Ms": 5.48
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 182,
+                "perSecond": 59.74,
+                "ofRafsPct": 99.45
+              },
+              "placeholderPct": 44.78,
+              "cells": {
+                "p50": 308,
+                "max": 319
+              },
+              "windowMs": 3346.69,
+              "reached": true
+            },
+            "hfling": {
+              "frames": 181,
+              "workP50Ms": 4.5,
+              "workP95Ms": 5.76,
+              "workMaxMs": 8.51,
+              "busyMs": 806.48,
+              "outsideFramesMs": 40.23,
+              "recorder": {
+                "frames": 162,
+                "p50Ms": 4.17,
+                "p95Ms": 5.5
+              },
+              "intervals": {
+                "p50Ms": 16.67,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 162,
+                "perSecond": 59.8,
+                "ofRafsPct": 99.39
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 336,
+                "max": 336
+              },
+              "windowMs": 3009.02,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 144,
+              "workP50Ms": 4.55,
+              "workP95Ms": 6.14,
+              "workMaxMs": 24.71,
+              "busyMs": 650.7,
+              "outsideFramesMs": 42.83,
+              "recorder": {
+                "frames": 121,
+                "p50Ms": 4.17,
+                "p95Ms": 5.67
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 33.34
+              },
+              "latePct": 0.69,
+              "presented": {
+                "frames": 121,
+                "perSecond": 56.86,
+                "ofRafsPct": 95.28
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 308,
+                "max": 308
+              },
+              "windowMs": 2428.18,
+              "reached": true
+            },
+            "fling": {
+              "frames": 200,
+              "workP50Ms": 4.25,
+              "workP95Ms": 5.97,
+              "workMaxMs": 19.5,
+              "busyMs": 1582.04,
+              "outsideFramesMs": 672.53,
+              "recorder": {
+                "frames": 179,
+                "p50Ms": 4.93,
+                "p95Ms": 5.75
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 33.34
+              },
+              "latePct": 0.5,
+              "presented": {
+                "frames": 179,
+                "perSecond": 58.87,
+                "ofRafsPct": 98.35
+              },
+              "placeholderPct": 45,
+              "cells": {
+                "p50": 308,
+                "max": 319
+              },
+              "windowMs": 3340.78,
+              "reached": true
+            },
+            "hfling": {
+              "frames": 181,
+              "workP50Ms": 4.44,
+              "workP95Ms": 5.83,
+              "workMaxMs": 10.39,
+              "busyMs": 801.44,
+              "outsideFramesMs": 39.69,
+              "recorder": {
+                "frames": 162,
+                "p50Ms": 4.09,
+                "p95Ms": 5.41
+              },
+              "intervals": {
+                "p50Ms": 16.67,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 162,
+                "perSecond": 59.83,
+                "ofRafsPct": 99.39
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 336,
+                "max": 336
+              },
+              "windowMs": 3007.86,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 145,
+              "workP50Ms": 4.84,
+              "workP95Ms": 6.07,
+              "workMaxMs": 8.29,
+              "busyMs": 684.07,
+              "outsideFramesMs": 48.92,
+              "recorder": {
+                "frames": 125,
+                "p50Ms": 4.33,
+                "p95Ms": 5.46
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 125,
+                "perSecond": 59.41,
+                "ofRafsPct": 98.43
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 308,
+                "max": 308
+              },
+              "windowMs": 2404.07,
+              "reached": true
+            },
+            "fling": {
+              "frames": 202,
+              "workP50Ms": 4.81,
+              "workP95Ms": 6.42,
+              "workMaxMs": 27.93,
+              "busyMs": 1644.11,
+              "outsideFramesMs": 691.54,
+              "recorder": {
+                "frames": 182,
+                "p50Ms": 5.15,
+                "p95Ms": 5.98
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 33.33
+              },
+              "latePct": 0.5,
+              "presented": {
+                "frames": 182,
+                "perSecond": 59.32,
+                "ofRafsPct": 99.45
+              },
+              "placeholderPct": 44.78,
+              "cells": {
+                "p50": 308,
+                "max": 319
+              },
+              "windowMs": 3368.07,
+              "reached": true
+            },
+            "hfling": {
+              "frames": 180,
+              "workP50Ms": 4.41,
+              "workP95Ms": 5.62,
+              "workMaxMs": 10.28,
+              "busyMs": 791.04,
+              "outsideFramesMs": 38.57,
+              "recorder": {
+                "frames": 161,
+                "p50Ms": 4.08,
+                "p95Ms": 5.22
+              },
+              "intervals": {
+                "p50Ms": 16.67,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 161,
+                "perSecond": 59.85,
+                "ofRafsPct": 99.38
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 336,
+                "max": 336
+              },
+              "windowMs": 2990.09,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 145,
+              "workP50Ms": 4.51,
+              "workP95Ms": 5.91,
+              "workMaxMs": 10.36,
+              "busyMs": 652.54,
+              "outsideFramesMs": 43.98,
+              "recorder": {
+                "frames": 124,
+                "p50Ms": 4.18,
+                "p95Ms": 5.19
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 124,
+                "perSecond": 58.31,
+                "ofRafsPct": 96.88
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 308,
+                "max": 308
+              },
+              "windowMs": 2426.63,
+              "reached": true
+            },
+            "fling": {
+              "frames": 201,
+              "workP50Ms": 4.15,
+              "workP95Ms": 5.72,
+              "workMaxMs": 6.76,
+              "busyMs": 1554.27,
+              "outsideFramesMs": 669.44,
+              "recorder": {
+                "frames": 183,
+                "p50Ms": 4.53,
+                "p95Ms": 5.39
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 183,
+                "perSecond": 59.92,
+                "ofRafsPct": 99.46
+              },
+              "placeholderPct": 45.05,
+              "cells": {
+                "p50": 308,
+                "max": 319
+              },
+              "windowMs": 3354.05,
+              "reached": true
+            },
+            "hfling": {
+              "frames": 182,
+              "workP50Ms": 4.45,
+              "workP95Ms": 6.46,
+              "workMaxMs": 10.18,
+              "busyMs": 810.37,
+              "outsideFramesMs": 38.08,
+              "recorder": {
+                "frames": 163,
+                "p50Ms": 4.12,
+                "p95Ms": 6.01
+              },
+              "intervals": {
+                "p50Ms": 16.67,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 163,
+                "perSecond": 59.85,
+                "ofRafsPct": 99.39
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 336,
+                "max": 336
+              },
+              "windowMs": 3023.64,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 146,
+              "workP50Ms": 4.49,
+              "workP95Ms": 5.63,
+              "workMaxMs": 10.68,
+              "busyMs": 625.18,
+              "outsideFramesMs": 41.29,
+              "recorder": {
+                "frames": 120,
+                "p50Ms": 4.16,
+                "p95Ms": 5.35
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 120,
+                "perSecond": 55.84,
+                "ofRafsPct": 93.02
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 308,
+                "max": 308
+              },
+              "windowMs": 2449.13,
+              "reached": true
+            },
+            "fling": {
+              "frames": 201,
+              "workP50Ms": 4.28,
+              "workP95Ms": 5.67,
+              "workMaxMs": 6.14,
+              "busyMs": 1530.86,
+              "outsideFramesMs": 653.74,
+              "recorder": {
+                "frames": 182,
+                "p50Ms": 4.49,
+                "p95Ms": 5.36
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 182,
+                "perSecond": 59.69,
+                "ofRafsPct": 99.45
+              },
+              "placeholderPct": 44.78,
+              "cells": {
+                "p50": 308,
+                "max": 319
+              },
+              "windowMs": 3349.24,
+              "reached": true
+            },
+            "hfling": {
+              "frames": 182,
+              "workP50Ms": 4.37,
+              "workP95Ms": 6.06,
+              "workMaxMs": 9.29,
+              "busyMs": 804.42,
+              "outsideFramesMs": 37.57,
+              "recorder": {
+                "frames": 163,
+                "p50Ms": 4.13,
+                "p95Ms": 5.57
+              },
+              "intervals": {
+                "p50Ms": 16.67,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 163,
+                "perSecond": 59.84,
+                "ofRafsPct": 99.39
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 336,
+                "max": 336
+              },
+              "windowMs": 3023.74,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 143,
+              "workP50Ms": 4.79,
+              "workP95Ms": 5.75,
+              "workMaxMs": 6.52,
+              "busyMs": 626.27,
+              "outsideFramesMs": 38.51,
+              "recorder": {
+                "frames": 118,
+                "p50Ms": 4.45,
+                "p95Ms": 5.48
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 118,
+                "perSecond": 56.54,
+                "ofRafsPct": 93.65
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 308,
+                "max": 308
+              },
+              "windowMs": 2386.86,
+              "reached": true
+            },
+            "fling": {
+              "frames": 201,
+              "workP50Ms": 4.41,
+              "workP95Ms": 5.94,
+              "workMaxMs": 10.2,
+              "busyMs": 1570.88,
+              "outsideFramesMs": 662.08,
+              "recorder": {
+                "frames": 182,
+                "p50Ms": 4.67,
+                "p95Ms": 5.48
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 182,
+                "perSecond": 59.39,
+                "ofRafsPct": 98.91
+              },
+              "placeholderPct": 44.55,
+              "cells": {
+                "p50": 308,
+                "max": 319
+              },
+              "windowMs": 3364.41,
+              "reached": true
+            },
+            "hfling": {
+              "frames": 181,
+              "workP50Ms": 4.44,
+              "workP95Ms": 6.04,
+              "workMaxMs": 19.77,
+              "busyMs": 814.24,
+              "outsideFramesMs": 36.94,
+              "recorder": {
+                "frames": 162,
+                "p50Ms": 4.11,
+                "p95Ms": 5.6
+              },
+              "intervals": {
+                "p50Ms": 16.67,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 162,
+                "perSecond": 59.44,
+                "ofRafsPct": 98.78
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 336,
+                "max": 336
+              },
+              "windowMs": 3025.54,
+              "reached": true
+            }
+          },
+          {
+            "scroll": {
+              "frames": 146,
+              "workP50Ms": 4.58,
+              "workP95Ms": 5.92,
+              "workMaxMs": 8.93,
+              "busyMs": 621.85,
+              "outsideFramesMs": 41.44,
+              "recorder": {
+                "frames": 119,
+                "p50Ms": 4.28,
+                "p95Ms": 5.74
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 119,
+                "perSecond": 56.16,
+                "ofRafsPct": 93.7
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 308,
+                "max": 308
+              },
+              "windowMs": 2418.83,
+              "reached": true
+            },
+            "fling": {
+              "frames": 201,
+              "workP50Ms": 4.47,
+              "workP95Ms": 6.01,
+              "workMaxMs": 8.95,
+              "busyMs": 1564.73,
+              "outsideFramesMs": 659.72,
+              "recorder": {
+                "frames": 183,
+                "p50Ms": 5.02,
+                "p95Ms": 5.58
+              },
+              "intervals": {
+                "p50Ms": 16.66,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 183,
+                "perSecond": 59.75,
+                "ofRafsPct": 99.46
+              },
+              "placeholderPct": 45.05,
+              "cells": {
+                "p50": 308,
+                "max": 319
+              },
+              "windowMs": 3362.77,
+              "reached": true
+            },
+            "hfling": {
+              "frames": 180,
+              "workP50Ms": 4.48,
+              "workP95Ms": 5.76,
+              "workMaxMs": 8.61,
+              "busyMs": 813.15,
+              "outsideFramesMs": 38.21,
+              "recorder": {
+                "frames": 162,
+                "p50Ms": 4.14,
+                "p95Ms": 5.52
+              },
+              "intervals": {
+                "p50Ms": 16.67,
+                "p95Ms": 16.67,
+                "maxMs": 16.67
+              },
+              "latePct": 0,
+              "presented": {
+                "frames": 162,
+                "perSecond": 59.93,
+                "ofRafsPct": 99.39
+              },
+              "placeholderPct": 0,
+              "cells": {
+                "p50": 336,
+                "max": 336
+              },
+              "windowMs": 3003.23,
+              "reached": true
+            }
+          }
+        ],
+        "summary": {
+          "scroll": {
+            "frames": 145,
+            "workP50Ms": 4.58,
+            "workP95Ms": 5.88,
+            "workMaxMs": 8.61,
+            "busyMs": 635.51,
+            "outsideFramesMs": 41.74,
+            "recorder.frames": 120.5,
+            "recorder.p50Ms": 4.28,
+            "recorder.p95Ms": 5.4,
+            "intervals.p50Ms": 16.66,
+            "intervals.p95Ms": 16.67,
+            "intervals.maxMs": 16.67,
+            "latePct": 0,
+            "presented.frames": 120.5,
+            "presented.perSecond": 56.7,
+            "presented.ofRafsPct": 94.52,
+            "placeholderPct": 0,
+            "cells.p50": 308,
+            "cells.max": 308,
+            "windowMs": 2418.78,
+            "notReached": 0
+          },
+          "fling": {
+            "frames": 201,
+            "workP50Ms": 4.32,
+            "workP95Ms": 5.82,
+            "workMaxMs": 9.57,
+            "busyMs": 1561.56,
+            "outsideFramesMs": 666.75,
+            "recorder.frames": 182,
+            "recorder.p50Ms": 4.66,
+            "recorder.p95Ms": 5.48,
+            "intervals.p50Ms": 16.66,
+            "intervals.p95Ms": 16.67,
+            "intervals.maxMs": 16.67,
+            "latePct": 0,
+            "presented.frames": 182,
+            "presented.perSecond": 59.67,
+            "presented.ofRafsPct": 99.45,
+            "placeholderPct": 44.78,
+            "cells.p50": 308,
+            "cells.max": 319,
+            "windowMs": 3352.11,
+            "notReached": 0
+          },
+          "hfling": {
+            "frames": 181,
+            "workP50Ms": 4.44,
+            "workP95Ms": 6,
+            "workMaxMs": 10.23,
+            "busyMs": 805.23,
+            "outsideFramesMs": 38.39,
+            "recorder.frames": 162,
+            "recorder.p50Ms": 4.1,
+            "recorder.p95Ms": 5.58,
+            "intervals.p50Ms": 16.67,
+            "intervals.p95Ms": 16.67,
+            "intervals.maxMs": 16.67,
+            "latePct": 0,
+            "presented.frames": 162,
+            "presented.perSecond": 59.84,
+            "presented.ofRafsPct": 99.39,
+            "placeholderPct": 0,
+            "cells.p50": 336,
+            "cells.max": 336,
+            "windowMs": 3010.47,
+            "notReached": 0
+          }
+        }
+      }
+    }
+  },
+  "failures": []
+}
