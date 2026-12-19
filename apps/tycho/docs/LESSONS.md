@@ -1996,3 +1996,15 @@ Results: no results note (Tycho records no measurements); the numbers are in [th
 - **Keeping a link's pivot values would change the pivot.** Values from outside go through `Across::carried`, which always adds NULL's column and "Other"; the safe path makes a different table than the one linked. Reading the values again is both the proposal and the smaller change.
 
 Results: no results note (Tycho records no measurements); the numbers and the reading are in [the notes](../../../docs/research/tycho-kept-views.md) and the lines of A1 and A4 to A6 in `PLAN.md` (A6 read in part).
+
+## M37, part A, third session: the boards and the forms (2026-12-19)
+
+- **A switch that forgets made its own button a second control.** Views 6 drew "Forget them" beside the switch. Once off was read as forgetting (a switch that is off with views still stored would be untrue), the button did the switch's job; forgetting destroys something only where the views are open nowhere, the first screen's row and "Forget everything", and only those ask.
+- **Where the link is compressed decided who writes a line.** The page's stream is asynchronous, so the crate couldn't know a link's length when it writes Share's lines, and "too large for a link" would have been the page's words. The measurement the first session skipped settled it: a deflate round trip in the wasm is 9.6 KiB brotli.
+- **The first screen already broke the rule the new blocks were drawn to keep.** The group is centered, so anything that arrives in the flow moves the heading: a remote link's ask has moved the box 25 px since it was built. The owner left it as a bug to see first, and means to draw the first screen again.
+- **A view's id was each tab's counter.** Nothing stored could use it: two tabs both call their first view 1. The merge the owner chose over the proposed notice starts from an id made when a view is first kept, and that id has to be in the written form from its first version.
+- **The largest decisions came from the forms, not the proposals:** two tabs merged (a pure function, a model test, a session of its own), the theme and the panels kept as settings with both panels open at first, and the switch built for a later setting over it. A planning part's last session can grow the milestone; the plan gained B6, C5, and E6.
+- **A merged view and an old undo are two homes for one state.** The rule that keeps them from disagreeing is stated, not left to the build: another tab's change is the view's new start in this tab, and `undo` there says so.
+- **Three states on one board read as one.** Start 5 drew a plain row, a hovered row, and a row asking "Forget?" together, and the owner couldn't tell which were states; each state got its own board. And the canvas saved itself between the two publishes, as before: its content was unchanged.
+
+Results: no results note (Tycho records no measurements); the compressor's size and the second reading are in [the notes](../../../docs/research/tycho-kept-views.md), the decisions in `docs/DECISIONS.md`, "Scope", 2026-12-19, and the evidence in A7's line in `PLAN.md`.
