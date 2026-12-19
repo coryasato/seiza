@@ -25,7 +25,11 @@
 // - one path for an action (.claude/rules/tycho/command.md, "One path"):
 //   the app's `command` and `pivot` are called in web/src/ only by
 //   core.ts' `sendCommand`, and every call of core.ts' `App` is in that
-//   rule's list, as the list holds no call that's gone.
+//   rule's list, as the list holds no call that's gone;
+// - the page's storage of kept views and settings in one module: no
+//   `localStorage` in web/src/ but src/frame/kept.ts, which stores what the
+//   app hands it and nothing else (docs/DECISIONS.md, "Scope", 2026-12-19,
+//   "Kept views are stored in `localStorage`…").
 //
 // Usage: node apps/tycho/web/scripts/page-rules.ts   (from anywhere)
 // Prints each hit as file:line: text and exits 1.
@@ -138,6 +142,16 @@ if (calls.size === 0) hits.push(`${relative(root, core)}: no \`App\` interface f
 for (const call of calls) if (!listed.has(call)) hits.push(`${relative(root, rule)}: the page's call \`${call}\` (core.ts' App) isn't in "One path": read what it takes from the page and list it`);
 for (const name of listed) if (!calls.has(name)) hits.push(`${relative(root, rule)}: "One path" lists \`${name}\`, which core.ts' App doesn't have: take it out`);
 
+// The kept views' store: `localStorage` named in kept.ts alone.
+const store = join(frame, 'kept.ts');
+for (const file of srcFiles) {
+  if (file === store) continue;
+  const text = readFileSync(file, 'utf8');
+  for (const match of text.matchAll(/\blocalStorage\b/g)) {
+    hit(file, text, match.index, "the page's storage touched outside src/frame/kept.ts, the one module that stores what the app hands it");
+  }
+}
+
 // The rule holds nothing if the steps moved or were renamed: say so.
 if (steps === 0) hits.push(`${relative(root, frame)}: no element with data-row-step found; update page-rules.ts with the Row tab's steps`);
 for (const each of HREFS) {
@@ -149,4 +163,4 @@ if (hits.length > 0) {
   console.error(`\n${hits.length} break(s) of the page's rules (each rule's why: this script's header).`);
   process.exit(1);
 }
-console.log(`page-rules: no scrollIntoView or HTML sink in web/src/frame/; ${steps} row steps aria-disabled; ${allowed.size} hrefs from an expression, each named; no WebRTC, frame, window opened, or navigation by script in web/src/, WebRTC deleted first; one path for an action, ${calls.size} page calls listed`);
+console.log(`page-rules: no scrollIntoView or HTML sink in web/src/frame/; ${steps} row steps aria-disabled; ${allowed.size} hrefs from an expression, each named; no WebRTC, frame, window opened, or navigation by script in web/src/, WebRTC deleted first; one path for an action, ${calls.size} page calls listed; localStorage in kept.ts alone`);

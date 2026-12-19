@@ -8,7 +8,7 @@
 import type { App } from './core.ts';
 import type { PageCounts } from '../trust.ts';
 import type { Room } from './export.ts';
-import type { CellRows, Completion, Footing, FrameState, GroupWords, Origin, PeriodWords, ReadSettings, RowValues, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';
+import type { CellRows, Completion, Footing, FrameState, GroupWords, Origin, PeriodWords, ReadSettings, RowValues, SettingsView, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';
 
 export const frame = {
   "engine": {
@@ -126,7 +126,8 @@ export const frame = {
     },
     "tryNow": true,
     "trying": true,
-    "probe": true
+    "probe": true,
+    "forget": true
   },
   "panel": true,
   "log": {
@@ -548,31 +549,66 @@ export const frame = {
     "kept": [
       {
         "label": "Kept on this device",
-        "value": "",
-        "note": "Kept.",
+        "value": "2.0 KB",
+        "note": "Your browser may clear this by itself: a private window does when it closes, and Safari after seven days in which you didn't click or type here.",
         "file": "k3j2-1.csv",
-        "remove": "k3j2-1.csv"
+        "remove": "k3j2-1.csv",
+        "forget": "tycho:views:device:gcat.parquet",
+        "forgetAll": true
       },
       {
         "label": "Files from the web: on",
         "value": "",
         "note": "Kept until you turn it off from the globe's menu.",
         "file": "k3j2-1.csv",
-        "remove": "k3j2-1.csv"
+        "remove": "k3j2-1.csv",
+        "forget": "tycho:views:device:gcat.parquet",
+        "forgetAll": true
       },
       {
         "label": "This tab's note",
         "value": "its address",
         "note": "Gone with the file, the switch, or the tab.",
         "file": "k3j2-1.csv",
-        "remove": "k3j2-1.csv"
+        "remove": "k3j2-1.csv",
+        "forget": "tycho:views:device:gcat.parquet",
+        "forgetAll": true
+      },
+      {
+        "label": "gcat.parquet",
+        "value": "5 views, 1 not open · 1.4 KB",
+        "note": "Opened 2 days ago.",
+        "file": "k3j2-1.csv",
+        "remove": "k3j2-1.csv",
+        "forget": "tycho:views:device:gcat.parquet",
+        "forgetAll": true
+      },
+      {
+        "label": "Settings",
+        "value": "0.1 KB",
+        "note": "The theme, the density, and which panels are open.",
+        "file": "k3j2-1.csv",
+        "remove": "k3j2-1.csv",
+        "forget": "tycho:views:device:gcat.parquet",
+        "forgetAll": true
+      },
+      {
+        "label": "A newer Tycho's",
+        "value": "0.6 KB",
+        "note": "Kept by a newer Tycho, in another tab. Forget everything removes it too.",
+        "file": "k3j2-1.csv",
+        "remove": "k3j2-1.csv",
+        "forget": "tycho:views:device:gcat.parquet",
+        "forgetAll": true
       },
       {
         "label": "gcat-all-rows.csv",
         "value": "20 MiB",
         "note": "Your last export's copy, kept for Save again. Gone at the next export, the file's close, or the page's next open.",
         "file": "k3j2-2.csv",
-        "remove": "k3j2-2.csv"
+        "remove": "k3j2-2.csv",
+        "forget": "tycho:views:device:gcat.parquet",
+        "forgetAll": true
       }
     ],
     "offline": "Files from your device no longer need the network.",
@@ -590,6 +626,33 @@ export const frame = {
       "id": 3,
       "text": "Blocked a connection to example.com."
     }
+  },
+  "keep": {
+    "on": true,
+    "label": "Kept on this device",
+    "size": "1.4 KB",
+    "note": "These 5 views are kept in this browser. Their names, filters, sorts, and hidden columns. Never the file or its rows. Drop gcat.parquet here again and they come back. Turning this off forgets them.",
+    "limit": "Your browser may clear this by itself: a private window does when it closes, and Safari after seven days in which you didn't click or type here.",
+    "line": "A newer Tycho kept this file's views. Reload this page to keep them here.",
+    "held": true
+  },
+  "kept": {
+    "head": "Views kept on this device. Drop the file again to get them back.",
+    "files": [
+      {
+        "key": "tycho:views:device:gcat.parquet",
+        "name": "gcat.parquet",
+        "from": "device",
+        "line": "5 views · opened 2 days ago"
+      }
+    ],
+    "said": "orders_2025.csv's views were forgotten to make room."
+  },
+  "settings": {
+    "theme": "dark",
+    "density": "compact",
+    "left": false,
+    "right": true
   }
 } satisfies FrameState;
 
@@ -805,7 +868,8 @@ export const variants = {
   firstRow: ["names","data"] satisfies ReadSettings['firstRow'][],
   dates: ["day first","month first","year first"] satisfies NonNullable<ReadSettings['dates']>[],
   numbers: ["decimal point","decimal comma"] satisfies NonNullable<ReadSettings['numbers']>[],
-  origin: ["drop","pick","sample","typed","pasted","click","tycho","link"] satisfies Origin[],
+  theme: ["light","dark"] satisfies NonNullable<SettingsView['theme']>[],
+  origin: ["drop","pick","sample","typed","pasted","click","tycho","link","device"] satisfies Origin[],
   taskKind: ["group","allRows","duplicates","sort","filter","totals","export"] satisfies TaskFacts['kind'][],
   viewKind: ["rows","group"] satisfies ViewFacts['kind'][],
   part: ["none","verb","column","row","operator","value","direction","clear","text","count","period","summary"] satisfies Completion['part'][],

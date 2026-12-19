@@ -54,6 +54,7 @@ use crate::views::Name;
 
 pub mod address;
 pub mod entry;
+pub mod keep;
 pub mod merge;
 
 #[cfg(test)]

@@ -793,6 +793,9 @@ impl Workbench {
         for view in views {
             self.rows_event(view, crate::rows::Event::Restored, cx);
         }
+        // A new file the stop came before its first rows were drawn: its
+        // kept views come back now.
+        self.kept_ready_soon(cx);
     }
 
     /// The log's entry for the stop: no step, and no way back.
@@ -1438,6 +1441,9 @@ impl Workbench {
         let opened = shape(read.chunks.rows(), &read.columns);
         self.recover(recovery::Event::Opened(opened), cx);
         self.read_ended(&read, taken, cx);
+        // A correction asked while a new file was still being read: its
+        // kept views come back once this read ends.
+        self.kept_ready_soon(cx);
     }
 
     /// The file's rows and columns are `read`'s from here, in tables

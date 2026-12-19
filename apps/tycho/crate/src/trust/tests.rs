@@ -53,6 +53,7 @@ fn strict() -> Context<'static> {
         sample_path: SAMPLE,
         device: None,
         remote_read: None,
+        stored: Stored::default(),
     }
 }
 
@@ -497,4 +498,95 @@ fn two_exports_under_way_are_two_rows_by_their_files() {
             ("An export under way", Some("t2-1.csv"), None),
         ]
     );
+}
+
+#[test]
+fn kept_views_are_rows_of_their_own_with_the_total_and_the_browsers_sentence() {
+    let files = [
+        KeptViews {
+            key: "tycho:views:device:gcat.parquet".into(),
+            name: "gcat.parquet".into(),
+            views: 5,
+            not_open: 1,
+            bytes: 1_400,
+            opened: "opened 2 days ago".into(),
+        },
+        KeptViews {
+            key: "tycho:views:sample:gcat.parquet".into(),
+            name: "gcat.parquet".into(),
+            views: 1,
+            not_open: 0,
+            bytes: 300,
+            opened: "opened today".into(),
+        },
+    ];
+    let mut counts = visit();
+    counts.kept = Some(Vec::new());
+    let view = written(
+        &counts,
+        Context {
+            stored: Stored {
+                files: &files,
+                settings: Some(40),
+                newer: 600,
+            },
+            ..strict()
+        },
+        None,
+    );
+    type Line<'a> = (&'a str, &'a str, Option<&'a str>, Option<&'a str>, bool);
+    let rows: Vec<Line<'_>> = view
+        .kept
+        .iter()
+        .map(|row| {
+            (
+                row.label.as_str(),
+                row.value.as_str(),
+                row.note.as_deref(),
+                row.forget.as_deref(),
+                row.forget_all,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Kept on this device", "2.3 KB", Some(LIMIT), None, true),
+            (
+                "gcat.parquet",
+                "5 views, 1 not open · 1.4 KB",
+                Some("Opened 2 days ago."),
+                Some("tycho:views:device:gcat.parquet"),
+                false
+            ),
+            (
+                "gcat.parquet",
+                "1 view · 0.3 KB",
+                Some("Opened today."),
+                Some("tycho:views:sample:gcat.parquet"),
+                false
+            ),
+            ("Settings", "0.1 KB", Some(SETTINGS_NOTE), None, false),
+            ("A newer Tycho's", "0.6 KB", Some(NEWER_NOTE), None, false),
+        ]
+    );
+    // The settings alone: kept, with the head's Forget everything.
+    let view = written(
+        &counts,
+        Context {
+            stored: Stored {
+                settings: Some(12),
+                ..Stored::default()
+            },
+            ..strict()
+        },
+        None,
+    );
+    assert_eq!(view.kept.len(), 2);
+    assert!(view.kept[0].forget_all);
+    // Nothing stored and no copy: the row says so, and forgets nothing.
+    let view = written(&counts, strict(), None);
+    assert_eq!(view.kept.len(), 1);
+    assert_eq!(view.kept[0].value, "No copy of a file");
+    assert!(!view.kept[0].forget_all);
 }

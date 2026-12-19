@@ -51,6 +51,8 @@ const ORIGIN_ICONS: Record<Origin, IconName> = {
   // Tycho's own entry: DuckDB stopped and was started again.
   tycho: 'database',
   link: 'pointer',
+  // Views kept on this device, brought back as their file opened.
+  device: 'database',
 };
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });

@@ -1,4 +1,5 @@
 import { exportMake, exportPick, exportPickable, exportRemove, exportRoom, exportSave, exportSaveAgain, exportSaveBytes, exportSize, exportWriting } from './export.ts';
+import { keptRead, keptRemove, keptWrite } from './kept.ts';
 
 /**
  * The frame's state, as the app publishes it (`crate/src/frame.rs`,
@@ -164,7 +165,7 @@ export interface ReadSaid {
 }
 
 /** Where a log entry came from (`crate/src/log.rs`, `Origin`). */
-export type Origin = 'drop' | 'pick' | 'sample' | 'typed' | 'pasted' | 'click' | 'tycho' | 'link';
+export type Origin = 'drop' | 'pick' | 'sample' | 'typed' | 'pasted' | 'click' | 'tycho' | 'link' | 'device';
 
 /** A log entry (`crate/src/log.rs`, `EntryView`). */
 export interface LogEntry {
@@ -624,6 +625,9 @@ export interface FrameState {
     /** An address opened over the file shown is asked of its host first:
      *  its × is `App.cancel_open()`, the file kept. */
     probe: boolean;
+    /** Kept views this file doesn't fit: its button ("Forget it") is
+     *  `App.kept_forget_unopened()`. */
+    forget: boolean;
   } | null;
   /** The perf panel is open (on the canvas, under the first screen). */
   panel: boolean;
@@ -691,6 +695,63 @@ export interface FrameState {
    *  once a file from the device needs no network (`crate/src/trust.rs`,
    *  `TrustView`): every word the app's. */
   trust: TrustView;
+  /** The keep row under the views list (Views 6; `crate/src/written/
+   *  keep.rs`, `KeepView`); null with no file open. */
+  keep: KeepView | null;
+  /** The first screen's list of kept files (Start 5). */
+  kept: KeptList;
+  /** The page's settings as stored, once read after the first frame: the
+   *  page applies them once. Null before. */
+  settings: SettingsView | null;
+}
+
+/** The keep row (`crate/src/written/keep.rs`, `KeepView`). */
+export interface KeepView {
+  /** The switch is on (`App.keep_views`). */
+  on: boolean;
+  /** "Keep on this device", or "Kept on this device". */
+  label: string;
+  /** Off, an estimate ("about 1.2 KB"); on, the size stored. */
+  size: string;
+  /** On: what it means, and that turning it off forgets them. */
+  note: string | null;
+  /** What every browser may do to it. */
+  limit: string;
+  /** A write that couldn't land. */
+  line: string | null;
+  /** A newer Tycho kept this file's views: the switch takes no press. */
+  held: boolean;
+}
+
+/** A kept file as the first screen lists it: its press by `from` (the
+ *  sample's download, the file dialog, or the address asked again), its
+ *  Forget `App.kept_forget(key)`. */
+export interface KeptFile {
+  key: string;
+  name: string;
+  from: 'sample' | 'device' | 'url';
+  /** "5 views · opened 2 days ago". */
+  line: string;
+}
+
+/** The first screen's list (`crate/src/written/keep.rs`, `ListView`). */
+export interface KeptList {
+  /** Null with no file kept. */
+  head: string | null;
+  files: KeptFile[];
+  /** What was forgotten by itself since the page opened. */
+  said: string | null;
+}
+
+/** The page's settings as stored (`crate/src/written/keep.rs`,
+ *  `SettingsView`), each changed by `App.set_setting`. */
+export interface SettingsView {
+  /** Null follows the system. */
+  theme: 'light' | 'dark' | null;
+  density: 'comfortable' | 'compact';
+  /** Each panel open, at a wide page. */
+  left: boolean;
+  right: boolean;
 }
 
 /** A line of the Connections section: its label, its figure, a note. */
@@ -723,8 +784,18 @@ export interface TrustView {
   sent: TrustRow;
   /** "Kept on this device": its head, then each thing kept; `file`, an
    *  export's copy's name in the storage, busy or not (its row's key);
-   *  `remove`, the file a Remove removes. */
-  kept: { label: string; value: string; note: string | null; file: string | null; remove: string | null }[];
+   *  `remove`, the file a Remove removes; `forget`, a kept file's views'
+   *  key (`App.kept_forget`); `forgetAll`, on the head, "Forget
+   *  everything" (`App.kept_forget_all`). */
+  kept: {
+    label: string;
+    value: string;
+    note: string | null;
+    file: string | null;
+    remove: string | null;
+    forget: string | null;
+    forgetAll: boolean;
+  }[];
   /** "Files from your device no longer need the network.", from the
    *  moment it's true. */
   offline: string | null;
@@ -1042,6 +1113,9 @@ export const INITIAL: FrameState = {
     limits: '',
     news: null,
   },
+  keep: null,
+  kept: { head: null, files: [], said: null },
+  settings: null,
 };
 
 let state = INITIAL;
@@ -1082,6 +1156,9 @@ export const frameSink = {
   exportSaveAgain,
   exportRemove,
   exportWriting,
+  keptRead,
+  keptWrite,
+  keptRemove,
   update(next: FrameState): void {
     if (next.file && !state.file) barFrom = document.querySelector('#first [data-bar-box]')?.getBoundingClientRect() ?? null;
     state = next;

@@ -92,7 +92,7 @@ function Kept({ kept }: { kept: TrustView['kept'] }) {
       {kept.map((row, index) => (
         // An export's copy by its stored name (two under way share a
         // label); the head, the switch, and the tab's note by their own.
-        <div key={row.file ?? `label ${row.label}`} data-kept={index === 0 ? 'head' : (row.file ?? '')} className={`flex flex-col gap-1 ${nested && index > 0 ? 'pl-4' : ''}`}>
+        <div key={row.forget ?? row.file ?? `label ${row.label}`} data-kept={index === 0 ? 'head' : (row.file ?? '')} className={`flex flex-col gap-1 ${nested && index > 0 ? 'pl-4' : ''}`}>
           <div className="flex min-h-6 items-center justify-between gap-2.5">
             <span className="min-w-0 text-foreground [overflow-wrap:anywhere]">
               <bdi>{row.label}</bdi>

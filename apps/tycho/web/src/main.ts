@@ -72,6 +72,12 @@ import init, {
   engine_stopped,
   live_reads,
   page_counts,
+  kept_list,
+  keep_views,
+  kept_forget,
+  kept_forget_all,
+  kept_forget_unopened,
+  kept_flush,
   row,
   row_let_go,
   row_text,
@@ -79,6 +85,7 @@ import init, {
   keep_value,
   select,
   set_density,
+  set_setting,
   set_theme,
   start,
   toggle_perf,
@@ -93,6 +100,7 @@ import type { RemoteSource } from './engine/calls.ts';
 // when its row is pressed.
 import sampleUrl from '../../data/gcat.parquet?url';
 import { bindExports } from './frame/export.ts';
+import { keptPairs } from './frame/kept.ts';
 import { appNow, askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, isRemote, onRetryLoad, sendCommand, slotCanvas } from './frame/core.ts';
 import { type CellRows, type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues, type SpreadLine } from './frame/state.ts';
 // The page's other weights (the canvas draws Regular alone), the same
@@ -348,6 +356,13 @@ const hydrate = () => {
     context_copied,
     stop_chip,
     stop_filter,
+    kept_list,
+    keep_views,
+    kept_forget,
+    kept_forget_all,
+    kept_forget_unopened,
+    kept_flush,
+    set_setting,
   });
   // GPUI took focus for its own input as its window opened.
   focusFirstScreen();
@@ -359,6 +374,16 @@ const hydrate = () => {
   // What came in, what was refused, and what is kept, counted from now
   // (`trust.ts`): the timeline's observer after the first frame.
   startCounting((json) => appNow()?.page_counts(json));
+  // What's kept on this device, read after the first frame (`kept.ts`):
+  // the app reads each entry, and says what it can't (rule 2).
+  appNow()?.kept_list(JSON.stringify(keptPairs()));
+  // A kept view's last change written as the tab is hidden or left: the
+  // only write a browser keeps then is a synchronous one.
+  const flush = () => appNow()?.kept_flush();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush();
+  });
+  addEventListener('pagehide', flush);
   onRetryLoad(loadReact);
   loadReact();
 };

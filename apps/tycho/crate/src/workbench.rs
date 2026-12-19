@@ -30,6 +30,8 @@ mod exporting;
 #[cfg(target_family = "wasm")]
 mod holding;
 #[cfg(target_family = "wasm")]
+mod keeping;
+#[cfg(target_family = "wasm")]
 mod recovering;
 #[cfg(target_family = "wasm")]
 mod remoting;
@@ -617,6 +619,8 @@ impl Notice {
                 Some(fetch.button.clone())
             } else if self.about == About::Unanswered {
                 Some(crate::remote::TRY_NOW.into())
+            } else if let About::Kept(button) = self.about {
+                Some(button.into())
             } else {
                 full.then(|| "What it holds".into())
             },
@@ -625,6 +629,7 @@ impl Notice {
             try_now: self.about == About::Unanswered,
             trying: false,
             probe: self.about == About::Probe,
+            forget: matches!(self.about, About::Kept(_)),
         }
     }
 
@@ -716,6 +721,10 @@ enum About {
     /// An address opened over the file shown, asked of its host first
     /// (`Workbench::probe_over`): cleared as it answers, or by its ×.
     Probe,
+    /// Kept views this file doesn't fit, with their button ("Forget it",
+    /// `Workbench::kept_forget_unopened`): cleared by it, or the next
+    /// notice.
+    Kept(&'static str),
 }
 
 /// The group editor's read of a spread's values, out (`Workbench::spread_values`).
@@ -831,6 +840,10 @@ pub struct Workbench {
     /// What the page counted of its connections, and what the
     /// Connections section's live region has said (`crate::trust`).
     trust: crate::trust::Trust,
+    /// Views kept on the device: the page's storage as last read, the open
+    /// file's kept state, and the page's settings (`keeping`).
+    #[cfg(target_family = "wasm")]
+    keeping: keeping::Keeping,
     /// Each grouped view's table's layout and sideways scroll as it last
     /// reported them, for the totals row the page draws under the shown
     /// one ([`Workbench::footing_event`]); and the table they were last
@@ -1107,6 +1120,8 @@ impl Workbench {
             shown_frame: None,
             trust: Default::default(),
             #[cfg(target_family = "wasm")]
+            keeping: Default::default(),
+            #[cfg(target_family = "wasm")]
             footings: Default::default(),
             #[cfg(target_family = "wasm")]
             footing_sent: None,
@@ -1223,6 +1238,7 @@ impl Workbench {
         self.sniffing = None;
         self.notice = None;
         self.origin = Origin::Sample;
+        self.kept_fresh();
         let open = self.opens.chosen();
         let url = cx.global::<sample::Url>().0.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -1293,6 +1309,7 @@ impl Workbench {
         use crate::remote::Ask;
         use crate::sources::{FileSource, GiveUp, Remote};
 
+        self.kept_fresh();
         let replaced = self.replaced();
         if !crate::remote::served_remote() {
             let ask = match &replaced {
@@ -1761,8 +1778,12 @@ impl Workbench {
                     )
                     .into(), false, About::File));
                 this.origin = from;
+                this.kept_fresh();
                 if kind == Ok(Kind::Csv) {
-                    this.open_csv(name, file, open, at, Default::default(), window, cx);
+                    // A kept CSV is read with its corrections from its
+                    // first chunk.
+                    let corrections = this.kept_corrections(&name);
+                    this.open_csv(name, file, open, at, corrections, window, cx);
                     return;
                 }
                 let sql_name = crate::engine::path(&format!("file-{}.parquet", open.get()));
@@ -1866,6 +1887,8 @@ impl Workbench {
     /// Stops whatever is loading or showing, so a new file can take over.
     #[cfg(target_family = "wasm")]
     fn close_current(&mut self, cx: &mut Context<Self>) {
+        // What's due of its kept views is written before they go.
+        self.keep_now(cx);
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         self.held = None;
         // A context copied of this file numbers no other's columns.
@@ -2323,6 +2346,9 @@ impl Workbench {
                         }
                     };
                     this.start_log();
+                    if matches!(this.load, Load::Open { .. }) {
+                        this.kept_opened();
+                    }
                     cx.notify();
                 });
             })
@@ -2607,6 +2633,8 @@ impl Workbench {
             ))),
         };
         self.start_log();
+        // Its kept views come back once it's read to its end.
+        self.kept_opened();
         // What the opening says of how the file was read: its entry's
         // lines, then an entry for each column the first chunk widened.
         self.log.opening_says(ingest.opening().said());
@@ -2718,6 +2746,14 @@ impl Workbench {
         }
         for widened in &said {
             self.say_widened(widened);
+        }
+        // Read to its end, or stopped: its kept views can be made.
+        if let Load::Open {
+            csv: Some(load), ..
+        } = &self.load
+            && load.state != IngestState::Loading
+        {
+            self.kept_ready_soon(cx);
         }
         self.show_csv_stats(cx);
         // A whole column's count grows with each chunk, and the load's end
@@ -2973,6 +3009,10 @@ impl Workbench {
                                         None => seiza::LoadStep::skipped(started_at),
                                     },
                                 );
+                                // The file's first rows are drawn: its kept
+                                // views come back after them, so the opening
+                                // is said and marked as any file's is.
+                                this.kept_ready_soon(cx);
                             }
                         });
                     })
@@ -4168,6 +4208,10 @@ impl Workbench {
             }
             _ => None,
         };
+        #[cfg(target_family = "wasm")]
+        let stored = self.kept_stored();
+        #[cfg(not(target_family = "wasm"))]
+        let stored: (Vec<crate::trust::KeptViews>, Option<usize>, usize) = Default::default();
         self.trust.view(crate::trust::Context {
             remote: crate::remote::served_remote(),
             engine_ready: matches!(engine, EngineStatus::Ready { .. }),
@@ -4176,6 +4220,11 @@ impl Workbench {
             remote_read: remote_figure
                 .as_ref()
                 .map(|(host, figure)| (*host, figure.as_str())),
+            stored: crate::trust::Stored {
+                files: &stored.0,
+                settings: stored.1,
+                newer: stored.2,
+            },
         })
     }
 
@@ -4455,6 +4504,21 @@ impl Workbench {
             rows_ask: self.rows_ask_view(cx),
             #[cfg(not(target_family = "wasm"))]
             rows_ask: None,
+            #[cfg(target_family = "wasm")]
+            keep: self.keep_view(),
+            #[cfg(not(target_family = "wasm"))]
+            keep: None,
+            #[cfg(target_family = "wasm")]
+            kept: self.kept_list_view(),
+            #[cfg(not(target_family = "wasm"))]
+            kept: Default::default(),
+            #[cfg(target_family = "wasm")]
+            settings: self
+                .kept_settings()
+                .as_ref()
+                .map(crate::written::keep::SettingsView::of),
+            #[cfg(not(target_family = "wasm"))]
+            settings: None,
         }
     }
 
@@ -6188,7 +6252,11 @@ impl Workbench {
         let view = self.frame_view(cx);
         if self.shown_frame.as_ref() != Some(&view) {
             #[cfg(target_family = "wasm")]
-            crate::frame::publish(&view);
+            {
+                crate::frame::publish(&view);
+                // A kept view may have changed with it: written soon.
+                self.kept_due();
+            }
             self.shown_frame = Some(view);
         }
         // After the frame, so the page has the selection it follows.
@@ -6369,6 +6437,8 @@ impl Render for Workbench {
         // it has just read for.
         self.publish_catalog(cx);
         self.publish_frame(cx);
+        #[cfg(target_family = "wasm")]
+        self.keep_soon(cx);
 
         div()
             // Focusable only so lost focus has somewhere to go back to (see

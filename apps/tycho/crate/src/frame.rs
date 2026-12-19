@@ -133,6 +133,14 @@ pub struct FrameView {
     /// first screen's foot once the page needs no network for a file from
     /// the device (`crate::trust`). Shared.
     pub trust: std::rc::Rc<crate::trust::TrustView>,
+    /// The keep row under the views list (Views 6): its switch, size, and
+    /// note (`crate::written::keep`); none with no file open.
+    pub keep: Option<crate::written::keep::KeepView>,
+    /// The first screen's list of kept files (Start 5).
+    pub kept: crate::written::keep::ListView,
+    /// The page's settings as stored, once read after the first frame,
+    /// for the page to apply once; none before.
+    pub settings: Option<crate::written::keep::SettingsView>,
 }
 
 /// The ask in the table's place (URL 16 to 19, 21, and 22): its words,
@@ -1081,6 +1089,9 @@ pub struct NoticeView {
     /// (`crate::dataset::probe`): its × is `App.cancel_open()`, which gives
     /// the address up and keeps the file.
     pub probe: bool,
+    /// Kept views this file doesn't fit: its button ("Forget it") is
+    /// `App.kept_forget_unopened()`.
+    pub forget: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1243,6 +1254,17 @@ mod web {
         pub fn export_remove(this: &Frame, name: &str) -> Result<js_sys::Promise, JsValue>;
         #[wasm_bindgen(method, catch, js_name = exportWriting)]
         pub fn export_writing(this: &Frame, on: bool) -> Result<(), JsValue>;
+        // The page's storage of kept views and settings
+        // (`web/src/frame/kept.ts`; `crate::workbench::keeping`), each at
+        // once: `localStorage` is synchronous. A read throws where the
+        // browser gives the page no storage; a write answers `ok`,
+        // `full`, or `off`.
+        #[wasm_bindgen(method, catch, js_name = keptRead)]
+        pub fn kept_read(this: &Frame, key: &str) -> Result<Option<String>, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = keptWrite)]
+        pub fn kept_write(this: &Frame, key: &str, text: &str) -> Result<String, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = keptRemove)]
+        pub fn kept_remove(this: &Frame, key: &str) -> Result<(), JsValue>;
     }
 
     /// `call` with the page's frame, once `start` has given it.
@@ -2342,6 +2364,84 @@ mod web {
         };
         send(on_workbench(move |workbench, _, cx| {
             workbench.take_counts(counts, cx)
+        }));
+    }
+
+    /// The page's storage under Tycho's prefix, read after the first frame
+    /// (`web/src/frame/kept.ts`): `[key, text]` pairs as JSON, read whole,
+    /// each entry checked by the crate's one reader
+    /// (`crate::written::entry::list`). Pairs that don't read as such are
+    /// refused, nothing kept.
+    #[wasm_bindgen]
+    pub fn kept_list(json: String) {
+        let stored: Vec<(String, String)> = match serde_json::from_str(&json) {
+            Ok(stored) => stored,
+            Err(error) => {
+                return web_sys::console::error_1(&JsValue::from_str(&format!(
+                    "tycho: kept_list refused its pairs: {error}"
+                )));
+            }
+        };
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.kept_list(stored, cx)
+        }));
+    }
+
+    /// The keep row's switch, pressed: on keeps the open file's views, off
+    /// forgets them at once.
+    #[wasm_bindgen]
+    pub fn keep_views(on: bool) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.keep_views(on, cx)
+        }));
+    }
+
+    /// A kept file's Forget, by its key: only one the kept list holds.
+    #[wasm_bindgen]
+    pub fn kept_forget(key: String) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.kept_forget(key, cx)
+        }));
+    }
+
+    /// "Forget everything": every kept file, the settings, and a newer
+    /// Tycho's.
+    #[wasm_bindgen]
+    pub fn kept_forget_all() {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.kept_forget_all(cx)
+        }));
+    }
+
+    /// The notice's "Forget it": the kept views this file doesn't fit.
+    #[wasm_bindgen]
+    pub fn kept_forget_unopened() {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.kept_forget_unopened(cx)
+        }));
+    }
+
+    /// The tab is hidden or left: what's due of the kept views written
+    /// now, in this task, since a later one may never run.
+    #[wasm_bindgen]
+    pub fn kept_flush() {
+        send_now(on_workbench(move |workbench, _, cx| {
+            workbench.kept_flush(cx)
+        }));
+    }
+
+    /// A setting the visitor changed (the theme, the density, a panel),
+    /// stored with no switch: `name` and `value` refused unless the crate
+    /// knows them (`crate::written::keep::setting`).
+    #[wasm_bindgen]
+    pub fn set_setting(name: String, value: String) {
+        if crate::written::keep::setting(&mut Default::default(), &name, &value).is_none() {
+            return refuse("set_setting", "setting", &format!("{name}={value}"));
+        }
+        send(on_workbench(move |workbench, _, _| {
+            workbench.kept_setting(|settings| {
+                crate::written::keep::setting(settings, &name, &value);
+            })
         }));
     }
 

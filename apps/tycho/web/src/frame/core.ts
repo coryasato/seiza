@@ -132,6 +132,21 @@ export interface App {
   /** The Connections section's Remove of an export's copy, by its name in
    *  the storage (`crate/src/workbench/exporting.rs`, `remove_kept`). */
   remove_kept: (file: string) => void;
+  /** Views kept on this device (`crate/src/workbench/keeping.rs`): the
+   *  storage's `[key, text]` pairs under Tycho's prefix, as JSON, handed in
+   *  after the first frame (`kept.ts`); the keep row's switch; a kept
+   *  file's Forget, by its key; "Forget everything"; the notice's "Forget
+   *  it"; and what's due written now, as the tab is hidden. */
+  kept_list: (json: string) => void;
+  keep_views: (on: boolean) => void;
+  kept_forget: (key: string) => void;
+  kept_forget_all: () => void;
+  kept_forget_unopened: () => void;
+  kept_flush: () => void;
+  /** A setting the visitor changed, stored with no switch: the theme
+   *  (`light`, `dark`, `system`), the density, or a panel (`left`,
+   *  `right`: `open`, `closed`). */
+  set_setting: (name: 'theme' | 'density' | 'left' | 'right', value: string) => void;
   /** Every press on an ask names it: the ledger's id (`ask`) and the
    *  bytes it showed (`shown`); a press on an ask that's gone, or whose
    *  bytes changed, does nothing.
@@ -436,6 +451,7 @@ const ACTIONS: Record<string, () => void> = {
   theme: () => {
     followSystem = false;
     setTheme(!isDark());
+    call((app) => app.set_setting('theme', isDark() ? 'dark' : 'light'));
   },
 };
 let input: HTMLInputElement | null = null;
@@ -491,6 +507,9 @@ export const openLinked = (): void => call((app) => app.ask_open());
 /** The notice's × while an address opened over the file shown is asked of
  *  its host: the address given up, the file kept. */
 export const cancelOpen = (): void => call((app) => app.cancel_open());
+/** The notice's "Forget it": the kept views this file doesn't fit,
+ *  forgotten (`crate/src/workbench/keeping.rs`). */
+export const forgetUnopened = (): void => call((app) => app.kept_forget_unopened());
 
 /** The page's address after its `#` and the tab's note, and the one
  *  pending allow (`address.ts`), over the page's own `location`, `history`,
@@ -709,6 +728,7 @@ export function setLogOpen(open: boolean): void {
   if (open === logOpen) return;
   logOpen = open;
   root().toggleAttribute('data-log', open);
+  keepPanel('right', open);
   for (const listener of logListeners) listener();
 }
 
@@ -727,7 +747,16 @@ export function setColumnsOpen(open: boolean): void {
   if (open === columnsOpen) return;
   columnsOpen = open;
   root().toggleAttribute('data-columns', open);
+  keepPanel('left', open);
   for (const listener of columnsListeners) listener();
+}
+
+/** A panel opened or closed, kept as the page's setting at a wide page; a
+ *  phone ignores the panels (`docs/DECISIONS.md`, "Scope", 2026-12-19,
+ *  "The page's settings are kept without the switch…"). */
+function keepPanel(side: 'left' | 'right', open: boolean): void {
+  if (matchMedia(PHONE).matches) return;
+  call((app) => app.set_setting(side, open ? 'open' : 'closed'));
 }
 
 /** The phone's sheet's tab: Columns first, as Phone 2 draws it, then kept
@@ -763,6 +792,7 @@ export function setDensity(next: Density): void {
   if (next === density) return;
   density = next;
   sendDensity();
+  call((app) => app.set_setting('density', next));
   for (const listener of densityListeners) listener();
 }
 function sendDensity(): void {

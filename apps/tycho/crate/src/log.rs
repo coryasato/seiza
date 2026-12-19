@@ -58,6 +58,9 @@ pub enum Origin {
     Tycho,
     /// A link that named a file from a URL, after the visitor's press.
     Link,
+    /// Views kept on this device, brought back as their file opened: no
+    /// step, and nothing the visitor did then.
+    Device,
 }
 
 impl Origin {
@@ -73,6 +76,7 @@ impl Origin {
             "click" => Self::Click,
             "tycho" => Self::Tycho,
             "link" => Self::Link,
+            "device" => Self::Device,
             _ => return None,
         })
     }
@@ -164,6 +168,9 @@ impl Reply {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
     Step,
+    /// A view's start, brought back from the device ([`Log::start`]):
+    /// never drawn.
+    Start,
     /// A resize of column `index`, from `from` px (its width drawn before
     /// the run; none if unknown).
     Width {
@@ -630,6 +637,35 @@ impl Log {
     /// The export's entry whose stored copy is kept.
     pub fn kept(&self) -> Option<u32> {
         self.kept
+    }
+
+    /// View `id`'s start, brought back from the device with `view`, its
+    /// state (`docs/DECISIONS.md`, "Scope", 2026-12-19, "Views brought
+    /// back…"): current there, never drawn, with nothing before it, so
+    /// `undo` at it does nothing and says so, and never closes the view.
+    /// The view shown stays the shown one. Its id, which the view's rows
+    /// are opened on.
+    pub fn start(&mut self, id: ViewId, view: ViewState) -> u32 {
+        let index = self.entries.len();
+        self.entries.push(Entry {
+            id: self.next_id,
+            command: None,
+            words: String::new(),
+            reply: Reply::Counting,
+            origin: Origin::Device,
+            at: now(),
+            view: Some(view),
+            from: None,
+            kind: Kind::Start,
+            view_id: id,
+            came_from: None,
+            said: Vec::new(),
+            read: None,
+        });
+        self.set_current(id, index);
+        self.next_id += 1;
+        self.changed();
+        self.next_id - 1
     }
 
     /// An entry with no way back (a refusal, an answer): the current entry
@@ -1103,6 +1139,7 @@ impl Log {
                 entries: Rc::new(
                     entries
                         .iter()
+                        .filter(|entry| entry.kind != Kind::Start)
                         .map(|entry| EntryView {
                             id: entry.id,
                             command: entry.command.clone(),
@@ -2361,6 +2398,58 @@ mod tests {
         let target = log.undo_target().unwrap();
         log.go(&target);
         assert_eq!(log.undo(), None);
+    }
+
+    #[test]
+    fn a_view_brought_back_starts_where_it_was_kept_and_undo_never_closes_it() {
+        use crate::filter::{Filter, Op, Value, Values};
+
+        let mut log = Log::default();
+        let open = file();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        let opening = log.current_id().unwrap();
+        let mut kept = open.clone();
+        kept.add_filter(Filter {
+            period: None,
+            column: "mag".into(),
+            op: Op::Gt,
+            value: Values::One(Value::Number(5.into())),
+        })
+        .unwrap();
+        // All rows brought back filtered, and a view of its own: each a
+        // start, never drawn, the shown view still All rows.
+        let all = log.start(ALL_ROWS, kept.view());
+        let other = log.start(3, kept.view());
+        log.note(
+            None,
+            "2 views brought back from this device".into(),
+            Reply::Answer(String::new()),
+            Origin::Device,
+            1.0,
+        );
+        assert_eq!(log.shown(), ALL_ROWS);
+        assert_eq!(log.current_id(), Some(all));
+        let drawn: Vec<u32> = log.view().entries.iter().map(|entry| entry.id).collect();
+        assert!(drawn.contains(&opening) && !drawn.contains(&all) && !drawn.contains(&other));
+        // `undo` at a start does nothing, in All rows and in the other.
+        assert_eq!(log.undo(), None);
+        log.show(3);
+        assert_eq!(log.current_id(), Some(other));
+        assert_eq!(log.undo(), None);
+        // A step after it goes back to it, as to any entry.
+        log.step(
+            Some("clear".into()),
+            "Cleared".into(),
+            Reply::of(&open),
+            Origin::Typed,
+            2.0,
+            open.view(),
+        );
+        let Some(Undo::To(target)) = log.undo() else {
+            panic!("undo goes back to the start");
+        };
+        assert_eq!(target.view, kept.view());
+        assert_eq!(target.view_id, 3);
     }
 
     #[test]

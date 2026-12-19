@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dataset::format_count;
 use crate::holds::size_text;
+use crate::written::keep::{LIMIT, kb};
 
 /// What the page counted (`web/src/trust.ts`, `PageCounts`), read by its
 /// keys, held to the page's type by the frame's fixture: one key missing
@@ -234,6 +235,7 @@ pub struct BlockedView {
 
 /// A line of "Kept on this device".
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct KeptRow {
     pub label: String,
     pub value: String,
@@ -244,7 +246,57 @@ pub struct KeptRow {
     /// The file a Remove removes (its name in the storage); none where
     /// there is no Remove.
     pub remove: Option<String>,
+    /// A kept file's views: the key a Forget removes (`App.kept_forget`).
+    pub forget: Option<String>,
+    /// The head, where anything is kept in the page's storage: "Forget
+    /// everything" (`App.kept_forget_all`), asked once.
+    pub forget_all: bool,
 }
+
+/// A kept file's views, as the section lists them (`crate::written::entry`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct KeptViews {
+    /// Its key, which its Forget names.
+    pub key: String,
+    pub name: String,
+    /// Its views kept, All rows among them.
+    pub views: usize,
+    /// Of those, the ones this tab's file doesn't fit: kept, not open.
+    pub not_open: usize,
+    /// Its entry's bytes as stored (UTF-8).
+    pub bytes: usize,
+    /// "opened 2 days ago" (`crate::written::keep::when`).
+    pub opened: String,
+}
+
+/// What the page's storage holds of Tycho's, as the workbench last read
+/// it: each kept file's views, the settings, and a newer Tycho's.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Stored<'a> {
+    pub files: &'a [KeptViews],
+    /// The settings' bytes, where any are stored.
+    pub settings: Option<usize>,
+    /// A newer Tycho's entries' bytes: counted, never listed apart.
+    pub newer: usize,
+}
+
+impl Stored<'_> {
+    fn bytes(&self) -> usize {
+        self.files.iter().map(|file| file.bytes).sum::<usize>()
+            + self.settings.unwrap_or_default()
+            + self.newer
+    }
+
+    fn any(&self) -> bool {
+        !self.files.is_empty() || self.settings.is_some() || self.newer > 0
+    }
+}
+
+/// The settings' row's note.
+pub const SETTINGS_NOTE: &str = "The theme, the density, and which panels are open.";
+/// A newer Tycho's row's note.
+pub const NEWER_NOTE: &str = "Kept by a newer Tycho, in another tab. Forget everything removes \
+     it too.";
 
 /// The section as the page draws it (`web/src/frame/state.ts`,
 /// `TrustView`).
@@ -301,6 +353,8 @@ pub struct Context<'a> {
     /// The open file from the web: its host and the ledger's "6.2 of 412
     /// MB".
     pub remote_read: Option<(&'a str, &'a str)>,
+    /// What the page's storage holds of Tycho's: kept views and settings.
+    pub stored: Stored<'a>,
 }
 
 /// The page's counts as last handed in, and what the live region has said.
@@ -442,7 +496,7 @@ pub fn written(counts: &Counts, cx: Context, news: Option<News>) -> TrustView {
                 SENT.into()
             }),
         },
-        kept: kept(counts, cx.remote),
+        kept: kept(counts, cx.remote, &cx.stored),
         offline: offline.then_some(OFFLINE),
         foot: offline.then_some(if cx.remote { FOOT_REMOTE } else { FOOT }),
         remote_note: cx.remote.then(|| remote_note(host)),
@@ -620,36 +674,77 @@ fn connections(n: u64) -> String {
     )
 }
 
-/// "Kept on this device": in the remote state the switch and this tab's
-/// note; and each export's copy, this tab's and another's, with its size
-/// and a Remove where no export still writes or saves it. The directory
-/// itself is never listed; with no copy in it the row says so.
-fn kept(counts: &Counts, remote: bool) -> Vec<KeptRow> {
-    let head = |value: &str| KeptRow {
-        label: "Kept on this device".into(),
-        value: value.into(),
-        note: None,
+/// "Kept on this device": its head with the total of what the page's
+/// storage holds, "Forget everything", and the browser's own sentence;
+/// in the remote state the switch and this tab's note; each kept file's
+/// views (its count, those not open, its size in KB, when it was opened,
+/// and Forget), the settings, and a newer Tycho's; and each export's copy,
+/// this tab's and another's, with its size and a Remove where no export
+/// still writes or saves it. The directory itself is never listed; with
+/// nothing kept the row says so.
+fn kept(counts: &Counts, remote: bool, stored: &Stored<'_>) -> Vec<KeptRow> {
+    let row = |label: String, value: String, note: Option<String>| KeptRow {
+        label,
+        value,
+        note,
         file: None,
         remove: None,
+        forget: None,
+        forget_all: false,
     };
     let mut rows = Vec::new();
     if remote {
-        rows.push(KeptRow {
-            label: "Files from the web: on".into(),
-            value: String::new(),
-            note: Some("Kept until you turn it off from the globe's menu.".into()),
-            file: None,
-            remove: None,
-        });
+        rows.push(row(
+            "Files from the web: on".into(),
+            String::new(),
+            Some("Kept until you turn it off from the globe's menu.".into()),
+        ));
         if counts.note {
-            rows.push(KeptRow {
-                label: "This tab's note".into(),
-                value: "its address".into(),
-                note: Some("Gone with the file, the switch, or the tab.".into()),
-                file: None,
-                remove: None,
-            });
+            rows.push(row(
+                "This tab's note".into(),
+                "its address".into(),
+                Some("Gone with the file, the switch, or the tab.".into()),
+            ));
         }
+    }
+    for file in stored.files {
+        let mut count = format!(
+            "{} view{}",
+            format_count(file.views as u64),
+            if file.views == 1 { "" } else { "s" }
+        );
+        if file.not_open > 0 {
+            count.push_str(&format!(
+                ", {} not open",
+                format_count(file.not_open as u64)
+            ));
+        }
+        let mut opened = file.opened.clone();
+        if let Some(first) = opened.get_mut(0..1) {
+            first.make_ascii_uppercase();
+        }
+        rows.push(KeptRow {
+            forget: Some(file.key.clone()),
+            ..row(
+                crate::remote::shown_name(&file.name),
+                format!("{count} · {}", kb(file.bytes)),
+                Some(format!("{opened}.")),
+            )
+        });
+    }
+    if let Some(bytes) = stored.settings {
+        rows.push(row(
+            "Settings".into(),
+            kb(bytes),
+            Some(SETTINGS_NOTE.into()),
+        ));
+    }
+    if stored.newer > 0 {
+        rows.push(row(
+            "A newer Tycho's".into(),
+            kb(stored.newer),
+            Some(NEWER_NOTE.into()),
+        ));
     }
     for file in counts.kept.iter().flatten() {
         let value = file
@@ -669,20 +764,29 @@ fn kept(counts: &Counts, remote: bool) -> Vec<KeptRow> {
             ("Another tab's export".to_owned(), KEPT_OTHER)
         };
         rows.push(KeptRow {
-            label,
-            value,
-            note: Some(note.into()),
             file: Some(file.file.clone()),
             remove: (!file.busy).then(|| file.file.clone()),
+            ..row(label, value, Some(note.into()))
         });
     }
     if rows.is_empty() {
-        return vec![head("No copy of a file")];
+        return vec![row(HEAD.into(), "No copy of a file".into(), None)];
     }
-    let mut all = vec![head("")];
+    let head = if stored.any() {
+        KeptRow {
+            forget_all: true,
+            ..row(HEAD.into(), kb(stored.bytes()), Some(LIMIT.into()))
+        }
+    } else {
+        row(HEAD.into(), String::new(), None)
+    };
+    let mut all = vec![head];
     all.extend(rows);
     all
 }
+
+/// "Kept on this device"'s head.
+const HEAD: &str = "Kept on this device";
 
 #[cfg(test)]
 mod tests;

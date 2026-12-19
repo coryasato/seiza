@@ -978,7 +978,7 @@ impl Workbench {
     /// nothing changed: a state the controller won't take, or filters or
     /// a sort refused before a build. Its rows are the caller's
     /// to tell ([`Workbench::went_back`]).
-    fn restore(
+    pub(super) fn restore(
         &mut self,
         state: &ViewState,
         window: &mut Window,

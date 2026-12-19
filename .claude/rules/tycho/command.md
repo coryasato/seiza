@@ -50,6 +50,9 @@ The grammar, the plan, completion, jump, and the log; the bar and the log on the
 - **`row`, `row_text`, `group_rows`, `open_row`, `keep_value`:** a row's number and a column's index, with the rows' name the press held, refused once the shown rows changed (`rows_are`); `keep_value`'s filter is written by the crate from the value it reads and sent as a click's `command`.
 - **`view_sql`, `context`:** read the workbench and answer at once, sending no query; `context`'s one flag is the sample rows.
 - **`remove_kept`:** the Connections section's Remove, naming a stored file by its name in the export directory: only one the page's last counts listed with no export writing or saving it (`Trust::removable`), any other name doing nothing; this tab's kept copy goes through its export's machine (`Exports::forget_kept`), another tab's is removed by the page.
+- **`kept_list`:** the page's storage under Tycho's prefix, `[key, text]` pairs as JSON read whole (refused if they don't read as pairs), each entry read by the crate's one reader of stored text (`written::entry::list`: a later version's left, one it can't read removed and said); it runs nothing and asks nothing of DuckDB.
+- **`keep_views`, `kept_forget`, `kept_forget_all`, `kept_forget_unopened`, `kept_flush`:** a control's press (the keep row's switch's flag, a kept file's key), or the tab hidden: a key the kept list doesn't hold is forgotten by nothing; what's written is the crate's text, merged with what's stored (`workbench/keeping.rs`).
+- **`set_setting`:** a setting's name and value, each refused unless the crate knows the word (`written::keep::setting`).
 - **`page_counts`:** the page's counts of its connections, JSON read whole by its keys (`trust::Counts`, refused if any is missing or new), kept for the Connections section's words alone; it runs nothing and asks nothing of DuckDB.
 
 ## Its check

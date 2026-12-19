@@ -217,6 +217,7 @@ fn frame() -> FrameView {
             try_now: true,
             trying: true,
             probe: true,
+            forget: true,
         }),
         panel: true,
         log: crate::log::LogView {
@@ -450,6 +451,30 @@ fn frame() -> FrameView {
             at: 160.0,
         }),
         trust: Rc::new(trust()),
+        keep: Some(crate::written::keep::keep_view(
+            Some(1_400),
+            1_200,
+            5,
+            crate::view::SourceKind::Parquet,
+            "gcat.parquet",
+            Some(&crate::written::keep::Failed::Newer),
+        )),
+        kept: crate::written::keep::ListView {
+            head: Some(crate::written::keep::LIST_HEAD),
+            files: vec![crate::written::keep::KeptFileView {
+                key: "tycho:views:device:gcat.parquet".into(),
+                name: "gcat.parquet".into(),
+                from: "device",
+                line: "5 views · opened 2 days ago".into(),
+            }],
+            said: Some("orders_2025.csv's views were forgotten to make room.".into()),
+        },
+        settings: Some(crate::written::keep::SettingsView {
+            theme: Some(crate::written::entry::Theme::Dark),
+            density: crate::table::Density::Compact,
+            left: false,
+            right: true,
+        }),
     }
 }
 
@@ -465,6 +490,18 @@ fn trust() -> crate::trust::TrustView {
             sample_path: "/assets/gcat.parquet",
             device: Some(("orders.csv", 64_000_000)),
             remote_read: Some(("huggingface.co", "6.2 of 412 MB")),
+            stored: crate::trust::Stored {
+                files: &[crate::trust::KeptViews {
+                    key: "tycho:views:device:gcat.parquet".into(),
+                    name: "gcat.parquet".into(),
+                    views: 5,
+                    not_open: 1,
+                    bytes: 1_400,
+                    opened: "opened 2 days ago".into(),
+                }],
+                settings: Some(40),
+                newer: 600,
+            },
         },
         Some(crate::trust::News {
             id: 3,
@@ -479,6 +516,9 @@ fn trust() -> crate::trust::TrustView {
         row.note.get_or_insert_with(|| "Kept.".into());
         row.file.get_or_insert_with(|| "k3j2-1.csv".into());
         row.remove.get_or_insert_with(|| "k3j2-1.csv".into());
+        row.forget
+            .get_or_insert_with(|| "tycho:views:device:gcat.parquet".into());
+        row.forget_all = true;
     }
     view
 }
@@ -727,6 +767,14 @@ fn variants() -> Vec<(&'static str, &'static str, Value)> {
             json(&every!(Numbers: Numbers::DecimalPoint, Numbers::DecimalComma)),
         ),
         (
+            "theme",
+            "NonNullable<SettingsView['theme']>[]",
+            json(&every!(crate::written::entry::Theme:
+                crate::written::entry::Theme::Light,
+                crate::written::entry::Theme::Dark,
+            )),
+        ),
+        (
             "origin",
             "Origin[]",
             json(&every!(Origin:
@@ -738,6 +786,7 @@ fn variants() -> Vec<(&'static str, &'static str, Value)> {
                 Origin::Click,
                 Origin::Tycho,
                 Origin::Link,
+                Origin::Device,
             )),
         ),
         (
@@ -832,7 +881,7 @@ fn written() -> String {
          import type { App } from './core.ts';\n\
          import type { PageCounts } from '../trust.ts';\n\
          import type { Room } from './export.ts';\n\
-         import type { CellRows, Completion, Footing, FrameState, GroupWords, Origin, PeriodWords, ReadSettings, RowValues, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';\n\n",
+         import type { CellRows, Completion, Footing, FrameState, GroupWords, Origin, PeriodWords, ReadSettings, RowValues, SettingsView, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';\n\n",
     );
     let pretty = |value: &Value| serde_json::to_string_pretty(value).expect("writes");
     text.push_str(&format!(

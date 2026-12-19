@@ -18,7 +18,7 @@
  */
 
 import { useState } from 'react';
-import { cancelOpen, exportCalls, fetchAnswer, openEngine, tryNow } from './core.ts';
+import { cancelOpen, exportCalls, fetchAnswer, forgetUnopened, openEngine, tryNow } from './core.ts';
 import { usePressable } from './hold.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState } from './state.ts';
@@ -60,7 +60,8 @@ export function Notice({ state }: { state: FrameState }) {
             // A stopped read's way on is the page's action (`core.ts`);
             // "Stop it" answers the question held before a step that
             // would stop an export; a fetch's runs its step; "Try now"
-            // asks the host again; any other button opens the Engine tab.
+            // asks the host again; "Forget it" forgets the kept views
+            // this file doesn't fit; any other button opens the Engine tab.
             data-action={notice.button === 'Read the whole file' ? 'read-whole' : undefined}
             data-fetch={notice.fetch ? '' : undefined}
             data-try-now={notice.tryNow ? '' : undefined}
@@ -74,7 +75,9 @@ export function Notice({ state }: { state: FrameState }) {
                   ? () => asked && pressable && fetchAnswer(asked, true)
                   : notice.tryNow
                     ? tryNow
-                    : notice.button === STOP_IT
+                    : notice.forget
+                      ? forgetUnopened
+                      : notice.button === STOP_IT
                     ? () => exportCalls.stopAnswer(true)
                     : openEngine
             }

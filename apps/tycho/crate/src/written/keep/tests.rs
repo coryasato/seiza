@@ -1,0 +1,263 @@
+//! The keep row's words, the first screen's list, and what is said as
+//! views come back.
+
+use super::*;
+use crate::written::entry::{Entry, File, list};
+use crate::written::{From, Use, read as read_view};
+
+const DAY: u64 = 86_400_000;
+/// 2026-12-19, noon UTC.
+const NOW: u64 = 1_797_681_600_000;
+
+#[test]
+fn a_size_is_said_in_kb() {
+    assert_eq!(kb(0), "0 KB");
+    assert_eq!(kb(1), "0.1 KB");
+    assert_eq!(kb(410), "0.4 KB");
+    assert_eq!(kb(10_188), "9.9 KB");
+    assert_eq!(kb(10_240), "10 KB");
+    assert_eq!(kb(ENTRY_MOST), "256 KB");
+    assert_eq!(kb(2_600_000), "2,539 KB");
+}
+
+#[test]
+fn the_row_off_says_an_estimate_and_on_says_what_it_means() {
+    let off = keep_view(None, 1_230, 5, SourceKind::Parquet, "gcat.parquet", None);
+    assert!(!off.on);
+    assert_eq!(off.label, "Keep on this device");
+    assert_eq!(off.size, "about 1.2 KB");
+    assert_eq!(off.note, None);
+    assert_eq!(off.limit, LIMIT);
+    let on = keep_view(
+        Some(1_400),
+        1_230,
+        5,
+        SourceKind::Parquet,
+        "gcat.parquet",
+        None,
+    );
+    assert_eq!(on.label, "Kept on this device");
+    assert_eq!(on.size, "1.4 KB");
+    assert_eq!(
+        on.note.as_deref(),
+        Some(
+            "These 5 views are kept in this browser. Their names, filters, sorts, and hidden \
+             columns. Never the file or its rows. Drop gcat.parquet here again and they come \
+             back. Turning this off forgets them."
+        )
+    );
+    // One view, the sample, a file from a URL.
+    assert!(note(1, SourceKind::Sample, "gcat.parquet").starts_with(
+        "This view is kept in this browser. Its name, filters, sort, and hidden columns."
+    ));
+    assert!(
+        note(1, SourceKind::Sample, "gcat.parquet")
+            .ends_with("Open the sample again and they come back. Turning this off forgets it.")
+    );
+    assert!(note(2, SourceKind::Url, "x.parquet").contains("Open its address again"));
+    // A file's name with hidden characters is said without them.
+    assert!(note(2, SourceKind::Csv, "a\u{202e}b.csv").contains("Drop ab.csv here"));
+}
+
+#[test]
+fn a_write_that_couldnt_land_is_said_on_the_switch() {
+    let row = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", Some(&Failed::Full));
+    assert_eq!(
+        row.line.as_deref(),
+        Some("Couldn't keep these views: this browser's storage is full.")
+    );
+    assert!(!row.held);
+    let row = keep_view(Some(9), 9, 1, SourceKind::Csv, "a.csv", Some(&Failed::Off));
+    assert_eq!(
+        row.line.as_deref(),
+        Some("Couldn't keep the latest changes: this browser's storage is turned off.")
+    );
+    assert_eq!(
+        Failed::Past { bytes: 300_000 }.line(true),
+        "These views are past what can be kept (256 KB): 293 KB now, so the latest changes \
+         aren't kept."
+    );
+    assert_eq!(
+        Failed::Past { bytes: 300_000 }.line(false),
+        "These views are too large to keep: 293 KB, and a file's views can hold 256 KB."
+    );
+    assert_eq!(
+        Failed::PastView {
+            name: "by orbit".into(),
+            bytes: 70_000
+        }
+        .line(false),
+        "The view \"by orbit\" is too large to keep: 68 KB, and a view can hold 64 KB."
+    );
+    let held = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", Some(&Failed::Newer));
+    assert!(held.held);
+    assert_eq!(
+        held.line.as_deref(),
+        Some("A newer Tycho kept this file's views. Reload this page to keep them here.")
+    );
+    assert_eq!(
+        Failed::of(
+            &entry::Past::View {
+                id: "k1".into(),
+                bytes: 3
+            },
+            |id| format!("view {id}")
+        ),
+        Failed::PastView {
+            name: "view k1".into(),
+            bytes: 3
+        }
+    );
+}
+
+#[test]
+fn when_a_file_was_opened_is_said_in_the_visitors_clock() {
+    assert_eq!(when(NOW, NOW, 0), "today");
+    assert_eq!(when(NOW + DAY, NOW, 0), "today");
+    assert_eq!(when(NOW - DAY, NOW, 0), "yesterday");
+    assert_eq!(when(NOW - 6 * DAY, NOW, 0), "6 days ago");
+    assert_eq!(when(NOW - 17 * DAY, NOW, 0), "on Dec 2");
+    assert_eq!(when(NOW - 400 * DAY, NOW, 0), "on Nov 14, 2025");
+    // 23:30 the evening before, in a clock 8 hours behind UTC, is today
+    // there at 04:00, but 11 hours before noon UTC is today in UTC too;
+    // 13 hours before noon is yesterday in UTC and today 9 hours ahead.
+    let before = NOW - 13 * 3_600_000;
+    assert_eq!(when(before, NOW, 0), "yesterday");
+    assert_eq!(when(before, NOW, -9 * 60), "today");
+    assert_eq!(when(NOW - 11 * 3_600_000, NOW, 8 * 60), "yesterday");
+}
+
+fn kept(kind: SourceKind, name: &str, opened: u64, views: usize) -> File {
+    let mut entry = Entry::new(kind, name, opened);
+    for n in 0..views {
+        let id = if n == 0 {
+            "all".to_owned()
+        } else {
+            format!("k{n}")
+        };
+        entry.views.push(
+            read_view(
+                &format!(
+                    r#"{{"v":1,"id":"{id}","at":0,"source":{{"kind":"{}","name":"{name}"}}}}"#,
+                    serde_json::to_value(kind).unwrap().as_str().unwrap()
+                ),
+                From::Kept,
+            )
+            .unwrap(),
+        );
+    }
+    File {
+        key: entry.key(),
+        bytes: entry.size(),
+        entry,
+    }
+}
+
+#[test]
+fn the_first_screen_lists_each_kept_file_with_its_count_and_its_day() {
+    let empty = list_view(&List::default(), NOW, 0, None);
+    assert_eq!(empty.head, None);
+    assert!(empty.files.is_empty());
+    let stored = [
+        kept(SourceKind::Parquet, "gcat.parquet", NOW - 2 * DAY, 5),
+        kept(SourceKind::Sample, "gcat.parquet", NOW, 1),
+        kept(SourceKind::Url, "big.parquet", NOW - 30 * DAY, 2),
+    ];
+    let texts: Vec<(String, String)> = stored
+        .iter()
+        .map(|file| (file.key.clone(), file.entry.text()))
+        .collect();
+    let read = list(
+        texts
+            .iter()
+            .map(|(key, text)| (key.as_str(), text.as_str())),
+    );
+    let view = list_view(&read, NOW, 0, Some("said".into()));
+    assert_eq!(view.head, Some(LIST_HEAD));
+    let rows: Vec<(&str, &str, &str)> = view
+        .files
+        .iter()
+        .map(|file| (file.name.as_str(), file.from, file.line.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("gcat.parquet", "sample", "1 view · opened today"),
+            ("gcat.parquet", "device", "5 views · opened 2 days ago"),
+            ("big.parquet", "url", "2 views · opened on Nov 19"),
+        ]
+    );
+    assert_eq!(view.files[1].key, "tycho:views:device:gcat.parquet");
+    assert_eq!(view.said.as_deref(), Some("said"));
+}
+
+#[test]
+fn what_is_said_as_views_come_back() {
+    assert_eq!(brought_back(5), "5 views brought back from this device");
+    assert_eq!(brought_back(1), "1 view brought back from this device");
+    assert_eq!(name_of_key("tycho:views:device:a:b.csv"), "a:b.csv");
+    assert_eq!(dropped(&[]), None);
+    assert_eq!(
+        dropped(&["tycho:views:device:orders.csv".into()]).as_deref(),
+        Some("The views kept for \"orders.csv\" couldn't be read, so they were forgotten.")
+    );
+    assert_eq!(
+        dropped(&["tycho:settings".into()]).as_deref(),
+        Some("The settings kept on this device couldn't be read, so they were reset.")
+    );
+    assert_eq!(
+        dropped(&["a".into(), "b".into()]).as_deref(),
+        Some("The views kept for 2 files couldn't be read, so they were forgotten.")
+    );
+    let gone = Misfit::Missing(vec![("mass".into(), Use::Filter)]);
+    assert_eq!(
+        all_rows_unfit(&gone.to_string()),
+        "All rows opened without what was kept of it. This file doesn't have the column \
+         \"mass\", which the view filters by."
+    );
+    assert_eq!(unfit(&[]), None);
+    assert_eq!(
+        unfit(&[("heavy".into(), gone.clone())]),
+        Some((
+            "The kept view \"heavy\" isn't open. This file doesn't have the column \"mass\", \
+             which the view filters by."
+                .into(),
+            FORGET_IT
+        ))
+    );
+    let (text, button) = unfit(&[
+        ("heavy".into(), gone.clone()),
+        ("b".into(), gone.clone()),
+        ("c".into(), gone),
+    ])
+    .unwrap();
+    assert_eq!(button, FORGET_THEM);
+    assert!(text.starts_with("3 kept views aren't open. \"heavy\" isn't: This file"));
+    assert!(text.ends_with(" 2 more don't fit this file either."));
+}
+
+#[test]
+fn a_setting_is_taken_only_by_its_words() {
+    let mut settings = entry::Settings::default();
+    assert_eq!(setting(&mut settings, "theme", "dark"), Some(()));
+    assert_eq!(setting(&mut settings, "density", "compact"), Some(()));
+    assert_eq!(setting(&mut settings, "left", "closed"), Some(()));
+    let view = SettingsView::of(&settings);
+    assert_eq!(
+        serde_json::to_string(&view).unwrap(),
+        r#"{"theme":"dark","density":"compact","left":false,"right":true}"#
+    );
+    assert_eq!(setting(&mut settings, "theme", "system"), Some(()));
+    assert_eq!(settings.theme, None);
+    // A word it doesn't know changes nothing.
+    let before = settings.clone();
+    assert_eq!(setting(&mut settings, "theme", "sepia"), None);
+    assert_eq!(setting(&mut settings, "density", "cozy"), None);
+    assert_eq!(setting(&mut settings, "left", "ajar"), None);
+    assert_eq!(setting(&mut settings, "top", "open"), None);
+    assert_eq!(settings, before);
+    assert_eq!(
+        serde_json::to_string(&SettingsView::of(&entry::Settings::default())).unwrap(),
+        r#"{"theme":null,"density":"comfortable","left":true,"right":true}"#
+    );
+}

@@ -39,6 +39,33 @@ pub(super) struct Remake {
 }
 
 impl Remake {
+    /// A view brought back from the device (`super::keeping`): made by
+    /// its task once it's shown, as one is again after DuckDB stopped, its
+    /// start told nothing. `duplicates` comes back as the grouping it is,
+    /// its own filter built as a view's filter is.
+    pub(super) fn kept(kind: Kind, base: &str) -> Self {
+        let (label, noun, what) = match kind {
+            Kind::AllRows => (
+                format!("Reading the {base}"),
+                format!("the {base}"),
+                "Couldn't read the rows",
+            ),
+            _ => (
+                format!("Grouping {base}"),
+                format!("the grouping {base}"),
+                "Couldn't group",
+            ),
+        };
+        Self {
+            kind,
+            entry: None,
+            label,
+            noun,
+            what,
+            shown: Vec::new(),
+        }
+    }
+
     /// For a duplicate of its view, which reads the same table.
     pub(super) fn of_a_copy(self) -> Self {
         Self {
@@ -1396,13 +1423,32 @@ impl Workbench {
             .columns(file)
             .map_err(|why| Some(why.to_string()))?;
         let labels = grouping.labels(file).map_err(|why| Some(why.to_string()))?;
-        let (table, controller) = self.view_parts_mut(view).ok_or(None)?;
+        // A pivot brought back from the device: what was written of its
+        // spread columns, given once they're there.
+        let kept = self.kept_spread(view);
+        let (_, controller) = self.view_parts_mut(view).ok_or(None)?;
         // Its entries, the opening among them, written before the columns
         // were known: given them as they open, or going back draws them at
         // their kinds' widths (`Controller::restore`).
-        let state = controller
-            .spread(&columns, labels, grouping.clone())
-            .then(|| controller.view());
+        let spread = controller.spread(&columns, labels, grouping.clone());
+        // A filter or the sort on a label that's gone refuses it, as a
+        // column the file lacks does: its rows aren't made, its kept
+        // version left as it was until it's closed.
+        let refused = match &kept {
+            Some(kept) if spread => kept.settle_spread(controller).err(),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            self.kept_frozen(view);
+            return Err(Some(why.to_string()));
+        }
+        // Its spread not taken: what was kept of it is never settled, so
+        // it stays as it was kept.
+        if kept.is_some() && !spread {
+            self.kept_frozen(view);
+        }
+        let (table, controller) = self.view_parts_mut(view).ok_or(None)?;
+        let state = spread.then(|| controller.view());
         let calls = controller.calls();
         let names: Vec<String> = controller
             .sql_columns()
@@ -1975,7 +2021,7 @@ impl Workbench {
         self.views()?.get(view)?.payload.remake.clone()
     }
 
-    fn set_remake(&mut self, view: ViewId, remake: Remake) {
+    pub(super) fn set_remake(&mut self, view: ViewId, remake: Remake) {
         if let Load::Open { views, .. } = &mut self.load
             && let Some(slot) = views.get_mut(view)
         {

@@ -352,6 +352,18 @@ impl<P> Views<P> {
         Ok(())
     }
 
+    /// Gives view `id` the name a kept view was written with
+    /// ([`Name::written`]), its number part of its text. All rows keeps
+    /// its own.
+    pub fn set_name(&mut self, id: ViewId, name: Name) {
+        if id == ALL_ROWS {
+            return;
+        }
+        if let Some(view) = self.get_mut(id) {
+            view.name = name;
+        }
+    }
+
     /// Marks view `id`'s automatic name as made of the file's values (a
     /// group's rows', [`rows_name`]).
     pub fn mark_of_values(&mut self, id: ViewId) {
@@ -951,6 +963,26 @@ mod tests {
         let mut alone = Views::new(());
         assert_eq!(alone.move_to(ALL_ROWS, 1), Err(Refused::Fixed));
         assert_eq!(alone.move_to(1, 1), Err(Refused::NoView));
+    }
+
+    #[test]
+    fn a_kept_name_is_given_with_its_number_and_keeps_it_taken() {
+        let mut views = Views::new(());
+        let a = views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        views.set_name(a, Name::written("by orbit 2", false, false).unwrap());
+        assert_eq!(names(&views), ["All rows", "by orbit 2"]);
+        // A view met again takes the first number the text leaves free.
+        views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        let b = views.add("by orbit", Kind::Group, ALL_ROWS, ()).unwrap();
+        assert_eq!(
+            names(&views),
+            ["All rows", "by orbit 2", "by orbit", "by orbit 3"]
+        );
+        // What it says of itself comes with it; All rows keeps its own.
+        views.set_name(b, Name::written("mine", true, false).unwrap());
+        assert!(views.get(b).unwrap().name.renamed());
+        views.set_name(ALL_ROWS, Name::written("mine", true, false).unwrap());
+        assert_eq!(views.get(ALL_ROWS).unwrap().name.text(), "All rows");
     }
 
     #[test]
