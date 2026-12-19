@@ -9,7 +9,7 @@
 //! `docs/DECISIONS.md`, "Table source", 2026-12-18).
 //!
 //! How each pages was chosen by its timings in DuckDB-Wasm
-//! (the engine's `docs/DECISIONS.md`, "Table source", 2026-11-26):
+//! (`docs/DECISIONS.md`, "A view's rows", 2026-11-26):
 //! - **A filter** is an index: one query writes the row numbers it keeps,
 //!   in the source's order, and a page is its slice of them joined to the
 //!   source's rows between the slice's first and last row number, written
@@ -123,8 +123,8 @@ pub trait RowSource: PageQuery {
     /// Whether a filter's slice of its rows is read by their numbers
     /// ([`RowSource::listed_sql`]) rather than one range from the slice's
     /// first row to its last: a file read over a network, where the range
-    /// fetches every row group between (the engine's `docs/DECISIONS.md`,
-    /// "Table source", 2026-12-11). The host says so; the range by default.
+    /// fetches every row group between (`docs/DECISIONS.md`,
+    /// "A view's rows", 2026-12-11). The host says so; the range by default.
     fn reads_by_rows(&self) -> bool {
         false
     }
@@ -566,7 +566,7 @@ impl<R: Runner> Drop for SortCopy<R> {
 /// The sorted copies a host's views share: a view sorted as another is
 /// already (the same source, the same filter, the same column and
 /// direction) reads that view's copy, built or building, rather than
-/// building its own (the engine's `docs/DECISIONS.md`, "Table source",
+/// building its own (`docs/DECISIONS.md`, "A view's rows",
 /// 2026-11-30). A host gives one to every view of a file ([`ViewRows::share_copies`]);
 /// without it a view shares with none. Each copy is held by the views
 /// reading it: this only finds them.
@@ -2071,8 +2071,8 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             of.rows_sql(&source.numbered_sql(None))
         });
         // Another view's copy of the same rows in the same order, built or
-        // building: read, nothing sent (the engine's `docs/DECISIONS.md`,
-        // "Table source", 2026-11-30).
+        // building: read, nothing sent (`docs/DECISIONS.md`,
+        // "A view's rows", 2026-11-30).
         if let Some(copy) = self.copies.find(&rows_sql) {
             copy.readers.borrow_mut().push(Rc::downgrade(&reading));
             return Ok((copy, reading));
@@ -2126,7 +2126,7 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         );
         // The host's queue says when it builds, one build at a time
         // across views, each checking the budget as its turn comes
-        // (the engine's `docs/DECISIONS.md`, "Table source", 2026-11-30);
+        // (`docs/DECISIONS.md`, "A view's rows", 2026-11-30);
         // with no queue, at once.
         let asked = SortAsked {
             turn: turn.clone(),
@@ -2316,7 +2316,7 @@ fn listed_for<Q: RowSource + Clone>(query: &Q, rows: &Range<u64>) -> Option<List
 /// The first rows a find window reads: then twice as many, to this. A
 /// window holds DuckDB's worker while it runs, a page read waiting its
 /// turn: on the 1 GB asteroids file a 2 M-row window took ~4.1 s, a 1 M-row
-/// one ~2.3 s (the engine's `docs/DECISIONS.md`, "Table source", 2026-11-26).
+/// one ~2.3 s (`docs/DECISIONS.md`, "A view's rows", 2026-11-26).
 const FIRST_WINDOW: u64 = 16_384;
 const LAST_WINDOW: u64 = 1 << 20;
 

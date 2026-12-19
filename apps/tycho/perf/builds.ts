@@ -30,8 +30,8 @@
 //   after another. Each read spans several of DuckDB's slices; the copy's
 //   commit checkpoints `tycho_view`, which waits for every reader of its
 //   tables, and in DuckDB-Wasm's one thread a reader paused between slices
-//   never ends: the worker spun for good (`seiza-duckdb`'s `docs/DECISIONS.md`,
-//   "Engine and bridge", 2026-12-02). Two copies, one after another,
+//   never ends: the worker spun for good (`docs/DECISIONS.md`,
+//   "The engine's plugins", 2026-12-02). Two copies, one after another,
 //   DuckDB's memory read every 250 ms too, each sent just after a read of
 //   the index in the background lane, which then waits for it: paused at
 //   the commit every time. Each must answer within a minute, and the

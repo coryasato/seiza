@@ -116,7 +116,7 @@ export const abortError = () => new DOMException('The open was given up', 'Abort
  * compressed body it has cached (one the page fetched whole from a host
  * that sent `Content-Encoding`), against the encoded length: the size reads
  * short and a read past it is a 416, the host asked nothing. A `GET` sent
- * this way replaces the entry (`docs/DECISIONS.md`, "Engine and bridge",
+ * this way replaces the entry (`docs/DECISIONS.md`, "The engine's plugins",
  * 2026-12-10).
  *
  * `waitMs` covers the three together; `signal` gives the open up

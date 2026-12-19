@@ -4,6 +4,8 @@ paths:
   - "apps/tycho/perf/sorts.ts"
   - "apps/tycho/perf/interplay.ts"
   - "apps/tycho/perf/builds.ts"
+  - "apps/tycho/web/src/engine/lanes.ts"
+  - "apps/tycho/web/src/engine/lanes.test.ts"
 ---
 
 # The builds' checks by hand (Tycho)

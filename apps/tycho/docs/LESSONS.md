@@ -1966,3 +1966,11 @@ Results: no results note (Tycho records no measurements); the evidence is in F1 
 - **The proof took minutes, not the check's 20 minutes and more.** All ten contender builds ran in about 3.5 minutes, and a round where nothing of a contender's changed rebuilt nothing in Cargo: the byte check costs a build, where the observatory's check costs its whole suite.
 
 Results: no results note (Tycho records no measurements); the evidence is in G1 to G3's lines in `PLAN.md`, and the list's line in the observatory's [drift note](../../observatory/perf/results/2026-12-17-engine-watch.md).
+
+## M36, part H: the rules, and the close (2026-12-18)
+
+- **A decision split as the code did.** Four of the engine's bullets each decided a core option and a piece of Tycho's at once (`background` and its polling rule, `stop` and the 0-byte patch, Trusted Types and the watch, `loading` and the watch as built). Moving them whole would have left the core's half in Tycho's file; archiving them would have left Tycho's half current nowhere. Each was cut in two, the core's half kept in the engine's file and Tycho's moved, with the original archived once for both.
+- **The engine's README still described Tycho after six parts that moved Tycho's code.** `Engine::query` said writes wait for readers (the lanes'), `registerFile` took `{ url, waitMs, signal }` and rejected with `RemoteRefused` (the probe's), `open_parquet` answered a read counter, and the Limits said a URL is refused at `registerFile`. Each part had read its own files; the README's API, read whole against the code, was this part's.
+- **Citations followed the bullets into code.** Five of Tycho's source files cited the engine's file for decisions that now live in Tycho's; a grep of every `"Table source"` and `"Engine and bridge"` citation, outside the history files, found them.
+
+Results: no results note (Tycho records no measurements); the evidence is H1's line in `docs/milestones.md`.

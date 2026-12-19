@@ -23,7 +23,7 @@ const STORAGE_TOKEN = '__seizaStorageToken';
  * script. Safari 26.6 won't post a `FileSystemFileHandle` to a worker
  * ("The object can not be cloned"), so the worker opens the file itself,
  * by its path in the origin's private file system (`docs/DECISIONS.md`,
- * "Engine and bridge", 2026-12-10):
+ * "The engine's plugins", 2026-12-10):
  *
  * - **The open** (`STORAGE_OPEN`, with a path, a token, and a port): walks
  *   `navigator.storage.getDirectory()` to the file, creating nothing, takes

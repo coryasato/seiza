@@ -85,16 +85,16 @@ type Wait = 'readers' | 'writes' | 'lane';
  * The queries in flight, and the rules their slices keep.
  *
  * **Background waits for foreground:** a background query runs its slices
- * only while no foreground query is in DuckDB (the engine's
- * `docs/DECISIONS.md`, "Engine and bridge", 2026-11-27), a parked write aside.
+ * only while no foreground query is in DuckDB (Tycho's
+ * `docs/DECISIONS.md`, "The engine's plugins", 2026-11-27), a parked write aside.
  *
  * **A write waits for its database's readers:** DuckDB checkpoints a
  * database as a write to it commits, which takes each table's checkpoint
  * lock exclusively, and a query reading that table holds it shared until it
  * ends. Natively the checkpoint waits for the reader's thread; DuckDB-Wasm
  * has one thread, and a reader paused between its slices never gets it back,
- * so the checkpoint spins for good and the worker with it (the engine's
- * `docs/DECISIONS.md`, "Engine and bridge", 2026-12-02). So a write starts, and runs each next
+ * so the checkpoint spins for good and the worker with it (Tycho's
+ * `docs/DECISIONS.md`, "The engine's plugins", 2026-12-02). So a write starts, and runs each next
  * slice, only while no other started query mentions its database (any query,
  * for a write that names none): another write there included, so writes to
  * one database don't overlap. Reads never wait for a write.
