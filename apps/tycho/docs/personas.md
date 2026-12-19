@@ -4,6 +4,8 @@ The people Tycho is built for, what each comes to do, and what each needs from i
 
 This file holds **needs**, in the person's terms ("read a long cell in full"). What gets built, in what order, and its state are `PLAN.md`'s; a need becomes a feature only there, and this file doesn't track which are done.
 
+**Large files are what Tycho is built for,** and the first three people below come with one. It is used in other ways too: on a small file the reason is the same link, with nothing installed and nothing uploaded, and the spreadsheet professional is that person.
+
 **Adding a person:** ask how they'd use Tycho and why, why they wouldn't use their normal tools, and what's missing for them. The answers are the entry.
 
 ---
@@ -62,6 +64,21 @@ Starts from a large file (a leak, a records request, a public registry) and look
 - **Neighbors:** OCCRP's Aleph and Datasette serve parts of this work; Tycho's edge is no install, no upload, and large files.
 - **Where Tycho stops:** a graph of who is linked to whom is the natural end of this road, and a long way off.
 
+## The spreadsheet professional
+
+Has a spreadsheet and a job to do on it, often the same job each month: a report filtered to their region, grouped by account, and sent on to a team that works in `.xlsx`.
+
+- **Why Tycho:** company policy allows neither a hosted spreadsheet nor another installed app, and the desktop spreadsheet they do have is slow or gets in the way. Tycho is a link that keeps nothing: no account, nothing uploaded, nothing of the file held unless they ask. Their file is small; Tycho's room for large ones is not why they came.
+- **Needs:**
+  - open an `.xlsx`: the sheet chosen, the header row found, dates and leading zeros read as written
+  - filter, sort, group, pivot, hide columns, remove duplicates
+  - take the result away as an `.xlsx`, so it sits beside the team's other files
+  - the same steps on next month's file, whatever its name: saved once under a name, picked, and run
+  - those steps shared with a colleague, who runs them on their own copy
+  - in and out quickly: drop the file, pick the steps, save, done
+  - something to show whoever approves tools: what the page connects to, what it stores, and how to check both
+- **Where Tycho stops, to start with:** the workbook itself. Tycho reads a sheet's values and writes a new, plain one: formatting, formulas, charts, and other sheets are not carried over, and a cell isn't changed nor a formula written. None of that is ruled out: if this person's work turns out to need one, it is a need to add above.
+
 ## Why anyone exports
 
 Every person above ends by taking something away; without that the answer stays on the screen and Tycho is a dead end, not a step in their work.
@@ -73,5 +90,6 @@ Every person above ends by taking something away; without that the answer stays 
 - a sample: a thousand rows as a test fixture, or one percent to prototype on
 - a split: train and test, or a file per category
 - a small answer for a report or an assistant: an aggregate as a short table
+- the team's format: the shaped sheet as an `.xlsx`, where everyone else's files are one
 
 Not every export is a file: the selection copied, the view as SQL, a link to the view.
