@@ -44,6 +44,7 @@ pub mod view;
 pub mod view_rows;
 pub mod views;
 mod workbench;
+pub mod written;
 
 pub use workbench::Workbench;
 

@@ -15,7 +15,7 @@ use super::{
 };
 use crate::dataset::format_count;
 use crate::filter::{Arity, Filter, FilterRefused, Filters, Kind, Op, Values};
-use crate::group::{Across, Cell, Grouping, Key, Shown, Summary};
+use crate::group::{Cell, Grouping, Key, Shown, Summary};
 use crate::read::Corrections;
 use crate::view::SourceKind;
 use crate::view::{Controller, HideRefused, Of, PinRefused};
@@ -589,37 +589,27 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 if let Some(of) = view.of() {
                     return Err(refuse(not_the_files_rows("group", of), false));
                 }
+                // Each name read to the file's column, as it's typed;
+                // then the one check of a grouping from outside
+                // (`Grouping::asked`), which a written view's meets too.
                 let mut resolved = Vec::with_capacity(keys.len());
                 let mut shown = Vec::with_capacity(keys.len());
                 for key in keys {
                     let index =
                         resolve(&key.column, view.columns()).map_err(|why| refuse(why, true))?;
                     let info = &view.columns()[index];
-                    if let Some(period) = key.period
-                        && !period.takes(info)
-                    {
-                        return Err(refuse(sentence(&period.refusal(info)), true));
-                    }
-                    let key = Key {
-                        column: info.name.clone(),
-                        period: key.period,
-                    };
-                    let written = match key.period {
+                    shown.push(match key.period {
                         Some(period) => format!("{} by {period}", quote(&info.name)),
                         None => quote(&info.name),
-                    };
-                    if resolved.contains(&key) {
-                        return Err(refuse(
-                            format!("{} is a key twice.", key_said(&key.column, key.period)),
-                            true,
-                        ));
-                    }
-                    resolved.push(key);
-                    shown.push(written);
+                    });
+                    resolved.push(Key {
+                        column: info.name.clone(),
+                        period: key.period,
+                    });
                 }
                 let mut read = Vec::with_capacity(summaries.len());
                 for summary in summaries {
-                    let read_one = match &summary.column {
+                    read.push(match &summary.column {
                         None => Summary::Count,
                         Some(name) => {
                             let index =
@@ -629,35 +619,20 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                                 refuse(format!("{} isn't a summary.", summary.said()), true)
                             })?
                         }
-                    };
-                    if !read.contains(&read_one) {
-                        read.push(read_one);
-                    }
+                    });
                 }
-                let mut grouping = Grouping::new(resolved, read, view.filters().clone());
                 // A pivot's spread: its values read by its task, or the
                 // ones a command carried, untrusted.
                 let mut spread = None;
+                let mut spread_asked = None;
                 if let Some(across) = across {
                     let index =
                         resolve(&across.column, view.columns()).map_err(|why| refuse(why, true))?;
                     let info = &view.columns()[index];
-                    if let Some(period) = across.period
-                        && !period.takes(info)
-                    {
-                        return Err(refuse(sentence(&period.refusal(info)), true));
-                    }
-                    grouping.across = Some(match &across.values {
-                        None => Across::new(info.name.clone(), across.period),
-                        Some(values) => {
-                            let mut carried =
-                                Across::carried(info.name.clone(), across.period, values.clone())
-                                    .map_err(|why| refuse(why.to_string(), true))?;
-                            // Two spellings of one value (`1`, `1.0`) are
-                            // one, as one spelled twice is.
-                            carried.merge_alike(info);
-                            carried
-                        }
+                    spread_asked = Some(crate::group::SpreadAsked {
+                        column: info.name.clone(),
+                        period: across.period,
+                        values: across.values.clone(),
                     });
                     spread = Some((
                         match across.period {
@@ -667,9 +642,17 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                         key_said(&info.name, across.period),
                     ));
                 }
-                grouping
-                    .columns(view.columns())
-                    .map_err(|why| refuse(why.to_string(), true))?;
+                let grouping = Grouping::asked(
+                    crate::group::Asked {
+                        keys: resolved,
+                        summaries: read,
+                        across: spread_asked,
+                        filters: view.filters().clone(),
+                        share: true,
+                    },
+                    view.columns(),
+                )
+                .map_err(|why| refuse(why.to_string(), true))?;
                 // `count` is always there: written only beside others.
                 let written: Vec<String> = grouping
                     .summaries

@@ -81,6 +81,30 @@ impl Name {
         }
     }
 
+    /// A name as a written view holds it (`crate::written`): `text` as
+    /// the list drew it, its number part of the text, so one met again
+    /// takes the list's next number as any does. Text from outside: its
+    /// hidden characters taken out (`crate::remote::shown_text`), trimmed,
+    /// and cut at [`NAME_MOST`]; none with no letter or digit, where the
+    /// view takes its automatic name.
+    pub fn written(text: &str, renamed: bool, of_values: bool) -> Option<Self> {
+        let text = crate::remote::shown_text(text);
+        if !text.chars().any(char::is_alphanumeric) {
+            return None;
+        }
+        Some(Self {
+            base: text
+                .chars()
+                .take(NAME_MOST)
+                .collect::<String>()
+                .trim_end()
+                .to_owned(),
+            number: None,
+            renamed,
+            of_values,
+        })
+    }
+
     /// As the list draws it: the base cut with an ellipsis so the whole
     /// is [`NAME_MOST`] characters at most, then its number.
     pub fn text(&self) -> String {
@@ -228,11 +252,13 @@ impl<P> Views<P> {
         Some(self.free_number(base))
     }
 
-    /// Whether a view is named `base` with `number`.
+    /// Whether a view is drawn as one named `base` with `number` would
+    /// be: by the text, so a name read back with its number in it
+    /// ([`Name::written`]: `by orbit 2`) keeps that number taken, and two
+    /// names cut alike don't draw alike.
     fn taken(&self, base: &str, number: Option<u32>) -> bool {
-        self.list
-            .iter()
-            .any(|view| view.name.base == base && view.name.number == number)
+        let text = Name::automatic(base, number).text();
+        self.list.iter().any(|view| view.name.text() == text)
     }
 
     /// The least number from 2 no view named `base` has.

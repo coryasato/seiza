@@ -236,22 +236,38 @@ impl Address {
             .find(|segment| !segment.is_empty())
             .unwrap_or_default();
         let decoded = String::from_utf8_lossy(&decode(segment, b"/\\")).into_owned();
-        let mut name = String::new();
-        for c in decoded.chars().filter(|&c| !hidden(c)) {
-            if c.is_whitespace() {
-                if !name.is_empty() && !name.ends_with(' ') {
-                    name.push(' ');
-                }
-            } else {
-                name.push(c);
-            }
-        }
-        let name = name.trim_end();
+        let name = shown_text(&decoded);
         if name.is_empty() {
             return UNNAMED.into();
         }
-        cut(name)
+        cut(&name)
     }
+}
+
+/// `text` from outside as it may be shown: its hidden and control
+/// characters ([`hidden`]) taken out, each run of white space one space,
+/// none at either end. Never refused: what an emoji in a real file's name
+/// is joined with is among the characters taken out.
+pub(crate) fn shown_text(text: &str) -> String {
+    let mut shown = String::new();
+    for c in text.chars().filter(|&c| !hidden(c)) {
+        if c.is_whitespace() {
+            if !shown.is_empty() && !shown.ends_with(' ') {
+                shown.push(' ');
+            }
+        } else {
+            shown.push(c);
+        }
+    }
+    shown.truncate(shown.trim_end().len());
+    shown
+}
+
+/// A file's name from outside (a written view's source's,
+/// `crate::written`), as an address's own is shown: [`shown_text`], cut to
+/// [`NAME_CHARS`].
+pub(crate) fn shown_name(name: &str) -> String {
+    cut(&shown_text(name))
 }
 
 /// The name of a file whose address names none (`https://host/`).

@@ -544,6 +544,8 @@ pub enum GroupRefused {
     NoColumn(String),
     /// A period its key's column doesn't take, and why.
     Period(String),
+    /// A key named twice, with the same period.
+    KeyTwice(Key),
     /// A summary its column's kind doesn't take.
     Summary { summary: String, kind: Kind },
     /// A filter it was made with, or one on the grouped table, that can't
@@ -579,6 +581,11 @@ impl fmt::Display for GroupRefused {
             Self::NoKeys => f.write_str("A grouping needs a column to group by."),
             Self::NoColumn(name) => write!(f, "There's no column {name}."),
             Self::Period(why) => f.write_str(&sentence(why)),
+            Self::KeyTwice(key) => write!(
+                f,
+                "{} is a key twice.",
+                crate::command::key_said(&key.column, key.period)
+            ),
             Self::Summary { summary, kind } => write!(
                 f,
                 "{summary} doesn't apply to a column that holds {}.",
@@ -1093,6 +1100,98 @@ impl Checked<'_> {
     /// The place of its first summary's column.
     fn first_summary(&self) -> usize {
         self.keys.len() + 1 + usize::from(self.share)
+    }
+}
+
+/// A pivot's spread as it's asked for, before anything is checked: its
+/// column by the name the source has it under, its period, and the values
+/// a command carried, if it carried any.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpreadAsked {
+    pub column: String,
+    pub period: Option<Period>,
+    pub values: Option<Vec<Value>>,
+}
+
+/// A grouping as it's asked for from outside, each column by the name the
+/// source has it under: a typed or pasted `group`'s, once the plan has
+/// read its names, and a written view's (`crate::written`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asked {
+    pub keys: Vec<Key>,
+    pub summaries: Vec<Summary>,
+    pub across: Option<SpreadAsked>,
+    /// The filters it's made with, checked already against `source`.
+    pub filters: Filters,
+    pub share: bool,
+}
+
+impl Grouping {
+    /// The grouping `asked` for over `source`'s columns, or why not: **the
+    /// one check of a grouping from outside,** a command's and a written
+    /// view's alike (`docs/DECISIONS.md`, "Scope", 2026-12-19, "A link is
+    /// input from outside…"). Each key's column is the source's and takes
+    /// its period, and none is a key twice; a summary named twice is taken
+    /// once; a spread's column is the source's and takes its period, and
+    /// the values a command carried go through [`Across::carried`] and
+    /// [`Across::merge_alike`], never a count from outside; then
+    /// [`Grouping::columns`] refuses the rest.
+    pub fn asked(asked: Asked, source: &[ColumnInfo]) -> Result<Self, GroupRefused> {
+        let find = |name: &str| {
+            source
+                .iter()
+                .find(|column| column.name == name)
+                .ok_or_else(|| GroupRefused::NoColumn(name.to_owned()))
+        };
+        let mut keys: Vec<Key> = Vec::with_capacity(asked.keys.len());
+        for key in asked.keys {
+            let column = find(&key.column)?;
+            if let Some(period) = key.period
+                && !period.takes(column)
+            {
+                return Err(GroupRefused::Period(period.refusal(column)));
+            }
+            if keys.contains(&key) {
+                return Err(GroupRefused::KeyTwice(key));
+            }
+            keys.push(key);
+        }
+        let mut summaries: Vec<Summary> = Vec::with_capacity(asked.summaries.len());
+        for summary in asked.summaries {
+            if !summaries.contains(&summary) {
+                summaries.push(summary);
+            }
+        }
+        let across = match asked.across {
+            None => None,
+            Some(spread) => {
+                let column = find(&spread.column)?;
+                if let Some(period) = spread.period
+                    && !period.takes(column)
+                {
+                    return Err(GroupRefused::Period(period.refusal(column)));
+                }
+                Some(match spread.values {
+                    None => Across::new(spread.column, spread.period),
+                    Some(values) => {
+                        let mut carried = Across::carried(spread.column, spread.period, values)?;
+                        // Two spellings of one value (`1`, `1.0`) are
+                        // one, as one spelled twice is.
+                        carried.merge_alike(column);
+                        carried
+                    }
+                })
+            }
+        };
+        let grouping = Self {
+            keys,
+            summaries,
+            filters: asked.filters,
+            share: asked.share,
+            across,
+        };
+        grouping.columns(source)?;
+        Ok(grouping)
     }
 }
 

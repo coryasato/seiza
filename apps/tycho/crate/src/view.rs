@@ -86,6 +86,17 @@ pub const COUNT_WIDTH: f32 = 104.0;
 /// estimate of a label of that many characters.
 pub const SPREAD_LABEL_MOST: usize = 20;
 pub const SPREAD_WIDTH_MOST: f32 = SPREAD_LABEL_MOST as f32 * NAME_CHAR + SPREAD_HEADER_CHROME;
+/// The widest a column is drawn, in px: the table's own bound on a set
+/// width (`TallTableColumn::max_width`'s 1200 px, which Tycho never
+/// changes), so no width the table reported is past it. A written view's
+/// reader refuses one that is (`crate::written`).
+pub const WIDTH_MOST: f32 = 1200.0;
+/// The most fixed decimals a written view's format may ask for: past a
+/// double's 17 significant digits every further place is a zero.
+pub const DECIMALS_MOST: u8 = 20;
+/// The one suffix Tycho writes after a number (a share's).
+pub const SUFFIX: &str = "%";
+
 /// A character of a header's name, in px (the table's own estimate); one
 /// of a wide script (CJK, Hangul, full-width forms) counts twice.
 const NAME_CHAR: f32 = 7.5;
@@ -131,7 +142,7 @@ pub enum Shade {
 }
 
 impl Shade {
-    fn is_size(&self) -> bool {
+    pub(crate) fn is_size(&self) -> bool {
         *self == Self::Size
     }
 }
@@ -378,7 +389,7 @@ impl Look {
             Shown::Share => Self {
                 format: Some(Format {
                     decimals: Some(1),
-                    suffix: Some("%".into()),
+                    suffix: Some(SUFFIX.into()),
                     ..Format::default()
                 }),
                 bar: false,
@@ -571,6 +582,11 @@ pub struct Controller {
     /// SQL and their labels everywhere else ([`Controller::labeled`]).
     sql: Option<Vec<String>>,
     shade: Shade,
+    /// Whether [`Controller::fit_pivot`] fitted it, and for a narrow table
+    /// (`Some(true)`): what tells the widths and the pin Tycho set as the
+    /// view opened from the visitor's ([`Controller::as_opened`]). Never
+    /// written down.
+    fitted: Option<bool>,
 }
 
 impl Controller {
@@ -591,6 +607,7 @@ impl Controller {
             of: None,
             sql: None,
             shade: Shade::Size,
+            fitted: None,
         }
     }
 
@@ -830,6 +847,7 @@ impl Controller {
         }
         let keys = grouping.keys.len();
         let narrow = table_width < NARROW_TABLE;
+        self.fitted = Some(narrow);
         if let Some(width) = self.widths.first_mut() {
             *width = Some(if narrow { KEY_WIDTH_NARROW } else { KEY_WIDTH });
         }
@@ -943,6 +961,68 @@ impl Controller {
         }))
     }
 
+    /// The view as Tycho opens one made of the same thing over the same
+    /// columns, before the visitor arranges anything: the file's own
+    /// ([`Controller::of_file`]), or a grouped view's with its formats,
+    /// its sort, and a pivot's pin and fitted widths
+    /// ([`Controller::made_of`], [`Controller::fit_pivot`] as this one was
+    /// fitted, `fit_labels`). What a written view leaves out is what this
+    /// has already (`crate::written`; `docs/DECISIONS.md`, "Scope",
+    /// 2026-12-19, "A view is written in a short form of its own…").
+    pub fn as_opened(&self) -> Self {
+        let mut opened = match &self.of {
+            None => Self::of_file(self.source.clone(), &self.file),
+            Some(of) => Self::made_of(self.source.clone(), &self.file, of.clone()),
+        };
+        opened.sql.clone_from(&self.sql);
+        opened.unsortable.clone_from(&self.unsortable);
+        if let Some(narrow) = self.fitted {
+            opened.fit_pivot(if narrow { 0.0 } else { NARROW_TABLE });
+        }
+        if let Some(first) = opened.spread_from() {
+            opened.fit_labels(first);
+        }
+        opened
+    }
+
+    /// A written view's settings for column `index`, each where it holds
+    /// one (`crate::written`, whose reader has checked them): a width, a
+    /// format, and whether it's hidden. The last column shown stays.
+    pub(crate) fn set_column(
+        &mut self,
+        index: usize,
+        width: Option<f32>,
+        format: Option<Format>,
+        hidden: bool,
+    ) {
+        if let Some(width) = width {
+            self.widths[index] = Some(width);
+        }
+        if let Some(format) = format {
+            self.formats[index] = Some(format);
+        }
+        if hidden && !self.hidden[index] && self.shown() > 1 {
+            self.hidden[index] = true;
+        }
+    }
+
+    /// The columns `first`, in that order, drawn first, the rest after as
+    /// the file has them, and the first `pinned` pinned: a written view's
+    /// `order` and its pin (`crate::written`). An index named twice or
+    /// past the columns is passed over.
+    pub(crate) fn set_order(&mut self, first: &[usize], pinned: usize) {
+        let mut order: Vec<usize> = Vec::with_capacity(self.file.len());
+        for &index in first {
+            if index < self.file.len() && !order.contains(&index) {
+                order.push(index);
+            }
+        }
+        let named = order.len();
+        order.extend((0..self.file.len()).filter(|index| !first.contains(index)));
+        self.order = order;
+        self.pinned = pinned.min(named);
+    }
+
     /// What its rows are made of, if not the file's own.
     pub fn of(&self) -> Option<&Of> {
         self.of.as_ref()
@@ -1050,6 +1130,7 @@ impl Controller {
             of: view.of.clone(),
             sql: None,
             shade: view.shade,
+            fitted: None,
         })
     }
 
@@ -1163,6 +1244,7 @@ impl Controller {
         // What a view is made of is its own: a state of it is the same.
         restored.of.clone_from(&self.of);
         restored.sql.clone_from(&self.sql);
+        restored.fitted = self.fitted;
         *self = restored;
         Ok(())
     }

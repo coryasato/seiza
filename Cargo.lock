@@ -7878,6 +7878,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "js-sys",
+ "miniz_oxide 0.8.9",
  "regex",
  "seiza",
  "seiza-duckdb",
