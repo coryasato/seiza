@@ -8,8 +8,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use crate::view_rows::Turn;
 use gpui_kit::*;
-use seiza_duckdb::view::Turn;
 
 use super::totaling::Totaled;
 use super::viewing::{Making, Stored};
@@ -77,7 +77,7 @@ pub(super) enum Work {
         entry: u32,
         ask: u32,
         again: bool,
-        job: seiza_duckdb::view::FilterJob<seiza_duckdb::view::EngineRunner>,
+        job: crate::view_rows::FilterJob<crate::view_rows::EngineRunner>,
     },
     /// `duplicates`, for view `view`, opened at once as a grouping's is:
     /// the grouping of its columns stored, then read for how many keys
@@ -130,7 +130,7 @@ enum Cancel {
         request: Rc<Cell<Option<seiza_duckdb::RequestId>>>,
         table: String,
     },
-    Filter(seiza_duckdb::view::FilterHandle<seiza_duckdb::view::EngineRunner>),
+    Filter(crate::view_rows::FilterHandle<crate::view_rows::EngineRunner>),
     /// A build the engine runs: its view's own sort or filter cancels it,
     /// and it ends its turn once DuckDB answers.
     Turn,
@@ -259,7 +259,7 @@ enum Outcome {
         /// Its totals folded from the stored read, with no filter.
         folded: crate::group::Folded,
     },
-    Filtered(seiza_duckdb::view::Filtered),
+    Filtered(crate::view_rows::Filtered),
 }
 
 impl Outcome {
@@ -2309,7 +2309,7 @@ pub(super) fn scan_of(
     source: &crate::table::Source,
     read: &crate::consent::Read,
 ) -> crate::profile::Scan {
-    use seiza_duckdb::view::RowSource as _;
+    use crate::view_rows::RowSource as _;
 
     use crate::profile::Scan;
     use crate::table::Source;
@@ -2390,7 +2390,7 @@ fn read_spread(
 /// still being built), against a count of its own of them. A cancel's
 /// answer is `Err(None)`; a failure after the table was made drops it.
 /// Once its `CREATE` has answered, `tycho_view` is checkpointed in the
-/// background lane before the task ends (`seiza_duckdb::view::checkpoint`),
+/// background lane before the task ends (`crate::view_rows::checkpoint`),
 /// as the engine's builds do, after any drop of its own has answered.
 fn store(
     engine: &seiza_duckdb::Engine,
@@ -2482,7 +2482,7 @@ fn store(
         }
         .await;
         if sent.get() {
-            seiza_duckdb::view::checkpoint(&engine, crate::table::VIEW_DATABASE, true).await;
+            crate::view_rows::checkpoint(&engine, crate::table::VIEW_DATABASE, true).await;
         }
         stored
     }

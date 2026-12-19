@@ -980,7 +980,7 @@ pub struct Workbench {
     /// another is reads its copy (`docs/DECISIONS.md`, "Scope",
     /// 2026-11-30, "Shared copies").
     #[cfg(target_family = "wasm")]
-    copies: seiza_duckdb::view::Copies<seiza_duckdb::view::EngineRunner>,
+    copies: crate::view_rows::Copies<crate::view_rows::EngineRunner>,
     _engine_status: Subscription,
     /// The panel's visibility is part of the frame's state.
     _panel: Subscription,
@@ -5447,7 +5447,7 @@ impl Workbench {
     /// another), it never takes a turn, and sends nothing
     /// (`docs/DECISIONS.md`, "Scope", 2026-11-30, "Shared copies").
     #[cfg(target_family = "wasm")]
-    fn sort_asked(&mut self, asked: seiza_duckdb::view::SortAsked, cx: &mut Context<Self>) {
+    fn sort_asked(&mut self, asked: crate::view_rows::SortAsked, cx: &mut Context<Self>) {
         // The copy its view read before: its task goes to another view
         // reading it, or stops.
         self.sync_sort_tasks(None, cx);
@@ -5471,7 +5471,7 @@ impl Workbench {
     /// tab says the copy (`holds::Shares`), so its ring and what it has
     /// taken so far are on that row; with none reading it, it never builds.
     #[cfg(target_family = "wasm")]
-    fn queue_sort(&mut self, asked: seiza_duckdb::view::SortAsked, cx: &mut Context<Self>) {
+    fn queue_sort(&mut self, asked: crate::view_rows::SortAsked, cx: &mut Context<Self>) {
         if asked.turn.is_ended() {
             return;
         }
@@ -5482,7 +5482,7 @@ impl Workbench {
             // Its copy holds every column of the rows in view, read through
             // every group's rows' condition where its view has one, which
             // DuckDB evaluates over the file's rows.
-            use seiza_duckdb::view::RowSource as _;
+            use crate::view_rows::RowSource as _;
             let query = table.read(cx).delegate().view().query();
             let condition = matches!(controller.of(), Some(crate::view::Of::AllRows { .. }))
                 .then(|| crate::peak::Condition { rows: query.rows() });
@@ -5904,7 +5904,7 @@ impl Workbench {
     /// shown table's source, the filters applied, and the file's columns.
     #[cfg(target_family = "wasm")]
     fn sync_profile(&mut self, cx: &mut Context<Self>) {
-        use seiza_duckdb::view::RowSource;
+        use crate::view_rows::RowSource;
 
         use crate::profile::Waiting;
         use crate::table::Source;

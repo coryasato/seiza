@@ -5,7 +5,7 @@
 //!
 //! - **The file** is one `COPY` of what the view already built
 //!   ([`copy_sql`]), its rows read as a page reads them
-//!   (`seiza_duckdb::view::ViewRows::whole_sql`: the source, a filter's
+//!   (`crate::view_rows::ViewRows::whole_sql`: the source, a filter's
 //!   rows, a sort's copy, or a grouping's stored table) and its columns
 //!   those drawn, in the order drawn, under the names the table heads
 //!   them ([`columns`]): hidden ones left out, the row number never, a

@@ -412,7 +412,7 @@ impl Workbench {
     /// plan is, so the action is refused whole and never reaches the
     /// view's rows. In the notice's words.
     pub(super) fn rows_refusal(&self, view: ViewId, next: &Controller, cx: &App) -> Option<String> {
-        use seiza_duckdb::view::RowSource as _;
+        use crate::view_rows::RowSource as _;
 
         // A view whose rows a task still makes is given them once they're
         // in: its source refuses nothing yet.
@@ -452,7 +452,7 @@ impl Workbench {
     /// Starts `filters`' index as `job`: built by the engine when the
     /// queue gives its turn, and told to the view's rows as it answers.
     fn start_index(&mut self, view: ViewId, job: JobId, filters: &Filters, cx: &mut Context<Self>) {
-        use seiza_duckdb::view::RowSource as _;
+        use crate::view_rows::RowSource as _;
 
         let Some((table, controller)) = parts(&self.load, view) else {
             return;
@@ -486,7 +486,7 @@ impl Workbench {
                 return self.rows_event(view, Event::Failed { job, why }, cx);
             }
         };
-        let turn = seiza_duckdb::view::Turn::new();
+        let turn = crate::view_rows::Turn::new();
         let built = built.after(turn.clone());
         let rows = table.read(cx).delegate().view().query().rows();
         table
@@ -537,7 +537,7 @@ impl Workbench {
         view: ViewId,
         table: &Entity<RowTable>,
         job: JobId,
-        result: Result<Option<seiza_duckdb::view::Filtered>, String>,
+        result: Result<Option<crate::view_rows::Filtered>, String>,
         cx: &mut Context<Self>,
     ) {
         // The engine stopped under it: its view's rows hear of the stop,

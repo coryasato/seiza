@@ -41,6 +41,7 @@ pub mod theme;
 pub mod totals;
 pub mod trust;
 pub mod view;
+pub mod view_rows;
 pub mod views;
 mod workbench;
 

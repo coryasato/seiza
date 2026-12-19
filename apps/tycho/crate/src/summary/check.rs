@@ -23,6 +23,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::view_rows::{NoEngine, ROW, RangeRows, RowSource, ViewRows};
 use arrow::array::{
     ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float64Array, Int64Array, StringArray,
     TimestampMicrosecondArray,
@@ -31,7 +32,6 @@ use arrow::ipc::writer::StreamWriter;
 use arrow::record_batch::RecordBatch;
 use seiza_duckdb::arrow::{QueryResult, Value};
 use seiza_duckdb::sql::{ColumnInfo, quote_identifier, string_literal};
-use seiza_duckdb::view::{NoEngine, ROW, RangeRows, RowSource, ViewRows};
 use seiza_tall_table::TallTableSelection;
 use serde_json::json;
 

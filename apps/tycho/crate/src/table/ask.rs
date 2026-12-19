@@ -37,9 +37,9 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::view_rows::ROW;
 use seiza_duckdb::arrow::{QueryResult, Value};
 use seiza_duckdb::sql::column;
-use seiza_duckdb::view::ROW;
 
 use crate::consent::{Answer, AskId, Figure, Groups, Key, Ledger, Page, Read, Scope};
 use crate::fetch::Layout;
@@ -461,11 +461,11 @@ impl<K: Copy + PartialEq> Asking<K> {
                 (Counting::Read(of, kept), Some(layout)) if of == index => {
                     let held = kept.groups_of(rows.clone());
                     match (held.first(), held.last()) {
-                        // Read by its bounds (`seiza_duckdb::view::LISTED_MOST`):
+                        // Read by its bounds (`crate::view_rows::LISTED_MOST`):
                         // every group between its first kept row's and its
                         // last's.
                         (Some(&first), Some(&last))
-                            if rows.end - rows.start > seiza_duckdb::view::LISTED_MOST =>
+                            if rows.end - rows.start > crate::view_rows::LISTED_MOST =>
                         {
                             Groups::of(first..=last)
                         }

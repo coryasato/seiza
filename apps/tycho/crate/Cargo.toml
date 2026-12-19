@@ -13,7 +13,7 @@ gpui-kit.workspace = true
 # The observation panel (`seiza::perf`), named so Tycho never depends on
 # `seiza`'s defaults.
 seiza = { workspace = true, features = ["panel"] }
-seiza-duckdb = { workspace = true, features = ["tall-table", "sort", "find"] }
+seiza-duckdb = { workspace = true, features = ["tall-table"] }
 # The table's features Tycho adopts, each through the controller (`view.rs`).
 seiza-tall-table = { workspace = true, features = [
     "resize",

@@ -3,7 +3,7 @@
 //! table highlights and steps through (its `find`); what a step came to;
 //! and the count of matching cells and the current match's place among
 //! them, each a query of its own over the rows in view
-//! (`seiza_duckdb::view::ViewRows::find_count_sql`, `find_place_sql`),
+//! (`crate::view_rows::ViewRows::find_count_sql`, `find_place_sql`),
 //! sent again whenever what it counts changes and cancelled when it does
 //! (`docs/DECISIONS.md`, "Scope", 2026-11-26: the bar says it's counting
 //! while either is out, and shows the place and the count together).
@@ -299,7 +299,7 @@ mod web {
                 columns,
                 filters: filters.clone(),
                 rows: {
-                    use seiza_duckdb::view::RowSource;
+                    use crate::view_rows::RowSource;
                     shown
                         .delegate()
                         .view()

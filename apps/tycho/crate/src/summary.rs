@@ -7,7 +7,7 @@
 //! What's selected is [`Selected`]: the range's rows in the view and the
 //! shown columns it covers, by index (a hidden one skipped, as a copy
 //! skips it). Its query ([`Selected::sql`]) reads over the range's rows as
-//! the engine's view addresses them (`seiza_duckdb::view::ViewRows::range_rows`:
+//! the engine's view addresses them (`crate::view_rows::ViewRows::range_rows`:
 //! the file by number, a sort's copy or a grouping's table by `rowid`, a
 //! filter's slice bounds and then its `CASE` again), sent in the engine's
 //! background; its answer is read into a [`Summary`] ([`Selected::read`]):

@@ -672,7 +672,7 @@ impl Workbench {
         };
         let source = table.read(cx).delegate().view().query().clone();
         let rows = {
-            use seiza_duckdb::view::RowSource as _;
+            use crate::view_rows::RowSource as _;
             source.rows()
         };
         let copy = view.clone();

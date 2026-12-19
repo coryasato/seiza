@@ -47,8 +47,8 @@ use crate::export::machine::{
 use crate::export::{self, Estimate, ExportView, Format, Said, Storage, Target};
 use crate::log::{Origin, Reply};
 use crate::task::{Kind, Progress, TaskId};
+use crate::view_rows::Unreadable;
 use crate::views::ViewId;
-use seiza_duckdb::view::Unreadable;
 
 /// How often a write's bytes are read through the page's handle.
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -233,7 +233,7 @@ enum Sampled {
     /// Measured from the rows the table holds (a remote file).
     Held(export::Sample),
     /// Read by a query of the view's first rows.
-    Read(seiza_duckdb::view::RangeRows),
+    Read(crate::view_rows::RangeRows),
     /// None: a remote file whose table holds no rows yet, for Share's
     /// menu, which reads none of its rows (an export measuring reads them
     /// under its own ask).
@@ -997,7 +997,7 @@ impl Workbench {
         controller: &crate::view::Controller,
         cx: &App,
     ) -> crate::peak::Build {
-        use seiza_duckdb::view::RowSource as _;
+        use crate::view_rows::RowSource as _;
 
         let (bytes, rows) = self.view_parts(view).map_or((0, 0), |(table, _)| {
             let query = table.read(cx).delegate().view().query();
@@ -1350,7 +1350,7 @@ impl Workbench {
         measuring: Option<Format>,
         cx: &mut Context<Self>,
     ) -> Option<Reads> {
-        use seiza_duckdb::view::RangeRows;
+        use crate::view_rows::RangeRows;
 
         let (table, controller) = self.view_parts(key.view)?;
         let held = table.read(cx).delegate();

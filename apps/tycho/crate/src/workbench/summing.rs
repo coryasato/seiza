@@ -13,8 +13,8 @@ use gpui_kit::*;
 use super::{IngestState, Load, Workbench};
 use crate::summary::readout::{Effect, Event, ReadoutView, SETTLE, Shape};
 use crate::summary::{Selected, Summary, overflowed};
+use crate::view_rows::Unreadable;
 use crate::views::ViewId;
-use seiza_duckdb::view::Unreadable;
 
 /// The summary's query out, for one view: canceled in DuckDB when dropped
 /// (a later ask, the view parked or closed, the file closed, DuckDB down).
@@ -312,12 +312,12 @@ impl Workbench {
 async fn summarize(
     engine: &seiza_duckdb::Engine,
     sent: &Cell<Option<seiza_duckdb::RequestId>>,
-    range: seiza_duckdb::view::RangeRows,
+    range: crate::view_rows::RangeRows,
     selected: &Selected,
     columns: &[seiza_duckdb::sql::ColumnInfo],
     sums: Sums,
 ) -> Result<Summary, Unread> {
-    use seiza_duckdb::view::RangeRows;
+    use crate::view_rows::RangeRows;
 
     let ask = |sql: String| {
         let (id, answer) = engine.query_background(&sql);

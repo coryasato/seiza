@@ -223,7 +223,7 @@ impl Workbench {
     /// Whether DuckDB's memory, at its last reading (a build's admission or
     /// its poll, or the Engine tab's), is at or past half the budget: where
     /// a filter's index that stores no rows is counted again by the engine
-    /// (`seiza_duckdb::view::FilterJob`), a second read of its columns that
+    /// (`crate::view_rows::FilterJob`), a second read of its columns that
     /// a remote file's figure counts.
     pub(super) fn memory_past_half(&self) -> bool {
         self.holding
@@ -255,7 +255,7 @@ impl Workbench {
             if !running(&this, cx) {
                 return Ok(());
             }
-            seiza_duckdb::view::checkpoint(&engine, crate::table::VIEW_DATABASE, false).await;
+            crate::view_rows::checkpoint(&engine, crate::table::VIEW_DATABASE, false).await;
             let (_, answer) = engine.query(crate::holds::READ_SQL);
             // Unread: the engine's own budget check still stands.
             let Some(reading) = answer.await.ok().as_ref().and_then(reading_of) else {

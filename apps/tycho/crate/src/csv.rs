@@ -677,10 +677,10 @@ impl Chunks {
     }
 
     /// Rows `rows` of the file (every row for `None`), numbered across it
-    /// as `seiza_duckdb::view::ROW`: each chunk table that holds some of
+    /// as `crate::view_rows::ROW`: each chunk table that holds some of
     /// them, read by its own row numbers, so a range reads only its chunks.
     pub fn numbered_sql(&self, rows: Option<Range<u64>>) -> String {
-        use seiza_duckdb::view::ROW;
+        use crate::view_rows::ROW;
 
         let (row, projection) = (&self.names.row, self.projection());
         let parts: Vec<String> = self

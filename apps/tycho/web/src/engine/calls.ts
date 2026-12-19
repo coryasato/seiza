@@ -52,11 +52,21 @@ export async function registerRemote(bridge: Bridge, name: string, source: strin
   const at = attached();
   const remote = typeof source === 'string' ? { url: source } : source;
   const url = new URL(remote.url, location.href).href;
-  // Its own signal, so a stopped worker gives the probe up too.
+  // Its own signal, so a stopped worker gives the probe up too, with the
+  // caller's joined to it by hand: `AbortSignal.any` is newer than the
+  // rest of the page asks of a browser (Safari 17.4, Firefox 124).
   const ending = new AbortController();
-  const signal = remote.signal ? AbortSignal.any([remote.signal, ending.signal]) : ending.signal;
-  const probing = probeRemote(url, remote.waitMs ?? REMOTE_WAIT_MS, signal);
-  const { size, facts } = await untilEnded(at, probing, () => ending.abort());
+  const giveUp = () => ending.abort();
+  if (remote.signal?.aborted) giveUp();
+  else remote.signal?.addEventListener('abort', giveUp, { once: true });
+  const probing = probeRemote(url, remote.waitMs ?? REMOTE_WAIT_MS, ending.signal);
+  let probed: Awaited<typeof probing>;
+  try {
+    probed = await untilEnded(at, probing, giveUp);
+  } finally {
+    remote.signal?.removeEventListener('abort', giveUp);
+  }
+  const { size, facts } = probed;
   // The worker may have ended as the probe answered: the bridge would
   // start a new engine at the call below.
   if (at.ended) throw stopped();

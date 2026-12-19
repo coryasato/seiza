@@ -3,7 +3,7 @@
 //! DuckDB, each reading every row in view: a grouping, "Show all rows"
 //! (`rows all`), and `duplicates`, which make a view's rows, and a sort's
 //! copy and a filter's index, which the engine builds when the queue gives
-//! them their turn (`seiza_duckdb::view::Turn`); and an export, the first
+//! them their turn (`crate::view_rows::Turn`); and an export, the first
 //! that is no build in `tycho_view`: the view written as a file, which
 //! takes its turn because it reads every row in view, and the first whose
 //! progress is known (its bytes written, the bar; every other draws the
@@ -135,7 +135,7 @@ pub struct Task {
     /// and the workbench removes it.
     pub stopping: bool,
     /// The table it builds, where views may share it (a sort's copy,
-    /// `seiza_duckdb::view::Copies`): its task is the first view's in the
+    /// `crate::view_rows::Copies`): its task is the first view's in the
     /// list reading it, handed on as that changes ([`Tasks::hand_over`]).
     pub table: Option<String>,
     /// An export's bytes written of its bar's whole, once it writes to the

@@ -8,8 +8,8 @@
 //!
 //! The `tall-table` feature makes it a `seiza-tall-table` source
 //! ([`tall_table`]): query results as pages of rows, and registered Parquet
-//! files read a page at a time; and a source's rows filtered and sorted in
-//! DuckDB ([`view`]), searched with `find`.
+//! files read a page at a time. What an app builds over that source (Tycho's
+//! filtered, sorted, and searched views) is the app's.
 
 use std::fmt;
 
@@ -22,8 +22,6 @@ mod bridge;
 pub mod sql;
 #[cfg(feature = "tall-table")]
 pub mod tall_table;
-#[cfg(feature = "tall-table")]
-pub mod view;
 
 pub use answer::{Answer, Answered};
 use arrow::DecodeError;

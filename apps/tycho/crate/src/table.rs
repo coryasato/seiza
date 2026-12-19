@@ -10,15 +10,15 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
+use crate::view_rows::{
+    EngineRunner, FilterHandle, Filtered, PreparedSort, RowSource, Runner, ViewRequest, ViewRows,
+    ViewSettings,
+};
 use gpui_kit::component::Theme;
 use gpui_kit::{App, Hsla};
 use seiza_duckdb::arrow::QueryResult;
 use seiza_duckdb::sql::ColumnInfo;
 use seiza_duckdb::tall_table::{PageQuery, ParquetFile};
-use seiza_duckdb::view::{
-    EngineRunner, FilterHandle, Filtered, PreparedSort, RowSource, Runner, ViewRequest, ViewRows,
-    ViewSettings,
-};
 use seiza_tall_table::{
     CellValue, ColumnKind, HeaderIcon, PageError, PageLoad, TallTableDelegate, TallTableEvent,
     TallTablePage, TallTableState,
@@ -175,7 +175,7 @@ impl Stored {
     }
 
     fn numbered_sql(&self, rows: Option<Range<u64>>) -> String {
-        use seiza_duckdb::view::ROW;
+        use crate::view_rows::ROW;
 
         let mut sql = format!("SELECT rowid AS {ROW}, * FROM {}", self.table);
         if let Some(rows) = rows {
@@ -792,7 +792,7 @@ impl<R: Runner> Rows<R> {
 
     /// The source, to change: builds waiting for their turn read it as it
     /// is once the guard goes (`ViewRows::query_mut`).
-    pub fn query_mut(&mut self) -> seiza_duckdb::view::QueryMut<'_, Source> {
+    pub fn query_mut(&mut self) -> crate::view_rows::QueryMut<'_, Source> {
         self.query.query_mut()
     }
 
@@ -1765,6 +1765,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
+    use crate::view_rows::{Copies, QueryLoad, Runner, ViewRows, ViewSettings};
     use arrow::array::{ArrayRef, Int64Array};
     use arrow::ipc::writer::StreamWriter;
     use arrow::record_batch::RecordBatch;
@@ -1772,7 +1773,6 @@ mod tests {
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
     use seiza_duckdb::EngineError;
     use seiza_duckdb::arrow::{QueryResult, decode};
-    use seiza_duckdb::view::{Copies, QueryLoad, Runner, ViewRows, ViewSettings};
     use seiza_tall_table::{
         ColumnKind, Paging, Sort, SortDirection, TallTableColumn, TallTableEvent, TallTableState,
     };
@@ -2211,7 +2211,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_remote_files_paging_follows_its_filter(cx: &mut TestAppContext) {
         use super::{Parquet, REMOTE_FILTERED_PAGE_ROWS};
-        use seiza_duckdb::view::RowSource as _;
+        use crate::view_rows::RowSource as _;
 
         for remote in [true, false] {
             let bench = bench_over(

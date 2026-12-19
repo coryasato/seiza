@@ -34,8 +34,8 @@ use crate::filter::{Direction, Filter, Filters, Op, Value, Values};
 use crate::group::{Across, Grouping, Key, Period, Summary};
 use crate::view::{Controller, Of, SourceKind, SourceView};
 
-/// The engine's row number's column (`seiza_duckdb::view::ROW`).
-const ROW: &str = seiza_duckdb::view::ROW;
+/// The engine's row number's column (`crate::view_rows::ROW`).
+const ROW: &str = crate::view_rows::ROW;
 
 #[derive(Deserialize)]
 struct File {

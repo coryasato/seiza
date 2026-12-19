@@ -1,11 +1,15 @@
-//! The `tall-table` feature's view of a source: its rows chosen by a filter
-//! and ordered by a sort, read a page at a time, and (with `find`) searched
+//! A view's rows over the engine's table source: a source's rows chosen
+//! by a filter and ordered by a sort, read a page at a time, and searched
 //! in the order shown. [`ViewRows`] is the table's delegate; what it builds
 //! lives in an in-memory database the host attaches, compressed, before
-//! any lockdown ([`ViewSettings::database`]).
+//! any lockdown ([`ViewSettings::database`]). It was the engine's `view`
+//! module, built over the public API alone, and is Tycho's now: the
+//! engine's adapter is the plain source (`seiza_duckdb::tall_table`), and
+//! what an app builds over it is the app's (the engine's
+//! `docs/DECISIONS.md`, "Table source", 2026-12-18).
 //!
 //! How each pages was chosen by its timings in DuckDB-Wasm
-//! (`docs/DECISIONS.md`, "Table source", 2026-11-26):
+//! (the engine's `docs/DECISIONS.md`, "Table source", 2026-11-26):
 //! - **A filter** is an index: one query writes the row numbers it keeps,
 //!   in the source's order, and a page is its slice of them joined to the
 //!   source's rows between the slice's first and last row number, written
@@ -28,8 +32,9 @@
 //! Every index or copy is checked against the count it was built from, so
 //! a short one fails, never "no rows": DuckDB-Wasm 1.32.0 alone opens a file
 //! past 2 GiB of heap as empty, and a `CREATE TABLE … AS` over it stores
-//! nothing and says nothing. The engine's worker now keeps such an open whole
-//! or fails it (`CLAUDE.md`, the gotchas); the count stays as a second guard.
+//! nothing and says nothing. Tycho's plugin now keeps such an open whole or
+//! fails it (`web/src/engine/open-file.ts`; the engine's `CLAUDE.md`, the
+//! gotchas); the count stays as a second guard.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -39,10 +44,12 @@ use std::task::{Poll, Waker};
 use gpui_kit::App;
 use seiza_tall_table::{PageError, PageLoad, TallTableDelegate};
 
-use crate::arrow::{QueryResult, Value};
-use crate::sql::{MEMORY_SQL, column, keep_case, quote_identifier, same_name, string_literal};
-use crate::tall_table::{PageQuery, ParquetFile};
-use crate::{Answer, EngineError};
+use seiza_duckdb::arrow::{QueryResult, Value};
+use seiza_duckdb::sql::{
+    MEMORY_SQL, column, keep_case, quote_identifier, same_name, string_literal,
+};
+use seiza_duckdb::tall_table::{PageQuery, ParquetFile};
+use seiza_duckdb::{Answer, EngineError};
 
 /// The row number's column in [`RowSource::numbered_sql`]'s relation, and
 /// in every index and copy.
@@ -116,8 +123,8 @@ pub trait RowSource: PageQuery {
     /// Whether a filter's slice of its rows is read by their numbers
     /// ([`RowSource::listed_sql`]) rather than one range from the slice's
     /// first row to its last: a file read over a network, where the range
-    /// fetches every row group between (`docs/DECISIONS.md`, "Table
-    /// source", 2026-12-11). The host says so; the range by default.
+    /// fetches every row group between (the engine's `docs/DECISIONS.md`,
+    /// "Table source", 2026-12-11). The host says so; the range by default.
     fn reads_by_rows(&self) -> bool {
         false
     }
@@ -165,7 +172,7 @@ impl RowSource for ParquetFile {
     }
 
     /// A `file_row_number` list: DuckDB prunes the row groups that hold
-    /// none of them (`CLAUDE.md`'s gotcha, "A `file_row_number` filter
+    /// none of them (the engine's gotcha, "A `file_row_number` filter
     /// doesn't prune row groups").
     fn listed_sql(&self, rows: &[u64]) -> String {
         if rows.is_empty() {
@@ -193,7 +200,7 @@ pub trait Runner: Clone + 'static {
     fn query(&self, sql: &str) -> (Self::Id, QueryLoad);
 
     /// Sends `sql` now, to run only while no other query is in flight
-    /// ([`crate::Engine::query_background`]); a runner with one lane runs it
+    /// ([`seiza_duckdb::Engine::query_background`]); a runner with one lane runs it
     /// as any other.
     fn query_background(&self, sql: &str) -> (Self::Id, QueryLoad) {
         self.query(sql)
@@ -204,19 +211,19 @@ pub trait Runner: Clone + 'static {
 }
 
 #[cfg(target_family = "wasm")]
-impl Runner for crate::Engine {
-    type Id = crate::RequestId;
+impl Runner for seiza_duckdb::Engine {
+    type Id = seiza_duckdb::RequestId;
 
     fn query(&self, sql: &str) -> (Self::Id, QueryLoad) {
-        crate::Engine::query(self, sql)
+        seiza_duckdb::Engine::query(self, sql)
     }
 
     fn query_background(&self, sql: &str) -> (Self::Id, QueryLoad) {
-        crate::Engine::query_background(self, sql)
+        seiza_duckdb::Engine::query_background(self, sql)
     }
 
     fn cancel(&self, id: Self::Id) {
-        crate::Engine::cancel(self, id);
+        seiza_duckdb::Engine::cancel(self, id);
     }
 }
 
@@ -237,7 +244,7 @@ impl Runner for NoEngine {
 
 /// The engine where there is one: a host names its view's runner by it.
 #[cfg(target_family = "wasm")]
-pub type EngineRunner = crate::Engine;
+pub type EngineRunner = seiza_duckdb::Engine;
 /// The engine where there is one: a host names its view's runner by it.
 #[cfg(not(target_family = "wasm"))]
 pub type EngineRunner = NoEngine;
@@ -473,7 +480,6 @@ pub struct SortAsked {
 /// reading it, cancelled if it's still building, given up if it waits its
 /// turn.
 /// What a sort's copy holds but the source's rows ([`ViewRows::copy_of`]).
-#[cfg(feature = "sort")]
 struct CopyOf {
     rows: u64,
     /// The filter it copies the rows of, if any: its condition written
@@ -483,7 +489,6 @@ struct CopyOf {
     order: String,
 }
 
-#[cfg(feature = "sort")]
 impl CopyOf {
     /// Its rows in its order, over the source's rows `numbered`, or why
     /// its filter's condition can't be written now.
@@ -500,10 +505,6 @@ struct SortCopy<R: Runner> {
     runner: R,
     table: String,
     /// The rows it copies.
-    #[cfg_attr(
-        not(feature = "sort"),
-        expect(dead_code, reason = "only a sort builds a copy")
-    )]
     rows: u64,
     gate: Gate,
     /// Its turn in the host's queue.
@@ -519,10 +520,6 @@ struct SortCopy<R: Runner> {
     /// Each view that asked to read it, what it holds over that view's
     /// source as it is now: the first still reading that can write it
     /// writes its `CREATE` at its turn, and [`Copies`] finds it by any.
-    #[cfg_attr(
-        not(feature = "sort"),
-        expect(dead_code, reason = "only a sort builds a copy")
-    )]
     readers: Readers,
 }
 
@@ -532,10 +529,6 @@ struct SortCopy<R: Runner> {
 const OTHER_ROWS: &str = "Its rows were made again";
 
 /// What a copy forgotten before it was built fails with.
-#[cfg_attr(
-    not(feature = "sort"),
-    expect(dead_code, reason = "only a sort builds a copy")
-)]
 const FORGOTTEN: &str = "Its table went with the engine";
 
 impl<R: Runner> SortCopy<R> {
@@ -573,8 +566,8 @@ impl<R: Runner> Drop for SortCopy<R> {
 /// The sorted copies a host's views share: a view sorted as another is
 /// already (the same source, the same filter, the same column and
 /// direction) reads that view's copy, built or building, rather than
-/// building its own (`docs/DECISIONS.md`, "Table source", 2026-11-30). A
-/// host gives one to every view of a file ([`ViewRows::share_copies`]);
+/// building its own (the engine's `docs/DECISIONS.md`, "Table source",
+/// 2026-11-30). A host gives one to every view of a file ([`ViewRows::share_copies`]);
 /// without it a view shares with none. Each copy is held by the views
 /// reading it: this only finds them.
 pub struct Copies<R: Runner>(Rc<RefCell<Vec<Weak<SortCopy<R>>>>>);
@@ -591,10 +584,6 @@ impl<R: Runner> Default for Copies<R> {
     }
 }
 
-#[cfg_attr(
-    not(feature = "sort"),
-    expect(dead_code, reason = "only a sort builds a copy")
-)]
 impl<R: Runner> Copies<R> {
     /// The copy of `key`'s rows still read by a view and not failed: what
     /// it holds is written from each reader's source as it is now
@@ -665,7 +654,6 @@ type Reading = Rc<dyn Fn() -> Result<String, String>>;
 
 /// Whether a view's source still holds the rows it asked a copy over, or
 /// [`OTHER_ROWS`] ([`ViewRows::rows_held`]).
-#[cfg(feature = "sort")]
 type Held = Rc<dyn Fn() -> Result<(), String>>;
 
 /// The views a copy is read by, each held weakly ([`Reading`]).
@@ -1166,7 +1154,6 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
     /// ([`RowSource::rows_id`]), read when it's asked: a copy built for
     /// the other views reading it isn't this view's once its rows were
     /// made again ([`OTHER_ROWS`]).
-    #[cfg(feature = "sort")]
     fn rows_held(&self, rows_id: String) -> Held {
         let live = self.live.clone();
         Rc::new(move || {
@@ -1182,7 +1169,6 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
     /// out for this view, unless another order replaces it here first:
     /// failed, though it's built, once `held` says the view's rows were
     /// made again since it asked.
-    #[cfg(feature = "sort")]
     fn tell_order(&self, gate: Gate, rows: u64, current: Rc<Cell<bool>>, held: Held, cx: &mut App) {
         let Some(listener) = self.listener.clone() else {
             return;
@@ -1359,7 +1345,7 @@ impl RangeRows {
 /// index keeps the source's order, so they're the slice's rows; read this
 /// way, never by the page read's join of the slice, whose hash holds the
 /// whole range (1.5 GiB for every cell of a 1 GB file, against a few MiB:
-/// Tycho's `docs/DECISIONS.md`, "Scope", 2026-12-08).
+/// `docs/DECISIONS.md`, "Scope", 2026-12-08).
 #[derive(Clone)]
 pub struct FilteredRange {
     slice_sql: String,
@@ -1463,7 +1449,7 @@ fn slice_rows_sql(table: &str, rows: &Range<u64>, numbered: &str) -> String {
 fn match_sum(names: &[String], term: &str, columns: &[usize]) -> Option<String> {
     let flags = match_flags(names, term, columns)?;
     // Nested past a few columns: a chain of 126 ran out of stack in WebKit.
-    Some(crate::sql::added(
+    Some(seiza_duckdb::sql::added(
         &flags
             .iter()
             .map(|flag| format!("({flag})::INT"))
@@ -1750,7 +1736,7 @@ async fn read_memory<R: Runner>(runner: &R) -> Result<u64, String> {
 
 /// A `CREATE TABLE … AS`'s answer (or a count's): its `Count`.
 fn created_count(result: &QueryResult) -> Result<u64, String> {
-    crate::sql::count(result, column(result, "Count")?)
+    seiza_duckdb::sql::count(result, column(result, "Count")?)
 }
 
 fn full(memory: u64) -> String {
@@ -1770,20 +1756,12 @@ fn short(stored: u64, expected: u64) -> String {
 #[derive(Clone)]
 struct Gate(Rc<RefCell<GateState>>);
 
-#[cfg_attr(
-    not(feature = "sort"),
-    expect(dead_code, reason = "only a sort builds an order")
-)]
 enum GateState {
     Pending(Vec<Waker>),
     Open(Result<(), String>),
 }
 
 impl Gate {
-    #[cfg_attr(
-        not(feature = "sort"),
-        expect(dead_code, reason = "only a sort builds an order")
-    )]
     fn new() -> Self {
         Self(Rc::new(RefCell::new(GateState::Pending(Vec::new()))))
     }
@@ -1793,10 +1771,6 @@ impl Gate {
     }
 
     /// Opened with an error.
-    #[cfg_attr(
-        not(feature = "sort"),
-        expect(dead_code, reason = "only a sort builds a copy")
-    )]
     fn is_failed(&self) -> bool {
         matches!(*self.0.borrow(), GateState::Open(Err(_)))
     }
@@ -1806,10 +1780,6 @@ impl Gate {
         matches!(*self.0.borrow(), GateState::Open(Ok(())))
     }
 
-    #[cfg_attr(
-        not(feature = "sort"),
-        expect(dead_code, reason = "only a sort builds an order")
-    )]
     fn open(&self, result: Result<(), String>) {
         let before = std::mem::replace(&mut *self.0.borrow_mut(), GateState::Open(result));
         if let GateState::Pending(wakers) = before {
@@ -1935,7 +1905,6 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
         }
     }
 
-    #[cfg(feature = "sort")]
     fn sort(
         &mut self,
         keys: &[seiza_tall_table::Sort],
@@ -1966,7 +1935,6 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
         Ok(())
     }
 
-    #[cfg(feature = "find")]
     fn find(
         &mut self,
         query: &seiza_tall_table::FindQuery,
@@ -2017,7 +1985,6 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
     }
 }
 
-#[cfg(feature = "sort")]
 impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
     /// What a copy by `key` holds, as views share it (its rows' SQL in
     /// their order, over the source as it is now); or why the view can't
@@ -2104,8 +2071,8 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
             of.rows_sql(&source.numbered_sql(None))
         });
         // Another view's copy of the same rows in the same order, built or
-        // building: read, nothing sent (`docs/DECISIONS.md`, "Table
-        // source", 2026-11-30).
+        // building: read, nothing sent (the engine's `docs/DECISIONS.md`,
+        // "Table source", 2026-11-30).
         if let Some(copy) = self.copies.find(&rows_sql) {
             copy.readers.borrow_mut().push(Rc::downgrade(&reading));
             return Ok((copy, reading));
@@ -2159,8 +2126,8 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
         );
         // The host's queue says when it builds, one build at a time
         // across views, each checking the budget as its turn comes
-        // (`docs/DECISIONS.md`, "Table source", 2026-11-30); with no
-        // queue, at once.
+        // (the engine's `docs/DECISIONS.md`, "Table source", 2026-11-30);
+        // with no queue, at once.
         let asked = SortAsked {
             turn: turn.clone(),
             column: key.column,
@@ -2292,7 +2259,6 @@ impl<Q: RowSource + Clone, R: Runner> ViewRows<Q, R> {
 }
 
 /// A sort's copy built off the table ([`ViewRows::prepare_sort`]).
-#[cfg(feature = "sort")]
 pub struct PreparedSort<R: Runner> {
     key: seiza_tall_table::Sort,
     copy: Rc<SortCopy<R>>,
@@ -2305,7 +2271,6 @@ pub struct PreparedSort<R: Runner> {
     _reading: Reading,
 }
 
-#[cfg(feature = "sort")]
 impl<R: Runner> PreparedSort<R> {
     pub fn key(&self) -> seiza_tall_table::Sort {
         self.key
@@ -2351,17 +2316,14 @@ fn listed_for<Q: RowSource + Clone>(query: &Q, rows: &Range<u64>) -> Option<List
 /// The first rows a find window reads: then twice as many, to this. A
 /// window holds DuckDB's worker while it runs, a page read waiting its
 /// turn: on the 1 GB asteroids file a 2 M-row window took ~4.1 s, a 1 M-row
-/// one ~2.3 s (`docs/DECISIONS.md`, "Table source", 2026-11-26).
-#[cfg(feature = "find")]
+/// one ~2.3 s (the engine's `docs/DECISIONS.md`, "Table source", 2026-11-26).
 const FIRST_WINDOW: u64 = 16_384;
-#[cfg(feature = "find")]
 const LAST_WINDOW: u64 = 1 << 20;
 
 /// `query`'s first matching cell over `rows` rows of the view, a window at
 /// a time (each its own query, so a cancel stops the scan between them and
 /// page reads go between), the windows growing from 16,384 rows to
 /// 1,048,576.
-#[cfg(feature = "find")]
 async fn find_in_windows<R: Runner>(
     reader: &Reader<R>,
     kind: &Kind,
@@ -2496,9 +2458,9 @@ mod tests {
     use super::{
         Filtered, QueryLoad, ROW, RowSource, Runner, ViewRows, ViewSettings, reserved_column,
     };
-    use crate::EngineError;
-    use crate::arrow::{QueryResult, decode};
-    use crate::tall_table::PageQuery;
+    use seiza_duckdb::EngineError;
+    use seiza_duckdb::arrow::{QueryResult, decode};
+    use seiza_duckdb::tall_table::PageQuery;
 
     fn result(columns: Vec<(&str, ArrayRef)>) -> QueryResult {
         let batch = RecordBatch::try_from_iter(columns).unwrap();
@@ -2629,7 +2591,7 @@ mod tests {
                 let fake = self.clone();
                 return (
                     id,
-                    crate::Answer::new(
+                    seiza_duckdb::Answer::new(
                         async move { receiver.await.unwrap_or(Err(EngineError::Cancelled)) },
                         move || fake.cancel(id),
                     ),
@@ -2644,7 +2606,7 @@ mod tests {
             let fake = self.clone();
             (
                 id,
-                crate::Answer::new(async move { answer }, move || fake.cancel(id)),
+                seiza_duckdb::Answer::new(async move { answer }, move || fake.cancel(id)),
             )
         }
 
@@ -2895,7 +2857,6 @@ mod tests {
         assert_eq!(view.rows_in_view(), 100);
     }
 
-    #[cfg(feature = "sort")]
     #[gpui_kit::test]
     fn a_range_of_rows_is_read_as_a_page_addresses_them(cx: &mut TestAppContext) {
         use super::RangeRows;
