@@ -1985,3 +1985,14 @@ Results: no results note (Tycho records no measurements); the evidence is H1's l
 - **The built link's ask already shifts the first screen** (the first box moves 25 px as it arrives, 400 to 530 ms after the first paint), which no check reads. The view's block and that ask are one fix.
 
 Results: no results note (Tycho records no measurements); the numbers are in [the notes](../../../docs/research/tycho-kept-views.md) and A1 to A3's lines in `PLAN.md`.
+
+## M37, part A, second session: the reading against the code (2026-12-18)
+
+- **A grouped view's state names two files' columns.** Its `columns`, `filters`, and `sort` are the grouped table's (`count`, `share`, a pivot's labels) and only its `of` names the file's. The spec's "columns the view uses" read as one list; the reader has to check the grouping against the file first and everything else against what the grouping makes, a pivot's only after its values are read.
+- **No path has ever taken a grouping from a state.** `Controller::new` copies `of` and `restore` puts the controller's own back over it, so the one unchecked field was also the one never exercised. The check a typed `group` gets is spread through the plan (a key named twice is refused there, not in `Grouping::check`), so "one function, called by both" is a lift out of `plan.rs`, not a call to something that exists.
+- **A compressed link is not bounded by its length.** The limit on an address says nothing of what it inflates to. The cap that matters is on the text after inflation, and with it no count (filters, values, names) needs a cap of its own.
+- **A deserialized filter skips the step that makes two spellings one.** `Filter::normalize` is the plan's call, not the type's: the same trap as the grouping's, a rule held by the one writer there has been.
+- **A column dragged back isn't in its own run.** The `order` rule names the columns now in front, so a drag toward the end is written as the columns it passed, and the dragged one follows only while the files agree on the rest. Run on real drags it read back as drawn every time; the cost shows only over another file.
+- **Keeping a link's pivot values would change the pivot.** Values from outside go through `Across::carried`, which always adds NULL's column and "Other"; the safe path makes a different table than the one linked. Reading the values again is both the proposal and the smaller change.
+
+Results: no results note (Tycho records no measurements); the numbers and the reading are in [the notes](../../../docs/research/tycho-kept-views.md) and the lines of A1 and A4 to A6 in `PLAN.md` (A6 read in part).

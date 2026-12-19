@@ -15,19 +15,29 @@
 // - `order`: the shortest run of the drawn order's first names after which
 //   the rest are as the file has them, and never shorter than the pinned
 //   run (a pin names the columns it pins); left out while nothing moved and
-//   nothing is pinned. No case below moves a column, so the script takes
-//   the view's order as the file's and the run is the pinned run alone;
+//   nothing is pinned. The file's order is read as the file opens, before
+//   any case's lines;
 // - `pinned`, `filters`, `sort`, `of`, `shade`: as today.
 //
 // The cases, each in a fresh page that opened the file as a visitor's:
 // - `all`: All rows, nothing done;
 // - `filtered`: three filters and a sort;
-// - `rows`: a group's rows, written as its keys' filters (what "Show rows"
-//   of a pivot's cell makes: two filters);
+// - `rows`: two filters typed, as a group's rows' keys are (`shown` is a
+//   pivot's cell's "Show rows" as itself);
 // - `grouped`, `pivot`, `duplicates`: each a view of its own;
 // - `arranged`: `filtered` with the first column pinned and two hidden;
 // - `widths` (written here from `filtered`, not driven): every column given
-//   a width, as a drag of each would write it: the form's worst case.
+//   a width, as a drag of each would write it: the form's worst case;
+// - `shown`: a pivot's cell's "Show rows" as itself, by the `rows` line its
+//   menu runs (the first row key by count is not published, so the line
+//   names a year the sample has), with the name the press gives it;
+// - `moved-front`, `moved-in`, `moved-back`: a header dragged (the sixth
+//   column to the front; the seventh to after the third; the first to after
+//   the fourth), the `order` run written from the file's own order, read
+//   back as `Controller::new` places a state's columns (the named first,
+//   the rest as the file has them: `a_view_finds_its_columns_by_name`), and
+//   read over other files: a column more at the end, one more in the
+//   middle, an unnamed column gone, and the columns the other way round.
 // The files: GCAT (`data/gcat.parquet`), a CSV of 1,000 columns (written to
 // a temp directory, listed at the end and left there), a CSV with
 // corrections (`data/fixtures-src/read/zeros.csv`), and, with `--remote`,
@@ -93,7 +103,15 @@ type CheckGlobal = {
   __tychoViews?: { views: { id: number; name: string }[]; tasks: unknown[]; current: number };
   __tychoCommand?: (text: string) => number;
   __tychoPin?: (columns: number) => void;
+  __tychoTable?: { selection: { kind: string; anchor: [number, number]; head: [number, number] } | null };
+  __tychoTableLayout?: Layout;
 };
+interface Layout {
+  left: number;
+  top: number;
+  rowHeight: number;
+  columns: { name: string; x: number; width: number; icon?: { x: number; width: number } | null }[];
+}
 
 /** The short form (the header): `fileOrder` is the file's own column
  *  order, the view's where nothing was moved. */
@@ -206,6 +224,10 @@ const GCAT: Record<string, string[]> = {
   pivot: ['group launch_date by year across orbit'],
   duplicates: ['duplicates owner'],
   arranged: ['filter object_type = Payload', 'filter inclination_deg >= 90', 'filter mass_kg > 1000', 'sort launch_date desc', 'hide jcat, cospar', 'pin 1'],
+  shown: ['group launch_date by year across orbit', '@rows 2023-01-01'],
+  'moved-front': ['@move 5 first'],
+  'moved-in': ['@move 6 2'],
+  'moved-back': ['@move 0 3'],
 };
 const DATASETS: Record<string, Dataset> = {
   gcat: { file: join(DATA, 'gcat.parquet'), cases: GCAT },
@@ -244,9 +266,9 @@ interface Sizes {
 const results: Sizes[] = [];
 const samples: Record<string, string> = {};
 
-async function sizes(page: Page, file: string, name: string, view: View, viewName: string | null): Promise<Sizes> {
+async function sizes(page: Page, file: string, name: string, view: View, viewName: string | null, fileOrder = view.columns.map((column) => column.name)): Promise<Sizes> {
   const full = JSON.stringify(view);
-  const written = short(view, viewName, view.columns.map((column) => column.name));
+  const written = short(view, viewName, fileOrder);
   const text = JSON.stringify(written);
   const paged = await deflatePage(page, text);
   const pagedFull = await deflatePage(page, full);
@@ -274,7 +296,7 @@ async function sizes(page: Page, file: string, name: string, view: View, viewNam
   };
 }
 
-async function open(context: BrowserContext, dataset: Dataset): Promise<Page> {
+async function open(context: BrowserContext, dataset: Dataset): Promise<{ page: Page; fileOrder: string[] }> {
   const page = await context.newPage();
   page.on('console', (message) => {
     if (message.type() === 'error') console.log(`    console error: ${message.text().slice(0, 200)}`);
@@ -294,13 +316,63 @@ async function open(context: BrowserContext, dataset: Dataset): Promise<Page> {
     await chooser.setFiles(dataset.file);
   }
   await page.waitForFunction(() => !!(globalThis as CheckGlobal).__tychoView, null, { timeout: TIMEOUT });
-  await rest(page, 'the file open');
+  const opened = await rest(page, 'the file open');
   for (const line of dataset.first ?? []) {
     await command(page, line);
     await rest(page, `"${line}"`);
   }
-  return page;
+  return { page, fileOrder: opened.view.columns.map((column) => column.name) };
 }
+
+// A header dragged, as `perf/view.ts` drags one (its header says why each
+// wait is there): the layout is the canvas's, moved to the page's.
+const layout = (page: Page) =>
+  page.evaluate(() => {
+    const probe = (globalThis as CheckGlobal).__tychoTableLayout!;
+    const canvas = document.querySelector('#table-slot canvas')!.getBoundingClientRect();
+    return { ...probe, left: probe.left + canvas.left, top: probe.top + canvas.top };
+  });
+const grab = (column: { width: number; icon?: { x: number; width: number } | null }) =>
+  Math.min(Math.max(column.icon ? column.icon.x + column.icon.width + 6 : 12, column.width / 2), column.width - 12);
+const headerY = (l: Layout) => l.top - l.rowHeight / 2;
+async function hoverCanvas(page: Page, at: { x: number; y: number }): Promise<void> {
+  await page.waitForFunction((at) => document.elementFromPoint(at.x, at.y) === document.querySelector('#table-slot canvas'), at, { timeout: 10_000 });
+  await page.mouse.move(at.x, at.y);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+/** The header at `place` dragged to the first place (`after` null), or to
+ *  land after the column at `after`. */
+async function moveColumn(page: Page, place: number, after: number | null): Promise<void> {
+  const first = await layout(page);
+  const column = first.columns[place]!;
+  await hoverCanvas(page, { x: first.left + column.x + grab(column), y: headerY(first) });
+  await page.mouse.down();
+  await page.mouse.up();
+  // wait: fixed, past the double press's 400 ms
+  await page.waitForTimeout(450);
+  const selected = await page.evaluate((place) => {
+    const selection = (globalThis as CheckGlobal).__tychoTable?.selection;
+    return selection?.kind === 'columns' && selection.anchor[1] === place;
+  }, place);
+  if (!selected) throw new Error(`the header at place ${place} didn't read selected`);
+  const l = await layout(page);
+  const from = l.columns[place]!;
+  const to = l.columns[after ?? 0]!;
+  const start = { x: l.left + from.x + grab(from), y: headerY(l) };
+  const end = { x: l.left + to.x + (to.width * (after === null ? 1 : 3)) / 4, y: headerY(l) };
+  await hoverCanvas(page, start);
+  await page.mouse.down();
+  for (let step = 1; step <= 12; step++) await page.mouse.move(start.x + ((end.x - start.x) * step) / 12, start.y);
+  await page.mouse.up();
+  await page.mouse.move(1, 1);
+}
+
+/** A state's `order` read over `file`, as `Controller::new` places a
+ *  state's columns: the named ones the file has first, then the rest as the
+ *  file has them. A name the file lacks is left out here, where
+ *  `Controller::new` refuses the state: no case below names one. */
+const readOrder = (order: string[], file: string[]) => [...order.filter((name) => file.includes(name)), ...file.filter((name) => !order.includes(name))];
+const moves: string[] = [];
 
 const browser = await chromium.launch();
 mkdirSync(join(out, '..'), { recursive: true });
@@ -316,14 +388,50 @@ try {
       if (only && !only.test(`${file}/${name}`)) continue;
       let page: Page | null = null;
       try {
-        page = await open(context, dataset);
+        const opened = await open(context, dataset);
+        page = opened.page;
+        let fileOrder: string[] | undefined;
+        let moved = '';
         for (const line of lines) {
           if (line.startsWith('pin ')) await page.evaluate((n) => (globalThis as CheckGlobal).__tychoPin!(n), Number(line.slice(4)));
-          else await command(page, line);
+          else if (line.startsWith('@rows ')) {
+            // The pivot's first spread value, as its state carries it.
+            const pivot = (await rest(page, 'the pivot')).view as View & { of?: { grouping?: { across?: { values?: unknown[] } } } };
+            const value = pivot.of?.grouping?.across?.values?.find((value) => typeof value === 'string');
+            await command(page, `rows ${line.slice(6)}, ${JSON.stringify(value)}`);
+          } else if (line.startsWith('@move ')) {
+            const [place, after] = line.slice(6).split(' ');
+            fileOrder = opened.fileOrder;
+            moved = fileOrder[Number(place)]!;
+            const before = (await rest(page, 'before the drag')).view;
+            await moveColumn(page, Number(place), after === 'first' ? null : Number(after));
+            await until(`"${line}" to move a column`, () => state(opened.page), (s) => s.view !== JSON.stringify(before), 10_000);
+          } else await command(page, line);
           await rest(page, `"${line}"`);
         }
         const { view, name: viewName } = await rest(page, `${file}/${name}`);
-        const row = await sizes(page, file, name, view, viewName);
+        const row = await sizes(page, file, name, view, viewName, fileOrder);
+        if (fileOrder) {
+          // The run, read back over this file and over others.
+          const drawn = view.columns.map((column) => column.name);
+          const order = ((row.written as { order?: string[] }).order ?? []) as string[];
+          const at = (list: string[], name: string) => `${list.indexOf(name) + 1} of ${list.length}`;
+          const mid = Math.floor(fileOrder.length / 2);
+          const unnamed = fileOrder.filter((name) => !order.includes(name)).at(-1)!;
+          const over: Record<string, string[]> = {
+            'this file': fileOrder,
+            'a column more at the end': [...fileOrder, 'added'],
+            'a column more in the middle': [...fileOrder.slice(0, mid), 'added', ...fileOrder.slice(mid)],
+            'an unnamed column gone': fileOrder.filter((name) => name !== unnamed),
+            'the columns the other way round': [...fileOrder].reverse(),
+          };
+          moves.push(`  ${file}/${name}: order ${JSON.stringify(order)} (${order.length} names, ${utf8(JSON.stringify(order))} bytes); the moved column ${moved}, drawn ${at(drawn, moved)}`);
+          for (const [what, columns] of Object.entries(over)) {
+            const read = readOrder(order, columns);
+            const same = what === 'this file' ? (read.join() === drawn.join() ? ', the drawn order' : ', NOT the drawn order') : '';
+            moves.push(`    over ${what}: ${moved} at ${at(read, moved)}${read.includes('added') ? `, added at ${at(read, 'added')}` : ''}${same}`);
+          }
+        }
         results.push(row);
         appendFileSync(out, `${JSON.stringify(row)}\n`);
         if (name === 'filtered') {
@@ -350,6 +458,7 @@ if (results.length) console.log(`\n${'file/case'.padEnd(22)}${pad('cols', 6)}${p
 for (const row of results) {
   console.log(`${`${row.file}/${row.case}`.padEnd(22)}${pad(row.columns, 6)}${pad(row.full, 8)}${pad(row.short, 7)}${pad(row.named, 6)}  ${Object.values(row.address).map((n) => pad(n, 7)).join(' ')}${row.pageMs === undefined ? '' : `  (${row.pageMs.toFixed(1)} ms)`}`);
 }
+if (moves.length) console.log(`\nA column moved: the \`order\` run, and where it puts the column over each file:\n${moves.join('\n')}`);
 if (results.length) console.log('\nThe short form of each, as written:');
 for (const [name, text] of Object.entries(samples)) console.log(`  ${name}: ${text.length > 900 ? `${text.slice(0, 900)}… (${text.length} characters)` : text}`);
 

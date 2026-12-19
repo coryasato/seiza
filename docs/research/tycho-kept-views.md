@@ -39,17 +39,34 @@ What the numbers say:
 ### What the code says of the short form
 
 - **`Controller::new` can't read it as it stands.** It places every column a state names first, in the state's order, and the rest after in the file's order. So naming a column to give it a width moves it to the front: a state that names only the widened column `c` of `a, b, c, d` draws `c, a, b, d`. The written form has to say a column's settings apart from the order: `columns` in no order, by name, and `order` only for a move. Its reader is new code: it gives `Controller::new` the `order` run as the state's columns and applies `columns` by name after.
-- **What "moved" means when few columns are named:** `order` is the shortest run of the drawn order's first names after which the rest are as the file has them. The run is placed by `Controller::new`'s own ordering (named first, the rest as the file has them), so that part of the reader is unchanged. Its cases, argued from the code and not run (no case the script measured moves a column: the plan's check keeps that open): nothing moved, no `order`; a column dragged to the front, one name; a column dragged from the front to the end of `n`, `n - 1` names (the worst case, about 22 bytes a name); over another file with a column more, the new column lands after the named run, so a column dragged to the end is no longer last. That last case is the rule's cost, and the alternative (an explicit "last") is a second rule for one gesture.
+- **What "moved" means when few columns are named:** `order` is the shortest run of the drawn order's first names after which the rest are as the file has them. The run is placed by `Controller::new`'s own ordering (named first, the rest as the file has them), so that part of the reader is unchanged. Its cases, argued from the code here and run on real drags below ("The three things the first session left"): nothing moved, no `order`; a column dragged to the front, one name; a column dragged from the front to the end of `n`, `n - 1` names (the worst case, about 22 bytes a name); over another file with a column more, the new column lands after the named run, so a column dragged to the end is no longer last. That last case is the rule's cost, and the alternative (an explicit "last") is a second rule for one gesture.
 - **A pin names the columns it pins.** `pinned` is a count of the first columns drawn. Written alone, a view that pinned the file's first column would pin whatever column is first in another file. The run in `order` is never shorter than `pinned`.
 - **A column's type decides nothing** (the file's is taken over it) and is 14 to 20 of each column's bytes today. Left out, as proposed.
 - **More of the file's text is in a state than column names and filter values:** a pivot's carried values (`of.grouping.across`), which are also its spread columns' names (`"Low Earth"`, `"Geosynchronous"`); and a group's rows' view's name, made of the group's values (`views::Name`'s `of_values`, which the plain context leaves out for that reason). What the README says a link holds names these too.
 
+### The three things the first session left
+
+Run 2026-12-18 on the same build (`just tycho view-sizes`, the cases `shown` and `moved-…`):
+
+| File | View | Today | Short | base64url | Deflate, then base64url |
+|---|---|---|---|---|---|
+| GCAT | a pivot's cell's "Show rows", by the `rows` line its menu runs | 1,590 | 239 | 319 | 212 |
+| GCAT | the sixth column dragged to the front | 1,459 | 99 | 132 | 112 |
+| GCAT | the seventh dragged to after the third | 1,459 | 129 | 172 | 136 |
+| GCAT | the first dragged to after the fourth | 1,459 | 119 | 159 | 128 |
+
+- **A cell's rows are a view of the file's rows with a long name.** Two filters, one with its period (`{"column":"launch_date","period":"year","op":"=","value":"2023-01-01"}`), and its name, 51 of its 239 bytes. The name published is the list's text, already cut to `views::NAME_MOST` with its ellipsis ("launch_date (year) = 2023-01-01, orbit…"); `views::Name` holds more than that text (the uncut base, a number, `renamed`, `of_values`).
+- **The `order` run, on a real drag, reads back as drawn.** The runs were 1, 4, and 3 names (15, 45, and 35 bytes), and each, placed as `Controller::new` places a state's columns (the named first, the rest as the file has them: `a_view_finds_its_columns_by_name`), gave the drawn order over the file it was made on. Over a file with a column more, at the end or in the middle, the new column lands where its file has it among the rest, after the run. Over a file with an unnamed column gone, nothing moves.
+- **A column dragged back is not in its own run.** The first column dragged to fourth is written as the three it passed (`["satcat_no","cospar","launch_tag"]`): the run names what is now in front, and the dragged column is the first of "the rest". Over a file whose columns run the other way it is drawn last, not fourth. So the rule keeps a column dragged forward where it was put and a column dragged back only as far as the files agree on what follows; and it names columns the visitor never touched, which the check against a file has to treat as settings (dropped where missing), never as columns the view needs.
+- **A grouping's `"share"` default stays.** `group::Grouping` reads a missing `share` as true and writes it only when false (`duplicates`). The field is in the build before any written state exists, so a version 1 state without it was written by a build that meant true. The rule it leaves for the controller's file: a field added to a state later is read, when missing, as what the earlier builds did, or the version goes up.
+
 ### Proposed, each for the owner's forms
 
-1. **The written form** as the script writes it: `v`, `name`, `source` (kind, name, `read`; no `rows`), `columns` (only those with a width, a format, or hidden; no type), `order` (the run above), `pinned`, `filters`, `sort`, `of`, `shade`. `__tychoView` and the log's entries keep today's form.
+1. **The written form** as the script writes it: `v`, `name`, `source` (kind, name, `read`; no `rows`), `columns` (only those with a width, a format, or hidden; no type), `order` (the run above), `pinned`, `filters`, `sort`, `of`, `shade`; a pivot's `across` its column and its period alone, if its values are read again ("The file, asked for again"), which takes the carried values out of every pivot's size above. `__tychoView` and the log's entries keep today's form.
 2. **What Tycho set by itself is not written:** a pivot's fitted widths and its counts' formats, a grouping's `count` and `share` formats. They are set again as the view opens; only a width or format the visitor changed since is written. It takes the pivot from 1.2 KB to about what its grouping weighs. Against it: written as today (simpler; a pivot's link is 1.6 KB of address before compression, 500 after).
 3. **A kept view's size, for the open question:** 0.1 to 0.4 KB for a view of the file's rows, 0.3 KB for a grouping, and for a pivot 1.2 to 1.8 KB as written today, about a grouping's by (2). Five views are about 2 KB. The switch's estimate is the sum of the open views' short forms, which the crate can write before anything is stored.
 4. **Caps follow from the worst case, in bytes:** a hundred ordinary views of a file are about 40 KB, of pivots as written today 180 KB, of a width on each of 1,000 columns 4.4 MB. Proposed: every open view kept, up to a size a file (256 KB covers the first two with room), said on the switch when passed.
+5. **The name:** a kept view writes its name as drawn and, only when true, that the visitor renamed it and that it is made of the file's values; a link writes the name alone, and its reader takes a link's name as made of the file's values (text from outside: the plain context leaves it out), cut to `views::NAME_MOST`. A number is part of the text; a name met again takes the list's next number as any does.
 
 ## Where it is stored
 
@@ -155,3 +172,81 @@ A link to a remote file on the strict page, as built today (nothing is asked of 
 3. **A limit Tycho won't pass,** decided after the paste by hand. The candidates: 2,000 characters for the whole link (every view measured fits but 240 filters and a width on each of 1,000 columns) or 8,000 (those too). Past it, Share's line says so before the press.
 4. **The link's block takes the place of something already on the first screen,** at its size, never a block pushed in above the box: the one way a view's words arrive with no shift. And the built ask's 25 px is mended with it, since it is the same block. Drawn at the boards.
 5. **`address.ts` compares the address's part,** and the view's part is spent once it is applied (the spec's proposal), so the tab's reload opens the file as All rows.
+
+## A link as input from outside
+
+Read 2026-12-18 in `crate/src/view.rs`, `filter.rs`, `group.rs`, `read.rs`, `command/plan.rs`, and `remote.rs` at `29f9e9bb`. Nothing was run but the cases above.
+
+**No state from outside is read today.** `Controller::new` is called by tests and the export's check alone, and `Controller::restore` by the log's ways back, with states the app wrote. A link's reader is the first, as the spec says.
+
+**What the types refuse already.** Every struct and enum a state is made of refuses a field it doesn't know (`ViewState`, `SourceView`, `ColumnView`, `Format`, `Filter`, `SortView`, `Of`, `Grouping`, `Key`, `Across`, `read::Corrections`), a summary is read through its own parser, and an operator, a period, a kind, and a shade are closed lists. So a state holds no verb, a state nested deeper than the form can't be written, and `"export"` anywhere in it refuses the whole state. `Controller::new` then refuses a missing or repeated column, a pin past the columns, a width that isn't a positive length, a format on a column that holds no numbers, every column hidden, and a filter its column's type can't take.
+
+**What nothing checks, each the reader's to add:**
+
+1. **A grouping.** `Controller::new` copies `of` as written and `restore` keeps the controller's own over the state's, so no path has ever taken a grouping from a state. A typed `group` is checked in the plan in five steps: each name resolved to the file's column, a key named twice refused (the plan's own, not in `Grouping::check`), summaries named twice taken once, a carried spread through `Across::carried` and `merge_alike`, then `Grouping::columns` (which refuses the rest: no key, a period or a summary its column doesn't take, a spread that is a key, more than one value, a value twice, a period's value that isn't its start). The one function for both is those five steps lifted out of `plan.rs`.
+2. **A pivot's counts.** `Across::groups` feeds `Grouping::cells`, which the build's admission estimates its peak from; `Across::of` is said ("24 of 402"). From a link both are the writer's numbers. `Across::carried` keeps neither.
+3. **A filter's values are not made one.** The plan gives every filter `Filter::normalize`, so two spellings of one value are one filter; a deserialized filter skips it, and `1` and `1.0` on one column would be two chips and two builds. The reader normalizes each filter against the file's column, the grouping's own filters among them.
+4. **No count is bounded.** Nothing caps a state's filters, a list's values, the columns named, or a correction's names; a typed line is bounded only by `command::LINE_MOST`, 10,000 characters. And **a compressed link inflates:** deflate can return about a thousand times its input, so a link under any length limit can hold megabytes of state. Proposed: one cap, on the state's text after it is inflated (the stream read no further than the cap, then refused), and nothing counted apart; 64 KiB a view covers every view measured, a width on each of 1,000 columns (44 KB) among them. It is a view's cap, a link's and a kept one's alike; a kept file's entry has its own, over all its views ("What the decisions leave open"). It stands in place of refusals by number: a thousand short filters that fit are read.
+5. **A width has no upper bound, and a format is free text.** `Refused::Width` takes any finite positive number; `Format::decimals` is any `u8` and `Format::suffix` any string, drawn in every cell of its column. No press of the page's sets a suffix today (`%` is `Look::of`'s, for a share). Proposed: a width past the table's widest is refused as one that isn't a length; a suffix that isn't one Tycho writes, and decimals past a bound set where the reader is built, are refused.
+6. **The source's name is any text.** `SourceKind::Url` holds no address (the type has no field for one), so "a URL in the source" can only be a name that reads as one, which opens nothing. Proposed: a name holding `/` is refused (no file's name from a device or an address's last segment holds one), so the case is a refusal with its line and not a name drawn; the characters `remote.rs`' `hidden` names (controls, direction marks and overrides, zero-width and tag characters) are taken out and the name cut, never refused, since that list holds what an emoji in a real file's name is joined with, and Copy link's own link must read. The same function cleans a view's name. Both are drawn in `<bdi>`, as a file's name is in the ask, the bar, and the Connections section.
+7. **A correction's names.** A correction naming no column of the file changes nothing (`Reading::columns`, and its test), so a link's `as_text` of a column the file lacks is ignored without a word; proposed, said once in the opening's entry.
+
+**A grouped view's state names two files' columns.** A view of a grouping has the grouped table's columns (its keys, `count`, `share`, its summaries; `Controller::made_of`), so its `columns`, `filters`, and `sort` name those, and only its `of` names the file's. The reader's order follows: the grouping against the file, the grouped table's columns from it (`Grouping::columns`), then the rest of the state against those. A pivot's columns are its values' labels, known only once the values are; and "Show all rows" holds two lists of filters, its own over the file and the grouped view's over the grouped table.
+
+**The refusals, proposed,** each whole, before anything is built, in one line on the first screen (a link) or the list's notice (a kept view):
+
+| Case | Line |
+|---|---|
+| Cut short, not base64url, not deflate, not JSON, a field no state has, a verb, a source's name holding `/` | "This link can't be read. It may have been cut short." |
+| A later version | "This link was made by a newer Tycho." |
+| Past the cap | "This link holds more than a view can." |
+| A column the view needs is missing | "This file doesn't have the column mass_kg, which the view filters by. It's open as All rows." |
+| A filter, a key, or a summary its column's type no longer takes | "mass_kg is text in this file, so the view's filter on it can't apply. It's open as All rows." |
+| A grouping the plan would refuse | the plan's own sentence (`GroupRefused`) |
+
+**An empty name:** a filter's, a key's, or a column's empty name is a column the file doesn't have, named as any missing one is; a view's empty name is `views::Refused::Empty` at a rename and, from outside, takes the automatic name; a source's empty name is refused as unreadable.
+
+**A format, in two places.** The form's check refuses a suffix or decimals no build writes, whatever the file (5). The check against a file drops a format the form allows on a column that no longer holds numbers ("The file, asked for again"). `Refused::Format` stays the log's ways back's.
+
+**Each row of the list and the table is a test of the reader,** natively, with the model over generated states the plan names.
+
+**What a link starts without a press:** proposed as the spec has it. The view is said before the drop in the words the log and the preview already write (`views::view_line`, `plan::holds_line`), and its builds wait their turn and admission (`peak::Build`). A pivot's admission then rests on a count Tycho read itself (2).
+
+## The file, asked for again
+
+Read in the same files, and `workbench.rs`, `workbench/recovering.rs`, `views.rs`, `log.rs`.
+
+- **"The columns the view uses" is two lists, and the reader that tells them apart is the short form's.** `Controller::new` needs every column a state names. The short form's reader applies `columns` and `order` by name after the view is made, so a missing one is dropped there; what the view needs is its filters', its sort's, and its grouping's columns (keys, spread, summaries, its own filters'), and for a grouped view the grouped table's columns its own filters and sort name.
+- **A format on a column that no longer holds numbers** is `Refused::Format` today, and the spec lists it beside a filter that no longer applies. It is a setting and changes no row. Proposed: dropped as a missing setting's column is, the view opened; only what chooses or orders the rows refuses.
+- **A CSV's corrections have their path already.** `Held::Csv` and `Workbench::open_csv` take the corrections a file is read with, built for a file opened anew by a correction. A link's or a kept entry's go in there, before the first chunk; nothing in `restore` changes.
+- **A pivot's values, read again, is the cheaper and the truer.** Both paths are built: a typed `group … across` reads the values, and the recovery builds a pivot again from its state's values with no second read. But a value from outside goes through `Across::carried`, which always builds NULL's column and "Other" after the values named, so a link's pivot would open with two columns the first didn't have unless its rows fill them; read again, the columns are Tycho's choice over this file. Proposed: read again, the state's `values`, `other`, `of`, and `groups` not written at all, and the spread columns' own settings (a width the visitor dragged) matched by label after the read, dropped where the label is gone. It revises "a link reopens the same columns" (2026-11-27).
+- **A view brought back needs a build where it had one.** A grouping's, a pivot's, and a sort's rows are tables DuckDB holds. The recovery brings such a view back parked and builds it when shown, the list saying "not rebuilt" until then; kept views come back the same way, so five kept views start no build but the one in front.
+- **A view already open.** A `rows` line finds a view open on its filters and switches to it (`plan::rows_opened`). `Controller::same_rows` compares filters alone and has no caller outside tests, and filters alone don't tell a grouping from the file's rows (an unfiltered grouping and All rows both have none). A link's view is the same as an open one where its filters, its sort, and its `of` are; that comparison is new.
+- **DuckDB stopped.** The refusal exists: `recovery::words::REFUSED`, "DuckDB is starting again. Try that when this view's rows are back."
+- **The fingerprint couldn't be kept if it were wanted.** It is `std`'s `DefaultHasher` over the file's size and two ends, a hash Rust doesn't promise the same across versions. Not kept, as proposed.
+- **A column the file has twice** is refused (`Refused::Repeated`) only where a state names it more times than the file has it, which stays; a state naming it once takes the first, and so does a filter. Left as it is, read again when the check against a file is built.
+
+The rest of the spec's proposals (a kept file matched by name, a kept row's press, the sample, a file from a URL, the views made when the columns are known) read as written against the code, with nothing to add.
+
+## What the decisions leave open
+
+- **Caps, in UTF-8 bytes of written text.** A view: 64 KiB. A file's entry, all its views: 256 KiB (a hundred ordinary views are 40 KB; a hundred pivots, with nothing Tycho set written, about the same). Files: 10, so the worst kept list is 2.6 million bytes, and no more UTF-16 units than bytes: about half of `localStorage`'s 5,177,344, the keys and each entry's few other fields beside it. The file opened longest ago is dropped at the eleventh.
+- **The Connections section needs a figure and a key of its own.** `trust::Counts::kept` is the export directory's files and `KeptRow`'s `file` and `remove` are a file's name in that storage, which `Trust::removable` checks a Remove against. A kept file's views are another list in the page's counts, with their own Forget checked the same way. Sizes there are `holds::size_text`'s whole MiB, "under 1 MiB" below one, which would be every kept list's line: a kept view's size is said in KB.
+- **Nothing of the page writes `localStorage` today.** `sessionStorage` holds the tab's note (`address.ts`, read by `trust.ts`); `web/scripts/page-rules.ts` has no line about either. The store's module and its lint line are both new.
+- **The density** is a module's variable in `core.ts`, Comfortable until changed and at a phone always. Read from `localStorage` right after the first frame (under 2 ms), it is set before any file can open, since the engine isn't locked yet: no table is drawn at the old density.
+- **The log.** `Origin` has eight words and `Origin::named` refuses any other, so a new origin for views brought back is added on both sides. `undo` at a view's first entry is `Undo::Close`: a view brought back needs a first entry that isn't one, or `undo` there closes a kept view.
+- **`Views::move_by` swaps two neighbors;** a drop is a move to a place, a new call beside it, All rows fixed as it is there.
+- **The estimate** is the sum of the open views' written forms and the stored size is the entry's text, both counted in UTF-8 bytes by the crate, which writes the text the page stores.
+
+## Met in the reading, with no decision yet
+
+Each for the boards or the forms, with what is proposed:
+
+- **An older build in an open tab meets a newer build's kept entry.** "An entry the reader can't read is dropped" would have it delete the newer build's views. Proposed: an entry of a later version is left as it is and not listed; only one of a version this build reads, and can't, is dropped.
+- **A link that carries a pivot's `values`, `other`, `of`, or `groups` anyway.** Proposed: the written form's own type has none of them, so it is a field no state has, refused.
+- **A pivot read again, with a filter or the sort on a spread column whose label is gone:** it chooses or orders the rows, so the view isn't opened and the column is named, as a missing column of the file's is. A width's is dropped.
+- **A pin whose run names a missing column:** `pinned` is a count. Proposed: the pin is cut to the named columns the file has, in front, never moved to another column.
+- **"Show all rows" and `duplicates`.** The plan's five steps are `group`'s; "Show all rows" of a pivot is refused only where its SQL is written (`GroupRefused::AllRows`), and `duplicates` is made by its own constructor. The one function checks an `Of` whole: both kinds, each list of filters against its own columns.
+- **A link with corrections offered over an open CSV.** A correction reads the file again and may open it anew with one view. Proposed: over an open file the link's corrections are not taken, and that is said; the view is checked against the file as it is read now.
+- **A column dragged back, over a file ordered otherwise,** lands where that file has it. Proposed: accepted, nothing said.
+
