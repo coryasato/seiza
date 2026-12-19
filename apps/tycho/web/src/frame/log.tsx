@@ -53,6 +53,8 @@ const ORIGIN_ICONS: Record<Origin, IconName> = {
   link: 'pointer',
   // Views kept on this device, brought back as their file opened.
   device: 'database',
+  // Another tab of the file's kept views: a change made there.
+  tab: 'database',
 };
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -151,7 +153,7 @@ function Entry({ entry, current }: { entry: LogEntry; current: boolean }) {
         <Icon name={ORIGIN_ICONS[entry.origin]} size={11} />
         <span>
           {/* Tycho's own entry is named as the app is. */}
-          {entry.origin === 'tycho' ? 'Tycho' : entry.origin} · <time dateTime={new Date(entry.at).toISOString()}>{clock.format(entry.at)}</time>
+          {entry.origin === 'tycho' ? 'Tycho' : entry.origin === 'tab' ? 'another tab' : entry.origin} · <time dateTime={new Date(entry.at).toISOString()}>{clock.format(entry.at)}</time>
         </span>
       </div>
     </li>

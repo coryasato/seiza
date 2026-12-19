@@ -136,8 +136,12 @@ export interface App {
    *  storage's `[key, text]` pairs under Tycho's prefix, as JSON, handed in
    *  after the first frame (`kept.ts`); the keep row's switch; a kept
    *  file's Forget, by its key; "Forget everything"; the notice's "Forget
-   *  it"; and what's due written now, as the tab is hidden. */
+   *  it"; and what's due written now, as the tab is hidden. Another tab's
+   *  write, heard (`kept.ts`, `keptListen`): the key and its text, null
+   *  where it was removed; and the notice's "Show that version". */
   kept_list: (json: string) => void;
+  kept_heard: (key: string, text: string | null) => void;
+  kept_show_held: () => void;
   keep_views: (on: boolean) => void;
   kept_forget: (key: string) => void;
   kept_forget_all: () => void;
@@ -510,6 +514,9 @@ export const cancelOpen = (): void => call((app) => app.cancel_open());
 /** The notice's "Forget it": the kept views this file doesn't fit,
  *  forgotten (`crate/src/workbench/keeping.rs`). */
 export const forgetUnopened = (): void => call((app) => app.kept_forget_unopened());
+/** The notice's "Show that version": the view shown takes another tab's
+ *  change to it. */
+export const showHeld = (): void => call((app) => app.kept_show_held());
 
 /** The page's address after its `#` and the tab's note, and the one
  *  pending allow (`address.ts`), over the page's own `location`, `history`,

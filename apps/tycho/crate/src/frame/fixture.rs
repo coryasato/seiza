@@ -218,6 +218,7 @@ fn frame() -> FrameView {
             trying: true,
             probe: true,
             forget: true,
+            held: true,
         }),
         panel: true,
         log: crate::log::LogView {
@@ -787,6 +788,7 @@ fn variants() -> Vec<(&'static str, &'static str, Value)> {
                 Origin::Tycho,
                 Origin::Link,
                 Origin::Device,
+                Origin::Tab,
             )),
         ),
         (

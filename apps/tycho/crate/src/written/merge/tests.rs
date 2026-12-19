@@ -24,6 +24,10 @@ impl Storage {
     pub fn sync(&mut self, tab: &mut Tab, now: u64) -> Vec<Does> {
         let merged = merge(self.entry.as_ref(), tab, now);
         tab.take(self.entry.as_ref(), &merged);
+        // A stale write over this tab's off: removed again.
+        if merged.does.contains(&Does::Remove) {
+            self.entry = None;
+        }
         if let Some(entry) = merged.entry {
             assert_eq!(
                 read(&entry.key(), &entry.text()),
@@ -39,8 +43,8 @@ impl Storage {
     }
 
     /// The switch turned off in `tab`: the entry is removed at once.
-    pub fn off(&mut self, tab: &mut Tab) {
-        tab.off();
+    pub fn off(&mut self, tab: &mut Tab, now: u64) {
+        tab.turned_off(now);
         self.entry = None;
     }
 
@@ -75,7 +79,7 @@ fn tab(id: &str) -> Tab {
 fn two() -> (Storage, Tab, Tab) {
     let mut storage = Storage::default();
     let mut a = tab("a");
-    a.on();
+    a.on(100);
     a.made(named("x", "x1"), 110);
     storage.sync(&mut a, 110);
     let mut b = Tab::back("b", storage.entry.as_ref().unwrap(), 120);
@@ -139,7 +143,7 @@ fn the_switch_on_writes_every_open_view() {
     a.made(named("x", "x1"), 110);
     a.made(named("y", "y1"), 111);
     a.arrange(&[ALL_ROWS_ID, "y", "x"], "y");
-    a.on();
+    a.on(120);
     storage.sync(&mut a, 120);
     let entry = storage.entry.as_ref().unwrap();
     assert_eq!(storage.ids(), [ALL_ROWS_ID, "y", "x"]);
@@ -512,13 +516,110 @@ fn tombstones_leave_at_their_bound_and_a_view_closed_stays_closed() {
     assert_eq!(storage.ids(), [ALL_ROWS_ID, "y"]);
 
     // A tab that still had the view, unchanged, when its tombstone was
-    // gone: storage has nothing of it, so it was closed, and closes here.
+    // gone: a tab that hears every write would have heard the close, so
+    // storage dropped it in a stale write, and it is written back.
     let (mut storage, mut a, mut b) = two();
     a.closed("x", 130);
     storage.sync(&mut a, 130);
     storage.entry.as_mut().unwrap().closed.clear();
-    assert_eq!(storage.sync(&mut b, 131), [Does::Close("x".into())]);
-    assert_eq!(storage.ids(), [ALL_ROWS_ID]);
+    assert!(storage.sync(&mut b, 131).is_empty());
+    assert_eq!(storage.ids(), [ALL_ROWS_ID, "x"]);
+}
+
+/// `tab` merges with `old`, a copy of storage from before its last write,
+/// and writes over what is stored: a stale write, which `localStorage`'s
+/// lack of a lock across tabs allows.
+pub(super) fn stale(
+    storage: &mut Storage,
+    old: Option<&Entry>,
+    tab: &mut Tab,
+    now: u64,
+) -> Vec<Does> {
+    let merged = merge(old, tab, now);
+    tab.take(old, &merged);
+    if let Some(entry) = merged.entry {
+        tab.wrote(&entry);
+        storage.entry = Some(entry);
+        storage.writes += 1;
+    }
+    merged.does
+}
+
+#[test]
+fn a_stale_write_never_costs_a_tab_its_newer_version() {
+    let (mut storage, mut a, mut b) = two();
+    let old = storage.entry.clone();
+    // a changes x and stores it; b, from a copy read before, changes y.
+    a.changed(named("x", "x2"), 130);
+    storage.sync(&mut a, 130);
+    b.made(named("y", "y1"), 131);
+    stale(&mut storage, old.as_ref(), &mut b, 131);
+    assert_eq!(storage.name("x"), Some("x1"));
+    // a hears it: it keeps x2, takes y, and writes x2 back.
+    let does = bare(storage.sync(&mut a, 132));
+    assert_eq!(does, [Does::Add(Box::new(named("y", "y1")))]);
+    assert_eq!(a.view("x").and_then(|x| x.name.as_deref()), Some("x2"));
+    assert_eq!(storage.name("x"), Some("x2"));
+    assert_eq!(storage.name("y"), Some("y1"));
+    // b hears that, and takes x2.
+    assert_eq!(
+        bare(storage.sync(&mut b, 133)),
+        [Does::Change(Box::new(named("x", "x2")))]
+    );
+    assert!(storage.sync(&mut a, 134).is_empty());
+}
+
+#[test]
+fn a_stale_write_never_drops_a_view_nor_brings_a_closed_one_back() {
+    // a makes z and stores it; b's stale write has nothing of it.
+    let (mut storage, mut a, mut b) = two();
+    let old = storage.entry.clone();
+    a.made(named("z", "z1"), 130);
+    storage.sync(&mut a, 130);
+    b.changed(named("x", "x2"), 131);
+    stale(&mut storage, old.as_ref(), &mut b, 131);
+    assert_eq!(storage.ids(), [ALL_ROWS_ID, "x"]);
+    assert_eq!(
+        bare(storage.sync(&mut a, 132)),
+        [Does::Change(Box::new(named("x", "x2")))]
+    );
+    assert_eq!(storage.ids(), [ALL_ROWS_ID, "x", "z"]);
+    assert_eq!(storage.name("x"), Some("x2"));
+
+    // a closes x and stores its tombstone; b's stale write still has x.
+    let (mut storage, mut a, mut b) = two();
+    let old = storage.entry.clone();
+    a.closed("x", 130);
+    storage.sync(&mut a, 130);
+    b.made(named("y", "y1"), 131);
+    stale(&mut storage, old.as_ref(), &mut b, 131);
+    assert_eq!(storage.ids(), [ALL_ROWS_ID, "x", "y"]);
+    // a closes it again rather than taking it back.
+    assert_eq!(
+        bare(storage.sync(&mut a, 132)),
+        [Does::Add(Box::new(named("y", "y1")))]
+    );
+    assert_eq!(storage.ids(), [ALL_ROWS_ID, "y"]);
+    assert_eq!(a.ids(), [ALL_ROWS_ID, "y"]);
+    assert_eq!(bare(storage.sync(&mut b, 133)), [Does::Close("x".into())]);
+
+    // The view shown in b held as closed, and a stale write of a's own
+    // brings it back: b closes it again in storage, and still holds it.
+    let (mut storage, mut a, mut b) = two();
+    b.arrange(&[ALL_ROWS_ID, "x"], "x");
+    storage.sync(&mut b, 125);
+    let old = storage.entry.clone();
+    a.closed("x", 130);
+    storage.sync(&mut a, 130);
+    storage.sync(&mut b, 131);
+    assert!(matches!(b.held("x"), Some(Held::Closed { .. })));
+    let mut stale_a = Tab::back("a", old.as_ref().unwrap(), 132);
+    stale_a.made(named("w", "w1"), 132);
+    stale(&mut storage, old.as_ref(), &mut stale_a, 132);
+    assert!(storage.ids().contains(&"x"));
+    storage.sync(&mut b, 133);
+    assert!(!storage.ids().contains(&"x"));
+    assert!(matches!(b.held("x"), Some(Held::Closed { .. })));
 }
 
 #[test]
@@ -565,7 +666,7 @@ fn order_and_the_view_in_front_are_each_tabs_own() {
 fn the_switch_is_the_files_off_in_one_tab_is_off_in_both() {
     let (mut storage, mut a, mut b) = two();
     b.changed(named("x", "b's, unwritten"), 129);
-    storage.off(&mut a);
+    storage.off(&mut a, 129);
     // b hears the entry go: off here too, its views lasting the session,
     // and its pending change is not written back.
     assert_eq!(storage.sync(&mut b, 130), [Does::SwitchOff]);
@@ -580,7 +681,7 @@ fn the_switch_is_the_files_off_in_one_tab_is_off_in_both() {
     // On again in a: a's views are kept, and b, whose switch is the same
     // file's, is on too, with its own views beside them.
     b.made(named("y", "b's y"), 134);
-    a.on();
+    a.on(134);
     storage.sync(&mut a, 135);
     assert_eq!(storage.ids(), [ALL_ROWS_ID, "x"]);
     assert_eq!(
@@ -718,11 +819,11 @@ fn an_entry_gone_while_a_first_write_was_due_is_not_written_back() {
     let mut storage = Storage::default();
     let mut a = tab("a");
     let mut b = tab("b");
-    b.on();
+    b.on(110);
     storage.sync(&mut b, 110);
-    a.on();
+    a.on(111);
     assert!(storage.sync(&mut a, 111).is_empty());
-    storage.off(&mut b);
+    storage.off(&mut b, 112);
     assert_eq!(storage.sync(&mut a, 112), [Does::SwitchOff]);
     assert!(storage.entry.is_none());
 }
@@ -780,11 +881,35 @@ fn the_latest_time_storage_can_hold_breaks_nothing() {
         u64::MAX,
     );
     let mut storage = Storage::default();
-    end.on();
+    end.on(u64::MAX);
     end.made(named("z", "z1"), u64::MAX);
     end.changed(named("z", "z2"), u64::MAX);
     storage.sync(&mut end, u64::MAX);
     end.closed("z", u64::MAX);
     storage.sync(&mut end, u64::MAX);
     assert_eq!(storage.entry.as_ref().unwrap().opened, AT_MOST);
+}
+
+#[test]
+fn a_stale_write_never_turns_the_switch_back_on() {
+    // a's visitor turns it off; b, from a copy that still had the entry,
+    // writes a change over the removal.
+    let (mut storage, mut a, mut b) = two();
+    let old = storage.entry.clone();
+    storage.off(&mut a, 130);
+    b.changed(named("x", "x2"), 131);
+    stale(&mut storage, old.as_ref(), &mut b, 131);
+    assert!(storage.entry.is_some());
+    // a takes it as stale: removed again, still off.
+    assert_eq!(storage.sync(&mut a, 132), [Does::Remove]);
+    assert!(storage.entry.is_none() && !a.keeping());
+    // b hears the removal, and is off too.
+    assert_eq!(storage.sync(&mut b, 133), [Does::SwitchOff]);
+    assert!(!b.keeping());
+
+    // A press in b after a's off turns it on in a.
+    b.on(140);
+    storage.sync(&mut b, 140);
+    assert_eq!(storage.sync(&mut a, 141)[0], Does::SwitchOn);
+    assert!(a.keeping() && b.keeping());
 }

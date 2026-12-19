@@ -488,6 +488,14 @@ impl Workbench {
             table.update(cx, |table, cx| table.republish_probes(cx));
         }
         self.publish_view();
+        // The view left takes what another tab did to it while it was
+        // shown (`crate::written::merge`, `Tab::leave`).
+        #[cfg(target_family = "wasm")]
+        {
+            self.kept_left(current, window, cx);
+            // Another tab's version it couldn't take while parked: now.
+            self.kept_retry_soon(cx);
+        }
         cx.notify();
         true
     }

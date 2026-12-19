@@ -569,6 +569,61 @@ fn the_eleventh_file_forgets_the_one_opened_longest_ago() {
 }
 
 #[test]
+fn another_tabs_writes_keep_the_list_as_storage_holds_it() {
+    let stored = files(10);
+    let mut heard = listed(&stored);
+    // A file's entry written again: listed once, its new opening first.
+    let mut again = Entry::new(SourceKind::Csv, "file-0.csv", 5_000);
+    again.views.push(view_of("file-0.csv"));
+    heard.heard(&again.key(), Some(&again.text()));
+    assert_eq!(heard.files.len(), 10);
+    assert_eq!(heard.files[0].entry.name, "file-0.csv");
+    assert_eq!(heard.files[0].bytes, again.text().len());
+    // An eleventh file's first write, then the forget it makes room with:
+    // a forget for room, where a removal heard with ten is a switch off.
+    let mut eleventh = Entry::new(SourceKind::Csv, "new.csv", 6_000);
+    eleventh.views.push(view_of("new.csv"));
+    let oldest = heard.files.last().unwrap().key.clone();
+    assert!(!heard.forgot_for_room(&oldest));
+    heard.heard(&eleventh.key(), Some(&eleventh.text()));
+    assert!(heard.forgot_for_room(&oldest));
+    assert!(!heard.forgot_for_room("tycho:views:device:none.csv"));
+    heard.heard(&oldest, None);
+    assert_eq!(heard.files.len(), 10);
+    assert!(heard.file(&oldest).is_none());
+    assert!(!heard.forgot_for_room(&heard.files[3].key.clone()));
+    // The settings, a newer Tycho's, and text this build can't read.
+    let settings = Settings {
+        left: false,
+        ..Settings::default()
+    };
+    heard.heard(SETTINGS_KEY, Some(&settings.text()));
+    assert_eq!(
+        heard.settings.as_ref().map(|(read, _)| read.left),
+        Some(false)
+    );
+    heard.heard(SETTINGS_KEY, None);
+    assert_eq!(heard.settings, None);
+    heard.heard("tycho:views:device:later.csv", Some(r#"{"v":99}"#));
+    assert_eq!(heard.newer.len(), 1);
+    heard.heard("tycho:views:device:later.csv", None);
+    assert!(heard.newer.is_empty());
+    let first = heard.files[0].key.clone();
+    heard.heard(&first, Some("not an entry"));
+    assert!(heard.file(&first).is_none());
+    assert!(heard.dropped.is_empty());
+}
+
+/// All rows of the CSV `name`, as Tycho opens it.
+fn view_of(name: &str) -> Written {
+    read_view(
+        &format!(r#"{{"v":1,"id":"all","at":0,"source":{{"kind":"csv","name":"{name}"}}}}"#),
+        From::Kept,
+    )
+    .unwrap()
+}
+
+#[test]
 fn the_settings_are_kept_as_a_first_visit_has_them_until_changed() {
     let first = Settings::default();
     assert_eq!(first.text(), r#"{"v":1}"#);

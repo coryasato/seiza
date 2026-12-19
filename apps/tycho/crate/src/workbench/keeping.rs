@@ -25,18 +25,31 @@
 //! - **A file opened again under its views** (the recovery's, a
 //!   correction's read) keeps its kept state; views that didn't survive it
 //!   are closes ([`Workbench::kept_opened`]).
+//! - **Another tab's write is heard** (the page's `storage` event,
+//!   [`Workbench::kept_heard`]) and merged as a write is; what the merge
+//!   says this tab does ([`Does`]) is carried out on GPUI's next turn
+//!   ([`Workbench::kept_apply`]): a view new there made parked at the
+//!   list's end and checked against this file; a parked view given the
+//!   other tab's version in place, its earlier log entries keeping their
+//!   ways back, its new start one `undo` stops at
+//!   (`crate::written::merge::UNDO_THERE`); the view shown keeping what
+//!   it shows, the notice saying so, until "Show that version" or it is
+//!   left ([`Workbench::kept_left`]); a parked view closed; the switch
+//!   off or on with the file's entry, said on the keep row. Each is one
+//!   line of the log, a burst one line (`keep::There`).
 
 use gpui_kit::*;
 
 use super::viewing::Making;
 use super::{About, Load, Notice, Workbench};
 use crate::frame::with_sink;
+use crate::log::Origin;
 use crate::task::Kind as TaskKind;
 use crate::view::{Controller, Of, SourceKind};
 use crate::views::{ALL_ROWS, ViewId};
 use crate::written::entry::{self, ALL_ROWS_ID, Entry, Found, Keeps, List, Settings};
-use crate::written::keep::{self, Failed, KeepView, ListView};
-use crate::written::merge::{self, Does, Tab};
+use crate::written::keep::{self, Failed, KeepView, ListView, There};
+use crate::written::merge::{self, Does, Held, Tab};
 use crate::written::{From, Misfit, Opening, Written};
 
 /// How long after a change the views are written: changes within it are
@@ -62,6 +75,14 @@ fn random_id(n: usize) -> String {
             ALPHABET[at.min(ALPHABET.len() - 1)] as char
         })
         .collect()
+}
+
+/// Why another tab's version wasn't taken by a view here.
+enum Unapplied {
+    /// Not yet: a pivot waiting for its values (or frozen, as kept).
+    Wait,
+    /// Refused, with why where there's something to say.
+    Refused(String),
 }
 
 /// What the page's storage answered a write.
@@ -117,6 +138,15 @@ pub(super) struct Keeping {
     settings: Settings,
     /// They were read (the list arrived): the page applies them once.
     settings_read: bool,
+    /// What the merge said this tab does, to carry out with the window
+    /// ([`Workbench::kept_apply`]).
+    does: Vec<Does>,
+    /// The open file's entry was heard removed to make room for another
+    /// file's: its name, said as the switch goes off.
+    room: Option<String>,
+    /// The log's line of another tab's last burst, while it is the log's
+    /// last entry: its id and what it says.
+    there: Option<(u32, There)>,
 }
 
 impl Default for Keeping {
@@ -132,6 +162,9 @@ impl Default for Keeping {
             timer: None,
             settings: Settings::default(),
             settings_read: false,
+            does: Vec::new(),
+            room: None,
+            there: None,
         }
     }
 }
@@ -161,6 +194,11 @@ pub(super) struct Kept {
     failed: Option<Failed>,
     /// The entry's bytes as stored, while the file is kept.
     stored: Option<usize>,
+    /// Another tab's versions a view here couldn't take yet (a pivot
+    /// waiting for its values, or one refused while parked): tried again
+    /// once its values are read and as it's shown. Such a view isn't fed,
+    /// so its own state is never written over the other tab's.
+    pending: Vec<(ViewId, Box<Written>)>,
     /// What this tab's views would be written as, in bytes.
     estimate: usize,
     /// The views the entry holds (or would).
@@ -223,8 +261,9 @@ impl Workbench {
     // ---------- What the page hands in ----------
 
     /// The page's storage under Tycho's prefix, `(key, text)` pairs, read
-    /// after the first frame: each entry read by itself, one that can't
-    /// be read removed and said, the settings taken.
+    /// after the first frame, and again when the store is cleared under
+    /// the tab: each entry read by itself, one that can't be read removed
+    /// and said, the settings taken.
     pub(crate) fn kept_list(&mut self, stored: Vec<(String, String)>, cx: &mut Context<Self>) {
         let list = entry::list(
             stored
@@ -243,10 +282,18 @@ impl Workbench {
             .map(|(settings, _)| settings.clone())
             .unwrap_or_default();
         self.keeping.settings_read = true;
+        // Handed in again: the whole store was cleared under this tab (by
+        // the browser's tools, or an extension), so the open file's entry
+        // is merged as another tab's write is.
+        let again = self.keeping.list.is_some();
         self.keeping.list = Some(List {
             dropped: Vec::new(),
             ..list
         });
+        if again && self.keeping.file.is_some() {
+            self.feed_tab();
+            self.write_kept(false, true, cx);
+        }
         cx.notify();
     }
 
@@ -379,6 +426,7 @@ impl Workbench {
             unfit: Vec::new(),
             spread: Vec::new(),
             frozen: Vec::new(),
+            pending: Vec::new(),
             failed: None,
             stored: None,
             estimate: 0,
@@ -448,7 +496,7 @@ impl Workbench {
                 }
                 continue;
             }
-            match self.kept_view(written, &id, opening, view, &source, cx) {
+            match self.kept_view(written, &id, opening, view, &source, Origin::Device, cx) {
                 Some(_) => brought += 1,
                 // The list's ceiling: an entry holds no more views than it,
                 // so only views open before these meet it. Kept, unopened.
@@ -536,15 +584,17 @@ impl Workbench {
             self.switch_view(ALL_ROWS, window, cx);
         }
         self.restore(&state, window, cx)?;
-        let entry = self.log.start(ALL_ROWS, state.clone());
+        let entry = self.log.start(ALL_ROWS, state.clone(), Origin::Device);
         let rows = crate::rows::Rows::of(&state);
         self.rows_event(ALL_ROWS, crate::rows::Event::Back { entry, rows }, cx);
         Ok(true)
     }
 
-    /// A kept view made parked: its name, its start in the log, its rows
-    /// opened (built when it's shown; a grouping's by its task). Its id;
-    /// none where the list has no room.
+    /// A kept view made parked: its name, its start in the log (`origin`,
+    /// the device's or another tab's), its rows opened (built when it's
+    /// shown; a grouping's by its task). Its id; none where the list has
+    /// no room.
+    #[allow(clippy::too_many_arguments)]
     fn kept_view(
         &mut self,
         written: &Written,
@@ -552,6 +602,7 @@ impl Workbench {
         opening: Opening,
         view: Controller,
         source: &crate::table::Source,
+        origin: Origin,
         cx: &mut Context<Self>,
     ) -> Option<ViewId> {
         let (kind, task) = match view.of() {
@@ -602,7 +653,7 @@ impl Workbench {
                 slot.payload.remaking = true;
             }
         }
-        let entry = self.log.start(id, state.clone());
+        let entry = self.log.start(id, state.clone(), origin);
         let rows = crate::rows::Rows::of(&state);
         self.rows_event(id, crate::rows::Event::Opened { entry, rows }, cx);
         if let Some(kept) = &mut self.keeping.file {
@@ -700,7 +751,7 @@ impl Workbench {
             return;
         }
         self.feed_tab();
-        self.write_kept(false, cx);
+        self.write_kept(false, false, cx);
     }
 
     /// Each open view as it is now, to the tab: a new one made, a changed
@@ -725,7 +776,11 @@ impl Workbench {
         for (view, name) in &now_open {
             // A pivot waiting for its values is as it was brought back,
             // and one its file refused then stays as it was kept.
-            if kept.spread.iter().any(|(id, _)| id == view) || kept.frozen.contains(view) {
+            // And one waiting to take another tab's version.
+            if kept.spread.iter().any(|(id, _)| id == view)
+                || kept.frozen.contains(view)
+                || kept.pending.iter().any(|(id, _)| id == view)
+            {
                 continue;
             }
             let Some((_, controller)) = self.view_parts(*view) else {
@@ -765,6 +820,7 @@ impl Workbench {
             kept.tab.closed(&id, at);
             kept.ids.retain(|(open, _)| *open != view);
             kept.fed.retain(|(fed, _)| *fed != id);
+            kept.pending.retain(|(open, _)| *open != view);
         }
         let order: Vec<String> = now_open
             .iter()
@@ -777,19 +833,26 @@ impl Workbench {
         if !kept.tab.keeping() {
             kept.count = kept.tab.ids().len();
         }
+        // An edit here over another tab's change held for the view shown
+        // is the later change: the notice goes with what was held.
+        let held = kept.tab.held(kept.tab.front()).is_some();
+        if !held {
+            self.clear_notice_about(&[About::Held(true), About::Held(false)]);
+        }
     }
 
     /// The file's entry merged and written, where it's kept: `turned_on`,
     /// the switch was just pressed, so a write that fails turns it off
-    /// again. A newer Tycho's entry is left as it is.
-    fn write_kept(&mut self, turned_on: bool, cx: &mut Context<Self>) {
+    /// again; `heard`, another tab wrote it, which may turn the switch on
+    /// here too. A newer Tycho's entry is left as it is.
+    fn write_kept(&mut self, turned_on: bool, heard: bool, cx: &mut Context<Self>) {
         let at = now();
         let Some(kept) = self.keeping.file.as_mut() else {
             return;
         };
-        if !kept.tab.keeping() {
-            // Not kept: an entry another tab made would switch it on, once
-            // another tab's writes are heard; nothing is read for it here.
+        if !kept.tab.keeping() && !heard {
+            // Not kept: nothing is read for it until another tab's write
+            // is heard, whose entry would switch it on.
             return;
         }
         let stored = match stored_entry(&kept.key) {
@@ -908,22 +971,512 @@ impl Workbench {
         cx.notify();
     }
 
-    /// What a merge said this tab does with another tab's changes. What
-    /// another tab wrote isn't heard yet (`PLAN.md`): here, the switch
-    /// follows the file's entry, and the rest waits.
+    /// What a merge said this tab does with another tab's changes: carried
+    /// out on GPUI's next turn, with the window ([`Workbench::kept_apply`]).
+    /// The [`Tab`] has taken them already.
     fn kept_does(&mut self, does: Vec<Does>, cx: &mut Context<Self>) {
-        for did in does {
-            match did {
-                Does::SwitchOff => {
-                    if let Some(kept) = &mut self.keeping.file {
-                        kept.stored = None;
-                    }
-                }
-                Does::SwitchOn | Does::Add(_) | Does::Change(_) | Does::Hold { .. } => {}
-                Does::Close(_) => {}
-            }
+        if does.is_empty() {
+            return;
+        }
+        self.keeping.does.extend(does);
+        let (window, this) = (self.window, cx.entity().downgrade());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| this.kept_apply(window, cx));
+            });
+        });
+        cx.notify();
+    }
+
+    // ---------- Another tab ----------
+
+    /// Another tab wrote `text` under `key`, or removed it (none): the
+    /// list kept as storage holds it, and where it's the open file's
+    /// entry, merged as a write is, what the merge says carried out.
+    pub(crate) fn kept_heard(
+        &mut self,
+        key: String,
+        text: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Before the list is handed in, its read holds whatever is heard.
+        let Some(list) = &mut self.keeping.list else {
+            return;
+        };
+        let room = text.is_none() && list.forgot_for_room(&key);
+        list.heard(&key, text.as_deref());
+        let open = self
+            .keeping
+            .file
+            .as_ref()
+            .filter(|kept| kept.key == key)
+            .map(|kept| kept.name.clone());
+        if let Some(name) = open {
+            self.keeping.room = room.then_some(name);
+            self.feed_tab();
+            self.write_kept(false, true, cx);
+            self.kept_apply(window, cx);
         }
         cx.notify();
+    }
+
+    /// The view under the kept id `id`, and its name as it's written.
+    fn kept_named(&self, id: &str) -> Option<(ViewId, String)> {
+        let view = self.keeping.file.as_ref()?.view_of(id)?;
+        let name = self.views()?.get(view).map(|slot| slot.name.text())?;
+        Some((view, name))
+    }
+
+    /// What the merge said, carried out: each a line of the log's, a burst
+    /// one line.
+    pub(super) fn kept_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let does = std::mem::take(&mut self.keeping.does);
+        if does.is_empty() {
+            return;
+        }
+        let mut there = There::default();
+        let mut unfit = false;
+        for did in does {
+            match did {
+                Does::Add(written) => {
+                    if let Some(added) = self.kept_add(&written, window, cx) {
+                        match added {
+                            Ok(name) => there.made.push(name),
+                            Err(()) => unfit = true,
+                        }
+                    }
+                }
+                Does::Change(written) => {
+                    let Some(id) = written.id.clone() else {
+                        continue;
+                    };
+                    let Some((view, _)) = self.kept_named(&id) else {
+                        continue;
+                    };
+                    if let Some(name) = self.kept_take(view, &id, written, window, cx) {
+                        there.changed.push(name);
+                    }
+                }
+                Does::Hold { id, held } => self.kept_hold(&id, &held, window, cx),
+                Does::Close(id) => {
+                    let Some((view, name)) = self.kept_named(&id) else {
+                        continue;
+                    };
+                    if let Some(kept) = &mut self.keeping.file {
+                        kept.ids.retain(|(open, _)| *open != view);
+                        kept.fed.retain(|(fed, _)| *fed != id);
+                        kept.spread.retain(|(open, _)| *open != view);
+                        kept.pending.retain(|(open, _)| *open != view);
+                    }
+                    self.close_view(view, window, cx);
+                    there.closed.push(name);
+                }
+                Does::SwitchOff => {
+                    let room = self.keeping.room.take();
+                    if let Some(kept) = &mut self.keeping.file {
+                        kept.stored = None;
+                        kept.failed = Some(match room {
+                            Some(name) => Failed::Room { name },
+                            None => Failed::OffThere,
+                        });
+                    }
+                    self.clear_notice_about(&[About::Held(true), About::Held(false)]);
+                }
+                Does::SwitchOn => {
+                    if let Some(kept) = &mut self.keeping.file
+                        && kept.failed != Some(Failed::Newer)
+                    {
+                        kept.failed = None;
+                    }
+                }
+                // Another tab wrote over this tab's off from a stale copy:
+                // removed again, and that tab hears the off.
+                Does::Remove => {
+                    if let Some(key) = self.keeping.file.as_ref().map(|kept| kept.key.clone()) {
+                        remove_key(&key);
+                        if let Some(list) = &mut self.keeping.list {
+                            list.files.retain(|file| file.key != key);
+                        }
+                    }
+                }
+            }
+        }
+        self.keeping.room = None;
+        if !there.is_empty() {
+            self.there_line(there);
+        }
+        if unfit {
+            self.say_unfit(None);
+        }
+        self.publish_views();
+        cx.notify();
+    }
+
+    /// A view another tab made, made here parked at the list's end,
+    /// checked against this file as a kept view is: its name, or `Err`
+    /// where the file doesn't fit it (kept unopened, said); none where it
+    /// is open already, or the list has no room (kept unopened).
+    fn kept_add(
+        &mut self,
+        written: &Written,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Result<String, ()>> {
+        let id = written.id.clone()?;
+        let kept = self.keeping.file.as_ref()?;
+        if kept.view_of(&id).is_some() {
+            return None;
+        }
+        let (source, file) = self.file_parts(cx)?;
+        let name = written
+            .name(From::Kept)
+            .map(|name| name.text())
+            .unwrap_or_else(|| "a view".into());
+        let width = f32::from(window.viewport_size().width);
+        let opened = written.over(file.columns()).and_then(|opening| {
+            let mut view = self.made(&opening, &file, width);
+            opening.settle(&mut view)?;
+            Ok((opening, view))
+        });
+        let (opening, view) = match opened {
+            Ok(made) => made,
+            Err(why) => {
+                let kept = self.keeping.file.as_mut()?;
+                kept.tab.unopened(&id);
+                kept.unfit.push((id, name, why));
+                return Some(Err(()));
+            }
+        };
+        let Some(made) = self.kept_view(written, &id, opening, view, &source, Origin::Tab, cx)
+        else {
+            self.keeping.file.as_mut()?.tab.unopened(&id);
+            return None;
+        };
+        self.kept_fed(made, &id);
+        Some(Ok(name))
+    }
+
+    /// What this tab gives its [`Tab`] of view `view` (kept as `id`) is
+    /// what it has now: a view taken from another tab is no change of
+    /// this tab's.
+    fn kept_fed(&mut self, view: ViewId, id: &str) {
+        let Some(name) = self
+            .views()
+            .and_then(|views| views.get(view))
+            .map(|slot| slot.name.clone())
+        else {
+            return;
+        };
+        let Some(written) = self
+            .view_parts(view)
+            .map(|(_, controller)| Written::kept(controller, &name, id, 0))
+        else {
+            return;
+        };
+        if let Some(kept) = &mut self.keeping.file {
+            kept.feed(id, written);
+        }
+    }
+
+    /// View `view`, kept as `id`, given another tab's version of it,
+    /// `written`, in place, shown or parked: its controller and table as
+    /// that version says, its name, and a start in the log `undo` stops
+    /// at, its rows told as a way back's are. Its earlier entries keep
+    /// their ways back. Its name, or why not (it stays as it was).
+    fn kept_version(
+        &mut self,
+        view: ViewId,
+        id: &str,
+        written: &Written,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<String, Unapplied> {
+        let refused = |why: String| Unapplied::Refused(why);
+        let waiting = self.keeping.file.as_ref().is_some_and(|kept| {
+            kept.spread.iter().any(|(open, _)| *open == view) || kept.frozen.contains(&view)
+        });
+        if waiting {
+            return Err(Unapplied::Wait);
+        }
+        let (_, file) = self.file_parts(cx).ok_or_else(|| refused(String::new()))?;
+        let opening = written
+            .over(file.columns())
+            .map_err(|why| refused(why.to_string()))?;
+        let (_, current) = self
+            .view_parts(view)
+            .ok_or_else(|| refused(String::new()))?;
+        let mut version = current.as_opened();
+        opening
+            .settle(&mut version)
+            .map_err(|why| refused(why.to_string()))?;
+        let state = version.view();
+        let shown = self.views().map(crate::views::Views::current) == Some(view);
+        if shown {
+            if !self.restore(&state, window, cx).map_err(refused)? {
+                return Err(refused(String::new()));
+            }
+        } else {
+            let mut next = current.clone();
+            next.restore(&state)
+                .map_err(|why| refused(why.to_string()))?;
+            if let Some(why) = self.rows_refusal(view, &next, cx) {
+                return Err(refused(why));
+            }
+            let (table, controller) = self
+                .view_parts_mut(view)
+                .ok_or_else(|| refused(String::new()))?;
+            let columns = !controller.same_columns(&next);
+            *controller = next;
+            let calls = controller.calls();
+            let pinned = table.update(cx, |table, cx| {
+                calls.arrange(columns, table, cx);
+                table.pinned()
+            });
+            if let Some((_, controller)) = self.view_parts_mut(view) {
+                controller.set_pinned(pinned);
+            }
+        }
+        if let Some(name) = written.name(From::Kept)
+            && let Load::Open { views, .. } = &mut self.load
+        {
+            views.set_name(view, name);
+        }
+        let entry = self.log.start(view, state.clone(), Origin::Tab);
+        let rows = crate::rows::Rows::of(&state);
+        self.rows_event(view, crate::rows::Event::Back { entry, rows }, cx);
+        self.kept_fed(view, id);
+        if shown {
+            self.publish_view();
+        }
+        Ok(self
+            .views()
+            .and_then(|views| views.get(view))
+            .map(|slot| slot.name.text())
+            .unwrap_or_default())
+    }
+
+    /// The view shown was changed or closed in another tab: it keeps what
+    /// it shows, and the notice says so. Left meanwhile, it takes it now.
+    fn kept_hold(&mut self, id: &str, held: &Held, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((view, name)) = self.kept_named(id) else {
+            return;
+        };
+        let shown = self.views().map(crate::views::Views::current) == Some(view);
+        if !shown {
+            return self.kept_left(view, window, cx);
+        }
+        let changed = matches!(held, Held::Changed(_));
+        self.notice = Some(
+            Notice::new(
+                keep::held(&name, changed).into(),
+                false,
+                About::Held(changed),
+            )
+            .of(Some(view)),
+        );
+        cx.notify();
+    }
+
+    /// View `view` was left (another shown, or this one closed): what
+    /// another tab did to it while it was shown, held, is taken now,
+    /// unless this tab changed it since. On GPUI's next turn, since the
+    /// view may be on its way out.
+    pub(super) fn kept_left(&mut self, view: ViewId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notice.as_ref().is_some_and(|notice| {
+            matches!(notice.about, About::Held(_)) && notice.view == Some(view)
+        }) {
+            self.notice = None;
+        }
+        let Some(id) = self
+            .keeping
+            .file
+            .as_ref()
+            .and_then(|kept| kept.id_of(view))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        if self
+            .keeping
+            .file
+            .as_ref()
+            .is_none_or(|kept| kept.tab.held(&id).is_none())
+        {
+            return;
+        }
+        // An edit here since is the later change, and lets go of it.
+        self.feed_tab();
+        // A change is let go of only once the view has taken it
+        // ([`Workbench::kept_take`]); a close, at once.
+        let did = match self
+            .keeping
+            .file
+            .as_ref()
+            .and_then(|kept| kept.tab.held(&id).cloned())
+        {
+            Some(Held::Changed(written)) => Does::Change(written),
+            Some(Held::Closed { .. }) => {
+                if let Some(kept) = &mut self.keeping.file {
+                    kept.tab.leave(&id);
+                }
+                Does::Close(id)
+            }
+            None => return,
+        };
+        let _ = window;
+        self.kept_does(vec![did], cx);
+    }
+
+    /// View `view`, kept as `id`, takes another tab's version, `written`:
+    /// its name, once taken (what was held of it let go only then). Not
+    /// taken, it waits, unfed, so its own state is never written over the
+    /// other tab's: until its values are read, or until it's shown, where
+    /// a refusal is said and what was held let go.
+    fn kept_take(
+        &mut self,
+        view: ViewId,
+        id: &str,
+        written: Box<Written>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let shown = self.views().map(crate::views::Views::current) == Some(view);
+        let outcome = self.kept_version(view, id, &written, window, cx);
+        let kept = self.keeping.file.as_mut()?;
+        kept.pending.retain(|(open, _)| *open != view);
+        let held_this = matches!(kept.tab.held(id), Some(Held::Changed(held)) if *held == written);
+        match outcome {
+            Ok(name) => {
+                if held_this {
+                    kept.tab.leave(id);
+                }
+                Some(name)
+            }
+            Err(Unapplied::Refused(why)) if shown => {
+                if held_this {
+                    kept.tab.leave(id);
+                }
+                let name = self
+                    .views()
+                    .and_then(|views| views.get(view))
+                    .map(|slot| slot.name.text())
+                    .unwrap_or_default();
+                self.notice = Some(
+                    Notice::new(
+                        keep::version_refused(&name, &why).into(),
+                        true,
+                        About::Held(false),
+                    )
+                    .of(Some(view)),
+                );
+                self.kept_fed(view, id);
+                None
+            }
+            Err(_) => {
+                kept.pending.push((view, written));
+                None
+            }
+        }
+    }
+
+    /// Another tab's versions waiting here, tried again on GPUI's next
+    /// turn: a pivot's values read, or a view shown.
+    pub(super) fn kept_retry_soon(&mut self, cx: &mut Context<Self>) {
+        if self
+            .keeping
+            .file
+            .as_ref()
+            .is_none_or(|kept| kept.pending.is_empty())
+        {
+            return;
+        }
+        let (window, this) = (self.window, cx.entity().downgrade());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| this.kept_retry(window, cx));
+            });
+        });
+    }
+
+    fn kept_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kept) = self.keeping.file.as_mut() else {
+            return;
+        };
+        let pending = std::mem::take(&mut kept.pending);
+        let mut there = There::default();
+        for (view, written) in pending {
+            let Some(id) = written.id.clone() else {
+                continue;
+            };
+            if let Some(name) = self.kept_take(view, &id, written, window, cx) {
+                there.changed.push(name);
+            }
+        }
+        if !there.is_empty() {
+            self.there_line(there);
+            self.publish_views();
+        }
+        cx.notify();
+    }
+
+    /// The notice's "Show that version": the view shown takes what
+    /// another tab made of it.
+    pub(crate) fn kept_show_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.views().map(crate::views::Views::current) else {
+            return;
+        };
+        let Some(id) = self
+            .keeping
+            .file
+            .as_ref()
+            .and_then(|kept| kept.id_of(view))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        self.feed_tab();
+        let held = self
+            .keeping
+            .file
+            .as_ref()
+            .and_then(|kept| kept.tab.held(&id).cloned());
+        let Some(Held::Changed(written)) = held else {
+            self.clear_notice_about(&[About::Held(true)]);
+            return cx.notify();
+        };
+        // Taken, the notice goes; refused, it says why (`kept_take`).
+        self.clear_notice_about(&[About::Held(true)]);
+        if let Some(name) = self.kept_take(view, &id, written, window, cx) {
+            self.there_line(There {
+                changed: vec![name],
+                ..There::default()
+            });
+        }
+        self.publish_views();
+        cx.notify();
+    }
+
+    /// One line of the log for what another tab did: joined to the last
+    /// one while that is the log's last entry.
+    fn there_line(&mut self, there: There) {
+        let at = crate::log::now();
+        if let Some((id, joined)) = &mut self.keeping.there {
+            let mut all = joined.clone();
+            all.join(there.clone());
+            if self.log.renote(*id, all.line(), at) {
+                *joined = all;
+                return;
+            }
+        }
+        let id = self.log.note(
+            None,
+            there.line(),
+            crate::log::Reply::Answer(String::new()),
+            Origin::Tab,
+            at,
+        );
+        self.keeping.there = Some((id, there));
     }
 
     // ---------- The page's presses ----------
@@ -945,12 +1498,12 @@ impl Workbench {
             if kept.tab.keeping() {
                 return;
             }
-            kept.tab.on();
+            kept.tab.on(now());
             kept.failed = None;
-            self.write_kept(true, cx);
+            self.write_kept(true, false, cx);
         } else {
             let key = kept.key.clone();
-            kept.tab.off();
+            kept.tab.turned_off(now());
             kept.failed = None;
             kept.stored = None;
             remove_key(&key);
@@ -1006,7 +1559,7 @@ impl Workbench {
         self.keeping.list = Some(List::default());
         self.keeping.settings = Settings::default();
         if let Some(kept) = &mut self.keeping.file {
-            kept.tab.off();
+            kept.tab.turned_off(now());
             kept.stored = None;
             if kept.failed == Some(Failed::Newer) {
                 kept.failed = None;

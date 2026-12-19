@@ -77,6 +77,8 @@ import init, {
   kept_forget,
   kept_forget_all,
   kept_forget_unopened,
+  kept_heard,
+  kept_show_held,
   kept_flush,
   row,
   row_let_go,
@@ -100,7 +102,7 @@ import type { RemoteSource } from './engine/calls.ts';
 // when its row is pressed.
 import sampleUrl from '../../data/gcat.parquet?url';
 import { bindExports } from './frame/export.ts';
-import { keptPairs } from './frame/kept.ts';
+import { keptListen, keptPairs } from './frame/kept.ts';
 import { appNow, askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, isRemote, onRetryLoad, sendCommand, slotCanvas } from './frame/core.ts';
 import { type CellRows, type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues, type SpreadLine } from './frame/state.ts';
 // The page's other weights (the canvas draws Regular alone), the same
@@ -361,6 +363,8 @@ const hydrate = () => {
     kept_forget,
     kept_forget_all,
     kept_forget_unopened,
+    kept_heard,
+    kept_show_held,
     kept_flush,
     set_setting,
   });
@@ -377,6 +381,13 @@ const hydrate = () => {
   // What's kept on this device, read after the first frame (`kept.ts`):
   // the app reads each entry, and says what it can't (rule 2).
   appNow()?.kept_list(JSON.stringify(keptPairs()));
+  // Another tab's writes heard from then on: each key handed to the app,
+  // which merges the open file's (`crate/src/written/merge.rs`); the whole
+  // store cleared hands the list in again.
+  keptListen((heard) => {
+    if (heard.key === null) appNow()?.kept_list(JSON.stringify(heard.pairs));
+    else appNow()?.kept_heard(heard.key, heard.text);
+  });
   // A kept view's last change written as the tab is hidden or left: the
   // only write a browser keeps then is a synchronous one.
   const flush = () => appNow()?.kept_flush();

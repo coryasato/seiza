@@ -7,20 +7,26 @@
 //! closes one, moves its list, shows another view (leaving the shown
 //! one), takes what is held ("Show that version"), takes a step back
 //! (`undo`), turns the switch off or on, finds a view its file doesn't
-//! fit and forgets one, is closed and opened again, and syncs with
-//! storage (a change's write, or another tab's write heard). The clock
-//! stands still between some steps, so two changes share a time, and is
-//! set back now and then.
+//! fit and forgets one, is closed and opened again, syncs with storage
+//! (a change's write, or another tab's write heard), and writes from a
+//! stale copy: merges with storage as it was before the other tab's last
+//! write, which it hadn't heard yet, and writes over it (`localStorage`
+//! has no lock across tabs). The clock stands still between some steps,
+//! so two changes share a time, and is set back now and then.
 //!
 //! **What is held:**
 //!
 //! - every entry written is one the reader reads back as it is, All rows
 //!   first, no id twice (`tests::Storage::sync`), and a tab that isn't
 //!   keeping writes nothing;
-//! - **what is stored of a view never goes back:** each write leaves
-//!   every view at the version stored before or a later one, so a stale
-//!   copy is never written over a newer one, and a view a close took out
-//!   was closed later than its last change;
+//! - **what is stored of a view never goes back** but by a stale write:
+//!   each other write leaves every view at the version stored before or
+//!   a later one, so a copy a tab holds is never written over a newer
+//!   one, and a view a close took out was closed later than its last
+//!   change;
+//! - **nothing ever stored is lost once the tabs settle,** stale writes
+//!   and all: each view is stored at its latest version stored, or a
+//!   close later than that version was;
 //! - **no `undo` restores a state from before another tab's change to
 //!   that view:** the model keeps each view's steps beside the tab, each
 //!   marked with how many of another tab's changes the view had taken,
@@ -38,7 +44,7 @@
 
 use std::collections::BTreeMap;
 
-use super::tests::{Storage, named};
+use super::tests::{Storage, named, stale};
 use super::*;
 use crate::written::entry::tests::view;
 
@@ -160,6 +166,7 @@ impl Side {
                 }
                 Does::SwitchOff => tally.off += 1,
                 Does::SwitchOn => tally.on += 1,
+                Does::Remove => tally.removed += 1,
             }
         }
     }
@@ -182,6 +189,9 @@ struct Tally {
     ties: u64,
     taken: u64,
     tombstones: u64,
+    stale: u64,
+    healed: u64,
+    removed: u64,
 }
 
 /// Storage after a write, held to "never goes back": `latest` is each
@@ -221,6 +231,56 @@ fn never_back(
     Ok(())
 }
 
+/// Every version and close ever stored, the latest of each id, while an
+/// entry is stored: what the tabs must not lose.
+#[derive(Default)]
+struct Ever {
+    views: BTreeMap<String, Stamp>,
+    closes: BTreeMap<String, u64>,
+}
+
+impl Ever {
+    fn note(&mut self, storage: &Storage) {
+        let Some(entry) = &storage.entry else {
+            *self = Self::default();
+            return;
+        };
+        for view in &entry.views {
+            let stamp = Stamp::of(view);
+            let latest = self
+                .views
+                .entry(id_of(view).to_owned())
+                .or_insert(stamp.clone());
+            if stamp > *latest {
+                *latest = stamp;
+            }
+        }
+        for tombstone in &entry.closed {
+            let latest = self.closes.entry(tombstone.id.clone()).or_insert(0);
+            *latest = (*latest).max(tombstone.at);
+        }
+    }
+
+    /// Whether what is stored still holds each, and how many a stale
+    /// write had cost before the tabs healed it.
+    fn held(&self, entry: &Entry) -> Result<(), String> {
+        for (id, latest) in &self.views {
+            match entry.view(id) {
+                Some(view) if Stamp::of(view) >= *latest => {}
+                Some(view) => {
+                    return Err(format!(
+                        "{id} ends at {:?}, and {latest:?} was stored",
+                        Stamp::of(view)
+                    ));
+                }
+                None if self.closes.get(id).is_some_and(|at| *at > latest.at) => {}
+                None => return Err(format!("{id} is gone, never closed after {latest:?}")),
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One seed: its steps, then the tabs stopped and synced. The error says
 /// what broke; `trace` holds every step taken.
 fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), String> {
@@ -229,7 +289,13 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
     let mut now = 1_000;
     let mut sides = [Side::new("a", &storage, now), Side::new("b", &storage, now)];
     let mut latest: BTreeMap<String, Stamp> = BTreeMap::new();
+    let mut ever = Ever::default();
     let mut made = 0;
+    // Storage's writes when each tab last read it, and storage before the
+    // last write, its writes then, and which tab wrote: a stale copy.
+    let mut synced = [0usize; 2];
+    let mut before: Option<(Option<Entry>, usize, usize)> = None;
+    let mut was_stale = false;
 
     for _ in 0..STEPS {
         // The clock stands still, runs, and now and then is set back.
@@ -245,6 +311,8 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
         let any = ids[rng.below(ids.len())].clone();
         let roll = rng.below(100);
         let writes = storage.writes;
+        let previous = storage.entry.clone();
+        let read = matches!(roll, 0..=29 | 95);
         let step = match roll {
             // Syncs: a change's write, or the other tab's write heard.
             0..=29 => {
@@ -360,27 +428,73 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
             }
             92..=94 => {
                 if side.tab.keeping() {
-                    storage.off(&mut side.tab);
+                    storage.off(&mut side.tab, now);
                     "switch off".to_owned()
                 } else {
-                    side.tab.on();
+                    side.tab.on(now);
                     "switch on".to_owned()
                 }
             }
             // The tab is closed (its last write as it hides) and opened
             // again on what is stored.
-            95..=96 => {
+            95 => {
                 let does = storage.sync(&mut side.tab, now);
                 side.carry(&does, tally);
                 *side = Side::new(tab_id, &storage, now);
                 "closed and opened again".to_owned()
             }
+            // A stale write: this tab merges with storage as it was before
+            // the other tab's last write, which it read last and hasn't
+            // heard since, and writes over it.
+            96..=99 => match &before {
+                Some((old, at, by))
+                    if *by != which && synced[which] == *at && side.tab.keeping() =>
+                {
+                    let old = old.clone();
+                    let does = stale(&mut storage, old.as_ref(), &mut side.tab, now);
+                    side.carry(&does, tally);
+                    if storage.writes > writes {
+                        tally.stale += 1;
+                        was_stale = true;
+                    }
+                    "a stale write".to_owned()
+                }
+                _ => "nothing".to_owned(),
+            },
             _ => "nothing".to_owned(),
         };
-        trace.push(format!("{now} {tab_id}: {step}"));
-        if storage.writes > writes || storage.entry.is_none() {
-            never_back(&storage, &mut latest, tally)?;
+        if storage.writes > writes {
+            before = Some((previous, writes, which));
+        } else if previous.is_some() && storage.entry.is_none() {
+            // The switch turned off: the other tab may still write from a
+            // copy that has the entry.
+            before = Some((previous, writes, which));
+        } else if storage.entry.is_none() {
+            before = None;
         }
+        if read || storage.writes > writes {
+            synced[which] = storage.writes;
+        }
+        trace.push(format!("{now} {tab_id}: {step}"));
+        if was_stale {
+            // A stale write may go back: what it left is the next writes'
+            // ground, and what it cost is the tabs' to heal.
+            was_stale = false;
+            latest.clear();
+            never_back(&storage, &mut latest, tally)?;
+        } else if storage.writes > writes || storage.entry.is_none() {
+            let healing = storage.entry.as_ref().is_some_and(|entry| {
+                entry.views.iter().any(|view| {
+                    latest
+                        .get(id_of(view))
+                        .is_some_and(|before| Stamp::of(view) > *before)
+                        && ever.views.get(id_of(view)) == Some(&Stamp::of(view))
+                })
+            });
+            never_back(&storage, &mut latest, tally)?;
+            tally.healed += u64::from(healing);
+        }
+        ever.note(&storage);
         // The list is All rows first, no id twice, the shown view in it.
         for side in &sides {
             let ids = side.ids();
@@ -407,6 +521,7 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
             side.carry(&does, tally);
             differences += does.len();
             never_back(&storage, &mut latest, tally)?;
+            ever.note(&storage);
         }
         trace.push(format!("round {rounds}: {differences} differences"));
         if storage.writes == writes && differences == 0 {
@@ -443,6 +558,7 @@ fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), Stri
                 }
             }
             tally.tombstones += entry.closed.len() as u64;
+            ever.held(entry)?;
         }
     }
     Ok(())
@@ -483,6 +599,9 @@ fn random_sequences_hold_what_must_always_hold() {
             ties,
             taken,
             tombstones,
+            stale,
+            healed,
+            removed,
         } = tally;
         for (what, times) in [
             ("a view added", added),
@@ -498,6 +617,9 @@ fn random_sequences_hold_what_must_always_hold() {
             ("two changes of one time", ties),
             ("a held change taken", taken),
             ("a tombstone left at the end", tombstones),
+            ("a stale write", stale),
+            ("a stale write healed", healed),
+            ("a stale write over an off removed", removed),
         ] {
             assert!(times >= 20, "{what}: {times} times in {count} seeds");
         }

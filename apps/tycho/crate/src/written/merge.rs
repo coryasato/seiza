@@ -28,6 +28,19 @@
 //!   goes off, or on, with the file's entry.
 //! - **`undo` never goes back past another tab's change** that this tab
 //!   took: that version is the view's start here ([`Tab::undo`]).
+//! - **A stale write heals** (`localStorage` has no lock across tabs, so
+//!   a tab can merge with a copy of storage a few milliseconds old and
+//!   write over a newer entry): a tab never takes a version older than
+//!   one it has seen stored, and writes what it saw back instead; a view
+//!   it has seen stored that is gone with no tombstone is written back,
+//!   since a tab that hears every write hears a close's tombstone; and a
+//!   view brought back over a tombstone it has stored or seen ([`Tab`]'s
+//!   `gone`) is closed again.
+//! - **Only a press turns the switch on in another tab:** turning it on
+//!   stamps the entry as kept since then (its `opened`), and a tab whose
+//!   visitor turned it off takes an entry kept since before that off as a
+//!   stale write, and removes it again ([`Does::Remove`]) rather than
+//!   turning on.
 //!
 //! [`Tab`] is this tab's side of it, held by the workbench: what it has
 //! seen stored of each view, what it changed since, and what it holds for
@@ -141,6 +154,10 @@ pub enum Does {
     /// The file's entry is there and this tab wasn't keeping: the switch
     /// is the file's, so it is on here too.
     SwitchOn,
+    /// The file's entry is there, kept since before this tab's visitor
+    /// turned the switch off: a stale write, removed again (the other tab
+    /// then hears the off).
+    Remove,
 }
 
 /// What a merge answers.
@@ -220,6 +237,12 @@ pub struct Tab {
     /// Stored views this tab knows and doesn't have open: its file didn't
     /// fit them, or its list was full.
     unopened: Vec<(String, Stamp)>,
+    /// The tombstones this tab has stored or seen stored, within their
+    /// bound: a stale write that brings one's view back is closed again.
+    gone: Vec<Tombstone>,
+    /// When this tab's visitor turned the switch off: an entry kept since
+    /// before it is a stale write, removed again.
+    off_at: Option<u64>,
 }
 
 impl Tab {
@@ -251,6 +274,8 @@ impl Tab {
             moved: false,
             closed: Vec::new(),
             unopened: Vec::new(),
+            gone: Vec::new(),
+            off_at: None,
         }
     }
 
@@ -279,6 +304,8 @@ impl Tab {
             moved: false,
             closed: Vec::new(),
             unopened: Vec::new(),
+            gone: entry.closed.clone(),
+            off_at: None,
         }
     }
 
@@ -315,10 +342,20 @@ impl Tab {
         self.views.iter_mut().find(|mine| mine.id() == id)
     }
 
-    /// The switch turned on here: every open view is this tab's to write.
-    pub fn on(&mut self) {
+    /// The switch turned on here at `now`: every open view is this tab's
+    /// to write, and the entry is kept since now, which another tab whose
+    /// visitor turned it off earlier takes as a press, not a stale write.
+    pub fn on(&mut self, now: u64) {
         self.keeping = true;
         self.stored = false;
+        self.opened = self.opened.max(now.min(AT_MOST));
+    }
+
+    /// The switch turned off here by the visitor at `now` ([`Tab::off`]):
+    /// an entry kept since before it, heard later, is a stale write.
+    pub fn turned_off(&mut self, now: u64) {
+        self.off();
+        self.off_at = Some(now);
     }
 
     /// The switch turned off, here or in another tab: nothing is this
@@ -329,6 +366,7 @@ impl Tab {
         self.moved = false;
         self.closed.clear();
         self.unopened.clear();
+        self.gone.clear();
         // A view another tab closed and this one still showed is closed
         // nowhere now: it is a view of this tab's like the others.
         for mine in &mut self.views {
@@ -522,6 +560,7 @@ impl Tab {
                 }
                 Does::Close(id) => self.views.retain(|mine| mine.id() != id),
                 Does::SwitchOff => self.off(),
+                Does::Remove => {}
                 Does::SwitchOn => {
                     self.keeping = true;
                 }
@@ -529,6 +568,7 @@ impl Tab {
         }
         if let Some(stored) = stored {
             self.stored = true;
+            self.remember(&stored.closed);
             self.see(stored);
             // A view this tab knew and hadn't open, closed since in
             // another: nothing to know of it any more.
@@ -578,7 +618,26 @@ impl Tab {
         self.moved = false;
         self.closed.clear();
         self.opened = entry.opened;
+        self.remember(&entry.closed);
         self.see(entry);
+    }
+
+    /// `closed`, stored, remembered: the latest of each id, bound as an
+    /// entry's are.
+    fn remember(&mut self, closed: &[Tombstone]) {
+        for tombstone in closed {
+            match self.gone.iter_mut().find(|gone| gone.id == tombstone.id) {
+                Some(gone) => gone.at = gone.at.max(tombstone.at),
+                None => self.gone.push(tombstone.clone()),
+            }
+        }
+        let now = self
+            .gone
+            .iter()
+            .map(|gone| gone.at)
+            .max()
+            .unwrap_or_default();
+        bound(&mut self.gone, now);
     }
 }
 
@@ -593,6 +652,12 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
     let stored = match stored {
         Some(stored) => {
             if !tab.keeping {
+                if tab.off_at.is_some_and(|off| stored.opened <= off) {
+                    return Merged {
+                        entry: None,
+                        does: vec![Does::Remove],
+                    };
+                }
                 does.push(Does::SwitchOn);
             }
             stored
@@ -646,6 +711,29 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
                     mine = true;
                     continue;
                 }
+                // Storage went back past what this tab saw stored of it (a
+                // stale write): what it saw is written back.
+                match &view.seen {
+                    Seen::Version(seen) if stamp < *seen => {
+                        views.push(match &view.held {
+                            Some(Held::Changed(held)) if Stamp::of(held) == *seen => {
+                                (**held).clone()
+                            }
+                            _ => view.written.clone(),
+                        });
+                        mine = true;
+                        continue;
+                    }
+                    Seen::Closed(at) if *at > stamp.at => {
+                        closed.push(Tombstone {
+                            id: id.to_owned(),
+                            at: *at,
+                        });
+                        mine = true;
+                        continue;
+                    }
+                    _ => {}
+                }
                 views.push(theirs.clone());
                 if stamp != ours && view.seen != Seen::Version(stamp) {
                     does.push(if shown {
@@ -659,8 +747,21 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
                 }
             }
             (None, Some(at)) => {
-                // Changed here at or after the close: the view stays.
-                if view.own() && view.written.at.unwrap_or_default() >= at {
+                // A close no later than the version this tab saw stored
+                // beat an older copy (a stale write): the view stays.
+                let beaten = match &view.seen {
+                    Seen::Version(seen) if seen.at >= at => Some(match &view.held {
+                        Some(Held::Changed(held)) if Stamp::of(held) == *seen => (**held).clone(),
+                        _ => view.written.clone(),
+                    }),
+                    _ => None,
+                };
+                if let Some(seen) = beaten.filter(|_| !view.own()) {
+                    views.push(seen);
+                    closed.retain(|tombstone| tombstone.id != id);
+                    mine = true;
+                } else if view.own() && view.written.at.unwrap_or_default() >= at {
+                    // Changed here at or after the close: the view stays.
                     views.push(view.written.clone());
                     closed.retain(|tombstone| tombstone.id != id);
                     mine = true;
@@ -668,14 +769,13 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
                     was_closed(&mut does, at);
                 }
             }
-            // Storage has nothing of it: new here, or changed here since;
-            // else closed in another tab, its tombstone past its bound.
+            // Storage has nothing of it: new here, or changed here since,
+            // or seen stored here and dropped by a stale write, which a
+            // close never is (a tab hears its tombstone): written back.
             (None, None) => {
-                if first || view.own() {
+                if first || view.own() || matches!(view.seen, Seen::Version(_)) {
                     views.push(view.written.clone());
                     mine = true;
-                } else if !matches!(view.seen, Seen::Closed(_)) {
-                    was_closed(&mut does, 0);
                 }
             }
         }
@@ -688,8 +788,12 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
             continue;
         }
         let stamp = Stamp::of(theirs);
-        // Closed here, later than its last change: it goes.
+        // Closed here, later than its last change, or brought back over a
+        // tombstone this tab has stored or seen (a stale write): it goes.
         if let Some(at) = tombstone(&tab.closed, id)
+            .into_iter()
+            .chain(tombstone(&tab.gone, id))
+            .max()
             && at > stamp.at
         {
             closed.push(Tombstone {
@@ -700,8 +804,29 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
             continue;
         }
         views.push(theirs.clone());
-        if !tab.unopened.contains(&(id.to_owned(), stamp)) {
+        // One this tab knows and hasn't open, at that version or a later
+        // one, isn't offered again.
+        if !tab
+            .unopened
+            .iter()
+            .any(|(known, at)| known == id && *at >= stamp)
+        {
             does.push(Does::Add(Box::new(theirs.clone())));
+        }
+    }
+
+    // A close made here of a view storage no longer has (a stale write
+    // dropped it): its tombstone is stored all the same, so a tab that
+    // saw the view stored closes it, never writes it back.
+    for tombstone in &tab.closed {
+        if stored.view(&tombstone.id).is_none()
+            && !closed
+                .iter()
+                .any(|stored| stored.id == tombstone.id && stored.at >= tombstone.at)
+        {
+            closed.retain(|stored| stored.id != tombstone.id);
+            closed.push(tombstone.clone());
+            mine = true;
         }
     }
 

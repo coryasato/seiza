@@ -1463,6 +1463,8 @@ impl Workbench {
         if let Some(state) = state {
             self.log.spread(view, &state);
         }
+        // Another tab's version of it, waiting for its values: taken now.
+        self.kept_retry_soon(cx);
         let estimate = crate::peak::Build::Group {
             rows,
             columns: grouping.columns_read(),

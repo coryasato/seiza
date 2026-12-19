@@ -73,3 +73,27 @@ export function keptPairs(): [string, string][] {
   }
   return pairs;
 }
+
+/** What another tab's write hands the app: the key and its text now, null
+ *  where it was removed; or, for the whole store cleared, null and every
+ *  pair (`localStorage.clear()`, from the browser's tools or an extension,
+ *  names no key). */
+export type Heard = { key: string; text: string | null } | { key: null; pairs: [string, string][] };
+
+/** Another tab's writes under Tycho's prefix, heard (the `storage` event,
+ *  which the browser fires in every other tab of the origin, never the
+ *  one that wrote): each handed to `hear`. Added after the first frame;
+ *  the returned function takes it away. */
+export function keptListen(hear: (heard: Heard) => void): () => void {
+  const listener = (event: StorageEvent) => {
+    if (event.storageArea !== store()) return;
+    if (event.key === null) {
+      hear({ key: null, pairs: keptPairs() });
+      return;
+    }
+    if (!event.key.startsWith(PREFIX)) return;
+    hear({ key: event.key, text: event.newValue });
+  };
+  globalThis.addEventListener('storage', listener);
+  return () => globalThis.removeEventListener('storage', listener);
+}

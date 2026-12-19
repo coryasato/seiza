@@ -36,6 +36,9 @@ pub const KEPT: &str = "Kept on this device";
 pub const LIMIT: &str = "Your browser may clear this by itself: a private window does when it \
      closes, and Safari after seven days in which you didn't click or type here.";
 
+/// What a switch turned off in another tab leaves here.
+const SESSION: &str = "The views open here stay until this tab closes.";
+
 /// The first screen's list's head (Start 5).
 pub const LIST_HEAD: &str = "Views kept on this device. Drop the file again to get them back.";
 
@@ -83,6 +86,12 @@ pub enum Failed {
     /// A newer Tycho kept this file's views: its entry is left as it is,
     /// and the switch held.
     Newer,
+    /// Another tab turned the switch off: the views open here last the
+    /// session.
+    OffThere,
+    /// Another tab kept an eleventh file, and this one, opened longest
+    /// ago, was forgotten to make room: `name` its name.
+    Room { name: String },
 }
 
 impl Failed {
@@ -127,6 +136,10 @@ impl Failed {
             Self::Newer => {
                 "A newer Tycho kept this file's views. Reload this page to keep them here.".into()
             }
+            Self::OffThere => {
+                format!("Turned off in another tab. {SESSION}")
+            }
+            Self::Room { name } => format!("{} {SESSION}", entry::forgotten_said(name)),
         }
     }
 
@@ -393,6 +406,103 @@ pub fn unfit(views: &[(String, Misfit)]) -> Option<(String, &'static str)> {
             ),
             FORGET_THEM,
         )),
+    }
+}
+
+/// The notice's button over the view shown, another tab's change held.
+pub const SHOW_THAT_VERSION: &str = "Show that version";
+
+/// The notice over the view shown, `name`, another tab's change held:
+/// `changed`, a new version of it, with [`SHOW_THAT_VERSION`]; else, a
+/// close, with nothing to press.
+pub fn held(name: &str, changed: bool) -> String {
+    if changed {
+        format!(
+            "{} was changed in another tab. Leave it and it takes that version.",
+            said(name)
+        )
+    } else {
+        format!(
+            "{} was closed in another tab. It stays here until you leave it.",
+            said(name)
+        )
+    }
+}
+
+/// What is said where the view shown, `name`, couldn't take another tab's
+/// version of it: `why`, where there's something to say.
+pub fn version_refused(name: &str, why: &str) -> String {
+    let head = format!(
+        "{} was changed in another tab, and that version can't open here.",
+        said(name)
+    );
+    if why.is_empty() {
+        head
+    } else {
+        format!("{head} {why}")
+    }
+}
+
+/// What another tab did to this file's views, as one line of this tab's
+/// log: views it changed, made, and closed, by name, each once. A burst
+/// is one line: what comes while the line is the log's last joins it
+/// ([`There::join`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct There {
+    pub changed: Vec<String>,
+    pub made: Vec<String>,
+    pub closed: Vec<String>,
+}
+
+impl There {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.made.is_empty() && self.closed.is_empty()
+    }
+
+    /// `other` added, each name once in its list.
+    pub fn join(&mut self, other: There) {
+        let add = |to: &mut Vec<String>, from: Vec<String>| {
+            for name in from {
+                if !to.contains(&name) {
+                    to.push(name);
+                }
+            }
+        };
+        add(&mut self.changed, other.changed);
+        add(&mut self.made, other.made);
+        add(&mut self.closed, other.closed);
+    }
+
+    /// The line: "Changed in another tab: heavy", and what else it did
+    /// after a semicolon ("…; made there: recent; closed there: old").
+    pub fn line(&self) -> String {
+        let names = |names: &[String]| {
+            names
+                .iter()
+                .map(|name| said(name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let parts: Vec<(&str, &[String])> = [
+            ("Changed", self.changed.as_slice()),
+            ("Made", self.made.as_slice()),
+            ("Closed", self.closed.as_slice()),
+        ]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .collect();
+        parts
+            .iter()
+            .enumerate()
+            .map(|(at, (verb, list))| {
+                if at == 0 {
+                    format!("{verb} in another tab: {}", names(list))
+                } else {
+                    format!("{} there: {}", verb.to_lowercase(), names(list))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 }
 

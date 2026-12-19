@@ -18,7 +18,7 @@
  */
 
 import { useState } from 'react';
-import { cancelOpen, exportCalls, fetchAnswer, forgetUnopened, openEngine, tryNow } from './core.ts';
+import { cancelOpen, exportCalls, fetchAnswer, forgetUnopened, openEngine, showHeld, tryNow } from './core.ts';
 import { usePressable } from './hold.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState } from './state.ts';
@@ -77,7 +77,9 @@ export function Notice({ state }: { state: FrameState }) {
                     ? tryNow
                     : notice.forget
                       ? forgetUnopened
-                      : notice.button === STOP_IT
+                      : notice.held
+                        ? showHeld
+                        : notice.button === STOP_IT
                     ? () => exportCalls.stopAnswer(true)
                     : openEngine
             }

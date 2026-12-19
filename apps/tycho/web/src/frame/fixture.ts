@@ -127,7 +127,8 @@ export const frame = {
     "tryNow": true,
     "trying": true,
     "probe": true,
-    "forget": true
+    "forget": true,
+    "held": true
   },
   "panel": true,
   "log": {
@@ -869,7 +870,7 @@ export const variants = {
   dates: ["day first","month first","year first"] satisfies NonNullable<ReadSettings['dates']>[],
   numbers: ["decimal point","decimal comma"] satisfies NonNullable<ReadSettings['numbers']>[],
   theme: ["light","dark"] satisfies NonNullable<SettingsView['theme']>[],
-  origin: ["drop","pick","sample","typed","pasted","click","tycho","link","device"] satisfies Origin[],
+  origin: ["drop","pick","sample","typed","pasted","click","tycho","link","device","tab"] satisfies Origin[],
   taskKind: ["group","allRows","duplicates","sort","filter","totals","export"] satisfies TaskFacts['kind'][],
   viewKind: ["rows","group"] satisfies ViewFacts['kind'][],
   part: ["none","verb","column","row","operator","value","direction","clear","text","count","period","summary"] satisfies Completion['part'][],

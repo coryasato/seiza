@@ -621,6 +621,8 @@ impl Notice {
                 Some(crate::remote::TRY_NOW.into())
             } else if let About::Kept(button) = self.about {
                 Some(button.into())
+            } else if self.about == About::Held(true) {
+                Some(crate::written::keep::SHOW_THAT_VERSION.into())
             } else {
                 full.then(|| "What it holds".into())
             },
@@ -630,6 +632,7 @@ impl Notice {
             trying: false,
             probe: self.about == About::Probe,
             forget: matches!(self.about, About::Kept(_)),
+            held: self.about == About::Held(true),
         }
     }
 
@@ -725,6 +728,10 @@ enum About {
     /// `Workbench::kept_forget_unopened`): cleared by it, or the next
     /// notice.
     Kept(&'static str),
+    /// The view shown changed (true, with "Show that version",
+    /// `Workbench::kept_show_held`) or closed in another tab: cleared as
+    /// the change is taken, dropped by an edit here, or the view left.
+    Held(bool),
 }
 
 /// The group editor's read of a spread's values, out (`Workbench::spread_values`).

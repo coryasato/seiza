@@ -1092,6 +1092,9 @@ pub struct NoticeView {
     /// Kept views this file doesn't fit: its button ("Forget it") is
     /// `App.kept_forget_unopened()`.
     pub forget: bool,
+    /// The view shown was changed in another tab: its button ("Show that
+    /// version") is `App.kept_show_held()`.
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -2418,6 +2421,25 @@ mod web {
     pub fn kept_forget_unopened() {
         send(on_workbench(move |workbench, _, cx| {
             workbench.kept_forget_unopened(cx)
+        }));
+    }
+
+    /// Another tab wrote under Tycho's prefix (the page's `storage` event,
+    /// `web/src/frame/kept.ts`): `text` stored under `key` now, or none
+    /// where it was removed. The crate reads it as it reads any kept text.
+    #[wasm_bindgen]
+    pub fn kept_heard(key: String, text: Option<String>) {
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.kept_heard(key, text, window, cx)
+        }));
+    }
+
+    /// The notice's "Show that version": the view shown takes the change
+    /// another tab made to it.
+    #[wasm_bindgen]
+    pub fn kept_show_held() {
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.kept_show_held(window, cx)
         }));
     }
 

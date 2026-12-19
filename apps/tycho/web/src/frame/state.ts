@@ -165,7 +165,7 @@ export interface ReadSaid {
 }
 
 /** Where a log entry came from (`crate/src/log.rs`, `Origin`). */
-export type Origin = 'drop' | 'pick' | 'sample' | 'typed' | 'pasted' | 'click' | 'tycho' | 'link' | 'device';
+export type Origin = 'drop' | 'pick' | 'sample' | 'typed' | 'pasted' | 'click' | 'tycho' | 'link' | 'device' | 'tab';
 
 /** A log entry (`crate/src/log.rs`, `EntryView`). */
 export interface LogEntry {
@@ -628,6 +628,9 @@ export interface FrameState {
     /** Kept views this file doesn't fit: its button ("Forget it") is
      *  `App.kept_forget_unopened()`. */
     forget: boolean;
+    /** The view shown was changed in another tab: its button ("Show that
+     *  version") is `App.kept_show_held()`. */
+    held: boolean;
   } | null;
   /** The perf panel is open (on the canvas, under the first screen). */
   panel: boolean;

@@ -528,6 +528,39 @@ impl List {
             + self.newer.iter().map(|left| left.bytes).sum::<usize>()
     }
 
+    /// Another tab's write heard: `text` stored under `key` now, or
+    /// removed (none). The key is read as [`list`] reads one; text this
+    /// build can't read is left out of the list and never removed here,
+    /// since the tab that wrote it may read it.
+    pub fn heard(&mut self, key: &str, text: Option<&str>) {
+        self.files.retain(|file| file.key != key);
+        self.newer.retain(|left| left.key != key);
+        if key == SETTINGS_KEY {
+            self.settings = None;
+        }
+        let Some(text) = text else {
+            return;
+        };
+        let read = list([(key, text)]);
+        self.files.extend(read.files);
+        self.newer.extend(read.newer);
+        if read.settings.is_some() {
+            self.settings = read.settings;
+        }
+        self.files
+            .sort_by(|a, b| b.entry.opened.cmp(&a.entry.opened).then(a.key.cmp(&b.key)));
+        self.newer.sort_by(|a, b| a.key.cmp(&b.key));
+    }
+
+    /// Whether the removal of the file under `key`, heard from another
+    /// tab, was a forget to make room: the list held more files than
+    /// [`FILES_MOST`] with it, which only another file's first write
+    /// makes, since a tab writes a new file's entry before it removes the
+    /// one it forgets.
+    pub fn forgot_for_room(&self, key: &str) -> bool {
+        self.file(key).is_some() && self.files.len() > FILES_MOST
+    }
+
     /// The files to forget so the file under `key` can be kept: none if
     /// it is kept already or there is room, else the ones opened longest
     /// ago, until [`FILES_MOST`] hold with it.

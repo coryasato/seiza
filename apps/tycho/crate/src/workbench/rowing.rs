@@ -905,6 +905,13 @@ impl Workbench {
                 );
                 self.say("undone", text, Vec::new(), false, cx);
             }
+            Some(Undo::There) => self.say(
+                "nothing",
+                crate::written::merge::UNDO_THERE.into(),
+                Vec::new(),
+                false,
+                cx,
+            ),
             None => self.say("nothing", "Nothing to undo.".into(), Vec::new(), false, cx),
         }
     }

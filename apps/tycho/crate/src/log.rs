@@ -61,6 +61,9 @@ pub enum Origin {
     /// Views kept on this device, brought back as their file opened: no
     /// step, and nothing the visitor did then.
     Device,
+    /// Another tab of this file's kept views: a change made there and
+    /// taken here, no step (`crate::written::merge`).
+    Tab,
 }
 
 impl Origin {
@@ -77,6 +80,7 @@ impl Origin {
             "tycho" => Self::Tycho,
             "link" => Self::Link,
             "device" => Self::Device,
+            "tab" => Self::Tab,
             _ => return None,
         })
     }
@@ -255,6 +259,9 @@ pub enum Undo {
         to: ViewId,
         words: String,
     },
+    /// The shown view's start here is another tab's version of it: undo
+    /// it there (`crate::written::merge::UNDO_THERE`).
+    There,
 }
 
 /// An entry as the page draws it (`web/src/frame/state.ts`, `LogEntry`).
@@ -641,18 +648,25 @@ impl Log {
 
     /// View `id`'s start, brought back from the device with `view`, its
     /// state (`docs/DECISIONS.md`, "Scope", 2026-12-19, "Views brought
-    /// back…"): current there, never drawn, with nothing before it, so
-    /// `undo` at it does nothing and says so, and never closes the view.
-    /// The view shown stays the shown one. Its id, which the view's rows
-    /// are opened on.
-    pub fn start(&mut self, id: ViewId, view: ViewState) -> u32 {
+    /// back…"), or another tab's version of it taken here (`origin`
+    /// [`Origin::Tab`]): current there, never drawn, with nothing before
+    /// it, so `undo` at it does nothing and says so ([`Undo::There`] for
+    /// another tab's), and never closes the view. Entries of the view
+    /// before it keep their ways back. The view shown stays the shown
+    /// one. Its id, which the view's rows are opened on.
+    pub fn start(&mut self, id: ViewId, view: ViewState, origin: Origin) -> u32 {
         let index = self.entries.len();
+        // Never drawn: its words are what `undo` back to it says.
+        let words = match origin {
+            Origin::Tab => "the version from another tab",
+            _ => "the view as kept on this device",
+        };
         self.entries.push(Entry {
             id: self.next_id,
             command: None,
-            words: String::new(),
+            words: words.to_owned(),
             reply: Reply::Counting,
-            origin: Origin::Device,
+            origin,
             at: now(),
             view: Some(view),
             from: None,
@@ -680,6 +694,26 @@ impl Log {
     ) -> u32 {
         self.push(command, words, reply, origin, at, None);
         self.next_id - 1
+    }
+
+    /// Entry `id`, a note, said again as `words` at `at`, where it is still
+    /// the log's last drawn entry (a view's start, never drawn, passed
+    /// over): whether it was (a burst's line joined), else nothing changes.
+    pub fn renote(&mut self, id: u32, words: String, at: f64) -> bool {
+        let last = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.kind != Kind::Start);
+        match last {
+            Some(entry) if entry.id == id && entry.view.is_none() => {
+                entry.words = words;
+                entry.at = at;
+                self.changed();
+                true
+            }
+            _ => false,
+        }
     }
 
     fn push(
@@ -877,7 +911,7 @@ impl Log {
     pub fn undo_target(&self) -> Option<Target> {
         match self.undo()? {
             Undo::To(target) | Undo::Read { target, .. } => Some(*target),
-            Undo::Close { .. } => None,
+            Undo::Close { .. } | Undo::There => None,
         }
     }
 
@@ -903,6 +937,9 @@ impl Log {
                 to,
                 words: current.words.clone(),
             }),
+            (None, None) if current.kind == Kind::Start && current.origin == Origin::Tab => {
+                Some(Undo::There)
+            }
             (None, None) => None,
         }
     }
@@ -2418,8 +2455,8 @@ mod tests {
         .unwrap();
         // All rows brought back filtered, and a view of its own: each a
         // start, never drawn, the shown view still All rows.
-        let all = log.start(ALL_ROWS, kept.view());
-        let other = log.start(3, kept.view());
+        let all = log.start(ALL_ROWS, kept.view(), Origin::Device);
+        let other = log.start(3, kept.view(), Origin::Device);
         log.note(
             None,
             "2 views brought back from this device".into(),
@@ -2449,7 +2486,87 @@ mod tests {
             panic!("undo goes back to the start");
         };
         assert_eq!(target.view, kept.view());
+        assert_eq!(target.words, "the view as kept on this device");
         assert_eq!(target.view_id, 3);
+    }
+
+    #[test]
+    fn another_tabs_version_is_a_start_undo_stops_at_and_its_line_joins_a_burst() {
+        use crate::filter::{Filter, Op, Value, Values};
+
+        let mut log = Log::default();
+        let open = file();
+        log.open("quakes.csv", &open, Origin::Drop, 0.0);
+        // A step of this tab's in All rows, then another tab's version.
+        let mut mine = open.clone();
+        mine.add_filter(Filter {
+            period: None,
+            column: "mag".into(),
+            op: Op::Gt,
+            value: Values::One(Value::Number(5.into())),
+        })
+        .unwrap();
+        log.step(
+            Some("filter mag > 5".into()),
+            "Filtered".into(),
+            Reply::of(&mine),
+            Origin::Typed,
+            1.0,
+            mine.view(),
+        );
+        let step = log.current_id().unwrap();
+        let start = log.start(ALL_ROWS, open.view(), Origin::Tab);
+        let line = log.note(
+            None,
+            "Changed in another tab: \"All rows\"".into(),
+            Reply::Answer(String::new()),
+            Origin::Tab,
+            2.0,
+        );
+        assert_eq!(log.current_id(), Some(start));
+        // `undo` stops there and says so; the step before keeps its way
+        // back, which is this tab's own change.
+        assert_eq!(log.undo(), Some(Undo::There));
+        assert_eq!(
+            log.back_target(step).map(|target| target.view),
+            Some(mine.view())
+        );
+        // The start is never drawn; the line is, and a burst joins it.
+        let drawn: Vec<u32> = log.view().entries.iter().map(|entry| entry.id).collect();
+        assert!(!drawn.contains(&start) && drawn.contains(&line));
+        assert!(log.renote(line, "Changed in another tab: two".into(), 3.0));
+        assert_eq!(
+            log.entries().last().unwrap().words,
+            "Changed in another tab: two"
+        );
+        // Another view's start, never drawn, doesn't end the burst.
+        log.start(3, open.view(), Origin::Tab);
+        assert!(log.renote(line, "Changed in another tab: two, three".into(), 3.5));
+        // Anything after the line ends the burst.
+        log.note(
+            None,
+            "asked".into(),
+            Reply::Answer(String::new()),
+            Origin::Typed,
+            4.0,
+        );
+        assert!(!log.renote(line, "Changed in another tab: three".into(), 5.0));
+        // A step after the start goes back to it, then stops again.
+        log.step(
+            Some("filter mag > 5".into()),
+            "Filtered".into(),
+            Reply::of(&mine),
+            Origin::Typed,
+            6.0,
+            mine.view(),
+        );
+        let Some(Undo::To(target)) = log.undo() else {
+            panic!("undo goes back to another tab's version");
+        };
+        assert_eq!(target.view, open.view());
+        assert_eq!(target.words, "the version from another tab");
+        log.go(&target);
+        assert_eq!(log.undo(), Some(Undo::There));
     }
 
     #[test]

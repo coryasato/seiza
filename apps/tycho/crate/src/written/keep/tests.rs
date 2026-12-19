@@ -261,3 +261,65 @@ fn a_setting_is_taken_only_by_its_words() {
         r#"{"theme":null,"density":"comfortable","left":true,"right":true}"#
     );
 }
+
+#[test]
+fn what_another_tab_did_is_said_in_one_line_a_burst() {
+    let mut there = There {
+        changed: vec!["heavy".into()],
+        ..There::default()
+    };
+    assert_eq!(there.line(), r#"Changed in another tab: "heavy""#);
+    // A burst joins the line, each name once.
+    there.join(There {
+        changed: vec!["heavy".into(), "recent".into()],
+        made: vec!["by year".into()],
+        closed: vec!["old".into()],
+    });
+    assert_eq!(
+        there.line(),
+        r#"Changed in another tab: "heavy", "recent"; made there: "by year"; closed there: "old""#
+    );
+    assert_eq!(
+        There {
+            closed: vec!["old".into()],
+            ..There::default()
+        }
+        .line(),
+        r#"Closed in another tab: "old""#
+    );
+    assert!(There::default().is_empty());
+    // The view shown, held.
+    assert_eq!(
+        held("heavy", true),
+        r#""heavy" was changed in another tab. Leave it and it takes that version."#
+    );
+    assert_eq!(
+        held("heavy", false),
+        r#""heavy" was closed in another tab. It stays here until you leave it."#
+    );
+    // Another tab's version the view shown can't take.
+    assert_eq!(
+        version_refused(
+            "heavy",
+            "This file doesn't have the column \"mass\", which the view filters by."
+        ),
+        r#""heavy" was changed in another tab, and that version can't open here. This file doesn't have the column "mass", which the view filters by."#
+    );
+    assert_eq!(
+        version_refused("heavy", ""),
+        r#""heavy" was changed in another tab, and that version can't open here."#
+    );
+    // The switch off there, and the file forgotten for another's room.
+    assert_eq!(
+        Failed::OffThere.line(false),
+        "Turned off in another tab. The views open here stay until this tab closes."
+    );
+    assert_eq!(
+        Failed::Room {
+            name: "gcat.parquet".into()
+        }
+        .line(false),
+        "gcat.parquet's views were forgotten to make room. The views open here stay until \
+         this tab closes."
+    );
+}
