@@ -31,7 +31,7 @@ The scripts that measure and check both contenders and the page, and their gotch
 ## Files
 
 ```
-  perf/             # harness.ts, page.ts (the page), contender.ts + metric-*.ts (the per-use metrics on either contender; tail-metric.ts and throttle-control.ts, what some of them share), ab.ts (an interleaved A/B of a metric against a kept build), readout-cost.ts (what the page's readouts cost the contender), cold.ts, placeholder.ts, reach.ts, sizes.ts, gpui-parts.ts, cell-fixture.ts, wide.ts (and wide-tools.ts, its resize, selection, copy, and copy line), market.ts, tail.ts, wall.ts (wide.ts at the wide level, market.ts at the market level, tail.ts at the tail level, wall.ts at the wall level; wall-grid.ts, the wall's tables as published and what the same grid and colors are, which wall.ts and tanstack-parity.ts share), tanstack-view.ts, tanstack-contract.ts, tanstack-parity.ts, tanstack-sizes.ts (the TanStack contender), admin.ts (the admin table's capabilities, both), engine-files.ts (both), data-read.ts, burst.ts (requests per 10 s, for the rate limit), session-memory.ts (the tab's memory over a scripted session on the page), budgets.json, baseline.json, results/
+  perf/             # harness.ts, page.ts (the page), contender.ts + metric-*.ts (the per-use metrics on either contender; tail-metric.ts and throttle-control.ts, what some of them share), ab.ts (an interleaved A/B of a metric against a kept build), readout-cost.ts (what the page's readouts cost the contender), cold.ts, placeholder.ts, reach.ts, sizes.ts, gpui-parts.ts, cell-fixture.ts, wide.ts (and wide-tools.ts, its resize, selection, copy, and copy line), market.ts, tail.ts, wall.ts (wide.ts at the wide level, market.ts at the market level, tail.ts at the tail level, wall.ts at the wall level; wall-grid.ts, the wall's tables as published and what the same grid and colors are, which wall.ts and tanstack-parity.ts share), tanstack-view.ts, tanstack-contract.ts, tanstack-parity.ts, tanstack-sizes.ts (the TanStack contender), admin.ts (the admin table's capabilities, both), engine-files.ts (both), bytes.ts (the byte check, both: every build's files against bytes.json), data-read.ts, burst.ts (requests per 10 s, for the rate limit), session-memory.ts (the tab's memory over a scripted session on the page), budgets.json, baseline.json, bytes.json, results/
 ```
 
 ## Commands
@@ -45,6 +45,7 @@ just observatory placeholder [flags]   # the GPUI contender's placeholder shell 
 just observatory sizes [flags]         # the GPUI wasm with and without the panel, the panel-leak and home-path checks (--check)
 just observatory gpui-parts [--label]  # the GPUI page by part, brotli
 just observatory engine-files [flags]  # both builds' duckdb/ byte-identical and loaded from /observatory/duckdb/ (--controls)
+just observatory bytes [flags]         # every contender build, then each file against bytes.json: unchanged, or each that differs named (--record, --measured)
 just observatory reach [flags]         # End reaches the last row, and the contract
 just observatory tanstack-view [flags]     # the TanStack view in three browsers (--gpui)
 just observatory tanstack-parity [flags]   # the TanStack contender's parity with the tall table, item by item, at each level

@@ -1958,3 +1958,11 @@ Results: no results note (Tycho records no measurements); the evidence is in E1 
 - **The host's test plugins give `order` to every load after the listed modes,** so a case that retries names its mode twice (`?plugins=schedule,schedule`); the first run of the new case failed its retry line for that alone.
 
 Results: no results note (Tycho records no measurements); the evidence is in F1 and F2's lines in `PLAN.md`, and the engine's chunk on both contenders in the observatory's [drift note](../../observatory/perf/results/2026-12-17-engine-watch.md).
+
+## M36, part G: the byte check and its proof (2026-12-18)
+
+- **One changed chunk named nearly every file of a build.** Vite names each chunk by its content's hash, and every file that imports or lists the engine's chunk (each entry, `index.html`, the manifest, a TanStack level's other chunks) changes with its name: a one-byte edit to the core's JS named 3 to 9 files a build, and the real change was one line among them. So the list keeps a second hash of each text file with the build's hashed names taken out, and the check lists a file that differs only in another's name apart; the same edit then named the engine's chunk alone on all ten builds.
+- **A change to Rust a contender links left its wasm the same size.** The Arrow reader's message one character longer changed all five GPUI wasms' bytes and none of their sizes (the byte landed in the data segment's padding). A size comparison would have called it nothing; only the hash named it, so the check never reads sizes for whether a file changed.
+- **The proof took minutes, not the check's 20 minutes and more.** All ten contender builds ran in about 3.5 minutes, and a round where nothing of a contender's changed rebuilt nothing in Cargo: the byte check costs a build, where the observatory's check costs its whole suite.
+
+Results: no results note (Tycho records no measurements); the evidence is in G1 to G3's lines in `PLAN.md`, and the list's line in the observatory's [drift note](../../observatory/perf/results/2026-12-17-engine-watch.md).

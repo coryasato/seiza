@@ -61,6 +61,18 @@ gpui-kit 1.0.0 is in, and so are the rest of the bumps (Playwright's Chromium an
 
 ---
 
+## The engine split's catch-up
+
+Tycho's M36 split the DuckDB engine into a core and Tycho's plugins (root `docs/DECISIONS.md`, "Repo structure", 2026-12-18), and each part that changed the contenders' bytes added a line to the drift note, [`perf/results/2026-12-17-engine-watch.md`](perf/results/2026-12-17-engine-watch.md), in place of this check. The byte check's list, `perf/bytes.json`, holds every contender build after the split, **not yet measured** (`"measured": false`). Run with the upgrade's runs above, in the same session: both move the same numbers, and the protocol measures once.
+
+- [ ] **`just observatory bytes` first:** unchanged against the list, or each file it names explained by a line of the drift note. A file it names that no line explains is found before anything is measured.
+- [ ] **`just observatory check`** against the drift note's list: each line's "named for the re-measure" (the engine's chunk on both sides, both first-paint sets, the GPUI contender's wasm, every query's path) read in the check's numbers and the scenarios' runs. **Each contender's open sends three fewer requests** (the core asks a URL's host nothing): every scenario that times an open, or counts its requests or bytes, is measured again, and `perf/burst.ts`'s count read again.
+- [ ] **The first measured list:** `just observatory bytes --record --measured` on the builds the check and the runs measured, committed with their results.
+- [ ] **`worker-check` reads the ranged `HEAD`'s `Content-Length`:** DuckDB's ranged `HEAD` at its first open is now the one place a contender learns a file's size, so the check expects it to equal the file's size, beside the `Content-Range` it reads today (`worker/scripts/check.ts`).
+- [ ] The drift note closed: a last line pointing to the results, and the rule it carries ended.
+
+---
+
 ## Next milestones
 
 None planned: the six scenarios the research laid out are built, measured, and live. A new milestone starts from a long-term goal or an open question below.

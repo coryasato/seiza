@@ -206,10 +206,23 @@ sizes *args:
 gpui-parts *args:
     node {{app_dir}}/perf/gpui-parts.ts {{args}}
 
-# Every contender build: each level each side builds
-# (contenders/scenarios.ts's `BUILT`: `gpui-build <level>`, `tanstack-build
-# <level>`), then the page's `build`.
-builds:
+# Every contender build, then the page's `build`.
+builds: contender-builds
+    {{just_executable()}} --justfile {{root}}/justfile observatory build
+
+# The byte check: every contender build (`contender-builds`), then every
+# file of each, at each level, against perf/bytes.json by SHA-256:
+# "unchanged", or each file that differs named (a hashed name compared
+# without its hash), and the pins first if they moved. Fails if anything
+# differs. --record writes the list (--measured: the observatory's check
+# and numbers were taken on these bytes). perf/bytes.ts's header says how
+# a wasm that differs is read.
+bytes *args: contender-builds
+    node {{app_dir}}/perf/bytes.ts {{args}}
+
+# Each level each side builds (contenders/scenarios.ts's `BUILT`:
+# `gpui-build <level>`, `tanstack-build <level>`).
+contender-builds:
     #!/usr/bin/env bash
     set -euo pipefail
     for side in gpui tanstack; do
@@ -219,7 +232,6 @@ builds:
         {{just_executable()}} --justfile {{root}}/justfile observatory $side-build $level
       done
     done
-    {{just_executable()}} --justfile {{root}}/justfile observatory build
 
 # Lint, every build (`builds`), the size check, then its
 # budgets and checks on the build: reference TTFP against perf/baseline.json
