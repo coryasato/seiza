@@ -413,6 +413,27 @@ impl<P> Views<P> {
         Ok(true)
     }
 
+    /// Moves view `id` to place `to` of the list (a row dropped there):
+    /// whether it moved. All rows stays first, so a place above the first
+    /// under it, or past the last, is the nearest a view can take.
+    pub fn move_to(&mut self, id: ViewId, to: usize) -> Result<bool, Refused> {
+        if id == ALL_ROWS {
+            return Err(Refused::Fixed);
+        }
+        let at = self
+            .list
+            .iter()
+            .position(|view| view.id == id)
+            .ok_or(Refused::NoView)?;
+        let to = to.clamp(1, self.list.len() - 1);
+        if to == at {
+            return Ok(false);
+        }
+        let view = self.list.remove(at);
+        self.list.insert(to, view);
+        Ok(true)
+    }
+
     /// The views' ids but the shown one's.
     pub fn others(&self) -> Vec<ViewId> {
         self.list
@@ -897,6 +918,39 @@ mod tests {
         let c = views.duplicate(b, ()).unwrap();
         assert_eq!(views.get(c).unwrap().name.text().chars().count(), NAME_MOST);
         assert!(views.get(c).unwrap().name.text().ends_with(" 2"));
+    }
+
+    #[test]
+    fn a_view_moves_to_a_place_and_never_above_all_rows() {
+        let mut views = Views::new(());
+        let a = views.add("a", Kind::Rows, ALL_ROWS, ()).unwrap();
+        let b = views.add("b", Kind::Rows, ALL_ROWS, ()).unwrap();
+        let c = views.add("c", Kind::Rows, ALL_ROWS, ()).unwrap();
+        let d = views.add("d", Kind::Rows, ALL_ROWS, ()).unwrap();
+        // Down past two, and up past two: the others keep their order.
+        assert_eq!(views.move_to(a, 3), Ok(true));
+        assert_eq!(names(&views), ["All rows", "b", "c", "a", "d"]);
+        assert_eq!(views.move_to(d, 2), Ok(true));
+        assert_eq!(names(&views), ["All rows", "b", "d", "c", "a"]);
+        // Where it is already is no move.
+        assert_eq!(views.move_to(d, 2), Ok(false));
+        // All rows' place and any past the last are the nearest it can take.
+        assert_eq!(views.move_to(c, 0), Ok(true));
+        assert_eq!(names(&views), ["All rows", "c", "b", "d", "a"]);
+        assert_eq!(views.move_to(c, 0), Ok(false));
+        assert_eq!(views.move_to(b, 99), Ok(true));
+        assert_eq!(names(&views), ["All rows", "c", "d", "a", "b"]);
+        assert_eq!(views.move_to(b, usize::MAX), Ok(false));
+        assert_eq!(views.move_to(ALL_ROWS, 2), Err(Refused::Fixed));
+        assert_eq!(views.move_to(99, 1), Err(Refused::NoView));
+        // The shown view stays the shown view wherever it's dropped.
+        views.switch(d);
+        views.move_to(d, 4).unwrap();
+        assert_eq!(views.current(), d);
+        // A file's one view can't be asked to move, and nothing breaks.
+        let mut alone = Views::new(());
+        assert_eq!(alone.move_to(ALL_ROWS, 1), Err(Refused::Fixed));
+        assert_eq!(alone.move_to(1, 1), Err(Refused::NoView));
     }
 
     #[test]

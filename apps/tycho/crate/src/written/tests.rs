@@ -566,6 +566,15 @@ fn a_kept_view_holds_its_id_its_time_and_what_its_name_is() {
                 .replace(r#""v":1,"#, r#""v":1,"renamed":true,"#),
             From::Link,
         ),
+        // The tab that changed it last is a kept view's alone, and an id.
+        (
+            linked.text().replace(r#""v":1,"#, r#""v":1,"by":"t1","#),
+            From::Link,
+        ),
+        (
+            written.text().replace(r#""at":"#, r#""by":"t 1","at":"#),
+            From::Kept,
+        ),
     ] {
         assert_eq!(
             read(&text, from),
@@ -573,6 +582,19 @@ fn a_kept_view_holds_its_id_its_time_and_what_its_name_is() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn a_kept_view_says_which_tab_changed_it_last() {
+    let written = Written {
+        by: Some("t1".into()),
+        ..Written::kept(&plain(), &named("a"), "k1", 7)
+    };
+    assert_eq!(
+        written.text(),
+        r#"{"v":1,"name":"a","id":"k1","at":7,"by":"t1","source":{"kind":"parquet","name":"gcat.parquet"}}"#
+    );
+    assert_eq!(read(&written.text(), From::Kept), Ok(written));
 }
 
 /// A view with a filter on `mass`, sorted by `launched`, `orbit` widened

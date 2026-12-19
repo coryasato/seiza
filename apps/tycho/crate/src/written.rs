@@ -32,9 +32,11 @@
 //!   between them; a pivot's spread columns take theirs once its values
 //!   are read ([`Opening::settle_spread`]), nothing else touched then.
 //!
-//! How it rides an address is [`address`]. **A field added to a view's
-//! state later** is added here too, read when missing as the earlier
-//! builds meant it, or [`VERSION`] goes up.
+//! How it rides an address is [`address`]; how a file's views are kept on
+//! the device, [`entry`]; and how two tabs' are one set, [`merge`]. **A
+//! field added to a view's state later** is added here too, read when
+//! missing as the earlier builds meant it, or [`VERSION`] goes up, and
+//! [`entry::ENTRY_VERSION`] with it.
 
 use std::fmt;
 
@@ -51,6 +53,8 @@ use crate::view::{
 use crate::views::Name;
 
 pub mod address;
+pub mod entry;
+pub mod merge;
 
 #[cfg(test)]
 mod model;
@@ -65,6 +69,12 @@ pub const VERSION: u32 = 1;
 /// is inflated and a kept view's alike. The one cap, in place of a count
 /// of filters, values, or names.
 pub const VIEW_MOST: usize = 64 * 1024;
+
+/// The latest time a kept view, a tombstone, or an entry holds, in
+/// milliseconds since the epoch: 2^53, the largest whole number the page
+/// holds exactly, and far past any clock. A time from storage past it is
+/// not Tycho's, and with it no later change could be later.
+pub const AT_MOST: u64 = 1 << 53;
 
 /// The most characters a kept view's id holds.
 pub const ID_MOST: usize = 40;
@@ -86,6 +96,11 @@ pub struct Written {
     /// Never in a link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// The tab that made a kept view's last change, by its id: what breaks
+    /// a tie between two tabs' changes of one time (`merge`). An id's
+    /// characters, as `id`'s. Never in a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     /// A kept view's name is the visitor's. Never in a link.
     #[serde(default, skip_serializing_if = "is_false")]
     pub renamed: bool,
@@ -299,6 +314,7 @@ impl Written {
             name,
             id: None,
             at: None,
+            by: None,
             renamed: false,
             of_values: false,
             source: Source {
@@ -423,9 +439,25 @@ pub fn read(text: &str, from: From) -> Result<Written, Unread> {
     if text.len() > VIEW_MOST {
         return Err(Unread::TooLarge);
     }
-    let unreadable = |why| Unread::Unreadable(why);
     let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|why| unreadable(Why::Form(why.to_string())))?;
+        serde_json::from_str(text).map_err(|why| Unread::Unreadable(Why::Form(why.to_string())))?;
+    read_value(value, from)
+}
+
+/// Whether `id` is one a kept view or a tab has: letters, digits, `-`,
+/// and `_`, [`ID_MOST`] at most.
+pub fn is_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= ID_MOST
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// [`read`], of text already parsed and within the cap: a view inside a
+/// kept file's entry (`entry`).
+pub(crate) fn read_value(value: serde_json::Value, from: From) -> Result<Written, Unread> {
+    let unreadable = |why| Unread::Unreadable(why);
     // The version first, so a later build's new field reads as its
     // version, not as a field no state has.
     let version = value
@@ -438,19 +470,15 @@ pub fn read(text: &str, from: From) -> Result<Written, Unread> {
     }
     let mut written: Written =
         serde_json::from_value(value).map_err(|why| unreadable(Why::Form(why.to_string())))?;
-    let stamped = written.id.is_some() || written.at.is_some();
+    let stamped = written.id.is_some() || written.at.is_some() || written.by.is_some();
     match from {
         From::Link if stamped || written.renamed || written.of_values => {
             return Err(unreadable(Why::Stamp));
         }
         From::Kept => {
-            let id = written.id.as_deref().unwrap_or_default();
-            let named = !id.is_empty()
-                && id.len() <= ID_MOST
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-            if !named || written.at.is_none() {
+            let named =
+                written.id.as_deref().is_some_and(is_id) && written.by.as_deref().is_none_or(is_id);
+            if !named || written.at.is_none_or(|at| at > AT_MOST) {
                 return Err(unreadable(Why::Stamp));
             }
         }

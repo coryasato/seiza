@@ -1,0 +1,549 @@
+//! What is kept on the device, as text: a file's entry and the page's
+//! settings (`docs/DECISIONS.md`, "Scope", 2026-12-19, "Kept views are
+//! stored in `localStorage`, one entry a file…", "The caps…", "The switch
+//! is one file's…", "The page's settings are kept without the switch…",
+//! and "The kept list as built…"). The page stores what this module
+//! writes and hands back what it stored; nothing here touches a browser.
+//!
+//! - **One entry a file** ([`Entry`]), under a key of where the file came
+//!   from and its name ([`key`]): the sample, the device, or a URL
+//!   ([`Where`]), so a file from the device and one read from a host don't
+//!   take each other's views. It holds the file's name and kind, when it
+//!   was last opened, its views in order (each a [`Written`] with its
+//!   kept id, its time, and the tab that changed it), the view in front,
+//!   and the closed views' tombstones ([`Tombstone`]). A view its file
+//!   didn't fit is carried as it was written, opened or not.
+//! - **All rows is a view like another,** first, under [`ALL_ROWS_ID`]:
+//!   two tabs' All rows are one view.
+//! - **The caps:** [`super::VIEW_MOST`] a view, [`ENTRY_MOST`] an entry,
+//!   [`FILES_MOST`] files, each in UTF-8 bytes of the text stored
+//!   ([`Entry::fits`], [`List::room_for`]). A size is [`Entry::size`], and
+//!   an estimate is the size of the entry that would be written.
+//! - **An entry is read whole or not at all** ([`read`]): one this build
+//!   can't read is dropped alone ([`List::dropped`]); one of a later
+//!   version is left as it is, never listed, never written over, and its
+//!   file's switch is held ([`Keeps::Newer`]). A later version's view
+//!   inside an entry makes the entry a later version's.
+//! - **A tombstone is kept [`TOMBSTONE_AGE`] at most, and the
+//!   [`TOMBSTONES_MOST`] latest** ([`bound`]).
+//! - **Whether a file is kept is asked in one function** ([`keeps`]),
+//!   which reads the file's entry today; a setting of the device's that
+//!   keeps every file would be read there.
+
+use serde::{Deserialize, Serialize};
+
+use super::{AT_MOST, From, Unread, VIEW_MOST, Written, is_id, read_value};
+use crate::table::Density;
+use crate::view::SourceKind;
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+/// An entry's version, a file's and the settings' alike: a build reads its
+/// own and every earlier one, and leaves a later one as it is. It goes up
+/// with [`super::VERSION`], and whenever an entry gains what an earlier
+/// build would lose by writing it back.
+pub const ENTRY_VERSION: u32 = 1;
+
+/// The most a file's entry holds, in UTF-8 bytes of its text.
+pub const ENTRY_MOST: usize = 256 * 1024;
+
+/// The most files kept: at one more, the one opened longest ago is
+/// forgotten ([`List::room_for`]).
+pub const FILES_MOST: usize = 10;
+
+/// How long a tombstone is kept, in milliseconds: 30 days.
+pub const TOMBSTONE_AGE: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// The most tombstones a file's entry holds, the latest: a loop that
+/// makes and closes views can't fill the entry with them.
+pub const TOMBSTONES_MOST: usize = 100;
+
+/// What every key of Tycho's starts with: the page lists and forgets by
+/// it.
+pub const PREFIX: &str = "tycho:";
+
+/// The settings' key.
+pub const SETTINGS_KEY: &str = "tycho:settings";
+
+/// What a file's key starts with, before where it's from and its name.
+const VIEWS: &str = "tycho:views:";
+
+/// All rows' kept id, in every tab and every file. No made id is this
+/// short.
+pub const ALL_ROWS_ID: &str = "all";
+
+/// The most the settings' text holds: a few words, so anything longer is
+/// not Tycho's.
+const SETTINGS_MOST: usize = 1024;
+
+/// Where a kept file came from: part of its entry's key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Where {
+    /// Tycho's own sample.
+    Sample,
+    /// The visitor's device: a Parquet file or a CSV, told apart by their
+    /// names.
+    Device,
+    /// A host's address. Only its name is kept, never the address.
+    Url,
+}
+
+impl Where {
+    pub fn of(kind: SourceKind) -> Self {
+        match kind {
+            SourceKind::Sample => Self::Sample,
+            SourceKind::Parquet | SourceKind::Csv => Self::Device,
+            SourceKind::Url => Self::Url,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Sample => "sample",
+            Self::Device => "device",
+            Self::Url => "url",
+        }
+    }
+}
+
+/// The key a file's entry is stored under: `tycho:views:device:gcat.parquet`.
+/// The name is the file's own, whole: a key is any text.
+pub fn key(kind: SourceKind, name: &str) -> String {
+    format!("{VIEWS}{}:{name}", Where::of(kind).word())
+}
+
+/// A closed view: its kept id and when it was closed, so another tab's
+/// older copy of it isn't written back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tombstone {
+    pub id: String,
+    /// Milliseconds since the epoch.
+    pub at: u64,
+}
+
+/// `closed` as an entry holds it: one tombstone an id (its latest), none
+/// older than [`TOMBSTONE_AGE`] at `now`, the [`TOMBSTONES_MOST`] latest,
+/// by time and then id, so two tabs write the same list.
+pub fn bound(closed: &mut Vec<Tombstone>, now: u64) {
+    closed.sort_by(|a, b| a.id.cmp(&b.id).then(b.at.cmp(&a.at)));
+    closed.dedup_by(|later, first| later.id == first.id);
+    closed.retain(|tombstone| now.saturating_sub(tombstone.at) <= TOMBSTONE_AGE);
+    closed.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+    let past = closed.len().saturating_sub(TOMBSTONES_MOST);
+    closed.drain(..past);
+}
+
+/// A kept file: what its key holds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Entry {
+    pub v: u32,
+    /// The file's kind when it was last written: with the name, its key.
+    pub kind: SourceKind,
+    /// The file's name as the device, the sample, or an address's last
+    /// segment gave it.
+    pub name: String,
+    /// When the file was last opened with its views kept, in milliseconds
+    /// since the epoch.
+    pub opened: u64,
+    /// The view in front, by its kept id, as the last tab to write left
+    /// it; none reads as All rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub front: Option<String>,
+    /// The views, All rows first, in the order of the last tab to write.
+    pub views: Vec<Written>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<Tombstone>,
+}
+
+/// An entry as it's parsed, its views not read yet.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Parsed {
+    #[allow(dead_code)]
+    v: u32,
+    kind: SourceKind,
+    name: String,
+    opened: u64,
+    #[serde(default)]
+    front: Option<String>,
+    views: Vec<serde_json::Value>,
+    #[serde(default)]
+    closed: Vec<Tombstone>,
+}
+
+/// What can't be kept as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Past {
+    /// A view past [`VIEW_MOST`]: its kept id and its bytes.
+    View { id: String, bytes: usize },
+    /// The entry past [`ENTRY_MOST`]: its bytes.
+    Entry { bytes: usize },
+}
+
+impl Entry {
+    /// A file's entry with nothing in it yet.
+    pub fn new(kind: SourceKind, name: &str, opened: u64) -> Self {
+        Self {
+            v: ENTRY_VERSION,
+            kind,
+            name: name.to_owned(),
+            opened,
+            front: None,
+            views: Vec::new(),
+            closed: Vec::new(),
+        }
+    }
+
+    pub fn key(&self) -> String {
+        key(self.kind, &self.name)
+    }
+
+    /// What is stored.
+    pub fn text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// Its size as the switch and the Connections section say it: the
+    /// stored text's UTF-8 bytes. Before anything is stored, the estimate.
+    pub fn size(&self) -> usize {
+        self.text().len()
+    }
+
+    /// Whether it can be stored: every view within a view's cap, then the
+    /// whole within an entry's. The reader drops one past either.
+    pub fn fits(&self) -> Result<(), Past> {
+        for view in &self.views {
+            let bytes = view.text().len();
+            if bytes > VIEW_MOST {
+                return Err(Past::View {
+                    id: view.id.clone().unwrap_or_default(),
+                    bytes,
+                });
+            }
+        }
+        match self.size() {
+            bytes if bytes > ENTRY_MOST => Err(Past::Entry { bytes }),
+            _ => Ok(()),
+        }
+    }
+
+    /// The view kept under `id`.
+    pub fn view(&self, id: &str) -> Option<&Written> {
+        self.views
+            .iter()
+            .find(|view| view.id.as_deref() == Some(id))
+    }
+
+    /// The view in front: the one `front` names, else All rows.
+    pub fn in_front(&self) -> Option<&Written> {
+        self.front
+            .as_deref()
+            .and_then(|id| self.view(id))
+            .or_else(|| self.views.first())
+    }
+}
+
+/// What a key's text turned out to be.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Found<T> {
+    Read(T),
+    /// A later version's: left as it is.
+    Newer,
+    /// Not what any build this old writes: dropped.
+    Unreadable,
+}
+
+/// The text's version, read before anything else, so a later build's new
+/// field reads as its version and not as a field no entry has.
+fn versioned<T>(text: &str, most: usize) -> Result<serde_json::Value, Found<T>> {
+    if text.len() > most {
+        return Err(Found::Unreadable);
+    }
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| Found::Unreadable)?;
+    match value.get("v").and_then(serde_json::Value::as_u64) {
+        Some(version) if version > u64::from(ENTRY_VERSION) => Err(Found::Newer),
+        Some(version) if version >= 1 => Ok(value),
+        _ => Err(Found::Unreadable),
+    }
+}
+
+/// `text`, stored under `key`, read as a file's entry: within its cap, of
+/// a version this build reads, no time past [`AT_MOST`], every view read
+/// as a kept one
+/// ([`super::read`]) and within a view's cap, All rows first, no id twice,
+/// each view of this file, and the whole under the key its own name and
+/// kind make. Storage is input from outside: an extension, the browser's
+/// tools, or another build can have written it.
+pub fn read(key: &str, text: &str) -> Found<Entry> {
+    let value = match versioned(text, ENTRY_MOST) {
+        Ok(value) => value,
+        Err(found) => return found,
+    };
+    let Ok(parsed) = serde_json::from_value::<Parsed>(value) else {
+        return Found::Unreadable;
+    };
+    if self::key(parsed.kind, &parsed.name) != key
+        || parsed.name.is_empty()
+        || parsed.name.contains('/')
+        || parsed.opened > AT_MOST
+        || parsed.closed.iter().any(|tombstone| tombstone.at > AT_MOST)
+    {
+        return Found::Unreadable;
+    }
+    let from = Where::of(parsed.kind);
+    let mut views: Vec<Written> = Vec::with_capacity(parsed.views.len());
+    for value in parsed.views {
+        // A view's cap is on its own text, as a link's is.
+        if serde_json::to_string(&value).map_or(true, |text| text.len() > VIEW_MOST) {
+            return Found::Unreadable;
+        }
+        let view = match read_value(value, From::Kept) {
+            Ok(view) => view,
+            Err(Unread::Newer) => return Found::Newer,
+            Err(_) => return Found::Unreadable,
+        };
+        let again = views.iter().any(|before| before.id == view.id);
+        if again || view.source.name != parsed.name || Where::of(view.source.kind) != from {
+            return Found::Unreadable;
+        }
+        views.push(view);
+    }
+    if views.first().and_then(|view| view.id.as_deref()) != Some(ALL_ROWS_ID) {
+        return Found::Unreadable;
+    }
+    if parsed.front.as_deref().is_some_and(|id| !is_id(id))
+        || parsed.closed.iter().any(|tombstone| !is_id(&tombstone.id))
+    {
+        return Found::Unreadable;
+    }
+    let open = |id: &str| views.iter().any(|view| view.id.as_deref() == Some(id));
+    // What only a writer that lost its place leaves is tidied, not
+    // refused: a front that names no view, a tombstone of an open view or
+    // of All rows, an id closed twice.
+    let front = parsed.front.filter(|id| open(id));
+    let mut closed: Vec<Tombstone> = parsed
+        .closed
+        .into_iter()
+        .filter(|tombstone| !open(&tombstone.id))
+        .collect();
+    bound(&mut closed, 0);
+    Found::Read(Entry {
+        v: ENTRY_VERSION,
+        kind: parsed.kind,
+        name: parsed.name,
+        opened: parsed.opened,
+        front,
+        views,
+        closed,
+    })
+}
+
+/// Whether a file's views are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keeps {
+    No,
+    Yes,
+    /// A newer Tycho kept them: nothing is brought back, and the switch
+    /// isn't taken, so this build never writes over them.
+    Newer,
+}
+
+/// Whether the file whose key holds `stored` is kept: **the one place
+/// that says so.** A file is kept if its entry is there, and the switch
+/// needs no flag of its own; a setting of the device's that keeps every
+/// file would be read here, beside the entry.
+pub fn keeps(stored: Option<&Found<Entry>>) -> Keeps {
+    match stored {
+        Some(Found::Read(_)) => Keeps::Yes,
+        Some(Found::Newer) => Keeps::Newer,
+        Some(Found::Unreadable) | None => Keeps::No,
+    }
+}
+
+/// The page's theme, once the visitor picked one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Light,
+    Dark,
+}
+
+/// The page's settings, kept with no switch: none is a file's text. Each
+/// is left out while it is as a first visit has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub v: u32,
+    /// None follows the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Theme>,
+    #[serde(default, skip_serializing_if = "is_comfortable")]
+    pub density: Density,
+    /// The left panel (the views and the columns), open at a wide page.
+    #[serde(default = "open", skip_serializing_if = "is_open")]
+    pub left: bool,
+    /// The right panel (the log, the row, the engine), open at a wide
+    /// page.
+    #[serde(default = "open", skip_serializing_if = "is_open")]
+    pub right: bool,
+}
+
+fn is_comfortable(density: &Density) -> bool {
+    *density == Density::Comfortable
+}
+
+fn open() -> bool {
+    true
+}
+
+fn is_open(open: &bool) -> bool {
+    *open
+}
+
+impl Default for Settings {
+    /// A first visit's: the system's theme, Comfortable, both panels open.
+    fn default() -> Self {
+        Self {
+            v: ENTRY_VERSION,
+            theme: None,
+            density: Density::Comfortable,
+            left: true,
+            right: true,
+        }
+    }
+}
+
+impl Settings {
+    /// What is stored under [`SETTINGS_KEY`].
+    pub fn text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// `text`, stored under [`SETTINGS_KEY`], read.
+    pub fn read(text: &str) -> Found<Self> {
+        let value = match versioned(text, SETTINGS_MOST) {
+            Ok(value) => value,
+            Err(found) => return found,
+        };
+        match serde_json::from_value::<Self>(value) {
+            Ok(settings) => Found::Read(Self {
+                v: ENTRY_VERSION,
+                ..settings
+            }),
+            Err(_) => Found::Unreadable,
+        }
+    }
+}
+
+/// A kept file as the list holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct File {
+    pub key: String,
+    pub entry: Entry,
+    /// Its stored text's UTF-8 bytes.
+    pub bytes: usize,
+}
+
+/// A key left as it is: a later version's entry, or a key under Tycho's
+/// prefix that this build doesn't know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Left {
+    pub key: String,
+    pub bytes: usize,
+}
+
+/// Everything kept on the device, read.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct List {
+    /// The kept files, the last opened first: what the first screen and
+    /// the Connections section list.
+    pub files: Vec<File>,
+    /// The settings and their bytes; none stored, or none this build
+    /// reads, is a first visit's.
+    pub settings: Option<(Settings, usize)>,
+    /// What a newer Tycho wrote: never listed, never dropped by itself,
+    /// counted in the total, and removed by "Forget everything".
+    pub newer: Vec<Left>,
+    /// The keys whose text can't be read: each is removed and said, the
+    /// others untouched.
+    pub dropped: Vec<String>,
+}
+
+/// The stored `(key, text)` pairs under [`PREFIX`], read: each entry by
+/// itself, so one that fails takes no other with it.
+pub fn list<'a>(stored: impl IntoIterator<Item = (&'a str, &'a str)>) -> List {
+    let mut list = List::default();
+    for (key, text) in stored {
+        if !key.starts_with(PREFIX) {
+            continue;
+        }
+        let bytes = text.len();
+        let left = |list: &mut List| {
+            list.newer.push(Left {
+                key: key.to_owned(),
+                bytes,
+            });
+        };
+        if key == SETTINGS_KEY {
+            match Settings::read(text) {
+                Found::Read(settings) => list.settings = Some((settings, bytes)),
+                Found::Newer => left(&mut list),
+                Found::Unreadable => list.dropped.push(key.to_owned()),
+            }
+        } else if key.starts_with(VIEWS) {
+            match read(key, text) {
+                Found::Read(entry) => list.files.push(File {
+                    key: key.to_owned(),
+                    entry,
+                    bytes,
+                }),
+                Found::Newer => left(&mut list),
+                Found::Unreadable => list.dropped.push(key.to_owned()),
+            }
+        } else {
+            // A kind of key a later build added.
+            left(&mut list);
+        }
+    }
+    list.files
+        .sort_by(|a, b| b.entry.opened.cmp(&a.entry.opened).then(a.key.cmp(&b.key)));
+    list.newer.sort_by(|a, b| a.key.cmp(&b.key));
+    list.dropped.sort();
+    list
+}
+
+impl List {
+    /// The kept file under `key`.
+    pub fn file(&self, key: &str) -> Option<&File> {
+        self.files.iter().find(|file| file.key == key)
+    }
+
+    /// Everything stored under Tycho's prefix that stays, in UTF-8 bytes
+    /// of text: what "Forget everything" removes.
+    pub fn bytes(&self) -> usize {
+        self.files.iter().map(|file| file.bytes).sum::<usize>()
+            + self.settings.as_ref().map_or(0, |(_, bytes)| *bytes)
+            + self.newer.iter().map(|left| left.bytes).sum::<usize>()
+    }
+
+    /// The files to forget so the file under `key` can be kept: none if
+    /// it is kept already or there is room, else the ones opened longest
+    /// ago, until [`FILES_MOST`] hold with it.
+    pub fn room_for(&self, key: &str) -> Vec<&File> {
+        if self.file(key).is_some() {
+            return Vec::new();
+        }
+        let past = (self.files.len() + 1).saturating_sub(FILES_MOST);
+        self.files.iter().rev().take(past).collect()
+    }
+}
+
+/// What is said of a file forgotten for another's room.
+pub fn forgotten_said(name: &str) -> String {
+    format!(
+        "{}'s views were forgotten to make room.",
+        crate::remote::shown_name(name)
+    )
+}

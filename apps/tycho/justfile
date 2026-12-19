@@ -155,13 +155,14 @@ home-paths: build
     node {{root}}/shared-web/perf/home-paths.ts {{web}}/dist/assets/tycho_bg-*.wasm --control tycho
 
 # The machines' model tests run long, by hand when the machine is idle: the
-# rows' machine's, the remote reads' ledger's, and the export's, `count` seeds
-# each (an ordinary `cargo test` runs 3,000), niced. With no `first`, the
+# rows' machine's, the remote reads' ledger's, the export's, and two tabs'
+# merge of a file's kept views, `count` seeds each (an ordinary `cargo test`
+# runs 3,000), niced. With no `first`, the
 # first seed starts a random block of `count` (one of 2^32), so no two runs,
 # here or nightly in CI (.github/workflows/tycho-models.yml), try the same
 # seeds; the seeds are printed first, to replay a run with `first`, and a
 # failing sequence is shortened and printed as a test to paste (each model's
-# header).
+# header; the merge's prints its seed and every step, not shortened).
 # Its arguments arrive as the script's own (`$1`, `$2`), never pasted into
 # its text: CI passes what's typed in the Actions tab. Digits only, the
 # count at most 10^9 and the first seed under 10^18, so no sum overflows.
@@ -175,9 +176,10 @@ models count="100000" first="":
     [[ -z "$first" || "$first" =~ ^[1-9][0-9]{0,17}$ ]] || { echo "first: 1 to 18 digits" >&2; exit 2; }
     if [ -z "$first" ]; then first=$(( $(od -An -N4 -tu4 /dev/urandom | tr -d ' ') * count + 1 )); fi
     echo "seeds $first to $(( first + count - 1 )), each model"
-    for model in rows consent export; do
+    for model in rows consent export merge; do
       name=$(echo "$model" | tr a-z A-Z)
       path="$model::model"; [ "$model" = export ] && path="export::machine::model"
+      [ "$model" = merge ] && path="written::merge::model"
       echo "== $path"
       env "${name}_MODEL_SEED=$first" "${name}_MODEL_COUNT=$count" \
         nice -n 10 cargo test -q -p tycho --lib "$path::random_sequences_hold_what_must_always_hold" -- --exact

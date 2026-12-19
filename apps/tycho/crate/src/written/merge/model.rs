@@ -1,0 +1,505 @@
+//! The merge's model test: two tabs on one file making random changes
+//! from a seed, each writing and hearing at random moments
+//! (`docs/DECISIONS.md`, "Scope", 2026-12-19, "Two tabs on one file are
+//! one set of views, merged…").
+//!
+//! **What a tab does** ([`Op`]): makes a view, changes one, renames one,
+//! closes one, moves its list, shows another view (leaving the shown
+//! one), takes what is held ("Show that version"), takes a step back
+//! (`undo`), turns the switch off or on, finds a view its file doesn't
+//! fit and forgets one, is closed and opened again, and syncs with
+//! storage (a change's write, or another tab's write heard). The clock
+//! stands still between some steps, so two changes share a time, and is
+//! set back now and then.
+//!
+//! **What is held:**
+//!
+//! - every entry written is one the reader reads back as it is, All rows
+//!   first, no id twice (`tests::Storage::sync`), and a tab that isn't
+//!   keeping writes nothing;
+//! - **what is stored of a view never goes back:** each write leaves
+//!   every view at the version stored before or a later one, so a stale
+//!   copy is never written over a newer one, and a view a close took out
+//!   was closed later than its last change;
+//! - **no `undo` restores a state from before another tab's change to
+//!   that view:** the model keeps each view's steps beside the tab, each
+//!   marked with how many of another tab's changes the view had taken,
+//!   and a step back is always to one made since the last; and where the
+//!   tab says there is no step, the model has none either;
+//! - once the tabs stop and each has synced, **both have the same set of
+//!   views, storage's:** in a few rounds, with nothing more to write;
+//!   and the switch is on in both or off in both.
+//!
+//! `cargo test -p tycho written::merge::model` runs [`COUNT`] seeds from
+//! 1; `MERGE_MODEL_SEED` and `MERGE_MODEL_COUNT` set the first and how
+//! many, and `just tycho models` runs it long with the machines'. A
+//! failure prints its seed and every step taken, not shortened: run the
+//! seed again by `MERGE_MODEL_SEED=<seed> MERGE_MODEL_COUNT=1`.
+
+use std::collections::BTreeMap;
+
+use super::tests::{Storage, named};
+use super::*;
+use crate::written::entry::tests::view;
+
+/// The seeds an ordinary run tries.
+const COUNT: u64 = 3_000;
+
+/// The steps a seed takes before the tabs stop.
+const STEPS: usize = 80;
+
+const NAME: &str = "gcat.parquet";
+
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        mixed ^ (mixed >> 31)
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        (self.next() % limit as u64) as usize
+    }
+}
+
+/// A view's steps as the log would hold them for one tab.
+#[derive(Debug, Default, Clone)]
+struct Steps {
+    /// How many of another tab's changes the view has taken here.
+    taken: u32,
+    /// What the view said before each of this tab's changes, with `taken`
+    /// as it was then.
+    before: Vec<(String, u32)>,
+}
+
+/// One tab, and what a log beside it would know.
+struct Side {
+    tab: Tab,
+    steps: BTreeMap<String, Steps>,
+}
+
+impl Side {
+    fn new(id: &str, storage: &Storage, now: u64) -> Self {
+        let tab = match &storage.entry {
+            Some(entry) => Tab::back(id, entry, now),
+            None => Tab::new(id, SourceKind::Parquet, NAME, view(ALL_ROWS_ID, 0), now),
+        };
+        let steps = tab
+            .ids()
+            .into_iter()
+            .map(|id| (id.to_owned(), Steps::default()))
+            .collect();
+        Self { tab, steps }
+    }
+
+    fn ids(&self) -> Vec<String> {
+        self.tab.ids().into_iter().map(str::to_owned).collect()
+    }
+
+    fn says(&self, id: &str) -> String {
+        self.tab
+            .view(id)
+            .and_then(|view| view.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// The tab's order and front told again, as the workbench does after
+    /// anything that changes its list.
+    fn arrange(&mut self, order: &[String], front: &str) {
+        let order: Vec<&str> = order.iter().map(String::as_str).collect();
+        self.tab.arrange(&order, front);
+    }
+
+    /// Another tab's version of `id` is what this tab's view says now:
+    /// its start here.
+    fn start_again(&mut self, id: &str) {
+        let steps = self.steps.entry(id.to_owned()).or_default();
+        steps.taken += 1;
+        steps.before.clear();
+    }
+
+    /// What is held for `id` is taken, as it is left or at "Show that
+    /// version".
+    fn leave(&mut self, id: &str) {
+        match self.tab.leave(id) {
+            Some(Held::Changed(_)) => self.start_again(id),
+            Some(Held::Closed { .. }) => {
+                self.steps.remove(id);
+            }
+            None => {}
+        }
+    }
+
+    /// What a merge answered, carried out beside the tab.
+    fn carry(&mut self, does: &[Does], tally: &mut Tally) {
+        for does in does {
+            match does {
+                Does::Add(written) => {
+                    tally.added += 1;
+                    self.start_again(written.id.as_deref().unwrap());
+                }
+                Does::Change(written) => {
+                    tally.changed += 1;
+                    self.start_again(written.id.as_deref().unwrap());
+                }
+                Does::Hold { held, .. } => match held {
+                    Held::Changed(_) => tally.held += 1,
+                    Held::Closed { .. } => tally.held_closed += 1,
+                },
+                Does::Close(id) => {
+                    tally.closed += 1;
+                    self.steps.remove(id);
+                }
+                Does::SwitchOff => tally.off += 1,
+                Does::SwitchOn => tally.on += 1,
+            }
+        }
+    }
+}
+
+/// How often each thing happened, so an ordinary run is known to have
+/// met them all.
+#[derive(Debug, Default)]
+struct Tally {
+    added: u64,
+    changed: u64,
+    held: u64,
+    held_closed: u64,
+    closed: u64,
+    off: u64,
+    on: u64,
+    undone: u64,
+    undo_foreign: u64,
+    undo_start: u64,
+    ties: u64,
+    taken: u64,
+    tombstones: u64,
+}
+
+/// Storage after a write, held to "never goes back": `latest` is each
+/// view's last stored version since the entry was last made.
+fn never_back(
+    storage: &Storage,
+    latest: &mut BTreeMap<String, Stamp>,
+    tally: &mut Tally,
+) -> Result<(), String> {
+    let Some(entry) = &storage.entry else {
+        latest.clear();
+        return Ok(());
+    };
+    for view in &entry.views {
+        let (id, stamp) = (id_of(view).to_owned(), Stamp::of(view));
+        if let Some(before) = latest.get(&id) {
+            if stamp < *before {
+                return Err(format!("{id} went back from {before:?} to {stamp:?}"));
+            }
+            if stamp.at == before.at && stamp.by != before.by {
+                tally.ties += 1;
+            }
+        }
+        latest.insert(id, stamp);
+    }
+    // A view a close took out was closed later than its last change.
+    for tombstone in &entry.closed {
+        if let Some(before) = latest.get(&tombstone.id)
+            && tombstone.at <= before.at
+        {
+            return Err(format!(
+                "{} closed at {}, no later than its change at {}",
+                tombstone.id, tombstone.at, before.at
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// One seed: its steps, then the tabs stopped and synced. The error says
+/// what broke; `trace` holds every step taken.
+fn run(seed: u64, tally: &mut Tally, trace: &mut Vec<String>) -> Result<(), String> {
+    let mut rng = Rng::new(seed);
+    let mut storage = Storage::default();
+    let mut now = 1_000;
+    let mut sides = [Side::new("a", &storage, now), Side::new("b", &storage, now)];
+    let mut latest: BTreeMap<String, Stamp> = BTreeMap::new();
+    let mut made = 0;
+
+    for _ in 0..STEPS {
+        // The clock stands still, runs, and now and then is set back.
+        now = match rng.below(40) {
+            0 => now - 20,
+            _ => now + rng.below(3) as u64,
+        };
+        let which = rng.below(2);
+        let tab_id = ["a", "b"][which];
+        let side = &mut sides[which];
+        let ids = side.ids();
+        let front = side.tab.front().to_owned();
+        let any = ids[rng.below(ids.len())].clone();
+        let roll = rng.below(100);
+        let writes = storage.writes;
+        let step = match roll {
+            // Syncs: a change's write, or the other tab's write heard.
+            0..=29 => {
+                let does = storage.sync(&mut side.tab, now);
+                side.carry(&does, tally);
+                // A view that arrived doesn't always fit this tab's file.
+                for does in &does {
+                    if let Does::Add(written) = does
+                        && rng.below(8) == 0
+                    {
+                        let id = written.id.as_deref().unwrap();
+                        side.tab.unopened(id);
+                        side.steps.remove(id);
+                        if rng.below(3) == 0 {
+                            side.tab.forgot(id, now);
+                        }
+                    }
+                }
+                format!("sync: {} differences", does.len())
+            }
+            30..=39 => {
+                made += 1;
+                let id = format!("v{made}");
+                side.tab.made(named(&id, &format!("made {made}")), now);
+                side.steps.insert(id.clone(), Steps::default());
+                format!("make {id}")
+            }
+            40..=62 => {
+                made += 1;
+                let before = side.says(&any);
+                let mut written = named(&any, &format!("says {made}"));
+                // A rename is a change with the name the visitor's.
+                written.renamed = any != ALL_ROWS_ID && roll >= 58;
+                if !side.tab.changed(written, now) {
+                    return Err(format!("a change of {any} was no change"));
+                }
+                let steps = side.steps.entry(any.clone()).or_default();
+                steps.before.push((before, steps.taken));
+                format!("change {any}")
+            }
+            63..=69 if any != ALL_ROWS_ID => {
+                side.tab.closed(&any, now);
+                side.steps.remove(&any);
+                let order = side.ids();
+                let front = side.tab.front().to_owned();
+                side.arrange(&order, &front);
+                format!("close {any}")
+            }
+            70..=74 => {
+                let mut order = ids.clone();
+                if order.len() > 2 {
+                    let from = 1 + rng.below(order.len() - 1);
+                    let moved = order.remove(from);
+                    order.insert(1 + rng.below(order.len()), moved);
+                }
+                side.arrange(&order, &front);
+                format!("move to {order:?}")
+            }
+            // Another view shown: the shown one is left.
+            75..=81 => {
+                side.leave(&front);
+                let order = side.ids();
+                let to = if order.contains(&any) {
+                    any
+                } else {
+                    ALL_ROWS_ID.to_owned()
+                };
+                side.arrange(&order, &to);
+                format!("show {to}, leaving {front}")
+            }
+            82..=84 => {
+                if side.tab.held(&front).is_some() {
+                    tally.taken += 1;
+                }
+                side.leave(&front);
+                format!("show that version of {front}")
+            }
+            85..=91 => {
+                let known = side.steps.entry(front.clone()).or_default();
+                match side.tab.undo(&front) {
+                    Undo::Step => {
+                        let Some((before, taken)) = known.before.pop() else {
+                            return Err(format!("undo in {front} has a step the log doesn't"));
+                        };
+                        if taken != known.taken {
+                            return Err(format!(
+                                "undo in {front} restores a state from before another tab's change"
+                            ));
+                        }
+                        let mut written = named(&front, &before);
+                        if before.is_empty() {
+                            written.name = None;
+                        }
+                        if !side.tab.undone(written, now) {
+                            return Err(format!("undo in {front} changed nothing"));
+                        }
+                        tally.undone += 1;
+                    }
+                    at => {
+                        if !known.before.is_empty() {
+                            return Err(format!(
+                                "undo in {front} has no step, and the log has {}",
+                                known.before.len()
+                            ));
+                        }
+                        match at {
+                            Undo::Foreign => tally.undo_foreign += 1,
+                            _ => tally.undo_start += 1,
+                        }
+                    }
+                }
+                format!("undo in {front}")
+            }
+            92..=94 => {
+                if side.tab.keeping() {
+                    storage.off(&mut side.tab);
+                    "switch off".to_owned()
+                } else {
+                    side.tab.on();
+                    "switch on".to_owned()
+                }
+            }
+            // The tab is closed (its last write as it hides) and opened
+            // again on what is stored.
+            95..=96 => {
+                let does = storage.sync(&mut side.tab, now);
+                side.carry(&does, tally);
+                *side = Side::new(tab_id, &storage, now);
+                "closed and opened again".to_owned()
+            }
+            _ => "nothing".to_owned(),
+        };
+        trace.push(format!("{now} {tab_id}: {step}"));
+        if storage.writes > writes || storage.entry.is_none() {
+            never_back(&storage, &mut latest, tally)?;
+        }
+        // The list is All rows first, no id twice, the shown view in it.
+        for side in &sides {
+            let ids = side.ids();
+            let mut unique = ids.clone();
+            unique.sort();
+            unique.dedup();
+            if ids.first().map(String::as_str) != Some(ALL_ROWS_ID)
+                || unique.len() != ids.len()
+                || !ids.iter().any(|id| id == side.tab.front())
+            {
+                return Err(format!("a list of {ids:?}, showing {}", side.tab.front()));
+            }
+        }
+    }
+
+    // The tabs stop; each syncs until neither has anything to write or to
+    // take.
+    let mut rounds = 0;
+    loop {
+        let writes = storage.writes;
+        let mut differences = 0;
+        for side in &mut sides {
+            let does = storage.sync(&mut side.tab, now);
+            side.carry(&does, tally);
+            differences += does.len();
+            never_back(&storage, &mut latest, tally)?;
+        }
+        trace.push(format!("round {rounds}: {differences} differences"));
+        if storage.writes == writes && differences == 0 {
+            break;
+        }
+        rounds += 1;
+        if rounds > 4 {
+            return Err("the tabs never settled".into());
+        }
+    }
+    let [a, b] = &sides;
+    match &storage.entry {
+        None => {
+            if a.tab.keeping() || b.tab.keeping() {
+                return Err("nothing stored, and a tab still keeping".into());
+            }
+        }
+        Some(entry) => {
+            if !(a.tab.keeping() && b.tab.keeping()) {
+                return Err("an entry stored, and a tab not keeping".into());
+            }
+            let mut kept: Vec<(String, Stamp)> = entry
+                .views
+                .iter()
+                .map(|view| (id_of(view).to_owned(), Stamp::of(view)))
+                .collect();
+            kept.sort();
+            for side in [a, b] {
+                if side.tab.settled() != kept {
+                    return Err(format!(
+                        "a tab ends with {:?}, and storage with {kept:?}",
+                        side.tab.settled()
+                    ));
+                }
+            }
+            tally.tombstones += entry.closed.len() as u64;
+        }
+    }
+    Ok(())
+}
+
+fn from_env(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+#[test]
+fn random_sequences_hold_what_must_always_hold() {
+    let first = from_env("MERGE_MODEL_SEED", 1);
+    let count = from_env("MERGE_MODEL_COUNT", COUNT);
+    let mut tally = Tally::default();
+    for seed in first..first.saturating_add(count) {
+        let mut trace = Vec::new();
+        if let Err(why) = run(seed, &mut tally, &mut trace) {
+            panic!("seed {seed}: {why}\n{}", trace.join("\n"));
+        }
+    }
+    // An ordinary run meets every difference a tab can be handed, a tie
+    // between the tabs, and `undo` at each place it can stand.
+    if count >= COUNT {
+        let Tally {
+            added,
+            changed,
+            held,
+            held_closed,
+            closed,
+            off,
+            on,
+            undone,
+            undo_foreign,
+            undo_start,
+            ties,
+            taken,
+            tombstones,
+        } = tally;
+        for (what, times) in [
+            ("a view added", added),
+            ("a parked view changed", changed),
+            ("a change held", held),
+            ("a close held", held_closed),
+            ("a parked view closed", closed),
+            ("the switch off heard", off),
+            ("the switch on heard", on),
+            ("a step undone", undone),
+            ("undo at another tab's change", undo_foreign),
+            ("undo at a view's start", undo_start),
+            ("two changes of one time", ties),
+            ("a held change taken", taken),
+            ("a tombstone left at the end", tombstones),
+        ] {
+            assert!(times >= 20, "{what}: {times} times in {count} seeds");
+        }
+    }
+}

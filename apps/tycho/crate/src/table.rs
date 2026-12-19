@@ -1413,7 +1413,8 @@ pub fn new(
 /// text"). The page holds the visitor's choice and sends Comfortable while
 /// it's a phone's width; each new table takes the one in effect
 /// (`table::new`), and `Workbench::set_density` every table open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Density {
     /// The table's base: 30 px rows and 14 px text.
     #[default]
