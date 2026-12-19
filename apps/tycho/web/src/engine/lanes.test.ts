@@ -2,7 +2,7 @@
 // fails a write that commits (its last slice) while another query that
 // mentions its database is in DuckDB, paused between its slices: the wedge
 // the lanes keep DuckDB-Wasm out of. Run by `just tycho lint`.
-// Usage: node --test engines/duckdb/web/src/lanes.test.ts
+// Usage: node --test apps/tycho/web/src/engine/lanes.test.ts
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -22,7 +22,7 @@ function worker() {
   const log: string[] = [];
   const inDuckDB = new Set<Query>();
   const run = (query: Query) =>
-    lanes.run(query.background ?? false, query.sql, new AbortController().signal, async (between) => {
+    lanes.run({ background: query.background ?? false, sql: query.sql, signal: new AbortController().signal }, async (between) => {
       await between();
       inDuckDB.add(query);
       try {
@@ -134,4 +134,34 @@ test('a background query runs only while no foreground query is in DuckDB', asyn
   const background = run({ name: 'background', sql: 'SELECT 2', slices: 2, background: true });
   await all([foreground, background]);
   assert.ok(after(log, 'background:0', 'foreground:3'), log.join(' '));
+});
+
+test("a cancel frees a write parked behind a reader, and the reader's database is free after", async () => {
+  const lanes = new Lanes();
+  // A reader that holds DuckDB (started, then paused) until it's let go.
+  let letGo: () => void = () => {};
+  const held = new Promise<void>((resolve) => (letGo = resolve));
+  const reader = lanes.run({ background: false, sql: INDEX_READ, signal: new AbortController().signal }, async (between) => {
+    await between();
+    await held;
+  });
+  await ticks(1);
+  const cancel = new AbortController();
+  let slices = 0;
+  const parked = lanes.run({ background: false, sql: 'DROP TABLE IF EXISTS tycho_view.v1', signal: cancel.signal }, async (between) => {
+    await between();
+    slices++;
+  });
+  await ticks(2);
+  assert.equal(slices, 0, 'the write ran past a paused reader');
+  cancel.abort();
+  await assert.rejects(Promise.race([parked, ticks(100).then(() => 'still parked')]), { name: 'AbortError' });
+  assert.equal(slices, 0, 'the canceled write ran');
+  letGo();
+  await reader;
+  const next = lanes.run({ background: false, sql: 'DROP TABLE IF EXISTS tycho_view.v2', signal: new AbortController().signal }, async (between) => {
+    await between();
+    return 'ran';
+  });
+  assert.equal(await Promise.race([next, ticks(100).then(() => 'held')]), 'ran');
 });

@@ -36,11 +36,9 @@ extensions:
     node {{engine_dir}}/web/scripts/extensions.ts {{host_web}}/public
 
 # Native tests: the Rust client's (the Arrow reader, errors, SQL helpers, the
-# table source, the tall table's SQL fixture) and the lanes' over a fake
-# worker.
+# table source, the tall table's SQL fixture).
 test:
     cargo test -p seiza-duckdb --all-features
-    node --test {{engine_dir}}/web/src/lanes.test.ts
 
 # The engine in its bare host's release build, in Chromium, Firefox, and
 # WebKit, through the Rust client (checks/engine.ts's header lists every

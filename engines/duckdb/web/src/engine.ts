@@ -16,7 +16,6 @@ import ehModule from '@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url';
 import mvpModule from '@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url';
 import type { FileInfo } from './bridge.ts';
 import { extensionDir } from './extensions.ts';
-import { Lanes } from './lanes.ts';
 import { TRUSTED_TYPES_POLICIES } from './trusted-types.ts';
 
 /** `base`, if it's a path ending in `/`; Vite's `BASE_URL` without one. */
@@ -75,12 +74,11 @@ export interface Engine {
 
 export interface QueryOptions {
   /**
-   * Runs the query only while no foreground query is in flight: DuckDB-Wasm
-   * runs pending queries a slice at a time, round-robin, and a background
-   * query asks for its next slice only once the foreground ones have
-   * answered. A page read then waits for no more than the one background
-   * slice already running. It can wait as long as foreground queries keep
-   * coming; the host says so where it shows the answer. Off by default.
+   * The host's word that the query may wait for others, passed to its
+   * scheduler (`PluginLife.schedule`), which reads it: Tycho's runs it only
+   * while no foreground query is in flight, so a page read waits for no more
+   * than the one background slice already running. With no scheduler it
+   * changes nothing. Off by default.
    */
   background?: boolean;
 }
@@ -137,8 +135,10 @@ export interface EngineOptions {
    * there and their source loads after the first frame, as the engine's does.
    * Each fragment runs in the worker's wrapper in the list's order, before
    * DuckDB's script; each `attach`, then each `inPlace`, in the same order.
+   * One plugin's life may schedule the worker's queries (`PluginLife.schedule`).
    * A loader that rejects, a list that isn't one, a fragment or an
-   * `attach` that throws, and an `inPlace` that rejects each fail the load
+   * `attach` that throws, an `inPlace` that rejects, and a `schedule` that
+   * isn't a function or is a second one each fail the load
    * as any failed load (never ready; a retry starts over, and calls this
    * again). Importing a chunk that failed again under a new address is the
    * loader's to do (`importAgain`, bridge.ts). None by default: the worker
@@ -191,7 +191,33 @@ export interface PluginLife {
   /** The worker stopped, or its load failed: end every wait on it. Called
    *  once, for every plugin attached to that worker. */
   ended?(): void;
+  /**
+   * This worker's scheduler: every query the bridge sends to it (the
+   * warm-up first) is handed here with `run`, which runs it, and its answer is
+   * what this answers. `run` calls `between` before the query's first
+   * slice and between each two, and goes on once it resolves: what a
+   * scheduler holds back, it holds there. The core keeps the rest: the
+   * query's cancel (`query.signal`, aborted; a `between` that rejects ends
+   * the query with that rejection, canceled in DuckDB and rolled back as a
+   * canceled query is, and a held query is the scheduler's to free at an
+   * abort) and the slices' polling. One plugin's life at most
+   * may have one, or the load fails; with none, every query runs at once.
+   */
+  schedule?<T>(query: ScheduledQuery, run: (between: () => Promise<void>) => Promise<T>): Promise<T>;
 }
+
+/** A query as its scheduler sees it (`PluginLife.schedule`). */
+export interface ScheduledQuery {
+  sql: string;
+  /** `QueryOptions.background`, as the host sent it. */
+  background: boolean;
+  /** Aborted at the query's cancel: a query held here is freed by it. */
+  signal: AbortSignal;
+}
+
+/** The plain scheduler: each query runs at once, never held. */
+const runAtOnce = <T>(_query: ScheduledQuery, run: (between: () => Promise<void>) => Promise<T>): Promise<T> => run(noWait);
+const noWait = (): Promise<void> => Promise.resolve();
 
 /** The name of the error every call rejects with once DuckDB's worker has
  *  stopped after loading (Rust: `EngineError::Stopped`). */
@@ -281,17 +307,30 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
   // Before DuckDB's first message: what an `attach` posts is the worker's
   // first, in the list's order.
   const pluginWorker: PluginWorker = { postMessage: (message, transfer = []) => worker.postMessage(message, transfer) };
+  // The one plugin that schedules this worker's queries, if any.
+  let scheduler: { name: string; schedule: NonNullable<PluginLife['schedule']> } | null = null;
   for (const plugin of plugins) {
     if (!plugin.attach) continue;
+    let fault: string;
     try {
       const life = plugin.attach(pluginWorker);
       if (life) lives.push({ name: plugin.name, life });
+      const schedule: unknown = life?.schedule;
+      if (schedule === undefined) continue;
+      if (typeof schedule !== 'function') fault = `plugin "${plugin.name}": its schedule isn't a function`;
+      else if (scheduler) fault = `plugins "${scheduler.name}" and "${plugin.name}" both schedule DuckDB's queries`;
+      else {
+        scheduler = { name: plugin.name, schedule: schedule.bind(life) as NonNullable<PluginLife['schedule']> };
+        continue;
+      }
     } catch (error) {
-      worker.terminate();
-      endPlugins();
-      throw new Error(`plugin "${plugin.name}" couldn't attach: ${words(error)}`);
+      fault = `plugin "${plugin.name}" couldn't attach: ${words(error)}`;
     }
+    worker.terminate();
+    endPlugins();
+    throw new Error(fault);
   }
+  const schedule = scheduler?.schedule ?? runAtOnce;
   // Rejects on the worker's first error, at load or any time after, or at a
   // stop asked for. Every call races it: DuckDB-Wasm never settles a pending
   // call when its worker dies, so without this a crash mid-query (out of
@@ -362,7 +401,6 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
   }
   ready = true;
   performance.mark(ENGINE_READY_MARK);
-  const lanes = new Lanes();
 
   return {
     registerFile: (name, source) =>
@@ -385,13 +423,15 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
           return { name, size: null };
         })(),
       ),
-    query: (sql, signal, options) => guard(lanes.run(options?.background ?? false, sql, signal, (between) => runQuery(db, sql, signal, between))),
+    // Every query through this worker's scheduler, a plugin's or the plain
+    // one: the scheduler says when each slice may run, `runQuery` runs it.
+    query: (sql, signal, options) => guard(schedule({ sql, background: options?.background ?? false, signal }, (between) => runQuery(db, sql, signal, between))),
     stop: () => {
       stop(STOP_ASKED);
       return workerFailed;
     },
-    // Neither goes through `lanes`: no query, so nothing of a database's
-    // commit (lanes.ts). The worker takes messages in order, so each lands
+    // Neither goes through the scheduler: no query, so nothing a scheduler
+    // orders. The worker takes messages in order, so each lands
     // after everything a settled query posted, a canceled one's roll-back
     // included (`runQuery`).
     dropFile: (name) => guard(db.dropFile(name).then(() => {})),
@@ -536,8 +576,8 @@ const ROLL_BACK_CANCELED = 'SELECT 1';
  * Runs one query on its own connection, so queries can interleave and each
  * can be cancelled alone. DuckDB-Wasm executes a pending query in slices
  * (`pollPendingQuery`); a cancel lands between two slices, and `between`
- * runs before the first and between each two (a background query waits
- * there).
+ * runs before the first and between each two (the scheduler's: a query it
+ * holds waits there).
  *
  * A canceled query's connection runs one more statement before it's
  * closed. DuckDB-Wasm 1.32.0's `cancelPendingQuery` drops the pending
@@ -547,20 +587,34 @@ const ROLL_BACK_CANCELED = 'SELECT 1';
  * checkpointed, so every later table is stored uncompressed and none is
  * freed when it's dropped. The connection's next statement makes DuckDB
  * clean up the canceled one first, rolling it back (`docs/DECISIONS.md`,
- * "Engine and bridge").
+ * "Engine and bridge"). So does a query its scheduler cut short, with no
+ * cancel (a `between` that rejected between two slices): it's canceled in
+ * DuckDB, then rolled back the same way.
  */
 async function runQuery(db: AsyncDuckDB, sql: string, signal: AbortSignal, between: () => Promise<void>): Promise<Uint8Array> {
   await between();
   const conn = await db.connectInternal();
   const onAbort = () => void db.cancelPendingQuery(conn).catch(() => {});
   signal.addEventListener('abort', onAbort, { once: true });
+  let cut = false;
   try {
     signal.throwIfAborted();
     // The schema message, once the result is ready…
     let header = await db.startPendingQuery(conn, sql, false);
     while (header === null) {
       signal.throwIfAborted();
-      await between();
+      try {
+        await between();
+      } catch (error) {
+        // Pending in DuckDB, cut short by the scheduler with no cancel:
+        // canceled there, and rolled back below, as a canceled query is (a
+        // cancel's own abort has already canceled it).
+        if (!signal.aborted) {
+          cut = true;
+          void db.cancelPendingQuery(conn).catch(() => {});
+        }
+        throw error;
+      }
       header = await db.pollPendingQuery(conn);
     }
     signal.throwIfAborted();
@@ -578,7 +632,7 @@ async function runQuery(db: AsyncDuckDB, sql: string, signal: AbortSignal, betwe
   } finally {
     signal.removeEventListener('abort', onAbort);
     // Posted before the disconnect, and the worker takes messages in order.
-    if (signal.aborted) void db.runQuery(conn, ROLL_BACK_CANCELED).catch(() => {});
+    if (signal.aborted || cut) void db.runQuery(conn, ROLL_BACK_CANCELED).catch(() => {});
     void db.disconnect(conn).catch(() => {});
   }
 }

@@ -57,3 +57,15 @@ Each change Tycho makes to the engine until M35 closes, one line: what it is, wh
   | GPUI contender, the engine's chunk | `engine-Da-Wbmgy.js` | the same file | none |
 
   Named for the re-measure: the GPUI contender's first-paint wasm, whose bytes changed and size didn't. Read for the byte check: a change to a crate a contender links can change its wasm through what the compiler shares and inlines, though nothing removed was ever linked, so "nothing of it was called" is never read as "unchanged"; the check names the wasm, and the line says why. `just observatory lint` passed; its check was not run.
+
+- **2026-12-18, the lanes moved to Tycho; a scheduler slot in the core** (Tycho M36 part F; `engines/duckdb/docs/DECISIONS.md`, "Engine and bridge", 2026-12-18, "The scheduler as built"): `lanes.ts` left the engine for Tycho's plugins (`apps/tycho/web/src/engine/lanes.ts`), and a plugin's life may now answer `schedule`, the worker's scheduler; with none, as on both contenders, every query runs at once (`runAtOnce`). **Each contender's queries no longer pass through `Lanes.run`:** no `writesTo` reading each query's SQL, and no lane tested against every other before each slice; `between` resolves at once. Neither contender sends a background query or a write, so what DuckDB is asked, and in what order, is unchanged; what each query costs on the page before its slices is less. One path is new and never taken on either contender: a query its scheduler cuts short between two slices, with no cancel, is canceled in DuckDB and rolled back (the code review's; with no scheduler, `between` never rejects). No Rust changed: the GPUI contender's wasm is Part E's to the byte. Each base build as Part E left it (the engine's chunk Part D's, since Part E changed no JS), then from this tree (brotli at quality 11; Apple M1, macOS 26.6, machine `local`, gpui-kit 1.0.0):
+
+  | | Before | After | Change |
+  |---|---|---|---|
+  | GPUI contender, the engine's chunk | 201,099 B raw, 40,733 B brotli | 199,499 B, 40,211 B | −1,600 B raw, −522 B brotli |
+  | TanStack contender, the engine's chunk | 31,586 B raw, 8,702 B brotli | 29,984 B, 8,073 B | −1,602 B raw, −629 B brotli |
+  | GPUI contender, the wasm (first paint) | 9,231,450 B, SHA-256 `8d24556fcc08105f…` | the same file | none |
+  | GPUI contender, the entry (first paint) | 115,619 B raw | 115,619 B | the engine's chunk's name alone |
+  | TanStack contender, the entry (first paint) | 297,587 B raw | 297,587 B | the engine's chunk's name alone |
+
+  The entries' sizes are read, their contents not diffed: `bridge.ts`, which they hold, changed in a comment and a type export alone, so the chunk's name is what's left to differ. Named for the re-measure: the engine's chunk on both sides, and every query's path on the page (each scenario's page reads). `just observatory lint` passed; its check was not run.

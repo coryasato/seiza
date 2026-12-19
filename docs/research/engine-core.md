@@ -197,7 +197,7 @@ createBridge({ plugins: () => import('./engine/plugins.ts').then((m) => m.plugin
 - **A loader that rejects** (the host's chunk didn't arrive) fails the load too. Importing it again under a new address, as the bridge does for its own chunk, is the host's loader's to do. So does **a list that isn't one** (a fragment that isn't a string, two plugins of one name), checked before the worker is made, and **an `attach` that throws**, with its plugin's name.
 - **A fragment that doesn't parse** stops the whole wrapper, which is one classic script: the worker's `error` fails the load, in the browser's words and with no plugin's name, since nothing ran to say which. The core can't parse each alone first (a strict policy forbids evaluating text). A host's fragments are its own source, checked by its own build and checks.
 - **A plugin's function never starts an engine.** It posts to the worker of its last `attach`, and `ended` takes that worker away: called with none, it rejects as the engine's own calls do while it's down. Without this, a call made between a stop and the retry would post to a dead worker and then have the bridge start a new engine unseen. Rust's `host_call` refuses first; this covers a call made from JS (`?bench`'s bridge).
-- **A scheduler** (the lanes) is a second, later slot, not a plugin of this shape: it wraps each query, where a plugin of this shape never sees one.
+- **A scheduler** (the lanes) is a second, later slot, not a plugin of this shape: it wraps each query, where a plugin of this shape never sees one. *(Built otherwise: as `schedule` on a plugin's life, one worker's as a scheduler is; `engines/duckdb/docs/DECISIONS.md`, "Engine and bridge", 2026-12-18, "The scheduler as built".)*
 
 ### What a plugin does with a call
 

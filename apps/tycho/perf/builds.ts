@@ -39,11 +39,11 @@
 //   compressed.
 // - **A drop held for a build** (`drop-waits`): the same drop sent during
 //   a raw `CREATE`, which nothing checkpoints after. A write to a database
-//   waits for its other queries there (the engine's lanes), so the drop
+//   waits for its other queries there (Tycho's lanes, `web/src/engine/lanes.ts`), so the drop
 //   answers only after the `CREATE`, and the table comes out compressed: a
 //   drop committing mid-build, which left it uncompressed (the engine's
 //   `CLAUDE.md`, "DuckDB-Wasm 1.32.0 gotchas"), can't happen through the
-//   bridge.
+//   lanes.
 // Compressed means every segment `persistent` (`pragma_storage_info`), read
 // before any `CHECKPOINT` but the app's. No console errors.
 //

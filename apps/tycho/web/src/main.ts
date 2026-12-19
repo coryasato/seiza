@@ -109,7 +109,7 @@ bindFrame();
 slotCanvas(document.getElementById('table-slot')!);
 
 // Short slices, so a page read waits little behind the profile's queries,
-// which run in the engine's background (the engine's `sliceMs`).
+// which run in the background lane (`engine/lanes.ts`; the engine's `sliceMs`).
 // A stop is told to the app when it happens, never at its next call
 // (`crate/src/workbench/recovering.rs`): the wasm is in by then, since
 // nothing starts the engine before `start`.
@@ -118,7 +118,8 @@ slotCanvas(document.getElementById('table-slot')!);
 // `loading`: DuckDB's wasm as it arrives, for the status bar (`trust.ts`).
 // `plugins`: Tycho's own code in DuckDB's worker (`engine/plugins.ts`: the
 // watch, which hands `reportWorker` what the worker fetched and had
-// refused, for the Connections section; and the 0-byte open's cure), a
+// refused, for the Connections section; the 0-byte open's cure; and the
+// lanes, which schedule every query the engine runs), a
 // chunk the bridge asks for as the engine loads, after the first frame,
 // and again under a new address if it failed (`importAgain`).
 const importPlugins = importAgain(() => import('./engine/plugins.ts'));

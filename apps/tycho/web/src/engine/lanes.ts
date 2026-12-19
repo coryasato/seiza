@@ -1,8 +1,13 @@
 /**
- * The order queries take DuckDB's worker in: which may run its next slice.
- * No DuckDB here, so it's tested natively (`lanes.test.ts`); `engine.ts`
- * runs every query through one engine's `Lanes`.
+ * Tycho's scheduler of the engine (`PluginLife.schedule`, in
+ * `@seiza/duckdb`'s `engine.ts`): the order queries take DuckDB's worker
+ * in, which may run its next slice. The `lanes` plugin (below, in
+ * `plugins.ts`' list) gives each worker its own `Lanes`, so every query
+ * Tycho sends runs through it. No DuckDB here, so it's tested natively
+ * (`lanes.test.ts`, in `just tycho lint`).
  */
+
+import type { EnginePlugin, ScheduledQuery } from '@seiza/duckdb/bridge';
 
 /** The first words of a query that writes. */
 const WRITES = new Set(['CREATE', 'DROP', 'INSERT', 'UPDATE', 'DELETE', 'ALTER', 'CHECKPOINT', 'FORCE', 'COPY']);
@@ -80,16 +85,16 @@ type Wait = 'readers' | 'writes' | 'lane';
  * The queries in flight, and the rules their slices keep.
  *
  * **Background waits for foreground:** a background query runs its slices
- * only while no foreground query is in DuckDB (`docs/DECISIONS.md`, "Engine
- * and bridge", 2026-11-27), a parked write aside.
+ * only while no foreground query is in DuckDB (the engine's
+ * `docs/DECISIONS.md`, "Engine and bridge", 2026-11-27), a parked write aside.
  *
  * **A write waits for its database's readers:** DuckDB checkpoints a
  * database as a write to it commits, which takes each table's checkpoint
  * lock exclusively, and a query reading that table holds it shared until it
  * ends. Natively the checkpoint waits for the reader's thread; DuckDB-Wasm
  * has one thread, and a reader paused between its slices never gets it back,
- * so the checkpoint spins for good and the worker with it (`docs/DECISIONS.md`,
- * "Engine and bridge", 2026-12-02). So a write starts, and runs each next
+ * so the checkpoint spins for good and the worker with it (the engine's
+ * `docs/DECISIONS.md`, "Engine and bridge", 2026-12-02). So a write starts, and runs each next
  * slice, only while no other started query mentions its database (any query,
  * for a write that names none): another write there included, so writes to
  * one database don't overlap. Reads never wait for a write.
@@ -107,13 +112,14 @@ export class Lanes {
   private lanes = new Set<Lane>();
   private waiting = new Set<() => void>();
 
-  /** Runs `query`, counted as foreground unless `background`; it calls
-   *  `between` before it starts and between its slices. */
-  async run<T>(background: boolean, sql: string, signal: AbortSignal, query: (between: () => Promise<void>) => Promise<T>): Promise<T> {
+  /** Runs the query by `run`, counted as foreground unless `background`;
+   *  `run` calls `between` before it starts and between its slices, which
+   *  waits there for its lane and rejects once `signal` aborts. */
+  async run<T>({ background, sql, signal }: ScheduledQuery, run: (between: () => Promise<void>) => Promise<T>): Promise<T> {
     const lane: Lane = { background, sql, writes: writesTo(sql), started: false, parked: false };
     this.lanes.add(lane);
     try {
-      return await query(async () => {
+      return await run(async () => {
         await this.gate(lane, signal);
         lane.started = true;
       });
@@ -177,3 +183,14 @@ export class Lanes {
     }
   }
 }
+
+/** The plugin that schedules each worker's queries: a `Lanes` of its own
+ *  for each new worker, since a replaced engine starts with none in flight.
+ *  No fragment: it runs on the page. */
+export const lanes: EnginePlugin = {
+  name: 'lanes',
+  attach() {
+    const ordered = new Lanes();
+    return { schedule: (query, run) => ordered.run(query, run) };
+  },
+};

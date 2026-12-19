@@ -198,7 +198,7 @@ waits-control:
 
 # The dependencies pinned (offline: every package.json exact, every lockfile
 # from the registry and in step, cargo deny's bans and sources over
-# Cargo.lock: shared-web/scripts/deps.ts), fmt, clippy (wasm target and native host; Tycho, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the DuckDB engine's lanes' tests, the page's address module's tests, plus no milestone references outside the history files (check-terms), the page's rules (web/scripts/page-rules.ts), every timer in perf/ tagged with what it waits for (perf/wait-rules.ts), and each CLAUDE.md's and rule's word count, a report that never fails.
+# Cargo.lock: shared-web/scripts/deps.ts), fmt, clippy (wasm target and native host; Tycho, seiza, the DuckDB engine, and the table component), TypeScript (host, perf, data, and worker scripts, shared-web scripts, the DuckDB engine's package), the sample's date parser's tests, the lanes' tests (Tycho's scheduler of the engine), the page's address module's tests, plus no milestone references outside the history files (check-terms), the page's rules (web/scripts/page-rules.ts), every timer in perf/ tagged with what it waits for (perf/wait-rules.ts), and each CLAUDE.md's and rule's word count, a report that never fails.
 lint:
     node {{root}}/shared-web/scripts/deps.ts pins
     cd {{root}} && node shared-web/scripts/check-terms.ts
@@ -211,7 +211,7 @@ lint:
     npm run typecheck --workspace @seiza/tycho-web
     @if [ -d {{app_dir}}/data/node_modules ]; then npx tsc -p {{app_dir}}/data; else echo "skipped data/ typecheck: its deps install with \`just tycho data-deps\`"; fi
     node --test {{app_dir}}/data/gcat-dates.test.ts
-    node --test {{root}}/engines/duckdb/web/src/lanes.test.ts
+    node --test {{web}}/src/engine/lanes.test.ts
     node --test {{web}}/src/frame/address.test.ts
 
 # Compile the crate and generate JS bindings into web/pkg/.

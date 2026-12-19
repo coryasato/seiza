@@ -11,7 +11,7 @@
 
 import type { Engine, EngineOptions, FileSource, QueryOptions } from './engine.ts';
 
-export type { EngineOptions as BridgeOptions, EnginePlugin, FileSource, HandleSource, PluginLife, PluginWorker, QueryOptions } from './engine.ts';
+export type { EngineOptions as BridgeOptions, EnginePlugin, FileSource, HandleSource, PluginLife, PluginWorker, QueryOptions, ScheduledQuery } from './engine.ts';
 
 export interface FileInfo {
   name: string;
@@ -36,8 +36,8 @@ export interface Bridge {
   registerFile(name: string, source: FileSource): Promise<FileInfo>;
   /** Runs `sql`; resolves to the whole result as Arrow IPC stream bytes.
    *  Rejects with an `AbortError` if `cancel(requestId)` is called first.
-   *  `options.background` runs it only while no other query is in flight
-   *  (engine.ts, `QueryOptions`). */
+   *  `options.background` is passed to the host's scheduler, if it has
+   *  one (engine.ts, `QueryOptions`, `PluginLife.schedule`). */
   query(sql: string, requestId: number, options?: QueryOptions): Promise<Uint8Array>;
   /** Stops the query with this id. Unknown or finished ids are ignored. */
   cancel(requestId: number): void;

@@ -13,9 +13,12 @@
  *   counter's wrappers of `XMLHttpRequest`, so its own `GET` is counted.
  * - **The storage's** leans on no other, and **the worker** has no
  *   fragment: it keeps the worker for the calls.
+ * - **The lanes** have no fragment either: they schedule each worker's
+ *   queries on the page (`lanes.ts`), the one plugin that may.
  */
 
 import type { EnginePlugin } from '@seiza/duckdb/bridge';
+import { lanes } from './lanes.ts';
 import { openFile } from './open-file.ts';
 import { reads } from './reads.ts';
 import { remoteSize } from './remote.ts';
@@ -27,5 +30,5 @@ export { registerCounted, registerRemote, registerWritable } from './calls.ts';
 export type { FileInfo, RemoteSource } from './calls.ts';
 
 export function plugins(heard: (report: WorkerReport) => void): EnginePlugin[] {
-  return [watch(heard), openFile, reads, remoteSize, storage, worker];
+  return [watch(heard), openFile, reads, remoteSize, storage, worker, lanes];
 }

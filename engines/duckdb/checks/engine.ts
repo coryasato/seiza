@@ -64,13 +64,23 @@
 //   loader asked again and all of it again on the new worker.
 // - hold: `?plugins=hold`: an `inPlace` that hasn't answered holds the
 //   engine short of `Ready`, and its answer lets it through.
+// - schedule: `?plugins=schedule,schedule`, a plugin whose life schedules the
+//   worker's queries: every query handed to it in the order sent, the
+//   warm-up first; a background query handed over as one, each slice asked
+//   of it; a query it holds waits while others answer beside it, and its
+//   cancel frees it within 200 ms; a write it cuts short between two
+//   slices (its `between` rejects, no cancel) rolled back, a CHECKPOINT
+//   answering after; at a stop it's told `ended`, and the
+//   retry's worker has a new one. (Every other case runs with no
+//   scheduler: start's queries, its background query, and its cancel.)
 // - broken: every way a plugin fails a load, one a load, each `Failed`
 //   (never `Ready`) in its own words, with the plugin's name where one is
 //   known, and each retry asking the loader again: a loader that rejects,
 //   a list that isn't one, a fragment that isn't a string, a name twice
 //   (those four before any worker is made: no `attach`), a fragment that
 //   throws, one that doesn't parse (the browser's words, no name), an
-//   `attach` that throws, an `inPlace` that rejects; every plugin attached
+//   `attach` that throws, two plugins that schedule, a `schedule` that
+//   isn't a function, an `inPlace` that rejects; every plugin attached
 //   to the failed worker told `ended`; then a load with nothing wrong.
 // (start also holds a worker with no plugin: nothing of a host's in it.)
 //
@@ -225,6 +235,8 @@ type HostGlobal = {
   /** What the host's test plugins did on the page (`?plugins`). */
   __duckdbHostPlugins?: string[];
   __duckdbHostPluginRelease?: () => void;
+  /** Slices the `schedule` mode's scheduler let through. */
+  __duckdbHostSlices?: number;
   /** Error events the page's workers have dispatched (`countWorkerErrors`). */
   __checkWorkerErrors?: number;
   /** Bytes a case keeps on the page between steps. */
@@ -992,6 +1004,104 @@ async function holdCase(page: Page): Promise<Outcome[]> {
   return outcomes;
 }
 
+/** What the host's test scheduler holds (`host/web/src/plugins.ts`, `HELD`). */
+const HELD = '/* HELD */';
+/** What it cuts short at its second slice (`CUT`). */
+const CUT = '/* CUT */';
+/** A write long enough to span several slices. */
+const CUT_SQL = `CREATE TABLE cut AS SELECT i, i * 2 AS j FROM range(100000000) t(i) ${CUT}`;
+const scheduled = async (page: Page) => ((await pluginLog(page)) ?? []).filter((entry) => entry.startsWith('schedule:'));
+const slices = (page: Page) => page.evaluate(() => (globalThis as HostGlobal).__duckdbHostSlices ?? 0);
+
+async function scheduleCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitEvent(page, 'ParquetReady');
+  const start = (await scheduled(page)).join(' | ');
+  outcomes.push({
+    what: 'every query, the warm-up first, handed to the plugin\'s scheduler in the order sent',
+    ok: start === 'schedule:fg:SELECT 42 AS x | schedule:fg:LOAD parquet | schedule:fg:SET GLOBAL parquet_metadata_cache = true',
+    detail: start,
+  });
+  const did = ((await pluginLog(page)) ?? []).filter((entry) => !entry.startsWith('schedule:')).join(', ');
+  outcomes.push({ what: 'the scheduler attached after the plugins before it, a plugin as any other', ok: did === 'loader:schedule, attach:a, attach:b, attach:s, inPlace:a, placed:a, inPlace:b, placed:b', detail: did });
+  const order = heard(await hostLog(page)).join(', ');
+  outcomes.push({ what: 'the events and the status as with no plugin', ok: order === 'status:loading, event:Loading, event:Ready, status:ready, event:ParquetReady', detail: order });
+
+  let before = (await scheduled(page)).length;
+  const slicesBefore = await slices(page);
+  const background = await ask(page, 'SELECT 7 AS x', true);
+  const handed = (await scheduled(page)).slice(before).join(' | ');
+  outcomes.push({ what: 'a background query answers, handed over as background', ok: !('refused' in background) && background.rows[0]?.[0] === '7' && handed === 'schedule:bg:SELECT 7 AS x', detail: `${cells(background)}; ${handed}` });
+  const sliced = (await slices(page)) - slicesBefore;
+  outcomes.push({ what: 'each of its slices asked of the scheduler first', ok: sliced >= 1, detail: `${sliced} let through` });
+
+  // A query the scheduler holds before its first slice: it waits, others
+  // answer beside it, and its cancel frees it.
+  before = (await scheduled(page)).length;
+  const held = await page.evaluate(
+    async (sql) => {
+      const host = (globalThis as HostGlobal).__duckdbHost!;
+      const sent = host.query(sql, false);
+      let outcome = 'pending';
+      sent.answer.then(
+        () => (outcome = 'answered'),
+        (error: unknown) => (outcome = error instanceof Error ? error.name : 'unknown'),
+      );
+      // wait: fixed, the held query may not answer in this span
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const whileHeld = outcome;
+      let beside = 'refused';
+      try {
+        const answer = await host.query('SELECT 42 AS x', false).answer;
+        beside = answer.rows[0]?.[0] ?? 'none';
+      } catch (error) {
+        beside = error instanceof Error ? error.name : 'unknown';
+      }
+      const at = performance.now();
+      host.cancel(sent.handle);
+      try {
+        await sent.answer;
+        return { whileHeld, beside, name: 'answered', ms: performance.now() - at };
+      } catch (error) {
+        const ms = performance.now() - at;
+        return { whileHeld, beside, name: error instanceof Error ? error.name : 'unknown', ms };
+      }
+    },
+    `SELECT 1 AS x ${HELD}`,
+  );
+  const log = ((await pluginLog(page)) ?? []).slice(-6).join(', ');
+  outcomes.push({ what: 'a query the scheduler holds waits, and others answer beside it', ok: held.whileHeld === 'pending' && held.beside === '42' && log.includes('held'), detail: `held: ${held.whileHeld}; beside it: ${held.beside}` });
+  outcomes.push({ what: `its cancel frees it within ${CANCEL_BUDGET_MS} ms`, ok: held.name === 'Cancelled' && held.ms <= CANCEL_BUDGET_MS, detail: `${held.name} in ${held.ms.toFixed(1)} ms` });
+  outcomes.push(await fortyTwo(page, 'a query after the cancel answers'));
+
+  // A write the scheduler cuts short between its slices, with no cancel:
+  // canceled in DuckDB and rolled back, so no write transaction is left
+  // open (a CHECKPOINT answers) and no table made.
+  const cut = await ask(page, CUT_SQL);
+  const cutSaid = ((await pluginLog(page)) ?? []).includes('cut');
+  outcomes.push({ what: 'a write the scheduler cuts short is refused in its words', ok: 'refused' in cut && /test: the scheduler cut it/.test(cut.message) && cutSaid, detail: cells(cut) });
+  const checkpoint = await ask(page, 'CHECKPOINT');
+  outcomes.push({ what: 'no write transaction is left open: a CHECKPOINT answers', ok: !('refused' in checkpoint), detail: 'refused' in checkpoint ? cells(checkpoint) : 'answered' });
+  outcomes.push(await reads(page, 'the cut write left no table', "SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = 'cut'", ['0']));
+
+  // A stop and a retry: the new worker has a scheduler of its own.
+  await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.stop());
+  await waitStatus(page, 'stopped');
+  const all = (await pluginLog(page)) ?? [];
+  const ended = all.filter((entry) => entry.startsWith('ended:')).join(', ');
+  outcomes.push({ what: 'at a stop, the scheduler is told ended as each plugin is', ok: ended === 'ended:a, ended:b, ended:s', detail: ended });
+  before = all.length;
+  outcomes.push(await retry(page));
+  const again = ((await pluginLog(page)) ?? []).slice(before);
+  outcomes.push({
+    what: 'at the retry, a new scheduler attached and the new engine\'s queries handed to it',
+    ok: again.includes('attach:s') && again.filter((entry) => entry.startsWith('schedule:')).join(' | ').startsWith('schedule:fg:SELECT 42 AS x'),
+    detail: again.join(', '),
+  });
+  outcomes.push(await fortyTwo(page, 'the new engine answers'));
+  return outcomes;
+}
+
 /** Each way a plugin fails a load, in the order the `broken` case's URL
  *  gives them: the failure's words, and what the page's side must have
  *  done for that load. */
@@ -1004,6 +1114,8 @@ const BROKEN: { mode: string; what: string; message: RegExp; did: string }[] = [
   // The browser's words, and no plugin's name: nothing ran to say whose.
   { mode: 'parse', what: 'a fragment that doesn\'t parse', message: /^DuckDB worker: (?!.*plugin ").+|^DuckDB's worker failed to load$/, did: 'loader:parse, attach:a, attach:b, ended:a, ended:b' },
   { mode: 'attach', what: 'an attach that throws', message: /^plugin "b" couldn't attach: test: the attach$/, did: 'loader:attach, attach:a, ended:a' },
+  { mode: 'schedules', what: 'two schedulers', message: /^plugins "s" and "t" both schedule DuckDB's queries$/, did: 'loader:schedules, attach:a, attach:s, attach:t, ended:a, ended:s, ended:t' },
+  { mode: 'noschedule', what: 'a schedule that isn\'t a function', message: /^plugin "s": its schedule isn't a function$/, did: 'loader:noschedule, attach:a, attach:s, ended:a, ended:s' },
   { mode: 'unplaced', what: 'an inPlace that rejects', message: /^plugin "b" isn't in place: test: not in place$/, did: 'loader:unplaced, attach:a, attach:b, inPlace:a, placed:a, ended:a, ended:b' },
 ];
 
@@ -1058,6 +1170,7 @@ const CASES: { name: string; query: string; run: (page: Page) => Promise<Outcome
   { name: 'untrusted', query: '?policy', run: untrustedCase, expected: BROKEN_POLICY },
   { name: 'plugins', query: '?plugins=order', run: pluginsCase, expected: BROKEN_WORKER },
   { name: 'hold', query: '?plugins=hold', run: holdCase },
+  { name: 'schedule', query: '?plugins=schedule,schedule', run: scheduleCase, expected: BROKEN_WORKER },
   { name: 'broken', query: `?plugins=${BROKEN.map(({ mode }) => mode).join(',')}`, run: brokenCase, expected: BROKEN_PLUGIN },
 ];
 
