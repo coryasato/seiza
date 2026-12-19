@@ -443,6 +443,30 @@ totals url="http://localhost:5173/" *args:
 summary url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/summary.ts {{url}} {{args}}
 
+# By hand, in Chromium, on the release build: a view's state in bytes, as
+# `__tychoView` writes it today and in a shorter form written by the script,
+# each as the text an address would carry, plain and compressed, on GCAT, a
+# CSV of 1,000 columns (written to a temp directory, listed and left), a CSV
+# with corrections, and with --remote GCAT from a URL. --browsers: the page's
+# own compression in three browsers. --address, in three browsers: a long
+# fragment read back, the switch's redirect carrying one, and when a link's
+# ask is drawn. --only <regex of file/case>. Judges nothing; header of
+# perf/view-sizes.ts. Against the dev server by default.
+view-sizes url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/view-sizes.ts {{url}} {{args}}
+
+# By hand, in Chromium, Firefox, and WebKit, on the release build's own page:
+# where a kept view could be stored, `localStorage`, IndexedDB, and a private
+# file each tried in a context in memory, a profile on disk, Firefox's private
+# browsing, and with storage off by a setting: what is there, a kept list
+# written and read back, the first read after a restart, the limit, a write
+# made as the tab is left, two tabs, `persist()`. Profiles on disk listed at
+# the end and left. --browsers; --only there,timed,cold,quota,leaving,tabs,
+# persist,refused. Judges nothing; header of perf/storage.ts. Against the dev
+# server by default.
+storage url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/storage.ts {{url}} {{args}}
+
 # By hand, in Chromium, on the release build, through ?bench's bridge: how a
 # CSV is read, tried below the app. --only cases,encoding (the default: the
 # sniffer's answer and each correction as an option, on the test files in

@@ -1974,3 +1974,14 @@ Results: no results note (Tycho records no measurements); the evidence is in G1 
 - **Citations followed the bullets into code.** Five of Tycho's source files cited the engine's file for decisions that now live in Tycho's; a grep of every `"Table source"` and `"Engine and bridge"` citation, outside the history files, found them.
 
 Results: no results note (Tycho records no measurements); the evidence is H1's line in `docs/milestones.md`.
+
+## M37, part A, first session: the bench (2026-12-18)
+
+- **The spec was eleven milestones old, and its largest claim was the reverse of the code.** It said nothing reads the page's fragment; a remote file's address has been the whole of it since "Open from a URL", with one module that owns it. Reading every backticked symbol in the tree, not only the log since the spec's commit, is what found it, and the address parser's `split_once('#')` then turned out to be the link's mark already made: a build that reads no view opens such a link's file and ignores its view.
+- **The reader the spec leaned on can't read the short form.** `Controller::new` draws every named column first, so a column named only for its width moves to the front. The form has to write a column's settings apart from the order, and a pin has to name its columns or it pins another file's.
+- **A pivot's size is Tycho's own doing.** Its 1.2 to 1.8 KB is the widths and formats the view fits as it opens, written as if the visitor had set them.
+- **Only `localStorage` keeps a write made as the tab is left,** in all three browsers; IndexedDB's was there once, in Chromium, and a private file's never. That, and Firefox's private browsing refusing a private file, decided the proposal more than any timing did: every read and write measured was under a frame.
+- **Storage turned off isn't a store that throws.** Turned off beneath the page (a preference in Firefox, a flag in Chromium), `localStorage` is `null`, so the first touch is a `TypeError`, not the `SecurityError` or quota error the usual guard catches.
+- **The built link's ask already shifts the first screen** (the first box moves 25 px as it arrives, 400 to 530 ms after the first paint), which no check reads. The view's block and that ask are one fix.
+
+Results: no results note (Tycho records no measurements); the numbers are in [the notes](../../../docs/research/tycho-kept-views.md) and A1 to A3's lines in `PLAN.md`.
