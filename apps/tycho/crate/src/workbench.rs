@@ -230,7 +230,7 @@ enum Load {
         /// and the SQL name it registers under, dropped if it's replaced
         /// (the registration may land after it's given up).
         #[cfg(target_family = "wasm")]
-        url: Option<(seiza_duckdb::GiveUp, String)>,
+        url: Option<(crate::sources::GiveUp, String)>,
     },
     Open {
         summary: Box<FileSummary>,
@@ -293,7 +293,7 @@ pub(crate) enum Through {
 #[cfg(target_family = "wasm")]
 struct Probing {
     _task: Task<()>,
-    give_up: Option<seiza_duckdb::GiveUp>,
+    give_up: Option<crate::sources::GiveUp>,
     sql_name: String,
     /// Its line, drawn in the notice's place while it's out, over
     /// whatever the notice holds (an ask waiting on a press stays under
@@ -318,8 +318,8 @@ impl Probing {
 /// kept one has none: [`lasting`]), so Cancel, a replace, or a stop always
 /// reaches its registration.
 #[cfg(target_family = "wasm")]
-fn giving_up(source: seiza_duckdb::FileSource) -> seiza_duckdb::FileSource {
-    use seiza_duckdb::{FileSource, GiveUp, Remote};
+fn giving_up(source: crate::sources::FileSource) -> crate::sources::FileSource {
+    use crate::sources::{FileSource, GiveUp, Remote};
     match source {
         FileSource::Remote(Remote {
             url,
@@ -337,8 +337,8 @@ fn giving_up(source: seiza_duckdb::FileSource) -> seiza_duckdb::FileSource {
 /// `source` as it is kept to be registered again: a URL's without its
 /// way to give up, which belonged to the open that's over.
 #[cfg(target_family = "wasm")]
-fn lasting(source: &seiza_duckdb::FileSource) -> seiza_duckdb::FileSource {
-    use seiza_duckdb::{FileSource, Remote};
+fn lasting(source: &crate::sources::FileSource) -> crate::sources::FileSource {
+    use crate::sources::{FileSource, Remote};
     match source {
         FileSource::Remote(remote) => FileSource::Remote(Remote {
             url: remote.url.clone(),
@@ -366,7 +366,7 @@ enum Held {
     Parquet {
         name: SharedString,
         sql_name: String,
-        source: seiza_duckdb::FileSource,
+        source: crate::sources::FileSource,
         open: crate::opens::Open,
         started_at: f64,
     },
@@ -785,11 +785,11 @@ pub struct Workbench {
     shown_csv: Option<(u64, &'static str)>,
     /// What DuckDB has read of the open Parquet file (a CSV counts its own).
     #[cfg(target_family = "wasm")]
-    read_counter: Option<seiza_duckdb::ReadCounter>,
+    read_counter: Option<crate::sources::ReadCounter>,
     /// The open Parquet file's SQL name and source, to register it again
     /// after a failed read (`TallTableEvent::ReadFailed`).
     #[cfg(target_family = "wasm")]
-    parquet_source: Option<(String, seiza_duckdb::FileSource)>,
+    parquet_source: Option<(String, crate::sources::FileSource)>,
     /// Registering it again: its machine (`crate::register_again`), reset
     /// as the file closes or opens again after a stop.
     #[cfg(target_family = "wasm")]
@@ -1235,7 +1235,7 @@ impl Workbench {
                         this.open(
                             sample::NAME.into(),
                             crate::engine::path(&format!("sample-{}.parquet", open.get())),
-                            seiza_duckdb::FileSource::File(file),
+                            crate::sources::FileSource::File(file),
                             open,
                             at,
                             window,
@@ -1291,7 +1291,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         use crate::remote::Ask;
-        use seiza_duckdb::{FileSource, GiveUp, Remote};
+        use crate::sources::{FileSource, GiveUp, Remote};
 
         let replaced = self.replaced();
         if !crate::remote::served_remote() {
@@ -1400,7 +1400,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use seiza_duckdb::{Engine, FileSource, GiveUp, Remote};
+        use crate::sources::{FileSource, GiveUp, Remote};
+        use seiza_duckdb::Engine;
 
         let engine = cx.global::<Engine>().clone();
         // The newest press wins.
@@ -1497,6 +1498,8 @@ impl Workbench {
                         // DuckDB stopped under it: the recovery's to say.
                         Err(crate::dataset::Unopened::Engine(error))
                             if this.failed_by_stop(&error, cx) => {}
+                        // A host's refusal heard with DuckDB down: the same.
+                        Err(crate::dataset::Unopened::Host(_)) if this.engine_went_down(cx) => {}
                         Err(error) => {
                             let kept = this.replaced().map(|(name, _)| name).unwrap_or_default();
                             let line = match crate::frame::RefusedView::of(&error, &address, &name)
@@ -1509,6 +1512,9 @@ impl Workbench {
                                     let words = match &error {
                                         crate::dataset::Unopened::Engine(error) => {
                                             error.to_string()
+                                        }
+                                        crate::dataset::Unopened::Host(refusal) => {
+                                            refusal.to_string()
                                         }
                                         _ => String::new(),
                                     };
@@ -1763,7 +1769,7 @@ impl Workbench {
                 this.open(
                     name,
                     sql_name,
-                    seiza_duckdb::FileSource::File(file),
+                    crate::sources::FileSource::File(file),
                     open,
                     at,
                     window,
@@ -1884,7 +1890,7 @@ impl Workbench {
         // failed read registered it under again (`register_again`).
         if let Some((
             name,
-            seiza_duckdb::FileSource::Url(_) | seiza_duckdb::FileSource::Remote(_),
+            crate::sources::FileSource::Url(_) | crate::sources::FileSource::Remote(_),
         )) = &self.parquet_source
         {
             drop(engine.drop_file(name));
@@ -1986,7 +1992,7 @@ impl Workbench {
         &mut self,
         name: SharedString,
         sql_name: String,
-        source: seiza_duckdb::FileSource,
+        source: crate::sources::FileSource,
         open: crate::opens::Open,
         started_at: f64,
         window: &mut Window,
@@ -2007,7 +2013,7 @@ impl Workbench {
         &mut self,
         name: SharedString,
         sql_name: String,
-        source: seiza_duckdb::FileSource,
+        source: crate::sources::FileSource,
         open: crate::opens::Open,
         started_at: f64,
         probed: Option<crate::dataset::Probed>,
@@ -2018,7 +2024,8 @@ impl Workbench {
         use std::rc::Rc;
 
         use crate::remote::{Deadline, Refused};
-        use seiza_duckdb::{Engine, FileSource};
+        use crate::sources::FileSource;
+        use seiza_duckdb::Engine;
 
         // An open from a kept source ("Open it as it is now", a reopen
         // afresh) gets a way to give it up of its own.
@@ -2182,9 +2189,13 @@ impl Workbench {
                         return;
                     }
                     // The engine stopped under it: the recovery's to say.
-                    if let Err(Unopened::Engine(error)) = &result
-                        && this.failed_by_stop(error, cx)
-                    {
+                    let stopped = match &result {
+                        Err(Unopened::Engine(error)) => this.failed_by_stop(error, cx),
+                        // A host's refusal heard with DuckDB down.
+                        Err(Unopened::Host(_)) => this.engine_went_down(cx),
+                        _ => false,
+                    };
+                    if stopped {
                         cx.notify();
                         return;
                     }
@@ -2302,6 +2313,7 @@ impl Workbench {
                                 whole: false,
                                 message: match error {
                                     Unopened::Engine(error) => error.to_string(),
+                                    Unopened::Host(refusal) => refusal.to_string(),
                                     Unopened::TooLarge(words) => words,
                                     Unopened::Told(_) | Unopened::NotNow => String::new(),
                                 }
@@ -3674,10 +3686,10 @@ impl Workbench {
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let url = matches!(
             source,
-            seiza_duckdb::FileSource::Url(_) | seiza_duckdb::FileSource::Remote(_)
+            crate::sources::FileSource::Url(_) | crate::sources::FileSource::Remote(_)
         );
         cx.spawn(async move |this, cx| {
-            let registered = engine.register_file(&name, source).await;
+            let registered = crate::sources::register_file(&engine, &name, source).await;
             let _ = this.update(cx, |this, cx| {
                 let now = seiza::marks::now();
                 if !this.again.answered(epoch, registered.is_ok(), now) {
@@ -3693,7 +3705,12 @@ impl Workbench {
                     Ok(info) => info,
                     Err(error) => {
                         // A stop is the recovery's.
-                        if this.failed_by_stop(&error, cx) {
+                        let stopped = match error.engine() {
+                            Some(error) => this.failed_by_stop(error, cx),
+                            // A host's refusal heard with DuckDB down.
+                            None => this.engine_went_down(cx),
+                        };
+                        if stopped {
                             return;
                         }
                         this.host_unanswered(&error, cx);
@@ -3770,13 +3787,13 @@ impl Workbench {
     /// says the host stopped answering, with the next try's wait and "Try
     /// now".
     #[cfg(target_family = "wasm")]
-    fn host_unanswered(&mut self, error: &seiza_duckdb::EngineError, cx: &mut Context<Self>) {
+    fn host_unanswered(&mut self, error: &crate::sources::Unregistered, cx: &mut Context<Self>) {
         let Some(host) = self.remote.as_ref().map(|remote| remote.address.host()) else {
             return;
         };
         let why = match error {
-            seiza_duckdb::EngineError::Remote(why) => Some(why),
-            _ => None,
+            crate::sources::Unregistered::Host(why) => Some(why),
+            crate::sources::Unregistered::Engine(_) => None,
         };
         match why.and_then(|why| crate::remote::gone(why, &host)) {
             Some(said) => {
@@ -3805,7 +3822,7 @@ impl Workbench {
     /// (true); one whose host gives no date is read as it is, and said;
     /// the host's silence, said till now, is over.
     #[cfg(target_family = "wasm")]
-    fn host_answered(&mut self, info: &seiza_duckdb::FileInfo, cx: &mut Context<Self>) -> bool {
+    fn host_answered(&mut self, info: &crate::sources::FileInfo, cx: &mut Context<Self>) -> bool {
         use crate::remote::Since;
         let Some(remote) = &self.remote else {
             return false;
@@ -3863,7 +3880,7 @@ impl Workbench {
                     None => self
                         .read_counter
                         .as_ref()
-                        .map(seiza_duckdb::ReadCounter::get),
+                        .map(crate::sources::ReadCounter::get),
                 },
                 summary.bytes,
                 Some(table.clone()),
@@ -4135,7 +4152,7 @@ impl Workbench {
             Load::Open { .. } => Some(
                 self.read_counter
                     .as_ref()
-                    .map_or(0, seiza_duckdb::ReadCounter::get),
+                    .map_or(0, crate::sources::ReadCounter::get),
             ),
             _ => None,
         };
@@ -4237,7 +4254,7 @@ impl Workbench {
                         &remote.address,
                         self.read_counter
                             .as_ref()
-                            .map_or(0, seiza_duckdb::ReadCounter::get),
+                            .map_or(0, crate::sources::ReadCounter::get),
                         remote.facts.as_ref().map_or(0, |(size, _)| *size),
                     )
                 }),
@@ -6424,10 +6441,10 @@ mod line_tests {
 /// (`crate::consent::Step::Open`): the URL it fetches. None for a file
 /// from the device.
 #[cfg(target_family = "wasm")]
-pub(super) fn address_of(source: &seiza_duckdb::FileSource) -> Option<String> {
+pub(super) fn address_of(source: &crate::sources::FileSource) -> Option<String> {
     match source {
-        seiza_duckdb::FileSource::Url(url) => Some(url.clone()),
-        seiza_duckdb::FileSource::Remote(remote) => Some(remote.url.clone()),
-        seiza_duckdb::FileSource::File(_) => None,
+        crate::sources::FileSource::Url(url) => Some(url.clone()),
+        crate::sources::FileSource::Remote(remote) => Some(remote.url.clone()),
+        crate::sources::FileSource::File(_) => None,
     }
 }

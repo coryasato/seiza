@@ -752,7 +752,7 @@ pub struct Line {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
     /// The host's answer to the page's probe, as the engine tells it.
-    Host(seiza_duckdb::Refusal),
+    Host(crate::sources::Refusal),
     /// What the file's two ends say it is ([`told`]).
     Csv,
     Encrypted,
@@ -830,7 +830,7 @@ fn way_on(phone: bool) -> &'static str {
 /// The first screen's refusal of the file at `host` named `name` (URL 12
 /// and 15).
 pub fn refusal(why: Refused, host: &str, name: &str, phone: bool) -> Line {
-    use seiza_duckdb::Refusal::*;
+    use crate::sources::Refusal::*;
     let way = way_on(phone);
     let line = |title: String, detail: String| Line { title, detail };
     match why {
@@ -1410,9 +1410,9 @@ pub const TRY_NOW: &str = "Try now";
 /// The notice while a read that failed is tried again, by what the host
 /// answered: a 429 asks Tycho to slow down (the same wait, the same
 /// [`TRY_NOW`]); anything else is [`stopped_answering`].
-pub fn tried_again(why: Option<&seiza_duckdb::Refusal>, host: &str, seconds: u32) -> String {
+pub fn tried_again(why: Option<&crate::sources::Refusal>, host: &str, seconds: u32) -> String {
     match why {
-        Some(seiza_duckdb::Refusal::Status(429)) => format!(
+        Some(crate::sources::Refusal::Status(429)) => format!(
             "{host} asks Tycho to slow down (429). The rows already read stay; Tycho tries again in {seconds} s."
         ),
         _ => stopped_answering(host, seconds),
@@ -1423,8 +1423,8 @@ pub fn tried_again(why: Option<&seiza_duckdb::Refusal>, host: &str, seconds: u32
 /// change (a 401 or 403, a 404 or 410): said in the notice, the rows read
 /// kept, and never tried again. None for any other answer, which is tried
 /// again ([`stopped_answering`]).
-pub fn gone(why: &seiza_duckdb::Refusal, host: &str) -> Option<String> {
-    use seiza_duckdb::Refusal::Status;
+pub fn gone(why: &crate::sources::Refusal, host: &str) -> Option<String> {
+    use crate::sources::Refusal::Status;
     match why {
         Status(status @ (401 | 403)) => Some(format!(
             "{host} now answers {status}: the link may have expired, or the file needs a sign-in, which Tycho never sends. The rows already read stay; paste a fresh link to read the rest."

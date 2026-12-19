@@ -224,7 +224,7 @@ impl Host {
                     .await
                 }
                 .map_err(|error| error.to_string())
-                .and_then(|(summary, _)| {
+                .and_then(|summary| {
                     scene::wall::check(&summary.columns, summary.rows, &scene.wall)
                         .map(|()| summary)
                 });

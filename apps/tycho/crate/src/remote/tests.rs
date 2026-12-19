@@ -1,4 +1,4 @@
-use seiza_duckdb::Refusal as Host;
+use crate::sources::Refusal as Host;
 
 use super::*;
 
@@ -756,7 +756,7 @@ fn a_step_says_its_cost() {
 
 #[test]
 fn a_read_that_fails_later() {
-    use seiza_duckdb::Refusal;
+    use crate::sources::Refusal;
     let host = "huggingface.co";
     // Said and never tried again: a sign-in or an expired link, a file gone.
     assert_eq!(
@@ -1165,7 +1165,7 @@ fn a_stalled_footer_says_restart() {
         "DuckDB is still waiting on it: Restart DuckDB to open another file."
     );
     assert!(Refused::Stalled.restarts());
-    assert!(!Refused::Host(seiza_duckdb::Refusal::TimedOut).restarts());
+    assert!(!Refused::Host(crate::sources::Refusal::TimedOut).restarts());
 }
 
 /// An address typed over a file still shown, on the page in its remote
@@ -1224,7 +1224,7 @@ fn the_ask_over_a_file_and_its_probe() {
         "Asking example.com for a.parquet: gcat.parquet stays open until it answers."
     );
     let refused = refusal(
-        Refused::Host(seiza_duckdb::Refusal::Status(404)),
+        Refused::Host(crate::sources::Refusal::Status(404)),
         "example.com",
         "a.parquet",
         false,

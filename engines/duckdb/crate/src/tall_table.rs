@@ -296,7 +296,7 @@ impl ParquetSummary {
 /// each on its own connection, once the Parquet extension is loaded
 /// ([`crate::Engine::load_parquet`]), so none of them autoloads it. Each
 /// query's id goes to `sent` as it's sent, so a caller that gives up on the
-/// open can cancel them. Also returns the file's live read counter.
+/// open can cancel them.
 #[cfg(target_family = "wasm")]
 pub async fn open_parquet(
     engine: &crate::Engine,
@@ -304,7 +304,7 @@ pub async fn open_parquet(
     source: crate::FileSource,
     keys: &[&str],
     sent: impl Fn(crate::RequestId),
-) -> Result<(ParquetSummary, Option<crate::ReadCounter>), crate::EngineError> {
+) -> Result<ParquetSummary, crate::EngineError> {
     // Independent: the extension download (several round trips on a slow
     // network) overlaps the registration. Both are sent before either is
     // awaited.
@@ -313,14 +313,14 @@ pub async fn open_parquet(
     let (info, parquet) = (info.await, parquet.await);
     parquet?;
     let info = info?;
-    let summary = read_parquet_summary(engine, name, info.size, keys, sent).await?;
-    Ok((summary, info.bytes_read))
+    read_parquet_summary(engine, name, info.size, keys, sent).await
 }
 
 /// The summary of the Parquet file registered as `name`, `size` bytes as
 /// registering it said, with the metadata under `keys`: [`open_parquet`]'s
-/// second half, for a host that looks at what registering answered (a
-/// URL's [`crate::RemoteFacts`]) before DuckDB reads the file. The
+/// second half, for a host that registers the file itself (a call of its
+/// own, which asks a URL's host first) and looks at what that answered
+/// before DuckDB reads the file. The
 /// Parquet extension must be loaded ([`crate::Engine::load_parquet`]).
 #[cfg(target_family = "wasm")]
 pub async fn read_parquet_summary(

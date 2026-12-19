@@ -580,7 +580,7 @@ function scriptBridge(sent: string[], rows = 1_567_523): Bridge {
   const describe = tableToIPC(tableFromArrays({ column_name: ['spkid'], column_type: ['BIGINT'] }), 'stream');
   const metadata = tableToIPC(tableFromArrays({ num_rows: BigInt64Array.from([BigInt(rows)]), num_row_groups: BigInt64Array.from([52n]) }), 'stream');
   return {
-    registerFile: async (name) => ({ name, size: 0, bytesRead: null, remote: null }),
+    registerFile: async (name) => ({ name, size: 0 }),
     query: async (sql) => {
       sent.push(sql);
       return sql.startsWith('DESCRIBE') ? describe : metadata;
@@ -672,7 +672,7 @@ test('an open without a row count fails, naming it', async () => {
   const describe = tableToIPC(tableFromArrays({ column_name: ['spkid'], column_type: ['BIGINT'] }), 'stream');
   const metadata = tableToIPC(tableFromArrays({ rows: BigInt64Array.from([1n]), num_row_groups: BigInt64Array.from([1n]) }), 'stream');
   const bridge: Bridge = {
-    registerFile: async (name) => ({ name, size: 0, bytesRead: null, remote: null }),
+    registerFile: async (name) => ({ name, size: 0 }),
     query: async (sql) => (sql.startsWith('DESCRIBE') ? describe : metadata),
     cancel: () => {},
     stop: async () => {},

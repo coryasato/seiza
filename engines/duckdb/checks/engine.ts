@@ -17,8 +17,25 @@
 // - files: a Parquet file written by a `COPY` and read out (`readFile`),
 //   dropped (`dropFile`: then no longer read out), a name DuckDB doesn't
 //   hold dropped without an error; its bytes registered as a dropped `File`
-//   and read; and served by this script, registered by its URL and read,
-//   every request of it a ranged one.
+//   and read (its size answered); and served by this script, registered by
+//   its URL (its address alone: no size answered, and no request of it
+//   between its registration and its first query) and read, every request
+//   of it a ranged one; and a handle DuckDB takes as it is: a file of the
+//   origin's private file system, its `FileSystemFileHandle` registered,
+//   written by a `COPY`, dropped, and read back through the page's own
+//   handle (Chromium and Firefox; not WebKit, where a Playwright context is
+//   a private window with no storage, and Safari posts no handle to a
+//   worker).
+// - host: `Engine::host_call`, a function of the page's own sent through
+//   the client: its answer handed back; a rejection handed back whole (the
+//   very value thrown, an error's own name and fields); an `AbortError`
+//   answered as canceled; then, the worker dead with nothing in flight, a
+//   rejection named `EngineStopped` (a host's own wait, ended with its
+//   worker) reported as one stop, the bridge made to forget the dead
+//   engine (a retry then starts one new engine, where the dead one would
+//   have refused its warm-up); refused while down, the function never
+//   called; and after the retry the same stop heard through a bridge call
+//   the function made: one stop again, no engine started before the retry.
 // - chunk: the engine's chunk refused: `Failed`, the client down and
 //   refusing calls without reaching the bridge; let through, a retry loads.
 // - stopped: the worker throws with nothing in flight: Rust hears at its
@@ -192,7 +209,9 @@ type HostGlobal = {
     cancel(handle: number): void;
     hold(sql: string, kept: boolean): number;
     release(handle: number): void;
-    register(name: string, source: File | string): Promise<{ name: string; size: number | null; counted: boolean; remote: boolean }>;
+    register(name: string, source: File | string): Promise<{ name: string; size: number | null }>;
+    hostCall(send: () => unknown): Promise<unknown>;
+    registerHandle(name: string, handle: unknown): Promise<unknown>;
     dropFile(name: string): Promise<void>;
     readFile(name: string): Promise<Uint8Array>;
     loadParquet(): Promise<void>;
@@ -573,8 +592,8 @@ async function filesCase(page: Page): Promise<Outcome[]> {
 
   const file = await registerKept(page, 'dropped.parquet');
   outcomes.push({
-    what: 'its bytes register as a dropped File, with its size and a read counter',
-    ok: !('refused' in file) && file.name === 'dropped.parquet' && file.size === written.size && file.counted && !file.remote,
+    what: 'its bytes register as a dropped File, with its size',
+    ok: !('refused' in file) && file.name === 'dropped.parquet' && file.size === written.size,
     detail: JSON.stringify(file),
   });
   outcomes.push(await reads(page, 'the dropped File reads', TALLY('dropped.parquet'), TALLIED));
@@ -590,14 +609,154 @@ async function filesCase(page: Page): Promise<Outcome[]> {
     }
   });
   const asRegistered = dataLog.length;
-  outcomes.push({ what: 'a URL registers, with its size', ok: !('refused' in remote) && remote.size === written.size, detail: `${JSON.stringify(remote)}; ${asRegistered} requests as it registered` });
+  // wait: fixed, no request of it may come in this span
+  await page.waitForTimeout(300);
+  const beforeQuery = dataLog.length;
+  outcomes.push({
+    what: 'a URL registers by its address alone: no size, and its host asked nothing until a query',
+    ok: !('refused' in remote) && remote.size === null && asRegistered === 0 && beforeQuery === 0,
+    detail: `${JSON.stringify(remote)}; ${asRegistered} requests as it registered, ${beforeQuery} before its first query`,
+  });
   outcomes.push(await reads(page, 'the URL\'s file reads', TALLY('remote.parquet'), TALLIED));
   const unranged = dataLog.filter((request) => request.range === null);
   outcomes.push({
     what: 'every request of the URL is a ranged one, answered 206',
-    ok: dataLog.length > asRegistered && unranged.length === 0 && dataLog.every((request) => request.status === 206),
-    detail: `${dataLog.length} requests (${dataLog.length - asRegistered} by the query): ${dataLog.map((request) => `${request.method} ${request.range} ${request.status}`).join('; ')}`,
+    ok: dataLog.length > 0 && unranged.length === 0 && dataLog.every((request) => request.status === 206),
+    detail: `${dataLog.length} requests, all by the query: ${dataLog.map((request) => `${request.method} ${request.range} ${request.status}`).join('; ')}`,
   });
+
+  // A handle DuckDB takes as it is: a file of the origin's private file
+  // system, written in place.
+  const browser = page.context().browser()?.browserType().name();
+  if (browser === 'webkit') {
+    outcomes.push({ what: 'a handle registered and written: not in WebKit (a Playwright context is a private window with no storage, and Safari posts no handle to a worker)', ok: true, detail: 'left out' });
+    return outcomes;
+  }
+  const handled = await page.evaluate(
+    async ({ sql }) => {
+      const host = (globalThis as HostGlobal).__duckdbHost!;
+      const step = async (what: string, run: () => Promise<unknown>) => {
+        try {
+          await run();
+        } catch (error) {
+          throw new Error(`${what}: ${error instanceof Error ? `${error.name}: ${error.message.split('\n')[0]}` : String(error)}`);
+        }
+      };
+      try {
+        const directory = await navigator.storage.getDirectory();
+        const handle = await directory.getFileHandle('duckdb-host-check.parquet', { create: true });
+        await step('registered', () => host.registerHandle('handled.parquet', handle));
+        await step('written', () => host.query(`COPY (${sql}) TO 'handled.parquet' (FORMAT parquet, USE_TMP_FILE false)`, false).answer);
+        await step('dropped', () => host.dropFile('handled.parquet'));
+        const bytes = new Uint8Array(await (await handle.getFile()).arrayBuffer());
+        await directory.removeEntry('duckdb-host-check.parquet');
+        const ascii = (part: Uint8Array) => String.fromCharCode(...part);
+        return { size: bytes.length, magic: `${ascii(bytes.subarray(0, 4))}…${ascii(bytes.subarray(-4))}`, failed: null };
+      } catch (error) {
+        return { size: 0, magic: '', failed: error instanceof Error ? error.message : String(error) };
+      }
+    },
+    { sql: ROWS_SQL },
+  );
+  outcomes.push({
+    what: 'a handle of the origin\'s private file system registers as it is, and a COPY writes its file in place',
+    ok: handled.failed === null && handled.magic === 'PAR1…PAR1' && handled.size === written.size,
+    detail: handled.failed ?? `${handled.size} bytes, ${handled.magic}`,
+  });
+  return outcomes;
+}
+
+/** `Engine::host_call` of a function that rejects as `thrown` builds it:
+ *  what came back, read on the page. */
+const hostRejects = (page: Page, kind: 'object' | 'named' | 'abort' | 'stopped') =>
+  page.evaluate(async (kind) => {
+    const host = (globalThis as HostGlobal).__duckdbHost!;
+    const thrown: unknown =
+      kind === 'object'
+        ? { mine: true }
+        : kind === 'named'
+          ? Object.assign(new Error('the host says no'), { name: 'HostRefused', kind: 'status', status: 404 })
+          : kind === 'abort'
+            ? new DOMException('given up', 'AbortError')
+            : Object.assign(new Error('test: the host\'s wait ended'), { name: 'EngineStopped' });
+    try {
+      await host.hostCall(() => Promise.reject(thrown));
+      return { same: false, name: 'answered', message: '', fields: '' };
+    } catch (error) {
+      const read = error as { name?: string; message?: string; kind?: string; status?: number };
+      return { same: error === thrown, name: String(read?.name), message: String(read?.message), fields: `${read?.kind} ${read?.status}` };
+    }
+  }, kind);
+
+async function hostCase(page: Page): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitEvent(page, 'ParquetReady');
+  const answered = await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.hostCall(() => Promise.resolve({ seven: 7 })).then(JSON.stringify, String));
+  outcomes.push({ what: 'a host call answers what its function resolved to', ok: answered === '{"seven":7}', detail: answered });
+  const object = await hostRejects(page, 'object');
+  outcomes.push({ what: 'a rejection that is no error is handed back, the very value', ok: object.same, detail: object.same ? 'the same object' : `${object.name}: ${object.message}` });
+  const named = await hostRejects(page, 'named');
+  outcomes.push({ what: 'an error of the host\'s own is handed back whole, its name and fields', ok: named.same && named.name === 'HostRefused' && named.fields === 'status 404', detail: `${named.same ? 'the same error' : 'another'}: ${named.name}, ${named.fields}` });
+  const abort = await hostRejects(page, 'abort');
+  outcomes.push({ what: 'an AbortError is answered as canceled', ok: abort.name === 'Cancelled', detail: `${abort.name}: ${abort.message}` });
+  outcomes.push(await fortyTwo(page, 'the engine is up after all three'));
+  const before = count(await hostLog(page), 'status', 'stopped');
+  outcomes.push({ what: 'none of them reported a stop', ok: before === 0, detail: `${before} reported` });
+
+  // The worker dead, and nothing in flight to say so: the bridge holds the
+  // dead engine, and Rust hasn't heard. A host's own wait says it.
+  const thrownAt = await now(page);
+  await throwInWorker(page);
+  const stopped = await hostRejects(page, 'stopped');
+  await waitStatus(page, 'stopped');
+  const stops = count(await hostLog(page), 'status', 'stopped');
+  const down = await page.evaluate(() => (globalThis as HostGlobal).__duckdbHost!.isDown());
+  outcomes.push({ what: 'a rejection named EngineStopped is a stop: answered as stopped, reported once, the client down', ok: stopped.name === 'Stopped' && stops === 1 && down, detail: `${stopped.name}: ${stopped.message}; ${stops} reported; ${down ? 'down' : 'up'}` });
+  const told = (await bridgeCalls(page)).filter((call) => call.at >= thrownAt);
+  outcomes.push({
+    what: 'the bridge is asked to stop, which the dead engine refuses: it is forgotten',
+    ok: told.length === 1 && told[0]!.call === 'stop' && told[0]!.outcome === 'EngineStopped',
+    detail: told.map((call) => `${call.call} "${call.what}" (${call.outcome})`).join('; ') || 'no call',
+  });
+  const refused = await page.evaluate(async () => {
+    let called = false;
+    try {
+      await (globalThis as HostGlobal).__duckdbHost!.hostCall(() => {
+        called = true;
+        return Promise.resolve();
+      });
+      return { called, name: 'answered', message: '' };
+    } catch (error) {
+      return { called, name: error instanceof Error ? error.name : 'unknown', message: error instanceof Error ? error.message : String(error) };
+    }
+  });
+  outcomes.push({ what: 'down, a host call is refused and its function never called', ok: !refused.called && refused.name === 'Engine' && /isn't running/.test(refused.message), detail: `${refused.name}: ${refused.message}; ${refused.called ? 'called' : 'not called'}` });
+  outcomes.push(await noneStarts(page, thrownAt, 'stopped'));
+  outcomes.push(await retry(page));
+  await waitEvent(page, 'ParquetReady', 1);
+  outcomes.push(await fortyTwo(page, 'the new engine answers'));
+
+  // The same stop, heard through a bridge call the host's function made:
+  // the bridge has forgotten the engine by the time Rust hears.
+  breaksAgain();
+  const againAt = await now(page);
+  await page.evaluate(() => {
+    (globalThis as HostGlobal).__checkWorkerErrors = 0;
+  });
+  await throwInWorker(page);
+  const through = await page.evaluate(() =>
+    (globalThis as HostGlobal).__duckdbHost!.registerHandle('never.parquet', null).then(
+      () => 'answered',
+      (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message.split('\n')[0]}` : String(error)),
+    ),
+  );
+  await waitStatus(page, 'stopped');
+  const stopsAgain = count(await hostLog(page), 'status', 'stopped');
+  outcomes.push({ what: 'a stop heard through the function\'s own bridge call is one stop too', ok: through.startsWith('Stopped:') && stopsAgain === 2, detail: `${through}; ${stopsAgain} reported in all` });
+  outcomes.push(await noneStarts(page, againAt, 'stopped'));
+  outcomes.push(await retry(page));
+  outcomes.push(await fortyTwo(page, 'the engine after it answers'));
+  outcomes.push(await stillUp(page));
   return outcomes;
 }
 
@@ -888,6 +1047,7 @@ const BROKEN_PLUGIN = /test: the |plugin "|SyntaxError|Unexpected|error in duckd
 const CASES: { name: string; query: string; run: (page: Page) => Promise<Outcome[]>; before?: (context: BrowserContext) => Promise<void>; expected?: RegExp }[] = [
   { name: 'start', query: '', run: startCase },
   { name: 'files', query: '', run: filesCase },
+  { name: 'host', query: '', run: hostCase, expected: BROKEN_WORKER },
   { name: 'chunk', query: '', run: chunkCase, before: refuseChunk, expected: BROKEN_CHUNK },
   { name: 'stopped', query: '', run: (page) => stoppedCase(page, false), expected: BROKEN_WORKER },
   { name: 'heard', query: '?heard', run: (page) => stoppedCase(page, true), expected: BROKEN_WORKER },

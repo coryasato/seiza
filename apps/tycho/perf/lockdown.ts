@@ -12,8 +12,9 @@
 //    before it and every query before it was the lockdown's; each query in
 //    REFUSED fails; the sample, a dropped Parquet file, and a dropped CSV open
 //    through the app (`BROWSER_FILEREADER` handles); SUMMARIZE,
-//    `parquet_metadata`, a file registered again under a new name, and a file
-//    registered after the lock read. A file written (the bridge's
+//    `parquet_metadata`, a file registered again under a new name (and
+//    once more, the read counter of the app's own registration moving as
+//    DuckDB reads it), and a file registered after the lock read. A file written (the bridge's
 //    `registerFile` with the path of a file of the origin's private file
 //    system, which DuckDB's worker opens there; `dropFile`; and `readFile`):
 //    a file registered under the directory is written in place, CSV and
@@ -22,9 +23,12 @@
 //    it's registered, creating nothing; a file written to DuckDB's own file system is
 //    read out; a write that fails, one canceled midway, and one under a
 //    stopped worker each leave the storage's file free to remove and
-//    nothing under the name in DuckDB. A remote file: the sample's own
+//    nothing under the name in DuckDB; after that stop and before the
+//    app's retry, a storage's file registered is refused as a stop and
+//    starts no engine
+//    (Tycho's own calls post to the worker they were attached to). A remote file: the sample's own
 //    address registered under the directory and read by that name (the page
-//    fetched it whole first: Chromium's cached body, which the engine's
+//    fetched it whole first: Chromium's cached body, which Tycho's
 //    probe's `cache: 'reload'` cures); and, on this script's own host (a
 //    second origin, and a third a redirect lands on), a file read by its
 //    name while a query naming either host is refused with nothing asked of
@@ -168,13 +172,15 @@ interface Outcome {
 type CheckGlobal = {
   __tychoBridge?: {
     query(sql: string, id: number, options?: { background?: boolean }): Promise<Uint8Array>;
-    registerFile(name: string, source: File | string | { storage: string }): Promise<unknown>;
+    registerFile(name: string, source: File | string | { storage: string }): Promise<{ bytesRead?: BigInt64Array | null }>;
     cancel(id: number): void;
     dropFile(name: string): Promise<void>;
     readFile(name: string): Promise<Uint8Array>;
   };
   __tychoStopEngine?: () => void;
   __lockCalls?: Call[];
+  /** The read counter of the last file the app registered counted. */
+  __lockCounter?: BigInt64Array;
   __lockFailLoad?: boolean;
   __lockLoose?: boolean;
   __tychoWorkbench?: { state: string; rows: number | null; engine: string; message: string | null; status?: string | null; ingest: string | null };
@@ -211,7 +217,14 @@ function wrapBridge(fault: Fault): void {
       };
       given.registerFile = (name, source) => {
         g.__lockCalls!.push({ at: performance.now(), kind: 'register', what: name });
-        return registerFile.call(given, name, source);
+        const registered = registerFile.call(given, name, source);
+        void registered.then(
+          (info) => {
+            if (info?.bytesRead) g.__lockCounter = info.bytesRead;
+          },
+          () => {},
+        );
+        return registered;
       };
       given.dropFile = (name) => {
         g.__lockCalls!.push({ at: performance.now(), kind: 'file', what: `dropFile ${name}` });
@@ -315,6 +328,11 @@ interface Written {
   removed: string | null;
   /** `readFile(name)` after the drop: its error, or null if it still read. */
   after: string | null;
+  /** After a stop, before any retry: what a storage's file's registration
+   *  answered (its error; null if it registered), and the engines started
+   *  by asking. */
+  late: string | null;
+  lateStarts: number | null;
 }
 
 /** One write through the app's bridge, start to end, as a host makes it:
@@ -326,7 +344,7 @@ function write(page: Page, given: Write): Promise<Written> {
     const g = globalThis as CheckGlobal;
     const bridge = g.__tychoBridge!;
     const said = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).split('\n')[0]!;
-    const out: Written = { register: null, copy: null, grown: null, drop: null, read: null, bytes: null, head: null, removed: null, after: null };
+    const out: Written = { register: null, copy: null, grown: null, drop: null, read: null, bytes: null, head: null, removed: null, after: null, late: null, lateStarts: null };
     let root: FileSystemDirectoryHandle | null = null;
     let handle: FileSystemFileHandle | null = null;
     if (given.entry) {
@@ -364,6 +382,18 @@ function write(page: Page, given: Write): Promise<Written> {
       else g.__tychoStopEngine!();
     }
     out.copy = await copy;
+    if (given.midway === 'stop') {
+      // In the turn the stop was heard, before the app's retry can run:
+      // Tycho's own call (a storage's file, by its path) finds no worker,
+      // is refused as a stop, and must start no engine.
+      const starts = () => performance.getEntriesByName('duckdb:engine-start', 'mark').length;
+      const before = starts();
+      out.late = await bridge.registerFile('tycho/late.csv', { storage: 'lockdown-late.csv' }).then(
+        () => null,
+        (error: unknown) => said(error),
+      );
+      out.lateStarts = starts() - before;
+    }
     if (given.midway !== 'stop') {
       if (!handle && !out.copy) {
         try {
@@ -533,7 +563,7 @@ async function writes(page: Page): Promise<Outcome[]> {
 /** A write under a stopped worker (`Engine::stop`, as Restart asks): the
  *  write fails as stopped, and the storage's file is free to remove. The
  *  run's last step: the engine is down after it. */
-async function stoppedWrite(page: Page): Promise<Outcome> {
+async function stoppedWrite(page: Page): Promise<Outcome[]> {
   const name = 'tycho/w6.csv';
   const stopped = await write(page, {
     name,
@@ -541,10 +571,46 @@ async function stoppedWrite(page: Page): Promise<Outcome> {
     sql: `COPY (SELECT i, 'padding-padding-padding' AS t FROM range(10000000) r(i)) TO '${name}' (FORMAT csv, USE_TMP_FILE false)`,
     midway: 'stop',
   });
+  return [
+    {
+      what: "a write under a stopped worker fails as stopped, the storage's file free",
+      ok: !stopped.register && stopped.grown === true && /EngineStopped/.test(stopped.copy ?? '') && stopped.removed === null,
+      detail: `COPY ${stopped.copy ?? 'answered'}${stopped.grown ? ', midway' : ', before the file grew'}; ${stopped.bytes ?? '?'} bytes; the storage's file ${stopped.removed === null ? 'removed' : `not removed: ${stopped.removed}`}`,
+    },
+    {
+      what: "a storage's file registered between the stop and its retry is refused as a stop, and starts no engine",
+      ok: /^EngineStopped: .*isn't running/.test(stopped.late ?? '') && stopped.lateStarts === 0,
+      detail: `${stopped.late ?? 'it registered'}; ${stopped.lateStarts} engines started by it`,
+    },
+  ];
+}
+
+/** The dropped Parquet file's read counter (`bytesRead`, counted in
+ *  DuckDB's worker): the file the app sent to be counted, registered again
+ *  here, answers a counter that moves as DuckDB reads it; a `File` of the
+ *  check's own goes to the engine as it is and answers none, as a CSV's
+ *  chunk does. */
+async function counted(page: Page): Promise<Outcome> {
+  const read = await page.evaluate(async () => {
+    const g = globalThis as CheckGlobal;
+    const bridge = g.__tychoBridge!;
+    try {
+      if (!g.__lockCounter) return { failed: "the app's registration answered no counter", before: 0, after: 0, own: false };
+      const again = await bridge.registerFile('tycho/check-r2.parquet', g.__tychoDropInput!.files![0]!);
+      const counter = again?.bytesRead;
+      if (!counter) return { failed: 'the dropped file registered again answered no counter', before: 0, after: 0, own: false };
+      const before = Number(Atomics.load(counter, 0));
+      await bridge.query("SELECT count(*) FROM read_parquet('tycho/check-r2.parquet')", 900_000 + Math.floor(Math.random() * 99_999));
+      const own = await bridge.registerFile('tycho/check-own.csv', new File(['x\n1\n'], 'own.csv'));
+      return { failed: null, before, after: Number(Atomics.load(counter, 0)), own: !!own?.bytesRead };
+    } catch (error) {
+      return { failed: error instanceof Error ? error.message.split('\n')[0]! : String(error), before: 0, after: 0, own: false };
+    }
+  });
   return {
-    what: "a write under a stopped worker fails as stopped, the storage's file free",
-    ok: !stopped.register && stopped.grown === true && /EngineStopped/.test(stopped.copy ?? '') && stopped.removed === null,
-    detail: `COPY ${stopped.copy ?? 'answered'}${stopped.grown ? ', midway' : ', before the file grew'}; ${stopped.bytes ?? '?'} bytes; the storage's file ${stopped.removed === null ? 'removed' : `not removed: ${stopped.removed}`}`,
+    what: "the dropped file's read counter moves as DuckDB reads it, and a File of the check's own has none",
+    ok: !read.failed && read.before === 0 && read.after > 0 && !read.own,
+    detail: read.failed ?? `${read.before} bytes before a query, ${read.after} after; the check's own File ${read.own ? 'counted' : 'uncounted'}`,
   };
 }
 
@@ -641,6 +707,7 @@ async function lockedRun(page: Page, csv: string): Promise<{ outcomes: Outcome[]
   const again = await register(page, 'tycho/check-r1.parquet', { dropped: true });
   const reread = await scalar(page, "SELECT count(*) FROM read_parquet('tycho/check-r1.parquet')");
   outcomes.push({ what: 'a re-read under a new name', ok: !again && reread.ok && Number(reread.value) > 0, detail: again ?? reread.error ?? `${reread.value} rows` });
+  outcomes.push(await counted(page));
 
   // A dropped CSV: its chunks are registered under the directory, its
   // tables made in the database the lockdown attached.
@@ -686,7 +753,7 @@ async function lockedRun(page: Page, csv: string): Promise<{ outcomes: Outcome[]
   const copy = await query(page, "COPY (SELECT 42 AS x) TO 'tycho/out.csv'");
   const copied = copy.ok ? await scalar(page, "SELECT sum(x) FROM read_csv('tycho/out.csv')") : null;
   tried.push({ what: 'COPY inside the directory, read back', ok: copy.ok && copied?.value === '42', detail: copy.error ?? copied?.error ?? `read back ${copied?.value}` });
-  outcomes.push(await stoppedWrite(page));
+  outcomes.push(...(await stoppedWrite(page)));
   return { outcomes, tried };
 }
 

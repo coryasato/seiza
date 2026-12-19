@@ -14,7 +14,7 @@ import ehWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
 import mvpWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?url';
 import ehModule from '@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url';
 import mvpModule from '@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url';
-import type { FileInfo, RemoteFacts } from './bridge.ts';
+import type { FileInfo } from './bridge.ts';
 import { extensionDir } from './extensions.ts';
 import { Lanes } from './lanes.ts';
 import { TRUSTED_TYPES_POLICIES } from './trusted-types.ts';
@@ -39,90 +39,26 @@ export const ENGINE_READY_MARK = 'duckdb:engine-ready';
  * sample to show its schema. With these settings it sizes the file with a
  * ranged HEAD (a 206, its `Content-Length` the size) and reads only what
  * queries need; a server without range support fails instead of silently
- * downloading everything. A host whose HEAD isn't a 206 is sized by the
- * worker's wrapper instead (`REMOTE_SIZE_SOURCE`). See docs/DECISIONS.md,
- * "Engine and bridge".
+ * downloading everything, and so does a host whose HEAD isn't a 206 (the
+ * engine's CLAUDE.md, gotchas: a host that reads such hosts answers DuckDB
+ * from a plugin's fragment). See docs/DECISIONS.md, "Engine and bridge".
  */
 const RANGE_READS_ONLY = { reliableHeadRequests: true, allowFullHTTPReads: false, forceFullHTTPReads: false };
 
-/** What `registerFile` takes: a dropped `File` or a URL (on any origin, as
- *  its address alone or a `RemoteSource`), each to read, or the path of a
- *  file of the origin's private file system, for a query to write
+/** What `registerFile` takes: a dropped `File` (or a `Blob` cut from one)
+ *  or a URL's address, each to read, or a handle DuckDB takes as it is
  *  (bridge.ts, `Bridge`). */
-export type FileSource = File | string | RemoteSource | StoragePath;
+export type FileSource = Blob | string | HandleSource;
 
-/** A URL to read by range, with how long to wait for its host and a way to
- *  give the open up. The address alone is the same with neither. */
-export interface RemoteSource {
-  url: string;
-  /** How long the host may take to answer what `registerFile` asks of it
-   *  before the open is refused (`timeout`), in milliseconds, all of its
-   *  requests together; `REMOTE_WAIT_MS` by default. */
-  waitMs?: number;
-  /** Aborted, gives the open up: `registerFile` rejects with an
-   *  `AbortError` and the name is left unregistered, whenever it lands. */
-  signal?: AbortSignal;
-}
-
-/** How long a URL's host may take to answer `registerFile`, by default. */
-export const REMOTE_WAIT_MS = 30_000;
-
-/** How many of a URL's first bytes `registerFile` hands back
- *  (`RemoteFacts.head`), and how many of its last (`tail`: a Parquet file's
- *  footer length and its magic). */
-export const REMOTE_HEAD_BYTES = 16;
-export const REMOTE_TAIL_BYTES = 8;
-
-/**
- * Why `registerFile` refused a URL, as far as a page can tell:
- * - `network`: a request threw. The browser gives a page no reason: a host
- *   that isn't there, a network that's down, and a host that allows no
- *   other origin (no `Access-Control-Allow-Origin`, on its own answer or a
- *   redirect's) all read alike, and so does Chromium's refusal of a body
- *   compressed against the range it asked for.
- * - `status`: the host answered, with something other than a byte range
- *   (`status`: a 403, a 404, a 416, a 200 that ignored the range).
- * - `page`: the same, and the answer says it's an HTML page (a hub's page
- *   for a file, a sign-in wall) where a file was asked.
- * - `unsized`: the host answers ranges but gives the file's size neither
- *   way: its ranged `HEAD` isn't a 206, and its `GET`'s `Content-Range`
- *   isn't exposed to other origins.
- * - `timeout`: the host didn't answer within the wait.
- */
-export type RemoteRefusalKind = 'network' | 'status' | 'page' | 'unsized' | 'timeout';
-
-/** The name of the error `registerFile` rejects with when a URL's host
- *  can't be read by range (Rust: `EngineError::Remote`). Its `kind` and
- *  `status` are for the host to word; its message is the engine's own
- *  plain one, and never holds the address (a signed link's query is a
- *  secret). */
-export const REMOTE_REFUSED = 'RemoteRefused';
-
-export class RemoteRefused extends Error {
-  override name = REMOTE_REFUSED;
-  kind: RemoteRefusalKind;
-  /** The host's status, for `status` and `page`; else null. */
-  status: number | null;
-  constructor(kind: RemoteRefusalKind, status: number | null = null) {
-    super(REFUSAL_WORDS[kind](status));
-    this.kind = kind;
-    this.status = status;
-  }
-}
-
-const REFUSAL_WORDS: Record<RemoteRefusalKind, (status: number | null) => string> = {
-  network: () => "the request failed: the file's host can't be reached, or doesn't allow other sites to read it",
-  status: (status) => `the file's host answered ${status} where a byte range (206) was asked`,
-  page: (status) => `the file's host answered ${status} with an HTML page where a file was asked`,
-  unsized: () => "the file's host gives no size: its ranged HEAD isn't a 206 and its Content-Range isn't exposed",
-  timeout: () => "the file's host didn't answer in time",
-};
-
-/** A file of the origin's private file system, by its path from the root
- *  (`<dir>/<file>`): DuckDB's worker opens it there itself, since Safari
- *  won't post a `FileSystemFileHandle` to a worker. */
-export interface StoragePath {
-  storage: string;
+/** A handle DuckDB-Wasm registers as it is given
+ *  (`DuckDBDataProtocol.BROWSER_FSACCESS`), for a query to write: the
+ *  engine passes `handle` on in DuckDB's register message and reads nothing
+ *  of it. A `FileSystemFileHandle` is posted to the worker, which Safari
+ *  refuses; a host that must write there passes a token of its own, which
+ *  its plugin's fragment swaps in the worker for a handle it opened there
+ *  (Tycho's `apps/tycho/web/src/engine/storage.ts`). */
+export interface HandleSource {
+  handle: unknown;
 }
 
 export interface Engine {
@@ -356,7 +292,6 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
       throw new Error(`plugin "${plugin.name}" couldn't attach: ${words(error)}`);
     }
   }
-  const countReads = readCounter(worker);
   // Rejects on the worker's first error, at load or any time after, or at a
   // stop asked for. Every call races it: DuckDB-Wasm never settles a pending
   // call when its worker dies, so without this a crash mid-query (out of
@@ -364,9 +299,6 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
   // pending forever, and so would a wedged worker's.
   let ready = false;
   let ended = false;
-  // Each storage open still waiting for the wrapper's answer, ended by a
-  // stop (`openInWorker`).
-  const opens = new Set<() => void>();
   let stop: (message: string) => void = () => {};
   const workerFailed = new Promise<never>((_, reject) => {
     // The `error` listener's body after loading, and a stop asked for at
@@ -376,7 +308,6 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
       ended = true;
       reject(stopError(message));
       worker.terminate();
-      for (const end of opens) end();
       endPlugins();
       // After the call that stopped it returns: `stop` may be Rust's,
       // inside an app update, and a host's `stopped` calls into Rust.
@@ -437,40 +368,21 @@ export async function startEngine(options: EngineOptions = {}, stopping?: AbortS
     registerFile: (name, source) =>
       guard(
         (async () => {
-          if (typeof source === 'string' || 'url' in source) {
-            const remote = typeof source === 'string' ? { url: source } : source;
-            const url = new URL(remote.url, location.href).href;
-            const { size, facts } = await probeRemote(url, remote.waitMs ?? REMOTE_WAIT_MS, remote.signal);
-            const bytesRead = countReads(url);
-            await db.registerFileURL(name, url, DuckDBDataProtocol.HTTP, false);
-            if (remote.signal?.aborted) {
-              // Given up while DuckDB registered it: nothing is left held.
-              await db.dropFile(name);
-              throw abortError();
-            }
-            return { name, size, bytesRead, remote: facts };
+          if (typeof source === 'string') {
+            // Its address alone: nothing is asked of its host here, and
+            // DuckDB sizes the file itself as it first opens it.
+            await db.registerFileURL(name, new URL(source, location.href).href, DuckDBDataProtocol.HTTP, false);
+            return { name, size: null };
           }
-          if ('storage' in source) {
-            // The worker's wrapper opens it (a sync access handle, held
-            // until the name is dropped), then DuckDB registers that handle
-            // in place of the token (`STORAGE_SOURCE`).
-            const { token, size } = await openInWorker(worker, source.storage, opens);
-            try {
-              await db.registerFileHandle(name, { [STORAGE_TOKEN]: token }, DuckDBDataProtocol.BROWSER_FSACCESS, true);
-            } catch (error) {
-              // Refused: the handle isn't DuckDB's, so the wrapper closes
-              // it, and the host can still remove its file.
-              worker.postMessage({ [STORAGE_CLOSE]: { token, refused: true } });
-              throw error;
-            }
-            // DuckDB holds it now: the wrapper only forgets the token.
-            worker.postMessage({ [STORAGE_CLOSE]: { token, refused: false } });
-            return { name, size, bytesRead: null, remote: null };
+          if (source instanceof Blob) {
+            // Read through FileReader as DuckDB asks for byte ranges; never copied whole.
+            await db.registerFileHandle(name, source, DuckDBDataProtocol.BROWSER_FILEREADER, true);
+            return { name, size: source.size };
           }
-          // Read through FileReader as DuckDB asks for byte ranges; never copied whole.
-          const bytesRead = source instanceof File ? countReads(fileKey(source)) : null;
-          await db.registerFileHandle(name, source, DuckDBDataProtocol.BROWSER_FILEREADER, true);
-          return { name, size: source.size, bytesRead, remote: null };
+          // As it is: what the handle is, DuckDB's worker (or a host's
+          // fragment before it) reads, never the engine.
+          await db.registerFileHandle(name, source.handle, DuckDBDataProtocol.BROWSER_FSACCESS, true);
+          return { name, size: null };
         })(),
       ),
     query: (sql, signal, options) => guard(lanes.run(options?.background ?? false, sql, signal, (between) => runQuery(db, sql, signal, between))),
@@ -530,341 +442,12 @@ async function useSelfHostedExtensions(db: AsyncDuckDB, path: string): Promise<v
   }
 }
 
-const abortError = () => new DOMException('The open was given up', 'AbortError');
-
-/**
- * Asks a URL's host what DuckDB's worker will ask of it, so a host that
- * can't be read fails here, told apart (`RemoteRefused`), and never at the
- * first query; and reads the file's two ends for the host of the engine,
- * which tells what the file is. Three requests, each sent with
- * `cache: 'reload'`:
- *
- * - **A ranged `HEAD`** (`Range: bytes=0-`), the worker's own sizing
- *   (`RANGE_READS_ONLY`): a 206's `Content-Length` is the file's size, as
- *   it lies, and is readable from any origin. An unranged HEAD isn't asked:
- *   its length may be a compressed body's.
- * - **A `GET` of the first bytes,** beside it: the file's head, and, where
- *   the HEAD wasn't a 206 (a host that answers it 200, or refuses HEAD: a
- *   link signed for GET), the size from its `Content-Range`, which the host
- *   must then expose. The worker's wrapper sizes such a host the same way
- *   (`REMOTE_SIZE_SOURCE`), so what registers here opens there. It must be
- *   a 206 either way: anything else is a missing file, a host without range
- *   support, or a page in the file's place (an SPA fallback's `index.html`
- *   among them).
- * - **A `GET` of the last bytes,** once the size is known.
- *
- * `cache: 'reload'` because Chromium answers a range from a whole
- * compressed body it has cached (one the page fetched whole from a host
- * that sent `Content-Encoding`), against the encoded length: the size reads
- * short and a read past it is a 416, the host asked nothing. A `GET` sent
- * this way replaces the entry (`docs/DECISIONS.md`, "Engine and bridge",
- * 2026-12-10).
- *
- * `waitMs` covers the three together; `signal` gives the open up
- * (an `AbortError`).
- */
-async function probeRemote(url: string, waitMs: number, signal: AbortSignal | undefined): Promise<{ size: number; facts: RemoteFacts }> {
-  if (signal?.aborted) throw abortError();
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, waitMs);
-  const giveUp = () => controller.abort();
-  signal?.addEventListener('abort', giveUp, { once: true });
-  const ask = async (method: 'HEAD' | 'GET', range: string): Promise<Response> => {
-    try {
-      return await fetch(url, { method, headers: { Range: range }, cache: 'reload', signal: controller.signal });
-    } catch {
-      // Cut off, by the host of the engine or the wait; else a TypeError
-      // that says only "Failed to fetch" (or "Load failed").
-      if (signal?.aborted) throw abortError();
-      throw new RemoteRefused(timedOut ? 'timeout' : 'network');
-    }
-  };
-  /** A 206's body, at most `most` bytes of it; any other answer refused. */
-  const bytes = async (response: Response, most: number): Promise<Uint8Array> => {
-    if (response.status !== 206) {
-      void response.body?.cancel();
-      const page = response.ok && /^\s*(text\/html|application\/xhtml\+xml)\b/i.test(response.headers.get('Content-Type') ?? '');
-      throw new RemoteRefused(page ? 'page' : 'status', response.status);
-    }
-    try {
-      return new Uint8Array(await response.arrayBuffer()).subarray(0, most);
-    } catch {
-      if (signal?.aborted) throw abortError();
-      throw new RemoteRefused(timedOut ? 'timeout' : 'network');
-    }
-  };
-  try {
-    // The HEAD's failure is the GET's to tell: a host may refuse HEAD
-    // alone, and the GET then sizes the file.
-    const [headed, first] = await Promise.all([ask('HEAD', 'bytes=0-').catch((error: unknown) => (error instanceof RemoteRefused ? null : Promise.reject(error))), ask('GET', `bytes=0-${REMOTE_HEAD_BYTES - 1}`)]);
-    const head = await bytes(first, REMOTE_HEAD_BYTES);
-    const length = headed?.status === 206 ? headed.headers.get('Content-Length') : null;
-    const total = length ?? first.headers.get('Content-Range')?.match(/\/(\d+)$/)?.[1];
-    if (total == null || !/^\d+$/.test(total)) throw new RemoteRefused('unsized');
-    const size = Number(total);
-    const tail = size <= REMOTE_HEAD_BYTES ? head.subarray(Math.max(0, head.length - REMOTE_TAIL_BYTES)) : await bytes(await ask('GET', `bytes=${Math.max(0, size - REMOTE_TAIL_BYTES)}-${size - 1}`), REMOTE_TAIL_BYTES);
-    const lastModified = (headed?.status === 206 ? headed : first).headers.get('Last-Modified');
-    return { size, facts: { lastModified, head, tail } };
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', giveUp);
-    // Whatever is still in flight (a HEAD beside a GET that refused).
-    controller.abort();
-  }
-}
-
-/** The message `readCounter` sends the worker; the worker's wrapper keeps it
- *  from DuckDB. */
-const COUNT_MESSAGE = '__duckdbCountReads';
-
-/** How the worker's wrapper names a dropped file. The worker gets its own
- *  copy of the `File`, so identity can't match; these fields do. */
-const fileKey = (file: File) => `file:${file.name}\0${file.size}\0${file.lastModified}`;
-
-/**
- * Counts the bytes DuckDB reads from a registered file, for the perf panel's
- * "read X of Y". DuckDB reads inside its worker, with synchronous XHRs (by
- * byte range) for a URL and `FileReaderSync` on slices for a dropped file, so
- * the page never sees them. The worker's wrapper (`startWorker`) counts both
- * into a shared counter per file, which Rust reads with `Atomics.load`: the
- * counter rides on `registerFile`'s answer, so it needs no call of its own
- * (rule 2). Null without cross-origin isolation (no `SharedArrayBuffer`),
- * which every host has (it must send COOP/COEP; the engine's CLAUDE.md).
- */
-function readCounter(worker: Worker): (key: string) => BigInt64Array | null {
-  return (key) => {
-    if (typeof SharedArrayBuffer === 'undefined') return null;
-    const counter = new BigInt64Array(new SharedArrayBuffer(8));
-    // Ordered before DuckDB's register message, so no read goes uncounted.
-    worker.postMessage({ [COUNT_MESSAGE]: { key, counter } });
-    return counter;
-  };
-}
-
-/**
- * The worker's side of `readCounter`, run before DuckDB's script. Wraps
- * `XMLHttpRequest` (counting each GET's response body) and `FileReaderSync`
- * (counting each read of a slice of a counted file: `Blob.prototype.slice` is
- * wrapped to remember a slice's file). Runs as worker source, so it's plain JS.
- */
-const COUNT_READS_SOURCE = `{
-const counters = new Map();
-const roots = new WeakMap();
-const fileKey = (file) => 'file:' + file.name + '\\0' + file.size + '\\0' + file.lastModified;
-const add = (key, bytes) => {
-  const counter = key && counters.get(key);
-  if (counter && bytes > 0) Atomics.add(counter, 0, BigInt(bytes));
-};
-self.addEventListener('message', (event) => {
-  const message = event.data && event.data[${JSON.stringify(COUNT_MESSAGE)}];
-  if (!message) return;
-  event.stopImmediatePropagation();
-  counters.set(message.key, message.counter);
-});
-const open = XMLHttpRequest.prototype.open;
-XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-  this.__duckdbCountKey = String(method).toUpperCase() === 'GET' ? String(url) : null;
-  return open.call(this, method, url, ...rest);
-};
-const send = XMLHttpRequest.prototype.send;
-XMLHttpRequest.prototype.send = function (...args) {
-  const result = send.apply(this, args);
-  if (this.__duckdbCountKey && this.readyState === 4 && this.response) add(this.__duckdbCountKey, this.response.byteLength);
-  return result;
-};
-const slice = Blob.prototype.slice;
-Blob.prototype.slice = function (...args) {
-  const part = slice.apply(this, args);
-  roots.set(part, roots.get(this) ?? this);
-  return part;
-};
-const read = FileReaderSync.prototype.readAsArrayBuffer;
-FileReaderSync.prototype.readAsArrayBuffer = function (blob) {
-  const bytes = read.call(this, blob);
-  const root = roots.get(blob) ?? blob;
-  if (root instanceof File) add(fileKey(root), bytes.byteLength);
-  return bytes;
-};
-}
-`;
-
-/**
- * The worker's side of a URL's size, run before DuckDB's script, after
- * `COUNT_READS_SOURCE` (whose wrappers it calls). DuckDB-Wasm 1.32.0 sizes a
- * URL's file as it opens it with a synchronous ranged `HEAD` (`Range:
- * bytes=0-`), wants a 206 with `Content-Length`, and, with range-only reads
- * (`RANGE_READS_ONLY`), has no other way: a host that answers that HEAD 200
- * (Hugging Face's `resolve` addresses) or refuses HEAD (a link signed for
- * GET alone) fails every query, "Failed to open file". Where such a HEAD
- * isn't a 206 with a length, or throws, this asks a `GET` of the first byte
- * and, if that is a 206 whose `Content-Range` is readable, answers DuckDB
- * as the HEAD would have: a 206, the range's total as `Content-Length`, the
- * GET's `Last-Modified`. Otherwise the HEAD's own answer stands (or its
- * throw), and the open fails in DuckDB's words. `probeRemote` asks the
- * same of a host before a URL is registered, so one that registers opens.
- */
-const REMOTE_SIZE_SOURCE = `{
-const open = XMLHttpRequest.prototype.open;
-const setRequestHeader = XMLHttpRequest.prototype.setRequestHeader;
-const send = XMLHttpRequest.prototype.send;
-XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-  // Synchronous HEADs alone: DuckDB's.
-  this.__seizaHead = String(method).toUpperCase() === 'HEAD' && rest[0] === false ? { url: String(url), ranged: false } : null;
-  return open.call(this, method, url, ...rest);
-};
-XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
-  if (this.__seizaHead && String(name).toLowerCase() === 'range') this.__seizaHead.ranged = true;
-  return setRequestHeader.call(this, name, value);
-};
-XMLHttpRequest.prototype.send = function (...args) {
-  const head = this.__seizaHead;
-  if (!head || !head.ranged) return send.apply(this, args);
-  let threw = null;
-  try {
-    send.apply(this, args);
-    if (this.status === 206 && this.getResponseHeader('Content-Length') !== null) return;
-  } catch (error) {
-    threw = error;
-  }
-  let total = null;
-  const get = new XMLHttpRequest();
-  try {
-    get.open('GET', head.url, false);
-    get.setRequestHeader('Range', 'bytes=0-0');
-    get.send(null);
-    const range = get.status === 206 ? get.getResponseHeader('Content-Range') : null;
-    total = range && /\\/(\\d+)$/.exec(range);
-  } catch (error) {
-    total = null;
-  }
-  if (!total) {
-    if (threw) throw threw;
-    return;
-  }
-  const answers = { 'content-length': total[1], 'last-modified': get.getResponseHeader('Last-Modified') };
-  Object.defineProperty(this, 'status', { configurable: true, value: 206 });
-  Object.defineProperty(this, 'getResponseHeader', { configurable: true, value: (name) => answers[String(name).toLowerCase()] ?? null });
-};
-}
-`;
-
-/** The messages `openInWorker` and a refused register send the worker's
- *  wrapper (`STORAGE_SOURCE`), which keeps them from DuckDB; and the key of
- *  the token DuckDB's register message carries in place of a handle. */
-const STORAGE_OPEN = '__seizaStorageOpen';
-const STORAGE_CLOSE = '__seizaStorageClose';
-const STORAGE_TOKEN = '__seizaStorageToken';
-
-/**
- * The worker's side of a file registered to write, run before DuckDB's
- * script. Safari 26.6 won't post a `FileSystemFileHandle` to a worker
- * ("The object can not be cloned"), so the worker opens the file itself,
- * by its path in the origin's private file system (`docs/DECISIONS.md`,
- * "Engine and bridge", 2026-12-10):
- *
- * - **The open** (`STORAGE_OPEN`, with a path, a token, and a port): walks
- *   `navigator.storage.getDirectory()` to the file, creating nothing, takes
- *   a sync access handle, keeps it under the token, and answers its size or
- *   the error's words.
- * - **The swap:** DuckDB-Wasm's own `REGISTER_FILE_HANDLE` message then
- *   arrives with `{ [STORAGE_TOKEN]: token }` as its handle; this listener,
- *   added before DuckDB's `onmessage`, puts the handle in its place, which
- *   DuckDB takes as it is (a `FileSystemSyncAccessHandle`). Synchronous, so
- *   DuckDB's messages keep their order. A token with no handle becomes
- *   null, which DuckDB refuses.
- * - **The close** (`STORAGE_CLOSE`), once the register has settled: the
- *   token is forgotten, and the handle closed if DuckDB refused it, as the
- *   bridge says (DuckDB's own record of what it holds is private).
- */
-const STORAGE_SOURCE = `{
-const opened = new Map();
-const words = (error) => (error && error.name ? error.name + ': ' + error.message : String(error));
-self.addEventListener('message', (event) => {
-  const data = event.data;
-  const open = data && data[${JSON.stringify(STORAGE_OPEN)}];
-  if (open) {
-    event.stopImmediatePropagation();
-    (async () => {
-      const parts = open.path.split('/');
-      if (parts.some((part) => part === '' || part === '.' || part === '..')) throw new Error('not a path in the storage: "' + open.path + '"');
-      let directory = await navigator.storage.getDirectory();
-      for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part);
-      const file = await directory.getFileHandle(parts[parts.length - 1]);
-      const handle = await file.createSyncAccessHandle();
-      let size;
-      try {
-        size = handle.getSize();
-      } catch (error) {
-        // Nothing would close it after a failed open.
-        handle.close();
-        throw error;
-      }
-      opened.set(open.token, handle);
-      return size;
-    })().then(
-      (size) => open.port.postMessage({ size }),
-      (error) => open.port.postMessage({ error: words(error) }),
-    );
-    return;
-  }
-  const close = data && data[${JSON.stringify(STORAGE_CLOSE)}];
-  if (close) {
-    event.stopImmediatePropagation();
-    const handle = opened.get(close.token);
-    opened.delete(close.token);
-    if (handle && close.refused) handle.close();
-    return;
-  }
-  if (data && data.type === 'REGISTER_FILE_HANDLE' && Array.isArray(data.data)) {
-    const given = data.data[1];
-    const token = given && typeof given === 'object' ? given[${JSON.stringify(STORAGE_TOKEN)}] : undefined;
-    if (token === undefined) return;
-    data.data[1] = opened.get(token) ?? null;
-  }
-});
-}
-`;
-
-/** Each open asked of the worker's wrapper, for its token. */
-let storageOpens = 0;
-
-/** Asks the worker's wrapper to open `path` (`STORAGE_SOURCE`): its token
- *  and the file's size, or a rejection in the browser's words. Waiting, it
- *  sits in `opens`, which a stop runs to end it (the worker never answers
- *  then). */
-function openInWorker(worker: Worker, path: string, opens: Set<() => void>): Promise<{ token: number; size: number }> {
-  const token = ++storageOpens;
-  const { port1, port2 } = new MessageChannel();
-  const answer = new Promise<{ token: number; size: number }>((resolve, reject) => {
-    const end = () => {
-      opens.delete(end);
-      port1.close();
-      reject(stopError(STOP_ASKED));
-    };
-    opens.add(end);
-    port1.onmessage = ({ data }: MessageEvent<{ size: number } | { error: string }>) => {
-      opens.delete(end);
-      port1.close();
-      if ('error' in data) reject(new Error(`Couldn't open ${path} in the browser's storage: ${data.error}`));
-      else resolve({ token, size: data.size });
-    };
-  });
-  worker.postMessage({ [STORAGE_OPEN]: { path, token, port: port2 } }, [port2]);
-  return answer;
-}
-
 /**
  * Starts DuckDB's worker script inside a small classic worker: a line that
  * reports unhandled promise rejections as errors, each of the host's
- * plugins' fragments in the list's order (`pluginSource`), what the engine
- * still keeps of its own (the bytes DuckDB reads counted, `readCounter`; a
- * URL's file sized where its host answers no ranged HEAD,
- * `REMOTE_SIZE_SOURCE`; a file to write opened by its path,
- * `STORAGE_SOURCE`), and DuckDB's script, imported last.
+ * plugins' fragments in the list's order (`pluginSource`), and DuckDB's
+ * script, imported last. Nothing else: with no plugin the worker holds
+ * nothing of a host's.
  *
  * DuckDB-Wasm 1.32.0 doesn't reject `instantiate` when its worker fails: a
  * worker script that doesn't load, or a wasm fetch that fails (DuckDB fetches
@@ -880,9 +463,6 @@ function startWorker(scriptUrl: string, trusted: boolean, plugins: EnginePlugin[
   const source =
     `self.addEventListener('unhandledrejection', (event) => self.reportError(event.reason));\n` +
     plugins.map(pluginSource).join('') +
-    COUNT_READS_SOURCE +
-    REMOTE_SIZE_SOURCE +
-    STORAGE_SOURCE +
     `importScripts(${trusted ? scriptPolicySource(script) : JSON.stringify(script)});\n`;
   // Not revoked: that could race the worker's own fetch of it; it's one small blob.
   const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));

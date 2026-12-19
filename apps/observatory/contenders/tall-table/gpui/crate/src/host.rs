@@ -147,71 +147,69 @@ impl Host {
                     )
                     .await
                 };
-                let _ =
-                    this.update_in(cx, |this, window, cx| {
-                        // Market watch's file must be its instruments' columns.
-                        #[cfg(feature = "market")]
-                        let opened = opened.map_err(|error| error.to_string()).and_then(
-                            |(summary, rest)| {
-                                scene::market::check(&summary.columns, summary.rows, &scene.market)
-                                    .map(|()| (summary, rest))
-                            },
-                        );
-                        // Live tail's file must be the log's columns and rows.
-                        #[cfg(feature = "tail")]
-                        let opened = opened.map_err(|error| error.to_string()).and_then(
-                            |(summary, rest)| {
-                                scene::tail::check(&summary.columns, summary.rows)
-                                    .map(|()| (summary, rest))
-                            },
-                        );
-                        this.load = match opened {
-                            Ok((summary, _)) => {
-                                let columns = scene::columns(&summary.columns, &scene);
-                                // A replay starts with no rows: the clock grows them.
-                                #[cfg(feature = "tail")]
-                                let rows = 0;
-                                #[cfg(not(feature = "tail"))]
-                                let rows = summary.rows;
-                                let table = cx.new(|cx| {
-                                    let mut table = Table::new(
-                                        scene::rows(engine, &scene),
-                                        columns,
-                                        rows,
-                                        seiza_tall_table::Paging::default(),
-                                        cx,
-                                    )
-                                    // Always: the replay's fling reads the rows and
-                                    // row height from the probes. Measured runs
-                                    // have them on anyway (`?measure`'s state).
-                                    .probe_frames(true)
-                                    .probe_cells(crate::contract::probing_cells());
-                                    scene::set_level(&mut table, &scene, cx);
-                                    table
-                                });
-                                crate::contract::watch_level(&table, cx);
-                                #[cfg(feature = "market")]
-                                crate::feed::watch(&table, cx);
-                                let focus = table.read(cx).focus_handle().clone();
-                                window.focus(&focus, cx);
-                                Load::Open(table)
-                            }
-                            Err(error) => {
-                                // A failed DESCRIBE leaves the other queries running.
-                                for request in sent.borrow().iter() {
-                                    engine.cancel(*request);
-                                }
-                                crate::contract::failed();
-                                Load::Failed(error.to_string().into())
-                            }
-                        };
-                        // The file fetched whole, then the clock (`crate::clock`).
-                        #[cfg(feature = "tail")]
-                        if matches!(this.load, Load::Open(_)) {
-                            crate::clock::watch(this, cx);
+                let _ = this.update_in(cx, |this, window, cx| {
+                    // Market watch's file must be its instruments' columns.
+                    #[cfg(feature = "market")]
+                    let opened = opened
+                        .map_err(|error| error.to_string())
+                        .and_then(|summary| {
+                            scene::market::check(&summary.columns, summary.rows, &scene.market)
+                                .map(|()| summary)
+                        });
+                    // Live tail's file must be the log's columns and rows.
+                    #[cfg(feature = "tail")]
+                    let opened = opened
+                        .map_err(|error| error.to_string())
+                        .and_then(|summary| {
+                            scene::tail::check(&summary.columns, summary.rows).map(|()| summary)
+                        });
+                    this.load = match opened {
+                        Ok(summary) => {
+                            let columns = scene::columns(&summary.columns, &scene);
+                            // A replay starts with no rows: the clock grows them.
+                            #[cfg(feature = "tail")]
+                            let rows = 0;
+                            #[cfg(not(feature = "tail"))]
+                            let rows = summary.rows;
+                            let table = cx.new(|cx| {
+                                let mut table = Table::new(
+                                    scene::rows(engine, &scene),
+                                    columns,
+                                    rows,
+                                    seiza_tall_table::Paging::default(),
+                                    cx,
+                                )
+                                // Always: the replay's fling reads the rows and
+                                // row height from the probes. Measured runs
+                                // have them on anyway (`?measure`'s state).
+                                .probe_frames(true)
+                                .probe_cells(crate::contract::probing_cells());
+                                scene::set_level(&mut table, &scene, cx);
+                                table
+                            });
+                            crate::contract::watch_level(&table, cx);
+                            #[cfg(feature = "market")]
+                            crate::feed::watch(&table, cx);
+                            let focus = table.read(cx).focus_handle().clone();
+                            window.focus(&focus, cx);
+                            Load::Open(table)
                         }
-                        cx.notify();
-                    });
+                        Err(error) => {
+                            // A failed DESCRIBE leaves the other queries running.
+                            for request in sent.borrow().iter() {
+                                engine.cancel(*request);
+                            }
+                            crate::contract::failed();
+                            Load::Failed(error.to_string().into())
+                        }
+                    };
+                    // The file fetched whole, then the clock (`crate::clock`).
+                    #[cfg(feature = "tail")]
+                    if matches!(this.load, Load::Open(_)) {
+                        crate::clock::watch(this, cx);
+                    }
+                    cx.notify();
+                });
             }
         });
         self.load = Load::Opening { _task: task, sent };

@@ -97,6 +97,10 @@ const calls = {
   hold: host.hold,
   release: host.release,
   register: host.register,
+  hostCall: host.hostCall,
+  // A handle registered as a host registers one: a function of the page's
+  // own that calls the bridge, sent through `Engine::host_call`.
+  registerHandle: (name: string, handle: unknown) => host.hostCall(() => bridge.registerFile(name, { handle })),
   dropFile: host.dropFile,
   readFile: host.readFile,
   loadParquet: host.loadParquet,

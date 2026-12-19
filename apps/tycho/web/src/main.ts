@@ -86,7 +86,8 @@ import init, {
 // The same asset wasm-bindgen would resolve; named here so the HTML preload and
 // `init` fetch one URL (instantiateStreaming needs `application/wasm`).
 import wasmUrl from '../pkg/tycho_bg.wasm?url';
-import { createBridge, importAgain } from '@seiza/duckdb/bridge';
+import { createBridge, importAgain, type Bridge } from '@seiza/duckdb/bridge';
+import type { RemoteSource } from './engine/calls.ts';
 // The sample, built by `just tycho data` (gitignored), emitted as a hashed
 // asset; vite.config.ts checks it against data/MANIFEST.json. Fetched only
 // when its row is pressed.
@@ -121,14 +122,81 @@ slotCanvas(document.getElementById('table-slot')!);
 // chunk the bridge asks for as the engine loads, after the first frame,
 // and again under a new address if it failed (`importAgain`).
 const importPlugins = importAgain(() => import('./engine/plugins.ts'));
-const bridge = createBridge({
+type Plugins = Awaited<ReturnType<typeof importPlugins>>;
+// The chunk whose plugins the engine now loading or loaded was given: the
+// one instance whose `worker.ts` holds DuckDB's worker (a chunk imported
+// again after a failure is a new instance).
+let loaded: Plugins | null = null;
+const engine = createBridge({
   sliceMs: 10,
   stopped: () => engine_stopped(),
   trustedTypes: true,
   loading: reportLoading,
-  plugins: () => importPlugins().then(({ plugins }) => plugins(reportWorker)),
+  plugins: () =>
+    importPlugins().then((chunk) => {
+      loaded = chunk;
+      return chunk.plugins(reportWorker);
+    }),
 });
+// Tycho's own calls that reach DuckDB's worker (`engine/calls.ts`): a
+// dropped file registered with its reads counted, a URL's file with its
+// host asked first, a storage's file to write by its path. Rust sends each
+// through the engine's `host_call` (`crate/src/sources.rs`). With no
+// engine started yet each rejects, starting none.
+const call = <T,>(run: (chunk: Plugins) => Promise<T>): Promise<T> =>
+  loaded ? run(loaded) : Promise.reject(new Error("DuckDB isn't running; Retry starts it"));
+let calls = {
+  registerCounted: (name: string, file: File) => call((chunk) => chunk.registerCounted(engine, name, file)),
+  registerRemote: (name: string, source: string | RemoteSource) => call((chunk) => chunk.registerRemote(engine, name, source)),
+  registerWritable: (name: string, path: string) => call((chunk) => chunk.registerWritable(engine, name, path)),
+};
+// What Rust calls as the bridge: the engine's, or under `?bench` an object
+// of the same six names the checks may wrap (below).
+let bridge: Bridge = engine;
 const params = new URLSearchParams(location.search);
+const bench = params.has('bench');
+// `?bench`: the perf scripts query the same engine the app uses (row counts,
+// paging experiments) through `__tychoBridge`, the object Rust calls, which
+// a check may wrap with an init script to log or change every call the app
+// makes. Its `registerFile` takes what the checks register: a URL (its
+// address, or a `RemoteSource`) and a storage's file by its path
+// (`{ storage }`), each through Tycho's own call, answering its `FileInfo`
+// (`bytesRead` and `remote` among it), and a `File`, which goes to the
+// engine as it is, as a CSV's chunk does from Rust. Rust's own calls go
+// through it too, so a wrapped `registerFile` hears every registration the
+// app makes: the one `File` the app registers counted (a dropped Parquet
+// file) is marked as it's sent, so it alone takes the counted call, as
+// without `?bench`.
+if (bench) {
+  const { registerCounted, registerRemote, registerWritable } = calls;
+  type BenchSource = Blob | string | RemoteSource | { storage: string };
+  // The files Rust sent to be counted, by identity: a check's wrapper
+  // passes the same object on (or an address in its place).
+  const counted = new WeakSet<Blob>();
+  const wrapped = {
+    query: engine.query,
+    cancel: engine.cancel,
+    stop: engine.stop,
+    dropFile: engine.dropFile,
+    readFile: engine.readFile,
+    registerFile(name: string, source: BenchSource): Promise<{ name: string }> {
+      if (typeof source === 'string' || 'url' in source) return registerRemote(name, source);
+      if ('storage' in source) return registerWritable(name, source.storage);
+      if (source instanceof File && counted.has(source)) return registerCounted(name, source);
+      return engine.registerFile(name, source);
+    },
+  };
+  bridge = wrapped as Bridge;
+  // Looked up at each call: a check's wrapper replaces `registerFile`.
+  calls = {
+    registerCounted: (name, file) => {
+      counted.add(file);
+      return wrapped.registerFile(name, file) as ReturnType<typeof registerCounted>;
+    },
+    registerRemote: (name, source) => wrapped.registerFile(name, source) as ReturnType<typeof registerRemote>,
+    registerWritable: (name, path) => wrapped.registerFile(name, { storage: path }) as ReturnType<typeof registerWritable>,
+  };
+}
 // The probe of ungranted queries, while measuring (`?perf` or `?bench`, as
 // the crate's `targets::measuring`): a query that names a remote file
 // (`tycho/url-<n>…`) sent while none of the ledger's `Read`s lives
@@ -144,10 +212,8 @@ if (params.has('perf') || params.has('bench')) {
     return query(sql, requestId, options);
   };
 }
-// `?bench`: the perf scripts query the same engine the app uses (row counts,
-// paging experiments), and read the app's wasm memory to check the perf
-// panel's. The bridge loads nothing until its first call.
-const bench = params.has('bench');
+// `?bench` also lets the perf scripts read the app's wasm memory, to check
+// the perf panel's. The bridge loads nothing until its first call.
 if (bench) {
   (globalThis as { __tychoBridge?: typeof bridge }).__tychoBridge = bridge;
   // The profiles a check asks for before the column list opens one.
@@ -172,7 +238,7 @@ void boot({
     // The page's text in the face the canvas draws, from the same bytes:
     // one download for both.
     document.fonts.add(new FontFace('IBM Plex Sans', font.slice()));
-    start(font, bridge, sampleUrl, frameSink, isDark(), isRemote());
+    start(font, bridge, calls, sampleUrl, frameSink, isDark(), isRemote());
   },
   fontUrl,
   wasmUrl,

@@ -47,6 +47,7 @@ test:
 # case): a start and its events, every type the Arrow reader reads, a
 # cancel, an answer dropped and one kept, a file written and read out
 # (`readFile`, `dropFile`), a dropped `File` and a URL registered and read,
+# a handle registered and written, `Engine::host_call`,
 # the engine's chunk refused, its worker stopped (heard at the next call,
 # and at once under `?heard`), `Engine::stop` asked twice at once and while
 # it loads, a retry after each, a lockdown of the host's own directory, a

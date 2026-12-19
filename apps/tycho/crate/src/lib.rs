@@ -32,6 +32,7 @@ pub mod row;
 pub mod rows;
 #[cfg(target_family = "wasm")]
 mod selftest;
+pub mod sources;
 pub mod summary;
 pub mod table;
 mod targets;
@@ -64,6 +65,7 @@ pub const TITLE: &str = "Tycho";
 pub fn start(
     ui_font: Vec<u8>,
     bridge: seiza_duckdb::Bridge,
+    calls: sources::Calls,
     sample_url: String,
     frame: frame::Frame,
     dark: bool,
@@ -73,6 +75,7 @@ pub fn start(
 
     remote::set_served_remote(remote);
     frame::set_sink(frame);
+    sources::set_calls(calls);
     seiza::Bootstrap::new(TITLE, ui_font)
         .assets(table::icons::Icons)
         .after_first_paint(|_, cx| engine::start(cx))

@@ -11,54 +11,28 @@
 
 import type { Engine, EngineOptions, FileSource, QueryOptions } from './engine.ts';
 
-export type { EngineOptions as BridgeOptions, EnginePlugin, FileSource, PluginLife, PluginWorker, QueryOptions, RemoteRefusalKind, RemoteSource, StoragePath } from './engine.ts';
-
-/** What `registerFile` read of a URL's file as it asked its host. */
-export interface RemoteFacts {
-  /** The host's `Last-Modified`, as sent, or null where it sends none.
-   *  With the size, how a host of the engine notices a file replaced
-   *  (both are readable from any origin; an `ETag` isn't, unless exposed). */
-  lastModified: string | null;
-  /** The file's first bytes (16, or all of a shorter file) and its last
-   *  eight: enough to tell what the file is before DuckDB is asked. */
-  head: Uint8Array;
-  tail: Uint8Array;
-}
+export type { EngineOptions as BridgeOptions, EnginePlugin, FileSource, HandleSource, PluginLife, PluginWorker, QueryOptions } from './engine.ts';
 
 export interface FileInfo {
   name: string;
-  /** Bytes. A URL's is what its host answered (a host that gives no size
-   *  is refused); a storage's file's is its size as it's registered,
-   *  before any write. */
-  size: number;
-  /** A URL's facts; null for any other source. */
-  remote: RemoteFacts | null;
-  /** Bytes DuckDB has read from it so far, live: a shared counter its worker
-   *  adds to (read with `Atomics.load`). Null for a `Blob` that isn't a
-   *  `File` (a CSV chunk), for a storage's file, or without cross-origin
-   *  isolation. */
-  bytesRead: BigInt64Array | null;
+  /** Bytes, where the engine knows them with nothing asked: a `File`'s
+   *  own. Null for a URL (DuckDB sizes it itself, at its first open) and
+   *  for a handle. */
+  size: number | null;
 }
 
 export interface Bridge {
-  /** Makes a dropped `File` or a URL readable from SQL as `name`. A URL
-   *  may be on any origin (its address, or a `RemoteSource` with a wait
-   *  and a signal that gives the open up): its host is asked first what
-   *  DuckDB's worker will ask (a ranged HEAD, or a ranged GET whose
-   *  `Content-Range` is exposed) and for the file's two ends, and a host
-   *  that can't be read by range rejects here with a `RemoteRefused` error
-   *  (its `kind` and `status` for the caller to word), never at the first
-   *  query. Or makes a file of the origin's private file system, given by its
-   *  path there (`{ storage: '<dir>/<file>' }`), writable as `name`: a
-   *  `COPY … TO '<name>' (…, USE_TMP_FILE false)` sent through `query` then
-   *  writes it in place, outside DuckDB's memory (without the option it
-   *  answers as done and the file stays empty). DuckDB's worker opens the
-   *  file by its path as it's registered, exclusively (a sync access
-   *  handle): no handle is posted to it, which Safari refuses. It holds the
-   *  file until `dropFile(name)`: the host reads the whole file through its
-   *  own handle after that, and may read its size at any time. The file is
-   *  the host's: to make, to name, and to remove; a path with an empty,
-   *  `.`, or `..` part, or with no file there, is refused here. */
+  /** Makes a dropped `File` (or a `Blob` cut from one) or a URL readable
+   *  from SQL as `name`. A URL may be on any origin, and is registered by
+   *  its address alone: the engine asks its host nothing, so a host that
+   *  can't be read by range fails at the first query, in DuckDB's words. A
+   *  host that wants it told apart sooner asks first, in code of its own.
+   *  Or registers a handle DuckDB takes as it is (`{ handle }`,
+   *  `HandleSource`), for a query to write: a `COPY … TO '<name>' (…,
+   *  USE_TMP_FILE false)` sent through `query` then writes it in place,
+   *  outside DuckDB's memory (without the option it answers as done and the
+   *  file stays empty). DuckDB holds it until `dropFile(name)`. The file is
+   *  the host's: to make, to name, and to remove. */
   registerFile(name: string, source: FileSource): Promise<FileInfo>;
   /** Runs `sql`; resolves to the whole result as Arrow IPC stream bytes.
    *  Rejects with an `AbortError` if `cancel(requestId)` is called first.

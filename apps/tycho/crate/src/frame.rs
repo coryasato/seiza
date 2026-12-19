@@ -1024,7 +1024,7 @@ impl RefusedView {
         use crate::dataset::Unopened;
         use crate::remote::Refused;
         let why = match error {
-            Unopened::Engine(seiza_duckdb::EngineError::Remote(refusal)) => Refused::Host(*refusal),
+            Unopened::Host(refusal) => Refused::Host(*refusal),
             Unopened::Told(why) => *why,
             Unopened::TooLarge(words) => {
                 return Some(Self {

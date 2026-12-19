@@ -80,9 +80,9 @@ fn credit(credit: Option<&str>, fetched: Option<&str>) -> Option<String> {
 #[cfg(target_family = "wasm")]
 pub struct Opened {
     pub summary: ParquetSummary,
-    pub counter: Option<seiza_duckdb::ReadCounter>,
+    pub counter: Option<crate::sources::ReadCounter>,
     /// A URL's size and facts, as registering it read them.
-    pub remote: Option<(u64, seiza_duckdb::RemoteFacts)>,
+    pub remote: Option<(u64, crate::sources::RemoteFacts)>,
     /// A URL's row groups and column chunks, from the footer DuckDB holds
     /// (`crate::fetch::layout_sql`): what a step or a page fetches
     /// (`crate::fetch`, `crate::remote::ask`). None for a file from the
@@ -95,10 +95,11 @@ pub struct Opened {
 #[cfg(target_family = "wasm")]
 #[derive(Debug)]
 pub enum Unopened {
-    /// The engine's answer: a URL's host refused (`EngineError::Remote`),
-    /// DuckDB couldn't read the file, the engine stopped, or the open was
-    /// given up (`Cancelled`).
+    /// The engine's answer: DuckDB couldn't read the file, the engine
+    /// stopped, or the open was given up (`Cancelled`).
     Engine(seiza_duckdb::EngineError),
+    /// A URL's host refused, as it was registered (`crate::sources`).
+    Host(crate::sources::Refusal),
     /// A URL's two ends say it isn't a Parquet file Tycho reads, or its
     /// host didn't answer in the open's time (`crate::remote::Deadline`).
     Told(crate::remote::Refused),
@@ -124,7 +125,7 @@ pub async fn open(
     engine: &seiza_duckdb::Engine,
     name: &str,
     display_name: &str,
-    source: seiza_duckdb::FileSource,
+    source: crate::sources::FileSource,
     sent: impl Fn(seiza_duckdb::RequestId),
     gate: impl AsyncFnOnce(u64, u64) -> Option<crate::consent::Read>,
 ) -> Result<Opened, Unopened> {
@@ -143,15 +144,15 @@ pub async fn open(
 /// anything of it ([`probe`]): what [`open_from`] goes on from.
 #[cfg(target_family = "wasm")]
 pub struct Probed {
-    info: seiza_duckdb::FileInfo,
+    info: crate::sources::FileInfo,
     /// A URL's size, facts, and the footer's length its tail claims.
-    remote: Option<(u64, seiza_duckdb::RemoteFacts, u64)>,
+    remote: Option<(u64, crate::sources::RemoteFacts, u64)>,
 }
 
 /// What [`open_from`] registers, or what was registered already.
 #[cfg(target_family = "wasm")]
 pub enum Registering {
-    Source(seiza_duckdb::FileSource),
+    Source(crate::sources::FileSource),
     Probed(Probed),
 }
 
@@ -166,9 +167,10 @@ pub async fn probe(
     engine: &seiza_duckdb::Engine,
     name: &str,
     display_name: &str,
-    source: seiza_duckdb::FileSource,
+    source: crate::sources::FileSource,
 ) -> Result<Probed, Unopened> {
-    let probed = checked(engine.register_file(name, source).await, display_name);
+    let registered = crate::sources::register_file(engine, name, source).await;
+    let probed = checked(registered, display_name);
     if probed.is_err() {
         // As an open's own failure: no name is left behind.
         let _ = engine.drop_file(name).await;
@@ -180,10 +182,13 @@ pub async fn probe(
 /// checked before DuckDB is asked anything.
 #[cfg(target_family = "wasm")]
 fn checked(
-    info: Result<seiza_duckdb::FileInfo, seiza_duckdb::EngineError>,
+    info: Result<crate::sources::FileInfo, crate::sources::Unregistered>,
     display_name: &str,
 ) -> Result<Probed, Unopened> {
-    let info = info.map_err(Unopened::Engine)?;
+    let info = info.map_err(|error| match error {
+        crate::sources::Unregistered::Engine(error) => Unopened::Engine(error),
+        crate::sources::Unregistered::Host(refusal) => Unopened::Host(refusal),
+    })?;
     let remote = match &info.remote {
         Some(facts) => {
             let size = info.size.unwrap_or(0);
@@ -209,7 +214,7 @@ pub async fn open_from(
     sent: impl Fn(seiza_duckdb::RequestId),
     gate: impl AsyncFnOnce(u64, u64) -> Option<crate::consent::Read>,
 ) -> Result<Opened, Unopened> {
-    use seiza_duckdb::FileSource;
+    use crate::sources::FileSource;
 
     let url = match &registering {
         Registering::Source(source) => {
@@ -221,7 +226,7 @@ pub async fn open_from(
     let parquet = engine.load_parquet();
     let probed = match registering {
         Registering::Source(source) => {
-            let info = engine.register_file(name, source);
+            let info = crate::sources::register_file(engine, name, source);
             checked(info.await, display_name)
         }
         Registering::Probed(probed) => Ok(probed),

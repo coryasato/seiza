@@ -15,8 +15,10 @@
 //! **Exported** (wasm-bindgen; the page puts them on `__duckdbHost`): each
 //! a call into [`Engine`] or the crate's own functions, answering a promise
 //! where the call does. An error rejects with an `Error` named for its
-//! [`EngineError`] variant (`Cancelled`, `Engine`, `Decode`, `Stopped`,
-//! `Remote`).
+//! [`EngineError`] variant (`Cancelled`, `Engine`, `Decode`, `Stopped`).
+//! `hostCall` is `Engine::host_call` of a function of the page's own; the
+//! page's `registerHandle` sends the bridge's `registerFile` of a handle
+//! through it (`host/web/src/main.ts`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -25,7 +27,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use js_sys::{Array, Object, Promise, Reflect};
 use seiza_duckdb::{
-    Answer, Engine, EngineError, EngineEvent, EngineStatus, FileSource, Lockdown, RequestId,
+    Answer, Engine, EngineError, EngineEvent, EngineStatus, FileSource, HostCallError, Lockdown,
+    RequestId,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -179,7 +182,6 @@ fn rejection(error: EngineError) -> JsValue {
         EngineError::Engine(_) => "Engine",
         EngineError::Decode(_) => "Decode",
         EngineError::Stopped(_) => "Stopped",
-        EngineError::Remote(_) => "Remote",
     };
     let rejection = js_sys::Error::new(&error.to_string());
     rejection.set_name(name);
@@ -269,8 +271,8 @@ pub fn release(handle: u32) {
 }
 
 /// `Engine::register_file` of a dropped `File`, or of a URL where `source`
-/// is a string: `{ name, size, counted, remote }`, `counted` whether a read
-/// counter came back and `remote` whether a URL's facts did.
+/// is a string: `{ name, size }`, the size null where the engine gives none
+/// (a URL's).
 #[wasm_bindgen]
 pub fn register(name: String, source: JsValue) -> Result<Promise, JsValue> {
     let source = match source.as_string() {
@@ -287,9 +289,26 @@ pub fn register(name: String, source: JsValue) -> Result<Promise, JsValue> {
             "size",
             info.size.map_or(JsValue::NULL, |size| (size as f64).into()),
         );
-        set(&answered, "counted", info.bytes_read.is_some());
-        set(&answered, "remote", info.remote.is_some());
         Ok(answered)
+    }))
+}
+
+/// `Engine::host_call` of `send`, a function of the page's own that answers
+/// a promise: what it resolved to, or a rejection. An engine's error
+/// (down, stopped, given up) rejects as every call's does, named for its
+/// variant; any other rejection is handed back as it was thrown, the very
+/// value.
+#[wasm_bindgen(js_name = hostCall)]
+pub fn host_call(send: js_sys::Function) -> Result<Promise, JsValue> {
+    let called = engine()?.host_call(move || match send.call0(&JsValue::NULL) {
+        Ok(answer) => Promise::resolve(&answer),
+        Err(thrown) => Promise::reject(&thrown),
+    });
+    Ok(future_to_promise(async move {
+        called.await.map_err(|error| match error {
+            HostCallError::Engine(error) => rejection(error),
+            HostCallError::Rejected(value) => value,
+        })
     }))
 }
 

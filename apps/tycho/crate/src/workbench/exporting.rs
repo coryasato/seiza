@@ -393,7 +393,7 @@ impl Workbench {
                     return self.export_event(id, Event::Registered(Err(failed)), cx);
                 };
                 let engine = cx.global::<seiza_duckdb::Engine>().clone();
-                let registered = engine.register_writable(&db, &path);
+                let registered = crate::sources::register_writable(&engine, &db, &path);
                 self.export_answer(
                     id,
                     registered,

@@ -31,8 +31,9 @@
 
 use std::collections::VecDeque;
 
+use crate::sources::FileSource;
 use gpui_kit::*;
-use seiza_duckdb::{Engine, EngineStatus, FileSource};
+use seiza_duckdb::{Engine, EngineStatus};
 
 use super::{About, IngestState, Load, Notice, Workbench};
 use crate::read::Corrections;
@@ -169,7 +170,7 @@ pub(super) struct ReadAsked {
 /// URL's size and `Last-Modified` as its host now answers.
 type Reopened = (
     crate::dataset::FileSummary,
-    Option<seiza_duckdb::ReadCounter>,
+    Option<crate::sources::ReadCounter>,
     Option<(u64, Option<String>)>,
 );
 
@@ -199,7 +200,7 @@ pub(super) struct Recovering {
     /// A file from a URL being registered again by `reopening`: its way to
     /// give the open up and its name, dropped if the reopen is stopped (the
     /// registration may land after its task is gone).
-    reopening_url: Option<(seiza_duckdb::GiveUp, String)>,
+    reopening_url: Option<(crate::sources::GiveUp, String)>,
     reading: Option<Reading>,
     /// The correction whose read is under way, or was when DuckDB stopped.
     correcting: Option<Correcting>,
@@ -1021,6 +1022,7 @@ impl Workbench {
                 if !self.engine_went_down(cx) {
                     let why = match error {
                         Unopened::Engine(error) => error.to_string(),
+                        Unopened::Host(refusal) => refusal.to_string(),
                         Unopened::Told(_) => "it isn't the Parquet file it was".to_owned(),
                         Unopened::TooLarge(words) => words,
                         Unopened::NotNow => "its footer is larger than the one allowed".to_owned(),
