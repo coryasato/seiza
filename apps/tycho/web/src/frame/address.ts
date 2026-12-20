@@ -17,6 +17,13 @@
  * - `open`: a file from a URL is open, its address the page's and the
  *   note's, so the tab's reload opens it at once.
  * `allowing` and `asked` may stand over an open file (a link to another).
+ *
+ * A view's link rides after a file's address and a second `#`, or alone
+ * (`#view=…`; `crate/src/written/address.rs`): every comparison of an
+ * address reads the address's part (`addressOf`), the view after it is
+ * kept in the page's address while the app holds the link (`linked`), and
+ * taken out once the app applied or let it go, so a reload never applies a
+ * link twice. A view alone is no address asked about.
  */
 
 /** The page's own address after its `#` (`location.hash`) and a write of
@@ -78,11 +85,34 @@ export function canonical(fragment: string): string {
   }
 }
 
+/** A fragment's file address, as `canonical` writes it: what comes before
+ *  a view's `#view=…`, the whole of one with none; `''` for a view alone,
+ *  or nothing. */
+export function addressOf(fragment: string): string {
+  const hash = canonical(fragment);
+  if (hash.startsWith(`#${VIEW}`)) return '';
+  const at = hash.indexOf('#', 1);
+  return at < 0 ? hash : hash.slice(0, at);
+}
+
+/** A fragment's view, `#view=…`, or `''` where it has none. */
+export function viewOf(fragment: string): string {
+  const hash = canonical(fragment);
+  const view = hash.slice(addressOf(hash).length);
+  return view.startsWith(`#${VIEW}`) ? view : '';
+}
+
+/** What a view follows after a `#` (`crate/src/written/address.rs`,
+ *  `MARK`). */
+const VIEW = 'view=';
+
 export class Address {
   private open: { fragment: string; footer: number | null } | null = null;
   private asked: string | null = null;
   private pending: { fragment: string; stop: () => void; since: number } | null = null;
   private gaveUp: { why: GaveUp; fragment: string } | null = null;
+  /** The link the app holds (the frame's `link`), as it came. */
+  private link: string | null = null;
   private readonly listeners = new Set<() => void>();
 
   private readonly place: Place;
@@ -136,11 +166,20 @@ export class Address {
     const hash = canonical(raw);
     if (hash.length < 2) return null;
     if (changed && this.open && canonical(this.open.fragment) === hash) return null;
+    const at = addressOf(hash);
+    // A view's link over the open file's own address, or a view alone: the
+    // app offers the view over the file, and the note and the address
+    // asked stay the file's, its address before the view in the page's.
+    if (changed && this.open && (at === '' || canonical(this.open.fragment) === at)) {
+      if (at === '') this.place.replace(`${this.open.fragment}${hash}`);
+      return { fragment: raw, noted: false };
+    }
     let noted = false;
     let footer: number | undefined;
     try {
       const note = this.note();
-      const ours = !!note && canonical(note.getItem(OPENS_NOTE) ?? '') === hash;
+      // The note names an address alone: a view after it is the link's.
+      const ours = !!note && at !== '' && canonical(note.getItem(OPENS_NOTE) ?? '') === at;
       if (note && ours) {
         noted = this.remote();
         const allowed = Number(note.getItem(FOOTER_NOTE));
@@ -153,7 +192,8 @@ export class Address {
     } catch {
       // No storage: asked with one press.
     }
-    this.asked = hash;
+    // A view alone asks nothing of a host: no address is asked about.
+    if (at !== '') this.asked = hash;
     this.changed();
     return { fragment: raw, noted, footer };
   }
@@ -167,7 +207,7 @@ export class Address {
     const same = was?.fragment === next?.fragment && was?.footer === next?.footer;
     if (same) {
       // Nothing changed, but the address asked about may have opened.
-      if (next && this.asked !== null && canonical(next.fragment) === this.asked) this.asked = null;
+      if (next && this.asked !== null && canonical(next.fragment) === addressOf(this.asked)) this.asked = null;
       else return;
     } else {
       this.open = next;
@@ -177,10 +217,25 @@ export class Address {
     }
     if (this.asked === null) {
       const hash = canonical(this.place.hash());
-      if (next && hash !== canonical(next.fragment)) this.place.replace(next.fragment);
-      else if (!next && was && hash === canonical(was.fragment)) this.place.replace('');
+      // A link's view the app still holds stays after the address.
+      const view = this.link !== null && viewOf(hash) === viewOf(this.link) ? viewOf(hash) : '';
+      if (next && addressOf(hash) !== canonical(next.fragment)) this.place.replace(`${next.fragment}${view}`);
+      else if (!next && was && addressOf(hash) === canonical(was.fragment)) this.place.replace(view);
     }
     this.changed();
+  }
+
+  /** The link the app holds now (the frame's `link.fragment`), or null:
+   *  once it's gone (applied, dismissed, or a file opened past a line that
+   *  couldn't be read), its view comes out of the page's address, the
+   *  address before it left. */
+  linked(fragment: string | null): void {
+    const was = this.link;
+    this.link = fragment;
+    if (was === null || fragment !== null) return;
+    const view = viewOf(was);
+    const hash = canonical(this.place.hash());
+    if (view !== '' && viewOf(hash) === view) this.place.replace(addressOf(hash));
   }
 
   /** "Allow, and open the file": the note names the address (and no
@@ -195,8 +250,11 @@ export class Address {
     } catch {
       // No storage: the remote page asks once more, with one press.
     }
-    // The fragment carries its `#` (`crate/src/remote.rs`, `Address::fragment`).
-    this.post(`/remote/on${fragment}`);
+    // The fragment carries its `#` (`crate/src/remote.rs`, `Address::fragment`),
+    // and a link's view after it rides through the reload.
+    const hash = canonical(this.place.hash());
+    const view = addressOf(hash) === canonical(fragment) ? viewOf(hash) : '';
+    this.post(`/remote/on${fragment}${view}`);
   }
 
   /** Allow with an export being written, once its question was answered:
@@ -243,9 +301,10 @@ export class Address {
     this.cancel(null);
     this.gaveUp = null;
     if (fragment === undefined) return this.changed();
-    const hash = canonical(fragment);
-    if (this.asked === hash) this.asked = null;
-    if (canonical(this.place.hash()) === hash) this.place.replace(this.open?.fragment ?? '');
+    // A link's view goes with its address.
+    const hash = addressOf(fragment);
+    if (this.asked !== null && addressOf(this.asked) === hash) this.asked = null;
+    if (addressOf(this.place.hash()) === hash) this.place.replace(this.open?.fragment ?? '');
     // The note says the open file's address, or nothing: none other is left.
     this.writeNote();
     this.changed();

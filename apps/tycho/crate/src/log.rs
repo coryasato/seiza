@@ -56,7 +56,8 @@ pub enum Origin {
     /// Tycho's own: DuckDB stopped and was started again. No step, and
     /// nothing a visitor did.
     Tycho,
-    /// A link that named a file from a URL, after the visitor's press.
+    /// A link: a file from a URL it named, after the visitor's press, or
+    /// the view it carried, opened as its file's columns were known.
     Link,
     /// Views kept on this device, brought back as their file opened: no
     /// step, and nothing the visitor did then.
@@ -659,6 +660,7 @@ impl Log {
         // Never drawn: its words are what `undo` back to it says.
         let words = match origin {
             Origin::Tab => "the version from another tab",
+            Origin::Link => "the view as the link gave it",
             _ => "the view as kept on this device",
         };
         self.entries.push(Entry {

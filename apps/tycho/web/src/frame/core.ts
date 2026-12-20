@@ -178,6 +178,17 @@ export interface App {
    *  confirmation's words, said once the clipboard took it; or why not,
    *  with no file open. It sends no query. Null before the first frame. */
   context: (cells: boolean) => { context: { text: string; confirmation: string; unwritten: string } } | { refused: string } | null;
+  /** At once, in the press's task: Share's "Copy link", the view in
+   *  front's link and what to say once the clipboard takes it or refuses
+   *  it; or why the view has none. It sends no query. Null before the
+   *  first frame. */
+  copy_link: () => { link: { text: string; confirmation: string; unwritten: string } } | { refused: string } | null;
+  /** The notice's "Open the view": a view's link offered over the open
+   *  file, opened. */
+  link_take: () => void;
+  /** "Dismiss the link" on the first screen's block, Escape there, or the
+   *  offer's ×: the link let go. */
+  link_dismiss: () => void;
   /** The clipboard took the context `context` last answered with: a
    *  column written as its number names the columns it listed from now.
    *  Never for a refused copy. */
@@ -517,6 +528,13 @@ export const forgetUnopened = (): void => call((app) => app.kept_forget_unopened
 /** The notice's "Show that version": the view shown takes another tab's
  *  change to it. */
 export const showHeld = (): void => call((app) => app.kept_show_held());
+/** The notice's "Open the view": a view's link offered over the open file
+ *  (`crate/src/workbench/linking.rs`). */
+export const takeLink = (): void => call((app) => app.link_take());
+/** "Dismiss the link", Escape on its block, or the offer's ×: the link let
+ *  go; the page takes the view out of its address once the frame holds
+ *  no link (`address.ts`, `linked`). */
+export const dismissLink = (): void => call((app) => app.link_dismiss());
 
 /** The page's address after its `#` and the tab's note, and the one
  *  pending allow (`address.ts`), over the page's own `location`, `history`,
@@ -1227,6 +1245,8 @@ export function bindFrame(): void {
     // it's taken off (a file still opening changes nothing).
     const state = getState();
     address?.watch(state.ask?.fragment ?? null);
+    // A view's link applied or let go: its view comes out of the address.
+    address?.linked(state.link?.fragment ?? null);
     if (state.busy === null) address?.keep(state.file?.remote?.fragment ?? null, state.file?.remote?.footer ?? null);
   });
   openFromAddress(false);

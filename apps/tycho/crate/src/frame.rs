@@ -141,6 +141,15 @@ pub struct FrameView {
     /// The page's settings as stored, once read after the first frame,
     /// for the page to apply once; none before.
     pub settings: Option<crate::written::keep::SettingsView>,
+    /// A view's link followed: the first screen's block while it waits
+    /// for its file (or the view offered over the open one), or the line
+    /// of one that can't be read (`crate::written::link`); none with no
+    /// link. Gone once applied or dismissed, which is when the page takes
+    /// the view out of its own address.
+    pub link: Option<crate::written::link::LinkView>,
+    /// Share's "Copy link": its line, or why the view in front has no
+    /// link; none with no file open.
+    pub copy_link: Option<crate::written::link::CopyLinkView>,
 }
 
 /// The ask in the table's place (URL 16 to 19, 21, and 22): its words,
@@ -706,6 +715,20 @@ pub enum ContextCopy {
     Refused(String),
 }
 
+/// What "Copy link" answers (`App.copy_link`): `{ link: { text,
+/// confirmation, unwritten } }`, the link and what to say once it lands
+/// or where the browser refused it; or `{ refused }` with the reason.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkCopy {
+    Link {
+        text: String,
+        confirmation: String,
+        unwritten: String,
+    },
+    Refused(String),
+}
+
 /// What the bar answered on Enter (`web/src/frame/state.ts`, `Answer`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Answer {
@@ -1095,6 +1118,9 @@ pub struct NoticeView {
     /// The view shown was changed in another tab: its button ("Show that
     /// version") is `App.kept_show_held()`.
     pub held: bool,
+    /// A view's link offered over the open file: its button ("Open the
+    /// view") is `App.link_take()`, its × `App.link_dismiss()`.
+    pub link: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -2084,6 +2110,59 @@ mod web {
         send_now(on_workbench(|workbench, _, cx| {
             workbench.context_copied(cx)
         }));
+    }
+
+    /// "Copy link" in Share: the view in front's link, for the page to
+    /// copy in the press's own task, with what to say once it lands
+    /// (`confirmation`) or the clipboard refuses it (`unwritten`); or
+    /// `{ refused }`, why the view has none (past the link's limit). It
+    /// reads no rows: it copies while a view's rows build or a CSV loads.
+    /// Null before the app is up.
+    #[wasm_bindgen]
+    pub fn copy_link() -> JsValue {
+        use super::LinkCopy as Answer;
+        LINK.with_borrow(|link| {
+            let Some(Link {
+                workbench,
+                window,
+                cx,
+            }) = link
+            else {
+                return JsValue::NULL;
+            };
+            let mut app = cx.clone();
+            window
+                .update(&mut app, |_, _, cx| {
+                    let workbench = workbench.upgrade()?;
+                    Some(match workbench.read(cx).copy_link() {
+                        Ok(text) => Answer::Link {
+                            text,
+                            confirmation: crate::written::link::COPIED.into(),
+                            unwritten: crate::written::link::UNWRITTEN.into(),
+                        },
+                        Err(why) => Answer::Refused(why),
+                    })
+                })
+                .ok()
+                .flatten()
+                .map_or(JsValue::NULL, |answer| json(&answer))
+        })
+    }
+
+    /// The notice's "Open the view": a view's link offered over the open
+    /// file, checked against it and opened.
+    #[wasm_bindgen]
+    pub fn link_take() {
+        send(on_workbench(move |workbench, window, cx| {
+            workbench.link_take(window, cx)
+        }));
+    }
+
+    /// "Dismiss the link" on the first screen's block, Escape there, or
+    /// the offer's ×: the link let go, and the first screen as ever.
+    #[wasm_bindgen]
+    pub fn link_dismiss() {
+        send(on_workbench(|workbench, _, cx| workbench.link_dismiss(cx)));
     }
 
     /// The page's origin (`location.origin`), empty where there's none.

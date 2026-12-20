@@ -139,6 +139,47 @@ export function copyContext(cells: boolean, from: ContextFrom): void {
   );
 }
 
+/** What "Copy link" said last, for its item's line and the live region. */
+let linkSaid: Copied | null = null;
+const linkListeners = new Set<() => void>();
+export const useLinkSaid = (): Copied | null =>
+  useSyncExternalStore(
+    (listener) => {
+      linkListeners.add(listener);
+      return () => linkListeners.delete(listener);
+    },
+    () => linkSaid,
+    () => null,
+  );
+function sayLink(text: string, error: boolean): void {
+  linkSaid = { seq: (linkSaid?.seq ?? 0) + 1, text, error };
+  for (const listener of linkListeners) listener();
+}
+
+/** "Copy link": the view in front's link to the clipboard, at once, in
+ *  the press's task (a write a browser counts as its gesture). The app
+ *  writes it and every word said (`App.copy_link`): the confirmation, the
+ *  clipboard's refusal, or why the view has none (past the link's limit,
+ *  which the item's line says before the press). */
+export function copyLink(): void {
+  const answer = appNow()?.copy_link();
+  if (!answer) return;
+  if ('refused' in answer) {
+    sayLink(answer.refused, true);
+    return;
+  }
+  const { text, confirmation, unwritten } = answer.link;
+  // No async clipboard (an insecure origin, an embed).
+  if (!navigator.clipboard?.writeText) {
+    sayLink(unwritten, true);
+    return;
+  }
+  navigator.clipboard.writeText(text).then(
+    () => sayLink(confirmation, false),
+    () => sayLink(unwritten, true),
+  );
+}
+
 /** An export's press: the command a click runs, the table given the keys. */
 function exportAs(format: Format): void {
   act(`export ${format}`);

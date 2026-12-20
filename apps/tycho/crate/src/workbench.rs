@@ -32,6 +32,8 @@ mod holding;
 #[cfg(target_family = "wasm")]
 mod keeping;
 #[cfg(target_family = "wasm")]
+mod linking;
+#[cfg(target_family = "wasm")]
 mod recovering;
 #[cfg(target_family = "wasm")]
 mod remoting;
@@ -623,6 +625,8 @@ impl Notice {
                 Some(button.into())
             } else if self.about == About::Held(true) {
                 Some(crate::written::keep::SHOW_THAT_VERSION.into())
+            } else if self.about == About::Link(true) {
+                Some(crate::written::link::OPEN_THE_VIEW.into())
             } else {
                 full.then(|| "What it holds".into())
             },
@@ -633,6 +637,7 @@ impl Notice {
             probe: self.about == About::Probe,
             forget: matches!(self.about, About::Kept(_)),
             held: self.about == About::Held(true),
+            link: matches!(self.about, About::Link(_)),
         }
     }
 
@@ -732,6 +737,11 @@ enum About {
     /// `Workbench::kept_show_held`) or closed in another tab: cleared as
     /// the change is taken, dropped by an edit here, or the view left.
     Held(bool),
+    /// A view's link over the open file: offered (true, with "Open the
+    /// view", `Workbench::link_take`), or one that couldn't be read; its ×
+    /// lets the link go (`Workbench::link_dismiss`): cleared by either, or
+    /// the next notice, with which the link leaves the page's address.
+    Link(bool),
 }
 
 /// The group editor's read of a spread's values, out (`Workbench::spread_values`).
@@ -851,6 +861,10 @@ pub struct Workbench {
     /// file's kept state, and the page's settings (`keeping`).
     #[cfg(target_family = "wasm")]
     keeping: keeping::Keeping,
+    /// A view's link: one followed, waiting for its file or offered over
+    /// the open one, and the view in front's as last written (`linking`).
+    #[cfg(target_family = "wasm")]
+    linking: linking::Linking,
     /// Each grouped view's table's layout and sideways scroll as it last
     /// reported them, for the totals row the page draws under the shown
     /// one ([`Workbench::footing_event`]); and the table they were last
@@ -1128,6 +1142,8 @@ impl Workbench {
             trust: Default::default(),
             #[cfg(target_family = "wasm")]
             keeping: Default::default(),
+            #[cfg(target_family = "wasm")]
+            linking: Default::default(),
             #[cfg(target_family = "wasm")]
             footings: Default::default(),
             #[cfg(target_family = "wasm")]
@@ -1592,8 +1608,10 @@ impl Workbench {
         }
     }
 
-    /// A link's address, as the page's own carries it after its `#`
-    /// (`crate::frame::open_url`).
+    /// The page's own address after its `#` (`crate::frame::open_url`):
+    /// a file's address, a view's link (`crate::written::address`), or
+    /// both. A view goes to the workbench's links ([`Workbench::link_arrived`]);
+    /// an address opens as a link's always has.
     #[cfg(target_family = "wasm")]
     pub(crate) fn open_link(
         &mut self,
@@ -1604,30 +1622,38 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let address = crate::remote::Address::from_fragment(fragment);
-        // The tab's note: the footer this tab allowed for the address
-        // asks nothing again at its reload (URL 20).
-        if let (Some(address), Some(bytes)) = (&address, footer) {
-            self.consent.borrow_mut().restore(&address.href(), bytes);
-        }
-        match address {
-            // On the page in its remote state, a link's address waits for
-            // one press, unless this tab opened it before.
-            Some(address) if crate::remote::served_remote() && !noted => {
-                self.ask = Some(crate::frame::AskView::open_link(&address));
-                cx.notify();
+        use crate::written::address::Carried;
+        let address = match crate::written::address::carried(fragment) {
+            None => return,
+            Some(Carried::Address(address)) => address,
+            Some(Carried::View { address, view }) => {
+                match self.link_arrived(fragment, address, view, cx) {
+                    Some(address) => address,
+                    None => return,
+                }
             }
-            Some(address) => {
-                self.open_address(address, Origin::Link, at, Through::Link, window, cx)
-            }
-            None => {
+            Some(Carried::Neither) => {
                 self.notice = Some(Notice::new(
                     crate::remote::LINK_UNREAD.into(),
                     true,
                     About::File,
                 ));
                 cx.notify();
+                return;
             }
+        };
+        // The tab's note: the footer this tab allowed for the address
+        // asks nothing again at its reload (URL 20).
+        if let Some(bytes) = footer {
+            self.consent.borrow_mut().restore(&address.href(), bytes);
+        }
+        // On the page in its remote state, a link's address waits for one
+        // press, unless this tab opened it before.
+        if crate::remote::served_remote() && !noted {
+            self.ask = Some(crate::frame::AskView::open_link(&address));
+            cx.notify();
+        } else {
+            self.open_address(address, Origin::Link, at, Through::Link, window, cx);
         }
     }
 
@@ -1682,6 +1708,8 @@ impl Workbench {
         let Some(ask) = self.ask.take() else {
             return;
         };
+        // A remote file's link's view goes with its ask.
+        self.link_turned_down();
         // An address typed over a file, turned down: the kept answer,
         // which held this ask's title, says what became of it, aloud,
         // since no notice does.
@@ -1788,8 +1816,12 @@ impl Workbench {
                 this.kept_fresh();
                 if kind == Ok(Kind::Csv) {
                     // A kept CSV is read with its corrections from its
-                    // first chunk.
-                    let corrections = this.kept_corrections(&name);
+                    // first chunk; one a link's view of a CSV waits for,
+                    // with the link's (`docs/DECISIONS.md`, "Scope", 2026-12-19,
+                    // "A view's link in the workbench as built…").
+                    let corrections = this
+                        .link_corrections()
+                        .unwrap_or_else(|| this.kept_corrections(&name));
                     this.open_csv(name, file, open, at, corrections, window, cx);
                     return;
                 }
@@ -4526,6 +4558,14 @@ impl Workbench {
                 .map(crate::written::keep::SettingsView::of),
             #[cfg(not(target_family = "wasm"))]
             settings: None,
+            #[cfg(target_family = "wasm")]
+            link: self.link_view(),
+            #[cfg(not(target_family = "wasm"))]
+            link: None,
+            #[cfg(target_family = "wasm")]
+            copy_link: self.copy_link_view(),
+            #[cfg(not(target_family = "wasm"))]
+            copy_link: None,
         }
     }
 

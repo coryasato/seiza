@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Address, ALLOW_WAIT_MS, canonical, type Clock, FOOTER_NOTE, type Note, OPENS_NOTE, POLL_MS, type Ready } from './address.ts';
+import { Address, ALLOW_WAIT_MS, addressOf, canonical, type Clock, FOOTER_NOTE, type Note, OPENS_NOTE, POLL_MS, type Ready, viewOf } from './address.ts';
 
 const A = '#https://a.example/one file.parquet';
 const B = '#https://b.example/two.parquet';
@@ -199,6 +199,93 @@ test('a link refused leaves its address, so the reload asks', () => {
   // Another file typed in afterwards takes its place.
   p.address.keep('#https://c.example/c.parquet');
   assert.equal(p.hash(), canonical('#https://c.example/c.parquet'));
+});
+
+/** A view's link (`crate/src/written/address.rs`): alone, or after A. */
+const VIEW = '#view=aeJwrVkpUslIqLs7MS1eyUlCqUQIAKz0E8A';
+
+test("a fragment's address and view are read apart, as a browser writes them", () => {
+  assert.equal(addressOf(VIEW), '');
+  assert.equal(viewOf(VIEW), VIEW);
+  assert.equal(addressOf(`${A}${VIEW}`), canonical(A));
+  assert.equal(viewOf(`${A}${VIEW}`), VIEW);
+  assert.equal(addressOf(A), canonical(A));
+  assert.equal(viewOf(A), '');
+  // Text after a second `#` that is no view is the address's part alone.
+  assert.equal(viewOf(`${A}#other`), '');
+  assert.equal(addressOf(''), '');
+});
+
+test("a view alone asks nothing, and comes out of the address once the app lets the link go", () => {
+  const p = page({ hash: VIEW });
+  assert.deepEqual(p.address.arrived(false), { fragment: VIEW, noted: false, footer: undefined });
+  assert.equal(p.address.phase(), 'none', 'no address is asked about');
+  p.address.linked(VIEW);
+  // A file from the device opens: nothing of the address changes while the
+  // app holds the link.
+  p.address.keep(null);
+  assert.equal(p.hash(), VIEW);
+  p.address.linked(null);
+  assert.equal(p.hash(), '');
+});
+
+test("a remote file's view rides through Allow's reload, is noted by its address, and leaves once applied", () => {
+  const p = page({ hash: `${A}${VIEW}` });
+  p.address.arrived(false);
+  p.address.linked(`${A}${VIEW}`);
+  p.address.allow(A);
+  assert.equal(p.store.get(OPENS_NOTE), A, 'the note names the address alone');
+  assert.deepEqual(p.posted, [`/remote/on${A}${VIEW}`]);
+  // The reload, on the remote page: noted by the address's part.
+  const q = page({ hash: `${A}${VIEW}`, remote: true });
+  q.store.set(OPENS_NOTE, A);
+  assert.equal(q.address.arrived(false)?.noted, true);
+  q.address.linked(`${A}${VIEW}`);
+  // The file opens: its address is the page's, the view still after it.
+  q.address.keep(A);
+  assert.equal(q.address.phase(), 'open');
+  assert.equal(q.hash(), canonical(`${A}${VIEW}`));
+  assert.equal(q.store.get(OPENS_NOTE), A);
+  // Applied: the view comes out, the address stays.
+  q.address.linked(null);
+  assert.equal(q.hash(), canonical(A));
+});
+
+test("a remote file's link turned down takes its view off with its address", () => {
+  const p = page({ hash: `${A}${VIEW}` });
+  p.address.arrived(false);
+  p.address.linked(`${A}${VIEW}`);
+  p.address.dismiss(A);
+  assert.equal(p.hash(), '');
+  assert.equal(p.address.phase(), 'none');
+});
+
+test("a view's link over an open file leaves the file's address, and the view comes off once taken", () => {
+  const p = page({ hash: A, remote: true });
+  p.address.arrived(false);
+  p.address.keep(A);
+  p.follow(`${A}${VIEW}`);
+  assert.equal(p.address.arrived(true)?.fragment, canonical(`${A}${VIEW}`));
+  p.address.linked(`${A}${VIEW}`);
+  p.address.keep(A);
+  assert.equal(p.hash(), canonical(`${A}${VIEW}`), 'held while offered');
+  p.address.linked(null);
+  assert.equal(p.hash(), canonical(A));
+  assert.equal(p.store.get(OPENS_NOTE), A);
+});
+
+test("a view alone pasted over an open remote file keeps the file's address before it, and after it's taken", () => {
+  const p = page({ hash: A, remote: true });
+  p.address.arrived(false);
+  p.address.keep(A);
+  p.follow(VIEW);
+  assert.equal(p.address.arrived(true)?.fragment, VIEW);
+  assert.equal(p.hash(), canonical(`${A}${VIEW}`));
+  p.address.linked(VIEW);
+  p.address.keep(A);
+  p.address.linked(null);
+  assert.equal(p.hash(), canonical(A));
+  assert.equal(p.store.get(OPENS_NOTE), A);
 });
 
 test('Allow writes the note, drops a footer allowance of another file, posts the form', () => {

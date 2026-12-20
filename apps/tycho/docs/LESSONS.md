@@ -2059,3 +2059,14 @@ Results: no results note (Tycho records no measurements); the evidence is C1 to 
 - **Prettier isn't this repo's,** and running it rewrote six files of the page in its own style, breaking the page rule that `first.ts` is the first import. They were restored from git and the edits made again.
 
 Results: no results note (Tycho records no measurements); the evidence is C5's line in `PLAN.md`, the decision in `docs/DECISIONS.md`, "Scope", 2026-12-19 ("Two tabs in the workbench as built…").
+
+## M37, part D: the link in the workbench (2026-12-19)
+
+- **Every comparison of the page's address had to learn that a fragment has two parts.** `address.ts` compared whole fragments: the tab's note, the address asked about, the open file's. With a view after the address, each read a remote file's own link as another address. The worst case came from the new test, not from a reading: a view pasted over the open remote file would have spent that file's note, so the tab's next reload would ask again.
+- **The switch's redirect keeps the fragment but not the query.** A trial on the remote page lost `?bench` at Allow's reload and with it `__tychoCommand`. Scripts that cross the switch send commands through `core.ts`' `sendCommand` (as `appNow()` is reached on dev).
+- **The block's placeholder leaked into the log.** A link with no name of its own is "A view" on the first screen, and the log's first line said that too, where the view had taken "All rows 2". The log now reads the name of the view in front.
+- **A grouping's link carries its sort by count.** It looked like something Tycho set by itself, which the written form leaves out, but a written grouping opens unsorted, so the sort is what makes the link's view the one that was shared.
+- **The code review found that what was held over an open file had no owner once its notice went.** An offer, and a line that couldn't be read, were state the frame kept publishing after another notice took the line, so the page kept the view in its address for good and a reload offered it again. Its fix is a rule: held over an open file only while its notice stands. Five of its ten findings were that one gap, met from different sides.
+- **The one moment a new file's columns are known, for every kind of file, was already there:** the kept views' (`kept_ready_soon`), after the first rows of a Parquet file and at a CSV's end. The link rides it, after the kept views, which is what puts it in front.
+
+Results: no results note (Tycho records no measurements); the evidence is D1 to D3's lines in `PLAN.md`, the decision in `docs/DECISIONS.md`, "Scope", 2026-12-19 ("A view's link in the workbench as built…").

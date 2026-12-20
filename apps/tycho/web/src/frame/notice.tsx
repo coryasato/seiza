@@ -18,7 +18,7 @@
  */
 
 import { useState } from 'react';
-import { cancelOpen, exportCalls, fetchAnswer, forgetUnopened, openEngine, showHeld, tryNow } from './core.ts';
+import { cancelOpen, dismissLink, exportCalls, fetchAnswer, forgetUnopened, openEngine, showHeld, takeLink, tryNow } from './core.ts';
 import { usePressable } from './hold.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState } from './state.ts';
@@ -79,7 +79,9 @@ export function Notice({ state }: { state: FrameState }) {
                       ? forgetUnopened
                       : notice.held
                         ? showHeld
-                        : notice.button === STOP_IT
+                        : notice.link
+                          ? takeLink
+                          : notice.button === STOP_IT
                     ? () => exportCalls.stopAnswer(true)
                     : openEngine
             }
@@ -101,6 +103,8 @@ export function Notice({ state }: { state: FrameState }) {
             else if (notice.button === STOP_IT) exportCalls.stopAnswer(false);
             // An address asked of its host over the file: given up.
             else if (notice.probe) cancelOpen();
+            // A view's link offered over the file: let go.
+            else if (notice.link) dismissLink();
           }}
           className="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-subtle outline-none hover:bg-surface-active hover:text-foreground focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
         >

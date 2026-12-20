@@ -631,6 +631,9 @@ export interface FrameState {
     /** The view shown was changed in another tab: its button ("Show that
      *  version") is `App.kept_show_held()`. */
     held: boolean;
+    /** A view's link offered over the open file: its button ("Open the
+     *  view") is `App.link_take()`, its × `App.link_dismiss()`. */
+    link: boolean;
   } | null;
   /** The perf panel is open (on the canvas, under the first screen). */
   panel: boolean;
@@ -706,6 +709,59 @@ export interface FrameState {
   /** The page's settings as stored, once read after the first frame: the
    *  page applies them once. Null before. */
   settings: SettingsView | null;
+  /** A view's link followed (`crate/src/written/link.rs`, `LinkView`):
+   *  the first screen's block while it waits for its file, or the line of
+   *  one that can't be read; null with none. The page takes the view out
+   *  of its address once this is gone (`address.ts`, `linked`). */
+  link: LinkView | null;
+  /** Share's "Copy link": its line, or why the view in front has no link;
+   *  null with no file open. */
+  copyLink: CopyLink | null;
+}
+
+/** A view's link followed (`crate/src/written/link.rs`, `LinkView`). */
+export interface LinkView {
+  /** The page's address after its `#` as the link brought it, whole. */
+  fragment: string;
+  /** The view, read; null for one that can't be. */
+  block: LinkBlock | null;
+  /** Why the view can't be read: one line under the first screen's group
+   *  (Link 2), or in the notice over an open file. */
+  refused: string | null;
+}
+
+/** The first screen's block (Link 1), or the view's line in a remote
+ *  file's ask (Link 4). */
+export interface LinkBlock {
+  lead: string;
+  /** The view's name, the link writer's text: drawn as data. */
+  name: string;
+  /** Its filters, grouping, and sort in words. */
+  what: string;
+  /** The file it was made over, the link writer's text: drawn as data
+   *  (`<bdi>`), after `over` ("It was made over"); null for the sample's and
+   *  a remote file's. */
+  file: string | null;
+  over: string | null;
+  /** What to do, after the file's name where one is drawn; null for a
+   *  remote file's. */
+  hint: string | null;
+  /** Where the file comes from: the file dialog, the sample's download, or
+   *  the ask's (a remote file). */
+  from: 'device' | 'sample' | 'url';
+  /** The primary press, Enter's; null for a remote file's. */
+  choose: string | null;
+  /** "Dismiss the link", Escape's: `App.link_dismiss()`. */
+  dismiss: string;
+  foot: string;
+}
+
+/** Share's "Copy link" (`crate/src/written/link.rs`, `CopyLinkView`). */
+export interface CopyLink {
+  line: string;
+  /** The view has no link: the line says why, and the item takes no
+   *  press. */
+  refused: boolean;
 }
 
 /** The keep row (`crate/src/written/keep.rs`, `KeepView`). */
@@ -1119,6 +1175,8 @@ export const INITIAL: FrameState = {
   keep: null,
   kept: { head: null, files: [], said: null },
   settings: null,
+  link: null,
+  copyLink: null,
 };
 
 let state = INITIAL;

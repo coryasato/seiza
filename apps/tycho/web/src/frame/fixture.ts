@@ -128,7 +128,8 @@ export const frame = {
     "trying": true,
     "probe": true,
     "forget": true,
-    "held": true
+    "held": true,
+    "link": true
   },
   "panel": true,
   "log": {
@@ -654,6 +655,26 @@ export const frame = {
     "density": "compact",
     "left": false,
     "right": true
+  },
+  "link": {
+    "fragment": "#view=aeJw",
+    "block": {
+      "lead": "A link brought you here with a view, to open over your own file",
+      "name": "Geostationary pioneers",
+      "what": "Filters on \"orbit\", sorted by \"launch_date\".",
+      "file": "gcat.parquet",
+      "over": "It was made over",
+      "hint": ": choose that file or drop it here, or one with the same columns.",
+      "from": "device",
+      "choose": "Choose the file…",
+      "dismiss": "Dismiss the link",
+      "foot": "The link holds no file: yours stays in this tab"
+    },
+    "refused": "This link can't be read. It may have been cut short."
+  },
+  "copyLink": {
+    "line": "This view's filters and sort as a URL. The file isn't in it.",
+    "refused": true
   }
 } satisfies FrameState;
 
@@ -863,6 +884,19 @@ export const contextCopy = [
     "refused": "No file is open."
   }
 ] satisfies ReturnType<App['context']>[];
+
+export const linkCopy = [
+  {
+    "link": {
+      "text": "https://tycho.seiza.io/#view=aeJw",
+      "confirmation": "Link copied. It holds this view's name, filters, and sort, and the file's name. Never the file.",
+      "unwritten": "The browser refused the clipboard. The link wasn't copied."
+    }
+  },
+  {
+    "refused": "No file is open."
+  }
+] satisfies ReturnType<App['copy_link']>[];
 
 export const variants = {
   delimiter: ["comma","semicolon","tab","pipe"] satisfies NonNullable<ReadSettings['delimiter']>[],

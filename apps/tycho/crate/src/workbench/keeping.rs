@@ -381,7 +381,13 @@ impl Workbench {
         let (window, this) = (self.window, cx.entity().downgrade());
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                let _ = this.update(cx, |this, cx| this.kept_ready(window, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.kept_ready(window, cx);
+                    // A CSV still being read waits for its end.
+                    if !this.keeping.pending {
+                        this.link_ready(window, cx);
+                    }
+                });
             });
         });
     }
@@ -496,7 +502,15 @@ impl Workbench {
                 }
                 continue;
             }
-            match self.kept_view(written, &id, opening, view, &source, Origin::Device, cx) {
+            match self.kept_view(
+                written,
+                Some(&id),
+                opening,
+                view,
+                &source,
+                Origin::Device,
+                cx,
+            ) {
                 Some(_) => brought += 1,
                 // The list's ceiling: an entry holds no more views than it,
                 // so only views open before these meet it. Kept, unopened.
@@ -542,7 +556,7 @@ impl Workbench {
 
     /// A kept view's controller, made as Tycho opens one made of the same
     /// thing over the open file (a pivot fitted to the window's table).
-    fn made(&self, opening: &Opening, file: &Controller, width: f32) -> Controller {
+    pub(super) fn made(&self, opening: &Opening, file: &Controller, width: f32) -> Controller {
         let mut source = file.view().source;
         let mut view = match &opening.of {
             Some(Of::Grouping(grouping)) => {
@@ -591,14 +605,15 @@ impl Workbench {
     }
 
     /// A kept view made parked: its name, its start in the log (`origin`,
-    /// the device's or another tab's), its rows opened (built when it's
-    /// shown; a grouping's by its task). Its id; none where the list has
-    /// no room.
+    /// the device's, another tab's, or a link's), its rows opened (built
+    /// when it's shown; a grouping's by its task). `kept_id`, its kept id;
+    /// none for a link's, which takes one as any new view does. Its id;
+    /// none where the list has no room.
     #[allow(clippy::too_many_arguments)]
-    fn kept_view(
+    pub(super) fn kept_view(
         &mut self,
         written: &Written,
-        kept_id: &str,
+        kept_id: Option<&str>,
         opening: Opening,
         view: Controller,
         source: &crate::table::Source,
@@ -623,7 +638,11 @@ impl Workbench {
             ),
             _ => (source.clone(), view.view().source.rows),
         };
-        let name = written.name(From::Kept);
+        // A link's name is text from outside.
+        let name = written.name(match origin {
+            Origin::Link => From::Link,
+            _ => From::Kept,
+        });
         let base = name
             .as_ref()
             .map(crate::views::Name::text)
@@ -657,7 +676,9 @@ impl Workbench {
         let rows = crate::rows::Rows::of(&state);
         self.rows_event(id, crate::rows::Event::Opened { entry, rows }, cx);
         if let Some(kept) = &mut self.keeping.file {
-            kept.ids.push((id, kept_id.to_owned()));
+            if let Some(kept_id) = kept_id {
+                kept.ids.push((id, kept_id.to_owned()));
+            }
             if pivot {
                 kept.spread.push((id, opening));
             }
@@ -1148,7 +1169,8 @@ impl Workbench {
                 return Some(Err(()));
             }
         };
-        let Some(made) = self.kept_view(written, &id, opening, view, &source, Origin::Tab, cx)
+        let Some(made) =
+            self.kept_view(written, Some(&id), opening, view, &source, Origin::Tab, cx)
         else {
             self.keeping.file.as_mut()?.tab.unopened(&id);
             return None;

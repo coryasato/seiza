@@ -219,6 +219,7 @@ fn frame() -> FrameView {
             probe: true,
             forget: true,
             held: true,
+            link: true,
         }),
         panel: true,
         log: crate::log::LogView {
@@ -476,6 +477,28 @@ fn frame() -> FrameView {
             left: false,
             right: true,
         }),
+        link: Some(crate::written::link::LinkView {
+            fragment: "#view=aeJw".into(),
+            block: Some(crate::written::link::LinkBlock {
+                lead: crate::written::link::LEAD,
+                name: "Geostationary pioneers".into(),
+                what: "Filters on \"orbit\", sorted by \"launch_date\".".into(),
+                file: Some("gcat.parquet".into()),
+                over: Some(crate::written::link::MADE_OVER),
+                hint: Some(
+                    ": choose that file or drop it here, or one with the same columns.".into(),
+                ),
+                from: "device",
+                choose: Some(crate::written::link::CHOOSE),
+                dismiss: crate::written::link::DISMISS,
+                foot: crate::written::link::FOOT,
+            }),
+            refused: Some(crate::written::UNREADABLE),
+        }),
+        copy_link: Some(crate::written::link::CopyLinkView {
+            line: crate::written::link::COPY_LINE.into(),
+            refused: true,
+        }),
     }
 }
 
@@ -732,6 +755,18 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
                     unwritten: crate::instructions::context::UNWRITTEN.into(),
                 },
                 ContextCopy::Refused("No file is open.".into()),
+            ]),
+        ),
+        (
+            "linkCopy",
+            "ReturnType<App['copy_link']>[]",
+            json(&vec![
+                crate::frame::LinkCopy::Link {
+                    text: "https://tycho.seiza.io/#view=aeJw".into(),
+                    confirmation: crate::written::link::COPIED.into(),
+                    unwritten: crate::written::link::UNWRITTEN.into(),
+                },
+                crate::frame::LinkCopy::Refused("No file is open.".into()),
             ]),
         ),
     ]

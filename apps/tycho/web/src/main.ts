@@ -80,6 +80,9 @@ import init, {
   kept_heard,
   kept_show_held,
   kept_flush,
+  copy_link,
+  link_take,
+  link_dismiss,
   row,
   row_let_go,
   row_text,
@@ -366,6 +369,9 @@ const hydrate = () => {
     kept_heard,
     kept_show_held,
     kept_flush,
+    copy_link,
+    link_take,
+    link_dismiss,
     set_setting,
   });
   // GPUI took focus for its own input as its window opened.
