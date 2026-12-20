@@ -321,6 +321,10 @@ pub struct TrustView {
     /// Its head first ("Kept on this device"), then each thing kept; one
     /// row alone where nothing is.
     pub kept: Vec<KeptRow>,
+    /// "Kept on this device"'s foot where the head has "Forget everything"
+    /// (Trust 11): the total, the button, and its ask, asked once in
+    /// place.
+    pub kept_all: KeptAll,
     /// The offline line, from the moment it's true.
     pub offline: Option<&'static str>,
     /// The first screen's foot, from the same moment.
@@ -497,6 +501,7 @@ pub fn written(counts: &Counts, cx: Context, news: Option<News>) -> TrustView {
             }),
         },
         kept: kept(counts, cx.remote, &cx.stored),
+        kept_all: KEPT_ALL,
         offline: offline.then_some(OFFLINE),
         foot: offline.then_some(if cx.remote { FOOT_REMOTE } else { FOOT }),
         remote_note: cx.remote.then(|| remote_note(host)),
@@ -787,6 +792,35 @@ fn kept(counts: &Counts, remote: bool, stored: &Stored<'_>) -> Vec<KeptRow> {
 
 /// "Kept on this device"'s head.
 const HEAD: &str = "Kept on this device";
+
+/// The words of "Kept on this device"'s foot (Trust 11), the total its
+/// head's value.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptAll {
+    pub label: &'static str,
+    pub button: &'static str,
+    /// Asked in the foot's place once pressed, with `yes` and `no`.
+    pub ask: &'static str,
+    pub note: &'static str,
+    pub yes: &'static str,
+    pub no: &'static str,
+}
+
+impl Default for KeptAll {
+    fn default() -> Self {
+        KEPT_ALL
+    }
+}
+
+pub const KEPT_ALL: KeptAll = KeptAll {
+    label: "In all",
+    button: "Forget everything",
+    ask: "Forget everything kept on this device?",
+    note: "Every file's views and the settings. They can't be brought back.",
+    yes: "Forget",
+    no: "Keep",
+};
 
 #[cfg(test)]
 mod tests;

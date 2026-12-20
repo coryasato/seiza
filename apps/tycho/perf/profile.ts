@@ -49,6 +49,7 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { panel } from './panels.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -291,9 +292,9 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await page.click('#first [data-action=sample]');
   const opened = await until(page, view, (v) => v?.source.kind === 'sample', TIMEOUT);
   if (opened?.source.kind !== 'sample') return check('the sample opens', false, 'no view published');
-  await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
   await page.waitForSelector('#log li[data-entry]', { timeout: STEP });
-  await page.click('header [data-action=columns]');
+  await panel(page, 'columns', true);
   await page.waitForSelector('#columns button[data-column]', { timeout: STEP });
 
   // 1. A row's press, through the stages.
@@ -472,7 +473,7 @@ async function phone(page: Page, browser: string, check: Check): Promise<void> {
   // WebKit sends no click after a scripted tap: DOM controls are clicked.
   await page.click('#first [data-action=sample]');
   await until(page, view, (v) => v?.source.kind === 'sample', TIMEOUT);
-  await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
   await page.waitForSelector('#log-sheet', { timeout: STEP });
   await page.click('#log-sheet [role=tab]:has-text("Columns")');
   await page.waitForSelector(row('launch_date', '#log-sheet'), { timeout: STEP });
@@ -498,7 +499,7 @@ async function large(page: Page, browser: string, check: Check): Promise<void> {
   await chooser.setFiles(LARGE);
   const opened = await until(page, view, (v) => v?.source.name === 'asteroids-x3.parquet', TIMEOUT);
   if (opened?.source.name !== 'asteroids-x3.parquet') return check('the large file opens', false, `the view is ${JSON.stringify(opened?.source.name ?? null)}`);
-  await page.click('header [data-action=columns]');
+  await panel(page, 'columns', true);
   await page.waitForSelector(row('H'), { timeout: STEP });
   await openProfile(page, 'H');
   const h = await exact(page, '#columns', () => true, 2 * TIMEOUT);

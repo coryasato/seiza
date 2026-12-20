@@ -37,7 +37,7 @@
 //    loads a block's count and its wait, a whole column's count growing
 //    with the live region unchanged; once loaded, its figures against
 //    the hand's.
-// 9. A reload: Comfortable rows.
+// 9. A reload: Compact still, the density a kept setting.
 // No console errors, in each browser.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
@@ -54,6 +54,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { waitMark } from "../../../shared-web/perf/harness.ts";
+import { panel } from './panels.ts';
 
 const url = new URL(
   process.argv.find((arg) => /^https?:/.test(arg)) ?? "http://localhost:5173/",
@@ -900,7 +901,10 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
         `the sample's columns: ${columns.map((c) => c.name).join(", ")}`,
       );
     // The views list (the left panel), for the view switches below.
-    await page.click("header [data-action=columns]");
+    await panel(page, 'columns', true);
+    // The log closed, as a first visit opens it: the table wide enough for
+    // the three pins below.
+    await panel(page, 'log', false);
     await page.waitForSelector("#views", { state: "visible", timeout: STEP });
     for (const name of ["days_in_orbit", "launch_date", "mass_kg"])
       await command(page, `pin ${name}`);
@@ -1302,10 +1306,10 @@ async function run(type: BrowserType, name: string): Promise<Outcome[]> {
       );
       const l = await layout(page);
       check(
-        "after a reload: Comfortable",
-        l?.rowHeight === COMFORTABLE &&
+        "after a reload: Compact, kept",
+        l?.rowHeight === COMPACT &&
           (await page.locator("[data-density]").textContent())?.trim() ===
-            "Comfortable rows",
+            "Compact rows",
         `${l?.rowHeight} px`,
       );
     });

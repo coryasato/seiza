@@ -220,6 +220,7 @@ fn frame() -> FrameView {
             forget: true,
             held: true,
             link: true,
+            quiet: true,
         }),
         panel: true,
         log: crate::log::LogView {
@@ -468,7 +469,11 @@ fn frame() -> FrameView {
                 name: "gcat.parquet".into(),
                 from: "device",
                 line: "5 views · opened 2 days ago".into(),
+                ask: crate::written::keep::forget_ask("gcat.parquet", 5),
             }],
+            note: crate::written::keep::FORGET_NOTE,
+            forget: crate::written::keep::FORGET,
+            keep: crate::written::keep::KEEP_THEM,
             said: Some("orders_2025.csv's views were forgotten to make room.".into()),
         },
         settings: Some(crate::written::keep::SettingsView {
@@ -498,6 +503,10 @@ fn frame() -> FrameView {
         copy_link: Some(crate::written::link::CopyLinkView {
             line: crate::written::link::COPY_LINE.into(),
             refused: true,
+        }),
+        kept_news: Some(ReadNews {
+            id: 2,
+            text: crate::written::keep::kept_said(5, "gcat.parquet"),
         }),
     }
 }

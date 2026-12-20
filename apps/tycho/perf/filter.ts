@@ -58,6 +58,7 @@ import { basename, join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { buildLog, logBuilds, type Built, type Call } from './duckdb-side.ts';
+import { panel } from './panels.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -310,7 +311,10 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await page.click('#first [data-action=sample]');
   const opened = await until(page, view, (v) => v?.source.kind === 'sample', TIMEOUT);
   if (opened?.source.kind !== 'sample') return check('the sample opens', false, 'no view published');
-  await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
+  // The column list closed, as a first visit opens it: the table as wide
+  // as this check's steps were written for.
+  await panel(page, 'columns', false);
   await page.waitForSelector('#log li[data-entry]', { timeout: STEP });
   const whole = await counted(page);
   check('the count with nothing applied', whole.text === `${ALL} rows`, JSON.stringify(whole.text));
@@ -643,7 +647,10 @@ const large = (file: string, setup: string[]) => async (page: Page, _browser: st
   }
   const start = await counted(page);
   const setupFilters = showFilters(await view(page));
-  await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
+  // The column list closed, as a first visit opens it: the table as wide
+  // as this check's steps were written for.
+  await panel(page, 'columns', false);
   await page.waitForSelector('#log li[data-entry]', { timeout: STEP });
   // wait: to convert (the log's cells drawn: `__tychoCells` filled)
   await page.waitForTimeout(1000);

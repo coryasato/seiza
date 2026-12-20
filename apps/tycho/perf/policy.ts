@@ -115,6 +115,7 @@ import { serveApp } from '../../../shared-web/perf/serve.ts';
 import { startWorkerDev } from '../worker/scripts/dev.ts';
 import { pagePolicy, REST_POLICY, SCRIPT_HASHES } from '../worker/src/policy.ts';
 import { isOn, LOCAL_COOKIE } from '../worker/src/switch.ts';
+import { panel } from './panels.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WEB = join(HERE, '../web');
@@ -566,12 +567,12 @@ async function tour(run: Run): Promise<void> {
   });
   if (SHORT) return;
   await step(run, 'the panel and its tabs', async () => {
-    await page.click('header [data-action=log]');
+    await panel(page, 'log', true);
     const tabs = await page.$$('[role=tab]');
     for (const tab of tabs) await tab.click();
     return `${tabs.length} tabs`;
   });
-  await step(run, 'the columns list', () => page.click('[data-action=columns]'));
+  await step(run, 'the columns list', () => panel(page, 'columns', true));
   await step(run, 'a row copied', async () => {
     await page.keyboard.press('Escape');
     const box = (await page.$('#table-slot canvas'))!;

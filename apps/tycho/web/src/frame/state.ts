@@ -634,6 +634,9 @@ export interface FrameState {
     /** A view's link offered over the open file: its button ("Open the
      *  view") is `App.link_take()`, its × `App.link_dismiss()`. */
     link: boolean;
+    /** The kept views' live region says it (`keptNews`): drawn with no
+     *  role, so it isn't heard twice. */
+    quiet: boolean;
   } | null;
   /** The perf panel is open (on the canvas, under the first screen). */
   panel: boolean;
@@ -717,6 +720,10 @@ export interface FrameState {
   /** Share's "Copy link": its line, or why the view in front has no link;
    *  null with no file open. */
   copyLink: CopyLink | null;
+  /** What the kept views' live region was last told (`KeptNews`, in
+   *  `connections.tsx`): kept, forgotten, brought back, changed in another
+   *  tab, opened from a link or refused, moved. */
+  keptNews: { id: number; text: string } | null;
 }
 
 /** A view's link followed (`crate/src/written/link.rs`, `LinkView`). */
@@ -776,8 +783,13 @@ export interface KeepView {
   note: string | null;
   /** What every browser may do to it. */
   limit: string;
-  /** A write that couldn't land. */
+  /** A write that couldn't land, whole: in the note. */
   line: string | null;
+  /** The row's own words while `line` stands, short, in the switch's
+   *  words' place (Views 9). */
+  head: string | null;
+  /** `line` and `head` are a refusal's: the error's tone. */
+  error: boolean;
   /** A newer Tycho kept this file's views: the switch takes no press. */
   held: boolean;
 }
@@ -791,12 +803,19 @@ export interface KeptFile {
   from: 'sample' | 'device' | 'url';
   /** "5 views · opened 2 days ago". */
   line: string;
+  /** Its Forget, asked in its row (Link 7). */
+  ask: string;
 }
 
 /** The first screen's list (`crate/src/written/keep.rs`, `ListView`). */
 export interface KeptList {
   /** Null with no file kept. */
   head: string | null;
+  /** Under a row's Forget's ask ("They can't be brought back."), and its
+   *  two presses. */
+  note: string;
+  forget: string;
+  keep: string;
   files: KeptFile[];
   /** What was forgotten by itself since the page opened. */
   said: string | null;
@@ -855,6 +874,9 @@ export interface TrustView {
     forget: string | null;
     forgetAll: boolean;
   }[];
+  /** "Kept on this device"'s foot where its head has `forgetAll` (Trust
+   *  11): "In all", the head's total, "Forget everything", and its ask. */
+  keptAll: { label: string; button: string; ask: string; note: string; yes: string; no: string };
   /** "Files from your device no longer need the network.", from the
    *  moment it's true. */
   offline: string | null;
@@ -1162,6 +1184,7 @@ export const INITIAL: FrameState = {
     blocked: { value: 'None', rows: [], more: null },
     sent: { label: 'Sent', value: 'No figure', note: null },
     kept: [],
+    keptAll: { label: '', button: '', ask: '', note: '', yes: '', no: '' },
     offline: null,
     foot: null,
     remoteNote: null,
@@ -1173,10 +1196,11 @@ export const INITIAL: FrameState = {
     news: null,
   },
   keep: null,
-  kept: { head: null, files: [], said: null },
+  kept: { head: null, note: '', forget: '', keep: '', files: [], said: null },
   settings: null,
   link: null,
   copyLink: null,
+  keptNews: null,
 };
 
 let state = INITIAL;

@@ -39,6 +39,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { chromium, type Browser, type Page, type Worker } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { panel } from './panels.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -398,7 +399,7 @@ async function run(browser: Browser, test: Case): Promise<string | null> {
     // A grouping's, `duplicates`', or "Show all rows"' refusal is said on
     // its view (its `error`, its words in the log's entry), not the notice.
     if (await page.evaluate(() => (globalThis as CheckGlobal).__tychoViews!.views.find((view) => view.current)?.error ?? false)) {
-      if (!(await page.$('#log'))) await page.click('header [data-action=log]');
+      await panel(page, 'log', true);
       await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
       const entries = await page.evaluate(() => [...document.querySelectorAll('#log li[data-entry]')].map((entry) => entry.textContent ?? ''));
       notice = `the view failed: ${entries.findLast((entry) => entry.includes(FREE_SOME)) ?? entries.at(-1) ?? ''}`;

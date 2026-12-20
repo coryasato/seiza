@@ -557,6 +557,8 @@ struct Notice {
     /// A remote file's step asked before it fetches (`About::Fetch`): the
     /// ask, its press "Read 318 MB".
     fetch: Option<crate::task::Asks>,
+    /// The kept views' live region says it ([`Notice::quiet`]).
+    quiet: bool,
 }
 
 impl Notice {
@@ -577,6 +579,17 @@ impl Notice {
             view: None,
             id,
             fetch: None,
+            quiet: false,
+        }
+    }
+
+    /// Said by the kept views' live region, not by the notice's own role
+    /// (`Workbench::kept_notice`).
+    #[cfg(target_family = "wasm")]
+    fn quiet(self) -> Self {
+        Self {
+            quiet: true,
+            ..self
         }
     }
 
@@ -638,6 +651,7 @@ impl Notice {
             forget: matches!(self.about, About::Kept(_)),
             held: self.about == About::Held(true),
             link: matches!(self.about, About::Link(_)),
+            quiet: self.quiet,
         }
     }
 
@@ -4566,6 +4580,10 @@ impl Workbench {
             copy_link: self.copy_link_view(),
             #[cfg(not(target_family = "wasm"))]
             copy_link: None,
+            #[cfg(target_family = "wasm")]
+            kept_news: self.kept_news(),
+            #[cfg(not(target_family = "wasm"))]
+            kept_news: None,
         }
     }
 

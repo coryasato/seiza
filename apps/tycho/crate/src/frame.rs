@@ -150,6 +150,12 @@ pub struct FrameView {
     /// Share's "Copy link": its line, or why the view in front has no
     /// link; none with no file open.
     pub copy_link: Option<crate::written::link::CopyLinkView>,
+    /// What the kept views' live region was last told (the page's
+    /// `KeptNews`, `docs/DECISIONS.md`, "Scope", 2026-12-19, "Views
+    /// brought back…"): kept, forgotten, brought back, changed in another
+    /// tab, opened from a link or refused, moved. The page says each new
+    /// number once.
+    pub kept_news: Option<ReadNews>,
 }
 
 /// The ask in the table's place (URL 16 to 19, 21, and 22): its words,
@@ -1121,6 +1127,9 @@ pub struct NoticeView {
     /// A view's link offered over the open file: its button ("Open the
     /// view") is `App.link_take()`, its × `App.link_dismiss()`.
     pub link: bool,
+    /// The kept views' live region says it (`kept_news`): the notice
+    /// takes no role of its own, so it isn't heard twice.
+    pub quiet: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

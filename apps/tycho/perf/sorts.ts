@@ -88,6 +88,7 @@ import {
   views,
   watchMemory,
 } from './duckdb-side.ts';
+import { panel } from './panels.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -278,7 +279,7 @@ async function fallbackRefused(line: number): Promise<void> {
   const [a, b, c] = [columns[1]!, columns[2]!, columns[3]!];
   console.log(`\nthe sort a refused one goes back to, refused too: the peak's line at ${line} MiB`);
   try {
-    if (!(await page.$('#log li[data-entry]'))) await page.click('header [data-action=log]');
+    await panel(page, 'log', true);
     await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
     const entries = () => page.$$eval('#log li[data-entry]', (items) => items.map((item) => item.textContent ?? ''));
     const sorting = () => page.waitForFunction(() => (globalThis as CheckGlobal).__tychoViews!.tasks.some((task) => task.kind === 'sort' && task.running), null, { timeout: TIMEOUT });

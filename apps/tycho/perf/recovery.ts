@@ -69,6 +69,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserType, type ConsoleMessage, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { panel } from './panels.ts';
 
 const DATA = join(import.meta.dirname, '../data');
 /** Slow to open, so recovery asks before reading it again: 5 to 30 s in
@@ -273,7 +274,7 @@ async function openFiltered(page: Page): Promise<{ rows: number; entries: string
   await command(page, 'filter object_type = Payload');
   await idle(page);
   // The log's panel, open: its entries are read from the page.
-  if (!(await page.$('#log li[data-entry]'))) await page.click('[data-action=log]');
+  await panel(page, 'log', true);
   await page.waitForSelector('#log li[data-entry]', { timeout: STEP });
   const rows = await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows);
   return { rows, entries: await entries(page) };
@@ -816,7 +817,7 @@ async function pivot(page: Page, check: Check): Promise<void> {
  *  lowered to a second by `?unanswered_ms`. */
 async function silence(page: Page, check: Check): Promise<void> {
   await openFile(page, SLOW_CSV);
-  await page.click('[data-action=log]').catch(() => {});
+  await panel(page, 'log', true).catch(() => {});
   await page.getByRole('tab', { name: 'Engine' }).click();
   await command(page, 'sort full_name');
   const line = await page.waitForSelector('[data-unanswered]', { timeout: STEP }).then((at) => at.innerText()).catch(() => '');
@@ -833,7 +834,7 @@ async function firstRead(page: Page, check: Check): Promise<void> {
   await waitProbe(page, "w.ingest === 'loading'", STEP);
   // Restart offered meanwhile says the file is opened afresh: its views
   // and the log don't survive a new open.
-  if (!(await page.$('#log, #engine'))) await page.click('[data-action=log]');
+  await panel(page, 'log', true);
   await page.getByRole('tab', { name: 'Engine' }).click();
   await page.click('[data-restart-button]');
   const asks = (await page.locator('[data-restart-ask]').getAttribute('aria-label')) ?? '';
@@ -872,7 +873,7 @@ async function reading(page: Page, check: Check): Promise<void> {
   await openSlow(page);
   await command(page, 'filter diameter > 10');
   await idle(page);
-  if (!(await page.$('#log li[data-entry]'))) await page.click('[data-action=log]');
+  await panel(page, 'log', true);
   const before = await page.evaluate(() => (globalThis as CheckGlobal).__tychoTable!.rows);
   const view = () => page.evaluate(() => (globalThis as CheckGlobal).__tychoView ?? null);
 

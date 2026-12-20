@@ -1017,8 +1017,16 @@ impl Workbench {
         let Load::Open { views, .. } = &mut self.load else {
             return;
         };
-        if let Err(why) = views.move_by(id, up) {
-            self.click_notice(why.to_string());
+        match views.move_by(id, up) {
+            Err(why) => self.click_notice(why.to_string()),
+            Ok(true) => {
+                if let Some(place) = views.list().iter().position(|view| view.id == id) {
+                    let of = views.list().len();
+                    let name = views.list()[place].name.text();
+                    self.kept_say(crate::written::keep::moved(&name, place + 1, of));
+                }
+            }
+            Ok(false) => {}
         }
         self.publish_views();
         cx.notify();

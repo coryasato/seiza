@@ -89,6 +89,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserType, type ConsoleMessage, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { panel } from './panels.ts';
 
 const DATA = join(import.meta.dirname, '../data');
 const READ = join(DATA, 'fixtures-src/read');
@@ -350,7 +351,7 @@ const entries = async (page: Page) => (await page.locator('#log li[data-entry]')
 /** The newest entry's read-again lines (`[data-read-line]`). */
 const readLines = (page: Page) => page.locator('#log li[data-entry]').last().locator('[data-read-line]').allTextContents();
 async function openLog(page: Page): Promise<void> {
-  if (!(await page.$('#log li[data-entry]'))) await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
   await page.waitForSelector('#log li[data-entry]', { timeout: STEP });
 }
 

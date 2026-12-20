@@ -104,6 +104,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit, type Browser, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
+import { panel } from './panels.ts';
 
 const require = createRequire(join(import.meta.dirname, '../data/package.json'));
 /** What this check uses of `@duckdb/node-api`, which `data/` installs. */
@@ -571,7 +572,7 @@ const answered = async (page: Page, text: string, timeout = STEP) =>
 const barAnswer = (page: Page) => page.textContent('#command-bar [data-bar-answer]', { timeout: 1000 }).catch(() => null);
 /** The newest entry of the log, open. */
 async function newest(page: Page): Promise<{ id: number; reply: string; kind: string; origin: string; command: string | null } | null> {
-  if (!(await page.$('#log'))) await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
   return page.evaluate(() => {
     const items = [...document.querySelectorAll<HTMLElement>('#log li[data-entry]')];
     const last = items.at(-1);
@@ -917,7 +918,7 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     // it's opened afresh, as a new open is, held until the engine is ready
     // (`recovery::Effect::OpenAfresh`), and the context copied of it still
     // numbers its columns.
-    await page.click('header [data-action=log]');
+    await panel(page, 'log', true);
     await page.getByRole('tab', { name: 'Engine' }).click();
     await page.click('[data-restart-button]');
     await page.locator('[data-restart-ask] [data-action=restart-engine]').click();
@@ -1247,6 +1248,9 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     const { page, check } = run;
     await load(run);
     await openSample(page);
+    // The log closed, as a first visit at a wide page opens it: the kept
+    // answer is read with the bar and the log closed.
+    await panel(page, 'log', false);
     check('no first-screen box with a file open', (await page.$('#first')) === null && (await page.$$('[role=combobox]')).length === 0, await page.locator('[role=combobox]').count());
     const selected = () =>
       page.evaluate(() => {
@@ -1278,7 +1282,8 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     const toldFilter = await heard(page);
     const entry = await newest(page);
     check("a filter's kept reply: its count, as its log entry says, said once", /\b0 of 71,431 rows · \d+ columns$/.test(counted.kept!.reply) && entry?.reply === counted.kept!.reply.split('\n').at(-1) && !toldFilter.busy && toldFilter.said.length === 1 && toldFilter.said[0] === counted.kept!.reply, { counted, entry, toldFilter });
-    await page.click('header [data-action=log]');
+    // Closed again after `newest` opened it.
+    await panel(page, 'log', false);
     await escapeBar(page);
     await send(page, 'top launch_date');
     const noRows = await answered(page, 'top launch_date', TIMEOUT);
@@ -1296,7 +1301,7 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     await escapeBar(page);
     const beforeSwitch = await kept(page);
     // All rows shown from the views list, the left panel's top (`views.ts`).
-    await page.click('header [data-action=columns]');
+    await panel(page, 'columns', true);
     await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
     await page.click('#views li[data-view="0"] button');
     const shown = await settle(() => page.evaluate(() => (globalThis as CheckGlobal).__tychoViews?.views.find((v) => v.current)?.name), (name) => name === 'All rows');

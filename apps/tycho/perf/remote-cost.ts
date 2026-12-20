@@ -101,6 +101,7 @@ import { FAST_4G } from '../../../shared-web/perf/protocol.ts';
 import { startThrottlingProxy } from '../../../shared-web/perf/serve.ts';
 import { SPREADS } from './spreads.ts';
 import { turnSwitchOn } from './switch-on.ts';
+import { panel } from './panels.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -503,7 +504,7 @@ async function opened(net: string, which: string, run: (page: Page, target: Targ
       record({ ...context, pass: 'open', what: 'open', firstRowsMs: firstAt - since.at, firstRowsRequests: before.length, firstRowsBytes: before.reduce((sum, a) => sum + a.bytes, 0), footer, size, ...kept, requests_list: requestsList, sent: sentList });
     }
     // The log's panel, for each command's reply.
-    await page.click('header [data-action=log]').catch(() => null);
+    await panel(page, 'log', true).catch(() => null);
     // wait: to convert (the log's panel open)
     await page.waitForTimeout(300);
     await run(page, target);

@@ -28,7 +28,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { readStoredAgain } from '../trust.ts';
-import { exportCalls, getConnectionsAsks, subscribeConnections, takeConnectionsAsk } from './core.ts';
+import { exportCalls, getConnectionsAsks, keptForget, keptForgetAll, subscribeConnections, takeConnectionsAsk } from './core.ts';
 import { Icon } from './icons.tsx';
 import type { FrameState, TrustRow, TrustView } from './state.ts';
 
@@ -83,10 +83,13 @@ function Blocked({ blocked, webkit }: { blocked: TrustView['blocked']; webkit: s
   );
 }
 
-function Kept({ kept }: { kept: TrustView['kept'] }) {
+function Kept({ kept, all }: { kept: TrustView['kept']; all: TrustView['keptAll'] }) {
   // The head alone ("No copy of a file"), or with its value empty, each
-  // thing kept under it.
+  // thing kept under it. Where the page's storage holds anything, its
+  // total moves to the foot with "Forget everything" (Trust 11).
   const nested = kept.length > 1;
+  const head = kept[0];
+  const total = head?.forgetAll ? head.value : null;
   return (
     <div data-trust-kept className="flex flex-col gap-2">
       {kept.map((row, index) => (
@@ -98,13 +101,93 @@ function Kept({ kept }: { kept: TrustView['kept'] }) {
               <bdi>{row.label}</bdi>
             </span>
             <span className="flex shrink-0 items-center gap-2 whitespace-nowrap text-foreground-muted tabular-nums">
-              {row.value}
+              {row.forgetAll ? null : row.value}
               {row.remove && <RemoveButton file={row.remove} label={row.label} />}
+              {row.forget && <ForgetButton keyName={row.forget} label={row.label} />}
             </span>
           </div>
           {row.note && <p className={NOTE}>{row.note}</p>}
         </div>
       ))}
+      {total !== null && <ForgetAll total={total} all={all} />}
+    </div>
+  );
+}
+
+const ROW_BUTTON =
+  'flex h-6 shrink-0 cursor-pointer items-center rounded-md border border-border-strong px-2.5 text-xs text-foreground outline-none hover:bg-surface-active focus-visible:border-accent disabled:cursor-default disabled:opacity-60';
+
+/** A kept file's Forget: at once, since the section names what it
+ *  forgets; the open file's is its switch turned off (the app's). */
+function ForgetButton({ keyName, label }: { keyName: string; label: string }) {
+  const [pressed, setPressed] = useState(false);
+  return (
+    <button
+      type="button"
+      data-forget-kept={keyName}
+      aria-label={`Forget ${label}'s views`}
+      disabled={pressed}
+      onClick={() => {
+        setPressed(true);
+        keptForget(keyName);
+      }}
+      className={ROW_BUTTON}
+    >
+      Forget
+    </button>
+  );
+}
+
+/** "In all" with the total and "Forget everything", asked once in its
+ *  place (`docs/DECISIONS.md`, "Scope", 2026-12-19, "The switch is one
+ *  file's…"). */
+function ForgetAll({ total, all }: { total: string; all: TrustView['keptAll'] }) {
+  const [asking, setAsking] = useState(false);
+  const yes = useRef<HTMLButtonElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const back = useRef(false);
+  useEffect(() => {
+    if (asking) yes.current?.focus({ preventScroll: true });
+    else if (back.current) button.current?.focus({ preventScroll: true });
+    back.current = false;
+  }, [asking]);
+  const keep = () => {
+    back.current = true;
+    setAsking(false);
+  };
+  if (asking)
+    return (
+      <div
+        data-forget-all-ask
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          keep();
+        }}
+        className="flex flex-col gap-1.5 rounded-md bg-surface-raised px-2.5 py-2"
+      >
+        <span className="text-foreground">{all.ask}</span>
+        <p className={NOTE}>{all.note}</p>
+        <span className="flex items-center gap-2">
+          <button ref={yes} type="button" data-forget-all-yes onClick={() => keptForgetAll()} className={ROW_BUTTON}>
+            {all.yes}
+          </button>
+          <button type="button" data-forget-all-no onClick={keep} className="flex h-6 cursor-pointer items-center rounded-md px-2.5 text-xs text-foreground-muted outline-none hover:text-foreground focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]">
+            {all.no}
+          </button>
+        </span>
+      </div>
+    );
+  return (
+    <div data-kept="all" className="flex min-h-6 items-center justify-between gap-2.5">
+      <span className="text-foreground">{all.label}</span>
+      <span className="flex shrink-0 items-center gap-2 whitespace-nowrap text-foreground-muted tabular-nums">
+        {total}
+        <button ref={button} type="button" data-forget-all onClick={() => setAsking(true)} className={ROW_BUTTON}>
+          {all.button}
+        </button>
+      </span>
     </div>
   );
 }
@@ -196,7 +279,7 @@ export function Connections({ trust, shown }: { trust: TrustView; shown: boolean
       <dl className="m-0">
         <Line row={trust.sent} />
       </dl>
-      <Kept kept={trust.kept} />
+      <Kept kept={trust.kept} all={trust.keptAll} />
       {trust.offline && (
         <p data-trust-offline className="m-0 flex items-start gap-1.5 text-xs leading-[17px] text-foreground">
           <Icon name="check" size={13} className="mt-0.5 shrink-0 text-ok" />

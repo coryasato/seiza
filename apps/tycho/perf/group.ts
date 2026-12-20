@@ -99,6 +99,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { panel } from './panels.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -487,8 +488,8 @@ async function toolbarFits(page: Page, what: string, check: Check): Promise<void
 
 async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await openSample(page);
-  await page.click('header [data-action=log]');
-  await page.click('header [data-action=columns]');
+  await panel(page, 'log', true);
+  await panel(page, 'columns', true);
   await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
 
   // 1. Views from their menus.
@@ -907,8 +908,8 @@ async function showByName(page: Page, name: string): Promise<void> {
  *  `just tycho group-check`'s for the same pivots over GCAT. */
 async function pivotWide(page: Page, _browser: string, check: Check): Promise<void> {
   await openSample(page);
-  await page.click('header [data-action=log]');
-  await page.click('header [data-action=columns]');
+  await panel(page, 'log', true);
+  await panel(page, 'columns', true);
   await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
 
   // 10. A grouped view's period key drawn in its period's form.
@@ -1124,7 +1125,7 @@ async function pivotPhone(page: Page, _browser: string, check: Check): Promise<v
  *  admission, its error on its row. */
 async function refusedPivot(page: Page, _browser: string, check: Check): Promise<void> {
   await openSample(page);
-  await page.click('header [data-action=columns]');
+  await panel(page, 'columns', true);
   await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
   await command(page, 'group country across orbit');
   await showing(page, 'by country across orbit');
@@ -1172,7 +1173,7 @@ async function failedCount(page: Page, check: Check, what: string, words: string
  *  refused. */
 async function refusedGroup(page: Page, _browser: string, check: Check): Promise<void> {
   await openSample(page);
-  await page.click('header [data-action=columns]');
+  await panel(page, 'columns', true);
   await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
   await command(page, 'group orbit');
   await showing(page, 'by orbit');
@@ -1183,7 +1184,7 @@ async function refusedGroup(page: Page, _browser: string, check: Check): Promise
  *  rows" (an index, 128 MiB at least) doesn't. */
 async function refusedRows(page: Page, _browser: string, check: Check): Promise<void> {
   await openSample(page);
-  await page.click('header [data-action=columns]');
+  await panel(page, 'columns', true);
   await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
   await command(page, 'group orbit');
   await showing(page, 'by orbit');

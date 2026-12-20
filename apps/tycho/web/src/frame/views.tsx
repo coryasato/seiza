@@ -29,11 +29,12 @@
 
 import { Menu } from '@base-ui/react/menu';
 import { Popover } from '@base-ui/react/popover';
-import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
-import { canvasKeys, openEngine, stopTask, viewCalls } from './core.ts';
+import { Switch } from '@base-ui/react/switch';
+import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useId, useRef, useState } from 'react';
+import { canvasKeys, keepViews, openEngine, stopTask, viewCalls } from './core.ts';
 import { openGroupEditor } from './group.tsx';
 import { Icon, kindIcon, type IconName } from './icons.tsx';
-import type { FrameState, ViewFacts } from './state.ts';
+import type { FrameState, KeepView, ViewFacts } from './state.ts';
 import { CLOSING_STOPS, STOP_IT, useWritingViews } from './stop-ask.ts';
 import { Ring, useBuildingViews, useReadingViews } from './tasks.tsx';
 
@@ -512,6 +513,93 @@ function ListFoot({ state, acted }: { state: FrameState; acted?: (focus: 'bar' |
   );
 }
 
+/** The note's words: on, its first sentence the title (Views 6); a write
+ *  that couldn't land, the row's head and the whole line, then the note
+ *  where the views are still kept (Views 9). */
+function KeepNote({ keep, titleId }: { keep: KeepView; titleId: string }) {
+  const BODY = 'm-0 text-[12.5px] leading-[18px] text-pretty text-foreground-muted';
+  const cut = keep.note ? keep.note.indexOf('. ') : -1;
+  const title = keep.head ?? (cut > 0 ? keep.note!.slice(0, cut) : keep.note);
+  return (
+    <>
+      <p id={titleId} className={`m-0 text-[13px] font-medium ${keep.error ? 'text-error' : 'text-foreground'}`}>
+        {title}
+      </p>
+      {keep.line && <p className={BODY}>{keep.line}</p>}
+      {keep.note && <p className={BODY}>{keep.head || cut < 0 ? keep.note : keep.note.slice(cut + 2)}</p>}
+      {keep.on && <p className="m-0 text-xs leading-[17px] text-pretty text-foreground-subtle">{keep.limit}</p>}
+      {keep.on && <p className="m-0 border-t border-border pt-2 text-[11.5px] text-foreground-subtle tabular-nums">{keep.size}</p>}
+    </>
+  );
+}
+
+/** The keep row (Views 6, 8, 9, 13; `docs/DECISIONS.md`, "Scope",
+ *  2026-12-19, "The switch is one file's…"): above the list's foot, one
+ *  line whatever its words, so nothing in the list moves as they change.
+ *  Its words, then the size (the estimate while off, what's stored while
+ *  on), then the switch. A write that couldn't land says its short head
+ *  in the words' place, with the whole line in the note. The words open
+ *  the note where there is one (on, or a refusal): beside the panel, or
+ *  under the row in the top bar's list and at a phone (`inline`). */
+function KeepRow({ keep, inline }: { keep: KeepView; inline: boolean }) {
+  const [open, setOpen] = useState(false);
+  const titleId = useId();
+  const noteId = useId();
+  const words = keep.head ?? keep.label;
+  const tone = keep.head ? (keep.error ? 'text-error' : 'text-foreground-muted') : 'text-foreground-subtle';
+  const hasNote = keep.note !== null || keep.line !== null;
+  const text = (
+    <>
+      {keep.head && <Icon name="info" size={12} className={`shrink-0 ${keep.error ? 'text-error' : 'text-foreground-subtle'}`} />}
+      <span className="truncate">{words}</span>
+    </>
+  );
+  const WORDS = `flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-[11.5px] ${tone}`;
+  const trigger = !hasNote ? (
+    <span className={WORDS}>{text}</span>
+  ) : inline ? (
+    <button type="button" data-keep-words aria-expanded={open} aria-controls={noteId} onClick={() => setOpen(!open)} className={`${WORDS} cursor-pointer outline-none hover:bg-surface-raised focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]`}>
+      {text}
+    </button>
+  ) : (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger data-keep-words className={`${WORDS} cursor-pointer outline-none hover:bg-surface-raised focus-visible:shadow-[inset_0_0_0_1px_var(--accent)] data-[popup-open]:bg-surface-raised`}>{text}</Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="right" align="start" sideOffset={8} collisionPadding={8} className="z-20">
+          <Popover.Popup data-keep-note aria-labelledby={titleId} className="flex w-[330px] max-w-[calc(100vw-16px)] flex-col gap-2 rounded-[10px] border border-border-strong bg-surface p-3.5 shadow-[0_16px_40px_var(--shadow)] outline-none">
+            <KeepNote keep={keep} titleId={titleId} />
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+  return (
+    <div data-keep className="shrink-0 border-t border-border">
+      <div className="flex h-9 items-center gap-2 pr-3 pl-1.5">
+        {trigger}
+        <span data-keep-size className="ml-auto shrink-0 text-[11.5px] text-foreground-subtle tabular-nums">
+          {keep.size}
+        </span>
+        <Switch.Root
+          data-keep-switch
+          checked={keep.on}
+          disabled={keep.held}
+          aria-label={keep.label}
+          onCheckedChange={(on) => keepViews(on)}
+          className="relative h-4 w-7 shrink-0 cursor-pointer rounded-full bg-border-strong outline-none focus-visible:ring-2 focus-visible:ring-accent data-[checked]:bg-accent-fill data-[disabled]:cursor-default data-[disabled]:opacity-50"
+        >
+          <Switch.Thumb className="absolute top-0.5 left-0.5 size-3 rounded-full bg-foreground-muted transition-[left] duration-100 data-[checked]:left-3.5 data-[checked]:bg-accent-on motion-reduce:transition-none" />
+        </Switch.Root>
+      </div>
+      {inline && open && hasNote && (
+        <div id={noteId} data-keep-note role="group" aria-labelledby={titleId} className="flex flex-col gap-2 px-3.5 pb-3">
+          <KeepNote keep={keep} titleId={titleId} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The left panel's views, above its column list (Views 1, Review 1). */
 export function ViewsSection({ state }: { state: FrameState }) {
   const { views } = state;
@@ -534,6 +622,7 @@ export function ViewsSection({ state }: { state: FrameState }) {
           <ViewRow key={view.id} view={view} views={views} wide={false} lands={landing(view, views)} reading={reading.get(view.id) ?? null} building={building.has(view.id)} />
         ))}
       </ul>
+      {state.keep && <KeepRow keep={state.keep} inline={false} />}
       <ListFoot state={state} />
     </section>
   );
@@ -603,6 +692,7 @@ export function TopBarViews({ state, menu, head, className }: { state: FrameStat
                 <ViewRow key={view.id} view={view} views={state.views} wide lands={landing(view, state.views)} reading={reading.get(view.id) ?? null} building={building.has(view.id)} chosen={() => chose('table')} />
               ))}
             </ul>
+            {state.keep && <KeepRow keep={state.keep} inline />}
             <ListFoot state={state} acted={chose} />
           </Popover.Popup>
         </Popover.Positioner>

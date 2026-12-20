@@ -172,6 +172,7 @@ import { tmpdir } from 'node:os';
 import { gzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
+import { panel } from './panels.ts';
 
 const page0 = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:4173/');
 const ORIGIN = page0.origin;
@@ -593,7 +594,7 @@ async function selectColumn(page: Page, name: string): Promise<void> {
 /** The column list open and `name`'s profile asked by its row's press. */
 async function openProfile(page: Page, name: string): Promise<void> {
   if (!(await page.locator('#columns button[data-column]').first().isVisible().catch(() => false))) {
-    await page.click('header [data-action=columns]');
+    await panel(page, 'columns', true);
     await page.waitForSelector('#columns button[data-column]', { timeout: 10_000 });
   }
   await page.locator(`#columns button[data-column]:is([aria-label="${name}"], [aria-label^="${name}, "])`).click();
@@ -730,7 +731,7 @@ async function servedIn(ms: number): Promise<number> {
 /** The left panel open, for the views list and its New view. */
 async function viewsPanel(page: Page): Promise<void> {
   if (await page.locator('section[aria-label=Views]').isVisible().catch(() => false)) return;
-  await page.click('header [data-action=columns]');
+  await panel(page, 'columns', true);
   await page.waitForSelector('section[aria-label=Views] [data-new-view]', { timeout: 10_000 });
 }
 
@@ -902,11 +903,11 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       say('…still a share of the file', bytesAsked() < size3 * 0.25, { bytes: bytesAsked() });
       // The log's open entry.
       if (size.width >= 640) {
-        await page.click('header [data-action=log]');
+        await panel(page, 'log', true);
         await page.waitForSelector('#log li[data-entry]', { timeout: 5000 });
         const entry = await page.locator('#log li[data-entry]').first().innerText();
         say("the log's open entry: its name alone", entry.includes('x3.parquet') && !entry.includes(HOST) && !entry.includes('http'), entry);
-        await page.click('header [data-action=log]');
+        await panel(page, 'log', false);
       }
       // The tab's own reload opens at once.
       const beforeReload = asked.length;
@@ -1387,7 +1388,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const fetchAsk = await page.locator('[data-profile-fetch]').count();
       await page.waitForSelector('#columns [data-profile="mass_kg"][data-stage=exact]', { timeout: 30_000 }).catch(() => null);
       say("a profile: to exact, nothing asked", fetchAsk === 0 && (await page.locator('#columns [data-profile="mass_kg"][data-stage=exact]').count()) === 1);
-      await page.click('header [data-action=columns]');
+      await panel(page, 'columns', false);
       await selectColumn(page, 'satcat_no');
       await page.waitForTimeout(1500); // wait: to convert (the Sum figure, waited on next)
       const sum = await page.waitForSelector('[data-readout] [data-figure=Sum]', { timeout: 15_000 }).then((e) => e.innerText()).catch(() => null);
@@ -1540,7 +1541,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       await openProfile(page, 'class');
       const smallAsk = await until("class's profile asked", () => page.locator('[data-profile-fetch]').allInnerTexts(), (t) => t.some((x) => /class/.test(x) && /MB/.test(x)), 15_000).catch(() => page.locator('[data-profile-fetch]').allInnerTexts());
       say("…a small column's profile asks too", smallAsk.some((x) => /class/.test(x) && /MB/.test(x)) && (await page.locator('#columns [data-profile="class"][data-stage=exact]').count()) === 0, smallAsk);
-      await page.click('header [data-action=columns]');
+      await panel(page, 'columns', false);
       // The readout's ask, and its press: e brought into view first.
       await command(page, 'hide full_name, pdes, name, neo, pha, H, diameter, albedo');
       await page.waitForTimeout(800); // wait: to convert (the columns hidden in the layout)
@@ -1891,7 +1892,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const profileAsk = await page.waitForSelector('[data-profile-fetch]', { timeout: 15_000 }).then((e) => e.innerText(), () => null);
       await page.waitForTimeout(1500); // wait: fixed, nothing may be fetched in this span
       say("a sorted view's profile asks by what it reads (full_name and the filter's e, from the file)", !!profileAsk && bytesAsked() - from < 1e6, { profileAsk, fetched: bytesAsked() - from });
-      await page.click('header [data-action=columns]');
+      await panel(page, 'columns', false);
       await bound.settled(page);
       bound.begin('a question of the sorted view', null);
       from = bytesAsked();

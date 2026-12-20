@@ -168,9 +168,10 @@ impl Workbench {
                     // Said in the notice, whose × lets it go; an address
                     // beside it that isn't the open file's opens as All
                     // rows, the open file's is opened nothing again.
-                    self.notice = Some(Notice::new(why.line().into(), true, About::Link(false)));
+                    self.kept_notice(Notice::new(why.line().into(), true, About::Link(false)));
                     return (!over_open).then_some(address).flatten();
                 }
+                self.kept_say(why.line());
                 self.linking.waiting = None;
                 return address;
             }
@@ -195,7 +196,7 @@ impl Workbench {
             return;
         };
         let name = link::name(&linked.written);
-        self.notice = Some(Notice::new(
+        self.kept_notice(Notice::new(
             link::offer(&name, &file).into(),
             false,
             About::Link(true),
@@ -243,7 +244,7 @@ impl Workbench {
         } = &self.load
             && load.state == super::IngestState::Loading
         {
-            self.notice = Some(Notice::new(link::LOADING.into(), false, About::Link(true)));
+            self.kept_notice(Notice::new(link::LOADING.into(), false, About::Link(true)));
             cx.notify();
             return;
         }
@@ -410,6 +411,10 @@ impl Workbench {
             }
         };
         said.extend(also);
+        // Opened with nothing else to say: the log's words, in the region.
+        if said.is_empty() {
+            self.kept_say(words.clone());
+        }
         self.log.note(
             None,
             words,
@@ -418,7 +423,7 @@ impl Workbench {
             crate::log::now(),
         );
         if !said.is_empty() {
-            self.notice = Some(Notice::new(said.join(" ").into(), error, About::File));
+            self.kept_notice(Notice::new(said.join(" ").into(), error, About::File));
         }
         self.publish_views();
         cx.notify();

@@ -2070,3 +2070,13 @@ Results: no results note (Tycho records no measurements); the evidence is C5's l
 - **The one moment a new file's columns are known, for every kind of file, was already there:** the kept views' (`kept_ready_soon`), after the first rows of a Parquet file and at a CSV's end. The link rides it, after the kept views, which is what puts it in front.
 
 Results: no results note (Tycho records no measurements); the evidence is D1 to D3's lines in `PLAN.md`, the decision in `docs/DECISIONS.md`, "Scope", 2026-12-19 ("A view's link in the workbench as built…").
+
+## M37, part E, first session: the kept views on the page (2026-12-19)
+
+- **Both panels open on a first visit, and four checks broke without touching anything they test.** Table, filter, command, and selection were written for a wide table. With the column list and the log open, a pin over half the width was refused and cells were off screen. Every press of a panel in `perf/` now puts it in a state (`panels.ts`), and a check closes the panel it doesn't use. A blind press would have opened what it meant to close.
+- **A kept setting changes what "after a reload" means.** Selection's last step expected Comfortable rows after a reload. The density is now kept, so the reload expects Compact.
+- **The keep row read "about 0 KB" on a file just opened.** The estimate was measured only at the first write. It is now measured as the file's kept views are made.
+- **The code review found that the live region lost news said twice in one update** (a link applied and its view kept). `kept_say` now joins everything said between two frames. A notice the region repeats is `quiet`, so it is heard once.
+- **Remote's `held` failed once in Chromium and passed alone.** It is a flake, not this session's: nothing it touches changed.
+
+Results: no results note (Tycho records no measurements); the evidence is E1, E3's list, E5, and E6's lines in `PLAN.md`, the decision in `docs/DECISIONS.md`, "Scope", 2026-12-19 ("The page's kept views as built…").

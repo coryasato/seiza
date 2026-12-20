@@ -1,6 +1,6 @@
 import { Address, type GaveUp } from './address.ts';
 import { leavingPrompts } from './export.ts';
-import { type AskRef, type CellRows, type Completion, getState, type GroupWords, type PeriodWords, type RowValues, type SpreadLine, subscribe } from './state.ts';
+import { type AskRef, type CellRows, type Completion, getState, type GroupWords, type PeriodWords, type RowValues, type SettingsView, type SpreadLine, subscribe } from './state.ts';
 
 /**
  * What the frame does before React and without it: plain TypeScript in the
@@ -471,8 +471,8 @@ const ACTIONS: Record<string, () => void> = {
 };
 let input: HTMLInputElement | null = null;
 
-/** The theme follows the system until the visitor picks one, then holds
- *  until a reload, in memory only (as the canvas's did). */
+/** The theme follows the system until the visitor picks one, or until a
+ *  stored one is read after the first frame (`applySettings`). */
 let followSystem = true;
 function setTheme(dark: boolean): void {
   root().dataset.theme = dark ? 'dark' : 'light';
@@ -528,6 +528,14 @@ export const forgetUnopened = (): void => call((app) => app.kept_forget_unopened
 /** The notice's "Show that version": the view shown takes another tab's
  *  change to it. */
 export const showHeld = (): void => call((app) => app.kept_show_held());
+/** The keep row's switch (Views 6): on keeps the open file's views, off
+ *  forgets them, the views open for the session. */
+export const keepViews = (on: boolean): void => call((app) => app.keep_views(on));
+/** A kept file's Forget (the first screen's row, once asked; the
+ *  Connections section's row): only a key the app listed. */
+export const keptForget = (key: string): void => call((app) => app.kept_forget(key));
+/** The Connections section's "Forget everything", once asked. */
+export const keptForgetAll = (): void => call((app) => app.kept_forget_all());
 /** The notice's "Open the view": a view's link offered over the open file
  *  (`crate/src/workbench/linking.rs`). */
 export const takeLink = (): void => call((app) => app.link_take());
@@ -739,8 +747,10 @@ export function closeBar(to: 'back' | 'table' | 'none'): void {
   if (to !== 'none') back?.focus({ preventScroll: true });
 }
 
-/** The right panel, its Log tab (`log.tsx` draws it): collapsed until the
- *  top bar's button opens it, and open or not across files. What CSS lays
+/** The right panel, its Log tab (`log.tsx` draws it): closed until the
+ *  stored settings are read after the first frame (`applySettings`: open
+ *  on a first visit, at a wide page), then as the top bar's button leaves
+ *  it, across files. What CSS lays
  *  out rides on the root's `data-log` (the table's slot gives it a column). */
 let logOpen = false;
 const logListeners = new Set<() => void>();
@@ -749,16 +759,17 @@ export function subscribeLog(listener: () => void): () => void {
   logListeners.add(listener);
   return () => logListeners.delete(listener);
 }
-export function setLogOpen(open: boolean): void {
+export function setLogOpen(open: boolean, keep = true): void {
   if (open === logOpen) return;
   logOpen = open;
   root().toggleAttribute('data-log', open);
-  keepPanel('right', open);
+  if (keep) keepPanel('right', open);
   for (const listener of logListeners) listener();
 }
 
-/** The left panel, its column list (`columns.tsx` draws it): closed until
- *  the top bar's left button opens it, open or not across files. A column
+/** The left panel, its column list (`columns.tsx` draws it): as the right
+ *  panel, closed until the stored settings are read, open on a first
+ *  visit at a wide page, then as its button leaves it, across files. A column
  *  of the page's grid beside the table, as the right panel is (the root's
  *  `data-columns`); at a phone the list is the panels' sheet's Columns tab. */
 let columnsOpen = false;
@@ -768,11 +779,11 @@ export function subscribeColumns(listener: () => void): () => void {
   columnsListeners.add(listener);
   return () => columnsListeners.delete(listener);
 }
-export function setColumnsOpen(open: boolean): void {
+export function setColumnsOpen(open: boolean, keep = true): void {
   if (open === columnsOpen) return;
   columnsOpen = open;
   root().toggleAttribute('data-columns', open);
-  keepPanel('left', open);
+  if (keep) keepPanel('left', open);
   for (const listener of columnsListeners) listener();
 }
 
@@ -801,9 +812,10 @@ export function setSheetTab(tab: SheetTab): void {
 }
 
 /** The table's density: one setting for the page, every view and file,
- *  until a reload, in memory only (`docs/DECISIONS.md`, "Scope",
- *  2026-12-08). The app is sent Comfortable while the page is a phone's
- *  width (`max-sm`, as the status bar's), and the setting again above it. */
+ *  kept as the page's setting (`docs/DECISIONS.md`, "Scope", 2026-12-08,
+ *  and 2026-12-19, "The page's settings are kept without the switch…").
+ *  The app is sent Comfortable while the page is a phone's width
+ *  (`max-sm`, as the status bar's), and the setting again above it. */
 export type Density = 'comfortable' | 'compact';
 let density: Density = 'comfortable';
 const densityListeners = new Set<() => void>();
@@ -820,6 +832,32 @@ export function setDensity(next: Density): void {
   call((app) => app.set_setting('density', next));
   for (const listener of densityListeners) listener();
 }
+/**
+ * The page's settings as stored, applied once as the app hands them in,
+ * right after the first frame and before any file can open, so no table
+ * is drawn at the old density and no panel opens over a table already
+ * shown; nothing is stored again. The theme only while it still follows
+ * the system (a press before them wins); the density and the panels not at
+ * a phone, which ignores them. The first screen has no panel, so opening
+ * them there moves nothing.
+ */
+let settingsApplied = false;
+function applySettings(settings: SettingsView): void {
+  settingsApplied = true;
+  if (settings.theme && followSystem) {
+    followSystem = false;
+    if ((settings.theme === 'dark') !== isDark()) setTheme(settings.theme === 'dark');
+  }
+  if (matchMedia(PHONE).matches) return;
+  if (settings.density !== density) {
+    density = settings.density;
+    sendDensity();
+    for (const listener of densityListeners) listener();
+  }
+  setColumnsOpen(settings.left, false);
+  setLogOpen(settings.right, false);
+}
+
 function sendDensity(): void {
   const drawn = matchMedia(PHONE).matches ? 'comfortable' : density;
   call((app) => app.set_density(drawn));
@@ -1250,6 +1288,10 @@ export function bindFrame(): void {
     if (state.busy === null) address?.keep(state.file?.remote?.fragment ?? null, state.file?.remote?.footer ?? null);
   });
   openFromAddress(false);
+  subscribe(() => {
+    const settings = getState().settings;
+    if (settings && !settingsApplied) applySettings(settings);
+  });
   document.addEventListener('click', (event) => {
     const control = (event.target as Element).closest<HTMLElement>('[data-action]');
     const run = control && !control.hasAttribute('aria-disabled') && ACTIONS[control.dataset.action!];

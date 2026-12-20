@@ -97,6 +97,7 @@ import { startWorkerDev } from '../worker/scripts/dev.ts';
 import { BESIDE, pagePolicy, REST_POLICY } from '../worker/src/policy.ts';
 import { LOCAL_COOKIE, SWITCH_ON } from '../worker/src/switch.ts';
 import { turnSwitchOn } from './switch-on.ts';
+import { panel } from './panels.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WEB = join(HERE, '../web');
@@ -760,7 +761,7 @@ async function tour(browser: string): Promise<void> {
       await idle(page);
       await page.evaluate(() => (globalThis as unknown as Global).__tychoProfileAsk!(['orbit']));
       await until('the profile', () => page.evaluate(() => (globalThis as unknown as Global).__tychoProfile?.profiles.some((p) => p.column === 'orbit') ?? false), (got) => got, TIMEOUT);
-      await page.click('header [data-action=log]');
+      await panel(page, 'log', true);
       for (const tab of await page.$$('[role=tab]')) await tab.click();
       await exportCsv(page);
     });

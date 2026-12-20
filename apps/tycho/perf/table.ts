@@ -45,6 +45,7 @@
 
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { panel } from './panels.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -328,7 +329,10 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await page.click('#first [data-action=sample]');
   const opened = await until(page, view, (v) => v?.source.kind === 'sample', TIMEOUT);
   if (opened?.source.kind !== 'sample') return check('the sample opens', false, 'no view published');
-  await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
+  // The column list closed, as a first visit opens it: the table as wide
+  // as this check's steps were written for.
+  await panel(page, 'columns', false);
   await page.waitForSelector('#log li[data-entry]', { timeout: STEP });
 
   // 1. A column's menu from its header icon: Hide, Pin, Unpin, Fit.
@@ -391,7 +395,7 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   await focusIs(page, 'table');
 
   // 4. The column list: search, Enter on a row (its profile), More, Show.
-  await page.click('header [data-action=columns]');
+  await panel(page, 'columns', true);
   await page.fill('#columns input[aria-label="Search columns"]', 'obj');
   const rows = await until(page, (p) => p.$$eval('#columns button[data-column]', (b) => b.map((b) => b.getAttribute('aria-label') ?? '')), (r) => r.length === 2);
   check('the list\'s search filters it', rows.length === 2 && rows.includes('object_type') && rows.includes('object_detail, hidden'), rows.join('; '));
@@ -406,7 +410,7 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   const shown = await until(page, view, (v) => !column(v, 'object_detail')?.hidden);
   const showEntryRow = await newest(page, (e) => e?.command === 'show object_detail');
   check('Show from the list, in the view and the log', !column(shown, 'object_detail')?.hidden && showEntryRow?.origin === 'click', showEntry(showEntryRow));
-  await page.click('header [data-action=columns]');
+  await panel(page, 'columns', false);
   await page.waitForSelector('#columns', { state: 'detached', timeout: STEP }).catch(() => {});
 
   // 5. A cut cell: its cue, Enter for the popover, Enter for the Row tab.
@@ -472,7 +476,7 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   );
 
   // 6. A double-click with the panel closed; Next row; a hidden field.
-  await page.click('header [data-action=log]');
+  await panel(page, 'log', false);
   await page.waitForSelector('#log', { state: 'detached', timeout: STEP }).catch(() => {});
   await frames(page);
   await pressAt(page, (await place(page, 'satcat_no')).cell(5), { clickCount: 2 });
@@ -505,7 +509,7 @@ async function wide(page: Page, browser: string, check: Check): Promise<void> {
   // 8. The cell menu's "Focus row in panel", the panel open, then closed.
   for (const [row, state] of [[8, 'open'], [10, 'closed']] as const) {
     if (state === 'closed') {
-      await page.click('header [data-action=log]');
+      await panel(page, 'log', false);
       await page.waitForSelector('#log', { state: 'detached', timeout: STEP }).catch(() => {});
       await frames(page);
     }
@@ -565,7 +569,7 @@ async function selectRowOne(page: Page): Promise<boolean> {
 
 async function otherViewsRow(page: Page, check: Check): Promise<void> {
   // The views list is the left panel's top.
-  await page.click('header [data-action=columns]');
+  await panel(page, 'columns', true);
   await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
   await command(page, 'jump 1', 'typed');
   await until(page, rowTab, (t) => t.head === 'Row 1');
@@ -610,7 +614,7 @@ async function phone(page: Page, browser: string, check: Check): Promise<void> {
   await page.keyboard.press('Escape');
   await page.waitForSelector('[data-menu]', { state: 'detached', timeout: STEP }).catch(() => {});
 
-  await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
   await page.waitForSelector('#log-sheet', { timeout: STEP });
   const tabs = await page.$$eval('#log-sheet [role=tab]', (t) => t.map((t) => t.textContent?.trim() ?? ''));
   await page.click('#log-sheet [role=tab]:has-text("Columns")');

@@ -37,6 +37,7 @@ import { TotalsRow } from './totals.tsx';
 import { RowsAsk } from './rowsask.tsx';
 import { TopBarViews } from './views.tsx';
 import { TrustNews } from './connections.tsx';
+import { KeptFiles, KeptNews } from './keptfiles.tsx';
 
 /** The app's state; the prerendered page's while hydrating. */
 const useFrame = (): FrameState => useSyncExternalStore(subscribe, getState, () => INITIAL);
@@ -428,7 +429,14 @@ function FirstScreen({ state }: { state: FrameState }) {
     // only its own controls take a press.
     <main id="first" className="pointer-events-none relative z-[1] overflow-hidden [grid-area:main]">
       <div aria-hidden="true" className="ghost absolute inset-0" />
-      <div className="absolute inset-0 flex flex-col items-center justify-center gap-[18px] p-6 max-sm:justify-start max-sm:gap-4 max-sm:px-3 max-sm:pt-7 [&>*]:pointer-events-auto">
+      {/* The group (the heading, any line, the box, the instructions'
+          link) in the middle row, so what arrives after the first paint
+          hangs under it in the last row and moves nothing above it: the
+          kept files (Start 5), scrolling where they're longer than the
+          room. At a phone the group sits at the top. */}
+      <div className="absolute inset-0 grid grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)] justify-items-center p-6 max-sm:grid-rows-[0_auto_minmax(0,1fr)] max-sm:px-3 max-sm:pt-7">
+      <div aria-hidden="true" />
+      <div className="flex w-full flex-col items-center gap-[18px] max-sm:gap-4 [&>*]:pointer-events-auto">
         <h1 className="m-0 text-center text-[22px] leading-7 font-semibold tracking-[-0.015em] text-foreground max-sm:text-xl max-sm:leading-[26px]">
           <span className="max-sm:hidden">Drop a file, paste a URL, or pick one below</span>
           <span className="sm:hidden">Choose a file, or paste a URL</span>
@@ -516,6 +524,8 @@ function FirstScreen({ state }: { state: FrameState }) {
           For an assistant or an agent: how to drive Tycho
         </a>
       </div>
+      <KeptFiles list={state.kept} className="pointer-events-auto mt-[18px] max-h-full self-start max-sm:mt-4" />
+      </div>
     </main>
   );
 }
@@ -597,6 +607,7 @@ export function Frame() {
       <ReadNews state={state} />
       <ExportNews state={state} />
       <TrustNews state={state} />
+      <KeptNews state={state} />
       <LastAnswer state={state} />
       {/* A file from a URL, for a screen reader: opening, then open. */}
       <span role="status" data-opening="" className="sr-only">

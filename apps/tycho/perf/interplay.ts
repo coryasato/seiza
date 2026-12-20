@@ -153,6 +153,7 @@ import {
   views,
   watchMemory,
 } from './duckdb-side.ts';
+import { panel } from './panels.ts';
 
 const DATA = join(import.meta.dirname, '../data');
 const X3 = join(DATA, 'drop/asteroids-x3.parquet');
@@ -659,7 +660,7 @@ async function chipsScenario(run: Run): Promise<void> {
   const undone = "a sort's Stop over `undo`'s build";
   await settle(page);
   await newView(page, 'all rows');
-  if (!(await page.$('#log li[data-entry]'))) await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
   await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
   await command(page, 'sort diameter desc');
   await settle(page);
@@ -712,7 +713,7 @@ async function filtersScenario(run: Run): Promise<void> {
   };
   // The log open before any frame is read, so its panel moves no viewport
   // mid-check: each step's reply is read there.
-  await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
   await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
   // The panel narrows the table, but GPUI may draw nothing at its new
   // width until something moves it: a frame drawn after the canvas has
@@ -1021,7 +1022,7 @@ async function stopsScenario(run: Run): Promise<void> {
   // count, and shown again nothing is built ("A Stop of a build that
   // `undo` or the way back alone asked…", docs/DECISIONS.md, "Scope",
   // 2026-12-01). The log is read, so it's open from here.
-  if (!(await page.$('#log li[data-entry]'))) await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
   await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
   const back = await newView(page, 'all rows');
   await command(page, 'filter class = MBA');
@@ -1086,7 +1087,7 @@ async function refusalsScenario(run: Run): Promise<void> {
   const low = await open(browser, check, run.skip, X3, true, { peak_line_mib: String(line) });
   const page = low.page;
   try {
-    if (!(await page.$('#log li[data-entry]'))) await page.click('header [data-action=log]');
+    await panel(page, 'log', true);
     await page.waitForSelector('#log li[data-entry]', { timeout: TIMEOUT });
     const entries = () => page.$$eval('#log li[data-entry]', (items) => items.map((item) => item.textContent ?? ''));
     const said = async (words: RegExp, timeout = 60_000) => {

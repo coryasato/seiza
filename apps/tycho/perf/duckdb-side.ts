@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
+import { panel } from './panels.ts';
 
 export const TIMEOUT = 60_000;
 export const LONG = 300_000;
@@ -673,7 +674,7 @@ export async function checkWords(page: Page, check: Check, errors: string[]): Pr
   const admitted = said.filter((text) => /while it builds/.test(text));
   check("I5 no refusal in DuckDB's words in a notice", duckdbs.length === 0, duckdbs[0]?.slice(0, 160) ?? `${said.length} notice(s)${admitted.length ? `, ${admitted.length} at a build's admission` : ''}`);
   if (said.length) console.log(`  notices: ${[...new Set(said)].map((text) => text.slice(0, 100)).join(' | ')}`);
-  if (!(await page.$('#log'))) await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
   await page.waitForSelector('#log', { timeout: TIMEOUT }).catch(() => {});
   // wait: to convert (the log's entries listed)
   await page.waitForTimeout(500);

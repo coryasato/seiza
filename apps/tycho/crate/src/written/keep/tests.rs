@@ -323,3 +323,77 @@ fn what_another_tab_did_is_said_in_one_line_a_burst() {
          this tab closes."
     );
 }
+
+#[test]
+fn the_row_says_a_short_head_and_the_note_the_whole_line() {
+    let row = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", Some(&Failed::Full));
+    assert_eq!(row.head, Some("Couldn't keep these views"));
+    assert!(row.error);
+    let row = keep_view(Some(9), 9, 1, SourceKind::Csv, "a.csv", Some(&Failed::Off));
+    assert_eq!(row.head, Some("Couldn't keep the latest changes"));
+    assert_eq!(
+        Failed::Past { bytes: 300_000 }.head(true),
+        "Couldn't keep the latest changes"
+    );
+    assert_eq!(
+        Failed::Past { bytes: 300_000 }.head(false),
+        "Too large to keep"
+    );
+    let past = Failed::PastView {
+        name: "x".into(),
+        bytes: 70_000,
+    };
+    assert_eq!(past.head(false), "Too large to keep");
+    assert_eq!(past.head(true), "Couldn't keep the latest changes");
+    // What another tab or a newer Tycho did is no refusal.
+    for (failed, head) in [
+        (Failed::Newer, "Kept by a newer Tycho"),
+        (Failed::OffThere, "Turned off in another tab"),
+        (
+            Failed::Room {
+                name: "b.csv".into(),
+            },
+            "Forgotten to make room",
+        ),
+    ] {
+        let row = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", Some(&failed));
+        assert_eq!(row.head, Some(head));
+        assert!(!row.error);
+    }
+    let row = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", None);
+    assert_eq!((row.head, row.error), (None, false));
+}
+
+#[test]
+fn the_live_region_names_the_file_and_the_view() {
+    assert_eq!(
+        kept_said(5, "gcat.parquet"),
+        "gcat.parquet's 5 views are kept on this device."
+    );
+    assert_eq!(
+        kept_said(1, "gcat.parquet"),
+        "gcat.parquet's view is kept on this device."
+    );
+    assert_eq!(
+        forgotten_here("gcat.parquet"),
+        "gcat.parquet's views were forgotten. The views open here stay until this tab closes."
+    );
+    assert_eq!(
+        forgotten("orders.csv"),
+        "orders.csv's views were forgotten."
+    );
+    assert_eq!(
+        forgotten("a\u{202e}b.csv"),
+        "ab.csv's views were forgotten."
+    );
+    assert_eq!(moved("heavy", 3, 5), "\"heavy\" moved to 3 of 5.");
+}
+
+#[test]
+fn a_rows_forget_is_asked_with_its_count() {
+    assert_eq!(
+        forget_ask("support-replies.parquet", 3),
+        "Forget support-replies.parquet's 3 views?"
+    );
+    assert_eq!(forget_ask("a.csv", 1), "Forget a.csv's view?");
+}

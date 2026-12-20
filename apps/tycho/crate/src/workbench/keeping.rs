@@ -147,6 +147,12 @@ pub(super) struct Keeping {
     /// The log's line of another tab's last burst, while it is the log's
     /// last entry: its id and what it says.
     there: Option<(u32, There)>,
+    /// What the kept views' live region was last told
+    /// ([`Workbench::kept_say`]).
+    news: Option<crate::frame::ReadNews>,
+    /// The frame has published `news` since it was last said: the next
+    /// is news of its own, not more of the same update's.
+    news_published: std::cell::Cell<bool>,
 }
 
 impl Default for Keeping {
@@ -165,6 +171,8 @@ impl Default for Keeping {
             does: Vec::new(),
             room: None,
             there: None,
+            news: None,
+            news_published: std::cell::Cell::new(true),
         }
     }
 }
@@ -438,6 +446,9 @@ impl Workbench {
             estimate: 0,
             count: 1,
         };
+        // The row's estimate from the first frame it's drawn in, before any
+        // change feeds the tab.
+        kept.estimate = kept.estimate(0).size();
         match (entry::keeps(found.as_ref()), found) {
             (Keeps::Newer, _) => kept.failed = Some(Failed::Newer),
             (Keeps::Yes, Some(Found::Read(entry))) => {
@@ -541,6 +552,7 @@ impl Workbench {
             self.switch_view(front, window, cx);
         }
         if brought > 0 {
+            self.kept_say(format!("{}.", keep::brought_back(brought)));
             self.log.note(
                 None,
                 keep::brought_back(brought),
@@ -698,17 +710,18 @@ impl Workbench {
             .iter()
             .map(|(_, name, why)| (name.clone(), why.clone()))
             .collect();
-        self.notice = match (all_rows, keep::unfit(&views)) {
+        let notice = match (all_rows, keep::unfit(&views)) {
             (all_rows, Some((text, button))) => {
                 let text = match all_rows {
                     Some(all_rows) => format!("{all_rows} {text}"),
                     None => text,
                 };
-                Some(Notice::new(text.into(), false, About::Kept(button)))
+                Notice::new(text.into(), false, About::Kept(button))
             }
-            (Some(all_rows), None) => Some(Notice::new(all_rows.into(), false, About::File)),
+            (Some(all_rows), None) => Notice::new(all_rows.into(), false, About::File),
             (None, None) => return,
         };
+        self.kept_notice(notice);
     }
 
     /// A pivot brought back whose values were just read: what was written
@@ -1097,10 +1110,13 @@ impl Workbench {
                     let room = self.keeping.room.take();
                     if let Some(kept) = &mut self.keeping.file {
                         kept.stored = None;
-                        kept.failed = Some(match room {
+                        let failed = match room {
                             Some(name) => Failed::Room { name },
                             None => Failed::OffThere,
-                        });
+                        };
+                        let line = failed.line(false);
+                        kept.failed = Some(failed);
+                        self.kept_say(line);
                     }
                     self.clear_notice_about(&[About::Held(true), About::Held(false)]);
                 }
@@ -1109,6 +1125,8 @@ impl Workbench {
                         && kept.failed != Some(Failed::Newer)
                     {
                         kept.failed = None;
+                        let said = keep::kept_said(kept.count, &kept.name);
+                        self.kept_say(format!("Turned on in another tab. {said}"));
                     }
                 }
                 // Another tab wrote over this tab's off from a stale copy:
@@ -1289,7 +1307,7 @@ impl Workbench {
             return self.kept_left(view, window, cx);
         }
         let changed = matches!(held, Held::Changed(_));
-        self.notice = Some(
+        self.kept_notice(
             Notice::new(
                 keep::held(&name, changed).into(),
                 false,
@@ -1384,7 +1402,7 @@ impl Workbench {
                     .and_then(|views| views.get(view))
                     .map(|slot| slot.name.text())
                     .unwrap_or_default();
-                self.notice = Some(
+                self.kept_notice(
                     Notice::new(
                         keep::version_refused(&name, &why).into(),
                         true,
@@ -1482,6 +1500,7 @@ impl Workbench {
     /// One line of the log for what another tab did: joined to the last
     /// one while that is the log's last entry.
     fn there_line(&mut self, there: There) {
+        self.kept_say(format!("{}.", there.line()));
         let at = crate::log::now();
         if let Some((id, joined)) = &mut self.keeping.there {
             let mut all = joined.clone();
@@ -1523,8 +1542,16 @@ impl Workbench {
             kept.tab.on(now());
             kept.failed = None;
             self.write_kept(true, false, cx);
+            if let Some(kept) = &self.keeping.file {
+                let said = match &kept.failed {
+                    Some(failed) => failed.line(kept.tab.keeping()),
+                    None => keep::kept_said(kept.count, &kept.name),
+                };
+                self.kept_say(said);
+            }
         } else {
             let key = kept.key.clone();
+            let said = keep::forgotten_here(&kept.name);
             kept.tab.turned_off(now());
             kept.failed = None;
             kept.stored = None;
@@ -1532,6 +1559,7 @@ impl Workbench {
             if let Some(list) = &mut self.keeping.list {
                 list.files.retain(|file| file.key != key);
             }
+            self.kept_say(said);
         }
         cx.notify();
     }
@@ -1557,8 +1585,13 @@ impl Workbench {
             return self.keep_views(false, cx);
         }
         remove_key(&key);
+        let mut name = None;
         if let Some(list) = &mut self.keeping.list {
+            name = list.file(&key).map(|file| file.entry.name.clone());
             list.files.retain(|file| file.key != key);
+        }
+        if let Some(name) = name {
+            self.kept_say(keep::forgotten(&name));
         }
         cx.notify();
     }
@@ -1587,6 +1620,7 @@ impl Workbench {
                 kept.failed = None;
             }
         }
+        self.kept_say(keep::FORGOT_ALL);
         cx.notify();
     }
 
@@ -1657,6 +1691,45 @@ impl Workbench {
             &kept.name,
             kept.failed.as_ref(),
         ))
+    }
+
+    /// The kept views' live region says `text`, a new number each time
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-19, "Views brought back…":
+    /// one region for what is kept, forgotten, brought back, changed in
+    /// another tab, opened from a link or refused, and moved).
+    ///
+    /// What one update says is joined, in the order said, so nothing said
+    /// before a frame is published is lost to what's said after it in the
+    /// same turn (a held view's notice and the log's line of the same
+    /// burst; views brought back and one that doesn't fit): a quiet
+    /// notice's words are always heard.
+    pub(super) fn kept_say(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        let fresh = self.keeping.news_published.replace(false);
+        match &mut self.keeping.news {
+            Some(news) if !fresh => {
+                if !news.text.contains(&text) {
+                    news.text.push(' ');
+                    news.text.push_str(&text);
+                }
+            }
+            news => {
+                let id = news.as_ref().map_or(1, |news| news.id + 1);
+                *news = Some(crate::frame::ReadNews { id, text });
+            }
+        }
+    }
+
+    /// `notice` shown and said by the region alone, its own role dropped.
+    pub(super) fn kept_notice(&mut self, notice: Notice) {
+        self.kept_say(notice.text.to_string());
+        self.notice = Some(notice.quiet());
+    }
+
+    /// What the region was last told.
+    pub(super) fn kept_news(&self) -> Option<crate::frame::ReadNews> {
+        self.keeping.news_published.set(true);
+        self.keeping.news.clone()
     }
 
     /// The first screen's list of kept files.

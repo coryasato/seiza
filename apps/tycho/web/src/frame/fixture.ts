@@ -129,7 +129,8 @@ export const frame = {
     "probe": true,
     "forget": true,
     "held": true,
-    "link": true
+    "link": true,
+    "quiet": true
   },
   "panel": true,
   "log": {
@@ -613,6 +614,14 @@ export const frame = {
         "forgetAll": true
       }
     ],
+    "keptAll": {
+      "label": "In all",
+      "button": "Forget everything",
+      "ask": "Forget everything kept on this device?",
+      "note": "Every file's views and the settings. They can't be brought back.",
+      "yes": "Forget",
+      "no": "Keep"
+    },
     "offline": "Files from your device no longer need the network.",
     "foot": "A file from this device stays in this tab, and no longer needs the network",
     "remoteNote": "A file from this device, opened here, is still read by Tycho's engine alone, but your browser no longer holds this page to tycho.seiza.io.",
@@ -636,16 +645,22 @@ export const frame = {
     "note": "These 5 views are kept in this browser. Their names, filters, sorts, and hidden columns. Never the file or its rows. Drop gcat.parquet here again and they come back. Turning this off forgets them.",
     "limit": "Your browser may clear this by itself: a private window does when it closes, and Safari after seven days in which you didn't click or type here.",
     "line": "A newer Tycho kept this file's views. Reload this page to keep them here.",
+    "head": "Kept by a newer Tycho",
+    "error": false,
     "held": true
   },
   "kept": {
     "head": "Views kept on this device. Drop the file again to get them back.",
+    "note": "They can't be brought back.",
+    "forget": "Forget",
+    "keep": "Keep",
     "files": [
       {
         "key": "tycho:views:device:gcat.parquet",
         "name": "gcat.parquet",
         "from": "device",
-        "line": "5 views · opened 2 days ago"
+        "line": "5 views · opened 2 days ago",
+        "ask": "Forget gcat.parquet's 5 views?"
       }
     ],
     "said": "orders_2025.csv's views were forgotten to make room."
@@ -675,6 +690,10 @@ export const frame = {
   "copyLink": {
     "line": "This view's filters and sort as a URL. The file isn't in it.",
     "refused": true
+  },
+  "keptNews": {
+    "id": 2,
+    "text": "gcat.parquet's 5 views are kept on this device."
   }
 } satisfies FrameState;
 

@@ -143,6 +143,31 @@ impl Failed {
         }
     }
 
+    /// What the row itself says in the switch's words' place, short so the
+    /// row keeps its one line; [`Self::line`] is the whole of it, in the
+    /// note (Views 9; the owner's form at Part E, 2026-12-19).
+    pub fn head(&self, kept: bool) -> &'static str {
+        match self {
+            Self::Full | Self::Off if !kept => "Couldn't keep these views",
+            Self::Past { .. } | Self::PastView { .. } if !kept => "Too large to keep",
+            Self::Full | Self::Off | Self::Past { .. } | Self::PastView { .. } => {
+                "Couldn't keep the latest changes"
+            }
+            Self::Newer => "Kept by a newer Tycho",
+            Self::OffThere => "Turned off in another tab",
+            Self::Room { .. } => "Forgotten to make room",
+        }
+    }
+
+    /// The head and the note in the error's tone: a write that didn't
+    /// land, never what another tab or a newer Tycho did.
+    pub fn is_error(&self) -> bool {
+        matches!(
+            self,
+            Self::Full | Self::Off | Self::Past { .. } | Self::PastView { .. }
+        )
+    }
+
     /// The failure an entry past its caps is: `name_of` names a view by its
     /// kept id.
     pub fn of(past: &entry::Past, name_of: impl Fn(&str) -> String) -> Self {
@@ -171,8 +196,14 @@ pub struct KeepView {
     pub note: Option<String>,
     /// What every browser may do to it ([`LIMIT`]).
     pub limit: &'static str,
-    /// What a write that couldn't land says ([`Failed::line`]).
+    /// What a write that couldn't land says ([`Failed::line`]): whole, in
+    /// the note.
     pub line: Option<String>,
+    /// The row's words in the switch's words' place while `line` stands
+    /// ([`Failed::head`]).
+    pub head: Option<&'static str>,
+    /// `line` and `head` are a refusal's, in the error's tone.
+    pub error: bool,
     /// A newer Tycho kept this file's views: the switch takes no press.
     pub held: bool,
 }
@@ -229,6 +260,8 @@ pub fn keep_view(
         note: on.then(|| note(count, kind, name)),
         limit: LIMIT,
         line: failed.map(|failed| failed.line(on)),
+        head: failed.map(|failed| failed.head(on)),
+        error: failed.is_some_and(Failed::is_error),
         held: failed == Some(&Failed::Newer),
     }
 }
@@ -296,6 +329,24 @@ pub struct KeptFileView {
     pub from: &'static str,
     /// "5 views · opened 2 days ago".
     pub line: String,
+    /// Its Forget, asked in its row (Link 7): "Forget gcat.parquet's 5
+    /// views?", with [`FORGET_NOTE`].
+    pub ask: String,
+}
+
+/// Under a row's Forget's ask (Link 7), and its two presses.
+pub const FORGET_NOTE: &str = "They can't be brought back.";
+pub const FORGET: &str = "Forget";
+pub const KEEP_THEM: &str = "Keep";
+
+/// A kept file's Forget, asked in its row.
+pub fn forget_ask(name: &str, count: usize) -> String {
+    let name = crate::remote::shown_name(name);
+    if count == 1 {
+        format!("Forget {name}'s view?")
+    } else {
+        format!("Forget {name}'s {} views?", format_count(count as u64))
+    }
 }
 
 /// The first screen's list of kept files, the last opened first.
@@ -304,6 +355,10 @@ pub struct KeptFileView {
 pub struct ListView {
     /// None with no file kept.
     pub head: Option<&'static str>,
+    /// Under each row's Forget's ask, and its presses.
+    pub note: &'static str,
+    pub forget: &'static str,
+    pub keep: &'static str,
     pub files: Vec<KeptFileView>,
     /// What was forgotten by itself since the page opened: an entry that
     /// couldn't be read, or the oldest file at the eleventh.
@@ -333,13 +388,58 @@ pub fn list_view(list: &List, now: u64, offset: i32, said: Option<String>) -> Li
                 views(file.entry.views.len()),
                 when(file.entry.opened, now, offset)
             ),
+            ask: forget_ask(&file.entry.name, file.entry.views.len()),
         })
         .collect();
     ListView {
         head: (!files.is_empty()).then_some(LIST_HEAD),
+        note: FORGET_NOTE,
+        forget: FORGET,
+        keep: KEEP_THEM,
         files,
         said,
     }
+}
+
+/// What the kept views' live region says as the switch turns on: `count`
+/// views of the file `name` (the owner's form at Part E, 2026-12-19).
+pub fn kept_said(count: usize, name: &str) -> String {
+    let name = crate::remote::shown_name(name);
+    if count == 1 {
+        format!("{name}'s view is kept on this device.")
+    } else {
+        format!(
+            "{name}'s {} views are kept on this device.",
+            format_count(count as u64)
+        )
+    }
+}
+
+/// The switch turned off here: the file's views forgotten, open still.
+pub fn forgotten_here(name: &str) -> String {
+    format!("{} {SESSION}", forgotten(name))
+}
+
+/// A kept file's Forget, its views open nowhere.
+pub fn forgotten(name: &str) -> String {
+    format!(
+        "{}'s views were forgotten.",
+        crate::remote::shown_name(name)
+    )
+}
+
+/// "Forget everything".
+pub const FORGOT_ALL: &str = "Everything kept on this device was forgotten.";
+
+/// A view moved in the list: its place, counted from All rows's, of
+/// `of`.
+pub fn moved(name: &str, place: usize, of: usize) -> String {
+    format!(
+        "{} moved to {} of {}.",
+        said(name),
+        format_count(place as u64),
+        format_count(of as u64)
+    )
 }
 
 /// The log's one entry for the views brought back: `n` of them, All rows

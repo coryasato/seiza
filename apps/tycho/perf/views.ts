@@ -39,6 +39,7 @@
 
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { panel } from './panels.ts';
 
 const url = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:5173/');
 url.searchParams.set('bench', '');
@@ -156,8 +157,8 @@ const menuItem = (page: Page, name: string) => page.locator('[data-row-menu] [ro
 
 async function wide(page: Page, _browser: string, check: Check): Promise<void> {
   await openSample(page);
-  await page.click('header [data-action=log]');
-  await page.click('header [data-action=columns]');
+  await panel(page, 'log', true);
+  await panel(page, 'columns', true);
   await page.waitForSelector('#views', { state: 'visible', timeout: STEP });
 
   // 1. All rows alone.

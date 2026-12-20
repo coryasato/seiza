@@ -119,6 +119,7 @@ import { basename, join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { read as readDuckDB } from './duckdb-side.ts';
+import { panel } from './panels.ts';
 
 const require = createRequire(join(import.meta.dirname, '../data/package.json'));
 /** What this check uses of `@duckdb/node-api`, which `data/` installs. */
@@ -358,7 +359,7 @@ async function ended(page: Page, count: number, timeout = LONG): Promise<Entry> 
 }
 
 async function ensureLog(page: Page): Promise<void> {
-  if (!(await page.$('#log'))) await page.click('header [data-action=log]');
+  await panel(page, 'log', true);
   await page.waitForSelector('#log', { timeout: STEP });
   // The Log tab, if another is shown.
   const tab = page.locator('[role=tab]', { hasText: /^Log$/ });
@@ -366,7 +367,7 @@ async function ensureLog(page: Page): Promise<void> {
 }
 
 async function closeLog(page: Page): Promise<void> {
-  if (await page.$('#log')) await page.click('header [data-action=log]');
+  await panel(page, 'log', false);
   await page.waitForSelector('#log', { state: 'detached', timeout: STEP });
 }
 

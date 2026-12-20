@@ -46,7 +46,9 @@ export function Notice({ state }: { state: FrameState }) {
     <div className="pointer-events-none relative z-[2] [grid-area:main]">
       <div
         data-notice={notice.tone}
-        role={notice.tone === 'plain' ? 'status' : 'alert'}
+        // Said by the kept views' live region where it's theirs
+        // (`KeptNews`), so it isn't heard twice.
+        role={notice.quiet ? undefined : notice.tone === 'plain' ? 'status' : 'alert'}
         className="pointer-events-auto absolute inset-x-5 bottom-[18px] flex items-center gap-2 rounded-lg border border-border-strong bg-surface-raised py-[5px] pr-[5px] pl-3 text-[12.5px] text-foreground shadow-[0_16px_40px_var(--shadow)] max-sm:inset-x-2 max-sm:bottom-2"
       >
         <Icon name="info" className={`shrink-0 ${TONE[notice.tone]}`} />
