@@ -172,7 +172,7 @@ impl LinkView {
         Self {
             fragment: fragment.to_owned(),
             block: Some(LinkBlock {
-                lead: LEAD,
+                lead: if from == "url" { REMOTE_LEAD } else { LEAD },
                 name: name(written),
                 what: what(written),
                 over: file.as_ref().map(|_| MADE_OVER),

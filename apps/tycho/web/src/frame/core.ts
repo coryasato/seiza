@@ -121,6 +121,8 @@ export interface App {
    *  `PageCounts`), at most once a frame: the Connections section's. */
   page_counts: (json: string) => void;
   view_move: (id: number, up: boolean) => void;
+  /** A row of the left panel's list dropped at place `to`. */
+  view_move_to: (id: number, to: number) => void;
   task_stop: (id: number) => void;
   /** An export (`crate/src/workbench/exporting.rs`): the log's "Save
    *  again", run in the press's task; the answer to "An export is being
@@ -453,6 +455,8 @@ const ACTIONS: Record<string, () => void> = {
   'open-now': () => call((app) => app.open_now()),
   'cancel-open': () => call((app) => app.cancel_open()),
   'ask-dismiss': () => call((app) => app.ask_dismiss(true)),
+  // A view's link on the first screen: "Dismiss the link" (Link 1).
+  'link-dismiss': () => dismissLink(),
   // The URL row: the box's input is where an address goes.
   url: () => {
     closeBar('none');
@@ -1063,7 +1067,7 @@ export function act(line: string): void {
 }
 
 /** The views list's calls (`crate/src/views.rs`): a view shown, renamed,
- *  duplicated (and shown), moved a place, closed, every view closed, and
+ *  duplicated (and shown), moved a place or dropped at one, closed, every view closed, and
  *  a new view of all rows. A refusal (the ceiling of 100, a name with
  *  nothing in it) is said in the notice. */
 export const viewCalls = {
@@ -1073,6 +1077,7 @@ export const viewCalls = {
   close: (id: number) => call((app) => app.view_close(id)),
   closeAll: () => call((app) => app.view_close_all()),
   move: (id: number, up: boolean) => call((app) => app.view_move(id, up)),
+  moveTo: (id: number, to: number) => call((app) => app.view_move_to(id, to)),
   fresh: () => call((app) => app.view_new()),
 };
 

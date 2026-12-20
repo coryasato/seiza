@@ -10,6 +10,9 @@
  *   duplicate's number never cut, its size where DuckDB built something for
  *   it, and one menu: Rename, Duplicate, Move up, Move down, Close), then
  *   its foot: "New view" and DuckDB's memory, which opens the Engine tab.
+ *   A row is dragged by its name (Views 10): by a pointer once it moves, by
+ *   a finger once held still, a line showing where it lands, Escape putting
+ *   it back; Move up and Move down stay the keyboard's way.
  *   A row's × is only ever Stop, while its view is read. All rows has no
  *   menu: it's fixed, and first. No cap is shown: memory is the limit, and
  *   the ceiling of 100 is said only when it's reached, in the notice.
@@ -30,7 +33,7 @@
 import { Menu } from '@base-ui/react/menu';
 import { Popover } from '@base-ui/react/popover';
 import { Switch } from '@base-ui/react/switch';
-import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useId, useRef, useState } from 'react';
+import { type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { canvasKeys, keepViews, openEngine, stopTask, viewCalls } from './core.ts';
 import { openGroupEditor } from './group.tsx';
 import { Icon, kindIcon, type IconName } from './icons.tsx';
@@ -247,7 +250,25 @@ function RowEnd({ view, views, shown, wide, lands, reading, rename, menuRef }: {
  *  view's line under its name. `reading` is the task making its rows, once
  *  it's drawn; `building`, a sort's copy or a filter's index drawn for it
  *  (a ring, its menu kept); `chosen` runs after a press on its name. */
-function ViewRow({ view, views, wide, lands, reading, building = false, chosen }: { view: ViewFacts; views: ViewFacts[]; wide: boolean; lands: number; reading: number | null; building?: boolean; chosen?: () => void }) {
+function ViewRow({
+  view,
+  views,
+  wide,
+  lands,
+  reading,
+  building = false,
+  chosen,
+  drag,
+}: {
+  view: ViewFacts;
+  views: ViewFacts[];
+  wide: boolean;
+  lands: number;
+  reading: number | null;
+  building?: boolean;
+  chosen?: () => void;
+  drag?: RowDrag;
+}) {
   const [editing, setEditing] = useState(false);
   const nameRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
@@ -301,7 +322,12 @@ function ViewRow({ view, views, wide, lands, reading, building = false, chosen }
       </li>
     );
   return (
-    <li data-view={view.id} className={`group/row flex h-7 items-center gap-2 pr-0.5 pl-3 hover:bg-surface-raised ${view.current ? 'bg-surface-raised' : ''}`}>
+    <li
+      data-view={view.id}
+      data-dragged={drag?.dragged || undefined}
+      onPointerDown={drag && !editing && !view.fixed ? (event) => drag.start(event, view.id) : undefined}
+      className={`group/row flex h-7 items-center gap-2 pr-0.5 pl-3 [-webkit-touch-callout:none] hover:bg-surface-raised ${view.current ? 'bg-surface-raised' : ''} ${drag?.dragged ? 'opacity-35' : ''} ${drag?.line === 'before' ? 'shadow-[inset_0_2px_0_var(--accent)]' : drag?.line === 'after' ? 'shadow-[inset_0_-2px_0_var(--accent)]' : ''}`}
+    >
       {icon}
       {editing ? (
         field
@@ -311,6 +337,7 @@ function ViewRow({ view, views, wide, lands, reading, building = false, chosen }
           type="button"
           aria-current={view.current || undefined}
           title={view.error ?? undefined}
+          data-view-name=""
           onClick={press}
           className={`flex h-7 min-w-0 flex-1 cursor-pointer items-center text-left text-[12.5px] outline-none focus-visible:underline ${view.current ? 'font-medium text-foreground' : 'text-foreground-muted'} ${view.error ? 'text-error' : ''}`}
         >
@@ -600,11 +627,214 @@ function KeepRow({ keep, inline }: { keep: KeepView; inline: boolean }) {
   );
 }
 
+/** A row's part in a drag: whether it's the one dragged, the line where
+ *  the drop lands, and the press that starts one. */
+interface RowDrag {
+  dragged: boolean;
+  line: 'before' | 'after' | null;
+  start: (event: ReactPointerEvent<HTMLLIElement>, id: number) => void;
+}
+
+/** A drag under way: the view, the pointer, where it was pressed, where it
+ *  is, whether it's begun (`live`), and the place it would land, a row's
+ *  index to go before (the list's length: after the last). */
+interface Drag {
+  id: number;
+  pointer: number;
+  touch: boolean;
+  x0: number;
+  y0: number;
+  x: number;
+  y: number;
+  live: boolean;
+  to: number;
+}
+
+/** A pointer's drag begins once it moves this far (px). */
+const DRAG_MOVE = 4;
+/** A finger's begins once held this long (ms) within `DRAG_STILL` px;
+ *  moved sooner, it scrolls the list. */
+const DRAG_HOLD = 350;
+const DRAG_STILL = 8;
+/** Near the list's top or bottom (px), a drag scrolls it. */
+const DRAG_EDGE = 20;
+
+/** The left panel's rows dragged (Views 10; `docs/DECISIONS.md`, "Scope",
+ *  2026-12-19, "Views brought back, a row dragged…"): All rows fixed and
+ *  first, a line where the row lands, Escape putting it back, a drop a move
+ *  to a place (`App.view_move_to`), focus on the moved row's name after,
+ *  the move said by the kept views' live region (the app's). The press
+ *  that ends a drag is no click on the row. */
+function useRowDrag(views: ViewFacts[], list: RefObject<HTMLUListElement | null>) {
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const now = useRef<Drag | null>(null);
+  const hold = useRef<number | null>(null);
+  const swallow = useRef(false);
+  // The moved row whose name takes focus once the list is drawn in its new
+  // order: React moves a row's node to reorder it, which blurs it.
+  const focusAt = useRef<{ id: number; to: number } | null>(null);
+  const ids = useRef(views.map((view) => view.id));
+  ids.current = views.map((view) => view.id);
+  useEffect(() => {
+    const want = focusAt.current;
+    if (!want || ids.current.indexOf(want.id) !== want.to) return;
+    focusAt.current = null;
+    list.current?.querySelector<HTMLElement>(`[data-view="${want.id}"] [data-view-name]`)?.focus({ preventScroll: true });
+  }, [views, list]);
+  /** The click a drop or an Escape ends with is taken; one that never
+   *  comes (a drop outside the list, a finger's) leaves nothing armed. */
+  const swallowNext = () => {
+    swallow.current = true;
+    window.setTimeout(() => {
+      swallow.current = false;
+    }, 0);
+  };
+  const put = (next: Drag | null) => {
+    now.current = next;
+    setDrag(next);
+  };
+  const end = () => {
+    if (hold.current !== null) clearTimeout(hold.current);
+    hold.current = null;
+    put(null);
+  };
+  /** Where a pointer at `y` lands: before the first row whose middle is
+   *  under it, never above All rows. */
+  const placeAt = (y: number): number => {
+    const rows = [...(list.current?.querySelectorAll<HTMLElement>(':scope > li[data-view]') ?? [])];
+    const at = rows.findIndex((row, i) => i > 0 && y < row.getBoundingClientRect().top + row.offsetHeight / 2);
+    return at < 0 ? rows.length : at;
+  };
+  useEffect(() => {
+    if (!drag) return;
+    const move = (event: PointerEvent) => {
+      const was = now.current;
+      if (!was || event.pointerId !== was.pointer) return;
+      // A mouse whose button is no longer down (its release taken by a
+      // menu): no drag.
+      if (event.pointerType === 'mouse' && (event.buttons & 1) === 0) {
+        end();
+        return;
+      }
+      const far = Math.hypot(event.clientX - was.x0, event.clientY - was.y0);
+      if (!was.live) {
+        if (was.touch) {
+          if (far > DRAG_STILL) end();
+          return;
+        }
+        if (far < DRAG_MOVE) return;
+      }
+      event.preventDefault();
+      const box = list.current?.getBoundingClientRect();
+      if (box && event.clientY < box.top + DRAG_EDGE) list.current?.scrollBy(0, -8);
+      else if (box && event.clientY > box.bottom - DRAG_EDGE) list.current?.scrollBy(0, 8);
+      put({ ...was, live: true, x: event.clientX, y: event.clientY, to: placeAt(event.clientY) });
+    };
+    const up = (event: PointerEvent) => {
+      const was = now.current;
+      if (!was || event.pointerId !== was.pointer) return;
+      end();
+      if (!was.live) return;
+      swallowNext();
+      const at = ids.current.indexOf(was.id);
+      const to = was.to > at ? was.to - 1 : was.to;
+      list.current?.querySelector<HTMLElement>(`[data-view="${was.id}"] [data-view-name]`)?.focus({ preventScroll: true });
+      if (at > 0 && to !== at) {
+        focusAt.current = { id: was.id, to };
+        viewCalls.moveTo(was.id, to);
+      }
+    };
+    const cancel = (event: PointerEvent) => {
+      if (event.pointerId === now.current?.pointer) end();
+    };
+    // Escape puts it back, before anything else hears it.
+    const key = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || !now.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // The button still down: the click its release makes is taken.
+      if (now.current.live) window.addEventListener('pointerup', swallowNext, { once: true, capture: true });
+      end();
+    };
+    // A finger held still: no scroll and no long press's menu while it drags.
+    const touchmove = (event: TouchEvent) => {
+      if (now.current?.live) event.preventDefault();
+    };
+    const menu = (event: Event) => {
+      if (now.current?.touch) event.preventDefault();
+    };
+    window.addEventListener('pointermove', move, { passive: false });
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('keydown', key, true);
+    window.addEventListener('touchmove', touchmove, { passive: false });
+    window.addEventListener('contextmenu', menu, true);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('keydown', key, true);
+      window.removeEventListener('touchmove', touchmove);
+      window.removeEventListener('contextmenu', menu, true);
+    };
+    // The listeners read `now`: set while a press may become a drag.
+  }, [drag !== null]);
+  useEffect(() => () => end(), []);
+  const start = (event: ReactPointerEvent<HTMLLIElement>, id: number) => {
+    swallow.current = false;
+    focusAt.current = null;
+    // A Mac's Ctrl+press is the context menu's, never a drag.
+    if (event.button !== 0 || event.ctrlKey || !(event.target as Element).closest('[data-view-name]')) return;
+    const touch = event.pointerType !== 'mouse';
+    const next: Drag = { id, pointer: event.pointerId, touch, x0: event.clientX, y0: event.clientY, x: event.clientX, y: event.clientY, live: false, to: ids.current.indexOf(id) };
+    put(next);
+    if (touch)
+      hold.current = window.setTimeout(() => {
+        hold.current = null;
+        if (now.current === next) put({ ...next, live: true });
+      }, DRAG_HOLD);
+  };
+  const live = drag?.live ? drag : null;
+  const at = live ? ids.current.indexOf(live.id) : -1;
+  // No line where the drop wouldn't move it.
+  const lands = live && live.to !== at && live.to !== at + 1 ? live.to : null;
+  const row = (id: number, index: number): RowDrag => ({
+    dragged: live?.id === id,
+    line: lands === index ? 'before' : lands === views.length && index === views.length - 1 ? 'after' : null,
+    start,
+  });
+  /** The click a drop ends with, taken before the row's name hears it. */
+  const onClickCapture = (event: { preventDefault: () => void; stopPropagation: () => void }) => {
+    if (!swallow.current) return;
+    swallow.current = false;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  return { live, row, onClickCapture };
+}
+
+/** The row under the pointer while it's dragged (Views 10). */
+function DragGhost({ view, x, y }: { view: ViewFacts; x: number; y: number }) {
+  return (
+    <div
+      aria-hidden="true"
+      style={{ left: x - 24, top: y - 14 }}
+      className="pointer-events-none fixed z-30 flex h-7 w-[200px] items-center gap-2 rounded-md border border-accent bg-surface-active px-2.5 text-[12.5px] font-medium text-foreground shadow-[0_8px_24px_var(--shadow)]"
+    >
+      <Icon name={kindIcon(view)} className="text-accent" />
+      <ViewName view={view} />
+    </div>
+  );
+}
+
 /** The left panel's views, above its column list (Views 1, Review 1). */
 export function ViewsSection({ state }: { state: FrameState }) {
   const { views } = state;
   const reading = useReadingTasks(state);
   const building = useBuildingViews(state);
+  const list = useRef<HTMLUListElement>(null);
+  const drag = useRowDrag(views, list);
+  const ghost = drag.live && views.find((view) => view.id === drag.live!.id);
   return (
     <section aria-label="Views" className="flex max-h-[45%] shrink-0 flex-col border-b border-border">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-border pr-1.5 pl-3">
@@ -617,11 +847,12 @@ export function ViewsSection({ state }: { state: FrameState }) {
         </div>
         <ListMenu views={views} />
       </div>
-      <ul id="views" aria-label="Views" className="m-0 min-h-0 list-none overflow-y-auto overscroll-contain p-0 py-1">
-        {views.map((view) => (
-          <ViewRow key={view.id} view={view} views={views} wide={false} lands={landing(view, views)} reading={reading.get(view.id) ?? null} building={building.has(view.id)} />
+      <ul ref={list} id="views" aria-label="Views" onClickCapture={drag.onClickCapture} className={`m-0 min-h-0 list-none overflow-y-auto overscroll-contain p-0 py-1 ${drag.live ? 'cursor-grabbing select-none' : ''}`}>
+        {views.map((view, index) => (
+          <ViewRow key={view.id} view={view} views={views} wide={false} lands={landing(view, views)} reading={reading.get(view.id) ?? null} building={building.has(view.id)} drag={drag.row(view.id, index)} />
         ))}
       </ul>
+      {ghost && <DragGhost view={ghost} x={drag.live!.x} y={drag.live!.y} />}
       {state.keep && <KeepRow keep={state.keep} inline={false} />}
       <ListFoot state={state} />
     </section>

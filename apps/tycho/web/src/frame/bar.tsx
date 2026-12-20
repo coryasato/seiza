@@ -19,6 +19,7 @@ import sample from 'virtual:tycho-sample';
 import { AskPanel, FooterAskPanel } from './ask.tsx';
 import { appNow, boxHydrated, closeBar, commandOf, dismissAsk, focusTable, getOpenAsked, isBarOpen, modKey, openBar, sendCommand, setFirstAsk, subscribeBar, subscribeBarSeed, subscribeOpenAsked, takeBarSeed } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
+import { LinkBlock, pressBlock, shownBlock } from './link.tsx';
 import { TopValues } from './log.tsx';
 import { copyContext, useContextSaidHere } from './share.tsx';
 import { STOP_IT } from './stop-ask.ts';
@@ -531,6 +532,11 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
     wasLinked.current = linked;
   }, [linked]);
   const groups = asking ? [] : groupsOf(place, completion, text);
+  // A view's link waiting for its file (Link 1): its block in the rows'
+  // place, at their height, the rows kept under it unseen so nothing
+  // moves; Enter chooses the file and Escape dismisses the link while the
+  // box is empty.
+  const block = place === 'first' && !asking && footer === null ? shownBlock(state) : null;
 
   /** The bar closed by Escape or its button: a question it shows still
    *  out is canceled (the next command cancels one too, in the app). */
@@ -540,7 +546,13 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement> & { preventBaseUIHandler: () => void }) => {
-    if (event.key === 'Escape' && place === 'bar') {
+    if (block && text.trim() === '' && ['Enter', 'Escape', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      // The rows under the block are unseen: their arrows and Enter too.
+      event.preventBaseUIHandler();
+      event.preventDefault();
+      if (event.key === 'Enter') pressBlock('choose');
+      else if (event.key === 'Escape') pressBlock('dismiss');
+    } else if (event.key === 'Escape' && place === 'bar') {
       event.preventBaseUIHandler();
       event.preventDefault();
       close();
@@ -632,9 +644,11 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
       {place === 'bar' && completion && <Slots slots={completion.slots} />}
       {/* The first box's answer is the first screen's line, above it
           (Start 3's place); the ask takes the rows' place (URL 1, 14). */}
-      {asking && <AskPanel ask={state.ask!} foot back={() => input.current?.focus({ preventScroll: true })} />}
+      {asking && <AskPanel ask={state.ask!} link={state.link} foot back={() => input.current?.focus({ preventScroll: true })} />}
       {footer && !asking && <FooterAskPanel ask={footer} back={() => input.current?.focus({ preventScroll: true })} />}
-      <Autocomplete.List hidden={asking || footer !== null} className={place === 'first' ? 'flex flex-col gap-0.5 p-1.5' : 'max-h-[min(55dvh,360px)] overflow-y-auto px-1.5 pt-1 pb-1.5 empty:hidden max-sm:max-h-none max-sm:px-0'}>
+      <div className={place === 'first' ? 'relative' : 'contents'}>
+      {block && <LinkBlock block={block} />}
+      <Autocomplete.List hidden={asking || footer !== null} inert={block !== null} className={place === 'first' ? `flex flex-col gap-0.5 p-1.5 ${block ? 'invisible max-sm:hidden' : ''}` : 'max-h-[min(55dvh,360px)] overflow-y-auto px-1.5 pt-1 pb-1.5 empty:hidden max-sm:max-h-none max-sm:px-0'}>
         {(group: Group) => (
           <Autocomplete.Group key={group.value} items={group.items}>
             {place === 'bar' && <Autocomplete.GroupLabel className="px-2.5 pt-2 pb-1 text-[11px] text-foreground-subtle max-sm:px-3">{group.value}</Autocomplete.GroupLabel>}
@@ -650,6 +664,7 @@ export function CommandBox({ place, state }: { place: Place; state: FrameState }
           </Autocomplete.Group>
         )}
       </Autocomplete.List>
+      </div>
       {place === 'bar' && (
         <>
           {(answer || (completion && text.trim() !== '' && (completion.items.length === 0 || completion.preview.kind === 'command'))) && <Preview completion={completion} answer={answer} onCommands={() => edit('')} />}
@@ -799,7 +814,7 @@ export function TopBarCommand({ state }: { state: FrameState }) {
           id="remote-ask"
           className="fixed top-[42px] left-1/2 z-20 w-[460px] max-w-[calc(100vw-16px)] -translate-x-1/2 overflow-hidden rounded-[10px] border border-border-strong bg-surface shadow-[0_16px_40px_var(--shadow)]"
         >
-          <AskPanel ask={state.ask} foot={false} back={focusTable} />
+          <AskPanel ask={state.ask} link={state.link} foot={false} back={focusTable} />
         </div>
       )}
       {open && (

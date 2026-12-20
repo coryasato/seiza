@@ -38,6 +38,7 @@ import { RowsAsk } from './rowsask.tsx';
 import { TopBarViews } from './views.tsx';
 import { TrustNews } from './connections.tsx';
 import { KeptFiles, KeptNews } from './keptfiles.tsx';
+import { chooseWord, LinkLine, shownBlock } from './link.tsx';
 
 /** The app's state; the prerendered page's while hydrating. */
 const useFrame = (): FrameState => useSyncExternalStore(subscribe, getState, () => INITIAL);
@@ -424,6 +425,8 @@ function FirstScreen({ state }: { state: FrameState }) {
   // A file from a URL refused: the alert's heading and its line, wide and
   // at a phone (URL 12, 15), in the line's place.
   const refused = !answered && state.refused;
+  // A view's link waiting for its file: its keys and words in the foot.
+  const block = shownBlock(state);
   return (
     // Over the canvas, which shows through (the perf panel draws there):
     // only its own controls take a press.
@@ -492,20 +495,36 @@ function FirstScreen({ state }: { state: FrameState }) {
           {/* The ask has its own foot (URL 1, 14); a refusal at a phone
               leaves the one way on (URL 15). */}
           <div hidden={state.ask !== null || state.footer !== null} className={`${state.refused ? 'max-sm:hidden' : ''} first-foot flex items-center justify-between gap-3 border-t border-border px-3.5 py-2 text-[11.5px] text-foreground-subtle`}>
-            <span className="flex items-center gap-3 max-sm:hidden">
-              <span className="flex items-center gap-[5px]">
-                <kbd className="kbd">↑↓</kbd>move
+            {block ? (
+              <span className="flex items-center gap-3 max-sm:hidden">
+                <span className="flex items-center gap-[5px]">
+                  <kbd className="kbd">↵</kbd>
+                  {chooseWord(block)}
+                </span>
+                <span className="flex items-center gap-[5px]">
+                  <kbd className="kbd">esc</kbd>
+                  {block.dismiss.toLowerCase()}
+                </span>
               </span>
-              <span className="flex items-center gap-[5px]">
-                <kbd className="kbd">↵</kbd>open
+            ) : (
+              <span className="flex items-center gap-3 max-sm:hidden">
+                <span className="flex items-center gap-[5px]">
+                  <kbd className="kbd">↑↓</kbd>move
+                </span>
+                <span className="flex items-center gap-[5px]">
+                  <kbd className="kbd">↵</kbd>open
+                </span>
               </span>
-            </span>
+            )}
             <span className="flex items-center gap-[5px]">
               <Icon name="lock" size={12} />
               {/* Once the page needs no network for a file from the
                   device (Trust 10, Option D1): the app's words, in the
-                  page's state; prerendered absent. */}
-              {state.trust.foot ? (
+                  page's state; prerendered absent. A link's block says
+                  its own. */}
+              {block ? (
+                <span data-first-foot="link">{block.foot}</span>
+              ) : state.trust.foot ? (
                 <span data-first-foot="offline">{state.trust.foot}</span>
               ) : (
                 <>
@@ -524,7 +543,13 @@ function FirstScreen({ state }: { state: FrameState }) {
           For an assistant or an agent: how to drive Tycho
         </a>
       </div>
-      <KeptFiles list={state.kept} className="pointer-events-auto mt-[18px] max-h-full self-start max-sm:mt-4" />
+      {/* Under the group: a link that can't be read (Link 2), then the
+          kept files (Start 5), which scroll where they're longer than
+          the room. */}
+      <div className="flex min-h-0 w-full flex-col items-center gap-3 pt-[18px] max-sm:pt-4 [&>*]:pointer-events-auto">
+        <LinkLine link={state.link} />
+        <KeptFiles list={state.kept} className="max-h-full min-h-0 shrink" />
+      </div>
       </div>
     </main>
   );

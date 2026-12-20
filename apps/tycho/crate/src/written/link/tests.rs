@@ -110,6 +110,8 @@ fn the_block_names_the_file_as_a_hint_and_its_presses_by_where_it_came_from() {
         .block
         .unwrap();
     assert_eq!((block.from, block.choose, block.hint), ("url", None, None));
+    // Under the ask's address: "With a view of it: …" (Link 4).
+    assert_eq!(block.lead, REMOTE_LEAD);
     // No name of its own.
     let mut unnamed = sample;
     unnamed.name = None;

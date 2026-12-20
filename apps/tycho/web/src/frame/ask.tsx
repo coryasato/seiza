@@ -6,7 +6,8 @@
  * first screen's box with no file open and under the top bar's box over
  * one. "Allow, and open the file" posts the switch's form (`core.ts`'s
  * `allowRemote`), the address after the `#`; "Not now", or Escape, lets
- * it go. A labeled group focus moves into, its first button the press.
+ * it go. A link's view of the file is named under its address (Link 4).
+ * A labeled group focus moves into, its first button the press.
  * On the page in its remote state an address typed over a file still
  * shown asks the same way (Context 7): "Open the file", Enter's, or "Keep
  * gcat.parquet", Escape's, its foot drawn in either place. Enter, the
@@ -17,11 +18,12 @@
  */
 
 import { type KeyboardEvent, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { addressOf } from './address.ts';
 import { allowRemote, dismissAsk, exportHoldsThePage, footerAnswer, getAllowGivenUp, getAllowing, openLinked, stopExportsAndAllow, subscribeAddress } from './core.ts';
 import { usePressable } from './hold.ts';
 import { NOT_ALLOWED_STOPPED, NOT_ALLOWED_WAIT, STOP_IT, useWritingViews } from './stop-ask.ts';
 import { Icon } from './icons.tsx';
-import type { AskState, FooterAskState } from './state.ts';
+import type { AskState, FooterAskState, LinkView } from './state.ts';
 
 /** A file's address, its host the part that reads: `https://` and the
  *  path quieter (URL 6 and 10). */
@@ -48,7 +50,10 @@ const lowerFirst = (words: string): string => words.charAt(0).toLowerCase() + wo
  *  page the link was on never answers it. */
 const LINK_HELD_FOR = 500;
 
-export function AskPanel({ ask, foot, back }: { ask: AskState; foot: boolean; back: () => void }) {
+export function AskPanel({ ask, foot, back, link }: { ask: AskState; foot: boolean; back: () => void; link: LinkView | null }) {
+  // A link's view of this file, said under its address (Link 4): only a
+  // view that came with this address, never one an earlier link left.
+  const view = (ask.kind === 'link' || ask.kind === 'open') && link?.block?.from === 'url' && addressOf(link.fragment) === addressOf(ask.fragment) ? link.block : null;
   const title = useId();
   const group = useRef<HTMLDivElement>(null);
   const allow = useRef<HTMLButtonElement>(null);
@@ -111,6 +116,11 @@ export function AskPanel({ ask, foot, back }: { ask: AskState; foot: boolean; ba
             </span>
             <bdi className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">{ask.name}</bdi>
             <Address shown={ask.shown} host={ask.host} />
+            {view && (
+              <span data-ask-view="" className="pt-1 text-[12.5px] leading-[18px] text-pretty text-foreground-muted">
+                {view.lead} <bdi className="font-medium text-foreground [overflow-wrap:anywhere]">{view.name}</bdi>. {view.what}
+              </span>
+            )}
           </div>
         )}
         {ask.title && (

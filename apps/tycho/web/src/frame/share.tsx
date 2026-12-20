@@ -1,10 +1,12 @@
 /**
  * Share, in the top bar at the right (Export 1 to 3, 5, 8, and 9; "Share ·
- * in the top bar" on the Views page; Context 3): its items act on the view
- * in front, each with a line saying what it does. "Copy as SQL" and the two
- * "Copy context" items write the clipboard in the press's own task
- * (`App.view_sql`, `App.context`), each saying what became of it in its own
- * line; a refused context is kept nowhere. "Export as CSV" and "Export as
+ * in the top bar" on the Views page; Context 3; Share 2 and 3): its items
+ * act on the view in front, each with a line saying what it does. "Copy
+ * link" is first, then "Copy as SQL" and the two "Copy context" items: each
+ * writes the clipboard in the press's own task (`App.copy_link`,
+ * `App.view_sql`, `App.context`) and says what became of it in its own
+ * line; a refused context is kept nowhere. A view too large for a link
+ * says so in Copy link's line before the press, and the item takes none. "Export as CSV" and "Export as
  * Parquet" run the command a click runs (`export csv`), the one path the
  * bar's command takes. An item refused for its size (no room in the
  * browser's storage, or over a private window's 100 MB) says so in its
@@ -202,8 +204,8 @@ function Item({ icon, label, line, error, said, disabled, onPress, data }: { ico
   );
 }
 
-/** The menu's items: "Copy as SQL", the two "Copy context" items, then
- *  the two formats. */
+/** The menu's items: "Copy link", "Copy as SQL", the two "Copy context"
+ *  items, then the two formats. */
 function Items({ state, panel, done }: { state: FrameState; panel: (format: Format) => void; done: () => void }) {
   const said = useCopied();
   // What "Copy as SQL" said since the menu opened, in its line.
@@ -225,6 +227,10 @@ function Items({ state, panel, done }: { state: FrameState; panel: (format: Form
       />
     );
   };
+  // And "Copy link"'s, in its own.
+  const link = useLinkSaid();
+  const [linkSince] = useState(() => link?.seq ?? 0);
+  const linkNow = link && link.seq > linkSince ? link : null;
   const { export: ex } = state;
   const exportItem = (format: Format, item: ExportItem | null) => {
     if (!item) return null;
@@ -249,6 +255,18 @@ function Items({ state, panel, done }: { state: FrameState; panel: (format: Form
   };
   return (
     <div className="flex flex-col p-1.5 max-sm:p-0 max-sm:pb-2">
+      {state.copyLink && (
+        <Item
+          data="link"
+          icon="link"
+          label="Copy link"
+          line={linkNow ? linkNow.text : state.copyLink.line}
+          error={linkNow ? linkNow.error : state.copyLink.refused}
+          said={!!linkNow && !linkNow.error}
+          disabled={state.copyLink.refused}
+          onPress={copyLink}
+        />
+      )}
       <Item
         data="sql"
         icon="code"
@@ -437,12 +455,13 @@ export function ShareButton({ state }: { state: FrameState }) {
 }
 
 /** What a screen reader hears of an export (the app's `export.news`: its
- *  start, then its end), of "Copy as SQL", and of Share's "Copy context"
- *  items (the bar's says its own), once each, each a new node so the same
+ *  start, then its end), of "Copy link", of "Copy as SQL", and of Share's
+ *  "Copy context" items (the bar's says its own), once each, each a new node so the same
  *  words twice are heard. */
 export function ExportNews({ state }: { state: FrameState }) {
   const said = useCopied();
   const context = useContextSaid();
+  const link = useLinkSaid();
   const news = state.export.news;
   const [last, setLast] = useState({ key: '', text: '' });
 
@@ -462,6 +481,11 @@ export function ExportNews({ state }: { state: FrameState }) {
   useEffect(() => {
     if (contextKey) setLast({ key: contextKey, text: contextText });
   }, [contextKey, contextText]);
+  const linkKey = link ? `l${link.seq}` : '';
+  const linkText = link?.text ?? '';
+  useEffect(() => {
+    if (linkKey) setLast({ key: linkKey, text: linkText });
+  }, [linkKey, linkText]);
   return (
     <div role="status" data-export-news className="sr-only">
       <span key={last.key}>{last.text}</span>

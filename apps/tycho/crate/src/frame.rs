@@ -2311,6 +2311,15 @@ mod web {
         }));
     }
 
+    /// A row of the left panel's list dragged and dropped at place `to`
+    /// (All rows stays first: a place above it is the first under it).
+    #[wasm_bindgen]
+    pub fn view_move_to(id: u32, to: u32) {
+        send(on_workbench(move |workbench, _, cx| {
+            workbench.move_view_to(id, to as usize, cx)
+        }));
+    }
+
     /// A waiting chip's ×, `sort` (the one the page draws): its build
     /// stopped, the view given back what its rows show
     /// (`Workbench::stop_chip`). A chip at rest sends its own command

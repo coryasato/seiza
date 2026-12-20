@@ -2080,3 +2080,15 @@ Results: no results note (Tycho records no measurements); the evidence is D1 to 
 - **Remote's `held` failed once in Chromium and passed alone.** It is a flake, not this session's: nothing it touches changed.
 
 Results: no results note (Tycho records no measurements); the evidence is E1, E3's list, E5, and E6's lines in `PLAN.md`, the decision in `docs/DECISIONS.md`, "Scope", 2026-12-19 ("The page's kept views as built…").
+
+## M37, part E, second session: the link and the drag on the page (2026-12-19)
+
+- **The block is easier to fit over the rows than beside them.** Its board gives it the rows' height, but the rows' real height comes from the font and changes at a phone. Leaving the rows in the box, unseen and `inert`, with the block over them, keeps the box's height exactly: the heading stayed at 284.75 px with a link and without.
+- **Hidden rows still take keys.** The rows under the block are still the combobox's items, so Base UI's arrows and Enter would press an unseen row. The box now hands Enter and Escape to the block while it's empty, and swallows the arrows.
+- **A finger's drag can't take the list's scroll away.** Once a list is scrolling, the browser cancels the pointer. A drag that begins only after the finger is held still leaves the swipe to the browser, and the list still scrolls. Tried with CDP touch events: a swipe moved nothing, a held drag moved the row.
+- **The clipboard can't be read back in a scratch script on Tycho's page.** Its permissions policy blocks `readText` even with the permission granted, so the script read the link from `copy_link()` itself. A link's text and what was copied are the same call.
+- **The code review found that reordering a list blurs the row it moves.** React reorders keyed rows by moving the node, and a focused node that's moved loses focus. Focus taken at the drop held only for a move up. The name now takes focus once the list is drawn in its new order.
+- **A flag that takes "the next click" has to lapse.** A drop outside the list, or a finger's, makes no click on the list, so the armed flag ate the next real one. It now lasts only until the click that release makes.
+- **A link of `#view=` with junk says "made by a newer Tycho".** A first letter the reader doesn't know is read as a later version, which is right for a link from a newer build. Its words are the reader's (B4), not the page's.
+
+Results: no results note (Tycho records no measurements); the evidence is E2, E3, and E4's lines in `PLAN.md`, the decision in `docs/DECISIONS.md`, "Scope", 2026-12-19 ("A link and a drag on the page as built…").

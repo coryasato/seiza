@@ -1013,11 +1013,27 @@ impl Workbench {
 
     /// The row's menu's Move up or Move down of view `id`.
     pub(crate) fn move_view(&mut self, id: ViewId, up: bool, cx: &mut Context<Self>) {
+        self.move_view_with(id, |views| views.move_by(id, up), cx);
+    }
+
+    /// A row dragged in the left panel's list and dropped at place `to`.
+    pub(crate) fn move_view_to(&mut self, id: ViewId, to: usize, cx: &mut Context<Self>) {
+        self.move_view_with(id, |views| views.move_to(id, to), cx);
+    }
+
+    /// A move of view `id` by `how`: refused in the notice, or said in the
+    /// kept views' live region where it moved.
+    fn move_view_with(
+        &mut self,
+        id: ViewId,
+        how: impl FnOnce(&mut Views<Slot>) -> Result<bool, crate::views::Refused>,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_click_notice();
         let Load::Open { views, .. } = &mut self.load else {
             return;
         };
-        match views.move_by(id, up) {
+        match how(views) {
             Err(why) => self.click_notice(why.to_string()),
             Ok(true) => {
                 if let Some(place) = views.list().iter().position(|view| view.id == id) {
