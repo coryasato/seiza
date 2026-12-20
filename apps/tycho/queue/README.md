@@ -9,6 +9,7 @@ Nothing here is decided or built. `PLAN.md`'s roadmap still holds each item, in 
 - **Written against:** the commit its claims about the code were read at. Everything since is unread.
 - **On open:** what the opening session does besides the paste.
 - **Decisions to log on open:** bullets worded and dated for `docs/DECISIONS.md`, each an owner's answer given while the spec was written. Empty when nothing was decided.
+- **Handed over by …,** where an active milestone leaves the file something: what it decided or found that this spec stands on, written at its close and read first at the open.
 - **The text to paste,** between the two rules: the milestone's block for `PLAN.md`'s "Active milestone", with `M<n>` where its number goes.
 
 **Opening one** (after the last milestone closes; the `milestone` skill's steps apply as to any milestone, and these come before them):
