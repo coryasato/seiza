@@ -22,7 +22,15 @@ fn a_size_is_said_in_kb() {
 
 #[test]
 fn the_row_off_says_an_estimate_and_on_says_what_it_means() {
-    let off = keep_view(None, 1_230, 5, SourceKind::Parquet, "gcat.parquet", None);
+    let off = keep_view(
+        None,
+        1_230,
+        5,
+        SourceKind::Parquet,
+        "gcat.parquet",
+        None,
+        None,
+    );
     assert!(!off.on);
     assert_eq!(off.label, "Keep on this device");
     assert_eq!(off.size, "about 1.2 KB");
@@ -34,6 +42,7 @@ fn the_row_off_says_an_estimate_and_on_says_what_it_means() {
         5,
         SourceKind::Parquet,
         "gcat.parquet",
+        None,
         None,
     );
     assert_eq!(on.label, "Kept on this device");
@@ -61,13 +70,29 @@ fn the_row_off_says_an_estimate_and_on_says_what_it_means() {
 
 #[test]
 fn a_write_that_couldnt_land_is_said_on_the_switch() {
-    let row = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", Some(&Failed::Full));
+    let row = keep_view(
+        None,
+        9,
+        1,
+        SourceKind::Csv,
+        "a.csv",
+        Some(&Failed::Full),
+        None,
+    );
     assert_eq!(
         row.line.as_deref(),
         Some("Couldn't keep these views: this browser's storage is full.")
     );
     assert!(!row.held);
-    let row = keep_view(Some(9), 9, 1, SourceKind::Csv, "a.csv", Some(&Failed::Off));
+    let row = keep_view(
+        Some(9),
+        9,
+        1,
+        SourceKind::Csv,
+        "a.csv",
+        Some(&Failed::Off),
+        None,
+    );
     assert_eq!(
         row.line.as_deref(),
         Some("Couldn't keep the latest changes: this browser's storage is turned off.")
@@ -89,7 +114,15 @@ fn a_write_that_couldnt_land_is_said_on_the_switch() {
         .line(false),
         "The view \"by orbit\" is too large to keep: 68 KB, and a view can hold 64 KB."
     );
-    let held = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", Some(&Failed::Newer));
+    let held = keep_view(
+        None,
+        9,
+        1,
+        SourceKind::Csv,
+        "a.csv",
+        Some(&Failed::Newer),
+        None,
+    );
     assert!(held.held);
     assert_eq!(
         held.line.as_deref(),
@@ -326,10 +359,26 @@ fn what_another_tab_did_is_said_in_one_line_a_burst() {
 
 #[test]
 fn the_row_says_a_short_head_and_the_note_the_whole_line() {
-    let row = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", Some(&Failed::Full));
+    let row = keep_view(
+        None,
+        9,
+        1,
+        SourceKind::Csv,
+        "a.csv",
+        Some(&Failed::Full),
+        None,
+    );
     assert_eq!(row.head, Some("Couldn't keep these views"));
     assert!(row.error);
-    let row = keep_view(Some(9), 9, 1, SourceKind::Csv, "a.csv", Some(&Failed::Off));
+    let row = keep_view(
+        Some(9),
+        9,
+        1,
+        SourceKind::Csv,
+        "a.csv",
+        Some(&Failed::Off),
+        None,
+    );
     assert_eq!(row.head, Some("Couldn't keep the latest changes"));
     assert_eq!(
         Failed::Past { bytes: 300_000 }.head(true),
@@ -356,11 +405,11 @@ fn the_row_says_a_short_head_and_the_note_the_whole_line() {
             "Forgotten to make room",
         ),
     ] {
-        let row = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", Some(&failed));
+        let row = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", Some(&failed), None);
         assert_eq!(row.head, Some(head));
         assert!(!row.error);
     }
-    let row = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", None);
+    let row = keep_view(None, 9, 1, SourceKind::Csv, "a.csv", None, None);
     assert_eq!((row.head, row.error), (None, false));
 }
 
@@ -396,4 +445,25 @@ fn a_rows_forget_is_asked_with_its_count() {
         "Forget support-replies.parquet's 3 views?"
     );
     assert_eq!(forget_ask("a.csv", 1), "Forget a.csv's view?");
+}
+
+#[test]
+fn the_file_forgotten_for_room_is_said_in_the_note_while_kept() {
+    let said = crate::written::entry::forgotten_said("orders_2025.csv");
+    let on = keep_view(
+        Some(900),
+        900,
+        2,
+        SourceKind::Csv,
+        "a.csv",
+        None,
+        Some(&said),
+    );
+    assert_eq!(
+        on.room.as_deref(),
+        Some("orders_2025.csv's views were forgotten to make room.")
+    );
+    // Off (the switch turned off since), it's no longer this row's to say.
+    let off = keep_view(None, 900, 2, SourceKind::Csv, "a.csv", None, Some(&said));
+    assert_eq!(off.room, None);
 }

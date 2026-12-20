@@ -554,6 +554,7 @@ function KeepNote({ keep, titleId }: { keep: KeepView; titleId: string }) {
       </p>
       {keep.line && <p className={BODY}>{keep.line}</p>}
       {keep.note && <p className={BODY}>{keep.head || cut < 0 ? keep.note : keep.note.slice(cut + 2)}</p>}
+      {keep.room && <p className={BODY}>{keep.room}</p>}
       {keep.on && <p className="m-0 text-xs leading-[17px] text-pretty text-foreground-subtle">{keep.limit}</p>}
       {keep.on && <p className="m-0 border-t border-border pt-2 text-[11.5px] text-foreground-subtle tabular-nums">{keep.size}</p>}
     </>

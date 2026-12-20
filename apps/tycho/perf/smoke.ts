@@ -42,10 +42,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserType, type LaunchOptions, type Page, type Request } from '@playwright/test';
+import { firstPaintRequest } from './first-paint.ts';
 
 const FIRST_FRAME_MARK = 'gpui:first-frame';
-/** What first paint may wait on in the release build, by path. */
-const FIRST_PAINT_REQUESTS = [/^\/$/, /^\/index\.html$/, /^\/assets\/index-[\w-]+\.js$/, /^\/assets\/frame-[\w-]+\.css$/, /^\/assets\/tycho_bg-[\w-]+\.wasm$/, /^\/assets\/IBMPlexSans-Regular-[\w-]+\.ttf$/];
 /** How long after the first frame to keep listening, so a request that
  *  started before it but was reported late is still seen. */
 const SETTLE_MS = 1000;
@@ -171,7 +170,6 @@ async function isPainted(page: Page, png: Buffer, slot: CanvasSize['slot']): Pro
  *   `deviceScaleFactor` isn't reliably honored there.
  * - WebKit at DPR 2 through `deviceScaleFactor`, which it honors.
  */
-const firstPaintRequest = (url: string) => FIRST_PAINT_REQUESTS.some((pattern) => pattern.test(new URL(url).pathname));
 
 /** Requests outside the first-paint set that started before the first frame,
  *  or null on a page that isn't a release build (no hashed entry script). */

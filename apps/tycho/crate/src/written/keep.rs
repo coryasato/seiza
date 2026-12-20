@@ -206,6 +206,10 @@ pub struct KeepView {
     pub error: bool,
     /// A newer Tycho kept this file's views: the switch takes no press.
     pub held: bool,
+    /// The file forgotten to make room for this one
+    /// ([`crate::written::entry::forgotten_said`]), in the note while the
+    /// switch is on.
+    pub room: Option<String>,
 }
 
 /// What the file is, for the note's last sentence and the list's press.
@@ -248,6 +252,7 @@ pub fn keep_view(
     kind: SourceKind,
     name: &str,
     failed: Option<&Failed>,
+    room: Option<&str>,
 ) -> KeepView {
     let on = stored.is_some();
     KeepView {
@@ -263,6 +268,7 @@ pub fn keep_view(
         head: failed.map(|failed| failed.head(on)),
         error: failed.is_some_and(Failed::is_error),
         held: failed == Some(&Failed::Newer),
+        room: room.filter(|_| on).map(str::to_owned),
     }
 }
 

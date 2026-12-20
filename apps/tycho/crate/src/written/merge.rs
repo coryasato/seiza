@@ -781,8 +781,12 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
         }
     }
 
-    // What storage has and this tab doesn't have open.
-    for theirs in &stored.views {
+    // What storage has and this tab doesn't have open: one it doesn't fit
+    // kept at its stored place, after the view before it in storage that
+    // is in the list (a visit over a file that doesn't fit a view doesn't
+    // move it).
+    let mut placed: Vec<String> = views.iter().map(|view| id_of(view).to_owned()).collect();
+    for (at, theirs) in stored.views.iter().enumerate() {
         let id = id_of(theirs);
         if tab.mine(id).is_some() {
             continue;
@@ -803,14 +807,25 @@ pub fn merge(stored: Option<&Entry>, tab: &Tab, now: u64) -> Merged {
             mine = true;
             continue;
         }
-        views.push(theirs.clone());
         // One this tab knows and hasn't open, at that version or a later
-        // one, isn't offered again.
-        if !tab
+        // one, isn't offered again, and keeps its stored place; one offered
+        // goes at the end, where the tab adds it ([`Tab::take`]), so the
+        // tab's order and storage's agree.
+        let known = tab
             .unopened
             .iter()
-            .any(|(known, at)| known == id && *at >= stamp)
-        {
+            .any(|(known, at)| known == id && *at >= stamp);
+        if known {
+            let after = stored.views[..at]
+                .iter()
+                .rev()
+                .find_map(|before| placed.iter().position(|id| id == id_of(before)));
+            let place = after.map_or(0, |before| before + 1);
+            placed.insert(place, id.to_owned());
+            views.insert(place, theirs.clone());
+        } else {
+            placed.push(id.to_owned());
+            views.push(theirs.clone());
             does.push(Does::Add(Box::new(theirs.clone())));
         }
     }

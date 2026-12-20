@@ -2092,3 +2092,16 @@ Results: no results note (Tycho records no measurements); the evidence is E1, E3
 - **A link of `#view=` with junk says "made by a newer Tycho".** A first letter the reader doesn't know is read as a later version, which is right for a link from a newer build. Its words are the reader's (B4), not the page's.
 
 Results: no results note (Tycho records no measurements); the evidence is E2, E3, and E4's lines in `PLAN.md`, the decision in `docs/DECISIONS.md`, "Scope", 2026-12-19 ("A link and a drag on the page as built…").
+
+## M37, part F, first session: the check through the page (2026-12-19)
+
+- **A check through the page found what three parts' native tests couldn't.** The eleventh file's forget was said only on the first screen, which the tab keeping the eleventh never draws. A visit over a file that doesn't fit a view moved that view to the end of the list. Each unit behaved as its tests said. The gaps were in what the visitor sees across a reload, and only a script that reloads finds them.
+- **A sort's mark wasn't proof its rows were drawn.** `tycho:csv-done` is set only when the published state changes between frames, so a quick read again can skip it. A shot taken after `idle` also caught a brought-back view's rows before the table took its sort. The check now waits on what it reads: the log's "Read again" entry, and the table probe's `sort` (one object, not a list).
+- **The page can be at rest before a command starts.** `__tychoCommand` returns before the plan runs, so `idle` passed before the phone's filter landed, about one run in ten. `command` now waits for an entry, a notice, or an answer first.
+- **Comparing a view's rows needs the same columns drawn.** The first context's Compact density drew one more column than the second context's Comfortable. The comparison now holds only the cells both drew, and each context's first column.
+- **A test value the file doesn't hold proves nothing.** The first drafts filtered on `orbit = GEO` and `LEO`, which GCAT spells "Medium Earth" and "Low Earth". Every filtered view was empty, so every comparison of its rows passed. The cell-count guard (over 50 values drawn) is what made it visible.
+- **The switch's reload drops the probes.** Allow posts the form, and the page comes back at `/` with no `?bench`. The remote case reads the views from the list there, and reloads the tab with the probes on for the rest.
+- **The code review found the merge's fix half done.** Keeping a view at its stored place was right for one this tab doesn't fit. For one it's offered, the tab appends it to its list, so storage and the tab disagreed until the tab's next write reshuffled it. A test for that case has to put the other tab's view in storage before the new one. In the other order the stored place is the end anyway, and the faulty merge passed it.
+- **A count kept in the page dies with the page.** The persist counter reset at every reload, and most scenarios reload. It's now counted in Node through `exposeBinding`, and a control checked that a call made before a reload is counted in three browsers.
+
+Results: no results note (Tycho records no measurements); the evidence is F1's lines in `PLAN.md`, and the decision in `docs/DECISIONS.md`, "Scope", 2026-12-19 ("What the page check found…").

@@ -211,6 +211,10 @@ pub(super) struct Kept {
     estimate: usize,
     /// The views the entry holds (or would).
     count: usize,
+    /// The file forgotten to make room for this one by a write that
+    /// landed, said in the keep row's note until the switch turns (here or
+    /// in another tab).
+    room: Option<String>,
 }
 
 impl Kept {
@@ -445,6 +449,7 @@ impl Workbench {
             stored: None,
             estimate: 0,
             count: 1,
+            room: None,
         };
         // The row's estimate from the first frame it's drawn in, before any
         // change feeds the tab.
@@ -963,6 +968,7 @@ impl Workbench {
             return;
         };
         let wrote = write_key(&key, &text);
+        let mut landed: Vec<String> = Vec::new();
         match wrote {
             Wrote::Done => {
                 kept.tab.wrote(&entry);
@@ -971,7 +977,10 @@ impl Workbench {
                 kept.count = entry.views.len();
                 for (key, name) in &forgotten {
                     remove_key(key);
-                    self.keeping.said = Some(entry::forgotten_said(name));
+                    let said = entry::forgotten_said(name);
+                    kept.room = Some(said.clone());
+                    self.keeping.said = Some(said.clone());
+                    landed.push(said);
                 }
                 if let Some(list) = &mut self.keeping.list {
                     list.files
@@ -1000,6 +1009,11 @@ impl Workbench {
                     kept.tab.off();
                 }
             }
+        }
+        // A file forgotten by a write that landed is said as it lands, in
+        // the one live region (the first screen's list holds it too).
+        for said in landed {
+            self.kept_say(said);
         }
         self.kept_does(does, cx);
         cx.notify();
@@ -1110,6 +1124,7 @@ impl Workbench {
                     let room = self.keeping.room.take();
                     if let Some(kept) = &mut self.keeping.file {
                         kept.stored = None;
+                        kept.room = None;
                         let failed = match room {
                             Some(name) => Failed::Room { name },
                             None => Failed::OffThere,
@@ -1125,6 +1140,7 @@ impl Workbench {
                         && kept.failed != Some(Failed::Newer)
                     {
                         kept.failed = None;
+                        kept.room = None;
                         let said = keep::kept_said(kept.count, &kept.name);
                         self.kept_say(format!("Turned on in another tab. {said}"));
                     }
@@ -1541,6 +1557,7 @@ impl Workbench {
             }
             kept.tab.on(now());
             kept.failed = None;
+            kept.room = None;
             self.write_kept(true, false, cx);
             if let Some(kept) = &self.keeping.file {
                 let said = match &kept.failed {
@@ -1554,6 +1571,7 @@ impl Workbench {
             let said = keep::forgotten_here(&kept.name);
             kept.tab.turned_off(now());
             kept.failed = None;
+            kept.room = None;
             kept.stored = None;
             remove_key(&key);
             if let Some(list) = &mut self.keeping.list {
@@ -1690,6 +1708,7 @@ impl Workbench {
             kept.kind,
             &kept.name,
             kept.failed.as_ref(),
+            kept.room.as_deref(),
         ))
     }
 

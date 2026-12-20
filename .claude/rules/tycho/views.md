@@ -6,6 +6,7 @@ paths:
   - "apps/tycho/web/src/frame/notice.tsx"
   - "apps/tycho/perf/views.ts"
   - "apps/tycho/perf/parked.ts"
+  - "apps/tycho/perf/kept.ts"
 ---
 
 # Views (Tycho)
@@ -29,4 +30,5 @@ A file's views, the views list and the notice, and their checks. Tycho's rules a
 ## Its checks
 
 - **The views list, the notice, the Engine tab, and `duplicates`** (`just tycho views [url] [--only <browsers>]`, `perf/views.ts`; steps in its header): in three browsers, wide and at a phone. Run it on the release build after a change to the views list, the notice, the Engine tab, what the app holds of DuckDB's memory, or `duplicates`.
+- **Kept views and the link through the page** (`just tycho kept [url] [--only …] [--browsers …]`, `perf/kept.ts`; scenarios in its header): in three browsers, wide and at a phone, every request heard. About 15 minutes for the three on the release build. Run it on the release build after a change to the kept views, the written form, the link, the keep row, the first screen's kept list or link block, or the page's settings.
 - **What a view that isn't shown holds, by hand** (`just tycho parked [url] [file.parquet] [--views n]`, `perf/parked.ts`): in Chromium, on `data/drop/asteroids-x27.parquet`, 20 scrolled views; every view but the shown one holds at most 6 pages, under 32 MiB in all, and a view shown again is at the same top row. Run it after a change to how a view is parked or shown, or to the table's paging.

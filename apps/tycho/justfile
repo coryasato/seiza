@@ -347,6 +347,21 @@ memory url="http://localhost:5173/" *args:
 views url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/views.ts {{url}} {{args}}
 
+# Views kept on the device and the link to a view through the page, in
+# Chromium, Firefox, and WebKit: kept, brought back, refused, two tabs,
+# another file of a kept file's name, Copy link followed in a new context,
+# links from outside refused or cleaned with nothing built, the cases decided
+# (Close all, an address pasted over a file, a restart, the ceiling), a
+# remote file's link and kept entry, a row dragged, the settings, the
+# Connections section, and at a phone; every request heard, and on a release
+# build in Chromium none before the first frame but the page's own. The CSV
+# fixture for one case (`just tycho drop-files fixtures/asteroids.csv`).
+# Against the dev server by default; pass the preview's URL for the release
+# build. --only kept,caps,tabs,other,link,outside,cases,remote,rest,phone;
+# --browsers. Header of perf/kept.ts.
+kept url="http://localhost:5173/" *args:
+    node {{app_dir}}/perf/kept.ts {{url}} {{args}}
+
 # Views and grouping end to end in Chromium, Firefox, and WebKit, in the
 # sample: views from their menus and Close all; `group` typed, as JSON, and
 # from the editor (one key with every summary, two keys, a period); "Show

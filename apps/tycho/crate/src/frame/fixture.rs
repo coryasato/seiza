@@ -461,6 +461,7 @@ fn frame() -> FrameView {
             crate::view::SourceKind::Parquet,
             "gcat.parquet",
             Some(&crate::written::keep::Failed::Newer),
+            Some("orders_2025.csv's views were forgotten to make room."),
         )),
         kept: crate::written::keep::ListView {
             head: Some(crate::written::keep::LIST_HEAD),

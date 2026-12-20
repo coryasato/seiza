@@ -913,3 +913,40 @@ fn a_stale_write_never_turns_the_switch_back_on() {
     assert_eq!(storage.sync(&mut a, 141)[0], Does::SwitchOn);
     assert!(a.keeping() && b.keeping());
 }
+
+#[test]
+fn a_view_this_tab_hasnt_open_keeps_its_stored_place() {
+    // A visit over a file that doesn't fit "b" writes the others' changes
+    // and never moves "b" to the end.
+    let (mut storage, mut a, _) = two();
+    a.made(named("b", "b"), 129);
+    a.made(named("c", "c"), 130);
+    a.arrange(&[ALL_ROWS_ID, "x", "b", "c"], "c");
+    storage.sync(&mut a, 131);
+    assert_eq!(storage.ids(), [ALL_ROWS_ID, "x", "b", "c"]);
+    a.unopened("b");
+    a.changed(named("c", "c, changed"), 132);
+    storage.sync(&mut a, 133);
+    assert_eq!(storage.ids(), [ALL_ROWS_ID, "x", "b", "c"]);
+    a.unopened("x");
+    a.changed(named("c", "c, again"), 134);
+    storage.sync(&mut a, 135);
+    assert_eq!(storage.ids(), [ALL_ROWS_ID, "x", "b", "c"]);
+}
+
+#[test]
+fn a_view_offered_to_a_tab_goes_at_its_end_in_storage_as_in_the_tab() {
+    // b writes its new "y" in the same merge that offers it a's "z",
+    // stored before it: z goes at b's list's end and storage's alike (the
+    // last writer's order), and a write after it changes nothing.
+    let (mut storage, mut a, mut b) = two();
+    a.made(named("z", "a's z"), 129);
+    storage.sync(&mut a, 130);
+    b.made(named("y", "b's y"), 131);
+    storage.sync(&mut b, 135);
+    assert_eq!(storage.ids(), b.ids());
+    let order: Vec<String> = storage.ids().iter().map(|id| id.to_string()).collect();
+    b.changed(named("y", "b's y, again"), 136);
+    storage.sync(&mut b, 137);
+    assert_eq!(storage.ids(), order);
+}

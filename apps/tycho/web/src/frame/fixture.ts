@@ -647,7 +647,8 @@ export const frame = {
     "line": "A newer Tycho kept this file's views. Reload this page to keep them here.",
     "head": "Kept by a newer Tycho",
     "error": false,
-    "held": true
+    "held": true,
+    "room": "orders_2025.csv's views were forgotten to make room."
   },
   "kept": {
     "head": "Views kept on this device. Drop the file again to get them back.",

@@ -792,6 +792,9 @@ export interface KeepView {
   error: boolean;
   /** A newer Tycho kept this file's views: the switch takes no press. */
   held: boolean;
+  /** The file forgotten to make room for this one, while kept: in the
+   *  note (the live region said it as it happened). */
+  room: string | null;
 }
 
 /** A kept file as the first screen lists it: its press by `from` (the
