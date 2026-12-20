@@ -1,10 +1,10 @@
 # Tycho: JSON Lines read, and a nested value's text, tried
 
-Research for Tycho's "JSONL" (`apps/tycho/PLAN.md`): how DuckDB-Wasm reads a JSON Lines file at the pinned version under the lockdown, and how a nested value becomes the text its cell shows. **Everything here is a finding with its evidence, or a proposal that follows from one;** nothing is decided. The owner decides at the milestone's boards and forms, and the decisions go in `apps/tycho/docs/DECISIONS.md`. Where a decision differs from what this file proposes, the decision holds.
+Research for Tycho's "JSONL" (`apps/tycho/PLAN.md`): how DuckDB-Wasm reads a JSON Lines file at the pinned version under the lockdown, and how a nested value becomes the text its cell shows. **Everything here is a finding with its evidence, or a proposal that follows from one;** nothing is decided. The owner decides at the milestone's boards and forms, and the decisions go in `apps/tycho/docs/DECISIONS.md`. Where a decision differs from what this file proposes, the decision holds. **Decided 2026-12-20:** "Scope", "Files and CSV", and "The engine's plugins" there. One differs from what is proposed below (a late column is shown at the load's end, not as it arrives), and one goes past it (a text column of ISO timestamps is read as times, where this file only found that the reader leaves them text).
 
 The benches are `apps/tycho/perf/jsonl-read.ts` (`just tycho jsonl-read`) and `apps/tycho/perf/nested-text.ts` (`just tycho nested-text`), over the hand-written cases in `apps/tycho/data/fixtures-src/jsonl/` and the files `just tycho nested-files` generates. Run 2026-12-20 on the release build at `6f85dba9`, served by the preview through each script's own proxy, in Playwright's Chromium, Firefox, and WebKit, headless, on macOS, DuckDB v1.4.3 (DuckDB-Wasm 1.32.0). Nothing in the app or the engine was changed: the JSON extension is served by the proxy and loaded by an init script that sends `LOAD json` where a lockdown step would (`apps/tycho/perf/json-extension.ts`). Every case answered the same in the three browsers; times are medians of five on one machine with a local server, so they say what a step costs DuckDB and nothing of a network.
 
-Still to try, in the next session: the file's limits (memory a byte, time to first and last rows, the scanner), how a file is told to be JSON Lines, and what the decisions leave open.
+The second session's sections ("The file's limits" on) were run the same day on the release build at `b50735b2`, whose app code is `6f85dba9`'s; where one changes what an earlier section proposed (a nested value's cut, the Row tab asking for one row's whole value, which the cut at 10,000 characters makes unneeded, and how a JSON Lines file's nested keys are stored), it says so, and the later section is the proposal.
 
 ## The reader
 
@@ -268,6 +268,161 @@ Proposals for the forms, each from the tables above:
 - **A JSON Lines file's nested keys stay typed in the chunk tables:** smaller, faster to page, and what "Nested values" needs for a list's length and a struct's keys.
 - **Where the cast is written:** a Parquet file's page SQL is the engine's adapter's, pinned as text for the observatory's contenders. Tycho's `table::Source` already wraps it, so a cast written there leaves the core and the fixture as they are; it has to be written as well where a filtered view's pages and a sort's copy are read, which don't go through the page SQL (`view_rows.rs`: `numbered_sql`, `copy_page_sql`), or those views would show the typed value.
 
+## The file's limits
+
+Measured by `apps/tycho/perf/jsonl-limits.ts` (`just tycho jsonl-limits`) on the release build at `b50735b2` (the app's code as at `6f85dba9`), 2026-12-20, in the three browsers, on files `just tycho jsonl-files` writes: `flat` (the asteroid rows, eighteen flat keys, and the same rows as a CSV beside it), `text` (an evaluation log's long text: a prompt and a reply of 40 to 440 made-up words each, which zstd shrinks 2.75 times, as it does English), and `embeddings` (an id, a label, 768 floats), each at 100 MB and 1 GB, and `text` at 4 GB. **The load is the script's stand-in for the crate's,** written in the page: cut at line ends, a table a chunk in `tycho_csv`, the columns fixed from the first chunk's sniff, the next chunk aimed at 200 ms as `csv::Sizer` aims it, DuckDB's counted memory asked after every chunk. One run of each, so a time is one reading; the memory figures were the same to the MiB in all three browsers.
+
+### What DuckDB holds
+
+| File (1 GB) | Held at the end | Of the file's bytes | The budget (1.5 GiB) holds about |
+|---|---|---|---|
+| `flat`, as JSON Lines (963 MB) | 162 to 165 MiB | 0.18 | 8.9 GB |
+| the same rows as a CSV (400 MB) | 110 to 111 MiB | 0.29 | 5.6 GB |
+| `text` | 693 to 695 MiB (728 at its highest) | 0.73 | 2.5 GB, measured (2.2 by the ratio: a compaction came first) |
+| `embeddings` | 431 MiB | 0.45 | 3.6 GB |
+
+- **The CSV's 0.28 holds here too** (0.29 on these rows), so the stand-in measures what the app's load holds. The same rows as JSON Lines hold half again as much (162 MiB against 111: more and smaller tables, 117 against 50, and `pdes` text from the first line), in a file 2.4 times the size: a byte of flat JSON Lines costs less than a byte of CSV, and a row costs more.
+- **Long text is the case that fills the budget.** The 4 GB `text` file stopped at the budget after 2.50 GB, 20.9 s in. Embeddings would stop near 3.6 GB and flat keys near 8.9 GB, by their ratios (1,536 MiB over each; not run to the stop).
+- **A 100 MB file's ratio says little:** 0.17 to 0.50 for `flat` by browser, 1.14 for `text`, because of the next finding.
+
+### DuckDB compacts the tables when it chooses, and on long text that is one stall of 5 s
+
+DuckDB's memory doesn't grow evenly. On `flat` it drops by about 25 MiB every fourth chunk, inside a chunk that then takes 130 to 200 ms. On `text` it grows at 1.14 of the file's bytes with no drop until 728 MiB, **then one chunk takes 5.1 to 5.4 s (all three browsers, chunk 81 of 122)** and the memory halves (728 to 338 MiB); the 4 GB file stalled the same way twice (at 728 and 1,063 MiB). On `embeddings` it never dropped in 1 GB. During such a chunk the row count doesn't move and a page read waits. The CSV's decision for a table a chunk was that no chunk stalls past about 215 ms; on these files that holds for flat keys and embeddings and not for long text.
+
+**A `CHECKPOINT tycho_csv` of the load's own after every chunk ends the stall** (Chromium, `--checkpoint`):
+
+| `text`, 1 GB | The longest chunk | The whole load | Held at the end |
+|---|---|---|---|
+| as the load is today | 5.1 s | 7.5 s | 693 MiB (0.73) |
+| a checkpoint every 4 chunks | 285 ms | 9.5 s | 501 MiB (0.52) |
+| a checkpoint every chunk | 142 ms | 10.0 s | 502 MiB (0.53) |
+
+On `flat` a checkpoint every 4 chunks cost 74 ms in all (8.0 s against 8.3) and held 144 MiB against 162, and one every chunk 2.9 s in all, the longest 40 ms (8.7 s; 136 MiB, 0.15 of the file); on `embeddings` every 4 chunks 1.2 s in all (4.6 s against 3.6; 360 MiB against 431), every chunk 1.5 s, the longest 33 ms (5.1 s; 359 MiB, 0.38). Not tried: a checkpoint while a page read or a view's build is in flight (a view's own checkpoint is tried three times for "other write transactions active", `view_rows.rs`), and a CSV's load, which sends none today and whose decision is its own.
+
+**Proposed: a JSON Lines load sends a checkpoint after every chunk.** It trades a third more time on long text (10.0 s against 7.5) for no stall and a quarter less memory (502 MiB against 693), so the budget holds about 3.0 GB of long text where a load stopped at 2.5, about 10.7 GB of flat keys, and 4.2 GB of embeddings.
+
+### Time
+
+| File (1 GB) | First rows | The last row: Chromium, Firefox, WebKit | A chunk of 8 MiB, p50 |
+|---|---|---|---|
+| `flat`, JSON Lines | 59 to 118 ms | 8.3 s, 9.7 s, 12.8 s | 46 to 81 ms |
+| the same rows as a CSV | 74 to 86 ms | 5.3 s, 6.4 s, 5.3 s | 126 to 152 ms |
+| `text` | 23 to 51 ms | 7.5 s, 8.3 s, 8.3 s (5 s of it the stall) | 16 to 20 ms |
+| `embeddings` | 25 to 56 ms | 3.6 s, 3.9 s, 3.8 s | 26 to 28 ms |
+
+- **First rows** are from the file in hand, the engine ready: the first chunk (1 MiB) sniffed whole and copied, and a page of 1,024 rows read.
+- **A byte of JSON Lines reads faster than a byte of CSV** (75 to 124 MiB/s against 62 to 80), and the same rows take 1.6 to 2.4 times as long, the file being 2.4 times the bytes. The CSV here is read without the crate's guard against zeros, so the app's own CSV load is slower than this one.
+- **No chunk reached the sizer's 200 ms** but in a compaction: every chunk after the first few is the largest, 8 MiB. Nothing here asks for another size.
+
+### The scanner
+
+A JSON string can't hold a raw line break, so a record ends at every line end and nothing has to be read to know it. The stand-in reads only the 64 KiB before the size aimed at and takes the last line end in them (a line longer than that is followed forward to its end): **86 to 178 ms over a whole 1 GB file**, against a pass of every byte for its line ends, 0.4 to 0.8 s a GB read in the page. `csv::Records` reads every byte because a quoted field can hold a line break; given no quote it would find the same ends at that cost. **Proposed: a scan of its own, from the chunk's end backward.** A line longer than a chunk makes that chunk as long as the line; a line past about 32 MiB fails DuckDB's read at its default `maximum_object_size` (above), proposed left as it is and said in the limits.
+
+### One more pass for the keys, before the first chunk
+
+The whole 1 GB file read once before any chunk, so no key could arrive late:
+
+| File (1 GB) | Every key (`json_keys` over `read_ndjson_objects`) | DuckDB's sniff of every line |
+|---|---|---|
+| `flat` | 4.3 to 4.9 s | 16 to 27 s |
+| `text` | 1.4 to 1.7 s | 1.8 to 2.0 s |
+| `embeddings` | 3.2 to 3.5 s | 4.3 to 7.0 s |
+
+First rows would wait that long where they take about 0.1 s today. **Proposed against:** a late key is caught as its chunk is read (below).
+
+### Catching a late key, or a later misfit, as a chunk is read
+
+One chunk of 8 MiB read each way, the median of five (Chromium; Firefox within a tenth of it but for `embeddings`' fixed read, 54 ms; WebKit about half again as slow on `flat`):
+
+| A chunk read | `flat` | `text` | `embeddings` |
+|---|---|---|---|
+| its columns fixed (what the load above does) | 52 ms | 21 ms | 29 ms |
+| every key of every line, read beside it | +40 ms | +15 ms | +31 ms |
+| its integer columns read as their JSON text and guarded against a decimal, the whole read | 70 ms | 15 ms | 25 ms |
+| its nested columns fixed as `JSON` | 45 ms | 13 ms | 32 ms |
+| sniffed whole and read, every chunk its own types | 213 ms | 39 ms | 77 ms |
+
+Tried on native DuckDB 1.4.5 (`@duckdb/node-api`, the data folder's; the browser's is 1.4.3), on files of a few lines:
+
+- **A late key inside a nested value is dropped too.** With `meta` fixed as `STRUCT(a BIGINT)`, a later `{"a":3,"b":"late"}` reads as `{'a': 3}`, and `[{"k":1,"late":2}]` loses `late`: no error. **And a decimal in a list of integers is rounded:** `[1.5, 2]` under `BIGINT[]` reads `[2, 2]`. So the three quiet failures of a fixed read (the first session's) each have a nested twin, which no check of the top-level keys sees.
+- **A nested column fixed as `JSON` has neither:** it reads as the file's own text for the key, whatever a later line holds (an object where a list was, a new key, a decimal).
+- **Chunks of differing types can be read as one:** `UNION ALL BY NAME` over two chunk tables gives a late key NULL in the earlier one, `BIGINT` and `DOUBLE` as `DOUBLE`, `STRUCT(a)` and `STRUCT(a, b)` as the wider, `DATE` and text as text; asked of no rows, DuckDB names the types (a `DESCRIBE` of the union of typed NULLs), so nothing of Tycho's own decides them. It fails where one is an object and the other a list ("Unimplemented type for cast"), and two of its answers lose something: `BOOLEAN` with `BIGINT` is `BIGINT`, and `UUID` with text is `UUID`, which a text that isn't one then fails.
+
+So, four ways to read a file whose later lines differ, for the owner's form:
+
+1. **Every chunk sniffed whole and read with its own types,** the columns reconciled after each: catches everything, at 4.1 times a flat chunk's time (1.9 on text, 2.7 on embeddings): 1 GB of flat keys in about 34 s where the fixed read takes 8.
+2. **The columns fixed, every line's keys read beside it, the integers guarded, and the nested columns stored as `JSON`:** catches a late top-level key and a decimal among integers, and a nested value can't misfit; about 2.1 times a flat chunk's time (the guarded read's 70 ms and the keys' 40, against 52), 1.4 on text (15 + 15 against 21: the guarded read there was the faster), 1.9 on embeddings (25 + 31 against 29); the readings added up, no load measured whole. A nested cell's text is then the file's own JSON for a JSON Lines file and DuckDB's own text for a Parquet file; stored as JSON, embeddings hold a fifth more and page slower (the first session's tables).
+3. **The same with the nested columns typed:** the same time; a late key inside a nested value and a decimal in a list of integers stay quiet.
+4. **The columns fixed and nothing else:** the fastest; a late key is dropped and a decimal rounded, and the limits say so.
+
+**Proposed: the second.** Not tried: the keys and the rows read in one pass (`read_ndjson_objects` once, `json_keys` and `json_transform` over it), which might close some of the +40 ms.
+
+## A JSON Lines file told
+
+- **A browser's MIME type can't tell one.** A file input in the three browsers gives `.jsonl` an empty type, `.ndjson` `application/x-ndjson`, `.json` `application/json`, `.jsonl.gz` `application/x-gzip`, and `.txt` `text/plain` (read through Playwright, which may set the type itself in Firefox and WebKit: to read by hand there). The name decides, as a CSV's does.
+- **What a first chunk answers under the options above** (`records = true`), on native DuckDB:
+
+| A file | Answer |
+|---|---|
+| one object on one line (`{"a":1,"b":{"c":[1,2]}}`) | one row |
+| one object on one line that wraps the rows (`{"data":[…],"count":2}`) | one row, `data` a nested column |
+| one pretty-printed object, or one pretty-printed array | "Malformed JSON … unexpected end of data" |
+| one array on one line, white space before an array, every line a list, a list among objects | "json_read expected records, but got non-record JSON instead" |
+| a line that isn't JSON | "Malformed JSON … in line 4: invalid literal" (the line is the third) |
+| a byte that isn't UTF-8 | "Malformed JSON … invalid UTF-8 encoding in string" |
+| a gzipped file | to be refused by its name; DuckDB's `read_json` would decompress it, whole, with no line to cut at |
+
+**Proposed:** `.jsonl` and `.ndjson` (and the MIME types `application/x-ndjson`, `application/jsonl`, `application/x-jsonlines`) are JSON Lines. A `.json` file is read by its first byte past a byte-order mark and white space: `[` is refused as one JSON array, with the way on; `{` is read as JSON Lines, and the reader's two refusals of the first chunk are worded as "isn't JSON Lines" (a pretty-printed object fails so; an object on one line opens as one row, which is what it is). The sniff reads 4 bytes at each end today; white space before the first byte needs a few more (proposed: the first 64 bytes). A `.jsonl.gz` is refused as a compressed CSV is; UTF-16 and UTF-32 by their marks, as a CSV's; a `.txt` or a file with no extension is not guessed.
+
+## What the decisions leave open, read against the code
+
+Two readings of the crate (2026-12-20, by file and line; the lines move, the functions are named).
+
+### The CSV load, and what a JSON Lines load shares
+
+By what each part does, whatever its name: of `csv.rs`' 1,230 lines before its tests, about 470 would serve any chunked text load as they are (`OwnNames`, `Sizer`, `Chunks` and its page SQL, the budget, `Stop`, the slice), about 500 are a CSV's alone (`Dialect`, `Records`, the sniff, the errors' reading), and about 260 are generic in what they do and typed or worded for a CSV (`Ingest`'s loop, `check_chunk`'s words, `record_end`). `read.rs` is a CSV's almost whole (about 1,470 of 1,690: the corrections, the dates, the guard against zeros, the opening's lines, the editor); `widen`, `Widened`, and the read again's words are the shared part. In the workbench, `open_csv`, `csv_opened`, `csv_progress`, `CsvLoad`, `Held::Csv`, the recovery's `Handle::Csv` and `read_again`, and `table::Source::Csv` are generic and named for a CSV.
+
+**Proposed:** the shared parts move to a module named for what they are (the chunked load: the tables, the sizer, the budget, the stop, the loop over a reader), `csv.rs` keeps the dialect and the scanner, a `jsonl.rs` beside it holds its options, its sniff's reading, its keys' check, and its errors, and the loop takes its reader as a type with two cases. `read::Reading` stays a CSV's; a JSON Lines file has a reading of its own (its columns, which arrived late, which were widened). `table::Source::Csv` is renamed for both.
+
+### A column that arrives or widens while the file loads
+
+What a widened CSV column does today, read in the table's `set_columns` and the workbench: hidden, pinned, moved, and resized columns are kept (the view is given back); **a selection is cleared, an open popover is closed, the Row tab loses its row, a column's edge or a header being dragged is let go with nothing said, and find is reset.** A filter, a sort, a view, a kept view, and a link aren't reachable while a file loads. So a late column meets the same, each proposed as a widened column's is today, the entry in the log saying which columns arrived; whether the table should keep a selection across `set_columns` is the open question already in the plan ("A column's edge dragged as a CSV's column widens"), a tall table's change.
+
+Three things a late column needs that a widened one doesn't:
+
+- **`Controller::retype` starts the view again when the count of columns changes** ("Columns added or gone aren't a retype"): the hidden, moved, and resized columns would be lost at the first late key. A late column needs a retype of its own that appends.
+- **The view's order, widths, formats, hidden set, and sort are by the column's index;** a column added at the end keeps every index, which is why the end is where it goes.
+- **`ViewRows.columns` (names by index, find's) isn't refreshed by a widening,** since names don't change today; a late column changes them.
+
+**After a stop of DuckDB, a CSV is sniffed again and widened again in silence** (only the corrections are kept; the recovery compares the second read's rows and columns with the first's and takes it if they match). A JSON Lines file's late columns would arrive again in the same order, so the same check would hold; proposed all the same: the columns the first load ended with are kept and given to the second read, so a file whose first chunk now differs is caught at once.
+
+### Where the kind is spelled
+
+`view::SourceKind` has `sample`, `parquet`, `csv`, and `url`; a kept file's `Where` is `device` for a Parquet file and a CSV alike, and a JSON Lines file's would be too. The written form's version is 1: a kind an older build doesn't know reads there as "This link can't be read." (no build is deployed that would read one). Any file that isn't a CSV is called "a Parquet file" by `read`'s refusal, "parquet" by the context, and its status bar says "CSV" whenever it has no row groups. The full list of words to change, by file, is the plan's; this reading added: the panel's "CSV load" and "CSV chunks", the copied SQL's refusal ("Tycho read only part of this CSV"), the recovery's "it isn't a CSV", and the export's "smaller than the CSV" (to read once more: it may mean the export's own CSV).
+
+### A nested column, feature by feature
+
+Each feature's SQL read, and run on native DuckDB over a list, a struct, a map, and a list of structs. **What already reads DuckDB's own text, whole:** a filter's every operator and "Keep the rows with this value" (the cell's text compared with `CAST(… AS VARCHAR)`), find, the profile's distinct and top values, a pivot's spread, a CSV export's field and its size's estimate (exact on all four). A `JSON` column is cast the same way and reads as its JSON text.
+
+**What reads the value, so differs from the text:**
+
+- **A sort** orders lists, structs, and maps by value (a shorter list first, a number by its size), never as text, and its words say "A to Z".
+- **A grouping's key, `duplicates`, the catalog's `distinct` and `top`, a summary's `distinct`** group by value; "Show rows" then filters by the key's text. They part where equal values print differently (`[0.0]` and `[-0.0]` are one group and two texts).
+- **A pivot's count of its row keys is wrong on a nested key:** `count(DISTINCT hash(…))` answered 4 for 6 groups (`[]`, `[NULL]`, and NULL hash alike). A defect today, on any nested Parquet column.
+- **An export to Parquet** keeps the type; to CSV, the whole text in one field.
+
+**What is wrong today whatever this milestone decides:**
+
+- **A list of decimals or timestamps is taken for a number or a time.** The engine's adapter matches `DECIMAL…` and `TIMESTAMP…` by their start, and DuckDB names the lists `DECIMAL(18,3)[]` and `TIMESTAMP[]`: such a column is offered a number format, `>` and `<`, sums, bins, and periods, and each is a DuckDB error. The adapter is the core's (`engines/duckdb/crate/src/tall_table.rs`).
+- **A type's name is never cut:** the profile's head, the column menu's head, the command bar's completion, and the view state carry it whole, and a struct of 2,000 keys is a name of thousands of characters.
+- The profile's panel withholds the `in` checklist from any text column DuckDB doesn't store as `VARCHAR`, with a comment that says a filter "can't match"; the filter does cast.
+
+**What a cut in the page breaks,** each because the page's text is then not the whole: "Keep the rows with this value" and a group's "Show rows" write a filter of the cut text, which matches no row; a copy and the Row tab hold the cut text; find counts a match past the cut and the cell shows no highlight; the profile's top values show up to 1,000 characters where the cell shows fewer. **A long text column isn't cut today:** a page carries a `VARCHAR` whole, and the popover and the Row tab stop at 10,000 characters (`row::MOST_CHARS`). So the first session's 200 characters would make a nested column the one kind whose popover shows less than its value. **Proposed instead: the page's nested text is cut at the popover's 10,000 characters,** so a nested value under them is whole everywhere a long text is, and the features above hold for it; an embedding's page is then about 10 MiB where 200 characters made it 222 KiB (the first session's table), held within the table's page budget.
+
+### A nested key as a column
+
+One level of an object's keys opened as columns would add six to `nested-wide`'s 101 (`meta`'s three and `usage`'s three; a map's keys can't be opened), and none to the other files here. Proposed out, as the plan has it, the limits saying the way on.
+
 ## Reproducing it
 
 ```sh
@@ -275,4 +430,6 @@ just tycho build && just tycho preview      # the release build, at localhost:41
 just tycho nested-files                     # the nested test files, about 0.6 GB
 just tycho jsonl-read                       # about 5 minutes, three browsers
 just tycho nested-text                      # about 4 minutes
+just tycho jsonl-files                      # the large JSON Lines files, about 3.5 GB (text-4g by its name: 4 GB more)
+just tycho jsonl-limits                     # about 12 minutes, three browsers
 ```
