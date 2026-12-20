@@ -1924,6 +1924,11 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const parquet = await until("the Parquet item's size", () => text(page, '#share [data-share=parquet] [data-share-line]'), (t) => /about [\d.]+ (kB|MB|GB)/.test(t ?? ''), 30_000).catch(() => text(page, '#share [data-share=parquet] [data-share-line]'));
       const csv = await text(page, '#share [data-share=csv] [data-share-line]');
       await page.keyboard.press('Escape');
+      // Its close gives the table focus, which lands in GPUI's input at its
+      // next frame and closes a bar opened before it (the open question "A
+      // view switch's focus", PLAN.md): the command waits for it to land.
+      await page.waitForSelector('#share', { state: 'hidden', timeout: 5000 });
+      await page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA', null, { timeout: 5000 });
       say("pages held: the Parquet item's size from the footer, nothing read", !!held && /about [\d.]+ (kB|MB|GB)/.test(parquet ?? '') && bytesAsked() - from < 1e6, { held, parquet, csv, fetched: bytesAsked() - from });
       await bound.settled(page);
       // Its CSV: asked as its task is, its first rows' read counted, then

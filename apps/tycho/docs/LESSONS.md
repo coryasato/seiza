@@ -2105,3 +2105,11 @@ Results: no results note (Tycho records no measurements); the evidence is E2, E3
 - **A count kept in the page dies with the page.** The persist counter reset at every reload, and most scenarios reload. It's now counted in Node through `exposeBinding`, and a control checked that a call made before a reload is counted in three browsers.
 
 Results: no results note (Tycho records no measurements); the evidence is F1's lines in `PLAN.md`, and the decision in `docs/DECISIONS.md`, "Scope", 2026-12-19 ("What the page check found…").
+
+## M37, part F, second session: the other checks, the docs, and the close (2026-12-20)
+
+- **A known flake got worse, and only tracing it showed why.** `remote`'s `held` failed in Chromium 5 runs of 8, up from once in Part E. A trace with a probe between steps passed every time, because each probe's round trip covered the race. With one probe left, it caught the bar open and then closed before its line was typed, focus in GPUI's input: Share's close hands the table focus, which lands at GPUI's next frame. The open question "A view switch's focus" again. The check now waits for that focus to land (0 failures in 11 since).
+- **Grep for "fail" in a check's log over-counts.** `read` and `export` each print `ok` lines whose own text says "failed" (a refusal's words, an export's expected failure). Only a line that starts with `FAIL` is a failure.
+- **The checks by hand were the ones a browser can't script.** A mail client, a chat app, a private window's quota, a setting that blocks site data, a quit browser, and Safari's own forgetting are outside Playwright's reach. They went to "Ship the rebuild" by the owner's form, where links to the public site first exist.
+
+Results: no results note (Tycho records no measurements); the evidence is F2's and F3's lines in `docs/milestones.md`, and the decision in `docs/DECISIONS.md`, "Scope", 2026-12-20.
