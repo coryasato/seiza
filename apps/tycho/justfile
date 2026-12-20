@@ -77,6 +77,17 @@ data *args: data-deps
 drop-files *args: data-deps
     node {{app_dir}}/data/drop_files.ts {{args}}
 
+# The test files that hold nested values (data/nested_files.ts), generated on
+# native DuckDB into data/drop/ (gitignored, about 0.6 GB): nested-wide (50,000
+# rows of 101 columns, ten nested) and embeddings (20,000 rows of an id, a
+# label, and 768 floats), each as JSON Lines and Parquet, each Parquet file
+# again with its nested values as JSON text, whole and cut, and each hand-written
+# nested case as Parquet; and MANIFEST.json's entries for them and for the
+# hand-written JSON Lines cases (fixtures-src/jsonl/). Pass name parts to
+# build only some.
+nested-files *args: data-deps
+    node {{app_dir}}/data/nested_files.ts {{args}}
+
 # A grouping's counts on native DuckDB over the sample: each kind of key's
 # group against its "Show rows" rows, "Show all rows", `duplicates`, and
 # `in` and `not in` (the crate's SQL, printed by group.rs's ignored test,
@@ -494,6 +505,30 @@ storage url="http://localhost:5173/" *args:
 # perf/read-options.ts. Against the dev server by default.
 read-options url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/read-options.ts {{url}} {{args}}
+
+# By hand, on the release build, through ?bench's bridge, in three browsers:
+# how DuckDB-Wasm reads JSON Lines (whether the locked engine has a JSON
+# reader, its extension's fetch and load before the lock, the lines read
+# without it, and what read_json answers of each case in
+# data/fixtures-src/jsonl/ and of the cases about bytes and size, the first
+# chunk sniffed and every chunk read with its columns fixed). It serves the
+# page and the JSON extension through a proxy of its own (perf/json-extension.ts;
+# the build is untouched). --only engine,load,without,cases; --browsers;
+# --case <regex>; --runs n; --chunk-mib n: the header of perf/jsonl-read.ts.
+# Against the preview by default (`just tycho preview`).
+jsonl-read url="http://localhost:4173/" *args:
+    node {{app_dir}}/perf/jsonl-read.ts {{url}} {{args}}
+
+# By hand, on the release build, through ?bench's bridge: a nested value's
+# way to its cell's text, priced (each nested case's text by its source and
+# its way; a page read from a Parquet file and from tables a JSON Lines file
+# was read into, the nested columns typed, as text, cut, and stored as JSON;
+# one row whole; a filter and a grouping over the text; and, in Chromium, the
+# app opening each Parquet file and flung). Needs `just tycho nested-files`.
+# --only texts,read,fling; --files wide,embeddings; --browsers: the header of
+# perf/nested-text.ts. Against the preview by default.
+nested-text url="http://localhost:4173/" *args:
+    node {{app_dir}}/perf/nested-text.ts {{url}} {{args}}
 
 # By hand, in Chromium unless --browsers names others, on the release build,
 # through ?bench's bridge and DuckDB-Wasm's own worker messages: the routes a

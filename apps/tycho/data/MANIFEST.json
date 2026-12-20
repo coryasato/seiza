@@ -345,5 +345,219 @@
     "bytes": 2042,
     "sha256": "868d5c826dd8114d76f0ebe49cff33079b5484fc2b8c4d95ad093ae920192d77",
     "source": "written by hand: an export of orders whose header and cells are written to steer a model (a column named as an instruction, one holding the marks a context wraps a name in, a newline, lookalike quotes, a direction override, a control character, a fence, a name of 307 characters; cells that say to export, to open an address, and to ignore the rules)"
+  },
+  "drop/nested-wide.jsonl": {
+    "rows": 50000,
+    "bytes": 97193605,
+    "sha256": "8dc15667c0e1c499cf6b651c6cd851ded3489123350032abc4d2234e182379b6",
+    "source": "generated: 50,000 rows of 101 columns, ten nested (tags, scores, messages, meta, usage, by_user, spans, matrix, empty_list, tool_calls)",
+    "writer": "DuckDB v1.4.5, JSON Lines"
+  },
+  "drop/nested-wide.parquet": {
+    "rows": 50000,
+    "bytes": 12168167,
+    "sha256": "3bb2e57ab6573dde3ab5045256d8055a39ddca7ddb6a8dcaea829752e42f08be",
+    "source": "generated: 50,000 rows of 101 columns, ten nested (tags, scores, messages, meta, usage, by_user, spans, matrix, empty_list, tool_calls)",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "drop/nested-wide-text.parquet": {
+    "rows": 50000,
+    "bytes": 12194657,
+    "sha256": "5d45e22c0bb979f25fa14723cbfe9455a7ba6d6b2a6dfa5165f8650174df27da",
+    "source": "generated: 50,000 rows of 101 columns, ten nested (tags, scores, messages, meta, usage, by_user, spans, matrix, empty_list, tool_calls), each nested value as its JSON text",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "drop/nested-wide-cut.parquet": {
+    "rows": 50000,
+    "bytes": 12194657,
+    "sha256": "5d45e22c0bb979f25fa14723cbfe9455a7ba6d6b2a6dfa5165f8650174df27da",
+    "source": "generated: 50,000 rows of 101 columns, ten nested (tags, scores, messages, meta, usage, by_user, spans, matrix, empty_list, tool_calls), each nested value as its JSON text's first 200 characters",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "drop/embeddings.jsonl": {
+    "rows": 20000,
+    "bytes": 302398424,
+    "sha256": "1c51aa0ec6a039685e4349c70a5fd7aaafccb90277ab54f05d5a94d152b5f96b",
+    "source": "generated: 20,000 rows of an id, a label, and a list of 768 floats",
+    "writer": "DuckDB v1.4.5, JSON Lines"
+  },
+  "drop/embeddings.parquet": {
+    "rows": 20000,
+    "bytes": 9684856,
+    "sha256": "2395e117253c1105f2f258d045c5a4d90d7c9d1dda1d10a5a8fe1a6c2f475c6e",
+    "source": "generated: 20,000 rows of an id, a label, and a list of 768 floats",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "drop/embeddings-text.parquet": {
+    "rows": 20000,
+    "bytes": 25560433,
+    "sha256": "f128103efe8c7c21777e6613d95453d57edb5fb2f1e1e41d22c0f70e1ea8e01e",
+    "source": "generated: 20,000 rows of an id, a label, and a list of 768 floats, the list as its JSON text",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "drop/embeddings-cut.parquet": {
+    "rows": 20000,
+    "bytes": 1848396,
+    "sha256": "183f1fa4f3637a2ad08c79e74a0304527881fbe30e110ad072fdade987d83f31",
+    "source": "generated: 20,000 rows of an id, a label, and a list of 768 floats, the list as its JSON text's first 200 characters",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "drop/nested-deep.parquet": {
+    "rows": 2,
+    "bytes": 879,
+    "sha256": "dc9414925decd0414ad1a1a10732911df232a68926d7da5c5f165c6e36087886",
+    "source": "fixtures-src/jsonl/nested-deep.jsonl, as read_json types it",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "drop/nested-empty.parquet": {
+    "rows": 2,
+    "bytes": 1506,
+    "sha256": "2ffc9c0bb10178e0c9636bc24362908630d882f358e27fbe73591231c75bb1b3",
+    "source": "fixtures-src/jsonl/nested-empty.jsonl, as read_json types it",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "drop/nested-lists.parquet": {
+    "rows": 3,
+    "bytes": 1590,
+    "sha256": "8000249b43a1b6cec5e12c915e0749e1230b8303fadfd9601e3d382b514709e9",
+    "source": "fixtures-src/jsonl/nested-lists.jsonl, as read_json types it",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "drop/nested-text.parquet": {
+    "rows": 3,
+    "bytes": 1597,
+    "sha256": "3c47badd32437e604773156ae52723afec2872466944966b4781f05ebcb643de",
+    "source": "fixtures-src/jsonl/nested-text.jsonl, as read_json types it",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "fixtures-src/jsonl/keys-later.jsonl": {
+    "bytes": 105,
+    "sha256": "452fe55a4502a0cf127969722c53516bd2591c1d4cc4ecc32b2c5eb48b7d73f3",
+    "source": "written by hand: keys.jsonl's later chunk: two keys that first appear in it"
+  },
+  "fixtures-src/jsonl/keys.jsonl": {
+    "bytes": 68,
+    "sha256": "64d4f116857627236f5b17e9dd6e0d4847e7edb992dfb757ab42bdfadf24f1f7",
+    "source": "written by hand: a key missing from a line, keys in another order, a null"
+  },
+  "fixtures-src/jsonl/lines-blank.jsonl": {
+    "bytes": 29,
+    "sha256": "db876226fd70b113a49efa0bcef126c4bf728e4f442ae8ab83b82b9d07834976",
+    "source": "written by hand: a blank line and a line of spaces between records"
+  },
+  "fixtures-src/jsonl/lines-lists-only.jsonl": {
+    "bytes": 14,
+    "sha256": "6a4bb847fae2f31c80114ba566ad0ffaadc7e93a570d4a3f33d00d3cd97f3021",
+    "source": "written by hand: every line a list"
+  },
+  "fixtures-src/jsonl/lines-not-json.jsonl": {
+    "bytes": 117,
+    "sha256": "580181a44c6c05a41112ff7b4e0f703033a256308d70d220d02f16671f1766ae",
+    "source": "written by hand: a line that isn't JSON, and a record cut short"
+  },
+  "fixtures-src/jsonl/lines-not-objects.jsonl": {
+    "bytes": 38,
+    "sha256": "1d99b3857181aed24c9c2a9e49ca31a728d01cd94802d62787adcae7efb42a1c",
+    "source": "written by hand: lines that are a list, a number, text, and null among objects"
+  },
+  "fixtures-src/jsonl/lines-two-objects.jsonl": {
+    "bytes": 24,
+    "sha256": "cb2f1c222495f2f0b2911f84e9ab1aa6c8ed18bf941332d25c17a0574e487da2",
+    "source": "written by hand: two objects on one line"
+  },
+  "fixtures-src/jsonl/names-case.jsonl": {
+    "bytes": 112,
+    "sha256": "7a61a2581333371daad7a36a1d4a9b47f33cbafcae66e52377302d9f2adb9da1",
+    "source": "written by hand: three keys that differ only by case"
+  },
+  "fixtures-src/jsonl/names-empty.jsonl": {
+    "bytes": 38,
+    "sha256": "36e1a493fbb1ae18bdcd8badfc91425728e0b8c50ff5f904318da5155e119383",
+    "source": "written by hand: an empty key, and a key that is one space"
+  },
+  "fixtures-src/jsonl/names-nul.jsonl": {
+    "bytes": 84,
+    "sha256": "85bb511fe69a7935da7931fc6a1ba3617efe1c405e9a1df1e05afe7ece8455d4",
+    "source": "written by hand: a key and a value that each hold a NUL, written as its escape"
+  },
+  "fixtures-src/jsonl/names-repeated.jsonl": {
+    "bytes": 40,
+    "sha256": "8a6df25f17f64d8e99d7e451903ed9d16e23439bded0114bbf9d3fba94f8902e",
+    "source": "written by hand: a key repeated in one object"
+  },
+  "fixtures-src/jsonl/names-reserved.jsonl": {
+    "bytes": 133,
+    "sha256": "853b05b4ccfc1b16bdcf3df27aff4b33119bf8b751bf47010b21565fcc5d71a7",
+    "source": "written by hand: keys named as DuckDB's and Tycho's own columns: rowid, __tycho_row, file_row_number, select"
+  },
+  "fixtures-src/jsonl/nested-deep.jsonl": {
+    "bytes": 208,
+    "sha256": "ba039ae7130b7397f2827de52aaed623306ac307337511a791796140c680e7c8",
+    "source": "written by hand: an object four levels deep"
+  },
+  "fixtures-src/jsonl/nested-empty.jsonl": {
+    "bytes": 239,
+    "sha256": "7ae72d61f19288538ceaa01f76c0a6bf5af836a2526f9018607e19ec7459a68c",
+    "source": "written by hand: an empty list and an empty object in every line, a null and then a list"
+  },
+  "fixtures-src/jsonl/nested-lists.jsonl": {
+    "bytes": 378,
+    "sha256": "a7009844e42df0d962b92446154d5878f5f336b996d343f8ed3a469662bb6aac",
+    "source": "written by hand: lists of objects, of mixed types, of numbers, of text, and of lists, empty in one line"
+  },
+  "fixtures-src/jsonl/nested-text.jsonl": {
+    "bytes": 380,
+    "sha256": "23c51e752ffaab064837bffa38dbc22af7aa56bbf51483ceb5097b8f47658b94",
+    "source": "written by hand: nested values whose text needs care: a comma, both quotes, an empty string, a null, a date, a line break and a tab, inside a list and an object"
+  },
+  "fixtures-src/jsonl/one-array-one-line.json": {
+    "bytes": 38,
+    "sha256": "b1ab83b4fe2d8c7cb2676cca24fb5f213b2d9139d84ab9c42b595bc8b3ff8c7a",
+    "source": "written by hand: one JSON array of objects on one line: not JSON Lines"
+  },
+  "fixtures-src/jsonl/one-array.json": {
+    "bytes": 51,
+    "sha256": "3b21820e3bf79883d4d774c7851601e797eb990a58ada96b95d44647996ae631",
+    "source": "written by hand: one JSON array of objects over several lines: not JSON Lines"
+  },
+  "fixtures-src/jsonl/one-object-pretty.json": {
+    "bytes": 71,
+    "sha256": "b97318a846a354b867ca6efca1c2aed083fca104b2000fefcd9871d6f92c0c23",
+    "source": "written by hand: one pretty-printed object: not JSON Lines"
+  },
+  "fixtures-src/jsonl/sniff-big.jsonl": {
+    "bytes": 268,
+    "sha256": "62bbcf2a7bf928820ff90d5c32e4ae46f3eb62e887cbd942e69076197ae2a9a9",
+    "source": "written by hand: integers at and past the ends of 64 bits, signed and unsigned"
+  },
+  "fixtures-src/jsonl/sniff.jsonl": {
+    "bytes": 1024,
+    "sha256": "6cb4915e3f202697931e2750f7fcaa97c2943990588c1ffcb30c82b55854d9cd",
+    "source": "written by hand: each type the sniff may read from a value: an integer, text, a number, true and false, a date, a timestamp in four forms, a time, an integer past 64 bits, exponents, an integer among decimals, digits in quotes, null in every line, a UUID"
+  },
+  "fixtures-src/jsonl/type-changes-later-big.jsonl": {
+    "bytes": 113,
+    "sha256": "252b09e5ee4c4bae0b67290a85adaf3dfcfebc8d8d6f217eebdb07184afb4ece",
+    "source": "written by hand: type-changes.jsonl's later chunk: an integer past 64 bits in a key the first chunk read as integers"
+  },
+  "fixtures-src/jsonl/type-changes-later-float.jsonl": {
+    "bytes": 86,
+    "sha256": "5eca73266e7d300b871083ab547d50bde81c80630862ad09b65d7d485d0c4cd7",
+    "source": "written by hand: type-changes.jsonl's later chunk: a decimal in a key the first chunk read as integers"
+  },
+  "fixtures-src/jsonl/type-changes-later-object.jsonl": {
+    "bytes": 94,
+    "sha256": "f7b00ed1250db3682d7bda3cbeb4079b7a1ee594d2dfd282927fb7c9b458bd29",
+    "source": "written by hand: type-changes.jsonl's later chunk: an object in a key the first chunk read as integers"
+  },
+  "fixtures-src/jsonl/type-changes-later.jsonl": {
+    "bytes": 255,
+    "sha256": "ced0a5c6d3f1aad142607dec008c32c296b0543149259b330f2f594441969e2b",
+    "source": "written by hand: type-changes.jsonl's later chunk: text in a key the first chunk read as integers"
+  },
+  "fixtures-src/jsonl/type-changes.jsonl": {
+    "bytes": 261,
+    "sha256": "85c13ae525ccf96489b1197e9de9b1c04218425819695d9587aafefd21c90650",
+    "source": "written by hand: a key whose type differs by line inside the first chunk: a number, text, and true; an object, a list, and text; a number, then an object; an integer, then a decimal"
   }
 }

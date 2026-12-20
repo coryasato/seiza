@@ -2113,3 +2113,17 @@ Results: no results note (Tycho records no measurements); the evidence is F1's l
 - **The checks by hand were the ones a browser can't script.** A mail client, a chat app, a private window's quota, a setting that blocks site data, a quit browser, and Safari's own forgetting are outside Playwright's reach. They went to "Ship the rebuild" by the owner's form, where links to the public site first exist.
 
 Results: no results note (Tycho records no measurements); the evidence is F2's and F3's lines in `docs/milestones.md`, and the decision in `docs/DECISIONS.md`, "Scope", 2026-12-20.
+
+## M38, part A, first session: the reader and a nested value's text, tried (2026-12-20)
+
+- **A read with its columns fixed fails quietly in three ways a CSV's doesn't.** A key that first appears in a later chunk is dropped with no error. A decimal in a column the first chunk read as integers is rounded (`7.5` read as `8`). A fixed column is matched to a key by its exact name, so the names the sniff makes up for case twins and an empty key (`name_1`, `C0`) read as NULL. The plan assumed a late key would be an error or a new column, and wrote neither of the other two.
+- **A type change's error names no column.** `read_csv`'s does, and the CSV's widening reads it from the message. Here it names the file and the line. (A line that isn't JSON at all is reported one line too high.)
+- **The sniff can turn a whole file into one column.** Over 200 keys of one type, or forty keys that each appear in one line, are a single `MAP` column named `json`; one line that is a list among objects makes the file one `JSON` column. Neither is an error. Two options end both (`map_inference_threshold = -1`, `records = true`).
+- **`sample_size` wasn't the sample's size.** A file of numbers alone was sniffed past any sample asked for, and one with a text key wasn't: on the cases tried, the count ran only over vectors that hold text. Three cases that looked contradictory were one rule, found by varying one thing at a time in a scratch copy of the script.
+- **The sniff's own type failed the sniffed file.** An integer between 2^63 and 2^64 is typed `BIGINT`, and the read then refuses the value it was sampled from.
+- **JSON text looked like the obvious cell text and isn't one text.** Written from a typed value it adds `null` for keys a list item never had, turns `1` into `1.0`, and respells a Parquet file's `FLOAT`s as doubles, nearly twice the characters. DuckDB's own text is uglier and is the only one that is the same from every source, and every filter already compares against it.
+- **Whole text costs memory, not frames.** A fling over 768-float lists as whole text stayed under 16 ms a frame in the final run (one frame of 22 ms in an earlier one) and left the app at 142 MiB; cut at 200 characters, 14.
+- **The first `LOAD json` took 1.1 s, once.** Every run after it took 40 ms. It was the first request of a file the preview had never served; a single timing would have priced the decision wrong by more than 25 times.
+- **The bench needed no app code and no file in the build.** A proxy that is the page's origin serves the extension, and an init script sends `LOAD json` where a lockdown step would. A first try copied the extension into `web/dist`, which the next build would have kept or lost without a word.
+
+Results: no results note (Tycho records no measurements); the evidence is A1's and A2's lines in `PLAN.md` and the notes in [`docs/research/tycho-jsonl.md`](../../../docs/research/tycho-jsonl.md).

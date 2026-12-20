@@ -1,0 +1,3 @@
+{"id":1,"n":1,"mixed":1,"shape":{"k":1},"scalar_then_object":5,"int_then_float":1}
+{"id":2,"n":2,"mixed":"two","shape":[1,2],"scalar_then_object":{"k":6},"int_then_float":2.5}
+{"id":3,"n":3,"mixed":true,"shape":"text","scalar_then_object":7,"int_then_float":3}

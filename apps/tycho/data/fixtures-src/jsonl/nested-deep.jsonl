@@ -1,0 +1,2 @@
+{"id":1,"meta":{"customer":{"plan":{"name":"pro","limits":{"seats":5,"regions":["us","eu"]}}},"lang":"en"}}
+{"id":2,"meta":{"customer":{"plan":{"name":"free","limits":{"seats":1,"regions":[]}}},"lang":"de"}}

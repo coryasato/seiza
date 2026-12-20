@@ -1,0 +1,6 @@
+{"a":1,"b":"one"}
+{"a":2,"b":"two"}
+this line is not JSON
+{"a":4,"b":"four"}
+{"a":5,"b":"cut short
+{"a":6,"b":"six"}
