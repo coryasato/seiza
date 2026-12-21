@@ -1785,20 +1785,37 @@ impl Workbench {
                     Ok(Kind::EncryptedParquet) => Some(format!(
                         "{name} is an encrypted Parquet file. Tycho can't read those."
                     )),
-                    Ok(Kind::CompressedCsv) => Some(format!(
-                        "{name} is compressed. Unzip it, then open the CSV inside."
+                    Ok(Kind::CompressedCsv) => {
+                        Some(crate::files::compressed_refusal(&name, "the CSV"))
+                    }
+                    Ok(Kind::CompressedJsonLines) => Some(crate::files::compressed_refusal(
+                        &name,
+                        "the JSON Lines file",
                     )),
                     Ok(Kind::Utf16Csv) => Some(crate::files::not_utf8_refusal(&name, true)),
                     Ok(Kind::Utf32Csv) => Some(crate::files::utf32_refusal(&name)),
+                    Ok(Kind::Utf16JsonLines) => Some(
+                        crate::files::json_lines_not_utf8_refusal(&name, Some("UTF-16")),
+                    ),
+                    Ok(Kind::Utf32JsonLines) => Some(
+                        crate::files::json_lines_not_utf8_refusal(&name, Some("UTF-32")),
+                    ),
+                    Ok(Kind::JsonArray) => Some(crate::files::json_array_refusal(&name)),
                     Ok(Kind::Spreadsheet) => Some(crate::files::spreadsheet_refusal(&name)),
                     Ok(Kind::Empty) => Some(format!("{name} is empty.")),
-                    Ok(Kind::Other) => Some(format!(
+                    // Told, and not opened until the load is built.
+                    Ok(Kind::Other | Kind::JsonLines) => Some(format!(
                         "{name} isn't a Parquet or CSV file (no PAR1 marker at its ends, not named .csv or .tsv). {format_hint}"
                     )),
                     Err(error) => Some(format!("Couldn't read {name}: {error}")),
                 };
                 let refused = refused.or_else(|| {
-                    crate::limits::too_large(&name, file.size() as u64, kind == Ok(Kind::Csv))
+                    let format = match kind {
+                        Ok(Kind::Csv) => crate::limits::Format::Csv,
+                        Ok(Kind::JsonLines) => crate::limits::Format::JsonLines,
+                        _ => crate::limits::Format::Parquet,
+                    };
+                    crate::limits::too_large(&name, file.size() as u64, format)
                 });
                 if let Some(text) = refused {
                     this.notice = Some(Notice::new(text.into(), true, About::File));

@@ -771,6 +771,10 @@ pub enum Refused {
     Host(crate::sources::Refusal),
     /// What the file's two ends say it is ([`told`]).
     Csv,
+    /// JSON Lines or JSON, by its name: no index either, so a URL is
+    /// Parquet only (`docs/DECISIONS.md`, "Scope", 2026-12-20, "Not in JSON
+    /// Lines…").
+    Json,
     Encrypted,
     Spreadsheet,
     Empty,
@@ -809,6 +813,11 @@ pub fn told(name: &str, size: u64, head: &[u8], tail: &[u8]) -> Result<u64, Refu
         },
         Kind::EncryptedParquet => Err(Refused::Encrypted),
         Kind::Csv | Kind::CompressedCsv | Kind::Utf16Csv | Kind::Utf32Csv => Err(Refused::Csv),
+        Kind::JsonLines
+        | Kind::JsonArray
+        | Kind::CompressedJsonLines
+        | Kind::Utf16JsonLines
+        | Kind::Utf32JsonLines => Err(Refused::Json),
         Kind::Spreadsheet => Err(Refused::Spreadsheet),
         Kind::Empty => Err(Refused::Empty),
         Kind::Other => Err(Refused::NotParquet),
@@ -911,6 +920,12 @@ pub fn refusal(why: Refused, host: &str, name: &str, phone: bool) -> Line {
             format!("{name} is a CSV"),
             format!(
                 "A CSV has no index, so Tycho can't read only the parts in view from a URL. {way}"
+            ),
+        ),
+        Refused::Json => line(
+            format!("{name} is a JSON file"),
+            format!(
+                "JSON has no index, so Tycho can't read only the parts in view from a URL. {way}"
             ),
         ),
         Refused::Encrypted => line(

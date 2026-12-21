@@ -458,6 +458,20 @@ fn a_remote_file_is_told_by_its_ends() {
         told("a.xlsx", 1_000, b"PK\x03\x04", b"xxxxxxxx"),
         Err(Refused::Spreadsheet)
     );
+    // JSON Lines, and JSON in either shape, by the name: a URL is Parquet
+    // only.
+    for (name, head) in [
+        ("evals.jsonl", &b"{\"a\""[..]),
+        ("evals.ndjson.gz", b"\x1f\x8b\x08\x00"),
+        ("export.json", b"[{\"a"),
+        ("rows.json", b"{\"a\""),
+    ] {
+        assert_eq!(
+            told(name, 1_000, head, b"}\n\n\n"),
+            Err(Refused::Json),
+            "{name}"
+        );
+    }
     assert_eq!(told("a.parquet", 0, b"", b""), Err(Refused::Empty));
     // A compressed body's ends, and a page's.
     assert_eq!(
@@ -616,6 +630,13 @@ fn each_refusal_in_its_words() {
         "github.com doesn't say how large the file is"
     );
     assert_eq!(line(Refused::Csv).title, "support-replies.parquet is a CSV");
+    assert_eq!(
+        line(Refused::Json),
+        Line {
+            title: "support-replies.parquet is a JSON file".into(),
+            detail: "JSON has no index, so Tycho can't read only the parts in view from a URL. Download it, then drop it here.".into(),
+        }
+    );
     assert_eq!(line(Refused::Encrypted).detail, "Tycho can't read those.");
     assert_eq!(
         line(Refused::Spreadsheet).title,
@@ -632,6 +653,7 @@ fn each_refusal_in_its_words() {
         Refused::Host(Host::Unsized),
         Refused::Host(Host::TimedOut),
         Refused::Csv,
+        Refused::Json,
         Refused::NotParquet,
         Refused::Spreadsheet,
     ] {

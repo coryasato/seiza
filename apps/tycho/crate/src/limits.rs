@@ -3,8 +3,8 @@
 //! A Parquet file is read where it lies, so its size barely touches memory:
 //! DuckDB held 2.8 MiB for a 4.6 GB file (1,659 row groups). What grows is
 //! time, per row group: every page read sets up every group (CLAUDE.md,
-//! DuckDB-Wasm gotchas). A CSV is copied into DuckDB's memory, about 0.28
-//! bytes per byte of the asteroid CSV, and a load stops at
+//! DuckDB-Wasm gotchas). A CSV or a JSON Lines file is copied into DuckDB's
+//! memory, about 0.28 bytes per byte of the asteroid CSV, and a load stops at
 //! [`crate::csv::MEMORY_BUDGET`] whatever the file's size. The limits here
 //! answer the obvious cases before anything is read.
 
@@ -13,31 +13,54 @@ const GB: u64 = 1_000_000_000;
 /// The largest Parquet file Tycho opens.
 pub const MAX_PARQUET_BYTES: u64 = 10 * GB;
 
-/// The largest CSV Tycho starts loading: what the memory budget holds at
-/// the asteroid CSV's compression (5.4 GB fit in 1.5 GiB), rounded up. A
-/// CSV that compresses worse stops at the budget instead.
-pub const MAX_CSV_BYTES: u64 = 6 * GB;
+/// The largest CSV or JSON Lines file Tycho starts loading: what the
+/// memory budget holds at the asteroid CSV's compression (5.4 GB fit in
+/// 1.5 GiB), rounded up. A file that compresses worse stops at the budget
+/// instead; a JSON Lines file of flat keys takes less memory a byte than a
+/// CSV, one of long text more (`docs/DECISIONS.md`, "Files and CSV",
+/// 2026-12-20, "A JSON Lines file loads as a CSV does…").
+pub const MAX_COPIED_BYTES: u64 = 6 * GB;
 
-/// Why a file of `bytes` is too large to open, or None.
-pub fn too_large(name: &str, bytes: u64, csv: bool) -> Option<String> {
+/// How a file's bytes reach DuckDB, for its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Read where it lies.
+    Parquet,
+    /// Copied into DuckDB's memory, as each of these.
+    Csv,
+    JsonLines,
+}
+
+impl Format {
+    /// The format's files, as a sentence names them.
+    fn files(self) -> &'static str {
+        match self {
+            Self::Parquet => "Parquet files",
+            Self::Csv => "CSV files",
+            Self::JsonLines => "JSON Lines files",
+        }
+    }
+}
+
+/// Why a file of `bytes` in `format` is too large to open, or None.
+pub fn too_large(name: &str, bytes: u64, format: Format) -> Option<String> {
     let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / GB as f64);
-    if csv && bytes > MAX_CSV_BYTES {
-        return Some(format!(
-            "{name} is {}, too large: Tycho loads CSV files up to {}, because it copies them into memory, \
+    match format {
+        Format::Csv | Format::JsonLines if bytes > MAX_COPIED_BYTES => Some(format!(
+            "{name} is {}, too large: Tycho loads {} up to {}, because it copies them into memory, \
              and a browser tab's engine holds about 2 GB. Parquet files are read in place, up to {}.",
             gb(bytes),
-            gb(MAX_CSV_BYTES),
+            format.files(),
+            gb(MAX_COPIED_BYTES),
             gb(MAX_PARQUET_BYTES)
-        ));
-    }
-    if !csv && bytes > MAX_PARQUET_BYTES {
-        return Some(format!(
+        )),
+        Format::Parquet if bytes > MAX_PARQUET_BYTES => Some(format!(
             "{name} is {}, too large: Tycho opens Parquet files up to {}, the largest it's measured with.",
             gb(bytes),
             gb(MAX_PARQUET_BYTES)
-        ));
+        )),
+        _ => None,
     }
-    None
 }
 
 #[cfg(test)]
@@ -46,15 +69,27 @@ mod tests {
 
     #[test]
     fn limits_by_format() {
-        assert_eq!(too_large("a.csv", MAX_CSV_BYTES, true), None);
+        assert_eq!(too_large("a.csv", MAX_COPIED_BYTES, Format::Csv), None);
         assert!(
-            too_large("a.csv", MAX_CSV_BYTES + 1, true)
+            too_large("a.csv", MAX_COPIED_BYTES + 1, Format::Csv)
                 .unwrap()
                 .contains("CSV files up to 6.0 GB")
         );
-        assert_eq!(too_large("a.parquet", MAX_CSV_BYTES + 1, false), None);
+        assert_eq!(
+            too_large("a.jsonl", MAX_COPIED_BYTES, Format::JsonLines),
+            None
+        );
+        assert_eq!(
+            too_large("evals.jsonl", 7_250_000_000, Format::JsonLines).unwrap(),
+            "evals.jsonl is 7.2 GB, too large: Tycho loads JSON Lines files up to 6.0 GB, because it copies them into memory, \
+             and a browser tab's engine holds about 2 GB. Parquet files are read in place, up to 10.0 GB."
+        );
+        assert_eq!(
+            too_large("a.parquet", MAX_COPIED_BYTES + 1, Format::Parquet),
+            None
+        );
         assert!(
-            too_large("a.parquet", MAX_PARQUET_BYTES + 1, false)
+            too_large("a.parquet", MAX_PARQUET_BYTES + 1, Format::Parquet)
                 .unwrap()
                 .contains("too large")
         );

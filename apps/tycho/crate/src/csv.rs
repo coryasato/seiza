@@ -137,6 +137,13 @@ impl OwnNames {
     pub fn number(&self) -> Option<&str> {
         (self.row != ROWID).then_some(self.row.as_str())
     }
+
+    /// Every name the tables' SQL gives a column of its own, DuckDB's
+    /// `rowid` among them where rows are paged by it: a column added later
+    /// under one would hide it.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        [self.row.as_str(), self.part.as_str(), self.at.as_str()].into_iter()
+    }
 }
 
 /// `base`, or `base_1`, `base_2`, …: the first that no column of
@@ -532,12 +539,22 @@ impl Default for Sizer {
 /// across them. Rows are numbered across the whole file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chunks {
-    /// Each chunk's table, first row, and rows.
-    tables: Vec<(String, u64, u64)>,
+    /// Each chunk's table, first row, rows, and how many of the late
+    /// columns it holds (those found by its chunk and before).
+    tables: Vec<(String, u64, u64, usize)>,
     rows: u64,
-    /// Columns a later chunk widened to VARCHAR: earlier chunks still hold
-    /// the sniffed type, so every read casts them.
-    widened: Vec<String>,
+    /// Columns a later chunk widened, each with the type it holds from
+    /// there (text, for a CSV's): earlier chunks still hold the type they
+    /// were read with, so every read casts them.
+    widened: Vec<(String, String)>,
+    /// A JSON Lines file's columns found after its first chunk, in order,
+    /// each with its type: every table made from then on holds them, the
+    /// earlier ones read them as NULL (`crate::jsonl::late`).
+    late: Vec<ColumnInfo>,
+    /// How many of them a page reads: none while the file loads, every one
+    /// once it ends (`docs/DECISIONS.md`, "Scope", 2026-12-20, "A key that
+    /// first appears after the first rows becomes a column…").
+    shown: usize,
     /// What rows are paged by, and the names a page read gives its own
     /// columns.
     names: OwnNames,
@@ -555,6 +572,8 @@ impl Chunks {
             tables: Vec::new(),
             rows: 0,
             widened: Vec::new(),
+            late: Vec::new(),
+            shown: 0,
             names,
             loading: true,
             memory: 0,
@@ -592,15 +611,46 @@ impl Chunks {
         self.tables.is_empty()
     }
 
+    /// A chunk's table of `rows` rows, made with every late column found
+    /// so far.
     pub fn push(&mut self, table: String, rows: u64) {
-        self.tables.push((table, self.rows, rows));
+        self.tables.push((table, self.rows, rows, self.late.len()));
         self.rows += rows;
     }
 
+    /// `column` widened to text from the next chunk on.
     pub fn widen(&mut self, column: &str) {
-        if !self.widened.iter().any(|widened| widened == column) {
-            self.widened.push(column.to_owned());
+        self.widen_to(column, "VARCHAR");
+    }
+
+    /// `column` widened to `data_type` from the next chunk on: a JSON
+    /// Lines file's whole numbers to decimals, a key with no value yet to
+    /// the type its first value gives it.
+    pub fn widen_to(&mut self, column: &str, data_type: &str) {
+        match self.widened.iter_mut().find(|(name, _)| name == column) {
+            Some((_, widened)) => *widened = data_type.to_owned(),
+            None => self.widened.push((column.to_owned(), data_type.to_owned())),
         }
+        if let Some(late) = self.late.iter_mut().find(|late| late.name == column) {
+            late.data_type = data_type.to_owned();
+        }
+    }
+
+    /// A column found after the first chunk, held by the tables made from
+    /// the next on; read by a page once [`Chunks::show_late`] says so.
+    pub fn add_late(&mut self, column: ColumnInfo) {
+        self.late.push(column);
+    }
+
+    /// The columns found after the first chunk, with their types now.
+    pub fn late(&self) -> &[ColumnInfo] {
+        &self.late
+    }
+
+    /// Every late column found so far read by a page from now on, last,
+    /// empty in the rows before it: once, at the load's end.
+    pub fn show_late(&mut self) {
+        self.shown = self.late.len();
     }
 
     /// The query for `rows`, in file order. Within a chunk table, `rowid` (or
@@ -609,38 +659,43 @@ impl Chunks {
     /// thread.
     pub fn page_sql(&self, rows: Range<u64>) -> String {
         let OwnNames { row, part, at } = &self.names;
-        let projection = self.projection();
         let first = self
             .tables
-            .partition_point(|(_, start, count)| start + count <= rows.start);
-        let parts: Vec<(&str, Range<u64>)> = self.tables[first..]
+            .partition_point(|(_, start, count, _)| start + count <= rows.start);
+        let parts: Vec<(&str, Range<u64>, usize)> = self.tables[first..]
             .iter()
-            .take_while(|(_, start, _)| *start < rows.end)
-            .map(|(table, start, count)| {
+            .take_while(|(_, start, ..)| *start < rows.end)
+            .map(|(table, start, count, held)| {
                 let from = rows.start.max(*start) - start;
                 let to = rows.end.min(start + count) - start;
-                (table.as_str(), from..to)
+                (table.as_str(), from..to, *held)
             })
-            .filter(|(_, range)| !range.is_empty())
+            .filter(|(_, range, _)| !range.is_empty())
             .collect();
         match parts.as_slice() {
             [] => match self.tables.first() {
-                Some((table, ..)) => format!("SELECT {projection} FROM {table} LIMIT 0"),
+                Some((table, .., held)) => {
+                    format!("SELECT {} FROM {table} LIMIT 0", self.projection(*held))
+                }
                 None => crate::view_rows::NO_ROWS.into(),
             },
-            [(table, range)] => format!(
-                "SELECT {projection} FROM {table} WHERE {row} >= {} AND {row} < {} ORDER BY {row}",
-                range.start, range.end
+            [(table, range, held)] => format!(
+                "SELECT {} FROM {table} WHERE {row} >= {} AND {row} < {} ORDER BY {row}",
+                self.projection(*held),
+                range.start,
+                range.end
             ),
             parts => {
                 let selects: Vec<String> = parts
                     .iter()
                     .enumerate()
-                    .map(|(index, (table, range))| {
+                    .map(|(index, (table, range, held))| {
                         format!(
-                            "SELECT {index} AS {part}, {row} AS {at}, {projection} FROM {table} \
+                            "SELECT {index} AS {part}, {row} AS {at}, {} FROM {table} \
                              WHERE {row} >= {} AND {row} < {}",
-                            range.start, range.end
+                            self.projection(*held),
+                            range.start,
+                            range.end
                         )
                     })
                     .collect();
@@ -654,24 +709,44 @@ impl Chunks {
 }
 
 impl Chunks {
-    /// The file's columns as every read writes them: without the row
-    /// number a file with its own `rowid` adds, and the widened columns
-    /// cast to text.
-    fn projection(&self) -> String {
+    /// The file's columns as every read of a table holding `held` late
+    /// columns writes them: without the row number a file with its own
+    /// `rowid` adds, the widened columns cast to the type they hold now,
+    /// the late columns a page doesn't read yet left out, and those it
+    /// reads that the table doesn't hold as NULLs of their type, last.
+    fn projection(&self, held: usize) -> String {
+        let shown = &self.late[..self.shown];
+        let hidden = &self.late[self.shown.min(held)..held];
+        let mut excluded: Vec<String> =
+            self.names.number().map(str::to_owned).into_iter().collect();
+        excluded.extend(hidden.iter().map(|column| quote_identifier(&column.name)));
         let mut projection = "*".to_owned();
-        if let Some(number) = self.names.number() {
-            projection.push_str(&format!(" EXCLUDE ({number})"));
+        if !excluded.is_empty() {
+            projection.push_str(&format!(" EXCLUDE ({})", excluded.join(", ")));
         }
-        if !self.widened.is_empty() {
-            let casts: Vec<String> = self
-                .widened
-                .iter()
-                .map(|column| {
-                    let column = quote_identifier(column);
-                    format!("CAST({column} AS VARCHAR) AS {column}")
-                })
-                .collect();
+        let held_late = &self.late[..held.min(self.shown)];
+        let read = |name: &str| {
+            held_late.iter().any(|column| column.name == name)
+                || !self.late.iter().any(|column| column.name == name)
+        };
+        let casts: Vec<String> = self
+            .widened
+            .iter()
+            .filter(|(column, _)| read(column))
+            .map(|(column, data_type)| {
+                let column = quote_identifier(column);
+                format!("CAST({column} AS {data_type}) AS {column}")
+            })
+            .collect();
+        if !casts.is_empty() {
             projection.push_str(&format!(" REPLACE ({})", casts.join(", ")));
+        }
+        for column in &shown[held.min(self.shown)..] {
+            projection.push_str(&format!(
+                ", CAST(NULL AS {}) AS {}",
+                column.data_type,
+                quote_identifier(&column.name)
+            ));
         }
         projection
     }
@@ -682,11 +757,11 @@ impl Chunks {
     pub fn numbered_sql(&self, rows: Option<Range<u64>>) -> String {
         use crate::view_rows::ROW;
 
-        let (row, projection) = (&self.names.row, self.projection());
+        let row = &self.names.row;
         let parts: Vec<String> = self
             .tables
             .iter()
-            .filter_map(|(table, start, count)| {
+            .filter_map(|(table, start, count, held)| {
                 let condition = match &rows {
                     None => String::new(),
                     Some(rows) => {
@@ -703,15 +778,17 @@ impl Chunks {
                     }
                 };
                 Some(format!(
-                    "SELECT {start} + {row} AS {ROW}, {projection} FROM {table}{condition}"
+                    "SELECT {start} + {row} AS {ROW}, {} FROM {table}{condition}",
+                    self.projection(*held)
                 ))
             })
             .collect();
         if parts.is_empty() {
             return match self.tables.first() {
-                Some((table, ..)) => {
-                    format!("SELECT 0::BIGINT AS {ROW}, {projection} FROM {table} LIMIT 0")
-                }
+                Some((table, .., held)) => format!(
+                    "SELECT 0::BIGINT AS {ROW}, {} FROM {table} LIMIT 0",
+                    self.projection(*held)
+                ),
                 None => format!("SELECT NULL::BIGINT AS {ROW} LIMIT 0"),
             };
         }
@@ -1381,6 +1458,71 @@ mod tests {
         // A field starting with a quote is just text.
         let data = b"a\tb\n\"x\ty\n";
         assert_eq!(dialect.records().scan(data), Some(data.len()));
+    }
+
+    #[test]
+    fn a_late_column_is_read_once_shown_and_null_in_the_tables_before_it() {
+        // A JSON Lines file: `error` first appears in the second chunk and
+        // `retry` in the third; `n` widens to decimals in the third, and
+        // `error` to text in the fourth.
+        let mut chunks = Chunks::new(OwnNames::of(&[ColumnInfo::new("n", "BIGINT")]));
+        chunks.push(table(1, 0), 10);
+        chunks.add_late(ColumnInfo::new("error", "VARCHAR"));
+        chunks.push(table(1, 1), 10);
+        chunks.add_late(ColumnInfo::new("retry", "BIGINT"));
+        chunks.widen_to("n", "DOUBLE");
+        chunks.push(table(1, 2), 10);
+        chunks.widen("error");
+        chunks.push(table(1, 3), 10);
+        // While the file loads, a page reads none of them: a table that
+        // holds them leaves them out.
+        assert_eq!(
+            chunks.page_sql(0..10),
+            "SELECT * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\") FROM tycho_csv.f1.c0 \
+             WHERE rowid >= 0 AND rowid < 10 ORDER BY rowid"
+        );
+        assert_eq!(
+            chunks.page_sql(20..30),
+            "SELECT * EXCLUDE (\"error\", \"retry\") REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\") \
+             FROM tycho_csv.f1.c2 WHERE rowid >= 0 AND rowid < 10 ORDER BY rowid"
+        );
+        assert_eq!(
+            chunks.late(),
+            &[
+                ColumnInfo::new("error", "VARCHAR"),
+                ColumnInfo::new("retry", "BIGINT")
+            ]
+        );
+        // At the load's end, every one: last, NULL in the tables before it,
+        // each cast where it widened.
+        chunks.show_late();
+        assert_eq!(
+            chunks.page_sql(0..10),
+            "SELECT * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\"), CAST(NULL AS VARCHAR) AS \"error\", \
+             CAST(NULL AS BIGINT) AS \"retry\" FROM tycho_csv.f1.c0 \
+             WHERE rowid >= 0 AND rowid < 10 ORDER BY rowid"
+        );
+        assert_eq!(
+            chunks.page_sql(15..25),
+            "SELECT * EXCLUDE (tycho_part, tycho_row) FROM (\
+             SELECT 0 AS tycho_part, rowid AS tycho_row, * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\", \
+             CAST(\"error\" AS VARCHAR) AS \"error\"), CAST(NULL AS BIGINT) AS \"retry\" FROM tycho_csv.f1.c1 \
+             WHERE rowid >= 5 AND rowid < 10 \
+             UNION ALL \
+             SELECT 1 AS tycho_part, rowid AS tycho_row, * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\", \
+             CAST(\"error\" AS VARCHAR) AS \"error\") FROM tycho_csv.f1.c2 \
+             WHERE rowid >= 0 AND rowid < 5) ORDER BY tycho_part, tycho_row"
+        );
+        assert_eq!(
+            chunks.numbered_sql(Some(5..12)),
+            "SELECT 0 + rowid AS __seiza_row, * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\"), \
+             CAST(NULL AS VARCHAR) AS \"error\", CAST(NULL AS BIGINT) AS \"retry\" \
+             FROM tycho_csv.f1.c0 WHERE rowid >= 5 AND rowid < 10 \
+             UNION ALL \
+             SELECT 10 + rowid AS __seiza_row, * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\", \
+             CAST(\"error\" AS VARCHAR) AS \"error\"), CAST(NULL AS BIGINT) AS \"retry\" \
+             FROM tycho_csv.f1.c1 WHERE rowid >= 0 AND rowid < 2"
+        );
     }
 
     #[test]

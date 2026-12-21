@@ -1,0 +1,1077 @@
+//! JSON Lines files: one object a line, read as a CSV is, in chunks, each a
+//! table of `tycho_csv` (`crate::csv`'s load), with a reading of its own:
+//! the options, the sniff's answer read into columns, each column's guard,
+//! a misfit's widening, a key that arrives late, DuckDB's errors in words,
+//! the scanner's line ends, and the checkpoint after every chunk. Pure and
+//! natively tested; the load that sends it is the web build's.
+//!
+//! Why each choice: `docs/DECISIONS.md`, "Scope" and "Files and CSV",
+//! 2026-12-20 (the reader is DuckDB's JSON extension, loaded before the
+//! lock; a late key becomes a column, shown when the load ends; a nested
+//! value is kept as the file's own JSON; ISO timestamps are read as times;
+//! keys DuckDB can't tell apart are refused by name; a key with no value in
+//! the first chunk is typed when one comes); what DuckDB answers to each
+//! case, the notes (`docs/research/tycho-jsonl.md` at the repo root).
+//!
+//! **The first chunk is sniffed whole** ([`sniff_sql`]), its keys read
+//! beside it ([`keys_sql`]): keys DuckDB can't name apart refuse the open
+//! ([`Unnamable`]). Its text and `JSON` columns are then read once more
+//! ([`typing_sql`]) for which hold a value and which are all ISO times
+//! ([`typed`]). **Every chunk is read with its columns fixed**
+//! ([`create_sql`]), and a fixed read changes some values with no error
+//! (`7.5` read as `8` by an integer, `5` as true by a boolean, `true` as 1
+//! by a decimal), so each such column is read as its JSON and cast under a
+//! guard ([`Read`]), whose error names the column ([`misfit`]); DuckDB's
+//! own transform error names none, so its column is found by sniffing the
+//! chunk again ([`by_sniff`]). **A key the columns don't have** is found by
+//! the keys read beside each chunk ([`late`]) and read into that chunk's
+//! table, typed as a first chunk's would be.
+
+use seiza_duckdb::EngineError;
+use seiza_duckdb::arrow::{QueryResult, Value};
+use seiza_duckdb::sql::{ColumnInfo, column, quote_identifier, same_name, string_literal, text};
+
+use crate::command::said;
+use crate::csv::OwnNames;
+
+/// The options every read of a chunk names: lines, each an object. A line
+/// that isn't an object is refused, never read as a column of `JSON`.
+pub const LINES: &str = "format = 'newline_delimited', records = true";
+
+/// The first chunk's sniff, beside [`LINES`]: every line sampled (DuckDB's
+/// sample counts only some), and a wide file kept as its columns rather
+/// than read as one `MAP` (`records = true` needs it beside it).
+pub const SNIFF: &str = "map_inference_threshold = -1, sample_size = -1";
+
+/// Chunk `index` of open `open`: the name its bytes are registered under.
+pub fn chunk_file(open: u64, index: u64) -> String {
+    crate::engine::path(&format!("file-{open}-{index}.jsonl"))
+}
+
+/// The columns DuckDB reads from `file`, every line sampled: `DESCRIBE`'s
+/// `column_name` and `column_type`, a column a key, in the order the keys
+/// first appear.
+pub fn sniff_sql(file: &str) -> String {
+    format!(
+        "DESCRIBE SELECT * FROM read_json({}, {LINES}, {SNIFF})",
+        string_literal(file)
+    )
+}
+
+/// [`sniff_sql`]'s answer.
+pub fn sniffed(result: &QueryResult) -> Result<Vec<ColumnInfo>, String> {
+    let (name, data_type) = (
+        column(result, "column_name")?,
+        column(result, "column_type")?,
+    );
+    (0..result.num_rows())
+        .map(|row| {
+            Ok(ColumnInfo::new(
+                text(result, row, name)?,
+                text(result, row, data_type)?,
+            ))
+        })
+        .collect()
+}
+
+/// Every key of `file`'s lines and the first row it appears in (from 0,
+/// a blank line no row): what DuckDB's names can't say (a key that differs
+/// from another only by case, an empty one) and what a fixed read drops (a
+/// key the columns don't have).
+pub fn keys_sql(file: &str) -> String {
+    format!(
+        "SELECT key, min(line) AS line FROM (SELECT row_number() OVER () - 1 AS line, \
+         unnest(json_keys(json)) AS key FROM read_ndjson_objects({})) GROUP BY key ORDER BY line, key",
+        string_literal(file)
+    )
+}
+
+/// A key of a chunk's lines, and the first of its rows that holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    pub name: String,
+    pub row: u64,
+}
+
+/// [`keys_sql`]'s answer.
+pub fn keys(result: &QueryResult) -> Result<Vec<Key>, String> {
+    let (name, line) = (column(result, "key")?, column(result, "line")?);
+    (0..result.num_rows())
+        .map(|row| {
+            let at = match result.value(row, line) {
+                Some(Value::Int(at)) if at >= 0 => at as u64,
+                Some(Value::UInt(at)) => at,
+                other => return Err(format!("expected a row, got {other:?}")),
+            };
+            Ok(Key {
+                name: text(result, row, name)?,
+                row: at,
+            })
+        })
+        .collect()
+}
+
+/// Keys DuckDB can't name as columns apart, which refuse the open
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-20, "Three cases the decisions
+/// above left open…"): with the columns fixed, the second of two keys that
+/// differ only by case, and an empty key, read as NULL in every row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unnamable {
+    /// Keys that differ only by their case, the file's spelling of each.
+    Case(Vec<String>),
+    /// A key that is empty.
+    Empty,
+    /// A key that holds a NUL, which no SQL can name.
+    Nul(String),
+}
+
+/// The first of `keys` DuckDB can't name apart, in order: an empty key, a
+/// key holding a NUL, then the keys that share another's name but for case.
+pub fn unnamable<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<Unnamable> {
+    let keys: Vec<&str> = keys.into_iter().collect();
+    if keys.contains(&"") {
+        return Some(Unnamable::Empty);
+    }
+    if let Some(key) = keys.iter().find(|key| key.contains('\0')) {
+        return Some(Unnamable::Nul((*key).to_owned()));
+    }
+    for (at, key) in keys.iter().enumerate() {
+        let twins: Vec<String> = keys[at..]
+            .iter()
+            .filter(|other| same_name(key, other))
+            .map(|other| (*other).to_owned())
+            .collect();
+        if twins.len() > 1 {
+            return Some(Unnamable::Case(twins));
+        }
+    }
+    None
+}
+
+impl Unnamable {
+    /// What the keys are, in a sentence's end: each the file's text,
+    /// said.
+    fn what(&self) -> String {
+        match self {
+            Self::Case(keys) => {
+                let keys: Vec<String> = keys.iter().map(|key| said(key)).collect();
+                format!(
+                    "keys that differ only by their case: {}. Tycho can't show both",
+                    keys.join(", ")
+                )
+            }
+            Self::Empty => "a key that is empty. Tycho can't show it as a column".into(),
+            Self::Nul(key) => format!(
+                "a key holding a NUL character, {}. Tycho can't show it as a column",
+                said(key)
+            ),
+        }
+    }
+
+    /// The first screen's refusal of `name`, whose first chunk holds them.
+    pub fn refusal(&self, name: &str) -> String {
+        format!("{name} has {}.", self.what())
+    }
+}
+
+/// How a column is read from a chunk, and what it is stored as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Read {
+    /// As its type: DuckDB's reader holds it to it, with an error that
+    /// names no column ([`by_sniff`]). Text, a UUID, and a nested key's
+    /// `JSON`.
+    Typed,
+    /// Whole numbers: read as JSON, `BIGINT` where the value is one, and a
+    /// decimal a misfit that widens it to `DOUBLE` (a fixed read rounds
+    /// `7.5` to `8`).
+    Integer,
+    /// Numbers: read as JSON, `DOUBLE` where the value is a number (a fixed
+    /// read takes `true` and `"5"`).
+    Decimal,
+    /// True and false: read as JSON, `BOOLEAN` where the value is one (a
+    /// fixed read takes `5`, `2.5`, and `"yes"` as true).
+    Boolean,
+    /// Times: read as text and cast, an offset applied and the time stored
+    /// at UTC, so a later value with a `T`, a `Z`, or an offset reads as
+    /// the first chunk's did. DuckDB's sniffer reads some forms as
+    /// `TIMESTAMP` and leaves others text ([`typing_sql`] finds those), and
+    /// its fixed read of a `TIMESTAMP` drops an offset with no error.
+    Time,
+    /// Dates: read as text, `DATE` where the value is a date alone (a
+    /// fixed read takes a timestamp and drops its time).
+    Date,
+    /// Times of day: read as text, `TIME` where the value is one alone (a
+    /// fixed read drops an offset, and takes a date as midnight).
+    Clock,
+    /// No value yet: read as JSON, empty, and any value a misfit that types
+    /// it as its chunk's sniff does.
+    Pending,
+    /// Values of mixed kinds in the first chunk (a number, text, true):
+    /// kept as `JSON`, each value as the file wrote it, which any value
+    /// fits.
+    Mixed,
+}
+
+/// A column of a JSON Lines file: its key, the type its tables hold it as,
+/// and how a chunk reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Column {
+    pub name: String,
+    /// The type its chunk tables store, the page's.
+    pub data_type: String,
+    pub read: Read,
+}
+
+impl Column {
+    /// A column read as DuckDB sniffed it, `holds` whether its sniffed
+    /// chunk holds a value, `times` whether every one of them is an ISO
+    /// time ([`typing_sql`]). A nested key is kept as `JSON`, the file's
+    /// own text (`docs/DECISIONS.md`, "Scope", 2026-12-20, "A JSON Lines
+    /// file's nested value is kept as the file's own JSON…"); one of mixed
+    /// kinds is `JSON` already.
+    pub fn of(sniffed: &ColumnInfo, holds: bool, times: bool) -> Self {
+        let name = sniffed.name.clone();
+        let (data_type, read) = match sniffed.data_type.as_str() {
+            "JSON" if !holds => ("JSON", Read::Pending),
+            "JSON" => ("JSON", Read::Mixed),
+            "VARCHAR" if holds && times => ("TIMESTAMP", Read::Time),
+            "TIMESTAMP" => ("TIMESTAMP", Read::Time),
+            "DATE" => ("DATE", Read::Date),
+            "TIME" => ("TIME", Read::Clock),
+            "DOUBLE" | "FLOAT" => ("DOUBLE", Read::Decimal),
+            "BOOLEAN" => ("BOOLEAN", Read::Boolean),
+            integer if whole(integer) => ("BIGINT", Read::Integer),
+            nested if crate::nested::nested(nested) => ("JSON", Read::Typed),
+            other => (other, Read::Typed),
+        };
+        Self {
+            name,
+            data_type: data_type.into(),
+            read,
+        }
+    }
+
+    /// The type `read_json`'s `columns` names for it.
+    fn read_type(&self) -> &str {
+        match self.read {
+            Read::Integer | Read::Decimal | Read::Boolean | Read::Pending | Read::Mixed => "JSON",
+            Read::Time | Read::Date | Read::Clock => "VARCHAR",
+            Read::Typed => &self.data_type,
+        }
+    }
+
+    /// Its guard, as the `REPLACE` of the chunk's read writes it, `index`
+    /// its place among the columns; none for a column DuckDB holds to its
+    /// type.
+    fn guard(&self, index: usize) -> Option<String> {
+        let name = quote_identifier(&self.name);
+        let misfit = |kind: &str| format!("error('{GUARD} {kind} {index}')");
+        let kind = format!("json_type({name})");
+        let cases = match self.read {
+            Read::Typed | Read::Mixed => return None,
+            Read::Integer => format!(
+                "WHEN {kind} IN ('UBIGINT', 'BIGINT') THEN coalesce(TRY_CAST({name} AS BIGINT), {}) \
+                 WHEN {kind} = 'DOUBLE' THEN {} ELSE {}",
+                misfit("value"),
+                misfit("decimal"),
+                misfit("value")
+            ),
+            Read::Decimal => format!(
+                "WHEN {kind} IN ('UBIGINT', 'BIGINT', 'DOUBLE') THEN CAST({name} AS DOUBLE) ELSE {}",
+                misfit("value")
+            ),
+            Read::Boolean => format!(
+                "WHEN {kind} = 'BOOLEAN' THEN CAST({name} AS BOOLEAN) ELSE {}",
+                misfit("value")
+            ),
+            Read::Time => format!("ELSE coalesce({}, {})", time_sql(&name), misfit("value")),
+            Read::Date | Read::Clock => {
+                let (form, data_type) = if self.read == Read::Date {
+                    (DATE_FORM, "DATE")
+                } else {
+                    (CLOCK_FORM, "TIME")
+                };
+                format!(
+                    "ELSE coalesce(CASE WHEN regexp_full_match(trim({name}), '{form}') \
+                     THEN TRY_CAST({name} AS {data_type}) END, {})",
+                    misfit("value")
+                )
+            }
+            // A `CASE` of a NULL and an error alone takes no type: its
+            // NULL is the column's.
+            Read::Pending => {
+                return Some(format!(
+                    "CASE WHEN {name} IS NULL THEN CAST(NULL AS JSON) ELSE {} END AS {name}",
+                    misfit("pending")
+                ));
+            }
+        };
+        Some(format!(
+            "CASE WHEN {name} IS NULL THEN NULL {cases} END AS {name}"
+        ))
+    }
+}
+
+/// A date alone, as DuckDB's sniffer reads one (`2026-01-05`, `2026-1-5`).
+const DATE_FORM: &str = "[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}";
+/// A time of day alone, as DuckDB's sniffer reads one (`08:30:00`,
+/// `8:30`, `08:30:00.123`).
+const CLOCK_FORM: &str = "[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?";
+
+/// `text` (an SQL expression) as a time, or NULL: with a `Z` or an offset
+/// the offset applied, without one read as UTC, stored as a `TIMESTAMP` at
+/// UTC, never a `TIMESTAMPTZ` (the engine has no ICU, and a period over a
+/// zoned time fails: its `CLAUDE.md`). With no ICU, DuckDB reads a time
+/// with no offset as UTC and casts a zoned time to UTC; a native check sets
+/// `TimeZone` to UTC to read as it does.
+pub fn time_sql(text: &str) -> String {
+    format!("CAST(TRY_CAST({text} AS TIMESTAMPTZ) AS TIMESTAMP)")
+}
+
+/// The columns as a chunk table's page reads them: their names and stored
+/// types.
+pub fn infos(columns: &[Column]) -> Vec<ColumnInfo> {
+    columns
+        .iter()
+        .map(|column| ColumnInfo::new(column.name.clone(), column.data_type.clone()))
+        .collect()
+}
+
+/// What a sniffed chunk's text and `JSON` columns hold, read once more
+/// with them fixed: for each, its values, and for a text column its values
+/// that read as an ISO time ([`time_sql`]). None where no column is text
+/// or `JSON`.
+pub fn typing_sql(file: &str, sniffed: &[ColumnInfo]) -> Option<String> {
+    let asked: Vec<&ColumnInfo> = sniffed
+        .iter()
+        .filter(|column| matches!(column.data_type.as_str(), "VARCHAR" | "JSON"))
+        .collect();
+    if asked.is_empty() {
+        return None;
+    }
+    let mut counts = Vec::new();
+    let mut fixed = Vec::new();
+    for (at, column) in asked.iter().enumerate() {
+        let name = quote_identifier(&column.name);
+        counts.push(format!("count({name}) AS v{at}"));
+        if column.data_type == "VARCHAR" {
+            counts.push(format!("count({}) AS t{at}", time_sql(&name)));
+        }
+        fixed.push(format!(
+            "{}: {}",
+            string_literal(&column.name),
+            string_literal(&column.data_type)
+        ));
+    }
+    Some(format!(
+        "SELECT {} FROM read_json({}, {LINES}, columns = {{{}}})",
+        counts.join(", "),
+        string_literal(file),
+        fixed.join(", ")
+    ))
+}
+
+/// The columns of `sniffed`, read as [`typing_sql`]'s `answer` says (none
+/// where it asked nothing).
+pub fn typed(sniffed: &[ColumnInfo], answer: Option<&QueryResult>) -> Result<Vec<Column>, String> {
+    let mut asked = 0;
+    sniffed
+        .iter()
+        .map(|column| {
+            if !matches!(column.data_type.as_str(), "VARCHAR" | "JSON") {
+                return Ok(Column::of(column, true, false));
+            }
+            let at = asked;
+            asked += 1;
+            let answer = answer.ok_or("the values weren't read")?;
+            let count = |name: &str| {
+                seiza_duckdb::sql::count(answer, seiza_duckdb::sql::column(answer, name)?)
+            };
+            let values = count(&format!("v{at}"))?;
+            let times = if column.data_type == "VARCHAR" {
+                count(&format!("t{at}"))? == values
+            } else {
+                false
+            };
+            Ok(Column::of(column, values > 0, times))
+        })
+        .collect()
+}
+
+/// A chunk copied into `table` from `file`, its columns fixed and each
+/// guarded as it's read ([`Read`]); with a `number`, each row also gets
+/// its place in the chunk under that name, as a CSV's does
+/// ([`OwnNames::number`]). DuckDB answers with a `Count` column.
+pub fn create_sql(table: &str, file: &str, columns: &[Column], number: Option<&str>) -> String {
+    let guards: Vec<String> = columns
+        .iter()
+        .enumerate()
+        .filter_map(|(index, column)| column.guard(index))
+        .collect();
+    let star = if guards.is_empty() {
+        "*".to_owned()
+    } else {
+        format!("* REPLACE ({})", guards.join(", "))
+    };
+    let fixed: Vec<String> = columns
+        .iter()
+        .map(|column| {
+            format!(
+                "{}: {}",
+                string_literal(&column.name),
+                string_literal(column.read_type())
+            )
+        })
+        .collect();
+    let number = match number {
+        Some(name) => format!("row_number() OVER () - 1 AS {name}, "),
+        None => String::new(),
+    };
+    format!(
+        "CREATE TABLE {table} AS SELECT {number}{star} FROM read_json({}, {LINES}, columns = {{{}}})",
+        string_literal(file),
+        fixed.join(", ")
+    )
+}
+
+/// What the guards' errors start with.
+const GUARD: &str = "tycho-json";
+
+/// What a guard found in a chunk, naming its column by index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Misfit {
+    /// A decimal in a column of whole numbers: widened to decimals.
+    Decimal(usize),
+    /// A value its column can't hold: widened to text.
+    Value(usize),
+    /// A value in a column that had none: typed by its chunk's sniff.
+    Pending(usize),
+}
+
+impl Misfit {
+    pub fn column(self) -> usize {
+        match self {
+            Self::Decimal(column) | Self::Value(column) | Self::Pending(column) => column,
+        }
+    }
+}
+
+/// The guard's misfit in DuckDB's error, if it's one: its first line,
+/// `Invalid Input Error: tycho-json decimal 3`. Only there: DuckDB's own
+/// errors quote the file's line after their first words.
+pub fn misfit(message: &str) -> Option<Misfit> {
+    let first = message.lines().next()?;
+    let rest = first.strip_prefix(GUARD).or_else(|| {
+        first
+            .split_once(": ")
+            .and_then(|(_, rest)| rest.strip_prefix(GUARD))
+    })?;
+    let mut words = rest.split_whitespace();
+    let kind = words.next()?;
+    let digits: String = words
+        .next()?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let column = digits.parse().ok()?;
+    match kind {
+        "decimal" => Some(Misfit::Decimal(column)),
+        "value" => Some(Misfit::Value(column)),
+        "pending" => Some(Misfit::Pending(column)),
+        _ => None,
+    }
+}
+
+/// A column widened as a chunk was read: its name, the type it holds from
+/// that chunk on, and the file's rows before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Widened {
+    pub column: String,
+    pub data_type: String,
+    pub rows: u64,
+}
+
+/// Whether DuckDB's `data_type` holds whole numbers.
+fn whole(data_type: &str) -> bool {
+    data_type.ends_with("INT") || data_type.ends_with("INTEGER")
+}
+
+/// The type a column of `current` takes for a value `found` doesn't fit:
+/// whole numbers to decimals, anything else to text (a time back to text
+/// too, its earlier rows then their UTC text). None where it fits as it is
+/// (a whole number among decimals, a date among times, anything in a
+/// column of text or `JSON`).
+pub fn widened_type(current: &str, found: &str) -> Option<&'static str> {
+    match (current, found) {
+        ("VARCHAR" | "JSON", _) => None,
+        (current, found) if current == found => None,
+        ("DOUBLE", found) if whole(found) => None,
+        ("TIMESTAMP", "DATE") => None,
+        (current, "DOUBLE") if whole(current) => Some("DOUBLE"),
+        _ => Some("VARCHAR"),
+    }
+}
+
+/// `columns[misfit]` widened for its misfit in a chunk after `rows` rows:
+/// to decimals, to text, or typed as `sniffed` (its chunk's sniff) reads
+/// it. Returns what changed; none where nothing would (the column text
+/// already, or no sniff for a pending one).
+pub fn widen(
+    columns: &mut [Column],
+    misfit: Misfit,
+    sniffed: Option<&Column>,
+    rows: u64,
+) -> Option<Widened> {
+    let column = columns.get_mut(misfit.column())?;
+    let (data_type, read) = match misfit {
+        Misfit::Decimal(_) => ("DOUBLE".to_owned(), Read::Decimal),
+        Misfit::Value(_) if column.data_type == "VARCHAR" => return None,
+        Misfit::Value(_) => ("VARCHAR".to_owned(), Read::Typed),
+        Misfit::Pending(_) => {
+            let sniffed = sniffed.filter(|sniffed| sniffed.read != Read::Pending)?;
+            (sniffed.data_type.clone(), sniffed.read)
+        }
+    };
+    column.data_type = data_type;
+    column.read = read;
+    Some(Widened {
+        column: column.name.clone(),
+        data_type: column.data_type.clone(),
+        rows,
+    })
+}
+
+/// The columns a chunk DuckDB refused names none of, found by its sniff
+/// (`chunk`, its columns [`typed`]): each column DuckDB holds to its type
+/// ([`Read::Typed`]: the others are read as JSON or text, which take any
+/// value) whose type the chunk's values don't fit ([`widened_type`]), with
+/// the type it takes. A column the chunk holds no value of (`Pending`
+/// there), or doesn't hold at all, fits.
+pub fn by_sniff(columns: &[Column], chunk: &[Column]) -> Vec<(usize, &'static str)> {
+    columns
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| column.read == Read::Typed)
+        .filter_map(|(index, column)| {
+            let found = chunk.iter().find(|found| found.name == column.name)?;
+            if found.read == Read::Pending {
+                return None;
+            }
+            Some((index, widened_type(&column.data_type, &found.data_type)?))
+        })
+        .collect()
+}
+
+/// `columns[index]` widened to `data_type` (from [`by_sniff`]) in a chunk
+/// after `rows` rows.
+pub fn widen_to(
+    columns: &mut [Column],
+    index: usize,
+    data_type: &str,
+    rows: u64,
+) -> Option<Widened> {
+    let column = columns.get_mut(index)?;
+    (column.read, column.data_type) = match data_type {
+        "DOUBLE" => (Read::Decimal, "DOUBLE".into()),
+        other => (Read::Typed, other.into()),
+    };
+    Some(Widened {
+        column: column.name.clone(),
+        data_type: column.data_type.clone(),
+        rows,
+    })
+}
+
+/// What DuckDB's refusal of a chunk is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// A line that isn't an object (a list, a number, one array): at the
+    /// first chunk, the file isn't JSON Lines.
+    NotLines,
+    /// The first line ends before its value does: a pretty-printed object
+    /// or array, at the first chunk.
+    FirstLineCut,
+    /// A line that isn't JSON, at `line` of the chunk (DuckDB writes one
+    /// more than the line).
+    NotJson { line: Option<u64> },
+    /// Bytes that aren't UTF-8.
+    NotUtf8,
+    /// A line holding a key twice.
+    Repeated(String),
+    /// A line past DuckDB's limit on one object.
+    TooLong,
+    /// A value a fixed column can't hold, its column unnamed: found by the
+    /// chunk's sniff ([`by_sniff`]).
+    Misfit,
+    /// Anything else, in DuckDB's first words.
+    Other(String),
+}
+
+/// What DuckDB's `message`, refusing a chunk's read or its sniff, is. The
+/// guard's own misfits are read first ([`misfit`]). Each of DuckDB's words
+/// is read only where DuckDB writes it: a transform error quotes the
+/// file's value after its line, and a key's duplicate its whole object
+/// (`docs/DECISIONS.md`, "Files and CSV", 2026-12-13, "…DuckDB's words are
+/// read only where it writes them").
+pub fn refused(message: &str) -> Refused {
+    let first = message.lines().next().unwrap_or(message);
+    // DuckDB's class of error (`Invalid Input Error: `), then its words.
+    let words = first.split_once(": ").map_or(first, |(_, words)| words);
+    if words.starts_with("JSON transform error") {
+        // `… in line 1: Object {…} has duplicate key "a"`: the key is the
+        // last quoted words, after the object the file wrote.
+        return match words.rsplit_once(" has duplicate key \"") {
+            Some((_, key)) if key.ends_with('"') => {
+                Refused::Repeated(key[..key.len() - 1].to_owned())
+            }
+            _ => Refused::Misfit,
+        };
+    }
+    if words.starts_with("json_read expected records") {
+        return Refused::NotLines;
+    }
+    if words.starts_with("UTF-16 encoding is not supported") {
+        return Refused::NotUtf8;
+    }
+    if words.starts_with("\"maximum_object_size\"") {
+        return Refused::TooLong;
+    }
+    if words.starts_with("Malformed JSON in file ") {
+        // `… at byte 1 in line 4: invalid literal.`: the file's name is
+        // Tycho's own, and the reason DuckDB's.
+        let (place, reason) = words.rsplit_once(": ").unwrap_or((words, ""));
+        if reason.starts_with("invalid UTF-8") {
+            return Refused::NotUtf8;
+        }
+        let line = place
+            .rsplit_once(" in line ")
+            .and_then(|(_, line)| line.parse::<u64>().ok())
+            .map(|line| line.saturating_sub(1));
+        return match line {
+            Some(1) if reason.starts_with("unexpected end of data") => Refused::FirstLineCut,
+            line => Refused::NotJson { line },
+        };
+    }
+    Refused::Other(first.trim_end_matches('.').to_owned())
+}
+
+/// The longest line DuckDB reads, said: twice its `maximum_object_size`
+/// (16 MiB), which Tycho leaves as it is.
+pub const LONGEST_LINE: &str = "32 MiB";
+
+impl Refused {
+    /// The first screen's refusal of `name`, whose first chunk DuckDB
+    /// refused so (JSONL 4 on the design canvas for a file that isn't
+    /// JSON Lines). `object_first`: whether the file's first character past
+    /// a mark and white space is `{` (DuckDB's "expected records" names no
+    /// line: a first line of `[` is the first line's, any other a later
+    /// one's).
+    pub fn refusal(&self, name: &str, object_first: bool) -> String {
+        use crate::files::JSON_LINES_ARE;
+        match self {
+            Self::FirstLineCut => format!(
+                "{name} isn't JSON Lines. Its first line isn't one whole object. {JSON_LINES_ARE}"
+            ),
+            Self::NotLines if !object_first => Self::FirstLineCut.refusal(name, object_first),
+            Self::NotLines => format!(
+                "{name} isn't JSON Lines. Some of its lines aren't objects. {JSON_LINES_ARE}"
+            ),
+            Self::NotJson { line: Some(line) } => format!(
+                "{name} isn't JSON Lines. Its line {} isn't JSON. {JSON_LINES_ARE}",
+                crate::dataset::format_count(*line)
+            ),
+            Self::NotJson { line: None } => {
+                format!("{name} isn't JSON Lines. A line isn't JSON. {JSON_LINES_ARE}")
+            }
+            Self::NotUtf8 => crate::files::json_lines_not_utf8_refusal(name, None),
+            Self::Repeated(key) => format!(
+                "{name} has a line that holds the key {} twice. Tycho reads a key once in each line.",
+                said(key)
+            ),
+            Self::TooLong => format!(
+                "{name} has a line longer than {LONGEST_LINE}, the most DuckDB reads as one object."
+            ),
+            Self::Misfit => format!("{name} couldn't be read: a value doesn't fit its column."),
+            Self::Other(words) => format!("Couldn't open {name}: {words}"),
+        }
+    }
+
+    /// Why a load stopped at a later chunk, after `rows` rows: the file's
+    /// note, and the log's.
+    pub fn stopped(&self, rows: u64) -> String {
+        let why = match self {
+            Self::NotLines => "a line after it isn't an object".to_owned(),
+            Self::FirstLineCut | Self::NotJson { .. } => "a line after it isn't JSON".to_owned(),
+            Self::NotUtf8 => {
+                return stopped_words(
+                    rows,
+                    crate::csv::NOT_UTF8,
+                    Some(crate::files::SAVE_JSON_LINES_AS_UTF8),
+                );
+            }
+            Self::Repeated(key) => format!("a line after it holds the key {} twice", said(key)),
+            Self::TooLong => format!(
+                "a line after it is longer than {LONGEST_LINE}, the most DuckDB reads as one object"
+            ),
+            Self::Misfit => "a value after it doesn't fit its column".to_owned(),
+            Self::Other(words) => words.clone(),
+        };
+        stopped_words(rows, &why, None)
+    }
+}
+
+/// The file's note for a load that stopped after `rows` rows for `why`,
+/// with `way_on` where there is one; else the rows before it are said to
+/// be shown.
+pub fn stopped_words(rows: u64, why: &str, way_on: Option<&str>) -> String {
+    let rows = crate::dataset::format_count(rows);
+    match way_on {
+        Some(way_on) => format!("Stopped reading after row {rows}: {why}. {way_on}"),
+        None => format!("Stopped reading after row {rows}: {why}. The rows before it are shown."),
+    }
+}
+
+/// Why a key a chunk's lines hold stops the read (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-20, "Three cases…"): one DuckDB can't name apart from a
+/// column or from another late key, or one that takes a name Tycho gave a
+/// column of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LateStop {
+    /// The key, and the column it differs from only by case.
+    Case {
+        key: String,
+        column: String,
+    },
+    Unnamable(Unnamable),
+    /// The key, which a name of Tycho's own takes.
+    Own(String),
+}
+
+impl LateStop {
+    /// The file's note for a load that stopped here, after `rows` rows.
+    pub fn stopped(&self, rows: u64) -> String {
+        let why = match self {
+            Self::Case { key, column } => format!(
+                "a line after it has the key {}, which differs from the column {} only by its case. Tycho can't show both",
+                said(key),
+                said(column)
+            ),
+            Self::Unnamable(unnamable) => format!("a line after it has {}", unnamable.what()),
+            Self::Own(key) => format!(
+                "a line after it has the key {}, a name Tycho gave a column of its own",
+                said(key)
+            ),
+        };
+        stopped_words(rows, &why, None)
+    }
+}
+
+/// The keys of a chunk's lines (`keys`, [`keys`]'s answer) that `columns`
+/// don't have: each a late column, in the order its first row has it, or
+/// why the read stops there. `own` names what the chunk tables give
+/// columns of their own; `rowid`, DuckDB's, is taken where they're paged
+/// by it.
+pub fn late(columns: &[Column], keys: &[Key], own: &OwnNames) -> Result<Vec<Key>, LateStop> {
+    let new: Vec<&Key> = keys
+        .iter()
+        .filter(|key| !columns.iter().any(|column| column.name == key.name))
+        .collect();
+    if let Some(unnamable) = unnamable(new.iter().map(|key| key.name.as_str())) {
+        return Err(LateStop::Unnamable(unnamable));
+    }
+    for key in &new {
+        if let Some(column) = columns
+            .iter()
+            .find(|column| same_name(&column.name, &key.name))
+        {
+            return Err(LateStop::Case {
+                key: key.name.clone(),
+                column: column.name.clone(),
+            });
+        }
+        if own.names().any(|name| same_name(name, &key.name)) {
+            return Err(LateStop::Own(key.name.clone()));
+        }
+    }
+    let mut new: Vec<Key> = new.into_iter().cloned().collect();
+    new.sort_by_key(|key| key.row);
+    Ok(new)
+}
+
+/// A column found after the first chunk, and the file's row it first
+/// appears in (from 0).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Late {
+    pub column: String,
+    pub row: u64,
+}
+
+/// How a JSON Lines file was read, for the file's facts, the log, and a
+/// read again: its columns as they are now, which arrived late, and which
+/// widened. Shown, never corrected (`docs/DECISIONS.md`, "Scope",
+/// 2026-12-20, "A JSON Lines file's reading is shown and not corrected…").
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Reading {
+    pub columns: Vec<Column>,
+    pub late: Vec<Late>,
+    pub widened: Vec<Widened>,
+}
+
+/// The facts' foot (JSONL 5 on the design canvas).
+pub const FACTS_FOOT: &str = "Each key's type is the file's own. Nothing here is corrected.";
+
+/// `names` in one line, as the facts list a CSV's.
+fn listed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    names.into_iter().collect::<Vec<_>>().join(", ")
+}
+
+/// A row of the file as a visitor counts it, from 1.
+fn row_said(row: u64) -> String {
+    crate::dataset::format_count(row + 1)
+}
+
+impl Reading {
+    /// The columns the first chunk read.
+    pub fn new(columns: Vec<Column>) -> Self {
+        Self {
+            columns,
+            ..Self::default()
+        }
+    }
+
+    /// `keys` of a chunk whose first row is the file's `start`, added as
+    /// columns read as `typed` reads them (the chunk's sniff of them, in
+    /// the order their first rows hold them).
+    pub fn add_late(&mut self, start: u64, keys: &[Key], typed: Vec<Column>) {
+        for column in typed {
+            let row = keys
+                .iter()
+                .find(|key| key.name == column.name)
+                .map_or(start, |key| start + key.row);
+            self.late.push(Late {
+                column: column.name.clone(),
+                row,
+            });
+            self.columns.push(column);
+        }
+    }
+
+    /// Where `column` first appears, if it arrived late: its profile's
+    /// line and the facts' (JSONL 7).
+    pub fn first_appears(&self, column: &str) -> Option<String> {
+        let late = self.late.iter().find(|late| late.column == column)?;
+        Some(format!(
+            "First appears at row {}; empty before.",
+            row_said(late.row)
+        ))
+    }
+
+    /// What the load's end says of the late columns, in the notice and the
+    /// log (JSONL 6): the notice's line, the log entry's words, and its
+    /// reply, naming up to three and the count. None where none arrived.
+    pub fn late_said(&self) -> Option<(String, String, String)> {
+        let count = self.late.len();
+        if count == 0 {
+            return None;
+        }
+        let mut names = listed(self.late.iter().take(3).map(|late| late.column.as_str()));
+        if count > 3 {
+            names.push_str(&format!(
+                ", and {} more",
+                crate::dataset::format_count(count as u64 - 3)
+            ));
+        }
+        let (keys, columns, were) = if count == 1 {
+            (
+                "1 key".to_owned(),
+                "1 column".to_owned(),
+                "was added as a column",
+            )
+        } else {
+            let count = crate::dataset::format_count(count as u64);
+            (
+                format!("{count} keys"),
+                format!("{count} columns"),
+                "were added as columns",
+            )
+        };
+        let notice = format!("{keys} appeared after the first lines and {were}: {names}.");
+        let head = format!("{columns} added: {names}");
+        let first = self.late.iter().map(|late| late.row).min().unwrap_or(0);
+        let at = if self.late.iter().all(|late| late.row == first) {
+            format!("at row {}", row_said(first))
+        } else {
+            format!("the first at row {}", row_said(first))
+        };
+        let (them, are) = if count == 1 {
+            ("A key that first appears", "It is the last column")
+        } else {
+            ("Keys that first appear", "They are the last columns")
+        };
+        let reply = format!("{them} after the first lines, {at}. {are}, empty in the rows before.");
+        Some((notice, head, reply))
+    }
+
+    /// The facts the menu under the file's name shows (JSONL 5), the read
+    /// having stopped after `stopped` rows where it did.
+    pub fn facts(&self, stopped: Option<u64>) -> crate::read::Facts {
+        use crate::read::{Fact, Facts};
+
+        let fact = |label: String, value: String| Fact { label, value };
+        let widened = |name: &str| self.widened.iter().any(|widened| widened.column == name);
+        let named = |test: &dyn Fn(&Column) -> bool| {
+            listed(
+                self.columns
+                    .iter()
+                    .filter(|column| test(column))
+                    .map(|column| column.name.as_str()),
+            )
+        };
+        let mut rows = vec![fact(
+            "Read as".into(),
+            "JSON Lines, one object on each line".into(),
+        )];
+        for (label, value) in [
+            (
+                "Nested, kept as JSON",
+                named(&|column| column.data_type == "JSON" && column.read == Read::Typed),
+            ),
+            (
+                "Mixed kinds, kept as JSON",
+                named(&|column| column.read == Read::Mixed),
+            ),
+            (
+                "Times, read from ISO text",
+                named(&|column| column.read == Read::Time && !widened(&column.name)),
+            ),
+        ] {
+            if !value.is_empty() {
+                rows.push(fact(label.into(), value));
+            }
+        }
+        // The late columns, those first held by one row in one fact.
+        let mut places: Vec<u64> = self.late.iter().map(|late| late.row).collect();
+        places.sort_unstable();
+        places.dedup();
+        for place in places {
+            let names: Vec<&str> = self
+                .late
+                .iter()
+                .filter(|late| late.row == place)
+                .map(|late| late.column.as_str())
+                .collect();
+            let verb = if names.len() == 1 {
+                "appears"
+            } else {
+                "appear"
+            };
+            rows.push(fact(
+                format!("First {verb} at row {}", row_said(place)),
+                listed(names),
+            ));
+        }
+        // The widened ones, by the row and the type they widened to.
+        let mut places: Vec<(u64, &str)> = self
+            .widened
+            .iter()
+            .map(|widened| (widened.rows, widened.data_type.as_str()))
+            .collect();
+        places.sort_unstable();
+        places.dedup();
+        for (rows_before, data_type) in places {
+            let names: Vec<&str> = self
+                .widened
+                .iter()
+                .filter(|widened| widened.rows == rows_before && widened.data_type == data_type)
+                .map(|widened| widened.column.as_str())
+                .collect();
+            let what = match data_type {
+                "DOUBLE" => "Decimals".to_owned(),
+                "VARCHAR" => "Text".to_owned(),
+                other => format!("Read as {}", other.to_lowercase()),
+            };
+            rows.push(fact(
+                format!("{what} from row {} on", row_said(rows_before)),
+                listed(names),
+            ));
+        }
+        if let Some(rows_read) = stopped {
+            rows.push(fact(
+                "Read".into(),
+                format!(
+                    "The first {} rows · stopped",
+                    crate::dataset::format_count(rows_read)
+                ),
+            ));
+        }
+        Facts {
+            rows,
+            foot: FACTS_FOOT.into(),
+        }
+    }
+}
+
+/// Where the last line in `bytes` ends: just past its last line end, if
+/// there is one. A JSON string can't hold a raw line break, so a record
+/// ends at every one, and a chunk's end is found from the end of the bytes
+/// before the size aimed at backward (`docs/DECISIONS.md`, "Files and
+/// CSV", 2026-12-20, "A JSON Lines file loads as a CSV does…").
+pub fn last_line_end(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map(|at| at + 1)
+}
+
+/// Where the first line in `bytes` ends, just past its line end: a line
+/// longer than the bytes before the aim is followed forward, and the chunk
+/// is as long as it.
+pub fn first_line_end(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .map(|at| at + 1)
+}
+
+/// Where the first chunk starts in a file whose first bytes are `head`:
+/// past UTF-8's byte-order mark, which DuckDB's JSON reader refuses ("byte
+/// order mark (BOM) is not supported", the sniff alone reading past it),
+/// where a CSV's reader takes it.
+pub fn first_chunk_start(head: &[u8]) -> u64 {
+    crate::csv::mark_len(head) as u64
+}
+
+/// How far back from the size aimed at the scanner reads for a line end.
+pub const BACK: u64 = 64 << 10;
+
+/// Sent after every chunk: DuckDB compacts the tables when it chooses, and
+/// on long text that was one chunk of 5 s; with it the longest is 142 ms
+/// (`docs/DECISIONS.md`, "Files and CSV", 2026-12-20).
+pub const CHECKPOINT_SQL: &str = "CHECKPOINT tycho_csv";
+
+/// How many times [`checkpoint`] sends it while a write in flight refuses
+/// it, as a view's build does (`crate::view_rows::checkpoint`).
+pub const CHECKPOINT_TRIES: usize = 3;
+
+/// Sends [`CHECKPOINT_SQL`] through `send` until it's taken, tried again
+/// while a write in flight refuses it (another view's `DROP`), at most
+/// [`CHECKPOINT_TRIES`] times. Whatever its answer, the load goes on: the
+/// next chunk's checkpoint writes what this one couldn't. Says whether it
+/// was taken.
+pub async fn checkpoint<F, A>(mut send: F) -> bool
+where
+    F: FnMut(&'static str) -> A,
+    A: Future<Output = Result<(), EngineError>>,
+{
+    for _ in 0..CHECKPOINT_TRIES {
+        match send(CHECKPOINT_SQL).await {
+            Ok(()) => return true,
+            Err(EngineError::Engine(message)) if message.contains("other write transactions") => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests;

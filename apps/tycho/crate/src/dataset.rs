@@ -194,7 +194,9 @@ fn checked(
             let size = info.size.unwrap_or(0);
             let footer = crate::remote::told(display_name, size, &facts.head, &facts.tail)
                 .map_err(Unopened::Told)?;
-            if let Some(words) = crate::limits::too_large(display_name, size, false) {
+            if let Some(words) =
+                crate::limits::too_large(display_name, size, crate::limits::Format::Parquet)
+            {
                 return Err(Unopened::TooLarge(words));
             }
             Some((size, facts.clone(), footer))
