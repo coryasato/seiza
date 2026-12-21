@@ -6,7 +6,10 @@
 //!
 //! - `SELECT 42 AS x` decodes to an int with x = 42.
 //! - A row of every type the table shows decodes to the text DuckDB means.
-//!   This is the Arrow reader's check against DuckDB's real output.
+//!   This is the Arrow reader's check against DuckDB's real output. A list
+//!   reads as its type's name, and as its text the way a page writes it
+//!   (`crate::nested::text_sql`); a `JSON` value, the JSON extension's
+//!   type, as its text.
 //! - A query that would run for minutes stops within 200 ms of `cancel`, and
 //!   the next query still succeeds.
 
@@ -25,14 +28,20 @@ const CANCEL_BUDGET_MS: f64 = 200.0;
 /// How long the long query runs before it's cancelled.
 const RUN_BEFORE_CANCEL_MS: i32 = 500;
 
-const TYPES_SQL: &str = "SELECT 42 AS x, NULL AS n, true AS b, -8::TINYINT AS i8, \
-    200::UTINYINT AS u8, 9007199254740993::BIGINT AS i64, 1.5::FLOAT AS f32, \
-    0.1::DOUBLE AS f64, 12.345::DECIMAL(10, 3) AS dec, 'héllo, \"x\"' AS s, \
-    '\\xAA'::BLOB AS bin, DATE '2024-02-29' AS d, TIME '12:34:56.000001' AS t, \
-    TIMESTAMP '2024-02-29 12:34:56.123456' AS ts, \
-    TIMESTAMPTZ '2024-02-29 12:34:56+00' AS tstz, [1, 2] AS list, NULL::INTEGER AS null_int";
+fn types_sql() -> String {
+    format!(
+        "SELECT 42 AS x, NULL AS n, true AS b, -8::TINYINT AS i8, \
+         200::UTINYINT AS u8, 9007199254740993::BIGINT AS i64, 1.5::FLOAT AS f32, \
+         0.1::DOUBLE AS f64, 12.345::DECIMAL(10, 3) AS dec, 'héllo, \"x\"' AS s, \
+         '\\xAA'::BLOB AS bin, DATE '2024-02-29' AS d, TIME '12:34:56.000001' AS t, \
+         TIMESTAMP '2024-02-29 12:34:56.123456' AS ts, \
+         TIMESTAMPTZ '2024-02-29 12:34:56+00' AS tstz, [1, 2] AS list, {} AS list_text, \
+         '{{\"a\": [1, null]}}'::JSON AS json, NULL::INTEGER AS null_int",
+        crate::nested::text_sql("[1, 2]")
+    )
+}
 
-/// What each `TYPES_SQL` column must read as, in order.
+/// What each [`types_sql`] column must read as, in order.
 const TYPES_EXPECTED: &[&str] = &[
     "42",
     "NULL",
@@ -50,6 +59,8 @@ const TYPES_EXPECTED: &[&str] = &[
     "2024-02-29 12:34:56.123456",
     "2024-02-29 12:34:56 UTC",
     "<list>",
+    "[1, 2]",
+    "{\"a\": [1, null]}",
     "NULL",
 ];
 
@@ -118,7 +129,7 @@ async fn select_42(engine: &Engine) -> Check {
 
 async fn types(engine: &Engine) -> Check {
     let started = now();
-    let (_, result) = engine.query(TYPES_SQL);
+    let (_, result) = engine.query(&types_sql());
     let result = result.await;
     let ms = now() - started;
     let (ok, detail) = match &result {

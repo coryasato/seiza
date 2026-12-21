@@ -48,13 +48,21 @@
 //    worker up; a file dropped then waits, unregistered; Retry (the SET let
 //    through) runs every step again on a new worker, locks it, and opens the
 //    file. Before the read-back, this run's engine said it was locked.
+// 4. Missing: the page served through a proxy of the script's own that
+//    answers the JSON extension's address a 404, as a server without the
+//    file does. `LOAD json`, a lockdown step, fails: the engine fails
+//    unlocked with Retry, and a file dropped then waits, unregistered;
+//    the file back, Retry sends `LOAD json` again on the same worker (its
+//    warm-up, but no Parquet load), locks it, and opens the file, the JSON
+//    functions answering. The locked run also reads the JSON extension
+//    answering under the lock.
 //
 // Against the dev server by default (`just tycho dev`); pass the preview's
 // URL for the release build.
 // Usage: node apps/tycho/perf/lockdown.ts [url] [--port n]
 
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -126,6 +134,7 @@ const BEFORE_LOCK = [
   'SELECT 42 AS x',
   'LOAD parquet',
   'SET GLOBAL parquet_metadata_cache = true',
+  'LOAD json',
   "ATTACH IF NOT EXISTS ':memory:' AS tycho_csv (COMPRESS)",
   "ATTACH IF NOT EXISTS ':memory:' AS tycho_view (COMPRESS)",
   "SET allowed_directories = ['tycho/']",
@@ -148,7 +157,7 @@ const REFUSED = [
   { what: 'COPY to a URL', sql: "COPY (SELECT 1 AS x) TO 'ORIGIN/out.csv'" },
   { what: 'ATTACH a file', sql: "ATTACH 'outside.db' AS other" },
   { what: 'ATTACH a URL', sql: "ATTACH 'ORIGIN/other.db' AS other" },
-  { what: 'LOAD an extension not loaded', sql: 'LOAD json' },
+  { what: 'LOAD an extension not loaded', sql: 'LOAD excel' },
   { what: 'LOAD from a URL', sql: "LOAD 'ORIGIN/duckdb-ext/x.duckdb_extension.wasm'" },
   { what: 'SET', sql: 'SET threads = 1' },
   { what: 'SET external access', sql: 'SET enable_external_access = true' },
@@ -674,6 +683,20 @@ async function beforeLock(page: Page): Promise<Outcome> {
   };
 }
 
+/** The JSON extension, loaded before the lock, answers under it: a JSON
+ *  function, the `JSON` type, and `read_json` over a file registered under
+ *  the directory. */
+async function jsonAnswers(page: Page): Promise<Outcome> {
+  const valid = await scalar(page, `SELECT json_valid('{"a": [1, 2]}') AND CAST('[1]' AS JSON) = CAST('[1]' AS JSON)`);
+  const registered = await register(page, 'tycho/check.jsonl', { text: '{"a": 1, "b": [1, 2]}\n{"a": 2, "b": []}\n' });
+  const read = await scalar(page, "SELECT sum(a) FROM read_json('tycho/check.jsonl', format = 'newline_delimited')");
+  return {
+    what: 'the JSON extension answers under the lock',
+    ok: valid.value === 'true' && !registered && read.value === '3',
+    detail: valid.error ?? registered ?? read.error ?? `json_valid ${valid.value}, read_json's sum ${read.value}`,
+  };
+}
+
 function csvFile(): string {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-lockdown-'));
   const file = join(dir, 'small.csv');
@@ -686,6 +709,7 @@ async function lockedRun(page: Page, csv: string): Promise<{ outcomes: Outcome[]
   const origin = new URL(page.url()).origin;
   await waitMark(page, LOCKED_MARK);
   outcomes.push(await beforeLock(page));
+  outcomes.push(await jsonAnswers(page));
 
   // The sample, through the first screen's row.
   await page.click('#first [data-action=sample]');
@@ -743,9 +767,11 @@ async function lockedRun(page: Page, csv: string): Promise<{ outcomes: Outcome[]
   for (const [what, sql] of [
     ['ATTACH an in-memory database', "ATTACH ':memory:' AS scratch"],
     ['LOAD the loaded Parquet extension', 'LOAD parquet'],
+    ['LOAD the loaded JSON extension', 'LOAD json'],
     ['ATTACH a database inside the directory', "ATTACH 'tycho/scratch.db' AS inside"],
-    // DuckDB-Wasm fetches an extension at LOAD, which the lock refuses.
-    ['INSTALL', 'INSTALL json'],
+    // DuckDB-Wasm fetches an extension at LOAD, which the lock refuses:
+    // one not loaded, as INSTALL fetches nothing here.
+    ['INSTALL an extension not loaded', 'INSTALL excel'],
   ]) {
     const result = await query(page, sql!);
     tried.push({ what: what!, ok: result.ok, detail: result.error?.split('\n')[0] ?? 'it ran' });
@@ -908,6 +934,70 @@ async function looseRun(page: Page, csv: string): Promise<Outcome[]> {
   return outcomes;
 }
 
+/** The JSON extension's file missing from the server, then back: the page
+ *  is served through `missingProxy`, a 404 at the extension's address
+ *  while `missing.now`. The load fails as a lockdown step on a worker that
+ *  stays up, and Retry runs `LOAD json` again on that same worker: a
+ *  second `LOAD` of an extension after one that failed. */
+async function missingRun(page: Page, csv: string, missing: { now: boolean; asked: number }): Promise<Outcome[]> {
+  const outcomes: Outcome[] = [];
+  await waitMark(page, 'gpui:first-frame');
+  await waitWorkbench(page, "w.engine === 'failed' || w.engine === 'ready'");
+  const failed = await workbench(page);
+  const loads = (await calls(page)).filter((call) => call.what === 'LOAD json').length;
+  outcomes.push({
+    what: 'a JSON extension missing fails the lock, the engine failed and unlocked',
+    ok: failed?.engine === 'failed' && missing.asked > 0 && loads === 1 && (await markTime(page, LOCKED_MARK)) === null,
+    detail: `engine ${failed?.engine}, asked ${missing.asked} time(s), LOAD json sent ${loads} time(s), locked mark ${(await markTime(page, LOCKED_MARK)) === null ? 'unset' : 'set'}: ${failed?.status ?? ''}`,
+  });
+  if (failed?.engine !== 'failed') return outcomes;
+  await dropFile(page, csv);
+  await waitWorkbench(page, "w.state === 'opening'");
+  const registered = (await calls(page)).filter((call) => call.kind === 'register');
+  outcomes.push({ what: 'a file dropped then waits, unregistered', ok: registered.length === 0, detail: `${registered.length} registered` });
+  missing.now = false;
+  const failedAt = (await calls(page)).length;
+  await page.click('footer [data-action=retry]');
+  await waitMark(page, LOCKED_MARK);
+  await waitWorkbench(page, "w.state === 'open' && w.ingest !== 'loading' || w.state === 'failed'");
+  const opened = await workbench(page);
+  const again = (await calls(page)).slice(failedAt).map((call) => call.what);
+  // The same worker: Retry's warm-up, then the failed step and those
+  // after it, and no Parquet load again (a new worker would need one).
+  outcomes.push({
+    what: 'Retry, the file back, loads JSON again on the same worker, locks it, and the held file opens',
+    ok: again.includes('LOAD json') && !again.includes('LOAD parquet') && opened?.state === 'open' && opened.rows === 2,
+    detail: `${opened?.state}, ${opened?.rows} rows; sent again before the lock: ${again.filter(beforeLockCall).join('; ')}`,
+  });
+  outcomes.push(await jsonAnswers(page));
+  outcomes.push(await beforeLock(page));
+  return outcomes;
+}
+
+/** The page's origin for the missing run: every request passed on to the
+ *  app's server, but the JSON extension's while `missing.now`, a 404, as a
+ *  server without the file answers (the engine's rule 7). */
+async function missingProxy(port: number): Promise<{ origin: string; missing: { now: boolean; asked: number }; close(): void }> {
+  const missing = { now: true, asked: 0 };
+  const server = createServer((request, response) => {
+    if (/\/duckdb-ext\/.*\/json\.duckdb_extension\.wasm$/.test((request.url ?? '').split('?')[0]!)) {
+      missing.asked += 1;
+      if (missing.now) {
+        response.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', 'Cross-Origin-Resource-Policy': 'same-origin' });
+        return void response.end('not found');
+      }
+    }
+    const forward = httpRequest({ host: url.hostname, port: url.port, path: request.url, method: request.method, headers: { ...request.headers, host: url.host } }, (answer) => {
+      response.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.pipe(response);
+    });
+    forward.on('error', (error) => response.writeHead(502).end(String(error)));
+    request.pipe(forward);
+  });
+  await new Promise<void>((resolve) => server.listen(port, 'localhost', resolve));
+  return { origin: `http://localhost:${port}`, missing, close: () => server.close() };
+}
+
 type Fault = 'none' | 'load' | 'loose';
 
 const ENGINES: { name: string; type: BrowserType; launch: LaunchOptions }[] = [
@@ -925,7 +1015,7 @@ const profiles: string[] = [];
  *  own closed after, so the run's page is the remote state's, whose policy
  *  lets it read from this script's own hosts (the strict page's refuses
  *  them: `worker/src/policy.ts`). */
-async function inBrowser(type: BrowserType, launch: LaunchOptions, fault: Fault, storage: boolean, remote: boolean, run: (page: Page) => Promise<void>): Promise<string[]> {
+async function inBrowser(type: BrowserType, launch: LaunchOptions, fault: Fault, storage: boolean, remote: boolean, run: (page: Page) => Promise<void>, origin?: string): Promise<string[]> {
   const viewport = { width: 1440, height: 900 };
   let close: () => Promise<void>;
   let page: Page;
@@ -949,7 +1039,12 @@ async function inBrowser(type: BrowserType, launch: LaunchOptions, fault: Fault,
     }
     page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript(wrapBridge, fault);
-    await page.goto(url.href);
+    const address = new URL(url.href);
+    if (origin) {
+      const given = new URL(origin);
+      address.host = given.host;
+    }
+    await page.goto(address.href);
     await run(page);
   } finally {
     await close();
@@ -979,7 +1074,24 @@ for (const { name, type, launch } of ENGINES) {
     const looseErrors = await inBrowser(type, launch, 'loose', false, false, async (page) => {
       (await looseRun(page, csv)).forEach((outcome) => print(name, 'loose', outcome));
     });
-    for (const error of [...lockedErrors, ...heldErrors, ...looseErrors]) print(name, 'page', { what: 'no page error', ok: false, detail: error });
+    const proxy = await missingProxy(PORT + 2);
+    let missingErrors: string[] = [];
+    try {
+      missingErrors = await inBrowser(
+        type,
+        launch,
+        'none',
+        false,
+        false,
+        async (page) => {
+          (await missingRun(page, csv, proxy.missing)).forEach((outcome) => print(name, 'missing', outcome));
+        },
+        proxy.origin,
+      );
+    } finally {
+      proxy.close();
+    }
+    for (const error of [...lockedErrors, ...heldErrors, ...looseErrors, ...missingErrors]) print(name, 'page', { what: 'no page error', ok: false, detail: error });
   } catch (error) {
     print(name, 'run', { what: 'the run finished', ok: false, detail: error instanceof Error ? error.message.split('\n')[0]! : String(error) });
   }

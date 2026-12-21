@@ -1,0 +1,10 @@
+{
+  "comment": "DuckDB extensions Tycho pins beside the engine's (engines/duckdb/web/duckdb-extensions.json), for what only Tycho reads: JSON Lines. scripts/extensions.ts downloads each build into web/public/duckdb-ext/ (gitignored), checks its SHA-256, and fails unless duckdbVersion is the engine's own: a DuckDB-Wasm bump moves both files. The source is the engine's. Loaded before the lock by Tycho's lockdown (crate/src/engine.rs, LOAD json).",
+  "duckdbVersion": "v1.4.3",
+  "extensions": {
+    "json": {
+      "wasm_eh": "b997276c8e15cc3ebdeda340d73d15dc1c4f4755ad281280451cb0a2f79302e9",
+      "wasm_mvp": "5771b6d57335eca8e2ba4fdaacb491a53b49577bd7f1b0c39e2cd7a39b4e9313"
+    }
+  }
+}

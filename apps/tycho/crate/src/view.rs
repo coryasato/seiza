@@ -486,12 +486,16 @@ pub struct TableCalls {
     /// columns aren't set again ([`TableCalls::arrange`]).
     pub hidden: Vec<bool>,
     /// Whether a pivot's cells are shaded: its pages' to answer
-    /// (`crate::table::Shaded`).
+    /// (`crate::table::Paged`).
     pub shade: bool,
     /// Its table's SQL names, by the file's column
     /// ([`Controller::sql_columns`]): what a table made from these calls
     /// asks DuckDB for a column by, never a column's label.
     pub sql: Vec<String>,
+    /// What its pages read in place of its nested columns: their text
+    /// under their SQL names (`crate::nested::replace`), none where no
+    /// column is nested.
+    pub texts: Option<String>,
     /// A grouped view's: the page draws its totals row under the table,
     /// laid out from the table's layout and scroll (its probes on).
     pub totals: bool,
@@ -501,12 +505,13 @@ impl TableCalls {
     /// Gives `table` the view: after `set_columns`, which resets the order
     /// and keeps the count as places, the order and the count again. The
     /// columns carry their hidden flags.
-    pub fn apply<D: TallTableDelegate + crate::table::Shaded>(
+    pub fn apply<D: TallTableDelegate + crate::table::Paged>(
         self,
         table: &mut TallTableState<D>,
         cx: &mut Context<TallTableState<D>>,
     ) {
         table.delegate_mut().set_shade(self.shade);
+        table.delegate_mut().set_texts(self.texts);
         table.set_columns(self.columns, cx);
         table.set_order(self.order, cx);
         table.set_pinned(self.pinned, cx);
@@ -517,7 +522,7 @@ impl TableCalls {
     /// ([`Controller::same_columns`]; `set_columns` resets the order and
     /// the table's other per-column state), then the hidden flags, the
     /// order, and the count. A flag the table has already changes nothing.
-    pub fn arrange<D: TallTableDelegate + crate::table::Shaded>(
+    pub fn arrange<D: TallTableDelegate + crate::table::Paged>(
         self,
         columns: bool,
         table: &mut TallTableState<D>,
@@ -526,6 +531,7 @@ impl TableCalls {
         if table.delegate_mut().set_shade(self.shade) {
             cx.notify();
         }
+        table.delegate_mut().set_texts(self.texts);
         if columns {
             table.set_columns(self.columns, cx);
         }
@@ -1309,6 +1315,7 @@ impl Controller {
                 .iter()
                 .map(|info| info.name.clone())
                 .collect(),
+            texts: crate::nested::replace(&self.sql_columns()),
             totals: matches!(self.of, Some(Of::Grouping(_))),
         }
     }
@@ -1787,6 +1794,21 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_columns_pages_read_its_text_under_its_sql_name() {
+        let mut nested = file();
+        nested.push(ColumnInfo::new("tags", "VARCHAR[]"));
+        let calls = Controller::of_file(source(), &nested).calls();
+        assert_eq!(
+            calls.texts.as_deref(),
+            Some("REPLACE (left(CAST(\"tags\" AS VARCHAR), 10001) AS \"tags\")")
+        );
+        // Text to the table, whatever its items' type.
+        assert_eq!(calls.columns[4].kind(), seiza_tall_table::ColumnKind::Text);
+        // A file with none reads its pages as they are.
+        assert_eq!(Controller::of_file(source(), &file()).calls().texts, None);
+    }
+
+    #[test]
     fn a_view_compiles_to_the_tables_calls() {
         let calls = Controller::new(&arranged(), &file()).unwrap().calls();
         // The file's order, which the pages read by.
@@ -2039,7 +2061,7 @@ mod tests {
 
     struct Memory;
 
-    impl crate::table::Shaded for Memory {}
+    impl crate::table::Paged for Memory {}
 
     struct Rows;
 
@@ -2472,7 +2494,7 @@ mod tests {
 
     struct DatePage(&'static [&'static str]);
 
-    impl crate::table::Shaded for Dates {}
+    impl crate::table::Paged for Dates {}
 
     impl TallTablePage for DatePage {
         fn value(&self, row: usize, _: usize) -> Option<CellValue<'_>> {

@@ -18,7 +18,7 @@ The Vite host the wasm boots in, and the page's frame around the table. Claude C
 ## Files
 
 ```
-web/              # Vite host: index.html (its head names /llms.txt, never fetched), vite.config.ts; public/llms.txt and public/llms-actions.json are the crate's (`crate/src/instructions.rs`, written by its test, committed), public/duckdb-ext/ is downloaded (gitignored)
+web/              # Vite host: index.html (its head names /llms.txt, never fetched), vite.config.ts, duckdb-extensions.json (the extensions Tycho pins beside the engine's: JSON, by both builds' SHA-256 at the engine's DuckDB version) and scripts/extensions.ts (its fetch); public/llms.txt and public/llms-actions.json are the crate's (`crate/src/instructions.rs`, written by its test, committed), public/duckdb-ext/ is downloaded (gitignored)
   src/main.ts     # the entry: frame bound, bridge, wasm boot, React after the first frame
   src/first.ts    # the entry's first import: WebRTC's constructors deleted
   src/trust.ts    # the entry's second import: the Connections section's counts (refusals, the timeline, the worker's, the storage), handed to the app
@@ -33,5 +33,5 @@ web/              # Vite host: index.html (its head names /llms.txt, never fetch
 ## Commands
 
 ```
-just tycho extensions   # download the DuckDB extensions the engine pins (engines/duckdb/web/duckdb-extensions.json) into web/public/duckdb-ext/; dev and build run it
+just tycho extensions   # download the DuckDB extensions the engine pins (engines/duckdb/web/duckdb-extensions.json), then Tycho's own (JSON: duckdb-extensions.json here, fetched by scripts/extensions.ts, failing at a DuckDB version that isn't the engine's), into web/public/duckdb-ext/; dev and build run it
 ```

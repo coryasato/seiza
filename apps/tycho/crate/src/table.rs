@@ -91,18 +91,28 @@ pub struct Paint {
     pub cell: f64,
 }
 
-/// A table's delegate that can be told whether a pivot's cells are shaded
-/// (the view's switch): its pages answer no fill while they aren't.
-pub trait Shaded {
+/// A table's delegate that can be told how its pages read: whether a
+/// pivot's cells are shaded (the view's switch), its pages answering no
+/// fill while they aren't; and what its pages read in place of its nested
+/// columns (`crate::nested::replace`).
+pub trait Paged {
     /// Whether it changed.
     fn set_shade(&mut self, _on: bool) -> bool {
         false
     }
+
+    /// Its pages from now on read their columns through `texts`
+    /// (`ViewRows::set_texts`).
+    fn set_texts(&mut self, _texts: Option<String>) {}
 }
 
-impl<R: Runner> Shaded for Rows<R> {
+impl<R: Runner> Paged for Rows<R> {
     fn set_shade(&mut self, on: bool) -> bool {
         self.shade.replace(on) != on
+    }
+
+    fn set_texts(&mut self, texts: Option<String>) {
+        self.query.set_texts(texts);
     }
 }
 
@@ -166,7 +176,7 @@ pub const UNMADE: &str = "this view's rows couldn't be made";
 impl Stored {
     fn page_sql(&self, rows: Range<u64>) -> String {
         if self.table.is_empty() {
-            return "SELECT NULL LIMIT 0".into();
+            return crate::view_rows::NO_ROWS.into();
         }
         format!(
             "SELECT * FROM {} WHERE rowid >= {} AND rowid < {} ORDER BY rowid",
@@ -1358,6 +1368,7 @@ pub fn new(
         pinned,
         shade,
         sql,
+        texts,
         totals,
         ..
     } = view;
@@ -1374,7 +1385,8 @@ pub fn new(
         ledger,
         view_id,
     );
-    Shaded::set_shade(&mut delegate, shade);
+    Paged::set_shade(&mut delegate, shade);
+    Paged::set_texts(&mut delegate, texts);
     let filtered = delegate.view().filtered();
     let mut table = RowTable::new(delegate, columns, rows, paging_for(remote, filtered), cx)
         .with_activity(seiza_tall_table::ActivityOptions::new(

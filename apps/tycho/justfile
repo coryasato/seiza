@@ -52,10 +52,12 @@ paused value:
     cd {{app_dir}}/worker && printf {{value}} | {{root}}/node_modules/.bin/wrangler secret put DATA_PAUSED
 
 # Download the DuckDB extensions the engine pins
-# (engines/duckdb/web/duckdb-extensions.json) into web/public/duckdb-ext/,
-# checking each SHA-256. A no-op once they're there.
+# (engines/duckdb/web/duckdb-extensions.json), then Tycho's own (JSON:
+# web/duckdb-extensions.json), into web/public/duckdb-ext/, checking each
+# SHA-256. A no-op once they're there.
 extensions:
     node {{root}}/engines/duckdb/web/scripts/extensions.ts {{web}}/public
+    node {{web}}/scripts/extensions.ts
 
 # The sample, data/gcat.parquet (gitignored): GCAT fetched into data/raw/gcat/
 # (reused on a rerun; --refresh fetches again), decoded, checked, and

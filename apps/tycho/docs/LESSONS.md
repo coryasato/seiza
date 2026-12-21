@@ -2141,3 +2141,13 @@ Results: no results note (Tycho records no measurements); the evidence is A1's a
 - **The 1 GB CSV twin failed its first run on a column the stand-in didn't widen,** and the generator's CSV read failed twice on an apostrophe in an asteroid's name before the dialect was given: a stand-in for a load meets what the load was built to survive.
 
 Results: no results note; the evidence is A3 to A6's lines in `PLAN.md`, the notes in [`docs/research/tycho-jsonl.md`](../../../docs/research/tycho-jsonl.md) ("The file's limits" on), and the decisions in `docs/DECISIONS.md` (2026-12-20).
+
+## M38, part B: the engine, JSON read, and a nested value's text (2026-12-20)
+
+- **A Retry after a failed lockdown step runs the warm-up again, on the same worker.** The lockdown check's new run first read a second `SELECT 42` as a new worker and failed itself in all three browsers; what tells the same worker is that no second `LOAD parquet` is sent (`retry` always warms up, and skips the Parquet load where its worker is still up). Read that way, a second `LOAD json` after one that failed answers, and the engine locks.
+- **The cast wraps the engine's page SQL and leaves it as it is.** DuckDB keeps a subquery's `ORDER BY` through a `SELECT * REPLACE (…)` over it, so a Parquet page is the engine's SQL inside Tycho's, and `components/tall-table/fixtures/sql.json` didn't move. A source with nothing to read yet answers a page with no columns (`SELECT NULL LIMIT 0`), which a `REPLACE` can't name: that one is read as written.
+- **The byte check named a change no one would have guessed was there.** The adapter's new arm for lists runs on every column the GPUI contender lays out and never matches one, and its wasm grew 16 bytes at each level; the TanStack contender was unchanged. Without the check, "nothing it uses changed" would have been the line.
+- **A list of 768 floats is under the cut.** DuckDB's text of a `FLOAT[768]` is about 8,750 characters, so `embeddings.parquet` showed whole; only a file written for it (2,000 doubles a row, 24,670 characters) showed the cut at 10,001 in the page.
+- **A `JSON` value crosses the bridge as text.** The self-test's `JSON` column reads through the engine's Arrow reader as its text, as written, in three browsers: nothing in the reader had to learn the extension's type.
+
+Results: no results note (Tycho records no measurements); the evidence is B1 to B3's lines in `PLAN.md`, and the byte check's line in the observatory's drift note (`apps/observatory/perf/results/2026-12-17-engine-watch.md`, 2026-12-20).

@@ -713,6 +713,9 @@ pub struct ViewRows<Q, R: Runner> {
     settings: ViewSettings,
     /// The table's columns by index: what a sort and a find name.
     columns: Vec<String>,
+    /// What a page reads in place of some columns: a `REPLACE` of the
+    /// host's, written into every page's `SELECT *` ([`ViewRows::set_texts`]).
+    texts: Option<String>,
     filter: Option<Filtered>,
     order: Option<Ordered<R>>,
     /// The copies it shares with the host's other views.
@@ -770,6 +773,7 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
             runner,
             settings,
             columns,
+            texts: None,
             filter: None,
             order: None,
             copies: Copies::default(),
@@ -807,6 +811,24 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
     /// column by its index here.
     pub fn set_columns(&mut self, columns: Vec<String>) {
         self.columns = columns;
+    }
+
+    /// Every page from now on reads its columns through `texts`, a
+    /// `REPLACE (<expression> AS <column>, …)` over a `SELECT *` (Tycho's
+    /// nested values as their text, `crate::nested::replace`): the
+    /// source's page, a sort's copy's, and a filter's slice of the source,
+    /// and a row read outside the table ([`ViewRows::read`]). None reads
+    /// the columns as they are, and the source's page as it writes it. A
+    /// range of rows read as one relation ([`ViewRows::range_rows`],
+    /// [`ViewRows::whole_sql`]) and every build read the columns as they
+    /// are. Pages already read are kept.
+    pub fn set_texts(&mut self, texts: Option<String>) {
+        self.texts = texts;
+    }
+
+    /// What a page reads in place of some columns ([`ViewRows::set_texts`]).
+    pub fn texts(&self) -> Option<&str> {
+        self.texts.as_deref()
     }
 
     /// For a source that changes (a CSV growing, a file registered again):
@@ -1058,9 +1080,13 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
             request,
         };
         // Written now: the source may change before the read is sent.
+        let texts = self
+            .texts
+            .as_deref()
+            .map_or(String::new(), |texts| format!(" {texts}"));
         let sql = match &kind {
-            Kind::Source => Some(self.query.page_sql(rows.clone())),
-            Kind::Copy(table) => Some(copy_page_sql(table, rows.clone())),
+            Kind::Source => Some(with_texts(self.query.page_sql(rows.clone()), &texts)),
+            Kind::Copy(table) => Some(copy_page_sql(table, rows.clone(), &texts)),
             Kind::Index(_) => None,
         };
         let numbered = numbered_for(&self.query);
@@ -1077,7 +1103,9 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
                 None => {
                     let rows =
                         rows_relation(&reader, &kind, &*numbered, listed.as_ref(), rows).await?;
-                    let sql = format!("SELECT * EXCLUDE ({AT}, {ROW}) FROM ({rows}) ORDER BY {AT}");
+                    let sql = format!(
+                        "SELECT * EXCLUDE ({AT}, {ROW}){texts} FROM ({rows}) ORDER BY {AT}"
+                    );
                     reader.send(&sql).await
                 }
             }
@@ -1409,12 +1437,30 @@ fn slice_rows(rows: &QueryResult) -> Vec<u64> {
         .collect()
 }
 
-/// A sorted copy's page.
-fn copy_page_sql(table: &str, rows: Range<u64>) -> String {
+/// A sorted copy's page, its columns read through `texts` (empty, or a
+/// `REPLACE` after a space: [`ViewRows::set_texts`]).
+fn copy_page_sql(table: &str, rows: Range<u64>, texts: &str) -> String {
     format!(
-        "SELECT * EXCLUDE ({ROW}) FROM {table} WHERE rowid >= {} AND rowid < {} ORDER BY rowid",
+        "SELECT * EXCLUDE ({ROW}){texts} FROM {table} WHERE rowid >= {} AND rowid < {} ORDER BY rowid",
         rows.start, rows.end
     )
+}
+
+/// A source with no rows to read yet answers this as its page: no column
+/// to read through a `REPLACE` (a table not stored yet, a CSV with no
+/// chunk in).
+pub const NO_ROWS: &str = "SELECT NULL LIMIT 0";
+
+/// The source's `page` read through `texts` (empty, or a `REPLACE` after
+/// a space: [`ViewRows::set_texts`]): the page as written where there is
+/// none, or where it reads no rows ([`NO_ROWS`]). DuckDB keeps the page's
+/// order through the projection over it.
+fn with_texts(page: String, texts: &str) -> String {
+    if texts.is_empty() || page == NO_ROWS {
+        page
+    } else {
+        format!("SELECT *{texts} FROM ({page})")
+    }
 }
 
 /// An index's slice of `rows`: their first and last row numbers.
@@ -3074,6 +3120,83 @@ mod tests {
         view.set_filter(None);
         assert_eq!(fake.sent().last().unwrap(), "DROP TABLE IF EXISTS view.v0");
         assert_eq!(*fake.cancelled.borrow(), [bounds]);
+    }
+
+    /// A nested column's text, as a host writes it (`crate::nested`).
+    const TEXTS: &str = "REPLACE (left(CAST(\"tags\" AS VARCHAR), 10001) AS \"tags\")";
+
+    #[gpui_kit::test]
+    fn every_page_reads_its_columns_through_the_hosts_texts(cx: &mut TestAppContext) {
+        use seiza_tall_table::{Sort, SortDirection};
+
+        let fake = Fake::default();
+        let mut view = view(&fake);
+        view.set_texts(Some(TEXTS.into()));
+        assert_eq!(view.texts(), Some(TEXTS));
+        // The source's page, under a projection that keeps its order.
+        fake.answer("SELECT *", Ok(ints("name", vec![Some(1)])));
+        block_on(cx.update(|cx| view.load_page(0..10, cx).1)).unwrap();
+        assert_eq!(
+            fake.sent().last().unwrap(),
+            &format!("SELECT * {TEXTS} FROM (PAGE 0..10)")
+        );
+        // A row read outside the table, the same.
+        block_on(view.read(3..4)).unwrap();
+        assert_eq!(
+            fake.sent().last().unwrap(),
+            &format!("SELECT * {TEXTS} FROM (PAGE 3..4)")
+        );
+        // A filter's slice of the source.
+        let filtered = filtered(&fake, &view, 40);
+        view.set_filter(Some(filtered));
+        fake.answer(
+            "SELECT min(",
+            Ok(result(vec![
+                ("lo", Arc::new(Int64Array::from(vec![Some(17)])) as ArrayRef),
+                ("hi", Arc::new(Int64Array::from(vec![Some(93)])) as ArrayRef),
+            ])),
+        );
+        block_on(cx.update(|cx| view.load_page(10..20, cx).1)).unwrap();
+        assert_eq!(
+            fake.sent().last().unwrap(),
+            &format!(
+                "SELECT * EXCLUDE (__seiza_at, {ROW}) {TEXTS} FROM (SELECT i.__seiza_at, s.* FROM (SELECT {ROW}, rowid AS __seiza_at \
+                 FROM view.v0 WHERE rowid >= 10 AND rowid < 20) i JOIN (NUMBERED 17..94) s ON s.{ROW} = i.{ROW}) ORDER BY __seiza_at"
+            )
+        );
+        // A sort's copy: built of the values themselves, its pages their text.
+        fake.answer("SELECT sum(memory_usage_bytes)", memory(10));
+        fake.answer("CREATE TABLE", count(40));
+        cx.update(|cx| view.sort(&[Sort::new(1, SortDirection::Descending)], cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(fake.sent().iter().any(|sql| {
+            sql.starts_with("CREATE TABLE view.v1 AS SELECT * FROM (") && !sql.contains("REPLACE")
+        }));
+        block_on(cx.update(|cx| view.load_page(0..10, cx).1)).unwrap();
+        assert_eq!(
+            fake.sent().last().unwrap(),
+            &format!(
+                "SELECT * EXCLUDE ({ROW}) {TEXTS} FROM view.v1 WHERE rowid >= 0 AND rowid < 10 ORDER BY rowid"
+            )
+        );
+        // What a range of rows is read as for a whole query: the values.
+        assert_eq!(view.whole_sql().as_deref(), Ok("SELECT * FROM view.v1"));
+        // None: the pages as the source writes them.
+        view.set_order(None);
+        view.set_filter(None);
+        view.set_texts(None);
+        block_on(cx.update(|cx| view.load_page(0..10, cx).1)).unwrap();
+        assert_eq!(fake.sent().last().unwrap(), "PAGE 0..10");
+    }
+
+    #[test]
+    fn a_source_with_no_rows_to_read_reads_no_texts() {
+        assert_eq!(
+            super::with_texts(super::NO_ROWS.into(), " REPLACE (x AS y)"),
+            super::NO_ROWS
+        );
+        assert_eq!(super::with_texts("PAGE 0..10".into(), ""), "PAGE 0..10");
     }
 
     #[gpui_kit::test]

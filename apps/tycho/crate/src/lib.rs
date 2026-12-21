@@ -19,6 +19,7 @@ pub mod instructions;
 pub mod jump;
 pub mod limits;
 pub mod log;
+pub mod nested;
 pub mod opens;
 pub mod panel;
 pub mod peak;

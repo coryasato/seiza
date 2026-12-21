@@ -626,7 +626,7 @@ impl Chunks {
         match parts.as_slice() {
             [] => match self.tables.first() {
                 Some((table, ..)) => format!("SELECT {projection} FROM {table} LIMIT 0"),
-                None => "SELECT NULL LIMIT 0".into(),
+                None => crate::view_rows::NO_ROWS.into(),
             },
             [(table, range)] => format!(
                 "SELECT {projection} FROM {table} WHERE {row} >= {} AND {row} < {} ORDER BY {row}",

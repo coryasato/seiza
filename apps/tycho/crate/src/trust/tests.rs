@@ -33,6 +33,11 @@ fn visit() -> Counts {
                 2.4,
                 true,
             ),
+            fetched(
+                "/duckdb-ext/v1.4.3/wasm_eh/json.duckdb_extension.wasm",
+                0.8,
+                true,
+            ),
             fetched(SAMPLE, 1.7, false),
         ],
         blocked: Vec::new(),
@@ -77,7 +82,7 @@ fn the_strict_page_says_the_rule_then_what_was_counted() {
          (Content-Security-Policy)."
     );
     assert_eq!(view.fetched.label, "Fetched from tycho.seiza.io");
-    assert_eq!(view.fetched.value, "14 files · 51 MiB");
+    assert_eq!(view.fetched.value, "15 files · 51 MiB");
     let kinds: Vec<(&str, &str, &str)> = view
         .kinds
         .iter()
@@ -92,9 +97,9 @@ fn the_strict_page_says_the_rule_then_what_was_counted() {
                 "12 MiB"
             ),
             (
-                "DuckDB: its worker, its wasm, the Parquet extension",
-                "3 files",
-                "36 MiB"
+                "DuckDB: its worker, its wasm, the Parquet and JSON extensions",
+                "4 files",
+                "37 MiB"
             ),
             ("Type faces", "4 files", "under 1 MiB"),
             ("The sample, gcat.parquet", "1 file", "2 MiB"),
@@ -135,7 +140,7 @@ fn a_file_from_the_device_is_read_apart_from_what_was_fetched() {
         },
         None,
     );
-    assert_eq!(view.fetched.value, "13 files · 49 MiB");
+    assert_eq!(view.fetched.value, "14 files · 50 MiB");
     assert_eq!(view.kinds.len(), 3, "no sample's kind without the sample");
     let device = view.device.expect("a device's line");
     assert_eq!(

@@ -187,7 +187,7 @@ pub const KEPT_BUSY: &str = "An export is writing or saving it. Once it's done i
 /// The kinds of file fetched from the page's origin, in the section's
 /// order (Trust 3).
 const TYCHO: &str = "Tycho: the page, its wasm, scripts, and stylesheet";
-const DUCKDB: &str = "DuckDB: its worker, its wasm, the Parquet extension";
+const DUCKDB: &str = "DuckDB: its worker, its wasm, the Parquet and JSON extensions";
 const FACES: &str = "Type faces";
 
 /// What the section's live region says once: a site's first refusal, or

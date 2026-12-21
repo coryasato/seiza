@@ -122,8 +122,8 @@ pub fn rows_read(read: u64, of: u64) -> String {
     format!("{} of {} rows", format_count(read), format_count(of))
 }
 
-/// What every restart's ask ends with: a restart asks the server for the
-/// Parquet extension again (`no-cache`), so with no network the lock fails
+/// What every restart's ask ends with: a restart asks the server for
+/// DuckDB's two extensions again (`no-cache`), so with no network the lock fails
 /// and the open file closes (`docs/DECISIONS.md`, "Scope", 2026-12-16,
 /// "Offline…").
 pub const RESTART_NEEDS_NETWORK: &str =

@@ -5,8 +5,11 @@
 // and the same asteroid files.
 //
 // Three shapes, each at 100 MB and at 1 GB of JSON Lines (and at 4 GB only
-// when an argument names it: `text-4g` is the file a load stops in at the
-// memory budget, and a bare `4g` writes all three shapes, 12 GB):
+// when an argument names that size: `text-4g` is the file a load stops in
+// at the memory budget, and a bare `4g` writes all three shapes, 12 GB; a
+// shape's name alone writes its two smaller files). A file whose source
+// runs out first (the flat shape's asteroid rows) is shorter than its size,
+// and its entry records the rows written:
 // - `flat`: the asteroid rows (`fixtures/asteroids.csv` for the small one,
 //   `drop/asteroids-x6.csv` for the large), eighteen flat keys, a missing
 //   value written as `null`; and the same rows as a CSV beside each
@@ -78,16 +81,21 @@ const one = async (text: string) => (await (await db.run(text)).getRows())[0]![0
 for (const [shape, { select, source, needs }] of Object.entries(SHAPES)) {
   for (const [size, target] of Object.entries(SIZES) as [keyof typeof SIZES, number][]) {
     const name = `drop/${shape}-${size}.jsonl`;
-    // A 4 GB file is written only when named: the file a load stops in at the memory budget.
-    if (!wanted(name) || (size === '4g' && !only.some((part) => name.includes(part)))) continue;
+    // A 4 GB file is written only when an argument names its size (`4g`,
+    // `text-4g`): the file a load stops in at the memory budget. A shape's
+    // name alone (`flat`) writes its 100 MB and 1 GB files.
+    if (!wanted(name) || (size === '4g' && !only.some((part) => part.includes('4g') && name.includes(part)))) continue;
     const from = needs?.(size);
     if (from && !existsSync(from)) throw new Error(`${from} isn't there: run \`just tycho drop-files\` first`);
     const started = Date.now();
     // A row's bytes, from a trial of the first rows.
     const trial = Number(await one(`SELECT sum(strlen(CAST(to_json(t) AS VARCHAR)) + 1) FROM (${select(size, TRIAL_ROWS)}) t`));
-    const rows = Math.floor(target / (trial / TRIAL_ROWS));
+    const asked = Math.floor(target / (trial / TRIAL_ROWS));
     const path = join(dataDir, name);
-    await db.run(`COPY (${select(size, rows)}) TO '${sql(path)}' (FORMAT json)`);
+    // The rows the COPY wrote: a source with fewer rows than asked for (the
+    // asteroid CSV under a large target) writes them all and stops short.
+    const rows = Number(await one(`COPY (${select(size, asked)}) TO '${sql(path)}' (FORMAT json)`));
+    if (rows < asked) console.log(`${name}: its source ran out at ${rows.toLocaleString('en-US')} of the ${asked.toLocaleString('en-US')} rows its size asked for`);
     const wrote = async (name: string, writer: string) => {
       const path = join(dataDir, name);
       const bytes = statSync(path).size;
@@ -97,7 +105,7 @@ for (const [shape, { select, source, needs }] of Object.entries(SHAPES)) {
     await wrote(name, 'JSON Lines');
     if (shape === 'flat') {
       const twin = name.replace('.jsonl', '.csv');
-      await db.run(`COPY (${select(size, rows)}) TO '${sql(join(dataDir, twin))}' (FORMAT csv, HEADER)`);
+      await db.run(`COPY (${select(size, asked)}) TO '${sql(join(dataDir, twin))}' (FORMAT csv, HEADER)`);
       await wrote(twin, 'CSV');
     }
   }

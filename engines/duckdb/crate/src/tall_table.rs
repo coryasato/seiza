@@ -42,7 +42,9 @@ impl ColumnInfo {
     /// The column as the table lays it out, by its DuckDB type: integers fit
     /// their type's widest value (`-128`, `-32768`, `-2147483648`, …), and a
     /// 128-bit integer's 40 digits would be a wall, so it gets BIGINT's 20
-    /// and the rest is cut in the middle.
+    /// and the rest is cut in the middle. A list or an array of any type
+    /// (`DECIMAL(18,3)[]`, `TIMESTAMP[3]`) is text, whatever its items'
+    /// type starts with.
     pub fn tall_table_column(&self) -> TallTableColumn {
         let data_type = self.data_type.as_str();
         let integer = |max_chars| ColumnKind::Integer { max_chars };
@@ -57,6 +59,7 @@ impl ColumnInfo {
             "UINTEGER" => integer(10),
             "BIGINT" | "UBIGINT" | "HUGEINT" | "UHUGEINT" => integer(20),
             "FLOAT" | "DOUBLE" => ColumnKind::Float,
+            _ if data_type.ends_with(']') => ColumnKind::Text,
             _ if data_type.starts_with("DECIMAL") => ColumnKind::Decimal,
             _ if data_type.starts_with("TIMESTAMP") => ColumnKind::Timestamp,
             _ => ColumnKind::Text,
@@ -575,6 +578,13 @@ mod tests {
         assert_eq!(kind("DECIMAL(18,3)"), ColumnKind::Decimal);
         assert_eq!(kind("TIMESTAMP WITH TIME ZONE"), ColumnKind::Timestamp);
         assert_eq!(kind("VARCHAR"), ColumnKind::Text);
+        // A list or an array is text, whatever its items' type.
+        assert_eq!(kind("DECIMAL(18,3)[]"), ColumnKind::Text);
+        assert_eq!(kind("DECIMAL(4,1)[3]"), ColumnKind::Text);
+        assert_eq!(kind("TIMESTAMP[]"), ColumnKind::Text);
+        assert_eq!(kind("TIMESTAMP WITH TIME ZONE[]"), ColumnKind::Text);
+        assert_eq!(kind("TIMESTAMP_NS[][]"), ColumnKind::Text);
+        assert_eq!(kind("STRUCT(a DECIMAL(18,3))"), ColumnKind::Text);
     }
 
     #[test]

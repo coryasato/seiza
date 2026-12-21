@@ -1,13 +1,13 @@
-// The JSON extension for the benches that need it before Tycho ships it
-// (`jsonl-read.ts`, `nested-text.ts`): the extension is no part of the build
-// and the lock refuses `LOAD`, so a bench serves the page through a proxy of
-// its own, which answers the extension's address under the build's
+// The JSON extension for the benches written before Tycho shipped it
+// (`jsonl-read.ts`, `nested-text.ts`, `jsonl-limits.ts`), kept so they read
+// the same on a build from before it: a bench serves the page through a
+// proxy of its own, which answers the extension's address under the build's
 // `duckdb-ext/` from `perf/results/raw/duckdb-ext/` (fetched from
-// extensions.duckdb.org on the first run, checked against the SHA-256
-// written here: the benches' own pin, at the engine's DuckDB version), and
-// an init script wraps `?bench`'s bridge to send `LOAD json` ahead of the
-// lockdown's first statement, where a `Lockdown::before` step would run. The
-// app and its build are untouched.
+// extensions.duckdb.org on the first run, checked against Tycho's pin,
+// `web/duckdb-extensions.json`), and an init script wraps `?bench`'s bridge
+// to send `LOAD json` ahead of the lockdown's first statement, where Tycho's
+// own lockdown step now runs it too (a second `LOAD` of a loaded extension
+// answers at once). The app and its build are untouched.
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -18,12 +18,11 @@ const RAW = join(import.meta.dirname, 'results/raw');
 /** The JSON extension at the engine's DuckDB version: the bench's own pin
  *  (the engine pins Parquet alone, `engines/duckdb/web/duckdb-extensions.json`). */
 export const PINS = JSON.parse(readFileSync(join(import.meta.dirname, '../../../engines/duckdb/web/duckdb-extensions.json'), 'utf8')) as { source: string; duckdbVersion: string };
-export const JSON_EXTENSION: Record<string, Record<string, string>> = {
-  'v1.4.3': {
-    wasm_eh: 'b997276c8e15cc3ebdeda340d73d15dc1c4f4755ad281280451cb0a2f79302e9',
-    wasm_mvp: '5771b6d57335eca8e2ba4fdaacb491a53b49577bd7f1b0c39e2cd7a39b4e9313',
-  },
-};
+/** Tycho's own pin of it (`web/duckdb-extensions.json`), which the build
+ *  now fetches and loads too: the benches keep their proxy so a page whose
+ *  build predates it still gets the extension. */
+const TYCHO_PINS = JSON.parse(readFileSync(join(import.meta.dirname, '../web/duckdb-extensions.json'), 'utf8')) as { duckdbVersion: string; extensions: { json: Record<string, string> } };
+export const JSON_EXTENSION: Record<string, Record<string, string>> = { [TYCHO_PINS.duckdbVersion]: TYCHO_PINS.extensions.json };
 export const EXT_DIR = join(RAW, 'duckdb-ext');
 export async function ensureExtension(): Promise<void> {
   const pinned = JSON_EXTENSION[PINS.duckdbVersion];

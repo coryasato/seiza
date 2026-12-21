@@ -8,11 +8,20 @@ use seiza_duckdb::Lockdown;
 /// every file Tycho registers is named inside it ([`path`]).
 const DIRECTORY: &str = "tycho";
 
+/// The JSON extension, Tycho's own (`web/duckdb-extensions.json`, fetched
+/// by `web/scripts/extensions.ts`): DuckDB's reader of a JSON Lines file
+/// and its `JSON` type. A lockdown step, so the engine isn't ready without
+/// it: a load that fails is a failed lock, run again at Retry
+/// (`docs/DECISIONS.md`, "The engine's plugins", 2026-12-20).
+pub const JSON_LOAD_SQL: &str = "LOAD json";
+
 /// Tycho's lockdown (`docs/DECISIONS.md`, "Engine and bridge"): what it
-/// can't send once the engine is locked goes first: the CSV tables'
-/// database, and the view's (its filters' indexes, its sort's copy).
+/// can't send once the engine is locked goes first: the JSON extension's
+/// load, the CSV tables' database, and the view's (its filters' indexes,
+/// its sort's copy).
 pub fn lockdown() -> Lockdown {
     Lockdown::new(DIRECTORY)
+        .before(JSON_LOAD_SQL)
         .before(crate::csv::ATTACH_SQL)
         .before(crate::table::VIEW_ATTACH_SQL)
 }

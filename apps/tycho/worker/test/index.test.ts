@@ -137,7 +137,7 @@ test('a write to the build is refused', async () => {
 });
 
 test('a path no asset matched is a 404, never index.html', async () => {
-  for (const path of ['/duckdb-ext/v1.4.3/wasm_eh/json.duckdb_extension.wasm', '/nope', '/assets/missing-1.wasm']) {
+  for (const path of ['/duckdb-ext/v1.4.3/wasm_eh/excel.duckdb_extension.wasm', '/nope', '/assets/missing-1.wasm']) {
     const { response } = await fetchPath(path);
     assert.equal(response.status, 404, path);
     assert.equal(response.headers.get('Content-Type'), 'text/plain; charset=utf-8', path);

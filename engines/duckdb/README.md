@@ -26,6 +26,8 @@ export default defineConfig({ plugins: [duckdb()] /* + COOP/COEP headers */ });
 node engines/duckdb/web/scripts/extensions.ts <host>/web/public
 ```
 
+The engine pins only what every host reads (Parquet). An extension only one host needs is that host's: a pin and a fetch of its own into the same directory, loaded by a `Lockdown::before` step (`LOAD <name>`) so the lock waits for it, a failed load failing the lock with Retry (Tycho's JSON: `apps/tycho/web/duckdb-extensions.json`).
+
 The Rust side installs the engine, starts it after first paint, and queries it:
 
 ```rust
@@ -53,7 +55,7 @@ let (id, result) = engine.query("SELECT count(*) FROM 'a.parquet'");
 - `Engine::host_call(send)`: a host's own call that reaches DuckDB's worker, where `send` returns the promise of a function in the host's JS (a plugin's: one that posts to the worker its plugin was attached to, then calls the bridge). It is refused while the engine is down, `send` never called, and watched for a stop as every bridge call is: a rejection named `EngineStopped` is reported as one stop (and the bridge asked to stop, so a stop only the host's own wait heard is forgotten there too), an `AbortError` is `EngineError::Cancelled`, and any other rejection comes back whole as `HostCallError::Rejected(JsValue)`, for the host to read. The bridge's own `registerFile` takes a third source from JS, `{ handle }`: a handle DuckDB-Wasm registers as it is, for a query to write (`COPY … TO '<name>' (…, USE_TMP_FILE false)`); a `FileSystemFileHandle` is posted to the worker, which Safari refuses, so a host that must write there passes a token its plugin's fragment swaps for a handle opened in the worker. `Engine::drop_file(name)` un-registers a name: the worker closes its handle, and a file DuckDB wrote to its own file system under it is freed; a name it doesn't hold is no error. `Engine::read_file(name)` hands out, whole, a file a `COPY` wrote to a name nothing was registered as: the page's own `Uint8Array`, never copied into the app's wasm memory. A host drops every name it wrote to, however the write ended (Limits, below).
 - `Engine::load_parquet()`: loads the Parquet extension, or joins the load running. Every Parquet query waits for it.
 - `EngineError::is_read_failure()`: whether registering the file again under a new name could fix the error.
-- `arrow::decode(bytes)`: the Arrow IPC reader, for null, bool, ints, floats, decimal128, utf8, binary, dates, times, and timestamps; any other type decodes as a column that shows its type name.
+- `arrow::decode(bytes)`: the Arrow IPC reader, for null, bool, ints, floats, decimal128, utf8, binary, dates, times, and timestamps; any other type decodes as a column that shows its type name. A host that shows a nested value (a list, a struct, a map) writes its text in its own SQL over the page's (Tycho's `apps/tycho/crate/src/nested.rs`), so the reader reads text.
 - `sql`: `ColumnInfo` (a column's name and DuckDB type), `string_literal`, `quote_identifier`, `keep_case` (a condition as the `CASE` a row is kept by, for a host's own filtered SQL), `union_all` and `added` (a `UNION ALL`, or a sum, of many parts nested as a balanced tree, for a count that grows with a file: a long chain runs out of stack in WebKit), and typed reads of metadata results (`column`, `text`, `count`).
 
 **The `tall-table` feature** makes DuckDB a [`seiza-tall-table`](../../components/tall-table/) source (in the browser; natively there's no engine, so `QueryRows::new` takes only the query and every page fails):
@@ -72,7 +74,7 @@ let state = cx.new(|cx| {
 - `QueryRows<Q: PageQuery>`: a `TallTableDelegate` that reads each page with `Q::page_sql(rows)` through the engine; a read failure (`EngineError::is_read_failure`) becomes the table's `ReadFailed`. `query_mut()` changes the query (a source that grows, a file registered again).
 - `ParquetFile`: the page query for a registered Parquet file, filtered on `file_row_number` (reads only the row groups that hold the page). `set_name` points it at the file registered again.
 - `ParquetSummary` and `open_parquet`: register a file and read its columns, row and row-group counts, and the key/value metadata under the keys you ask for, from the footer only. `read_parquet_summary` is its second half alone, for a host that registers the file in a call of its own and reads what that answered before DuckDB reads the file; the Parquet extension must be loaded first (`Engine::load_parquet`).
-- `ColumnInfo::tall_table_column()`: the table's `ColumnKind` for a DuckDB type.
+- `ColumnInfo::tall_table_column()`: the table's `ColumnKind` for a DuckDB type: a list or an array of any type (`DECIMAL(18,3)[]`, `TIMESTAMP[]`) is text.
 - `QueryResult` is a `TallTablePage`.
 
 **A view of a source** is Tycho's: `ViewRows`, a source's rows filtered (an index of row numbers), sorted (a sorted copy), and searched, built over this crate's public API (`tall_table`'s `PageQuery` and `ParquetFile`, `Engine`'s queries, `Answer`, the SQL helpers, the Arrow reader), lives in Tycho's crate (`apps/tycho/crate/src/view_rows.rs`), with its tests; what an app builds over the adapter is the app's until a second app needs it (`docs/DECISIONS.md`, "Table source", 2026-12-18). The engine owes it that API kept stable.

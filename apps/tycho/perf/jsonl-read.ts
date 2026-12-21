@@ -8,10 +8,14 @@
 // `?bench`'s bridge, in Chromium, Firefox, and WebKit. It judges nothing: it
 // prints each answer, and the verdict is read from them.
 //
-// The JSON extension is no part of the build, and the lock refuses `LOAD`:
-// `json-extension.ts` puts both in place without touching the app (a proxy
-// of the script's own serves the extension, an init script loads it before
-// the lock).
+// Written before the build loaded the JSON extension (Tycho's own lockdown
+// step, `crate/src/engine.rs`): `json-extension.ts` puts the extension in
+// place without touching the app (a proxy of the script's own serves it, an
+// init script loads it before the lock), so a build from before reads as it
+// did. On a build with the step, the engine "as it stands" and the `engine`
+// pass have JSON already (what they found without it is the notes', at
+// `6f85dba9`), the bench's own `LOAD` answers at once, and the extension
+// missing fails the lock.
 //
 // Its passes (`--only`, all by default):
 // - `engine`: the engine as it stands, no extension loaded: `read_json`,
@@ -108,14 +112,26 @@ const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
 const spread = (values: number[]) => `${median(values).toFixed(0)} ms (of ${values.length}: ${Math.min(...values).toFixed(0)}–${Math.max(...values).toFixed(0)})`;
 
-async function fresh(browser: Browser, proxy: Proxy, load: boolean): Promise<{ context: BrowserContext; page: Page }> {
+/** A fresh context on the page, the bench's `LOAD json` in place if
+ *  `load`, waited on until the engine is locked; or, with `settled`, until
+ *  it is locked or has failed (the extension missing fails the lock on a
+ *  build whose own lockdown loads it). */
+async function fresh(browser: Browser, proxy: Proxy, load: boolean, settled = false): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   if (load) await context.addInitScript(loadBeforeLock);
   const page = await context.newPage();
   const url = new URL(proxy.url);
   url.searchParams.set('bench', '');
   await page.goto(url.href);
-  await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+  if (settled) {
+    await page.waitForFunction(
+      () => performance.getEntriesByName('tycho:engine-locked').length > 0 || (globalThis as { __tychoWorkbench?: { engine?: string } }).__tychoWorkbench?.engine === 'failed',
+      null,
+      { timeout: TIMEOUT },
+    );
+  } else {
+    await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+  }
   return { context, page };
 }
 const marks = (page: Page) =>
@@ -226,15 +242,22 @@ async function load(browser: Browser, name: string, proxy: Proxy): Promise<void>
   if (loads.length) console.log(`  LOAD json alone: ${spread(loads)}`);
   record({ pass: 'load', browser: name, label: 'summary', without, withLoad, loads });
 
-  // The extension missing: rule 7's 404.
+  // The extension missing: rule 7's 404. On a build whose own lockdown
+  // loads it, that step fails the lock first and the bench's never runs:
+  // the engine's words are what's printed.
   proxy.json = 'missing';
   proxy.extensions.length = 0;
   {
-    const { context, page } = await fresh(browser, proxy, true);
+    const { context, page } = await fresh(browser, proxy, true, true);
     try {
       const log = await page.evaluate(() => (globalThis as CheckGlobal).__jsonLoad!);
-      console.log(`  the extension a 404: LOAD json ${log[0]?.error ? `ERROR ${errorLines(log[0].error).join(' / ')}` : `answered in ${log[0]?.ms?.toFixed(0)} ms`}; served: ${proxy.extensions.filter((r) => /json/.test(r.path)).map((r) => `${r.method} ${r.status}`).join(', ')}`);
-      record({ pass: 'load', browser: name, label: 'missing', log, served: [...proxy.extensions] });
+      const engine = await page.evaluate(() => {
+        const w = (globalThis as { __tychoWorkbench?: { engine?: string; status?: string | null } }).__tychoWorkbench;
+        return { state: w?.engine ?? null, status: w?.status ?? null, locked: performance.getEntriesByName('tycho:engine-locked').length > 0 };
+      });
+      const said = log[0] ? (log[0].error ? `the bench's LOAD json ERROR ${errorLines(log[0].error).join(' / ')}` : `the bench's LOAD json answered in ${log[0].ms?.toFixed(0)} ms`) : "the build's own LOAD json failed first";
+      console.log(`  the extension a 404: ${said}; the engine ${engine.locked ? 'locked' : engine.state}${engine.status ? `: ${engine.status}` : ''}; served: ${proxy.extensions.filter((r) => /json/.test(r.path)).map((r) => `${r.method} ${r.status}`).join(', ')}`);
+      record({ pass: 'load', browser: name, label: 'missing', log, engine, served: [...proxy.extensions] });
     } finally {
       proxy.json = 'served';
       await context.close();
