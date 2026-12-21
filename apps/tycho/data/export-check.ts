@@ -25,7 +25,8 @@
 // `=`, a quote, a comma, a line end, a decimal's zeros, a zoned time, an
 // infinite date, NaN and infinity), `odd.csv`, NULL beside an empty
 // string in a CSV, and `r[1].parquet`, `odd.parquet`'s rows under a name
-// DuckDB would read as a pattern, beside `r1.parquet`, which it matches. The CSV fixtures are `fixtures-src/read/`'s.
+// DuckDB would read as a pattern, beside `r1.parquet`, which it matches. The CSV fixtures are `fixtures-src/read/`'s, the JSON Lines
+// files `fixtures-src/jsonl/`'s (nested values, read as the load reads them).
 //
 // Run: just tycho export-check (needs data/gcat.parquet: `just tycho data`).
 
@@ -39,6 +40,7 @@ import { DuckDBInstance } from '@duckdb/node-api';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GCAT = join(HERE, 'gcat.parquet');
 const READ = join(HERE, 'fixtures-src', 'read');
+const JSONL = join(HERE, 'fixtures-src', 'jsonl');
 
 const db = await DuckDBInstance.create(':memory:');
 const connection = await db.connect();
@@ -91,6 +93,11 @@ async function csvFile(path: string, columns: [string, string][]): Promise<{ pat
   return { path, columns, rows: count };
 }
 
+/** A JSON Lines file's columns as Tycho's sniff of a first chunk reads them. */
+async function jsonlFile(path: string): Promise<{ path: string; columns: [string, string][]; rows: number }> {
+  return { path, ...(await describe(`read_json(${literal(path)}, format = 'newline_delimited', records = true, map_inference_threshold = -1, sample_size = -1)`)) };
+}
+
 const files = {
   gcat: { path: GCAT, ...(await describe(`read_parquet(${literal(GCAT)})`)) },
   odd: { path: ODD, ...(await describe(`read_parquet(${literal(ODD)})`)) },
@@ -104,6 +111,9 @@ const files = {
     ['invoice', 'VARCHAR'], ['issued', 'DATE'], ['paid_at', 'TIMESTAMP'], ['total', 'DOUBLE'],
   ]),
   odd_csv: await csvFile(ODD_CSV, [['a', 'BIGINT'], ['b', 'VARCHAR']]),
+  // Sniffed as Tycho sniffs a first chunk: the crate reads its columns.
+  lines_text: await jsonlFile(join(JSONL, 'nested-text.jsonl')),
+  lines_lists: await jsonlFile(join(JSONL, 'nested-lists.jsonl')),
 };
 const filesJson = join(dir, 'files.json');
 writeFileSync(filesJson, JSON.stringify(files));

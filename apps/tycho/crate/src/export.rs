@@ -609,6 +609,10 @@ pub enum FileRead {
     },
 }
 
+/// Why "Copy as SQL" and `sql` wait while a file loads, in the words a
+/// filter's refusal uses (`crate::table::LOADING`).
+pub const SQL_LOADING: &str = "The file is still loading: copy its SQL once its rows are all in.";
+
 /// The relation's name in [`as_sql`]'s text, where an `ORDER BY` term
 /// must read through it.
 const VIEW: &str = "v";

@@ -777,6 +777,89 @@ pub fn stopped_words(rows: u64, why: &str, way_on: Option<&str>) -> String {
     }
 }
 
+/// What the first screen says of a JSON Lines file whose open failed with
+/// `message` before its first rows: a refusal of the file, worded by this
+/// module (every one starts with its name, and is shown where a JSON
+/// array's is: JSONL 4), or why it couldn't open, said after "Couldn't
+/// open {name}: " (a read refused in DuckDB's words is that whole line).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstFailed {
+    Refused(String),
+    Failed(String),
+}
+
+pub fn first_failed(name: &str, message: &str) -> FirstFailed {
+    match message.strip_prefix(&format!("Couldn't open {name}: ")) {
+        Some(why) => FirstFailed::Failed(why.to_owned()),
+        None if message.starts_with(name) => FirstFailed::Refused(message.to_owned()),
+        None => FirstFailed::Failed(message.to_owned()),
+    }
+}
+
+/// The file's note for a load that stopped after `rows` rows with
+/// `message`: the reader's own words where it stopped the read
+/// ([`Refused::stopped`], [`LateStop::stopped`]), else the load's reason
+/// (the memory budget's, a part that couldn't be read) in them.
+pub fn stopped_note(rows: u64, message: &str) -> String {
+    if message.starts_with("Stopped reading after row ") {
+        message.to_owned()
+    } else {
+        stopped_words(rows, message.trim_end_matches('.'), None)
+    }
+}
+
+/// What a value of `data_type` is, in a sentence: "whole numbers".
+fn values_said(data_type: &str) -> String {
+    match data_type {
+        "VARCHAR" => "text".into(),
+        "DOUBLE" => "decimals".into(),
+        "BOOLEAN" => "true and false".into(),
+        "TIMESTAMP" => "times".into(),
+        "DATE" => "dates".into(),
+        "TIME" => "times of day".into(),
+        "JSON" => "JSON".into(),
+        whole_numbers if whole(whole_numbers) => "whole numbers".into(),
+        other => other.to_lowercase(),
+    }
+}
+
+/// What the log's entry says of `column` widened from `was` to `to` by a
+/// chunk after `rows` rows: its words and its reply, in a widened CSV
+/// column's ("Scope", 2026-12-20). A key with no value in the first lines
+/// (`was` `JSON`, the only `JSON` that is ever typed) is read as its first
+/// value's type.
+pub fn widened_said(column: &str, was: &str, to: &str, rows: u64) -> (String, String) {
+    let column = crate::command::said(column);
+    let place = crate::dataset::format_count(rows);
+    if was == "JSON" {
+        return (
+            format!("{column} is read as {}", values_said(to)),
+            format!("The first lines hold no value of it. Its first value is after row {place}."),
+        );
+    }
+    let shown = match to {
+        "DOUBLE" => "decimals",
+        _ => "text",
+    };
+    (
+        format!("{column} is shown as {shown}"),
+        format!("A value after row {place} isn't {}.", value_said(was)),
+    )
+}
+
+/// One value of `data_type`, in a sentence: "a whole number".
+fn value_said(data_type: &str) -> String {
+    match data_type {
+        "DOUBLE" => "a number".into(),
+        "BOOLEAN" => "true or false".into(),
+        "TIMESTAMP" => "a time".into(),
+        "DATE" => "a date".into(),
+        "TIME" => "a time of day".into(),
+        whole_number if whole(whole_number) => "a whole number".into(),
+        other => format!("a {}", other.to_lowercase()),
+    }
+}
+
 /// Why a key a chunk's lines hold stops the read (`docs/DECISIONS.md`,
 /// "Scope", 2026-12-20, "Three cases…"): one DuckDB can't name apart from a
 /// column or from another late key, or one that takes a name Tycho gave a
@@ -900,6 +983,19 @@ impl Reading {
             });
             self.columns.push(column);
         }
+    }
+
+    /// The columns that arrived late, in the order they did, each with the
+    /// type its tables hold now: what the table gains at the load's end.
+    pub fn late_columns(&self) -> Vec<ColumnInfo> {
+        infos(
+            &self
+                .columns
+                .iter()
+                .filter(|column| self.late.iter().any(|late| late.column == column.name))
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
     }
 
     /// Where `column` first appears, if it arrived late: its profile's

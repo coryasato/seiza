@@ -384,13 +384,15 @@ enum Held {
         open: crate::opens::Open,
         started_at: f64,
     },
-    Csv {
+    /// A CSV or a JSON Lines file.
+    Chunked {
         name: SharedString,
         file: web_sys::File,
         open: crate::opens::Open,
         started_at: f64,
-        /// The corrections it is read with (a file opened anew by one).
-        corrections: crate::read::Corrections,
+        /// What it's read as, a CSV with the corrections it's read with
+        /// (a file opened anew by one).
+        read: Chunked,
     },
 }
 
@@ -399,13 +401,13 @@ impl Held {
     /// Whether it opens a kept handle (`Open::is_again`).
     fn is_again(&self) -> bool {
         match self {
-            Self::Parquet { open, .. } | Self::Csv { open, .. } => open.is_again(),
+            Self::Parquet { open, .. } | Self::Chunked { open, .. } => open.is_again(),
         }
     }
 
     fn name(&self) -> SharedString {
         match self {
-            Self::Parquet { name, .. } | Self::Csv { name, .. } => name.clone(),
+            Self::Parquet { name, .. } | Self::Chunked { name, .. } => name.clone(),
         }
     }
 
@@ -420,13 +422,13 @@ impl Held {
                 open,
                 started_at,
             } => workbench.open(name, sql_name, source, open, started_at, window, cx),
-            Self::Csv {
+            Self::Chunked {
                 name,
                 file,
                 open,
                 started_at,
-                corrections,
-            } => workbench.open_csv(name, file, open, started_at, corrections, window, cx),
+                read,
+            } => workbench.open_chunked(name, file, open, started_at, read, window, cx),
         }
         if let Load::Opening { sample: shown, .. } = &mut workbench.load {
             *shown = sample;
@@ -477,13 +479,12 @@ struct CsvLoad {
     /// its last chunk was in.
     started_at: f64,
     finished_at: Option<f64>,
-    /// Columns a chunk turned into text, with the type they had and the
-    /// rows before the chunk that did.
+    /// A CSV's columns a chunk turned into text, with the type they had
+    /// and the rows before the chunk that did (a JSON Lines file's are its
+    /// reading's).
     widened: Vec<crate::read::Widened>,
-    /// How the file is read, and what its first chunk says of it: the
-    /// facts in the menu under its name (`crate::read::Reading::facts`).
-    reading: Box<crate::read::Reading>,
-    opening: Box<crate::read::Opening>,
+    /// How the file is read: the facts in the menu under its name.
+    reading: LoadReading,
     /// A correction's read of it is under way: the rows it had are
     /// dropped, and the read's own task holds the new ones.
     rereading: bool,
@@ -494,6 +495,189 @@ struct CsvLoad {
     open: u64,
     #[cfg(target_family = "wasm")]
     stop: crate::chunked::Stop,
+}
+
+/// How a chunked file is read: a CSV's reading and what its first chunk
+/// says of it, or a JSON Lines file's (`crate::jsonl::Reading`), which is
+/// shown and never corrected.
+#[cfg_attr(
+    not(target_family = "wasm"),
+    expect(dead_code, reason = "only the web build opens files")
+)]
+#[derive(Debug, Clone)]
+enum LoadReading {
+    Csv {
+        reading: Box<crate::read::Reading>,
+        opening: Box<crate::read::Opening>,
+    },
+    Lines {
+        reading: Box<crate::jsonl::Reading>,
+        /// It starts with UTF-8's byte-order mark (the copied SQL says so).
+        marked: bool,
+    },
+}
+
+impl LoadReading {
+    /// A CSV's reading; none for a JSON Lines file.
+    fn csv(&self) -> Option<(&crate::read::Reading, &crate::read::Opening)> {
+        match self {
+            Self::Csv { reading, opening } => Some((reading, opening)),
+            Self::Lines { .. } => None,
+        }
+    }
+
+    /// A JSON Lines file's reading; none for a CSV.
+    fn lines(&self) -> Option<&crate::jsonl::Reading> {
+        match self {
+            Self::Lines { reading, .. } => Some(reading),
+            Self::Csv { .. } => None,
+        }
+    }
+}
+
+/// What a file read in chunks is read as: a CSV, with the corrections it
+/// is read with, or a JSON Lines file.
+#[cfg(target_family = "wasm")]
+#[derive(Debug, Clone, PartialEq)]
+enum Chunked {
+    Csv(crate::read::Corrections),
+    Lines,
+}
+
+/// A format's reader of the chunked load, as the workbench shows it.
+#[cfg(target_family = "wasm")]
+trait ShownReader: crate::chunked::Reader {
+    /// A JSON Lines file's: its first chunk's refusals are its own words.
+    const LINES: bool;
+
+    /// How the file is read so far.
+    fn shown(&self) -> LoadReading;
+
+    /// A JSON Lines file's reading, which each chunk may change (a late
+    /// key, a widened column); none for a CSV's, which its menu shows as
+    /// the first chunk read it.
+    fn lines(&self) -> Option<crate::jsonl::Reading> {
+        None
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl ShownReader for crate::csv::Reader {
+    const LINES: bool = false;
+
+    fn shown(&self) -> LoadReading {
+        LoadReading::Csv {
+            reading: Box::new(self.reading().clone()),
+            opening: Box::new(self.opening().clone()),
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl ShownReader for crate::jsonl::Reader {
+    const LINES: bool = true;
+
+    fn shown(&self) -> LoadReading {
+        LoadReading::Lines {
+            reading: Box::new(self.reading().clone()),
+            marked: self.marked(),
+        }
+    }
+
+    fn lines(&self) -> Option<crate::jsonl::Reading> {
+        Some(self.reading().clone())
+    }
+}
+
+/// A chunked file's load, as its task runs it.
+#[cfg(target_family = "wasm")]
+struct Loading {
+    name: SharedString,
+    open: u64,
+    stop: crate::chunked::Stop,
+    started_at: f64,
+}
+
+#[cfg(target_family = "wasm")]
+impl Loading {
+    /// Its first chunk from `started` (its format's start on `host`),
+    /// shown, then every chunk after it until the file is in, the load
+    /// stops, or another open replaces it. Whether its tables stay.
+    async fn run<R: ShownReader>(
+        &self,
+        this: &WeakEntity<Workbench>,
+        cx: &mut AsyncWindowContext,
+        host: crate::chunked::Browser,
+        started: Result<(R, crate::chunked::First), seiza_duckdb::EngineError>,
+    ) -> bool {
+        use crate::chunked::Ingest;
+        use seiza_duckdb::EngineError;
+
+        let (stop, open) = (&self.stop, self.open);
+        let first = async {
+            let (reader, first) = started?;
+            let mut ingest = Ingest::new(host, reader, open, first);
+            if stop.stopped() {
+                return Err(EngineError::Cancelled);
+            }
+            match ingest.next().await {
+                Some(Ok(chunk)) => Ok((ingest, chunk)),
+                Some(Err(error)) => Err(error),
+                None => Err(EngineError::Engine("it has no rows".into())),
+            }
+        }
+        .await;
+        match first {
+            _ if stop.stopped() => false,
+            Err(error) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.chunked_failed(self.name.clone(), error, R::LINES, self.started_at, cx);
+                });
+                false
+            }
+            Ok((mut ingest, chunk)) => {
+                let shown = this.update_in(cx, |this, window, cx| {
+                    this.chunked_opened(
+                        self.name.clone(),
+                        &ingest,
+                        chunk,
+                        open,
+                        stop.clone(),
+                        self.started_at,
+                        window,
+                        cx,
+                    );
+                });
+                let mut keep = shown.is_ok();
+                while keep {
+                    let next = ingest.next().await;
+                    if stop.stopped() {
+                        keep = false;
+                        break;
+                    }
+                    let last = !matches!(next, Some(Ok(_)));
+                    let lines = ingest.reader().lines();
+                    keep = this
+                        .update(cx, |this, cx| this.chunked_progress(next, lines, cx))
+                        .is_ok();
+                    if last {
+                        break;
+                    }
+                }
+                keep
+            }
+        }
+    }
+}
+
+/// What `read` is checked against of a CSV's reading; none for a JSON
+/// Lines file, which `read` refuses by its kind.
+fn read_facts(load: &CsvLoad) -> Option<crate::command::plan::ReadFacts> {
+    let (reading, _) = load.reading.csv()?;
+    Some(crate::command::plan::ReadFacts {
+        sniffed: reading.sniffed.clone(),
+        stopped: matches!(load.state, IngestState::Stopped(_)),
+    })
 }
 
 impl CsvLoad {
@@ -1781,7 +1965,8 @@ impl Workbench {
     ) {
         use crate::files::{Kind, sniff};
 
-        let format_hint = "Tycho opens Parquet and CSV (.csv, .tsv) files.";
+        let format_hint =
+            "Tycho opens Parquet, CSV (.csv, .tsv), and JSON Lines (.jsonl, .ndjson) files.";
 
         let open = self.opens.chosen();
         // An address asked of its host over the file shown gives way to
@@ -1798,7 +1983,7 @@ impl Workbench {
                 this.sniffing = None;
                 let name = SharedString::from(file.name());
                 let refused = match &kind {
-                    Ok(Kind::Parquet | Kind::Csv) => None,
+                    Ok(Kind::Parquet | Kind::Csv | Kind::JsonLines) => None,
                     Ok(Kind::EncryptedParquet) => Some(format!(
                         "{name} is an encrypted Parquet file. Tycho can't read those."
                     )),
@@ -1820,9 +2005,8 @@ impl Workbench {
                     Ok(Kind::JsonArray) => Some(crate::files::json_array_refusal(&name)),
                     Ok(Kind::Spreadsheet) => Some(crate::files::spreadsheet_refusal(&name)),
                     Ok(Kind::Empty) => Some(format!("{name} is empty.")),
-                    // Told, and not opened until the load is built.
-                    Ok(Kind::Other | Kind::JsonLines) => Some(format!(
-                        "{name} isn't a Parquet or CSV file (no PAR1 marker at its ends, not named .csv or .tsv). {format_hint}"
+                    Ok(Kind::Other) => Some(format!(
+                        "{name} isn't a Parquet, CSV, or JSON Lines file (no PAR1 marker at its ends, not named .csv, .tsv, .jsonl, or .ndjson). {format_hint}"
                     )),
                     Err(error) => Some(format!("Couldn't read {name}: {error}")),
                 };
@@ -1870,7 +2054,12 @@ impl Workbench {
                     let corrections = this
                         .link_corrections()
                         .unwrap_or_else(|| this.kept_corrections(&name));
-                    this.open_csv(name, file, open, at, corrections, window, cx);
+                    let read = Chunked::Csv(corrections);
+                    this.open_chunked(name, file, open, at, read, window, cx);
+                    return;
+                }
+                if kind == Ok(Kind::JsonLines) {
+                    this.open_chunked(name, file, open, at, Chunked::Lines, window, cx);
                     return;
                 }
                 let sql_name = crate::engine::path(&format!("file-{}.parquet", open.get()));
@@ -2452,38 +2641,38 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Opens a CSV file: its first chunk becomes a table (schema and first
-    /// rows), then the rest follows a chunk at a time while the table
-    /// scrolls. One task does it all, detached, so a stop still drops the
-    /// tables (see [`CsvStop`]).
+    /// Opens a CSV or a JSON Lines file (`read`): its first chunk becomes
+    /// a table (schema and first rows), then the rest follows a chunk at a
+    /// time while the table scrolls. One task does it all, detached, so a
+    /// stop still drops the tables (`crate::chunked::Stop`).
     #[cfg(target_family = "wasm")]
     #[expect(
         clippy::too_many_arguments,
-        reason = "an open's every part, and the corrections it is read with"
+        reason = "an open's every part, and what it is read as"
     )]
-    fn open_csv(
+    fn open_chunked(
         &mut self,
         name: SharedString,
         file: web_sys::File,
         open: crate::opens::Open,
         started_at: f64,
-        corrections: crate::read::Corrections,
+        read: Chunked,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::chunked::{Browser, Ingest};
-        use seiza_duckdb::{Engine, EngineError};
+        use crate::chunked::Browser;
+        use seiza_duckdb::Engine;
 
         if !engine_ready(cx) {
-            let held = Held::Csv {
+            let held = Held::Chunked {
                 name: name.clone(),
                 file: file.clone(),
                 open,
                 started_at,
-                corrections: corrections.clone(),
+                read: read.clone(),
             };
             self.hold(held, cx);
-            self.keep_csv(name, file, corrections, cx);
+            self.keep_chunked(name, file, read, cx);
             return;
         }
         if self.refused_held(&name, cx) {
@@ -2492,7 +2681,7 @@ impl Workbench {
         self.replace_for(open.is_again(), cx);
         let open = open.get();
         // Kept from here, to be read again if the engine stops.
-        self.keep_csv(name.clone(), file.clone(), corrections.clone(), cx);
+        self.keep_chunked(name.clone(), file.clone(), read.clone(), cx);
         let marks = FILE_MARKS;
         self.opened_at = started_at;
         seiza::marks::mark_at(marks.start, started_at);
@@ -2504,86 +2693,21 @@ impl Workbench {
         {
             let (stop, name) = (stop.clone(), name.clone());
             cx.spawn_in(window, async move |this, cx| {
-                let first = async {
-                    let host = Browser::new(engine.clone(), file, stop.clone());
-                    let (reader, first) = crate::csv::start(&host, open, corrections).await?;
-                    let mut ingest = Ingest::new(host, reader, open, first);
-                    if stop.stopped() {
-                        return Err(EngineError::Cancelled);
+                let host = Browser::new(engine.clone(), file, stop.clone());
+                let load = Loading {
+                    name,
+                    open,
+                    stop,
+                    started_at,
+                };
+                let keep = match read {
+                    Chunked::Csv(corrections) => {
+                        let started = crate::csv::start(&host, open, corrections).await;
+                        load.run(&this, cx, host, started).await
                     }
-                    match ingest.next().await {
-                        Some(Ok(chunk)) => Ok((ingest, chunk)),
-                        Some(Err(error)) => Err(error),
-                        None => Err(EngineError::Engine("it has no rows".into())),
-                    }
-                }
-                .await;
-                let keep = match first {
-                    _ if stop.stopped() => false,
-                    Err(error) => {
-                        let _ = this.update(cx, |this, cx| {
-                            // The engine stopped under it: the recovery's
-                            // to say.
-                            if this.failed_by_stop(&error, cx) {
-                                cx.notify();
-                                return;
-                            }
-                            marks.fail(started_at, cx);
-                            seiza::perf::set_metric(cx, CSV_LOAD_METRIC, "failed");
-                            // DuckDB refused its first chunk as not UTF-8:
-                            // the first screen's refusal, with the way on,
-                            // and nothing kept of the file.
-                            if crate::csv::not_utf8(&error.to_string()) {
-                                this.forget_kept();
-                                this.notice = Some(Notice::new(
-                                    crate::files::not_utf8_refusal(&name, false).into(),
-                                    true,
-                                    About::File,
-                                ));
-                                this.load = Load::Idle;
-                                cx.notify();
-                                return;
-                            }
-                            this.notice = None;
-                            this.load = Load::Failed {
-                                name,
-                                whole: false,
-                                message: error.to_string().into(),
-                                refused: None,
-                            };
-                            cx.notify();
-                        });
-                        false
-                    }
-                    Ok((mut ingest, chunk)) => {
-                        let shown = this.update_in(cx, |this, window, cx| {
-                            this.csv_opened(
-                                name,
-                                &ingest,
-                                chunk,
-                                open,
-                                stop.clone(),
-                                started_at,
-                                window,
-                                cx,
-                            )
-                        });
-                        let mut keep = shown.is_ok();
-                        while keep {
-                            let next = ingest.next().await;
-                            if stop.stopped() {
-                                keep = false;
-                                break;
-                            }
-                            let last = !matches!(next, Some(Ok(_)));
-                            keep = this
-                                .update(cx, |this, cx| this.csv_progress(next, cx))
-                                .is_ok();
-                            if last {
-                                break;
-                            }
-                        }
-                        keep
+                    Chunked::Lines => {
+                        let started = crate::jsonl::start(&host, open, &load.name).await;
+                        load.run(&this, cx, host, started).await
                     }
                 };
                 if !keep {
@@ -2606,16 +2730,64 @@ impl Workbench {
         cx.notify();
     }
 
-    /// A CSV's first chunk is a table: show it.
+    /// A chunked file's first chunk failed: the engine's stop is the
+    /// recovery's to say; a file DuckDB refused (a CSV not UTF-8, a file
+    /// that isn't JSON Lines, keys it can't name apart) is the first
+    /// screen's refusal, with nothing kept of it; anything else, the
+    /// open's failure.
+    #[cfg(target_family = "wasm")]
+    fn chunked_failed(
+        &mut self,
+        name: SharedString,
+        error: seiza_duckdb::EngineError,
+        lines: bool,
+        started_at: f64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.failed_by_stop(&error, cx) {
+            cx.notify();
+            return;
+        }
+        FILE_MARKS.fail(started_at, cx);
+        seiza::perf::set_metric(cx, CSV_LOAD_METRIC, "failed");
+        let message = error.to_string();
+        let (refused, message) = if lines {
+            match crate::jsonl::first_failed(&name, &message) {
+                crate::jsonl::FirstFailed::Refused(refusal) => (Some(refusal), message),
+                crate::jsonl::FirstFailed::Failed(why) => (None, why),
+            }
+        } else if crate::csv::not_utf8(&message) {
+            (Some(crate::files::not_utf8_refusal(&name, false)), message)
+        } else {
+            (None, message)
+        };
+        if let Some(refusal) = refused {
+            self.forget_kept();
+            self.notice = Some(Notice::new(refusal.into(), true, About::File));
+            self.load = Load::Idle;
+            cx.notify();
+            return;
+        }
+        self.notice = None;
+        self.load = Load::Failed {
+            name,
+            whole: false,
+            message: message.into(),
+            refused: None,
+        };
+        cx.notify();
+    }
+
+    /// A chunked file's first chunk is a table: show it.
     #[cfg(target_family = "wasm")]
     #[expect(
         clippy::too_many_arguments,
         reason = "the hand-off from the load task to the view"
     )]
-    fn csv_opened(
+    fn chunked_opened<R: ShownReader>(
         &mut self,
         name: SharedString,
-        ingest: &crate::chunked::Ingest<crate::chunked::Browser, crate::csv::Reader>,
+        ingest: &crate::chunked::Ingest<crate::chunked::Browser, R>,
         chunk: crate::chunked::Chunk,
         open: u64,
         stop: crate::chunked::Stop,
@@ -2632,40 +2804,52 @@ impl Workbench {
             columns: ingest.columns(),
             credit: None,
         };
-        // A file opened anew by a correction keeps a column's correction
-        // where a column of its name is still there.
-        let mut reading = ingest.reader().reading().clone();
-        let (kept, gone) = reading.corrections.carried(&reading.sniffed);
-        reading.corrections = kept.clone();
-        self.kept_reads(kept);
-        let view = Controller::of_file(
-            SourceView {
-                kind: SourceKind::Csv,
-                name: summary.name.clone(),
-                rows: summary.rows,
+        let mut reading = ingest.reader().shown();
+        let (kind, read, gone) = match &mut reading {
+            // A file opened anew by a correction keeps a column's
+            // correction where a column of its name is still there.
+            LoadReading::Csv { reading, .. } => {
+                let (kept, gone) = reading.corrections.carried(&reading.sniffed);
+                reading.corrections = kept.clone();
+                self.kept_reads(kept);
                 // The corrections alone: every view of the file opens
                 // from this one's source.
-                read: reading.corrections.clone().stored(),
+                let read = reading.corrections.clone().stored();
+                (SourceKind::Csv, read, gone)
+            }
+            LoadReading::Lines { .. } => (SourceKind::Jsonl, None, Vec::new()),
+        };
+        let view = Controller::of_file(
+            SourceView {
+                kind,
+                name: summary.name.clone(),
+                rows: summary.rows,
+                read,
             },
             &summary.columns,
         );
-        // The first chunk holds more rows than the sniffer read: a column
-        // it widened is text in every row.
-        let first = reading.columns();
-        let widened: Vec<crate::read::Widened> = chunk
-            .widened
-            .iter()
-            .map(|widened| crate::read::Widened {
-                column: widened.column.clone(),
-                was: first
+        // The first chunk holds more rows than a CSV's sniffer read: a
+        // column it widened is text in every row.
+        let widened: Vec<crate::read::Widened> = match reading.csv() {
+            Some((reading, _)) => {
+                let first = reading.columns();
+                chunk
+                    .widened
                     .iter()
-                    .find(|info| info.name == widened.column)
-                    .map(|info| info.data_type.clone())
-                    .unwrap_or_default(),
-                rows: 0,
-                zeros: widened.zeros,
-            })
-            .collect();
+                    .map(|widened| crate::read::Widened {
+                        column: widened.column.clone(),
+                        was: first
+                            .iter()
+                            .find(|info| info.name == widened.column)
+                            .map(|info| info.data_type.clone())
+                            .unwrap_or_default(),
+                        rows: 0,
+                        zeros: widened.zeros,
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         let mut chunks = crate::chunked::Chunks::new(ingest.own_names());
         chunks.take(&chunk);
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
@@ -2685,6 +2869,10 @@ impl Workbench {
         window.focus(&focus, cx);
         self.file_open = open;
         self.stored_count = 0;
+        let said = match &reading {
+            LoadReading::Csv { opening, .. } => opening.said(),
+            LoadReading::Lines { .. } => Vec::new(),
+        };
         let mut load = CsvLoad {
             state: IngestState::Loading,
             bytes: ingest.size() as u64,
@@ -2694,14 +2882,14 @@ impl Workbench {
             started_at,
             finished_at: None,
             widened: widened.clone(),
-            reading: Box::new(reading),
-            opening: Box::new(ingest.reader().opening().clone()),
+            reading,
             rereading: false,
             halted: false,
             open,
             stop,
         };
-        if load.read >= load.bytes {
+        let done = load.read >= load.bytes;
+        if done {
             load.state = IngestState::Done;
             load.finished_at = Some(seiza::marks::now());
             table.update(cx, |table, _| crate::table::finish(table));
@@ -2723,7 +2911,7 @@ impl Workbench {
         self.kept_opened();
         // What the opening says of how the file was read: its entry's
         // lines, then an entry for each column the first chunk widened.
-        self.log.opening_says(ingest.reader().opening().said());
+        self.log.opening_says(said);
         for column in gone {
             self.log.note(
                 None,
@@ -2739,6 +2927,8 @@ impl Workbench {
         for widened in &widened {
             self.say_widened(widened);
         }
+        // A JSON Lines file's first chunk widens nothing (it is sniffed
+        // whole), and one read whole in it has no late column to show.
         self.show_csv_stats(cx);
         cx.notify();
     }
@@ -2748,6 +2938,12 @@ impl Workbench {
     #[cfg(target_family = "wasm")]
     fn say_widened(&mut self, widened: &crate::read::Widened) {
         let (words, why) = widened.said();
+        self.say_tycho(words, why);
+    }
+
+    /// An entry of Tycho's own in the log, with no step and no way back.
+    #[cfg(target_family = "wasm")]
+    fn say_tycho(&mut self, words: String, why: String) {
         self.log.note(
             None,
             words,
@@ -2757,11 +2953,13 @@ impl Workbench {
         );
     }
 
-    /// The load task's next step: another chunk, the end, or a failure.
+    /// The load task's next step: another chunk, the end, or a failure;
+    /// `lines`, a JSON Lines file's reading as its reader holds it now.
     #[cfg(target_family = "wasm")]
-    fn csv_progress(
+    fn chunked_progress(
         &mut self,
         next: Option<Result<crate::chunked::Chunk, seiza_duckdb::EngineError>>,
+        lines: Option<crate::jsonl::Reading>,
         cx: &mut Context<Self>,
     ) {
         // The engine stopped under its read: the recovery's to say, never
@@ -2784,7 +2982,12 @@ impl Workbench {
         else {
             return;
         };
+        if let (Some(lines), LoadReading::Lines { reading, .. }) = (lines, &mut load.reading) {
+            **reading = lines;
+        }
+        let csv = load.reading.csv().is_some();
         let mut said = Vec::new();
+        let mut ended = false;
         match next {
             Some(Ok(chunk)) => {
                 for widening in &chunk.widened {
@@ -2793,16 +2996,29 @@ impl Workbench {
                         .iter_mut()
                         .find(|info| info.name == widening.column)
                     {
-                        let widened = crate::read::Widened {
-                            column: widening.column.clone(),
-                            was: std::mem::replace(&mut info.data_type, widening.data_type.clone()),
-                            rows: summary.rows,
-                            zeros: widening.zeros,
-                        };
-                        said.push(widened.clone());
-                        load.widened.push(widened);
+                        let was =
+                            std::mem::replace(&mut info.data_type, widening.data_type.clone());
+                        if csv {
+                            let widened = crate::read::Widened {
+                                column: widening.column.clone(),
+                                was,
+                                rows: summary.rows,
+                                zeros: widening.zeros,
+                            };
+                            said.push(widened.said());
+                            load.widened.push(widened);
+                        } else {
+                            said.push(crate::jsonl::widened_said(
+                                &widening.column,
+                                &was,
+                                &widening.data_type,
+                                summary.rows,
+                            ));
+                        }
                     }
                 }
+                // A late column's type widens with the tables' own: given
+                // to the table at the load's end, as it is then.
                 summary.rows += chunk.rows;
                 view.set_rows(summary.rows);
                 self.log.set_rows(summary.rows);
@@ -2810,7 +3026,18 @@ impl Workbench {
                 load.chunks += 1;
                 load.slowest_ms = load.slowest_ms.max(chunk.ms);
                 table.update(cx, |table, cx| crate::table::grow(table, &chunk, cx));
-                if !chunk.widened.is_empty() {
+                // A widening of a column the table shows (never a late
+                // one, which it doesn't yet).
+                let shown: Vec<&str> = summary
+                    .columns
+                    .iter()
+                    .map(|info| info.name.as_str())
+                    .collect();
+                if chunk
+                    .widened
+                    .iter()
+                    .any(|widened| shown.contains(&widened.column.as_str()))
+                {
                     // The table's columns change, which resets its order:
                     // the controller gives it the view back.
                     view.retype(&summary.columns);
@@ -2822,22 +3049,50 @@ impl Workbench {
                 load.state = IngestState::Done;
                 // A file of one chunk is done when it opens.
                 load.finished_at.get_or_insert_with(seiza::marks::now);
-                table.update(cx, |table, _| crate::table::finish(table));
+                ended = true;
             }
             Some(Err(error)) => {
                 load.state = IngestState::Stopped(error.to_string().into());
-                table.update(cx, |table, _| crate::table::finish(table));
+                ended = true;
             }
         }
-        for widened in &said {
-            self.say_widened(widened);
+        let mut late_said = None;
+        if ended {
+            table.update(cx, |table, _| crate::table::finish(table));
+            // Its late columns, given to the table once, last, empty in
+            // the rows before them, as their tables hold them now
+            // (`docs/DECISIONS.md`, "Scope", 2026-12-20, "A key that first
+            // appears after the first rows becomes a column…").
+            let columns = load
+                .reading
+                .lines()
+                .map(crate::jsonl::Reading::late_columns);
+            late_said = load
+                .reading
+                .lines()
+                .and_then(crate::jsonl::Reading::late_said);
+            if let Some(columns) = columns.filter(|columns| !columns.is_empty()) {
+                summary.columns.extend(columns);
+                view.append(&summary.columns);
+                let calls = view.calls();
+                let rows = summary.rows;
+                table.update(cx, |table, cx| {
+                    crate::table::retyped(table, calls, cx);
+                    // The pages it holds were read without them: read
+                    // again, those in view at once.
+                    table.invalidate_rows(0..rows, cx);
+                });
+            }
+        }
+        for (words, why) in said {
+            self.say_tycho(words, why);
+        }
+        if let Some((notice, head, reply)) = late_said {
+            self.say_tycho(head, reply);
+            self.notice = Some(Notice::new(notice.into(), false, About::File));
         }
         // Read to its end, or stopped: its kept views can be made.
-        if let Load::Open {
-            csv: Some(load), ..
-        } = &self.load
-            && load.state != IngestState::Loading
-        {
+        if ended {
             self.kept_ready_soon(cx);
         }
         self.show_csv_stats(cx);
@@ -4431,6 +4686,7 @@ impl Workbench {
                 sample: *sample,
                 // A grouped view's rows are its groups, never the file's.
                 facts: crate::frame::facts(
+                    view.source().kind,
                     summary,
                     (!matches!(view.of(), Some(crate::view::Of::Grouping(_)))
                         && table.read(cx).delegate().view().filtered())
@@ -4461,6 +4717,8 @@ impl Workbench {
                 notes: csv
                     .iter()
                     .flat_map(|load| {
+                        // A JSON Lines file's widened columns are its
+                        // facts' (JSONL 5).
                         let widened = load.widened.iter().map(|widened| Line {
                             text: widened.note(),
                             error: false,
@@ -4468,7 +4726,14 @@ impl Workbench {
                         let stopped = match &load.state {
                             // The visitor's own Stop is the notice's.
                             IngestState::Stopped(message) if !load.halted => Some(Line {
-                                text: crate::csv::stopped_words(summary.rows, message),
+                                text: match load.reading {
+                                    LoadReading::Csv { .. } => {
+                                        crate::csv::stopped_words(summary.rows, message)
+                                    }
+                                    LoadReading::Lines { .. } => {
+                                        crate::jsonl::stopped_note(summary.rows, message)
+                                    }
+                                },
                                 error: true,
                             }),
                             _ => None,
@@ -4476,30 +4741,36 @@ impl Workbench {
                         widened.chain(stopped)
                     })
                     .collect(),
-                editor: csv.as_ref().map(|load| {
-                    let mut editor = load.reading.editor(
-                        &load.opening,
-                        &summary.name,
-                        summary.bytes,
-                        self.views().map_or(1, |views| views.list().len()),
-                    );
-                    // Each column's badge is the file's, never the shown
-                    // view's (a grouping's columns are its own).
-                    for column in &mut editor.columns {
-                        if let Some(info) =
-                            summary.columns.iter().find(|info| info.name == column.name)
-                        {
-                            column.kind = crate::table::type_name(info);
+                // A JSON Lines file's reading is never corrected.
+                editor: csv.as_ref().and_then(|load| load.reading.csv()).map(
+                    |(reading, opening)| {
+                        let mut editor = reading.editor(
+                            opening,
+                            &summary.name,
+                            summary.bytes,
+                            self.views().map_or(1, |views| views.list().len()),
+                        );
+                        // Each column's badge is the file's, never the shown
+                        // view's (a grouping's columns are its own).
+                        for column in &mut editor.columns {
+                            if let Some(info) =
+                                summary.columns.iter().find(|info| info.name == column.name)
+                            {
+                                column.kind = crate::table::type_name(info);
+                            }
                         }
-                    }
-                    editor
-                }),
+                        editor
+                    },
+                ),
                 read: csv.as_ref().map(|load| {
-                    load.reading.facts(
-                        &load.opening,
-                        &load.widened,
-                        matches!(load.state, IngestState::Stopped(_)).then_some(summary.rows),
-                    )
+                    let stopped =
+                        matches!(load.state, IngestState::Stopped(_)).then_some(summary.rows);
+                    match &load.reading {
+                        LoadReading::Csv { reading, opening } => {
+                            reading.facts(opening, &load.widened, stopped)
+                        }
+                        LoadReading::Lines { reading, .. } => reading.facts(stopped),
+                    }
                 }),
             }),
             _ => None,
@@ -4715,13 +4986,19 @@ impl Workbench {
     /// The asked columns' profiles as the left panel draws them, of the
     /// open file's columns.
     fn panel_profiles(&self, now: f64) -> std::rc::Rc<[crate::panel::PanelProfile]> {
-        let Load::Open { view, .. } = &self.load else {
+        let Load::Open { view, csv, .. } = &self.load else {
             return std::rc::Rc::from([]);
         };
         let footer = self.profiling.footer_nulls();
         // `duplicates` reads a view of the file's own rows: in a grouped
         // view, or a view of a grouping's rows, it's refused, so no lead.
         let own_rows = view.of().is_none();
+        // A late column's row is the file's: said in a view of its own
+        // rows alone.
+        let lines = csv
+            .as_ref()
+            .and_then(|load| load.reading.lines())
+            .filter(|_| own_rows);
         self.profiling
             .facts(now)
             .iter()
@@ -4734,6 +5011,7 @@ impl Workbench {
                 if !own_rows {
                     profile.lead = None;
                 }
+                profile.first = lines.and_then(|lines| lines.first_appears(&column.name));
                 Some(profile)
             })
             .collect()
@@ -4942,10 +5220,7 @@ impl Workbench {
             lines: self.profiling.lines(view.columns()),
             spans: self.profiling.spans(),
             building: self.rows_wait(),
-            reading: csv.as_ref().map(|load| crate::command::plan::ReadFacts {
-                sniffed: load.reading.sniffed.clone(),
-                stopped: matches!(load.state, IngestState::Stopped(_)),
-            }),
+            reading: csv.as_ref().and_then(read_facts),
             #[cfg(target_family = "wasm")]
             export: self.export_facts(cx),
             #[cfg(not(target_family = "wasm"))]
@@ -4991,10 +5266,7 @@ impl Workbench {
                     lines: Default::default(),
                     spans: Default::default(),
                     building: self.rows_wait_of(id),
-                    reading: csv.as_ref().map(|load| crate::command::plan::ReadFacts {
-                        sniffed: load.reading.sniffed.clone(),
-                        stopped: matches!(load.state, IngestState::Stopped(_)),
-                    }),
+                    reading: csv.as_ref().and_then(read_facts),
                     // An export runs in the view in front, never here.
                     export: Default::default(),
                     numbered: self.numbered(),
@@ -5046,14 +5318,7 @@ impl Workbench {
                         == csv
                             .as_ref()
                             .is_some_and(|load| load.state == IngestState::Loading)
-                    && match (&shown.reading, csv) {
-                        (Some(shown), Some(load)) => {
-                            shown.sniffed == load.reading.sniffed
-                                && shown.stopped == matches!(load.state, IngestState::Stopped(_))
-                        }
-                        (None, None) => true,
-                        _ => false,
-                    }
+                    && shown.reading == csv.as_ref().and_then(read_facts)
             }
             (Some(None), Load::Open { .. }) | (None, _) | (Some(Some(_)), _) => false,
             (Some(None), _) => true,

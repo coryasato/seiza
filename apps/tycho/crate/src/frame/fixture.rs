@@ -322,6 +322,7 @@ fn frame() -> FrameView {
             preview_range: Some(("1957".into(), "2026".into())),
             values: Some(vec![shown()]),
             ask: Some(asks()),
+            first: Some("First appears at row 48,201; empty before.".into()),
         }]),
         null_shares: Rc::new([("mass_kg".to_owned(), "0.3% null".to_owned())].into()),
         views: vec![crate::views::ViewFacts {

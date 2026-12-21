@@ -1188,16 +1188,23 @@ impl EngineView {
     }
 }
 
-/// The status bar's facts: the format, rows (with a filter, the rows in
-/// view of the file's: `29,118 of 71,431 rows`), columns, and size.
-pub fn facts(summary: &FileSummary, shown: Option<u64>) -> String {
+/// A file's format as the page lists it: "JSONL" where formats are
+/// listed, never "JSON Lines" (`docs/DECISIONS.md`, "Scope", 2026-12-20).
+pub fn format_word(kind: crate::view::SourceKind) -> &'static str {
+    use crate::view::SourceKind;
+    match kind {
+        SourceKind::Sample | SourceKind::Parquet | SourceKind::Url => "Parquet",
+        SourceKind::Csv => "CSV",
+        SourceKind::Jsonl => "JSONL",
+    }
+}
+
+/// The status bar's facts: the format (`kind`'s, [`format_word`]), rows
+/// (with a filter, the rows in view of the file's: `29,118 of 71,431
+/// rows`), columns, and size.
+pub fn facts(kind: crate::view::SourceKind, summary: &FileSummary, shown: Option<u64>) -> String {
     let mut facts = vec![
-        if summary.row_groups.is_some() {
-            "Parquet"
-        } else {
-            "CSV"
-        }
-        .to_owned(),
+        format_word(kind).to_owned(),
         match shown {
             Some(shown) => format!(
                 "{} of {} rows",
@@ -3148,17 +3155,24 @@ mod tests {
 
     #[test]
     fn facts_line() {
+        use crate::view::SourceKind;
         assert_eq!(
-            facts(&summary(Some(1), 46), None),
+            facts(SourceKind::Parquet, &summary(Some(1), 46), None),
             "Parquet · 71,413 rows · 46 columns · 33.8 MiB"
         );
         assert_eq!(
-            facts(&summary(None, 1), None),
+            facts(SourceKind::Csv, &summary(None, 1), None),
             "CSV · 71,413 rows · 1 column · 33.8 MiB"
         );
+        assert_eq!(
+            facts(SourceKind::Jsonl, &summary(None, 1), None),
+            "JSONL · 71,413 rows · 1 column · 33.8 MiB"
+        );
+        assert_eq!(format_word(SourceKind::Url), "Parquet");
+        assert_eq!(format_word(SourceKind::Sample), "Parquet");
         // Filtered: the rows in view of the file's.
         assert_eq!(
-            facts(&summary(Some(1), 46), Some(29_118)),
+            facts(SourceKind::Parquet, &summary(Some(1), 46), Some(29_118)),
             "Parquet · 29,118 of 71,413 rows · 46 columns · 33.8 MiB"
         );
     }

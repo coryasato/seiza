@@ -257,6 +257,13 @@ function Profile({ id, column, profile, unsortable, row }: { id: string; column:
           {profile?.line ?? ''}
         </span>
       </div>
+      {profile?.first && (
+        // A late column's emptiness is said: the cells above its first row
+        // are lines without the key (JSONL 7).
+        <span data-first className="text-[11.5px] leading-4 text-foreground">
+          {profile.first}
+        </span>
+      )}
       {profile?.ask && (
         // A stage of a remote file past the line waits for its press (the
         // crate's `PanelProfile.ask`), as the notice asks (URL 8): its

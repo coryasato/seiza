@@ -58,10 +58,22 @@ impl File {
 }
 
 /// How a case's source is read: a Parquet file where it lies, or a CSV
-/// copied into a table as Tycho's chunks are.
+/// or a JSON Lines file copied into a table as Tycho's chunks are (a JSON
+/// Lines file's columns as its reading holds them).
 enum Source {
     Parquet,
     Csv(Dialect),
+    Lines(Vec<crate::jsonl::Column>),
+}
+
+/// The file's columns as the view reads them: a JSON Lines file's as its
+/// tables store them (a nested key's `JSON`), any other's as the script
+/// gave them.
+fn file_columns(case: &Case, file: &File) -> Vec<ColumnInfo> {
+    match &case.source {
+        Source::Lines(columns) => crate::jsonl::infos(columns),
+        _ => infos(file),
+    }
 }
 
 struct Case {
@@ -362,6 +374,38 @@ fn cases(files: &BTreeMap<String, File>) -> Vec<Case> {
         Dialect::default(),
         None,
     ));
+    // The JSON Lines files, each read as a first chunk reads it (the
+    // script gives their sniffed columns): a nested key kept as `JSON`.
+    let lines = |name, file: &'static str, sort| {
+        let source = &files[file];
+        let columns: Vec<crate::jsonl::Column> = infos(source)
+            .iter()
+            .map(|info| crate::jsonl::Column::of(info, true, false))
+            .collect();
+        let stored = crate::jsonl::infos(&columns);
+        let mut view = Controller::of_file(source_view(source, SourceKind::Jsonl), &stored);
+        if let Some((column, direction)) = sort {
+            let index = stored.iter().position(|c| c.name == column).unwrap();
+            view.set_sort(Some((index, direction)));
+        }
+        Case {
+            name,
+            file,
+            source: Source::Lines(columns),
+            view,
+            total: sort.is_none(),
+        }
+    };
+    cases.push(lines(
+        "a JSON Lines file, its nested values as their JSON",
+        "lines_text",
+        None,
+    ));
+    cases.push(lines(
+        "a JSON Lines file of lists, sorted",
+        "lines_lists",
+        Some(("id", Direction::Desc)),
+    ));
     cases
 }
 
@@ -388,6 +432,11 @@ fn built(at: usize, case: &Case, file: &File) -> (Vec<String>, String) {
                 string_literal(file.read()),
                 dialect.read_options(&infos(file), true)
             ));
+            format!("SELECT rowid AS {ROW}, * FROM {table}")
+        }
+        (Source::Lines(columns), _) => {
+            let table = format!("export_j{at}");
+            setup.push(crate::jsonl::create_sql(&table, file.read(), columns, None));
             format!("SELECT rowid AS {ROW}, * FROM {table}")
         }
         (Source::Parquet, _) => format!(
@@ -456,6 +505,10 @@ fn print_export_checks() {
             Source::Csv(dialect) => FileRead::Csv {
                 options: dialect.read_options(&infos(file), true),
             },
+            Source::Lines(columns) => FileRead::Jsonl {
+                columns: columns.clone(),
+                marked: false,
+            },
         };
         let copies: BTreeMap<&str, String> = [Format::Csv, Format::Parquet]
             .into_iter()
@@ -478,7 +531,7 @@ fn print_export_checks() {
                 "copy": copies,
                 "rows": rows_sql(&whole, &columns),
                 "labels": columns.iter().map(|(_, label)| label).collect::<Vec<_>>(),
-                "as_sql": as_sql(&case.view, &infos(file), &read).unwrap(),
+                "as_sql": as_sql(&case.view, &file_columns(case, file), &read).unwrap(),
                 "total": case.total,
                 "sample": csv_sample_sql(&whole, &columns),
                 "header": header_bytes(&columns),

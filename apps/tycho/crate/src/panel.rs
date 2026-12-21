@@ -67,6 +67,10 @@ pub struct PanelProfile {
     /// visitor's press: its sentence and its button ("Read 116 MB"),
     /// drawn in the panel (`App.profile_fetch`).
     pub ask: Option<crate::task::Asks>,
+    /// A JSON Lines file's column that arrived late: the row it first
+    /// appears in, under the head ("First appears at row 48,201; empty
+    /// before.", JSONL 7; `crate::jsonl::Reading::first_appears`).
+    pub first: Option<String>,
 }
 
 /// A text column's lead to duplicates (the Grouping page's lead board;
@@ -166,6 +170,7 @@ impl PanelProfile {
             preview_range: None,
             values: None,
             ask: facts.asks.clone(),
+            first: None,
         };
         let sampled = profile.is_some_and(|profile| matches!(profile.stage, Stage::Sample(_)));
         match profile.and_then(|profile| profile.shape.as_ref()) {

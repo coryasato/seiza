@@ -319,7 +319,8 @@ export const frame = {
         "bytes": 318000000,
         "line": "Reading every row fetches about 318 MB.",
         "button": "Read 318 MB"
-      }
+      },
+      "first": "First appears at row 48,201; empty before."
     }
   ],
   "nullShares": {

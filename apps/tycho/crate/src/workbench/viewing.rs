@@ -372,7 +372,11 @@ impl Workbench {
     /// (`crate::export::as_sql`): a CSV read with its options and the
     /// types Tycho ended with. Why not, as a sentence. Refused for a CSV
     /// whose read stopped part way: SQL over the whole file would read
-    /// rows the view doesn't hold, or the bytes that stopped it.
+    /// rows the view doesn't hold, or the bytes that stopped it. Refused
+    /// too while a chunked file loads: its types are those read so far, and
+    /// a JSON Lines file's whole numbers would round a later decimal with
+    /// no error (`docs/DECISIONS.md`, "Scope", 2026-12-20, "\"Copy as SQL\"
+    /// waits for a file's load…").
     pub(crate) fn view_sql(&self, cx: &App) -> Result<String, String> {
         use crate::export::{FileRead, as_sql};
 
@@ -382,14 +386,26 @@ impl Workbench {
         };
         let (_, own) = self.file_parts(cx).ok_or(NO_FILE)?;
         let read = match csv {
-            Some(load) if matches!(load.state, super::IngestState::Stopped(_)) => {
-                return Err(
-                    "Tycho read only part of this CSV, so SQL over the whole file wouldn't give the view's rows."
-                        .into(),
-                );
+            Some(load) if load.state == super::IngestState::Loading => {
+                return Err(crate::export::SQL_LOADING.into());
             }
-            Some(load) => FileRead::Csv {
-                options: load.reading.read_options(own.columns(), true),
+            Some(load) if matches!(load.state, super::IngestState::Stopped(_)) => {
+                let file = match load.reading {
+                    super::LoadReading::Csv { .. } => "CSV",
+                    super::LoadReading::Lines { .. } => "JSON Lines file",
+                };
+                return Err(format!(
+                    "Tycho read only part of this {file}, so SQL over the whole file wouldn't give the view's rows."
+                ));
+            }
+            Some(load) => match &load.reading {
+                super::LoadReading::Csv { reading, .. } => FileRead::Csv {
+                    options: reading.read_options(own.columns(), true),
+                },
+                super::LoadReading::Lines { reading, marked } => FileRead::Jsonl {
+                    columns: reading.columns.clone(),
+                    marked: *marked,
+                },
             },
             None => FileRead::Parquet,
         };

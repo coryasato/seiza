@@ -699,6 +699,11 @@ fn the_reading_says_what_was_nested_timed_late_and_widened() {
         Some("First appears at row 48,201; empty before.")
     );
     assert_eq!(reading.first_appears("id"), None);
+    // What the table gains at the load's end.
+    assert_eq!(
+        reading.late_columns(),
+        vec![info("tool_calls", "JSON"), info("error", "VARCHAR")]
+    );
     // JSONL 6: the notice and the log entry.
     assert_eq!(
         reading.late_said().unwrap(),
@@ -1227,4 +1232,68 @@ mod loaded {
         assert_eq!(now(LineScan.end(&host, 26.0, 27.0)), Ok(28.0));
         assert_eq!(now(LineScan.end(&host, 0.0, 99.0)), Ok(28.0));
     }
+}
+
+#[test]
+fn a_first_chunks_failure_is_a_refusal_or_why_it_couldnt_open() {
+    let name = "eval.jsonl";
+    let refusal = Refused::NotLines.refusal(name, true);
+    assert_eq!(
+        first_failed(name, &refusal),
+        FirstFailed::Refused(refusal.clone())
+    );
+    let unnamable = Unnamable::Case(vec!["Name".into(), "name".into()]).refusal(name);
+    assert!(matches!(
+        first_failed(name, &unnamable),
+        FirstFailed::Refused(_)
+    ));
+    // DuckDB's own words, after "Couldn't open eval.jsonl: ".
+    let other = Refused::Other("Out of Memory Error".into()).refusal(name, true);
+    assert_eq!(
+        first_failed(name, &other),
+        FirstFailed::Failed("Out of Memory Error".into())
+    );
+    // The host's, as it gives them.
+    assert_eq!(
+        first_failed(name, "the browser couldn't slice the file"),
+        FirstFailed::Failed("the browser couldn't slice the file".into())
+    );
+}
+
+#[test]
+fn a_stopped_reads_note_is_the_readers_words_or_the_loads_reason_in_them() {
+    let refused = Refused::NotJson { line: Some(3) }.stopped(48_200);
+    assert_eq!(stopped_note(48_200, &refused), refused);
+    assert_eq!(
+        stopped_note(
+            786_226,
+            "the rows so far take 1.5 GiB of DuckDB's memory, Tycho's limit for a file it reads in"
+        ),
+        "Stopped reading after row 786,226: the rows so far take 1.5 GiB of DuckDB's memory, Tycho's limit for a file it reads in. The rows before it are shown."
+    );
+}
+
+#[test]
+fn a_widened_columns_entry_says_what_it_holds_now_and_why() {
+    assert_eq!(
+        widened_said("latency_ms", "BIGINT", "DOUBLE", 812_400),
+        (
+            "\"latency_ms\" is shown as decimals".into(),
+            "A value after row 812,400 isn't a whole number.".into()
+        )
+    );
+    assert_eq!(
+        widened_said("created_at", "TIMESTAMP", "VARCHAR", 1_000),
+        (
+            "\"created_at\" is shown as text".into(),
+            "A value after row 1,000 isn't a time.".into()
+        )
+    );
+    assert_eq!(
+        widened_said("error", "JSON", "VARCHAR", 48_200),
+        (
+            "\"error\" is read as text".into(),
+            "The first lines hold no value of it. Its first value is after row 48,200.".into()
+        )
+    );
 }

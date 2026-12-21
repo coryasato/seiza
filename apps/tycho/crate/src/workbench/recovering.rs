@@ -35,7 +35,7 @@ use crate::sources::FileSource;
 use gpui_kit::*;
 use seiza_duckdb::{Engine, EngineStatus};
 
-use super::{About, IngestState, Load, Notice, Workbench};
+use super::{About, Chunked, IngestState, Load, LoadReading, Notice, ShownReader, Workbench};
 use crate::read::Corrections;
 use crate::recovery::{self, Opened, Recovery, Shape, State, Why, words};
 use crate::task::TaskId;
@@ -89,12 +89,15 @@ pub(super) struct Kept {
 enum Handle {
     Parquet(FileSource),
     Csv(web_sys::File),
+    Lines(web_sys::File),
 }
 
 impl Kept {
     fn file(&self) -> Option<&web_sys::File> {
         match &self.handle {
-            Handle::Parquet(FileSource::File(file)) | Handle::Csv(file) => Some(file),
+            Handle::Parquet(FileSource::File(file)) | Handle::Csv(file) | Handle::Lines(file) => {
+                Some(file)
+            }
             Handle::Parquet(FileSource::Url(_) | FileSource::Remote(_)) => None,
         }
     }
@@ -366,15 +369,22 @@ impl Workbench {
         self.keep(name, Handle::Parquet(source), cx);
     }
 
-    pub(super) fn keep_csv(
+    /// A CSV, kept with the corrections it is read with, or a JSON Lines
+    /// file.
+    pub(super) fn keep_chunked(
         &mut self,
         name: SharedString,
         file: web_sys::File,
-        corrections: Corrections,
+        read: Chunked,
         cx: &mut Context<Self>,
     ) {
-        self.keep(name, Handle::Csv(file), cx);
-        self.kept_reads(corrections);
+        match read {
+            Chunked::Csv(corrections) => {
+                self.keep(name, Handle::Csv(file), cx);
+                self.kept_reads(corrections);
+            }
+            Chunked::Lines => self.keep(name, Handle::Lines(file), cx),
+        }
     }
 
     /// The kept CSV is read with `corrections` from here.
@@ -997,7 +1007,13 @@ impl Workbench {
                     });
                 }
                 Handle::Csv(file) => {
-                    let read = read_again(&this, engine, file, open, kept.corrections, cx).await;
+                    let read = Chunked::Csv(kept.corrections);
+                    let read = read_again(&this, engine, file, open, read, &kept.name, cx).await;
+                    let _ = this.update(cx, |this, cx| this.csv_reread(open, read, cx));
+                }
+                Handle::Lines(file) => {
+                    let read = Chunked::Lines;
+                    let read = read_again(&this, engine, file, open, read, &kept.name, cx).await;
                     let _ = this.update(cx, |this, cx| this.csv_reread(open, read, cx));
                 }
             }
@@ -1204,8 +1220,8 @@ impl Workbench {
                     let _ = window.update(cx, |_, window, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             let at = seiza::marks::now();
-                            let corrections = asked.corrections;
-                            this.open_csv(name, file, open, at, corrections, window, cx);
+                            let read = Chunked::Csv(asked.corrections);
+                            this.open_chunked(name, file, open, at, read, window, cx);
                         });
                     });
                 });
@@ -1414,7 +1430,8 @@ impl Workbench {
         self.recovering.say(begun, true);
         let open = self.opens.again().get();
         self.recovering.reopening = Some(cx.spawn(async move |this, cx| {
-            let read = read_again(&this, engine, file, open, kept.corrections, cx).await;
+            let read = Chunked::Csv(kept.corrections);
+            let read = read_again(&this, engine, file, open, read, &kept.name, cx).await;
             let _ = this.update(cx, |this, cx| this.csv_corrected(open, read, cx));
         }));
         crate::targets::gate("read:sent");
@@ -1455,7 +1472,11 @@ impl Workbench {
     fn take_reread(&mut self, open: u64, read: &Reread, cx: &mut Context<Self>) -> Taken {
         use crate::view::Of;
 
-        let corrections = read.reading.corrections.clone();
+        let corrections = read
+            .reading
+            .csv()
+            .map(|(reading, _)| reading.corrections.clone())
+            .unwrap_or_default();
         let rows = read.chunks.rows();
         let whole = read.failed.is_none() && !read.halted;
         let Load::Open {
@@ -1482,8 +1503,7 @@ impl Workbench {
         load.started_at = read.began;
         load.finished_at = Some(seiza::marks::now());
         load.widened.clone_from(&read.widened);
-        *load.reading = read.reading.clone();
-        *load.opening = read.opening.clone();
+        load.reading = read.reading.clone();
         load.open = open;
         let ids: Vec<ViewId> = views.list().iter().map(|view| view.id).collect();
         for id in &ids {
@@ -1706,7 +1726,12 @@ impl Workbench {
                             }
                         }
                         Handle::Csv(file) => {
-                            this.open_csv(kept.name, file, open, at, kept.corrections, window, cx);
+                            let read = Chunked::Csv(kept.corrections);
+                            this.open_chunked(kept.name, file, open, at, read, window, cx);
+                        }
+                        Handle::Lines(file) => {
+                            let read = Chunked::Lines;
+                            this.open_chunked(kept.name, file, open, at, read, window, cx);
                         }
                     }
                 });
@@ -2083,18 +2108,17 @@ impl Workbench {
     }
 }
 
-/// A CSV read again: its tables, its columns as its chunks left them, and
-/// why it ended early, if it did.
+/// A chunked file read again: its tables, its columns as its chunks left
+/// them, and why it ended early, if it did.
 pub(super) struct Reread {
     chunks: crate::chunked::Chunks,
     columns: Vec<seiza_duckdb::sql::ColumnInfo>,
     failed: Option<String>,
     /// The visitor stopped it: the rows read so far are kept.
     halted: bool,
-    /// How it was read, and what its first chunk says of it.
-    reading: crate::read::Reading,
-    opening: crate::read::Opening,
-    /// The columns its chunks made text.
+    /// How it was read: a CSV's, with what its first chunk says of it.
+    reading: LoadReading,
+    /// The columns a CSV's chunks made text.
     widened: Vec<crate::read::Widened>,
     /// The file's bytes read, its chunks made, and the slowest, in ms.
     read: f64,
@@ -2104,18 +2128,20 @@ pub(super) struct Reread {
     began: f64,
 }
 
-/// Reads `file` again whole, as its first read did (`crate::csv`), into
-/// tables named with `open`. Nothing of it is shown until it ends: the
-/// views wait for all of it.
+/// Reads `file` again whole, as its first read did (`read`: a CSV's with
+/// its corrections, or a JSON Lines file's), into tables named with
+/// `open`. Nothing of it is shown until it ends: the views wait for all of
+/// it.
 async fn read_again(
     this: &WeakEntity<Workbench>,
     engine: Engine,
     file: web_sys::File,
     open: u64,
-    corrections: Corrections,
+    read: Chunked,
+    name: &str,
     cx: &mut AsyncApp,
 ) -> Result<Reread, String> {
-    use crate::chunked::{Browser, Chunks, Ingest};
+    use crate::chunked::Browser;
 
     let stop = crate::chunked::Stop::default();
     let halt = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -2133,76 +2159,128 @@ async fn read_again(
         cx.notify();
     });
     let host = Browser::new(engine, file, stop.clone());
-    let started = async {
-        let (reader, first) = crate::csv::start(&host, open, corrections).await?;
-        Ok::<_, seiza_duckdb::EngineError>((reader, first))
+    let again = Again {
+        open,
+        stop,
+        halt,
+        bytes,
+        began,
     };
-    crate::targets::gate("open-file:sent");
-    let (reader, first) = started.await.map_err(|error| error.to_string())?;
-    let mut ingest = Ingest::new(host, reader, open, first);
-    let mut chunks = Chunks::new(ingest.own_names());
-    let mut columns = ingest.columns();
-    let mut failed = None;
-    let mut widened = Vec::new();
-    let (mut read, mut made, mut slowest_ms) = (0.0, 0, 0.0_f64);
-    loop {
-        match ingest.next().await {
-            Some(Ok(chunk)) => {
-                for widening in &chunk.widened {
-                    if let Some(column) = columns
-                        .iter_mut()
-                        .find(|column| column.name == widening.column)
-                    {
-                        widened.push(crate::read::Widened {
-                            column: widening.column.clone(),
-                            was: std::mem::replace(
+    match read {
+        Chunked::Csv(corrections) => {
+            let started = crate::csv::start(&host, open, corrections);
+            crate::targets::gate("open-file:sent");
+            let started = started.await.map_err(|error| error.to_string())?;
+            again.read(this, host, started, cx).await
+        }
+        Chunked::Lines => {
+            let started = crate::jsonl::start(&host, open, name);
+            crate::targets::gate("open-file:sent");
+            let started = started.await.map_err(|error| error.to_string())?;
+            again.read(this, host, started, cx).await
+        }
+    }
+}
+
+/// A read again under way: the number its tables are named with, what
+/// stops it, the visitor's Stop, the file's size, and when it began.
+struct Again {
+    open: u64,
+    stop: crate::chunked::Stop,
+    halt: std::rc::Rc<std::cell::Cell<bool>>,
+    bytes: f64,
+    began: f64,
+}
+
+impl Again {
+    /// Every chunk from `started`'s first, read by its format's reader.
+    async fn read<R: ShownReader>(
+        self,
+        this: &WeakEntity<Workbench>,
+        host: crate::chunked::Browser,
+        (reader, first): (R, crate::chunked::First),
+        cx: &mut AsyncApp,
+    ) -> Result<Reread, String> {
+        use crate::chunked::{Chunks, Ingest};
+
+        let Self {
+            open,
+            stop,
+            halt,
+            bytes,
+            began,
+        } = self;
+        let mut ingest = Ingest::new(host, reader, open, first);
+        let mut chunks = Chunks::new(ingest.own_names());
+        let mut columns = ingest.columns();
+        let mut failed = None;
+        let mut widened = Vec::new();
+        let csv = !R::LINES;
+        let (mut read, mut made, mut slowest_ms) = (0.0, 0, 0.0_f64);
+        loop {
+            match ingest.next().await {
+                Some(Ok(chunk)) => {
+                    for widening in &chunk.widened {
+                        if let Some(column) = columns
+                            .iter_mut()
+                            .find(|column| column.name == widening.column)
+                        {
+                            let was = std::mem::replace(
                                 &mut column.data_type,
                                 widening.data_type.clone(),
-                            ),
-                            rows: chunks.rows(),
-                            zeros: widening.zeros,
-                        });
+                            );
+                            if csv {
+                                widened.push(crate::read::Widened {
+                                    column: widening.column.clone(),
+                                    was,
+                                    rows: chunks.rows(),
+                                    zeros: widening.zeros,
+                                });
+                            }
+                        }
                     }
+                    let rows = chunk.rows;
+                    chunks.take(&chunk);
+                    read = chunk.bytes_read;
+                    made += 1;
+                    slowest_ms = slowest_ms.max(chunk.ms);
+                    let _ = this.update(cx, |this, cx| this.reading_at(read, rows, cx));
                 }
-                let rows = chunk.rows;
-                chunks.take(&chunk);
-                read = chunk.bytes_read;
-                made += 1;
-                slowest_ms = slowest_ms.max(chunk.ms);
-                let _ = this.update(cx, |this, cx| this.reading_at(read, rows, cx));
+                Some(Err(error)) => {
+                    failed = Some(error.to_string());
+                    break;
+                }
+                None => break,
             }
-            Some(Err(error)) => {
-                failed = Some(error.to_string());
+            if stop.stopped() {
+                return Err("it was stopped".into());
+            }
+            // The visitor's Stop, once a chunk is in: what was read is kept.
+            if halt.get() {
                 break;
             }
-            None => break,
         }
-        if stop.stopped() {
-            return Err("it was stopped".into());
+        if chunks.is_empty() {
+            return Err(failed.unwrap_or_else(|| "it has no rows".into()));
         }
-        // The visitor's Stop, once a chunk is in: what was read is kept.
-        if halt.get() {
-            break;
-        }
+        chunks.finish();
+        // A JSON Lines file's late columns are its tables' last, as its
+        // first load's were.
+        columns.extend_from_slice(chunks.late());
+        // A chunk that failed is the read's end, whatever was pressed
+        // meanwhile: its own line, and no way on that would fail again.
+        let halted = failed.is_none() && halt.get() && read < bytes;
+        Ok(Reread {
+            chunks,
+            columns,
+            failed,
+            halted,
+            reading: ingest.reader().shown(),
+            widened,
+            read,
+            made,
+            slowest_ms,
+            began,
+        })
     }
-    if chunks.is_empty() {
-        return Err(failed.unwrap_or_else(|| "it has no rows".into()));
-    }
-    chunks.finish();
-    // A chunk that failed is the read's end, whatever was pressed
-    // meanwhile: its own line, and no way on that would fail again.
-    let halted = failed.is_none() && halt.get() && read < bytes;
-    Ok(Reread {
-        chunks,
-        columns,
-        failed,
-        halted,
-        reading: ingest.reader().reading().clone(),
-        opening: ingest.reader().opening().clone(),
-        widened,
-        read,
-        made,
-        slowest_ms,
-        began,
-    })
 }

@@ -587,6 +587,9 @@ export interface PanelProfile {
    *  visitor's press (`App.profile_fetch`): the ask, its sentence, and
    *  its button. */
   ask: { ask: number; bytes: number; line: string; button: string } | null;
+  /** A JSON Lines file's column that arrived late: the row it first
+   *  appears in, under the head (JSONL 7). */
+  first: string | null;
 }
 
 export interface FrameState {
