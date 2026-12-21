@@ -191,6 +191,16 @@ struct PanelWritten {
     null_shares: Rc<std::collections::BTreeMap<String, String>>,
 }
 
+/// A copy of a nested column, as its pieces pass (`Workbench::copied`).
+#[cfg(target_family = "wasm")]
+struct CopyCut {
+    id: seiza_tall_table::CopyId,
+    /// Each column the copy writes, in its order: whether it's nested.
+    nested: Vec<bool>,
+    /// A piece held a value the page cut.
+    cut: bool,
+}
+
 /// What the profiles were synced for (`Workbench::sync_profile`): the
 /// shown table, its file, its rows, whether they're all in, the filters
 /// applied, and how many columns it has.
@@ -978,6 +988,11 @@ pub struct Workbench {
     active: Option<ActiveCell>,
     /// Writes the table's copies to the clipboard (`copy`).
     clipboard: tall_table_bridge::clipboard::Clipboard,
+    /// The running copy of a nested column, read for a value the page cut
+    /// as its pieces pass (`crate::row::copy_holds_cut`): said once it's
+    /// written.
+    #[cfg(target_family = "wasm")]
+    copy_cut: Option<CopyCut>,
     /// A cell whose row the page opens with focus at its field (`open`, the
     /// column's index and the row), sent after the next frame's publish so
     /// the page hears the selection it follows first: the popover's button
@@ -1215,6 +1230,8 @@ impl Workbench {
             stored_count: 0,
             #[cfg(target_family = "wasm")]
             copies: Default::default(),
+            #[cfg(target_family = "wasm")]
+            copy_cut: None,
             // The outcome on a global while measuring, for the checks.
             clipboard: tall_table_bridge::clipboard::Clipboard::new(
                 crate::targets::measuring().then_some("__tychoCopy"),
@@ -3226,27 +3243,39 @@ impl Workbench {
         if column >= view.columns().len() {
             return;
         }
-        let value = row.and_then(|row| self.cell_text(row, column, crate::row::PRESS_CHARS, cx));
+        let (value, cut) = row
+            .and_then(|row| self.cell_text(row, column, crate::row::PRESS_CHARS, cx))
+            .unwrap_or_default();
         crate::frame::press(&crate::frame::Press {
             kind,
             rows: self.rows_name(cx).unwrap_or_default(),
             column: crate::frame::ColumnFacts::of(view, column),
             row,
             value,
+            cut,
             at,
         });
     }
 
     /// Cell `row`, `column` (its index)'s exact text, cut at `most`
-    /// characters, if the table holds its page: none for NULL too.
+    /// characters (none for NULL), and whether the page cut it
+    /// ([`crate::row::field_text`]), if the table holds its page.
     #[cfg(target_family = "wasm")]
-    fn cell_text(&self, row: u64, column: usize, most: usize, cx: &App) -> Option<String> {
-        let Load::Open { table, .. } = &self.load else {
+    fn cell_text(
+        &self,
+        row: u64,
+        column: usize,
+        most: usize,
+        cx: &App,
+    ) -> Option<(Option<String>, bool)> {
+        let Load::Open { table, view, .. } = &self.load else {
             return None;
         };
+        let info = view.columns().get(column)?;
         let (page, at) = table.read(cx).delegate().loaded(row)?;
         let value = seiza_tall_table::TallTablePage::value(&*page, at, column);
-        crate::row::text(value, most).0
+        let (text, _, cut) = crate::row::field_text(info, value, most);
+        Some((text, cut))
     }
 
     /// Enter on a cell the table's popover doesn't open on (a number, a
@@ -3276,6 +3305,40 @@ impl Workbench {
         copy: &seiza_tall_table::TallTableCopy,
         cx: &mut Context<Self>,
     ) {
+        use seiza_tall_table::TallTableCopy;
+        match copy {
+            TallTableCopy::Started { id, columns, .. } => {
+                self.copy_cut = None;
+                if let Load::Open { view, .. } = &self.load {
+                    let order = table.read(cx).order();
+                    let nested: Vec<bool> = columns
+                        .clone()
+                        .filter_map(|place| order.get(place).copied())
+                        .filter(|&index| !view.is_hidden(index))
+                        .map(|index| {
+                            view.columns()
+                                .get(index)
+                                .is_some_and(|info| crate::nested::nested(&info.data_type))
+                        })
+                        .collect();
+                    if nested.contains(&true) {
+                        self.copy_cut = Some(CopyCut {
+                            id: *id,
+                            nested,
+                            cut: false,
+                        });
+                    }
+                }
+            }
+            TallTableCopy::Text { id, text, .. } => {
+                if let Some(copy) = self.copy_cut.as_mut().filter(|copy| copy.id == *id)
+                    && !copy.cut
+                {
+                    copy.cut = crate::row::copy_holds_cut(text, &copy.nested);
+                }
+            }
+            _ => {}
+        }
         if self.clipboard.event(copy).is_some() {
             table.update(cx, |table, cx| table.cancel_copy(cx));
         }
@@ -3342,6 +3405,15 @@ impl Workbench {
                     cx.notify();
                 }
                 None
+            }
+            // Written with a value the page cut: said, as decided.
+            Outcome::Written { id, .. }
+                if self
+                    .copy_cut
+                    .take()
+                    .is_some_and(|copy| copy.id == id && copy.cut) =>
+            {
+                Some((crate::nested::COPY_CUT.into(), false))
             }
             // Written, writing, a cancel (Escape, another copy), or the table
             // closed: nothing to say.
@@ -3424,6 +3496,15 @@ impl Workbench {
                         return None;
                     };
                     let field = values.fields.iter().find(|field| field.index == column)?;
+                    if field.cut {
+                        this.notice = Some(Notice::new(
+                            crate::nested::KEEP_CUT.into(),
+                            false,
+                            About::Click,
+                        ));
+                        cx.notify();
+                        return None;
+                    }
                     let columns = view.columns();
                     match &field.value {
                         None => crate::command::filter_line(

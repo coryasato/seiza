@@ -650,6 +650,9 @@ pub struct Press {
     /// A cell's value, its exact text cut at `crate::row::PRESS_CHARS`
     /// characters; none for NULL, a header, or a row not loaded.
     pub value: Option<String>,
+    /// The value is a nested one the page cut ([`crate::nested::page_cut`]):
+    /// its menu offers no keep or leave out.
+    pub cut: bool,
     /// The icon's badge (`icon`), or the pointer (`header`, `cell`: no
     /// size), in CSS px from the canvas's top left; none for a key's.
     pub at: Option<Rect>,
@@ -668,7 +671,7 @@ pub struct ColumnFacts {
     /// `number`, `text`, `time`, or `boolean`: its badge.
     #[serde(rename = "type")]
     pub kind: &'static str,
-    /// DuckDB's type name.
+    /// DuckDB's type name, cut ([`crate::nested::type_shown`]).
     pub data_type: String,
     pub pinned: bool,
     pub hidden: bool,
@@ -691,7 +694,7 @@ impl ColumnFacts {
             name: info.name.clone(),
             typed: view.typed(index),
             kind: crate::table::type_name(info),
-            data_type: info.data_type.clone(),
+            data_type: crate::nested::type_shown(&info.data_type),
             pinned: view.is_pinned(index),
             hidden: view.is_hidden(index),
         }

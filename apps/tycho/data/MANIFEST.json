@@ -622,5 +622,25 @@
     "sha256": "a0ae1ec0a424139cec3aa04bc04d2724a9e65b4fcfcca96ce14460f3fb2ae1bb",
     "source": "generated: an id, a model, a prompt and a reply of 40 to 440 words each from 5,000 made-up words, a score, a latency, a time; 1,256,046 rows",
     "writer": "DuckDB v1.4.5, JSON Lines"
+  },
+  "fixtures-src/jsonl/keys-nested-later.jsonl": {
+    "bytes": 120,
+    "sha256": "847f2c32b8e683a0dd9beb85ca35bb6b2d7708e1c775d85f6eba48727190be61",
+    "source": "written by hand: nested-deep.jsonl's later chunk: a key that first appears inside a nested object"
+  },
+  "fixtures-src/jsonl/nulls-later.jsonl": {
+    "bytes": 49,
+    "sha256": "10ddcc6e87ec3dc3f787ae275be267416a85f8901fe7435c4ceeb454e78ea0ca",
+    "source": "written by hand: nulls.jsonl's later chunk: the key's first value, text, then null again"
+  },
+  "fixtures-src/jsonl/nulls.jsonl": {
+    "bytes": 44,
+    "sha256": "32ca715a0aab9ff797d92e6241824689f2dbd5eb8c57b33992525fef198c7522",
+    "source": "written by hand: a key that is null in every line of the first chunk"
+  },
+  "fixtures-src/jsonl/times-later.jsonl": {
+    "bytes": 98,
+    "sha256": "2130f42bd77d7439b54d8b39da6593739ad51c3d1afe1e9f5b757e4c29d37d06",
+    "source": "written by hand: sniff.jsonl's later chunk: text that isn't a time in a key the first chunk read as ISO times, and two more ISO times, with a Z and an offset"
   }
 }

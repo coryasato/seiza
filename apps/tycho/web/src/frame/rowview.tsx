@@ -107,8 +107,13 @@ function Value({ field }: { field: Field }) {
       {cut && !open && (
         <button type="button" data-show-all onClick={() => setOpen(true)} className="mt-0.5 flex h-[22px] cursor-pointer items-center gap-1 self-start text-xs text-accent select-none">
           <Icon name="chevd" size={11} />
-          <span>Show all {count(field.length)} characters</span>
+          <span>{field.cut ? `Show the first ${count(field.length)} characters` : `Show all ${count(field.length)} characters`}</span>
         </button>
+      )}
+      {field.cut && (
+        <div className="text-[11px] leading-4 text-foreground-subtle select-none">
+          The first {count(field.length)} characters of a longer value. Copy this value copies these {count(field.length)}.
+        </div>
       )}
       {open && partial && (
         <div className="text-[11px] leading-4 text-foreground-subtle select-none">
@@ -147,7 +152,7 @@ function FieldRow({ field, rows, row, active, menu }: { field: Field; rows: stri
             aria-label={`${field.name}'s menu`}
             aria-haspopup="menu"
             aria-expanded={menu}
-            onClick={(event) => openFieldMenu({ index: field.index, rows, row, value: field.value, known, anchor: event.currentTarget })}
+            onClick={(event) => openFieldMenu({ index: field.index, rows, row, value: field.value, known, cut: field.cut, anchor: event.currentTarget })}
             className={smallButton}
           >
             <Icon name="more" size={12} />

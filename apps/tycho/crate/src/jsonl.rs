@@ -1406,3 +1406,6 @@ fn refused_misfit(message: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod check;

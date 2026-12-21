@@ -240,7 +240,8 @@ pub enum SourceKind {
 #[serde(deny_unknown_fields)]
 pub struct ColumnView {
     pub name: String,
-    /// DuckDB's type name (`BIGINT`, `VARCHAR`, `DECIMAL(18,3)`).
+    /// DuckDB's type name (`BIGINT`, `VARCHAR`, `DECIMAL(18,3)`), cut
+    /// ([`crate::nested::type_shown`]): written, never read back.
     #[serde(rename = "type")]
     pub data_type: String,
     /// CSS px; none while it's its kind's.
@@ -1094,7 +1095,7 @@ impl Controller {
                 if !holds_numbers(&file[index]) {
                     return Err(Refused::Format {
                         column: column.name.clone(),
-                        data_type: file[index].data_type.clone(),
+                        data_type: crate::nested::type_shown(&file[index].data_type),
                     });
                 }
                 formats[index] = Some(format.clone());
@@ -1267,7 +1268,7 @@ impl Controller {
                 .iter()
                 .map(|&index| ColumnView {
                     name: self.file[index].name.clone(),
-                    data_type: self.file[index].data_type.clone(),
+                    data_type: crate::nested::type_shown(&self.file[index].data_type),
                     width: self.widths[index],
                     format: self.formats[index].clone(),
                     hidden: self.hidden[index],

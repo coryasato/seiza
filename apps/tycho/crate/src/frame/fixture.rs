@@ -602,6 +602,7 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
                 column: column(),
                 row: Some(5),
                 value: Some("Soyuz".into()),
+                cut: false,
                 at: Some(Rect {
                     x: 10.0,
                     y: 20.0,
@@ -678,6 +679,7 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
                     hidden: true,
                     value: Some("2025-01-01".into()),
                     length: 10,
+                    cut: false,
                     shown: Some("2025".into()),
                 }],
             }),

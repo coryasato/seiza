@@ -125,6 +125,14 @@ summary-check: data-deps
 read-check: data-deps
     cd {{root}} && node {{app_dir}}/data/read-check.ts
 
+# How a JSON Lines file is read, on native DuckDB: the test files in
+# data/fixtures-src/jsonl/ read as the crate reads one (its sniff, its keys,
+# each chunk's guarded `CREATE`, a misfit widened, a late key; the crate's
+# side, `crate/src/jsonl/check.rs`, run by data/jsonl-check.ts until it
+# asks for nothing) against values written by hand.
+jsonl-check: data-deps
+    cd {{root}} && node {{app_dir}}/data/jsonl-check.ts
+
 # An export on native DuckDB: each view the crate writes (its `COPY` and its
 # SQL text, `crate/src/export/check.rs`, run by data/export-check.ts) over
 # the sample and the test files, each file read back against the view's rows,

@@ -2151,3 +2151,13 @@ Results: no results note; the evidence is A3 to A6's lines in `PLAN.md`, the not
 - **A `JSON` value crosses the bridge as text.** The self-test's `JSON` column reads through the engine's Arrow reader as its text, as written, in three browsers: nothing in the reader had to learn the extension's type.
 
 Results: no results note (Tycho records no measurements); the evidence is B1 to B3's lines in `PLAN.md`, and the byte check's line in the observatory's drift note (`apps/observatory/perf/results/2026-12-17-engine-watch.md`, 2026-12-20).
+
+## M38, part C: the JSON Lines reading in the crate, a nested column as text, and its native check (2026-12-20)
+
+- **Read with its columns fixed, DuckDB's JSON reader changes more values with no error than the bench found.** A `BOOLEAN` column took `5`, `2.5`, and `"yes"` as true, a `DOUBLE` column `true` as 1 and `"5"` as 5, a `TIMESTAMP` dropped an offset, a `DATE` took a timestamp's day; a cast from `JSON` to `BIGINT` rounded `7.5` and took `"7"` in quotes. The guard on integers A6 decided grew to every typed column but text, found by the first session's code review.
+- **Reading the keys and the rows in one pass wasn't faster** (46.5 ms against 45.2 for the two reads on 8 MiB of flat keys, native), so each chunk is read twice, as the notes had it.
+- **DuckDB hashes `[]`, `[NULL]`, and a NULL list alike,** which is why a pivot counted 4 row keys for 6 groups; hashing a nested key's text counts 6. A hash of several keys at once hides it: only a nested key needed the cast.
+- **A copy from the table can tell a cut value without the table's help.** The host hears every piece of the copy's TSV before the clipboard does, so a cut nested value is found by its field's length in the columns the copy started with, read only when one of them is nested; nothing in the table changed.
+- **A load replayed on native DuckDB needs no copy of it.** `jsonl-check` runs the crate's own `start` and `Reader` on a host that answers statements in order from the last pass's answers, so a check of a load with late keys and widenings is the load itself, each statement asked once; `read-check`'s answers by name would have needed a name for every statement of a chunk sent again.
+
+Results: no results note (Tycho records no measurements); the evidence is C1 to C4's lines in `PLAN.md`.

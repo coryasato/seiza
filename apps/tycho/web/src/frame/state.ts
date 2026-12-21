@@ -384,6 +384,9 @@ export interface TablePress {
   /** A cell's exact text, cut at 200 characters; null for NULL, a header,
    *  or a row not loaded. */
   value: string | null;
+  /** A nested value the app carries cut at 10,000 characters: its menu
+   *  offers no keep or leave out. */
+  cut: boolean;
   /** The icon's badge, or the pointer (no size), in CSS px from the
    *  canvas's top left; null for a key's. */
   at: { x: number; y: number; width: number; height: number } | null;
@@ -405,8 +408,12 @@ export interface RowValues {
     hidden: boolean;
     /** Its exact text, cut at 10,000 characters; null for NULL. */
     value: string | null;
-    /** The whole value's length in characters. */
+    /** The whole value's length in characters; for a value the app cut
+     *  (`cut`), the characters it holds, the whole unknown. */
     length: number;
+    /** A nested value the app carries cut: `value` is its first 10,000
+     *  characters, its length unknown, and its copy holds those. */
+    cut: boolean;
     /** What its cell draws, where that isn't the value: a period key's
      *  period (`2025` for `2025-01-01`). */
     shown?: string;

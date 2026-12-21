@@ -10,6 +10,7 @@
 //! (Tycho's rule 3: never the whole result); either way a page is read
 //! through [`TallTablePage`], so both are the same here.
 
+use seiza_duckdb::sql::ColumnInfo;
 use seiza_tall_table::{CellValue, TallTablePage};
 use serde::Serialize;
 
@@ -45,13 +46,20 @@ pub struct Field {
     /// `number`, `text`, `time`, or `boolean`: its badge.
     #[serde(rename = "type")]
     pub kind: &'static str,
-    /// DuckDB's type name.
+    /// DuckDB's type name, cut ([`crate::nested::type_shown`]).
     pub data_type: String,
     pub hidden: bool,
     /// Its exact text, cut at [`MOST_CHARS`]; none for NULL.
     pub value: Option<String>,
-    /// The whole value's length in characters (0 for NULL).
+    /// The whole value's length in characters (0 for NULL); for a value
+    /// the page cut (`cut`), the characters held, the whole unknown.
     pub length: usize,
+    /// A nested value the page carries cut ([`crate::nested::page_cut`]):
+    /// `value` is its first [`MOST_CHARS`] characters, its whole length
+    /// unknown (`docs/DECISIONS.md`, "Scope", 2026-12-20, "How the Row tab
+    /// tells a value the page cut…"). Its copy holds those; it keeps and
+    /// leaves out nothing, and a group keyed by it shows no rows.
+    pub cut: bool,
     /// What its cell draws, where that isn't the value: a period key's
     /// period (`2025` for `2025-01-01`). The copy, the popover, and find
     /// keep the value.
@@ -76,6 +84,28 @@ pub fn text(value: Option<CellValue<'_>>, most: usize) -> (Option<String>, usize
     }
 }
 
+/// Column `info`'s value as a field holds it: its exact text cut at `most`
+/// characters, its length, and whether the page cut it, a value the page
+/// cut held at its first [`MOST_CHARS`] characters whatever `most` is (the
+/// page's last one is only the cut's mark).
+pub fn field_text(
+    info: &ColumnInfo,
+    value: Option<CellValue<'_>>,
+    most: usize,
+) -> (Option<String>, usize, bool) {
+    let (text, length) = text(value, most);
+    if !crate::nested::page_cut(&info.data_type, length) {
+        return (text, length, false);
+    }
+    let most = most.min(MOST_CHARS);
+    let text = text.map(|text| match text.char_indices().nth(most) {
+        Some((at, _)) => text[..at].to_owned(),
+        None => text,
+    });
+    let held = text.as_deref().map_or(0, |text| text.chars().count());
+    (text, held, true)
+}
+
 /// Row `row`'s values, from its place `at` in `page`, for `view`'s columns,
 /// each cut at `most` characters ([`MOST_CHARS`] for the Row tab, none for a
 /// copy).
@@ -94,18 +124,19 @@ pub fn read(
             .iter()
             .map(|&index| {
                 let info = &view.columns()[index];
-                let (value, length) = text(page.value(at, index), most);
+                let (value, length, cut) = field_text(info, page.value(at, index), most);
                 Field {
                     index,
                     name: info.name.clone(),
                     kind: crate::table::type_name(info),
-                    data_type: info.data_type.clone(),
+                    data_type: crate::nested::type_shown(&info.data_type),
                     hidden: view.is_hidden(index),
                     shown: value
                         .as_deref()
                         .and_then(|value| view.drawn_as(index, value)),
                     value,
                     length,
+                    cut,
                 }
             })
             .collect(),
@@ -151,6 +182,47 @@ pub fn copy_text(values: &RowValues, column: Option<usize>) -> Option<String> {
     Some(format!("{names}\n{row}"))
 }
 
+/// Whether a piece of the table's copy (whole rows of its TSV, quoted as
+/// `copy_text` quotes) holds a value the page cut ([`crate::nested::page_cut`])
+/// in a column `nested` marks, its fields in the copy's order: the copy
+/// says so once it's written (`docs/DECISIONS.md`, "Scope", 2026-12-20,
+/// "Past the cut…"). Read only for a copy of a nested column.
+pub fn copy_holds_cut(piece: &str, nested: &[bool]) -> bool {
+    let at_cut = |column: usize, chars: usize| {
+        nested.get(column).copied().unwrap_or(false) && chars >= crate::nested::PAGE_CHARS
+    };
+    let (mut column, mut chars, mut quoted, mut start) = (0, 0, false, true);
+    let mut text = piece.chars().peekable();
+    while let Some(c) = text.next() {
+        if quoted {
+            match c {
+                '"' if text.peek() == Some(&'"') => {
+                    text.next();
+                    chars += 1;
+                }
+                '"' => quoted = false,
+                _ => chars += 1,
+            }
+            continue;
+        }
+        match c {
+            '"' if start => quoted = true,
+            '\t' | '\n' => {
+                if at_cut(column, chars) {
+                    return true;
+                }
+                column = if c == '\t' { column + 1 } else { 0 };
+                chars = 0;
+                start = true;
+                continue;
+            }
+            _ => chars += 1,
+        }
+        start = false;
+    }
+    at_cut(column, chars)
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
@@ -161,7 +233,7 @@ mod tests {
     use seiza_duckdb::sql::ColumnInfo;
     use seiza_tall_table::{CellValue, TallTablePage};
 
-    use super::{MOST_CHARS, copy_text, read, text};
+    use super::{MOST_CHARS, PRESS_CHARS, copy_holds_cut, copy_text, field_text, read, text};
     use crate::view::{Controller, SourceKind, SourceView};
 
     fn view() -> Controller {
@@ -220,7 +292,7 @@ mod tests {
         let json = serde_json::to_string(&row.fields[0]).unwrap();
         assert_eq!(
             json,
-            r#"{"index":2,"name":"mass","type":"number","dataType":"DOUBLE","hidden":false,"value":"83.6","length":4}"#
+            r#"{"index":2,"name":"mass","type":"number","dataType":"DOUBLE","hidden":false,"value":"83.6","length":4,"cut":false}"#
         );
     }
 
@@ -257,6 +329,62 @@ mod tests {
         assert_eq!(row.fields[1].length, MOST_CHARS + 5);
         // A float's exact text, not a rounding.
         assert_eq!(row.fields[2].value.as_deref(), Some("0.30000000000000004"));
+    }
+
+    #[test]
+    fn a_nested_value_the_page_cut_is_held_at_the_cap_its_length_unknown() {
+        let list = ColumnInfo::new("tags", "VARCHAR[]");
+        let flat = ColumnInfo::new("note", "VARCHAR");
+        let at_cut = "[".to_owned() + &"x".repeat(crate::nested::PAGE_CHARS - 1);
+        let value = || Some(CellValue::Text(Cow::Borrowed(at_cut.as_str())));
+        // Read whole (a keep, a copy) or for the Row tab: its first 10,000
+        // characters, cut, its length those.
+        for most in [MOST_CHARS, usize::MAX] {
+            let (text, length, cut) = field_text(&list, value(), most);
+            assert!(cut);
+            assert_eq!(length, MOST_CHARS);
+            assert_eq!(text.map(|text| text.chars().count()), Some(MOST_CHARS));
+        }
+        // A press's line, cut shorter still.
+        let (text, _, cut) = field_text(&list, value(), PRESS_CHARS);
+        assert!(cut);
+        assert_eq!(text.map(|text| text.chars().count()), Some(PRESS_CHARS));
+        // Under the cut a nested value is whole; a flat text is never cut.
+        let short = "[a, b]";
+        let (text, length, cut) = field_text(
+            &list,
+            Some(CellValue::Text(Cow::Borrowed(short))),
+            usize::MAX,
+        );
+        assert_eq!((text.as_deref(), length, cut), (Some(short), 6, false));
+        let (_, length, cut) = field_text(&flat, value(), usize::MAX);
+        assert_eq!((length, cut), (crate::nested::PAGE_CHARS, false));
+        assert_eq!(
+            field_text(&list, Some(CellValue::Null), MOST_CHARS),
+            (None, 0, false)
+        );
+    }
+
+    #[test]
+    fn a_copys_piece_is_read_for_a_cut_value_in_a_nested_column() {
+        let cut = "x".repeat(crate::nested::PAGE_CHARS);
+        let whole = "x".repeat(MOST_CHARS);
+        let nested = [false, true];
+        // A piece's rows start with their line break, but its first.
+        assert!(copy_holds_cut(&format!("a\t{cut}"), &nested));
+        assert!(copy_holds_cut(&format!("\na\t[1]\nb\t{cut}"), &nested));
+        assert!(!copy_holds_cut(&format!("\na\t{whole}\nb\t"), &nested));
+        // A flat column's long text isn't a cut.
+        assert!(!copy_holds_cut(&format!("{cut}\t[1]"), &nested));
+        // A quoted field counts its doubled quotes as one, and its tabs and
+        // line breaks as characters, not fields.
+        let quoted = format!("\"{}\"", "\"\"".repeat(crate::nested::PAGE_CHARS - 1));
+        assert!(!copy_holds_cut(&format!("a\t{quoted}"), &nested));
+        let quoted = format!("\"{}\t\n\"\"\"", "x".repeat(crate::nested::PAGE_CHARS - 3));
+        assert!(copy_holds_cut(&format!("a\t{quoted}\nb\t[]"), &nested));
+        assert!(!copy_holds_cut(&format!("{quoted}\t[]"), &nested));
+        // Past the copy's columns, nothing is nested.
+        assert!(!copy_holds_cut(&format!("a\t[]\t{cut}"), &nested));
     }
 
     #[test]

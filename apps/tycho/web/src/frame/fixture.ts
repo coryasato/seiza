@@ -712,6 +712,7 @@ export const press = {
   },
   "row": 5,
   "value": "Soyuz",
+  "cut": false,
   "at": {
     "x": 10.0,
     "y": 20.0,
@@ -790,6 +791,7 @@ export const rowValues = {
       "hidden": true,
       "value": "2025-01-01",
       "length": 10,
+      "cut": false,
       "shown": "2025"
     }
   ]

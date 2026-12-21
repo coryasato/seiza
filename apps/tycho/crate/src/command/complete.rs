@@ -1004,7 +1004,7 @@ fn read_part(
                 items.extend(starts.chain(holds).take(MOST).map(|info| Item {
                     text: super::read_name(&info.name),
                     label: info.name.clone(),
-                    detail: info.data_type.clone(),
+                    detail: crate::nested::type_shown(&info.data_type),
                     later: false,
                     kind: Some(kind(info)),
                     space: true,
@@ -1214,7 +1214,7 @@ fn columns(
                     .lines
                     .get(&info.name)
                     .cloned()
-                    .unwrap_or_else(|| info.data_type.clone()),
+                    .unwrap_or_else(|| crate::nested::type_shown(&info.data_type)),
                 later: false,
                 kind: Some(kind(info)),
                 space,

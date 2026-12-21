@@ -30,6 +30,48 @@ pub fn nested(data_type: &str) -> bool {
 /// cap and one more, so a value cut there is known as cut.
 pub const PAGE_CHARS: usize = crate::row::MOST_CHARS + 1;
 
+/// Whether a nested value whose page text is `length` characters was cut
+/// by the page ([`PAGE_CHARS`]): its whole length is then unknown, only
+/// that it is past [`crate::row::MOST_CHARS`]. A value of exactly
+/// [`PAGE_CHARS`] characters reads as cut too; nothing on the page can tell
+/// it apart.
+pub fn page_cut(data_type: &str, length: usize) -> bool {
+    nested(data_type) && length >= PAGE_CHARS
+}
+
+/// "Keep rows with this value" or "Leave out" on a value the page cut,
+/// in the notice: a filter of the start would match no row.
+pub const KEEP_CUT: &str = "This value is longer than the 10,000 characters Tycho holds of it, so rows can't be kept or left out by it.";
+
+/// A group's "Show rows" on a key the page cut, the menu's foot in place
+/// of its item: the group's filter of the start would match no row.
+pub const SHOW_CUT: &str = "This group's key is longer than the 10,000 characters Tycho holds of it, so its rows can't be shown from here.";
+
+/// A copy from the table that held a value the page cut, in the notice
+/// once it's written.
+pub const COPY_CUT: &str = "Copied, with a value cut: Tycho holds the first 10,000 characters of a nested value, so a longer one is copied as its start.";
+
+/// The most characters of a type's name shown or sent, its "…" among
+/// them: `TIMESTAMP WITH TIME ZONE`, the longest flat type, whole, a wide
+/// struct's name of thousands of characters cut (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-20, "A type's name is cut at 24 characters…").
+pub const TYPE_CHARS: usize = 24;
+
+/// DuckDB's type name as the page and the view state carry it: whole up
+/// to [`TYPE_CHARS`], else its start and "…" in that many characters.
+pub fn type_shown(data_type: &str) -> String {
+    match data_type.char_indices().nth(TYPE_CHARS) {
+        None => data_type.to_owned(),
+        Some(_) => {
+            let end = data_type
+                .char_indices()
+                .nth(TYPE_CHARS - 1)
+                .map_or(data_type.len(), |(at, _)| at);
+            format!("{}…", &data_type[..end])
+        }
+    }
+}
+
 /// `column` (an SQL expression) as the text a page carries of a nested
 /// value: DuckDB's text of it, cut at [`PAGE_CHARS`].
 pub fn text_sql(column: &str) -> String {
@@ -86,6 +128,42 @@ mod tests {
         ] {
             assert!(!nested(data_type), "{data_type}");
         }
+    }
+
+    #[test]
+    fn a_types_name_is_cut_past_the_longest_flat_one() {
+        assert_eq!(
+            type_shown("TIMESTAMP WITH TIME ZONE"),
+            "TIMESTAMP WITH TIME ZONE"
+        );
+        assert_eq!(type_shown("DECIMAL(18,3)[]"), "DECIMAL(18,3)[]");
+        let wide = type_shown("STRUCT(\"role\" VARCHAR, content VARCHAR)[]");
+        assert_eq!(wide, "STRUCT(\"role\" VARCHAR, …");
+        assert_eq!(wide.chars().count(), TYPE_CHARS);
+        let keys: Vec<String> = (0..2000).map(|at| format!("k{at} INTEGER")).collect();
+        let struct_ = format!("STRUCT({})", keys.join(", "));
+        assert_eq!(type_shown(&struct_).chars().count(), TYPE_CHARS);
+        // 25 characters is past it; a name in characters past ASCII is cut
+        // by characters.
+        assert_eq!(type_shown(&"x".repeat(25)), format!("{}…", "x".repeat(23)));
+        assert_eq!(type_shown(&"é".repeat(30)), format!("{}…", "é".repeat(23)));
+    }
+
+    #[test]
+    fn the_words_of_a_cut_name_its_length() {
+        let most = crate::row::MOST_CHARS;
+        let written = format!("{},{:03}", most / 1000, most % 1000);
+        for words in [KEEP_CUT, SHOW_CUT, COPY_CUT] {
+            assert!(words.contains(&format!("{written} characters")), "{words}");
+        }
+    }
+
+    #[test]
+    fn a_nested_value_at_the_pages_cut_is_cut() {
+        assert!(page_cut("VARCHAR[]", PAGE_CHARS));
+        assert!(!page_cut("VARCHAR[]", crate::row::MOST_CHARS));
+        assert!(!page_cut("VARCHAR", PAGE_CHARS + 5));
+        assert!(page_cut("JSON", PAGE_CHARS));
     }
 
     #[test]

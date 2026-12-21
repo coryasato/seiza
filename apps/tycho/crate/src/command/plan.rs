@@ -3519,15 +3519,53 @@ mod tests {
                         index,
                         name: info.name.clone(),
                         kind: if index == 0 { "text" } else { "number" },
-                        data_type: info.data_type.clone(),
+                        data_type: crate::nested::type_shown(&info.data_type),
                         hidden: false,
                         value: value.map(str::to_owned),
                         length: value.map_or(0, |value| value.chars().count()),
+                        cut: false,
                         shown: None,
                     }
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_key_the_page_cut_shows_no_rows_and_says_why() {
+        use crate::group::CellRows;
+
+        let catalog = catalog(false);
+        let pivot = pivoted(
+            &catalog,
+            "group magType across place",
+            &[("Low Earth", 9), ("null", 7)],
+            5,
+            9,
+        );
+        let Some(Of::Grouping(grouping)) = pivot.view.of().cloned() else {
+            panic!("a pivot");
+        };
+        let mut row = pivot_row(&pivot, "mww", "2176", Some("1964"));
+        row.fields[0].cut = true;
+        // Its group's cells and a spread cell alike: no item, the foot.
+        for column in [None, Some(0), Some(1), Some(2)] {
+            let mut rows = CellRows::of(&row, &grouping, column, Some("place")).unwrap();
+            rows.opens("magType mww", false);
+            assert_eq!(rows.line, None, "{column:?}");
+            assert_eq!(rows.label, None, "{column:?}");
+            assert_eq!(rows.head, None, "{column:?}");
+            assert_eq!(
+                rows.foot.as_deref(),
+                Some(crate::nested::SHOW_CUT),
+                "{column:?}"
+            );
+        }
+        // A cut value past the keys (a spread cell's) doesn't stop them.
+        let mut row = pivot_row(&pivot, "mww", "2176", Some("1964"));
+        row.fields[2].cut = true;
+        let rows = CellRows::of(&row, &grouping, None, Some("place")).unwrap();
+        assert_eq!(rows.line.as_deref(), Some("rows mww"));
     }
 
     #[test]

@@ -63,8 +63,8 @@ let cellAsk = 0;
 type Open =
   | { kind: 'column'; index: number; anchor: Anchor; fromTable: boolean }
   | { kind: 'sort'; index: number; anchor: Element }
-  | { kind: 'cell'; index: number; rows: string; row: number; value: string | null; anchor: Anchor; group: CellRows | null }
-  | { kind: 'field'; index: number; rows: string; row: number; value: string | null; known: string | null; anchor: Element };
+  | { kind: 'cell'; index: number; rows: string; row: number; value: string | null; cut: boolean; anchor: Anchor; group: CellRows | null }
+  | { kind: 'field'; index: number; rows: string; row: number; value: string | null; known: string | null; cut: boolean; anchor: Element };
 
 let open: (Open & { seq: number }) | null = null;
 /** Counts the menus opened: each is drawn anew, so a press while the last
@@ -96,7 +96,7 @@ function closeForFind(): void {
 
 /** A field's menu, opened from its button in the Row tab: `known` is its
  *  value when the tab holds it whole (`core.ts`'s `copyField`). */
-export function openFieldMenu(field: { index: number; rows: string; row: number; value: string | null; known: string | null; anchor: Element }): void {
+export function openFieldMenu(field: { index: number; rows: string; row: number; value: string | null; known: string | null; cut: boolean; anchor: Element }): void {
   setOpen({ kind: 'field', ...field });
 }
 
@@ -151,7 +151,7 @@ function pressed(press: TablePress, phone: boolean): void {
   if (press.kind === 'icon' || press.kind === 'header' || (press.kind === 'tap' && phone && touched)) {
     setOpen({ kind: 'column', index: press.column.index, anchor, fromTable: true });
   } else if (press.kind === 'cell' && press.row !== null) {
-    const cell = { kind: 'cell', index: press.column.index, rows: press.rows, row: press.row, value: press.value, anchor } as const;
+    const cell = { kind: 'cell', index: press.column.index, rows: press.rows, row: press.row, value: press.value, cut: press.cut, anchor } as const;
     if (!grouped) {
       setOpen({ ...cell, group: null });
       return;
@@ -240,7 +240,9 @@ function columnItems(column: ColumnFacts, sortable: boolean, groupable: boolean,
   ];
 }
 
-/** The two filters by a value, as Columns 2 and Row 2 draw them. */
+/** The two filters by a value, as Columns 2 and Row 2 draw them; left out
+ *  by their callers on a nested value the app carries cut (`cut`), whose
+ *  filter would match no row. */
 const keepItems = (rows: string, row: number, column: number): Item[] => [
   { icon: 'filter', label: 'Keep rows with this value', run: () => keepValue(rows, row, column, true) },
   { icon: 'x', label: 'Leave out rows with this value', run: () => keepValue(rows, row, column, false) },
@@ -251,11 +253,11 @@ const keepItems = (rows: string, row: number, column: number): Item[] => [
  *  panel (the cell selected alone, then the Row
  *  tab, opened or turned to, focus at the cell's field: the app's `open`
  *  press, heard above, after the frame carrying the selection). */
-function cellItems(rows: string, row: number, column: number, group: CellRows | null): Item[][] {
+function cellItems(rows: string, row: number, column: number, cut: boolean, group: CellRows | null): Item[][] {
   const line = group?.line;
   return [
     ...(line && group.label ? [[{ icon: 'rows', label: group.label, run: () => act(line) } satisfies Item]] : []),
-    keepItems(rows, row, column),
+    ...(cut ? [] : [keepItems(rows, row, column)]),
     [
       { icon: 'copy', label: 'Copy', hint: copyKey(), run: copySelection },
       // The table holds focus until the field takes it, once its row is
@@ -276,8 +278,8 @@ function cellItems(rows: string, row: number, column: number, group: CellRows | 
 /** A field's items in the Row tab: keep and leave out its value, then
  *  Copy, its whole value, its outcome said on the field's own Copy
  *  button (Row 2). */
-function fieldItems(rows: string, row: number, index: number, known: string | null): Item[][] {
-  return [keepItems(rows, row, index), [{ icon: 'copy', label: 'Copy', run: () => copyField(rows, row, index, known) }]];
+function fieldItems(rows: string, row: number, index: number, known: string | null, cut: boolean): Item[][] {
+  return [...(cut ? [] : [keepItems(rows, row, index)]), [{ icon: 'copy', label: 'Copy', run: () => copyField(rows, row, index, known) }]];
 }
 
 function ColumnHead({ column, phone }: { column: ColumnFacts; phone: boolean }) {
@@ -502,11 +504,11 @@ export function Menus({ state }: { state: FrameState }) {
   const spread = current.kind === 'cell' && current.group?.head ? current.group : null;
   const head = <CellHead column={column} row={current.row} value={spread ? spread.value : current.value} phone={phone} place={spread?.head} />;
   if (current.kind === 'field') {
-    const items = fieldItems(current.rows, current.row, column.index, current.known);
+    const items = fieldItems(current.rows, current.row, column.index, current.known, current.cut);
     if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} items={items} toTable={false} done={done} />;
     return <PopupMenu key={key} head={head} items={items} anchor={current.anchor} width={264} side="bottom" align="end" toTable={false} done={done} />;
   }
-  const items = cellItems(current.rows, current.row, column.index, current.group);
+  const items = cellItems(current.rows, current.row, column.index, current.cut, current.group);
   const foot = current.group?.foot;
   if (phone) return <SheetMenu key={key} label={`Row ${current.row + 1}'s ${column.name}`} head={head} foot={foot} items={items} done={done} />;
   return <PopupMenu key={key} head={head} foot={foot} items={items} anchor={current.anchor} width={foot ? 276 : 264} side="bottom" done={done} />;

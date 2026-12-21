@@ -1531,7 +1531,7 @@ impl Grouping {
              row_number() OVER (ORDER BY n DESC, s) AS place FROM d WHERE s IS NOT NULL) \
              WHERE place <= {ACROSS_READ} ORDER BY place",
             rows = spread_rows(&checked, spread, scan, true, false),
-            keys = row_keys(checked.keys.len()),
+            keys = row_keys(&checked.keys),
             text = crate::profile::value_cut_sql(&spread.text("s")),
         ))
     }
@@ -1543,7 +1543,7 @@ impl Grouping {
         let spread = checked.spread.as_ref().ok_or(GroupRefused::Unread)?;
         Ok(format!(
             "SELECT {} AS n FROM ({})",
-            row_keys(checked.keys.len()),
+            row_keys(&checked.keys),
             spread_rows(&checked, spread, scan, true, false)
         ))
     }
@@ -2337,9 +2337,22 @@ fn spread_rows(checked: &Checked, spread: &Spread, scan: Scan, keys: bool, value
 /// several keys are one value and **a NULL key is counted** (`hash(NULL)`
 /// is a value), as the pivot's row of it is. Two keys that hash alike
 /// would count once: at 64 bits, about one in a million at 5 M keys, and
-/// only ever under.
-fn row_keys(keys: usize) -> String {
-    let keys: Vec<String> = (0..keys).map(|at| format!("k{at}")).collect();
+/// only ever under. **A nested key is hashed as its text** (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-20, "Three defects a nested column has today…"):
+/// DuckDB hashes `[]`, `[NULL]`, and a NULL list alike, which counted 4
+/// keys for 6 groups (native DuckDB 1.4.5), where their texts differ.
+fn row_keys(keys: &[(&Key, &ColumnInfo)]) -> String {
+    let keys: Vec<String> = keys
+        .iter()
+        .enumerate()
+        .map(|(at, (_, column))| {
+            if crate::nested::nested(&column.data_type) {
+                format!("CAST(k{at} AS VARCHAR)")
+            } else {
+                format!("k{at}")
+            }
+        })
+        .collect();
     format!("count(DISTINCT hash({}))", keys.join(", "))
 }
 
@@ -2689,6 +2702,23 @@ impl CellRows {
         across: Option<&str>,
     ) -> Option<Self> {
         let keys = grouping.keys.len();
+        // A key the page cut: its filter of the start would match no row,
+        // so the menu says why in place of its item (`docs/DECISIONS.md`,
+        // "Scope", 2026-12-20, "Past the cut…").
+        if row
+            .fields
+            .iter()
+            .any(|field| field.index < keys && field.cut)
+        {
+            return Some(Self {
+                line: None,
+                label: None,
+                head: None,
+                value: None,
+                foot: Some(crate::nested::SHOW_CUT.to_owned()),
+                other: None,
+            });
+        }
         let group = GroupRows::of(row, keys)?;
         let field = |index: usize| row.fields.iter().find(|field| field.index == index);
         let shown = grouping.shown();
@@ -3495,6 +3525,26 @@ mod tests {
                 .unwrap()
                 .starts_with("SELECT count(DISTINCT hash(k0, k1)) AS n FROM (SELECT c0 AS k0,")
         );
+        // A nested key is counted by its text: DuckDB hashes `[]`,
+        // `[NULL]`, and a NULL list alike (4 keys for 6 groups).
+        let mut lists = source.clone();
+        lists.push(ColumnInfo::new("tags", "VARCHAR[]"));
+        let by_tags = pivot(
+            vec![Key::column("tags"), Key::column("country")],
+            Across::new("orbit", None),
+        );
+        let scan = || Scan::parquet("f.parquet", 10);
+        assert!(
+            by_tags
+                .row_keys_sql(scan(), &lists)
+                .unwrap()
+                .starts_with("SELECT count(DISTINCT hash(CAST(k0 AS VARCHAR), k1)) AS n FROM ")
+        );
+        assert!(
+            by_tags.across_values_sql(scan(), &lists).unwrap().contains(
+                "(SELECT count(DISTINCT hash(CAST(k0 AS VARCHAR), k1)) FROM r) AS groups"
+            )
+        );
         // A grouping has neither.
         let plain = Grouping::new(vec![Key::column("country")], Vec::new(), Vec::new());
         assert_eq!(
@@ -4047,6 +4097,7 @@ mod tests {
             hidden: false,
             value: value.map(str::to_owned),
             length: 0,
+            cut: false,
             shown: None,
         };
         // In the view's order, not the table's: a moved key is still found.
