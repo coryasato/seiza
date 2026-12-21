@@ -400,6 +400,7 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
         name: "mass_kg".into(),
         data_type: "DOUBLE".into(),
         read: crate::jsonl::Read::Decimal,
+        earlier: Vec::new(),
     }];
     assert_eq!(
         as_sql(

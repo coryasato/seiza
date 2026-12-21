@@ -18,6 +18,7 @@ fn column(name: &str, data_type: &str, read: Read) -> Column {
         name: name.into(),
         data_type: data_type.into(),
         read,
+        earlier: Vec::new(),
     }
 }
 
@@ -280,6 +281,70 @@ fn the_copied_sql_reads_the_file_as_the_load_ended_with_it() {
         copied_sql("it's.jsonl", &[column("name", "VARCHAR", Read::Typed)]),
         "(SELECT * FROM read_json('it''s.jsonl', format = 'newline_delimited', records = true, \
          columns = {'name': 'VARCHAR'}))"
+    );
+}
+
+#[test]
+fn rows_before_a_widening_to_text_read_as_their_tables_stored_them() {
+    // `at`: times until row 100, text after;
+    // `n`: whole numbers until 50, decimals until 200, text after.
+    let mut columns = vec![
+        column("at", "TIMESTAMP", Read::Time),
+        column("n", "BIGINT", Read::Integer),
+        column("day", "DATE", Read::Date),
+        column("error", "JSON", Read::Pending),
+    ];
+    widen(&mut columns, Misfit::Value(0), None, 100).unwrap();
+    widen(&mut columns, Misfit::Decimal(1), None, 50).unwrap();
+    widen(&mut columns, Misfit::Value(1), None, 200).unwrap();
+    // A key with no value yet keeps no earlier read.
+    let sniffed = column("error", "VARCHAR", Read::Typed);
+    widen(&mut columns, Misfit::Pending(3), Some(&sniffed), 300).unwrap();
+    assert_eq!(
+        columns[1].earlier,
+        [
+            Earlier {
+                read: Read::Integer,
+                data_type: "BIGINT".into(),
+                until: 50
+            },
+            Earlier {
+                read: Read::Decimal,
+                data_type: "DOUBLE".into(),
+                until: 200
+            }
+        ]
+    );
+    assert!(columns[2].earlier.is_empty() && columns[3].earlier.is_empty());
+    assert_eq!(
+        earlier_text(&columns[0], "\"at\"", "r", 0).unwrap(),
+        "CASE WHEN r < 100 THEN CAST(CAST(TRY_CAST(\"at\" AS TIMESTAMPTZ) AS TIMESTAMP) AS VARCHAR) ELSE \"at\" END"
+    );
+    // Each earlier read in its own rows, those past `from` alone.
+    assert_eq!(
+        earlier_text(&columns[1], "\"n\"", "r", 0).unwrap(),
+        "CASE WHEN r < 50 THEN CAST(TRY_CAST(\"n\" AS BIGINT) AS VARCHAR) \
+         WHEN r < 200 THEN CAST(TRY_CAST(\"n\" AS DOUBLE) AS VARCHAR) ELSE \"n\" END"
+    );
+    assert_eq!(
+        earlier_text(&columns[1], "\"n\"", "r", 120).unwrap(),
+        "CASE WHEN r < 200 THEN CAST(TRY_CAST(\"n\" AS DOUBLE) AS VARCHAR) ELSE \"n\" END"
+    );
+    assert_eq!(earlier_text(&columns[1], "\"n\"", "r", 200), None);
+    // A chunk read again from row 150 reads `n`'s rows before 200 as
+    // decimals; one past every widening reads the file's text.
+    let create = create_sql_at("t", "f", &columns, None, 150);
+    assert!(
+        create.contains("CASE WHEN (150 + row_number() OVER () - 1) < 200 THEN CAST(TRY_CAST(\"n\" AS DOUBLE) AS VARCHAR) ELSE \"n\" END AS \"n\""),
+        "{create}"
+    );
+    assert!(!create.contains("\"at\" AS TIMESTAMPTZ"), "{create}");
+    assert!(!create_sql_at("t", "f", &columns, None, 300).contains("row_number"));
+    // The copied SQL, over the whole file.
+    let copied = copied_sql("evals.jsonl", &columns);
+    assert!(
+        copied.contains("CASE WHEN (row_number() OVER () - 1) < 100 THEN CAST(CAST(TRY_CAST(\"at\" AS TIMESTAMPTZ) AS TIMESTAMP) AS VARCHAR) ELSE \"at\" END AS \"at\""),
+        "{copied}"
     );
 }
 
@@ -1120,12 +1185,17 @@ mod loaded {
         assert_eq!(widened, [("uid", "VARCHAR"), ("error", "VARCHAR")]);
         // The chunk sniffed once for both.
         assert_eq!(host.sent_starting("DESCRIBE").len(), 2);
+        // `uid`'s rows before are kept as UUIDs, as their tables hold them;
+        // `error` had no value before.
+        let mut uid = column("uid", "VARCHAR", Read::Typed);
+        uid.earlier.push(Earlier {
+            read: Read::Typed,
+            data_type: "UUID".into(),
+            until: 9_000,
+        });
         assert_eq!(
             ingest.reader().reading().columns,
-            [
-                column("uid", "VARCHAR", Read::Typed),
-                column("error", "VARCHAR", Read::Typed)
-            ]
+            [uid, column("error", "VARCHAR", Read::Typed)]
         );
     }
 
@@ -1231,6 +1301,100 @@ mod loaded {
         // A last line with no end, and an aim past the file: its size.
         assert_eq!(now(LineScan.end(&host, 26.0, 27.0)), Ok(28.0));
         assert_eq!(now(LineScan.end(&host, 0.0, 99.0)), Ok(28.0));
+    }
+
+    /// How a first load ended: `id` widened to decimals at row 9,001, and
+    /// `error` first at row 9,005.
+    fn ended() -> Reading {
+        let mut reading = Reading::new(vec![
+            column("id", "DOUBLE", Read::Decimal),
+            column("name", "VARCHAR", Read::Typed),
+        ]);
+        let error = Key {
+            name: "error".into(),
+            row: 4,
+        };
+        let typed = vec![column("error", "BOOLEAN", Read::Boolean)];
+        reading.add_late(9_000, &[error], typed);
+        reading.widened.push(Widened {
+            column: "id".into(),
+            data_type: "DOUBLE".into(),
+            rows: 9_000,
+        });
+        reading
+    }
+
+    #[test]
+    fn a_read_again_fixes_the_columns_its_load_ended_with_so_nothing_arrives_late_twice() {
+        // No sniff in the script: one asked fails the read. The first
+        // chunk's keys, then the second's, which hold `error`.
+        let (host, _) = fake(
+            file(30_000),
+            Script {
+                keys: VecDeque::from([
+                    keys_at(&[("id", 0), ("name", 0)]),
+                    keys_at(&[("id", 0), ("name", 0)]),
+                    keys_at(&[("id", 0), ("name", 0), ("error", 4)]),
+                ]),
+                memory: 64 << 20,
+                ..Script::default()
+            },
+        );
+        let (reader, first) = now(start_again(&host, 2, "evals.jsonl", ended())).unwrap();
+        assert!(host.sent_starting("DESCRIBE").is_empty());
+        assert_eq!(*reader.reading(), ended(), "its facts are the load's");
+        assert_eq!(
+            host.sent_starting("CREATE SCHEMA"),
+            ["CREATE SCHEMA IF NOT EXISTS tycho_csv.f2"]
+        );
+        let mut ingest = Ingest::new(&host, reader, 2, first);
+        let mut chunks = Vec::new();
+        while let Some(chunk) = now(ingest.next()) {
+            chunks.push(chunk.unwrap());
+        }
+        assert!(chunks.len() >= 3, "{}", chunks.len());
+        assert!(
+            chunks
+                .iter()
+                .all(|chunk| chunk.late.is_empty() && chunk.widened.is_empty())
+        );
+        // The first chunk reads `error` and `id` as decimals already.
+        let first = &host.sent_starting("CREATE TABLE tycho_csv.f2.c0")[0];
+        assert!(first.contains("'error': 'JSON'"), "{first}");
+        assert!(first.contains("THEN CAST(\"id\" AS DOUBLE)"), "{first}");
+        assert!(host.sent_starting("DESCRIBE").is_empty());
+        assert_eq!(
+            ingest.columns(),
+            [
+                ColumnInfo::new("id", "DOUBLE"),
+                ColumnInfo::new("name", "VARCHAR"),
+                ColumnInfo::new("error", "BOOLEAN")
+            ]
+        );
+        assert_eq!(*ingest.reader().reading(), ended());
+    }
+
+    #[test]
+    fn a_read_again_whose_first_chunk_holds_a_key_its_columns_dont_is_the_file_changed() {
+        let (host, _) = fake(
+            file(30_000),
+            Script {
+                keys: VecDeque::from([keys_at(&[("id", 0), ("name", 0), ("label", 2)])]),
+                ..Script::default()
+            },
+        );
+        let started = now(start_again(&host, 2, "evals.jsonl", ended()));
+        assert!(matches!(started, Err(Unread::Changed)), "{started:?}");
+        assert!(host.sent_starting("CREATE").is_empty());
+        // A first chunk holding fewer keys (a late one not yet) fits.
+        let (host, _) = fake(
+            file(30_000),
+            Script {
+                keys: VecDeque::from([keys_at(&[("id", 0)])]),
+                ..Script::default()
+            },
+        );
+        assert!(now(start_again(&host, 2, "evals.jsonl", ended())).is_ok());
     }
 }
 

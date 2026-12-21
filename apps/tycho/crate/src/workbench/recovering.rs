@@ -932,8 +932,9 @@ impl Workbench {
     // Opening the file again.
 
     /// The kept file is opened again: its bytes checked first, then a
-    /// Parquet file registered under a new name, a CSV read again whole.
-    /// The recovery hears how it ended.
+    /// Parquet file registered under a new name, a CSV read again whole, a
+    /// JSON Lines file too, with the columns its load ended with. The
+    /// recovery hears how it ended.
     fn reopen(&mut self, cx: &mut Context<Self>) {
         let Some(kept) = self.recovering.kept.clone() else {
             let why = "its handle wasn't kept".to_owned();
@@ -958,6 +959,14 @@ impl Workbench {
                 self.recovering.reopening_url = Some((give_up.clone(), name));
             }
         }
+        // A JSON Lines file is read again with the columns its load ended
+        // with: only a load that ended is read again (`file_now`).
+        let lines = match &self.load {
+            Load::Open {
+                csv: Some(load), ..
+            } => load.reading.lines().cloned(),
+            _ => None,
+        };
         self.recovering.reopening = Some(cx.spawn(async move |this, cx| {
             // The bytes first: a file rewritten since is never built over.
             if let (Some(before), Some(file)) = (kept.fingerprint, kept.file()) {
@@ -1007,12 +1016,19 @@ impl Workbench {
                     });
                 }
                 Handle::Csv(file) => {
-                    let read = Chunked::Csv(kept.corrections);
+                    let read = ReadAs::Csv(kept.corrections);
                     let read = read_again(&this, engine, file, open, read, &kept.name, cx).await;
                     let _ = this.update(cx, |this, cx| this.csv_reread(open, read, cx));
                 }
                 Handle::Lines(file) => {
-                    let read = Chunked::Lines;
+                    let Some(reading) = lines else {
+                        let why = "its columns weren't kept".to_owned();
+                        let _ = this.update(cx, |this, cx| {
+                            this.recover(recovery::Event::Unopened(why), cx);
+                        });
+                        return;
+                    };
+                    let read = ReadAs::Lines(Box::new(reading));
                     let read = read_again(&this, engine, file, open, read, &kept.name, cx).await;
                     let _ = this.update(cx, |this, cx| this.csv_reread(open, read, cx));
                 }
@@ -1097,22 +1113,31 @@ impl Workbench {
         self.recover(recovery::Event::Opened(opened), cx);
     }
 
-    /// The CSV is read again into `read`'s tables, or isn't: every view's
-    /// table of its rows reads them.
-    fn csv_reread(&mut self, open: u64, read: Result<Reread, String>, cx: &mut Context<Self>) {
+    /// The CSV or JSON Lines file is read again into `read`'s tables, or
+    /// isn't: every view's table of its rows reads them. A JSON Lines
+    /// file whose first chunk doesn't fit its columns is the file changed.
+    fn csv_reread(&mut self, open: u64, read: Result<Reread, Unread>, cx: &mut Context<Self>) {
         self.recovering.reading = None;
         let read = match read {
             Ok(read) if read.failed.is_none() => read,
             Ok(Reread {
                 failed: Some(why), ..
             })
-            | Err(why) => {
+            | Err(Unread::Failed(why)) => {
                 if !self.engine_went_down(cx) {
                     // What it read is dropped with it.
                     let engine = cx.global::<Engine>();
                     drop(engine.query(&crate::chunked::drop_sql(open)).1.keep());
                     self.recovering.correcting = None;
                     self.recover(recovery::Event::Unopened(why), cx);
+                }
+                return;
+            }
+            Err(Unread::Changed) => {
+                if !self.engine_went_down(cx) {
+                    let engine = cx.global::<Engine>();
+                    drop(engine.query(&crate::chunked::drop_sql(open)).1.keep());
+                    self.recover(recovery::Event::Changed, cx);
                 }
                 return;
             }
@@ -1430,8 +1455,9 @@ impl Workbench {
         self.recovering.say(begun, true);
         let open = self.opens.again().get();
         self.recovering.reopening = Some(cx.spawn(async move |this, cx| {
-            let read = Chunked::Csv(kept.corrections);
+            let read = ReadAs::Csv(kept.corrections);
             let read = read_again(&this, engine, file, open, read, &kept.name, cx).await;
+            let read = read.map_err(Unread::why);
             let _ = this.update(cx, |this, cx| this.csv_corrected(open, read, cx));
         }));
         crate::targets::gate("read:sent");
@@ -2128,19 +2154,50 @@ pub(super) struct Reread {
     began: f64,
 }
 
+/// What a file is read again as: a CSV, with the corrections it is read
+/// with, or a JSON Lines file, with the reading its load ended with, its
+/// columns fixed from the first chunk on (`crate::jsonl::start_again`).
+enum ReadAs {
+    Csv(Corrections),
+    Lines(Box<crate::jsonl::Reading>),
+}
+
+/// Why a read again made no rows: the file changed (a JSON Lines file's
+/// first chunk holds a key its columns don't), or anything else, in words.
+enum Unread {
+    Changed,
+    Failed(String),
+}
+
+impl Unread {
+    /// In words, where only a CSV is read (a correction's read).
+    fn why(self) -> String {
+        match self {
+            Self::Changed => "it isn't the file it was".to_owned(),
+            Self::Failed(why) => why,
+        }
+    }
+}
+
+impl From<String> for Unread {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
 /// Reads `file` again whole, as its first read did (`read`: a CSV's with
-/// its corrections, or a JSON Lines file's), into tables named with
-/// `open`. Nothing of it is shown until it ends: the views wait for all of
-/// it.
+/// its corrections, or a JSON Lines file's with its columns fixed), into
+/// tables named with `open`. Nothing of it is shown until it ends: the
+/// views wait for all of it.
 async fn read_again(
     this: &WeakEntity<Workbench>,
     engine: Engine,
     file: web_sys::File,
     open: u64,
-    read: Chunked,
+    read: ReadAs,
     name: &str,
     cx: &mut AsyncApp,
-) -> Result<Reread, String> {
+) -> Result<Reread, Unread> {
     use crate::chunked::Browser;
 
     let stop = crate::chunked::Stop::default();
@@ -2166,20 +2223,24 @@ async fn read_again(
         bytes,
         began,
     };
-    match read {
-        Chunked::Csv(corrections) => {
+    let read = match read {
+        ReadAs::Csv(corrections) => {
             let started = crate::csv::start(&host, open, corrections);
             crate::targets::gate("open-file:sent");
             let started = started.await.map_err(|error| error.to_string())?;
             again.read(this, host, started, cx).await
         }
-        Chunked::Lines => {
-            let started = crate::jsonl::start(&host, open, name);
+        ReadAs::Lines(reading) => {
+            let started = crate::jsonl::start_again(&host, open, name, *reading);
             crate::targets::gate("open-file:sent");
-            let started = started.await.map_err(|error| error.to_string())?;
+            let started = started.await.map_err(|unread| match unread {
+                crate::jsonl::Unread::Changed => Unread::Changed,
+                crate::jsonl::Unread::Failed(error) => Unread::Failed(error.to_string()),
+            })?;
             again.read(this, host, started, cx).await
         }
-    }
+    };
+    Ok(read?)
 }
 
 /// A read again under way: the number its tables are named with, what

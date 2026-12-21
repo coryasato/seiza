@@ -2161,3 +2161,13 @@ Results: no results note (Tycho records no measurements); the evidence is B1 to 
 - **A load replayed on native DuckDB needs no copy of it.** `jsonl-check` runs the crate's own `start` and `Reader` on a host that answers statements in order from the last pass's answers, so a check of a load with late keys and widenings is the load itself, each statement asked once; `read-check`'s answers by name would have needed a name for every statement of a chunk sent again.
 
 Results: no results note (Tycho records no measurements); the evidence is C1 to C4's lines in `PLAN.md`.
+
+## M38, part D: the open in the workbench, the features on its columns, and its recovery (2026-12-20)
+
+- **Late columns given at the load's end left the rows on screen stale.** The table's loaded pages had been read without them, so their cells drew NULL where the file holds a value, until a scroll read them again; the pages are now read again after the append. Found by the first session's code review, not by its own run through the page.
+- **SQL copied while a file loads can name a type a later chunk widens,** so "Copy as SQL" waits for the load as a filter and a sort do.
+- **A fresh read after DuckDB's stop found the same late and widened columns again on the test file,** so the read again with its columns fixed looked the same through the page as the path it replaced; only DuckDB's statements (no sniff, the first chunk reading the late columns) told them apart. A file whose chunks a fresh read cuts where a sniff types a column otherwise is what would have closed as changed.
+- **A column widened to text holds two texts:** the rows before its widening are the typed value's text (a time's UTC form, a decimal's `1000.0`), the rows after it the file's. A read again with the column fixed as text from the first row, or a copy of the SQL, gives the file's text everywhere and loses the first; found by the second session's code review. Each column now keeps its earlier reads, by the file's row.
+- **A load stopped part way is never read again:** a stop mid-load closes the file, and Restart opens it afresh, so only a load that ended needs its columns kept.
+
+Results: no results note (Tycho records no measurements); the evidence is D1 to D3's lines in `PLAN.md`.

@@ -222,6 +222,19 @@ pub struct Column {
     /// The type its chunk tables store, the page's.
     pub data_type: String,
     pub read: Read,
+    /// How it was read before each widening, oldest first: the rows before
+    /// each are stored as that read stored them, and a page reads them
+    /// cast to its type now ([`earlier_text`]).
+    pub earlier: Vec<Earlier>,
+}
+
+/// How a column was read in the rows before a widening: its read, the type
+/// it stored, and the file's rows before the chunk that widened it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earlier {
+    pub read: Read,
+    pub data_type: String,
+    pub until: u64,
 }
 
 impl Column {
@@ -250,6 +263,19 @@ impl Column {
             name,
             data_type: data_type.into(),
             read,
+            earlier: Vec::new(),
+        }
+    }
+
+    /// Its read and type until the file's row `until`, before a widening
+    /// changes them; none kept of a key with no value yet.
+    fn widened_at(&mut self, until: u64) {
+        if self.read != Read::Pending {
+            self.earlier.push(Earlier {
+                read: self.read,
+                data_type: self.data_type.clone(),
+                until,
+            });
         }
     }
 
@@ -412,6 +438,9 @@ pub fn copied_sql(name: &str, columns: &[Column]) -> String {
         .iter()
         .filter_map(|column| {
             let quoted = quote_identifier(&column.name);
+            if let Some(text) = earlier_text(column, &quoted, "(row_number() OVER () - 1)", 0) {
+                return Some(format!("{text} AS {quoted}"));
+            }
             let cast = match column.read {
                 Read::Typed | Read::Pending | Read::Mixed => return None,
                 Read::Time => time_sql(&quoted),
@@ -457,12 +486,34 @@ fn fixed(columns: &[Column]) -> String {
 /// A chunk copied into `table` from `file`, its columns fixed and each
 /// guarded as it's read ([`Read`]); with a `number`, each row also gets
 /// its place in the chunk under that name, as a CSV's does
-/// ([`OwnNames::number`]). DuckDB answers with a `Count` column.
+/// ([`OwnNames::number`]). DuckDB answers with a `Count` column. The chunk
+/// is the file's first; [`create_sql_at`] for one past it.
 pub fn create_sql(table: &str, file: &str, columns: &[Column], number: Option<&str>) -> String {
+    create_sql_at(table, file, columns, number, 0)
+}
+
+/// [`create_sql`] for a chunk whose first row is the file's row `from`: a
+/// column widened to text after it (a read again's, its columns fixed as
+/// its load ended) reads the rows before its widening as they were stored
+/// then ([`earlier_text`]).
+pub fn create_sql_at(
+    table: &str,
+    file: &str,
+    columns: &[Column],
+    number: Option<&str>,
+    from: u64,
+) -> String {
+    let row = format!("({from} + row_number() OVER () - 1)");
     let guards: Vec<String> = columns
         .iter()
         .enumerate()
-        .filter_map(|(index, column)| column.guard(index))
+        .filter_map(|(index, column)| {
+            let quoted = quote_identifier(&column.name);
+            match earlier_text(column, &quoted, &row, from) {
+                Some(text) => Some(format!("{text} AS {quoted}")),
+                None => column.guard(index),
+            }
+        })
         .collect();
     let star = if guards.is_empty() {
         "*".to_owned()
@@ -478,6 +529,36 @@ pub fn create_sql(table: &str, file: &str, columns: &[Column], number: Option<&s
         string_literal(file),
         fixed(columns)
     )
+}
+
+/// A column widened to text, as `raw` (its text, as a read names it) in
+/// the rows before its widening: each as the read before it stored it,
+/// then cast to text as a page casts those rows' tables
+/// (`crate::chunked::Chunks`), so a read again with the column fixed as
+/// text, or the copied SQL, gives the text the load showed (`2026-01-05`
+/// where the file wrote `2026-1-5`, `1000.0` for `1000` read as decimals).
+/// `row` is the file's row (an SQL expression); none where no earlier
+/// read's rows lie at or past `from`, or the column isn't text.
+pub fn earlier_text(column: &Column, raw: &str, row: &str, from: u64) -> Option<String> {
+    if column.data_type != "VARCHAR" {
+        return None;
+    }
+    let cases: Vec<String> = column
+        .earlier
+        .iter()
+        .filter(|earlier| earlier.until > from)
+        .map(|earlier| {
+            let stored = match earlier.read {
+                Read::Time => time_sql(raw),
+                _ => format!("TRY_CAST({raw} AS {})", earlier.data_type),
+            };
+            format!(
+                "WHEN {row} < {} THEN CAST({stored} AS VARCHAR)",
+                earlier.until
+            )
+        })
+        .collect();
+    (!cases.is_empty()).then(|| format!("CASE {} ELSE {raw} END", cases.join(" ")))
 }
 
 /// What the guards' errors start with.
@@ -569,7 +650,7 @@ pub fn widen(
     rows: u64,
 ) -> Option<Widened> {
     let column = columns.get_mut(misfit.column())?;
-    let (data_type, read) = match misfit {
+    let (data_type, read): (String, Read) = match misfit {
         Misfit::Decimal(_) => ("DOUBLE".to_owned(), Read::Decimal),
         Misfit::Value(_) if column.data_type == "VARCHAR" => return None,
         Misfit::Value(_) => ("VARCHAR".to_owned(), Read::Typed),
@@ -578,6 +659,7 @@ pub fn widen(
             (sniffed.data_type.clone(), sniffed.read)
         }
     };
+    column.widened_at(rows);
     column.data_type = data_type;
     column.read = read;
     Some(Widened {
@@ -617,6 +699,7 @@ pub fn widen_to(
     rows: u64,
 ) -> Option<Widened> {
     let column = columns.get_mut(index)?;
+    column.widened_at(rows);
     (column.read, column.data_type) = match data_type {
         "DOUBLE" => (Read::Decimal, "DOUBLE".into()),
         other => (Read::Typed, other.into()),
@@ -1334,21 +1417,8 @@ pub async fn start<H: Host>(
     name: &str,
 ) -> Result<(Reader, First), EngineError> {
     let failed = |error: String| EngineError::Engine(error);
-    let head = host
-        .read(0.0, host.size().min(crate::files::HEAD_BYTES as f64))
-        .await?;
-    let start = first_chunk_start(&head) as f64;
-    let mut reader = Reader {
-        name: name.to_owned(),
-        object_first: crate::files::first_character(&head) == Some(b'{'),
-        marked: start > 0.0,
-        reading: Reading::default(),
-    };
-    let end = LineScan
-        .end(host, start, start + Sizer::FIRST as f64)
-        .await?;
-    let file = chunk_file(open, 0);
-    host.register(&file, start, end).await?;
+    let (mut reader, first) = first_chunk(host, open, name).await?;
+    let file = first.file.clone();
     let columns = match sniff_typed(host, &file).await {
         Ok(columns) => columns,
         Err(Sniffed::Query(EngineError::Engine(message))) => {
@@ -1363,7 +1433,81 @@ pub async fn start<H: Host>(
     }
     host.query(&schema_sql(open)).await?;
     reader.reading = Reading::new(columns);
+    Ok((reader, first))
+}
+
+/// The first chunk found past UTF-8's mark and registered, and a reader
+/// of the file with no columns yet.
+async fn first_chunk<H: Host>(
+    host: &H,
+    open: u64,
+    name: &str,
+) -> Result<(Reader, First), EngineError> {
+    let head = host
+        .read(0.0, host.size().min(crate::files::HEAD_BYTES as f64))
+        .await?;
+    let start = first_chunk_start(&head) as f64;
+    let reader = Reader {
+        name: name.to_owned(),
+        object_first: crate::files::first_character(&head) == Some(b'{'),
+        marked: start > 0.0,
+        reading: Reading::default(),
+    };
+    let end = LineScan
+        .end(host, start, start + Sizer::FIRST as f64)
+        .await?;
+    let file = chunk_file(open, 0);
+    host.register(&file, start, end).await?;
     Ok((reader, First { start, end, file }))
+}
+
+/// Why a JSON Lines file couldn't be read again with its columns fixed
+/// ([`start_again`]).
+#[derive(Debug)]
+pub enum Unread {
+    /// Its first chunk holds a key its columns don't: it isn't the file
+    /// read before.
+    Changed,
+    Failed(EngineError),
+}
+
+impl From<EngineError> for Unread {
+    fn from(error: EngineError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Starts reading a JSON Lines file again, after DuckDB's stop, with
+/// `reading` (how its last load ended: its columns, the late and the
+/// widened among them, with their types) fixed from the first chunk on, so
+/// nothing arrives late twice (`docs/DECISIONS.md`, "Scope", 2026-12-20,
+/// "The rest of a JSON Lines file, as a CSV's"). Nothing is sniffed: the
+/// first chunk's keys are read, and one the columns don't have is the file
+/// changed. A later chunk that widens a column or adds one ends the read
+/// with other columns than the file's, which the recovery closes as
+/// changed too. The reading's facts (where a column first appeared, where
+/// one widened) are the last load's, kept.
+pub async fn start_again<H: Host>(
+    host: &H,
+    open: u64,
+    name: &str,
+    reading: Reading,
+) -> Result<(Reader, First), Unread> {
+    let (mut reader, first) = first_chunk(host, open, name).await?;
+    let found = match host.query(&keys_sql(&first.file)).await {
+        Ok(answer) => keys(&answer).map_err(EngineError::Engine)?,
+        Err(EngineError::Engine(message)) => return Err(reader.refused(&message, 0, 0).into()),
+        Err(error) => return Err(error.into()),
+    };
+    let fits = found
+        .iter()
+        .all(|key| reading.columns.iter().any(|column| column.name == key.name));
+    if !fits {
+        return Err(Unread::Changed);
+    }
+    host.query(&schema_sql(open)).await?;
+    reader.reading = reading;
+    Ok((reader, first))
 }
 
 impl crate::chunked::Reader for Reader {
@@ -1426,11 +1570,12 @@ impl crate::chunked::Reader for Reader {
             }
         }
         loop {
-            let sql = create_sql(
+            let sql = create_sql_at(
                 chunk.table,
                 chunk.file,
                 &reading.columns,
                 chunk.own.number(),
+                rows,
             );
             let message = match host.query(&sql).await {
                 Ok(answer) => {

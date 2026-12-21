@@ -30,6 +30,10 @@
 //   appears inside a nested value kept in it;
 // - a key null through the first chunk typed by the first chunk that
 //   holds a value;
+// - a load read again as after DuckDB's stop, with the columns it ended
+//   with and its chunks cut elsewhere (`, read again`), reading the same
+//   values, a time back to text among them, and the copied SQL over the
+//   same file reading every cell the page does;
 // - a first chunk refused as not JSON Lines (a line that isn't JSON,
 //   lines that aren't objects, a pretty-printed object), and keys that
 //   differ only by case refused by name.
@@ -109,6 +113,8 @@ interface Done {
   rows: number;
   stopped: string | null;
   page: string;
+  /** A read again's: the copied SQL over its file. */
+  copied?: string;
 }
 for (const statement of (lines.find((line) => 'setup' in line)?.setup ?? []) as string[]) await connection.run(statement);
 let asked = 0;
@@ -302,6 +308,14 @@ const EXPECTED: Record<string, Expected> = {
   },
 };
 
+// A case read again as after DuckDB's stop (its files as one chunk, its
+// columns fixed as its load ended) is held to the case's own values.
+const AGAIN = ', read again';
+for (const name of done.keys()) {
+  const own = name.endsWith(AGAIN) ? EXPECTED[name.slice(0, -AGAIN.length)] : undefined;
+  if (own) EXPECTED[name] = own;
+}
+
 for (const [name, expected] of Object.entries(EXPECTED)) {
   const read = done.get(name);
   if (!read) {
@@ -340,6 +354,11 @@ for (const [name, expected] of Object.entries(EXPECTED)) {
     const [row, ...column] = at.split('.');
     const cell = page[Number(row)]?.[column.join('.')];
     check(name, cell === value, `${at} is ${JSON.stringify(cell)}, expected ${JSON.stringify(value)}`);
+  }
+  // "Copy as SQL" over the same file reads every cell the page does.
+  if (read.copied) {
+    const copied = await cells(read.copied);
+    check(name, JSON.stringify(copied) === JSON.stringify(page), `the copied SQL reads ${JSON.stringify(copied.slice(0, 2))}…, the page ${JSON.stringify(page.slice(0, 2))}…`);
   }
 }
 for (const name of done.keys()) if (!(name in EXPECTED)) check(name, false, 'no values by hand for it here');
