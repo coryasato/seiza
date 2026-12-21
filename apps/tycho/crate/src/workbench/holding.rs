@@ -574,7 +574,10 @@ impl Workbench {
             self.holding.reading,
             crate::chunked::MEMORY_BUDGET,
             &built,
-            csv.is_some(),
+            csv.as_ref().map(|load| match load.reading {
+                super::LoadReading::Csv { .. } => crate::holds::Copied::Csv,
+                super::LoadReading::Lines { .. } => crate::holds::Copied::Lines,
+            }),
             self.holding.loaded,
         );
         // A view not rebuilt since DuckDB stopped holds nothing yet: what it

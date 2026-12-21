@@ -156,9 +156,10 @@ impl Unnamable {
     fn what(&self) -> String {
         match self {
             Self::Case(keys) => {
+                let all = if keys.len() == 2 { "both" } else { "them all" };
                 let keys: Vec<String> = keys.iter().map(|key| said(key)).collect();
                 format!(
-                    "keys that differ only by their case: {}. Tycho can't show both",
+                    "keys that differ only by their case: {}. Tycho can't show {all}",
                     keys.join(", ")
                 )
             }

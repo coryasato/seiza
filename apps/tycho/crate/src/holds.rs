@@ -358,14 +358,22 @@ fn what(view: &BuiltView) -> String {
     parts.join(" · ")
 }
 
-/// The whole of it. `reading` none until DuckDB is first read; `csv` for a
-/// file whose rows are DuckDB's own tables; `loaded` the shown table's
-/// loaded rows and their bytes.
+/// A file whose rows are DuckDB's own tables, copied in: it has no index
+/// to read by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copied {
+    Csv,
+    Lines,
+}
+
+/// The whole of it. `reading` none until DuckDB is first read; `copied`
+/// for a file whose rows are DuckDB's own tables; `loaded` the shown
+/// table's loaded rows and their bytes.
 pub fn facts(
     reading: Option<Reading>,
     budget: u64,
     built: &[BuiltView],
-    csv: bool,
+    copied: Option<Copied>,
     loaded: Option<(u64, u64)>,
 ) -> HoldsFacts {
     let budget_mib = format_count(budget / MIB);
@@ -393,14 +401,25 @@ pub fn facts(
     let any = holding.count() > 0;
     let mut rows = Vec::new();
     if let Some(reading) = reading {
-        // The tables no view's size accounts for: a CSV's own rows, or
-        // what was built where a reading couldn't tell views apart.
+        // The tables no view's size accounts for: a CSV's or a JSON Lines
+        // file's own rows, or what was built where a reading couldn't tell
+        // views apart.
         let rest = reading.tables.saturating_sub(measured);
-        if csv {
+        if let Some(copied) = copied {
+            let (label, note) = match copied {
+                Copied::Csv => (
+                    "The file's rows, as DuckDB keeps a CSV",
+                    "A CSV has no index to read by, so its rows are copied in.",
+                ),
+                Copied::Lines => (
+                    "The file's rows, as DuckDB keeps JSON Lines",
+                    "A JSON Lines file has no index to read by, so its rows are copied in.",
+                ),
+            };
             rows.push(RowFacts {
-                label: "The file's rows, as DuckDB keeps a CSV",
+                label,
                 value: size_text(rest),
-                note: Some("A CSV has no index to read by, so its rows are copied in."),
+                note: Some(note),
             });
         } else if rest >= MIB && !all_measured {
             rows.push(RowFacts {
@@ -679,7 +698,7 @@ mod tests {
             Some(reading),
             1536 * MIB,
             &views,
-            false,
+            None,
             Some((3072, 5 * MIB)),
         );
         let memory = facts.memory.unwrap();
@@ -746,7 +765,7 @@ mod tests {
             tables: 155 * MIB,
             cache: 0,
         };
-        let facts = facts(Some(reading), 1536 * MIB, &views, false, None);
+        let facts = facts(Some(reading), 1536 * MIB, &views, None, None);
         let what: Vec<_> = facts.built.iter().map(|view| view.what.as_str()).collect();
         assert_eq!(
             what,
@@ -771,7 +790,7 @@ mod tests {
             ..view(5, false, false, None)
         };
         let words = |view: BuiltView| {
-            super::facts(None, 1536 * MIB, &[view], false, None).built[0]
+            super::facts(None, 1536 * MIB, &[view], None, None).built[0]
                 .what
                 .clone()
         };
@@ -788,10 +807,10 @@ mod tests {
             view(1, true, false, Some(155 * MIB)),
             view(2, false, false, Some(20 * MIB)),
         ];
-        let total = super::facts(Some(reading), 1536 * MIB, &cleared, false, None);
+        let total = super::facts(Some(reading), 1536 * MIB, &cleared, None, None);
         assert_eq!(total.built_total.as_deref(), Some("155 MiB"));
         // Nothing held anywhere: no total.
-        let none = super::facts(Some(reading), 1536 * MIB, &views[..1], false, None);
+        let none = super::facts(Some(reading), 1536 * MIB, &views[..1], None, None);
         assert_eq!(none.built_total, None);
         assert_eq!(none.built.len(), 1);
     }
@@ -838,7 +857,7 @@ mod tests {
             tables: 150 * MIB,
             cache: 0,
         };
-        let facts = facts(Some(reading), 1536 * MIB, &views, false, None);
+        let facts = facts(Some(reading), 1536 * MIB, &views, None, None);
         // Said once, with its size, on the first; All rows' sort cleared
         // wouldn't free it.
         assert_eq!(
@@ -863,7 +882,7 @@ mod tests {
                 },
             )
         };
-        let words = super::facts(None, 1536 * MIB, &[building], false, None);
+        let words = super::facts(None, 1536 * MIB, &[building], None, None);
         assert_eq!(
             words.built[0].what,
             "a sort's copy read by by H 2 too, building… · reads the groups of by class"
@@ -893,7 +912,7 @@ mod tests {
             tables: 1500 * MIB,
             cache: 0,
         };
-        let facts = facts(Some(reading), 1536 * MIB, &views, false, None);
+        let facts = facts(Some(reading), 1536 * MIB, &views, None, None);
         let memory = facts.memory.unwrap();
         assert!(memory.full);
         assert_eq!(memory.share, 1.0);
@@ -903,12 +922,33 @@ mod tests {
         assert_eq!(facts.built[0].what, "its groups");
         assert_eq!(facts.rows[0].label, "Built, not yet measured");
         // A CSV's own rows are tables too.
-        let csv = super::facts(Some(reading), 1536 * MIB, &[], true, None);
+        let csv = super::facts(
+            Some(reading),
+            1536 * MIB,
+            &[],
+            Some(super::Copied::Csv),
+            None,
+        );
         assert_eq!(csv.rows[0].label, "The file's rows, as DuckDB keeps a CSV");
         assert_eq!(csv.rows[0].value, "1,500 MiB");
         assert_eq!(csv.built_total, None);
+        let lines = super::facts(
+            Some(reading),
+            1536 * MIB,
+            &[],
+            Some(super::Copied::Lines),
+            None,
+        );
+        assert_eq!(
+            lines.rows[0].label,
+            "The file's rows, as DuckDB keeps JSON Lines"
+        );
+        assert_eq!(
+            lines.rows[0].note,
+            Some("A JSON Lines file has no index to read by, so its rows are copied in.")
+        );
         // Nothing read yet.
-        let none = super::facts(None, 1536 * MIB, &[], false, None);
+        let none = super::facts(None, 1536 * MIB, &[], None, None);
         assert_eq!(none.memory, None);
         assert!(none.rows.is_empty());
     }

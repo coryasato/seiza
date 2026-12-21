@@ -715,11 +715,11 @@ impl CsvLoad {
     }
 }
 
-/// The overlay's CSV load stats.
+/// The overlay's stats of a chunked load, a CSV's or a JSON Lines file's.
 #[cfg(target_family = "wasm")]
-const CSV_LOAD_METRIC: &str = "CSV load";
+const LOAD_METRIC: &str = "File load";
 #[cfg(target_family = "wasm")]
-const CSV_CHUNKS_METRIC: &str = "CSV chunks";
+const CHUNKS_METRIC: &str = "File chunks";
 /// Set right after each frame that shows a CSV's row count grow, and after
 /// the one that shows its load done (with `?perf` or `?bench`).
 #[cfg(target_family = "wasm")]
@@ -2255,8 +2255,8 @@ impl Workbench {
             }
             Load::Idle | Load::Failed { .. } => {}
         }
-        seiza::perf::set_metric(cx, CSV_LOAD_METRIC, "—");
-        seiza::perf::set_metric(cx, CSV_CHUNKS_METRIC, "—");
+        seiza::perf::set_metric(cx, LOAD_METRIC, "—");
+        seiza::perf::set_metric(cx, CHUNKS_METRIC, "—");
         self.shown_csv = None;
         self.mark_shown = None;
         self.read_counter = None;
@@ -2686,7 +2686,7 @@ impl Workbench {
         self.opened_at = started_at;
         seiza::marks::mark_at(marks.start, started_at);
         marks.start(started_at, cx);
-        seiza::perf::set_metric(cx, CSV_LOAD_METRIC, "…");
+        seiza::perf::set_metric(cx, LOAD_METRIC, "…");
 
         let engine = cx.global::<Engine>().clone();
         let stop = crate::chunked::Stop::default();
@@ -2749,7 +2749,7 @@ impl Workbench {
             return;
         }
         FILE_MARKS.fail(started_at, cx);
-        seiza::perf::set_metric(cx, CSV_LOAD_METRIC, "failed");
+        seiza::perf::set_metric(cx, LOAD_METRIC, "failed");
         let message = error.to_string();
         let (refused, message) = if lines {
             match crate::jsonl::first_failed(&name, &message) {
@@ -3102,7 +3102,7 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The overlay's CSV load stats: progress and throughput while loading,
+    /// The overlay's load stats: progress and throughput while loading,
     /// then the total time; chunks made and the slowest one.
     #[cfg(target_family = "wasm")]
     fn show_csv_stats(&self, cx: &mut App) {
@@ -3122,10 +3122,10 @@ impl Workbench {
             ),
             _ => load.describe(now),
         };
-        seiza::perf::set_metric(cx, CSV_LOAD_METRIC, progress);
+        seiza::perf::set_metric(cx, LOAD_METRIC, progress);
         seiza::perf::set_metric(
             cx,
-            CSV_CHUNKS_METRIC,
+            CHUNKS_METRIC,
             format!("{} · slowest {:.0} ms", load.chunks, load.slowest_ms),
         );
     }

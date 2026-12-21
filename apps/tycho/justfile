@@ -693,6 +693,19 @@ export url="http://localhost:5173/" *args: data-deps
 read url="http://localhost:5173/" *args:
     node {{app_dir}}/perf/read.ts {{url}} {{args}}
 
+# A JSON Lines file through the page, in Chromium, Firefox, and WebKit: the
+# test files' cells against data/jsonl-expected.ts, each refusal, a file
+# held before the lock, late and widened columns at the load's end, the
+# features on flat and nested columns, a cut value, views and DuckDB's
+# stops, an export read back on native DuckDB, the copied SQL and context,
+# kept views and a link, and a phone; no request off the origin, nothing
+# left held (the exports read back on data/'s native DuckDB). --only
+# <scenarios>, --browsers <names>; `nested` needs
+# `just tycho nested-files nested-`. Steps in perf/jsonl.ts's header.
+# Against the dev server by default.
+jsonl url="http://localhost:5173/" *args: data-deps
+    node {{app_dir}}/perf/jsonl.ts {{url}} {{args}}
+
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: what a build in
 # tycho_view leaves behind, each case in a fresh page through the bridge: a
 # copy's CREATE canceled at set points (with and without another connection

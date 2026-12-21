@@ -2171,3 +2171,13 @@ Results: no results note (Tycho records no measurements); the evidence is C1 to 
 - **A load stopped part way is never read again:** a stop mid-load closes the file, and Restart opens it afresh, so only a load that ended needs its columns kept.
 
 Results: no results note (Tycho records no measurements); the evidence is D1 to D3's lines in `PLAN.md`.
+
+## M38, part E: the page's words, and the check through it (2026-12-21)
+
+- **An open that waits for a file's name reads the last file of that name.** Three cases written under one name passed one at a time and failed in a row: the check took the open before for the new one. A check that opens files waits for the open's own mark (`tycho:file-shown`), never a name and a state the last open also meets.
+- **A layout probe's `x` is in the scrolled content.** A press aimed from it lands a column over once the table has scrolled sideways; the table's `scrollX` is subtracted where a column isn't pinned, as `group.ts` had it. Reaching a cell past the page's edge goes by the arrow keys from a cell drawn whole.
+- **What a widened column does at a CSV's every chunk, a late column does once:** a selection cleared, a popover closed, the Row tab's row let go. The check expected them kept, and the decision said cleared; read the decision before writing the expectation.
+- **The page carries a cut value's next character, and the table's copy writes it:** a copy of a cut value is 10,001 characters where the Row tab's is 10,000, kept by the owner's word.
+
+Results: no results note (Tycho records no measurements); the evidence is E1 and E2's lines in `PLAN.md`.
+

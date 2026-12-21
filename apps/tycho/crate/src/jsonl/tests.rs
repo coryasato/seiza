@@ -83,7 +83,7 @@ fn keys_duckdb_cant_name_apart_refuse_the_open_by_name() {
     );
     assert_eq!(
         case.refusal("people.jsonl"),
-        "people.jsonl has keys that differ only by their case: \"Name\", \"name\", \"NAME\". Tycho can't show both."
+        "people.jsonl has keys that differ only by their case: \"Name\", \"name\", \"NAME\". Tycho can't show them all."
     );
     // Only ASCII case, as DuckDB folds names.
     assert_eq!(unnamable(["É", "é"]), None);

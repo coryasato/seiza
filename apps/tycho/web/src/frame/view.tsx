@@ -124,15 +124,16 @@ function PhoneFileHead({ state, close }: { state: FrameState; close: () => void 
           <Credit text={file.credit} />
         </span>
       )}
-      {file.read && <HowRead read={file.read} done={close} />}
+      {file.read && <HowRead read={file.read} editable={file.editor !== null} done={close} />}
     </div>
   );
 }
 
-/** How a CSV was read (Read 1 and 7): "How it was read", a row a fact,
- *  the foot, and "Read it differently…", which closes the menu (`done`)
- *  and opens the editor. */
-function HowRead({ read, done }: { read: ReadFacts; done: () => void }) {
+/** How a file was read (Read 1 and 7, JSONL 5): "How it was read", a row
+ *  a fact, the foot, and for a CSV (`editable`) "Read it differently…",
+ *  which closes the menu (`done`) and opens the editor; a JSON Lines
+ *  file's reading is never corrected. */
+function HowRead({ read, editable, done }: { read: ReadFacts; editable: boolean; done: () => void }) {
   return (
     <div data-read-facts className="flex flex-col gap-1.5">
       <span className="h-px bg-border" />
@@ -146,17 +147,19 @@ function HowRead({ read, done }: { read: ReadFacts; done: () => void }) {
         ))}
       </dl>
       <span className="text-[11.5px] leading-4 text-pretty text-foreground-subtle">{read.foot}</span>
-      <button
-        type="button"
-        data-read-open
-        onClick={() => {
-          done();
-          openReadEditor({}, document.getElementById(FILE_MENU));
-        }}
-        className="mt-1 h-[26px] self-start cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] text-foreground hover:bg-surface-raised"
-      >
-        Read it differently…
-      </button>
+      {editable && (
+        <button
+          type="button"
+          data-read-open
+          onClick={() => {
+            done();
+            openReadEditor({}, document.getElementById(FILE_MENU));
+          }}
+          className="mt-1 h-[26px] self-start cursor-pointer rounded-md border border-border-strong px-2.5 text-[12.5px] text-foreground hover:bg-surface-raised"
+        >
+          Read it differently…
+        </button>
+      )}
     </div>
   );
 }
@@ -213,6 +216,7 @@ function FileMenu({ state }: { state: FrameState }) {
             {file.read && (
               <HowRead
                 read={file.read}
+                editable={file.editor !== null}
                 done={() => {
                   toEditor.current = true;
                   setOpen(false);
@@ -602,7 +606,7 @@ const Haze = () => (
       <Icon name="file" size={26} />
     </span>
     <span className="mt-1 text-[22px] leading-7 font-semibold tracking-[-0.015em] text-[var(--haze-foreground)]">Drop to open</span>
-    <span className="text-[13.5px] text-[var(--haze-foreground-muted)]">CSV or Parquet</span>
+    <span className="text-[13.5px] text-[var(--haze-foreground-muted)]">CSV, JSONL, or Parquet</span>
   </div>
 );
 

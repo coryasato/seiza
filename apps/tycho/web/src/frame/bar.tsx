@@ -52,7 +52,7 @@ function openRows(place: Place): Entry[] {
   const url: Entry[] =
     place === 'first' ? [{ id: 'open-url', kind: 'open', action: 'url', key: 'U', head: 'Open a Parquet file from a URL', sub: "Only the parts in view are read. The file's host has to allow it." }] : [];
   return [
-    { id: 'open-file', kind: 'open', action: 'pick', key: 'O', head: 'Choose a file', sub: "CSV or Parquet, any size. It's read here in your browser and never uploaded." },
+    { id: 'open-file', kind: 'open', action: 'pick', key: 'O', head: 'Choose a file', sub: 'CSV, JSONL, or Parquet, any size. Read here in your browser, never uploaded.' },
     {
       id: 'try-sample',
       kind: 'open',
@@ -185,7 +185,7 @@ function BarRow({ entry, typed, onComplete }: { entry: Entry; typed: string; onC
       <Autocomplete.Item value={entry} data-action={entry.action} className={row}>
         <Icon name={entry.action === 'pick' ? 'file' : 'rows'} className="text-foreground-muted" />
         <span className="min-w-0 flex-1 truncate text-[13px] text-foreground max-sm:text-sm">{entry.head}</span>
-        <span className="min-w-0 truncate text-xs text-foreground-subtle max-sm:hidden">{entry.action === 'pick' ? 'CSV or Parquet, from this device' : sample.title}</span>
+        <span className="min-w-0 truncate text-xs text-foreground-subtle max-sm:hidden">{entry.action === 'pick' ? 'CSV, JSONL, or Parquet, from this device' : sample.title}</span>
       </Autocomplete.Item>
     );
   }
