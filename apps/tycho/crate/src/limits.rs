@@ -5,7 +5,7 @@
 //! time, per row group: every page read sets up every group (CLAUDE.md,
 //! DuckDB-Wasm gotchas). A CSV or a JSON Lines file is copied into DuckDB's
 //! memory, about 0.28 bytes per byte of the asteroid CSV, and a load stops at
-//! [`crate::csv::MEMORY_BUDGET`] whatever the file's size. The limits here
+//! [`crate::chunked::MEMORY_BUDGET`] whatever the file's size. The limits here
 //! answer the obvious cases before anything is read.
 
 const GB: u64 = 1_000_000_000;

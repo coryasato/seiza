@@ -228,7 +228,7 @@ impl Workbench {
     pub(super) fn memory_past_half(&self) -> bool {
         self.holding
             .reading
-            .is_some_and(|reading| reading.counted >= crate::csv::MEMORY_BUDGET / 2)
+            .is_some_and(|reading| reading.counted >= crate::chunked::MEMORY_BUDGET / 2)
     }
 
     /// Task `id`'s admission at its turn (`crate::peak`): DuckDB read, after
@@ -572,7 +572,7 @@ impl Workbench {
             .collect();
         let mut facts = crate::holds::facts(
             self.holding.reading,
-            crate::csv::MEMORY_BUDGET,
+            crate::chunked::MEMORY_BUDGET,
             &built,
             csv.is_some(),
             self.holding.loaded,

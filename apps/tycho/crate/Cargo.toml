@@ -14,6 +14,10 @@ gpui-kit.workspace = true
 # `seiza`'s defaults.
 seiza = { workspace = true, features = ["panel"] }
 seiza-duckdb = { workspace = true, features = ["tall-table"] }
+# `join`, for the chunked load (`chunked.rs`), which is natively tested, and a
+# fake engine's held answers in the table source's tests (`table.rs`).
+# Already in the lock through gpui.
+futures = { version = "0.3", default-features = false, features = ["std"] }
 # The table's features Tycho adopts, each through the controller (`view.rs`).
 seiza-tall-table = { workspace = true, features = [
     "resize",
@@ -63,8 +67,6 @@ miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
-# `join`, for the CSV ingest (already in the lock through gpui).
-futures = { version = "0.3", default-features = false, features = ["std"] }
 web-sys = { workspace = true, features = [
     "Blob",
     "console",
@@ -79,8 +81,6 @@ web-sys = { workspace = true, features = [
 gpui-kit = { workspace = true, features = ["test-support"] }
 # Writes the Arrow IPC streams the reader's tests read back. Never in the app.
 arrow = { version = "60", default-features = false, features = ["ipc"] }
-# A fake engine's held answers in the table source's tests (`table.rs`).
-futures = { version = "0.3", default-features = false, features = ["std"] }
 # The capability schema's `pattern`, read by its test's validator
 # (`instructions/tests.rs`). Already in the lock; never in the app.
 regex = "1"

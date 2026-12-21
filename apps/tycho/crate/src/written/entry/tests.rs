@@ -86,10 +86,14 @@ fn where_a_file_came_from_is_part_of_its_key() {
         "tycho:views:sample:gcat.parquet"
     );
     assert_eq!(key(SourceKind::Url, NAME), "tycho:views:url:gcat.parquet");
-    // A Parquet file and a CSV from the device are told apart by their
-    // names alone.
+    // A Parquet file, a CSV, and a JSON Lines file from the device are
+    // told apart by their names alone.
     assert_eq!(
         key(SourceKind::Parquet, "orders"),
+        key(SourceKind::Csv, "orders")
+    );
+    assert_eq!(
+        key(SourceKind::Jsonl, "orders"),
         key(SourceKind::Csv, "orders")
     );
     // A name is whole in its key, whatever it holds.

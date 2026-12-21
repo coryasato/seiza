@@ -403,7 +403,7 @@ const view = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__t
 const workbench = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__tychoWorkbench ?? null);
 const clip = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__xClip ?? []);
 /** The queries sent so far, but the reading of DuckDB's memory a CSV's load
- *  polls on a timer of its own (`csv::MEMORY_BUDGET`): none is a press's. */
+ *  polls on a timer of its own (`chunked::MEMORY_BUDGET`): none is a press's. */
 const queriesSent = (page: Page) => page.evaluate(() => ((globalThis as CheckGlobal).__xQueries ?? []).filter((sql) => !sql.includes('memory_usage_bytes')).length);
 const detail = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value) ?? String(value)).slice(0, 400);
 

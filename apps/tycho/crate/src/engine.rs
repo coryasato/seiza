@@ -22,7 +22,7 @@ pub const JSON_LOAD_SQL: &str = "LOAD json";
 pub fn lockdown() -> Lockdown {
     Lockdown::new(DIRECTORY)
         .before(JSON_LOAD_SQL)
-        .before(crate::csv::ATTACH_SQL)
+        .before(crate::chunked::ATTACH_SQL)
         .before(crate::table::VIEW_ATTACH_SQL)
 }
 

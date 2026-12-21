@@ -1,6 +1,7 @@
 //! Tycho: a local-first data workbench. DuckDB-Wasm queries, GPUI draws.
 
 pub mod catalog;
+pub mod chunked;
 pub mod command;
 pub mod consent;
 pub mod csv;

@@ -598,6 +598,15 @@ pub enum FileRead {
     /// dialect, the visitor's corrections, and each column's type
     /// (`crate::read::Reading::read_options` over the file's columns now).
     Csv { options: String },
+    /// A JSON Lines file, read with its columns as Tycho ended with them,
+    /// late and widened ones among them (`crate::jsonl::Reading::columns`),
+    /// and whether it starts with UTF-8's byte-order mark, which DuckDB's
+    /// JSON reader refuses (`crate::jsonl::Reader::marked`): the SQL says
+    /// so in a comment line.
+    Jsonl {
+        columns: Vec<crate::jsonl::Column>,
+        marked: bool,
+    },
 }
 
 /// The relation's name in [`as_sql`]'s text, where an `ORDER BY` term
@@ -632,11 +641,14 @@ pub fn as_sql(
     let from = match read {
         FileRead::Parquet => format!("read_parquet({})", string_literal(name)),
         FileRead::Csv { options } => format!("read_csv({}, {options})", string_literal(name)),
+        FileRead::Jsonl { columns, .. } => crate::jsonl::copied_sql(name, columns),
     };
     let rows = view.source().rows;
     let scan = || match read {
         FileRead::Parquet => Scan::parquet(name, rows),
-        FileRead::Csv { .. } => Scan::relation(&format!("SELECT * FROM {from}"), rows),
+        FileRead::Csv { .. } | FileRead::Jsonl { .. } => {
+            Scan::relation(&format!("SELECT * FROM {from}"), rows)
+        }
     };
     let refused = |why: String| Unwritten(why);
     let own = view.where_sql().map_err(|why| refused(why.to_string()))?;
@@ -705,6 +717,10 @@ pub fn as_sql(
         (relation, String::new())
     };
     let mut sql = note.map(|note| format!("{note}\n")).unwrap_or_default();
+    if matches!(read, FileRead::Jsonl { marked: true, .. }) {
+        sql.push_str(crate::jsonl::MARK_NOTE);
+        sql.push('\n');
+    }
     sql.push_str(&format!("SELECT {} FROM {relation}", select_list(&columns)));
     if let Some(condition) = condition {
         sql.push_str(&format!(" WHERE {condition}"));

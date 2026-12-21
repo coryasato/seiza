@@ -888,6 +888,45 @@ fn a_hostile_name_stays_inside_its_json_string() {
 }
 
 #[test]
+fn a_json_lines_file_is_its_kind_and_a_nested_column_one_word() {
+    let file = vec![
+        ColumnInfo::new("id", "BIGINT"),
+        ColumnInfo::new("meta", "JSON"),
+        ColumnInfo::new("tags", "VARCHAR[]"),
+        ColumnInfo::new("vector", "FLOAT[768]"),
+        ColumnInfo::new("point", "STRUCT(x DOUBLE, \"secret key\" DOUBLE)"),
+        ColumnInfo::new("lookup", "MAP(VARCHAR, BIGINT)"),
+        ColumnInfo::new("either", "UNION(a BIGINT, b VARCHAR)"),
+    ];
+    let mut view = Controller::of_file(source(SourceKind::Jsonl, "evals.jsonl", 3), &file);
+    view.add_filter(crate::filter::Filter {
+        column: "meta".into(),
+        period: None,
+        op: crate::filter::Op::Eq,
+        value: crate::filter::Values::One(crate::filter::Value::Text("{}".into())),
+    })
+    .unwrap();
+    let none = HashMap::new();
+    let context = context::write(&facts(&view, &file, &none), None);
+    let half = file_half(&context.text);
+    assert_eq!(half["file"]["kind"], "jsonl");
+    let types: Vec<&str> = half["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|column| column["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        types,
+        ["number", "json", "list", "list", "object", "object", "json"]
+    );
+    // Nothing of a nested column's keys goes out, and a filter's value on
+    // one is cell text, left out as a text column's is.
+    assert!(!context.text.contains("secret key"));
+    assert!(!context.text.contains("\"value\": \"{}\""));
+}
+
+#[test]
 fn a_long_name_is_cut_and_a_wide_file_capped() {
     let long = "word ".repeat(60);
     let mut file: Vec<ColumnInfo> = (0..1_000)

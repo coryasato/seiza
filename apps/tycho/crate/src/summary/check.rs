@@ -36,7 +36,7 @@ use seiza_tall_table::TallTableSelection;
 use serde_json::json;
 
 use super::{Figures, Selected, Sum, instant};
-use crate::csv::{Chunks, OwnNames};
+use crate::chunked::{Chunks, OwnNames};
 use crate::filter::{self, Filter, Filters, Op, Values};
 use crate::group::{self, Grouping, Key};
 use crate::profile::Scan;
@@ -318,7 +318,7 @@ fn cases(file: &str) -> (Vec<String>, Vec<Case>) {
         chunks.push(table, rows.end - rows.start);
     }
     chunks.finish();
-    let csv = Source::Csv(chunks);
+    let csv = Source::Chunks(chunks);
 
     // A filter's index, as the engine writes it, over each source.
     let payloads = Filters::from(vec![Filter {
@@ -415,7 +415,7 @@ fn cases(file: &str) -> (Vec<String>, Vec<Case>) {
     let few = ["inclination_deg", "mass_kg", "launch_date"];
     let source = |rows: Range<u64>| RangeRows::Ready(parquet.numbered_sql(Some(rows)));
     let from_csv = |rows: Range<u64>| match &csv {
-        Source::Csv(chunks) => RangeRows::Ready(chunks.numbered_sql(Some(rows))),
+        Source::Chunks(chunks) => RangeRows::Ready(chunks.numbered_sql(Some(rows))),
         _ => unreachable!(),
     };
     let filtered = |index: &str, source: &Source, rows: Range<u64>| {

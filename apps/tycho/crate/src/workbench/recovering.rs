@@ -113,7 +113,7 @@ struct Stopped {
 /// A CSV being read again: what stops it, the number its tables are named
 /// with, and how far it is.
 struct Reading {
-    stop: crate::csv::Stop,
+    stop: crate::chunked::Stop,
     /// The visitor's Stop of a correction's read: it ends after the chunk
     /// it is on, its rows kept.
     halt: std::rc::Rc<std::cell::Cell<bool>>,
@@ -1094,7 +1094,7 @@ impl Workbench {
                 if !self.engine_went_down(cx) {
                     // What it read is dropped with it.
                     let engine = cx.global::<Engine>();
-                    drop(engine.query(&crate::csv::drop_sql(open)).1.keep());
+                    drop(engine.query(&crate::chunked::drop_sql(open)).1.keep());
                     self.recovering.correcting = None;
                     self.recover(recovery::Event::Unopened(why), cx);
                 }
@@ -1113,10 +1113,10 @@ impl Workbench {
         }
         for table in self.tables() {
             table.update(cx, |table, _| {
-                if let source @ crate::table::Source::Csv(_) =
+                if let source @ crate::table::Source::Chunks(_) =
                     &mut *table.delegate_mut().query_mut()
                 {
-                    *source = crate::table::Source::Csv(read.chunks.clone());
+                    *source = crate::table::Source::Chunks(read.chunks.clone());
                 }
             });
         }
@@ -1394,7 +1394,7 @@ impl Workbench {
                 IngestState::Loading if !load.rereading => load.stop.stop(&engine),
                 // Dropped already, with the read this one replaces.
                 IngestState::Loading => {}
-                _ => drop(engine.query(&crate::csv::drop_sql(load.open)).1.keep()),
+                _ => drop(engine.query(&crate::chunked::drop_sql(load.open)).1.keep()),
             }
             load.state = IngestState::Loading;
             load.rereading = true;
@@ -1430,7 +1430,7 @@ impl Workbench {
             Err(why) => {
                 if !self.engine_went_down(cx) {
                     let engine = cx.global::<Engine>();
-                    drop(engine.query(&crate::csv::drop_sql(open)).1.keep());
+                    drop(engine.query(&crate::chunked::drop_sql(open)).1.keep());
                     self.recovering.correcting = None;
                     self.recover(recovery::Event::Unopened(why), cx);
                 }
@@ -1508,10 +1508,10 @@ impl Workbench {
             let calls = controller.calls();
             let chunks = read.chunks.clone();
             table.update(cx, |table, cx| {
-                if let source @ crate::table::Source::Csv(_) =
+                if let source @ crate::table::Source::Chunks(_) =
                     &mut *table.delegate_mut().query_mut()
                 {
-                    *source = crate::table::Source::Csv(chunks);
+                    *source = crate::table::Source::Chunks(chunks);
                 }
                 // The columns' types changed, which resets the table's
                 // order: the controller gives it the view back.
@@ -2073,7 +2073,12 @@ impl Workbench {
         }
         if let Some(reading) = self.recovering.reading.take() {
             reading.stop.stop(engine);
-            drop(engine.query(&crate::csv::drop_sql(reading.open)).1.keep());
+            drop(
+                engine
+                    .query(&crate::chunked::drop_sql(reading.open))
+                    .1
+                    .keep(),
+            );
         }
     }
 }
@@ -2081,7 +2086,7 @@ impl Workbench {
 /// A CSV read again: its tables, its columns as its chunks left them, and
 /// why it ended early, if it did.
 pub(super) struct Reread {
-    chunks: crate::csv::Chunks,
+    chunks: crate::chunked::Chunks,
     columns: Vec<seiza_duckdb::sql::ColumnInfo>,
     failed: Option<String>,
     /// The visitor stopped it: the rows read so far are kept.
@@ -2110,9 +2115,9 @@ async fn read_again(
     corrections: Corrections,
     cx: &mut AsyncApp,
 ) -> Result<Reread, String> {
-    use crate::csv::{Chunks, Ingest};
+    use crate::chunked::{Browser, Chunks, Ingest};
 
-    let stop = crate::csv::Stop::default();
+    let stop = crate::chunked::Stop::default();
     let halt = std::rc::Rc::new(std::cell::Cell::new(false));
     let bytes = file.size();
     let began = seiza::marks::now();
@@ -2127,31 +2132,40 @@ async fn read_again(
         });
         cx.notify();
     });
-    let started = Ingest::start(engine, file, open, stop.clone(), corrections);
+    let host = Browser::new(engine, file, stop.clone());
+    let started = async {
+        let (reader, first) = crate::csv::start(&host, open, corrections).await?;
+        Ok::<_, seiza_duckdb::EngineError>((reader, first))
+    };
     crate::targets::gate("open-file:sent");
-    let mut ingest = started.await.map_err(|error| error.to_string())?;
+    let (reader, first) = started.await.map_err(|error| error.to_string())?;
+    let mut ingest = Ingest::new(host, reader, open, first);
     let mut chunks = Chunks::new(ingest.own_names());
-    let mut columns = ingest.columns().to_vec();
+    let mut columns = ingest.columns();
     let mut failed = None;
     let mut widened = Vec::new();
     let (mut read, mut made, mut slowest_ms) = (0.0, 0, 0.0_f64);
     loop {
         match ingest.next().await {
             Some(Ok(chunk)) => {
-                for name in &chunk.widened {
-                    chunks.widen(name);
-                    if let Some(column) = columns.iter_mut().find(|column| column.name == *name) {
+                for widening in &chunk.widened {
+                    if let Some(column) = columns
+                        .iter_mut()
+                        .find(|column| column.name == widening.column)
+                    {
                         widened.push(crate::read::Widened {
-                            column: name.clone(),
-                            was: std::mem::replace(&mut column.data_type, "VARCHAR".into()),
+                            column: widening.column.clone(),
+                            was: std::mem::replace(
+                                &mut column.data_type,
+                                widening.data_type.clone(),
+                            ),
                             rows: chunks.rows(),
-                            zeros: chunk.zeros.contains(name),
+                            zeros: widening.zeros,
                         });
                     }
                 }
                 let rows = chunk.rows;
-                chunks.push(chunk.table, chunk.rows);
-                chunks.set_memory(chunk.memory);
+                chunks.take(&chunk);
                 read = chunk.bytes_read;
                 made += 1;
                 slowest_ms = slowest_ms.max(chunk.ms);
@@ -2183,8 +2197,8 @@ async fn read_again(
         columns,
         failed,
         halted,
-        reading: ingest.reading().clone(),
-        opening: ingest.opening().clone(),
+        reading: ingest.reader().reading().clone(),
+        opening: ingest.reader().opening().clone(),
         widened,
         read,
         made,

@@ -229,7 +229,7 @@ enum Load {
         #[cfg(target_family = "wasm")]
         sent: std::rc::Rc<std::cell::RefCell<Vec<seiza_duckdb::RequestId>>>,
         #[cfg(target_family = "wasm")]
-        csv: Option<crate::csv::Stop>,
+        csv: Option<crate::chunked::Stop>,
         /// A URL's open sent to the engine: its way to give the open up,
         /// and the SQL name it registers under, dropped if it's replaced
         /// (the registration may land after it's given up).
@@ -483,7 +483,7 @@ struct CsvLoad {
     #[cfg(target_family = "wasm")]
     open: u64,
     #[cfg(target_family = "wasm")]
-    stop: crate::csv::Stop,
+    stop: crate::chunked::Stop,
 }
 
 impl CsvLoad {
@@ -2043,7 +2043,7 @@ impl Workbench {
                     // Done or stopped: the task has ended, so drop them here.
                     // A page read DuckDB already started on them answers
                     // first (the drop waits its turn behind it).
-                    Some(load) => drop(engine.query(&crate::csv::drop_sql(load.open)).1.keep()),
+                    Some(load) => drop(engine.query(&crate::chunked::drop_sql(load.open)).1.keep()),
                     None => {}
                 }
             }
@@ -2454,7 +2454,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::csv::Ingest;
+        use crate::chunked::{Browser, Ingest};
         use seiza_duckdb::{Engine, EngineError};
 
         if !engine_ready(cx) {
@@ -2483,14 +2483,14 @@ impl Workbench {
         seiza::perf::set_metric(cx, CSV_LOAD_METRIC, "…");
 
         let engine = cx.global::<Engine>().clone();
-        let stop = crate::csv::Stop::default();
+        let stop = crate::chunked::Stop::default();
         {
             let (stop, name) = (stop.clone(), name.clone());
             cx.spawn_in(window, async move |this, cx| {
                 let first = async {
-                    let mut ingest =
-                        Ingest::start(engine.clone(), file, open, stop.clone(), corrections)
-                            .await?;
+                    let host = Browser::new(engine.clone(), file, stop.clone());
+                    let (reader, first) = crate::csv::start(&host, open, corrections).await?;
+                    let mut ingest = Ingest::new(host, reader, open, first);
                     if stop.stopped() {
                         return Err(EngineError::Cancelled);
                     }
@@ -2572,7 +2572,7 @@ impl Workbench {
                 if !keep {
                     // Whatever DuckDB was doing for this file has answered
                     // (the loop waits on it), so its tables can go.
-                    let _ = engine.query(&crate::csv::drop_sql(open)).1.keep().await;
+                    let _ = engine.query(&crate::chunked::drop_sql(open)).1.keep().await;
                 }
             })
             .detach();
@@ -2598,10 +2598,10 @@ impl Workbench {
     fn csv_opened(
         &mut self,
         name: SharedString,
-        ingest: &crate::csv::Ingest,
-        chunk: crate::csv::Chunk,
+        ingest: &crate::chunked::Ingest<crate::chunked::Browser, crate::csv::Reader>,
+        chunk: crate::chunked::Chunk,
         open: u64,
-        stop: crate::csv::Stop,
+        stop: crate::chunked::Stop,
         started_at: f64,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2612,12 +2612,12 @@ impl Workbench {
             bytes: Some(ingest.size() as u64),
             rows: chunk.rows,
             row_groups: None,
-            columns: ingest.columns().to_vec(),
+            columns: ingest.columns(),
             credit: None,
         };
         // A file opened anew by a correction keeps a column's correction
         // where a column of its name is still there.
-        let mut reading = ingest.reading().clone();
+        let mut reading = ingest.reader().reading().clone();
         let (kept, gone) = reading.corrections.carried(&reading.sniffed);
         reading.corrections = kept.clone();
         self.kept_reads(kept);
@@ -2638,24 +2638,23 @@ impl Workbench {
         let widened: Vec<crate::read::Widened> = chunk
             .widened
             .iter()
-            .map(|column| crate::read::Widened {
-                column: column.clone(),
+            .map(|widened| crate::read::Widened {
+                column: widened.column.clone(),
                 was: first
                     .iter()
-                    .find(|info| info.name == *column)
+                    .find(|info| info.name == widened.column)
                     .map(|info| info.data_type.clone())
                     .unwrap_or_default(),
                 rows: 0,
-                zeros: chunk.zeros.contains(column),
+                zeros: widened.zeros,
             })
             .collect();
-        let mut chunks = crate::csv::Chunks::new(ingest.own_names());
-        chunks.push(chunk.table, chunk.rows);
-        chunks.set_memory(chunk.memory);
+        let mut chunks = crate::chunked::Chunks::new(ingest.own_names());
+        chunks.take(&chunk);
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         let table = cx.new(|cx| {
             crate::table::new(
-                crate::table::Source::Csv(chunks),
+                crate::table::Source::Chunks(chunks),
                 open,
                 crate::views::ALL_ROWS,
                 summary.rows,
@@ -2679,7 +2678,7 @@ impl Workbench {
             finished_at: None,
             widened: widened.clone(),
             reading: Box::new(reading),
-            opening: Box::new(ingest.opening().clone()),
+            opening: Box::new(ingest.reader().opening().clone()),
             rereading: false,
             halted: false,
             open,
@@ -2707,7 +2706,7 @@ impl Workbench {
         self.kept_opened();
         // What the opening says of how the file was read: its entry's
         // lines, then an entry for each column the first chunk widened.
-        self.log.opening_says(ingest.opening().said());
+        self.log.opening_says(ingest.reader().opening().said());
         for column in gone {
             self.log.note(
                 None,
@@ -2745,7 +2744,7 @@ impl Workbench {
     #[cfg(target_family = "wasm")]
     fn csv_progress(
         &mut self,
-        next: Option<Result<crate::csv::Chunk, seiza_duckdb::EngineError>>,
+        next: Option<Result<crate::chunked::Chunk, seiza_duckdb::EngineError>>,
         cx: &mut Context<Self>,
     ) {
         // The engine stopped under its read: the recovery's to say, never
@@ -2771,27 +2770,21 @@ impl Workbench {
         let mut said = Vec::new();
         match next {
             Some(Ok(chunk)) => {
-                for column in &chunk.widened {
-                    if let Some(info) = summary.columns.iter_mut().find(|info| info.name == *column)
+                for widening in &chunk.widened {
+                    if let Some(info) = summary
+                        .columns
+                        .iter_mut()
+                        .find(|info| info.name == widening.column)
                     {
                         let widened = crate::read::Widened {
-                            column: column.clone(),
-                            was: std::mem::replace(&mut info.data_type, "VARCHAR".into()),
+                            column: widening.column.clone(),
+                            was: std::mem::replace(&mut info.data_type, widening.data_type.clone()),
                             rows: summary.rows,
-                            zeros: chunk.zeros.contains(column),
+                            zeros: widening.zeros,
                         };
                         said.push(widened.clone());
                         load.widened.push(widened);
                     }
-                }
-                if !chunk.widened.is_empty() {
-                    // The table's columns change, which resets its order:
-                    // the controller gives it the view back.
-                    view.retype(&summary.columns);
-                    let calls = view.calls();
-                    table.update(cx, |table, cx| {
-                        crate::table::widen(table, &chunk.widened, calls, cx)
-                    });
                 }
                 summary.rows += chunk.rows;
                 view.set_rows(summary.rows);
@@ -2799,9 +2792,14 @@ impl Workbench {
                 load.read = chunk.bytes_read as u64;
                 load.chunks += 1;
                 load.slowest_ms = load.slowest_ms.max(chunk.ms);
-                table.update(cx, |table, cx| {
-                    crate::table::grow(table, chunk.table, chunk.rows, chunk.memory, cx)
-                });
+                table.update(cx, |table, cx| crate::table::grow(table, &chunk, cx));
+                if !chunk.widened.is_empty() {
+                    // The table's columns change, which resets its order:
+                    // the controller gives it the view back.
+                    view.retype(&summary.columns);
+                    let calls = view.calls();
+                    table.update(cx, |table, cx| crate::table::retyped(table, calls, cx));
+                }
             }
             None => {
                 load.state = IngestState::Done;
@@ -6083,7 +6081,7 @@ impl Workbench {
                                 .to_string(),
                         ),
                         Source::Stored(stored) => Some(stored.table.clone()),
-                        Source::Csv(_) => None,
+                        Source::Chunks(_) => None,
                     },
                     rows: source.rows(),
                     loading: source.busy().is_some(),
@@ -6116,7 +6114,7 @@ impl Workbench {
                     .name(&self.door(crate::consent::Door::Footer))
                     .to_string(),
             ),
-            Source::Csv(_) | Source::Stored(_) => None,
+            Source::Chunks(_) | Source::Stored(_) => None,
         };
         let Some(scan) = self.source_scan(&self.door(crate::consent::Door::Stage), cx) else {
             return;

@@ -194,15 +194,21 @@ fn json_kind(name: &str, mime: &str, head: &[u8]) -> Option<Kind> {
     if UTF16_MARKS.iter().any(|mark| head.starts_with(mark)) {
         return Some(Kind::Utf16JsonLines);
     }
-    let first = head
-        .strip_prefix(UTF8_MARK)
-        .unwrap_or(head)
-        .iter()
-        .find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
-    if !lines && first == Some(&b'[') {
+    if !lines && first_character(head) == Some(b'[') {
         return Some(Kind::JsonArray);
     }
     Some(Kind::JsonLines)
+}
+
+/// The first character of a file whose first bytes are `head`, past
+/// UTF-8's byte-order mark and white space: `[` is one JSON array, `{` an
+/// object.
+pub fn first_character(head: &[u8]) -> Option<u8> {
+    head.strip_prefix(UTF8_MARK)
+        .unwrap_or(head)
+        .iter()
+        .copied()
+        .find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
 /// Reads the first [`HEAD_BYTES`] and the last 4 of `file` ([`kind_of`]):

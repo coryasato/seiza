@@ -300,7 +300,7 @@ impl Workbench {
             kept: if kept_table.is_some() { groups } else { 0 },
             distinct: counted(|summary| matches!(summary, Summary::Distinct(_))),
             values: self.totals_of(view).map_or(0, Totals::distinct),
-            csv: matches!(source, crate::table::Source::Csv(_)),
+            csv: matches!(source, crate::table::Source::Chunks(_)),
             medians: counted(|summary| matches!(summary, Summary::Median(_))),
         };
         self.cancel_totals_of(view);

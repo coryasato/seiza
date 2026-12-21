@@ -2717,7 +2717,7 @@ mod tests {
         // A file with its own `rowid` numbers its rows before them.
         assert!(
             reading
-                .create_sql("t", "f.csv", &columns, true, Some(csv::NUMBER_COLUMN))
+                .create_sql("t", "f.csv", &columns, true, Some(crate::chunked::NUMBER_COLUMN))
                 .starts_with("CREATE TABLE t AS SELECT row_number() OVER () - 1 AS __tycho_row, * REPLACE (CASE")
         );
         // A widened column is text: no longer guarded. With none left, the

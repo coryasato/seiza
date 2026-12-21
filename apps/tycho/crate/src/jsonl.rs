@@ -31,8 +31,10 @@ use seiza_duckdb::EngineError;
 use seiza_duckdb::arrow::{QueryResult, Value};
 use seiza_duckdb::sql::{ColumnInfo, column, quote_identifier, same_name, string_literal, text};
 
+use crate::chunked::{
+    Created, First, Host, Made, Making, OwnNames, Scan, Sizer, WINDOW, Widening, schema_sql,
+};
 use crate::command::said;
-use crate::csv::OwnNames;
 
 /// The options every read of a chunk names: lines, each an object. A line
 /// that isn't an object is refused, never read as a column of `JSON`.
@@ -398,6 +400,60 @@ pub fn typed(sniffed: &[ColumnInfo], answer: Option<&QueryResult>) -> Result<Vec
         .collect()
 }
 
+/// The relation the copied SQL reads `name` as (`crate::export::as_sql`):
+/// a JSON Lines file with `columns` fixed as the load ended with them, each
+/// read as a chunk reads it and cast to the type its tables hold, with no
+/// guard (every value the load kept fits its type). A time is cast through
+/// `TIMESTAMPTZ` as the load casts it, so it reads at UTC where DuckDB's
+/// time zone is UTC (a build with ICU reads a time with no offset in its
+/// own zone). Parenthesized, so it stands where a table's name does.
+pub fn copied_sql(name: &str, columns: &[Column]) -> String {
+    let casts: Vec<String> = columns
+        .iter()
+        .filter_map(|column| {
+            let quoted = quote_identifier(&column.name);
+            let cast = match column.read {
+                Read::Typed | Read::Pending | Read::Mixed => return None,
+                Read::Time => time_sql(&quoted),
+                Read::Integer | Read::Decimal | Read::Boolean | Read::Date | Read::Clock => {
+                    format!("CAST({quoted} AS {})", column.data_type)
+                }
+            };
+            Some(format!("{cast} AS {quoted}"))
+        })
+        .collect();
+    let star = if casts.is_empty() {
+        "*".to_owned()
+    } else {
+        format!("* REPLACE ({})", casts.join(", "))
+    };
+    format!(
+        "(SELECT {star} FROM read_json({}, {LINES}, columns = {{{}}}))",
+        string_literal(name),
+        fixed(columns)
+    )
+}
+
+/// The copied SQL's line over a JSON Lines file that starts with UTF-8's
+/// byte-order mark: DuckDB's JSON reader refuses it ("byte order mark
+/// (BOM) is not supported"), where the load reads past it.
+pub const MARK_NOTE: &str = "-- The file starts with a byte-order mark, which DuckDB's JSON reader refuses: save it without one, then run this.";
+
+/// `read_json`'s `columns`, each as a chunk reads it ([`Column::read_type`]).
+fn fixed(columns: &[Column]) -> String {
+    columns
+        .iter()
+        .map(|column| {
+            format!(
+                "{}: {}",
+                string_literal(&column.name),
+                string_literal(column.read_type())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A chunk copied into `table` from `file`, its columns fixed and each
 /// guarded as it's read ([`Read`]); with a `number`, each row also gets
 /// its place in the chunk under that name, as a CSV's does
@@ -413,16 +469,6 @@ pub fn create_sql(table: &str, file: &str, columns: &[Column], number: Option<&s
     } else {
         format!("* REPLACE ({})", guards.join(", "))
     };
-    let fixed: Vec<String> = columns
-        .iter()
-        .map(|column| {
-            format!(
-                "{}: {}",
-                string_literal(&column.name),
-                string_literal(column.read_type())
-            )
-        })
-        .collect();
     let number = match number {
         Some(name) => format!("row_number() OVER () - 1 AS {name}, "),
         None => String::new(),
@@ -430,7 +476,7 @@ pub fn create_sql(table: &str, file: &str, columns: &[Column], number: Option<&s
     format!(
         "CREATE TABLE {table} AS SELECT {number}{star} FROM read_json({}, {LINES}, columns = {{{}}})",
         string_literal(file),
-        fixed.join(", ")
+        fixed(columns)
     )
 }
 
@@ -1071,6 +1117,291 @@ where
         }
     }
     false
+}
+
+/// Finds where a JSON Lines file's chunks end: at the last line end in
+/// the [`BACK`] bytes before the size aimed at; past it, where the line it
+/// is in ends (a line longer than a chunk makes the chunk that long); the
+/// file's size at its end, a last line with no line end included.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LineScan;
+
+impl Scan for LineScan {
+    async fn end<H: Host>(&self, host: &H, start: f64, target: f64) -> Result<f64, EngineError> {
+        let size = host.size();
+        if target >= size {
+            return Ok(size);
+        }
+        let back = (target - BACK as f64).max(start);
+        let bytes = host.read(back, target).await?;
+        if let Some(end) = last_line_end(&bytes) {
+            return Ok(back + end as f64);
+        }
+        let mut position = target;
+        while position < size {
+            let end = (position + WINDOW).min(size);
+            let bytes = host.read(position, end).await?;
+            if let Some(end) = first_line_end(&bytes) {
+                return Ok(position + end as f64);
+            }
+            position = end;
+        }
+        Ok(size)
+    }
+}
+
+impl Reader {
+    /// `chunk`'s own columns, as a first chunk's would be read
+    /// ([`sniff_typed`]), DuckDB's refusal of them in words.
+    async fn sniff_chunk<H: Host>(
+        &self,
+        host: &H,
+        chunk: Making<'_>,
+    ) -> Result<Vec<Column>, EngineError> {
+        match sniff_typed(host, chunk.file).await {
+            Ok(columns) => Ok(columns),
+            Err(Sniffed::Query(EngineError::Engine(message))) => {
+                Err(self.refused(&message, chunk.index, chunk.rows_before))
+            }
+            Err(Sniffed::Query(error)) => Err(error),
+            Err(Sniffed::Read(error)) => Err(EngineError::Engine(error)),
+        }
+    }
+}
+
+/// A JSON Lines file's reading of its chunks: its name (for the first
+/// chunk's refusals), whether its first character is `{`, and how it's
+/// read so far ([`Reading`]: its columns, the late and the widened).
+#[derive(Debug, Clone)]
+pub struct Reader {
+    name: String,
+    object_first: bool,
+    /// Whether the file starts with UTF-8's byte-order mark, which the
+    /// load reads past.
+    marked: bool,
+    reading: Reading,
+}
+
+impl Reader {
+    /// Whether the file starts with UTF-8's byte-order mark: the copied
+    /// SQL says DuckDB's JSON reader refuses it ([`MARK_NOTE`]).
+    pub fn marked(&self) -> bool {
+        self.marked
+    }
+
+    /// How it was read so far: its columns now, which arrived late, which
+    /// widened.
+    pub fn reading(&self) -> &Reading {
+        &self.reading
+    }
+
+    /// DuckDB's `message`, refusing chunk `index` after `rows` rows, in
+    /// words: the first screen's refusal at the first chunk, the file's
+    /// note of a stopped read past it.
+    fn refused(&self, message: &str, index: u64, rows: u64) -> EngineError {
+        let refused = refused(message);
+        EngineError::Engine(if index == 0 {
+            refused.refusal(&self.name, self.object_first)
+        } else {
+            refused.stopped(rows)
+        })
+    }
+}
+
+/// `file`'s columns as a first chunk's would be read: its sniff (every
+/// line sampled), then its text and `JSON` columns read once more for
+/// which hold a value and which are all ISO times ([`typed`]).
+async fn sniff_typed<H: Host>(host: &H, file: &str) -> Result<Vec<Column>, Sniffed> {
+    let sniff = host.query(&sniff_sql(file)).await.map_err(Sniffed::Query)?;
+    let sniffed = sniffed(&sniff).map_err(Sniffed::Read)?;
+    let answer = match typing_sql(file, &sniffed) {
+        Some(sql) => Some(host.query(&sql).await.map_err(Sniffed::Query)?),
+        None => None,
+    };
+    typed(&sniffed, answer.as_ref()).map_err(Sniffed::Read)
+}
+
+/// Why [`sniff_typed`] failed: DuckDB's refusal, or its answer unread.
+enum Sniffed {
+    Query(EngineError),
+    Read(String),
+}
+
+/// Finds the first chunk (past UTF-8's mark), sniffs it whole, reads the
+/// keys of its lines (keys DuckDB can't name apart refuse the open, by
+/// name), reads its text and `JSON` columns once more for how each is
+/// stored, and sets up the tables' schema. The load's first `next` then
+/// makes chunk 0. `name` is the file's, for the refusals' words.
+pub async fn start<H: Host>(
+    host: &H,
+    open: u64,
+    name: &str,
+) -> Result<(Reader, First), EngineError> {
+    let failed = |error: String| EngineError::Engine(error);
+    let head = host
+        .read(0.0, host.size().min(crate::files::HEAD_BYTES as f64))
+        .await?;
+    let start = first_chunk_start(&head) as f64;
+    let mut reader = Reader {
+        name: name.to_owned(),
+        object_first: crate::files::first_character(&head) == Some(b'{'),
+        marked: start > 0.0,
+        reading: Reading::default(),
+    };
+    let end = LineScan
+        .end(host, start, start + Sizer::FIRST as f64)
+        .await?;
+    let file = chunk_file(open, 0);
+    host.register(&file, start, end).await?;
+    let columns = match sniff_typed(host, &file).await {
+        Ok(columns) => columns,
+        Err(Sniffed::Query(EngineError::Engine(message))) => {
+            return Err(reader.refused(&message, 0, 0));
+        }
+        Err(Sniffed::Query(error)) => return Err(error),
+        Err(Sniffed::Read(error)) => return Err(failed(error)),
+    };
+    let keys = keys(&host.query(&keys_sql(&file)).await?).map_err(failed)?;
+    if let Some(unnamable) = unnamable(keys.iter().map(|key| key.name.as_str())) {
+        return Err(failed(unnamable.refusal(name)));
+    }
+    host.query(&schema_sql(open)).await?;
+    reader.reading = Reading::new(columns);
+    Ok((reader, First { start, end, file }))
+}
+
+impl crate::chunked::Reader for Reader {
+    type Scan = LineScan;
+
+    fn scan(&self) -> LineScan {
+        LineScan
+    }
+
+    fn chunk_file(&self, open: u64, index: u64) -> String {
+        chunk_file(open, index)
+    }
+
+    fn columns(&self) -> Vec<ColumnInfo> {
+        infos(&self.reading.columns)
+    }
+
+    /// Past the first chunk, its lines' keys first: a key the columns
+    /// don't have is a late column, typed as a first chunk's would be by
+    /// the chunk's sniff, or why the read stops there ([`late`]). Then its
+    /// `CREATE`, guarded ([`create_sql`]), sent again as a misfit widens
+    /// its column: the guard's from its own words ([`misfit`]), DuckDB's
+    /// by the chunk's sniff ([`by_sniff`]). Its time is the whole chunk's,
+    /// the keys' read with it.
+    async fn create<H: Host>(
+        &mut self,
+        host: &H,
+        chunk: Making<'_>,
+    ) -> Result<Created, EngineError> {
+        let began = host.now();
+        let rows = chunk.rows_before;
+        let failed = |error: String| EngineError::Engine(error);
+        let mut created = Created::default();
+        // What the chunk adds to the reading (its late keys, its widened
+        // columns) is kept only once its `CREATE` is taken: a chunk that
+        // stops the read leaves no column its tables don't hold.
+        let mut reading = self.reading.clone();
+        // The chunk's own columns, sniffed once where a late key or a
+        // misfit DuckDB names no column of needs them.
+        let mut sniffed: Option<Vec<Column>> = None;
+        if chunk.index > 0 {
+            let keys = match host.query(&keys_sql(chunk.file)).await {
+                Ok(answer) => keys(&answer).map_err(failed)?,
+                Err(EngineError::Engine(message)) => {
+                    return Err(self.refused(&message, chunk.index, rows));
+                }
+                Err(error) => return Err(error),
+            };
+            let new = late(&reading.columns, &keys, chunk.own)
+                .map_err(|stop| failed(stop.stopped(rows)))?;
+            if !new.is_empty() {
+                let own = self.sniff_chunk(host, chunk).await?;
+                let typed: Vec<Column> = new
+                    .iter()
+                    .filter_map(|key| own.iter().find(|column| column.name == key.name).cloned())
+                    .collect();
+                created.late = infos(&typed);
+                reading.add_late(rows, &new, typed);
+                sniffed = Some(own);
+            }
+        }
+        loop {
+            let sql = create_sql(
+                chunk.table,
+                chunk.file,
+                &reading.columns,
+                chunk.own.number(),
+            );
+            let message = match host.query(&sql).await {
+                Ok(answer) => {
+                    created.rows = crate::chunked::created_rows(&answer).map_err(failed)?;
+                    created.ms = host.now() - began;
+                    self.reading = reading;
+                    return Ok(created);
+                }
+                Err(EngineError::Engine(message)) => message,
+                Err(error) => return Err(error),
+            };
+            let found = misfit(&message);
+            let needs_sniff = matches!(found, Some(Misfit::Pending(_)))
+                || (found.is_none() && refused_misfit(&message));
+            if needs_sniff && sniffed.is_none() {
+                sniffed = Some(self.sniff_chunk(host, chunk).await?);
+            }
+            let own = sniffed.as_deref().unwrap_or_default();
+            let widened: Vec<Widened> = match found {
+                Some(found) => {
+                    let pending = match found {
+                        Misfit::Pending(index) => reading.columns.get(index).and_then(|column| {
+                            own.iter()
+                                .find(|sniffed| sniffed.name == column.name)
+                                .cloned()
+                        }),
+                        _ => None,
+                    };
+                    widen(&mut reading.columns, found, pending.as_ref(), rows)
+                        .into_iter()
+                        .collect()
+                }
+                None if needs_sniff => by_sniff(&reading.columns, own)
+                    .into_iter()
+                    .filter_map(|(index, data_type)| {
+                        widen_to(&mut reading.columns, index, data_type, rows)
+                    })
+                    .collect(),
+                None => return Err(self.refused(&message, chunk.index, rows)),
+            };
+            // A misfit nothing widens would fail the same way again.
+            if widened.is_empty() {
+                return Err(self.refused(&message, chunk.index, rows));
+            }
+            for widened in widened {
+                created.widened.push(Widening {
+                    column: widened.column.clone(),
+                    data_type: widened.data_type.clone(),
+                    zeros: false,
+                });
+                reading.widened.push(widened);
+            }
+        }
+    }
+
+    /// Every chunk is followed by a checkpoint of the tables: DuckDB
+    /// compacts them when it chooses, and on long text that was one chunk
+    /// of 5 s. Whatever its answer, the load goes on.
+    async fn after<H: Host>(&mut self, host: &H, _made: Made) -> Result<(), EngineError> {
+        checkpoint(|sql| async move { host.query(sql).await.map(drop) }).await;
+        Ok(())
+    }
+}
+
+/// Whether DuckDB's `message` is its own misfit, which names no column.
+fn refused_misfit(message: &str) -> bool {
+    refused(message) == Refused::Misfit
 }
 
 #[cfg(test)]

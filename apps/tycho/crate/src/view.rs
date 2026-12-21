@@ -230,6 +230,8 @@ pub enum SourceKind {
     Parquet,
     /// A CSV file from the visitor's device.
     Csv,
+    /// A JSON Lines file from the visitor's device.
+    Jsonl,
     /// A Parquet file on another host, read by range from its address.
     Url,
 }
@@ -502,9 +504,9 @@ pub struct TableCalls {
 }
 
 impl TableCalls {
-    /// Gives `table` the view: after `set_columns`, which resets the order
-    /// and keeps the count as places, the order and the count again. The
-    /// columns carry their hidden flags.
+    /// Gives `table` the view: its pages' names and texts, then after
+    /// `set_columns`, which resets the order and keeps the count as places,
+    /// the order and the count again. The columns carry their hidden flags.
     pub fn apply<D: TallTableDelegate + crate::table::Paged>(
         self,
         table: &mut TallTableState<D>,
@@ -512,6 +514,7 @@ impl TableCalls {
     ) {
         table.delegate_mut().set_shade(self.shade);
         table.delegate_mut().set_texts(self.texts);
+        table.delegate_mut().set_names(self.sql);
         table.set_columns(self.columns, cx);
         table.set_order(self.order, cx);
         table.set_pinned(self.pinned, cx);
@@ -1538,6 +1541,33 @@ impl Controller {
     }
 }
 
+impl Controller {
+    /// Columns found after the file's own, at its load's end (a JSON Lines
+    /// file's late keys): `file` is the file's columns with them last. Each
+    /// is drawn last, shown, at its kind's width, and the rest of the view
+    /// kept, its types as [`Controller::retype`] reads them. Anything but
+    /// columns added after the file's own, or a view whose table names its
+    /// columns otherwise (a pivot's), is a retype.
+    pub fn append(&mut self, file: &[ColumnInfo]) -> Retyped {
+        let appended = file.len() > self.file.len()
+            && self.sql.is_none()
+            && self
+                .file
+                .iter()
+                .zip(file)
+                .all(|(was, now)| was.name == now.name);
+        if appended {
+            let added = self.file.len()..file.len();
+            self.order.extend(added.clone());
+            self.widths.extend(added.clone().map(|_| None));
+            self.formats.extend(added.clone().map(|_| None));
+            self.hidden.extend(added.map(|_| false));
+            self.file.extend_from_slice(&file[self.file.len()..]);
+        }
+        self.retype(file)
+    }
+}
+
 /// What a view dropped as its file's columns changed type
 /// ([`Controller::retype`]).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -2050,11 +2080,53 @@ mod tests {
         // Its format is dropped with the numbers.
         assert_eq!(after.columns[1], column("id", "VARCHAR"));
         assert_eq!(controller.calls().order, [2, 0, 1, 3]);
-        // A column more isn't a retype: the file's own view.
+        // A column more isn't a retype: the file's own view (a CSV read
+        // again with more columns).
         let mut more = widened.clone();
         more.push(ColumnInfo::new("site", "VARCHAR"));
-        controller.retype(&more);
-        assert_eq!(controller, Controller::of_file(source(), &more));
+        let mut added = controller.clone();
+        added.retype(&more);
+        assert_eq!(added, Controller::of_file(source(), &more));
+        // Nor is a column gone.
+        let fewer = widened[..3].to_vec();
+        let mut gone = controller.clone();
+        gone.retype(&fewer);
+        assert_eq!(gone, Controller::of_file(source(), &fewer));
+    }
+
+    #[test]
+    fn a_column_added_after_the_files_own_is_drawn_last_and_the_view_kept() {
+        let mut view = arranged();
+        view.columns[0].width = Some(90.0);
+        let mut controller = Controller::new(&view, &file()).unwrap();
+        controller.hide(3).unwrap();
+        let before = controller.view();
+        // A late key and a widened column, at the load's end.
+        let mut more = file();
+        more[2] = ColumnInfo::new("mass", "VARCHAR");
+        more.push(ColumnInfo::new("site", "VARCHAR"));
+        more.push(ColumnInfo::new("meta", "JSON"));
+        let dropped = controller.append(&more);
+        assert_eq!(dropped.formats, ["mass"]);
+        let after = controller.view();
+        assert_eq!(after.pinned, before.pinned);
+        assert_eq!(after.sort, before.sort);
+        assert_eq!(after.filters, before.filters);
+        let calls = controller.calls();
+        assert_eq!(calls.order, [2, 0, 1, 3, 4, 5]);
+        assert_eq!(calls.hidden, [false, false, false, true, false, false]);
+        assert_eq!(calls.sql.len(), 6);
+        assert_eq!(after.columns[0].width, Some(90.0));
+        assert_eq!(after.columns[4], column("site", "VARCHAR"));
+        assert_eq!(after.columns[5], column("meta", "JSON"));
+        // Its texts read the nested one.
+        assert!(calls.texts.unwrap().contains("\"meta\""));
+        // One added before the file's own is no append: the file's own view.
+        let mut before = vec![ColumnInfo::new("site", "VARCHAR")];
+        before.extend(file());
+        let mut moved = Controller::new(&view, &file()).unwrap();
+        moved.append(&before);
+        assert_eq!(moved, Controller::of_file(source(), &before));
     }
 
     // --- The table's events, from a table in a window ---

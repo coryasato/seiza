@@ -5,7 +5,7 @@
 //! admitted at its turn in the one queue (`crate::task`): what DuckDB holds
 //! then, plus the build's estimated peak, must fit under [`PEAK_LINE`], or
 //! it's refused in these words. Two lines, decided with the owner: Tycho's
-//! budget (`crate::csv::MEMORY_BUDGET`, 1,536 MiB) caps what's kept, the
+//! budget (`crate::chunked::MEMORY_BUDGET`, 1,536 MiB) caps what's kept, the
 //! meter's figure; the peak's line is DuckDB's own limit less room for page
 //! reads, since a build's peak passes once it commits.
 //!

@@ -82,8 +82,8 @@ const SETTINGS_MOST: usize = 1024;
 pub enum Where {
     /// Tycho's own sample.
     Sample,
-    /// The visitor's device: a Parquet file or a CSV, told apart by their
-    /// names.
+    /// The visitor's device: a Parquet file, a CSV, or a JSON Lines file,
+    /// told apart by their names.
     Device,
     /// A host's address. Only its name is kept, never the address.
     Url,
@@ -93,7 +93,7 @@ impl Where {
     pub fn of(kind: SourceKind) -> Self {
         match kind {
             SourceKind::Sample => Self::Sample,
-            SourceKind::Parquet | SourceKind::Csv => Self::Device,
+            SourceKind::Parquet | SourceKind::Csv | SourceKind::Jsonl => Self::Device,
             SourceKind::Url => Self::Url,
         }
     }

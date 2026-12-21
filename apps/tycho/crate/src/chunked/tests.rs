@@ -1,0 +1,337 @@
+//! The chunked load's cases: its tables, their pages, the sizer, the
+//! budget, and the loop over a reader on a host of the test's own.
+
+use std::sync::Arc;
+
+use arrow::array::Int64Array;
+
+use super::*;
+use crate::read::testing::result;
+#[test]
+fn a_late_column_is_read_once_shown_and_null_in_the_tables_before_it() {
+    // A JSON Lines file: `error` first appears in the second chunk and
+    // `retry` in the third; `n` widens to decimals in the third, and
+    // `error` to text in the fourth.
+    let mut chunks = Chunks::new(OwnNames::of(&[ColumnInfo::new("n", "BIGINT")]));
+    chunks.push(table(1, 0), 10);
+    chunks.add_late(ColumnInfo::new("error", "VARCHAR"));
+    chunks.push(table(1, 1), 10);
+    chunks.add_late(ColumnInfo::new("retry", "BIGINT"));
+    chunks.widen_to("n", "DOUBLE");
+    chunks.push(table(1, 2), 10);
+    chunks.widen("error");
+    chunks.push(table(1, 3), 10);
+    // While the file loads, a page reads none of them: a table that
+    // holds them leaves them out.
+    assert_eq!(
+        chunks.page_sql(0..10),
+        "SELECT * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\") FROM tycho_csv.f1.c0 \
+         WHERE rowid >= 0 AND rowid < 10 ORDER BY rowid"
+    );
+    assert_eq!(
+        chunks.page_sql(20..30),
+        "SELECT * EXCLUDE (\"error\", \"retry\") REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\") \
+         FROM tycho_csv.f1.c2 WHERE rowid >= 0 AND rowid < 10 ORDER BY rowid"
+    );
+    assert_eq!(
+        chunks.late(),
+        &[
+            ColumnInfo::new("error", "VARCHAR"),
+            ColumnInfo::new("retry", "BIGINT")
+        ]
+    );
+    // At the load's end, every one: last, NULL in the tables before it,
+    // each cast where it widened.
+    chunks.show_late();
+    assert_eq!(
+        chunks.page_sql(0..10),
+        "SELECT * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\"), CAST(NULL AS VARCHAR) AS \"error\", \
+         CAST(NULL AS BIGINT) AS \"retry\" FROM tycho_csv.f1.c0 \
+         WHERE rowid >= 0 AND rowid < 10 ORDER BY rowid"
+    );
+    assert_eq!(
+        chunks.page_sql(15..25),
+        "SELECT * EXCLUDE (tycho_part, tycho_row) FROM (\
+         SELECT 0 AS tycho_part, rowid AS tycho_row, * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\", \
+         CAST(\"error\" AS VARCHAR) AS \"error\"), CAST(NULL AS BIGINT) AS \"retry\" FROM tycho_csv.f1.c1 \
+         WHERE rowid >= 5 AND rowid < 10 \
+         UNION ALL \
+         SELECT 1 AS tycho_part, rowid AS tycho_row, * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\", \
+         CAST(\"error\" AS VARCHAR) AS \"error\") FROM tycho_csv.f1.c2 \
+         WHERE rowid >= 0 AND rowid < 5) ORDER BY tycho_part, tycho_row"
+    );
+    assert_eq!(
+        chunks.numbered_sql(Some(5..12)),
+        "SELECT 0 + rowid AS __seiza_row, * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\"), \
+         CAST(NULL AS VARCHAR) AS \"error\", CAST(NULL AS BIGINT) AS \"retry\" \
+         FROM tycho_csv.f1.c0 WHERE rowid >= 5 AND rowid < 10 \
+         UNION ALL \
+         SELECT 10 + rowid AS __seiza_row, * REPLACE (CAST(\"n\" AS DOUBLE) AS \"n\", \
+         CAST(\"error\" AS VARCHAR) AS \"error\"), CAST(NULL AS BIGINT) AS \"retry\" \
+         FROM tycho_csv.f1.c1 WHERE rowid >= 0 AND rowid < 2"
+    );
+}
+
+#[test]
+fn a_file_with_its_own_rowid_numbers_its_rows() {
+    let column = |name: &str| ColumnInfo::new(name, "BIGINT");
+    assert_eq!(OwnNames::of(&[column("a"), column("b")]).number(), None);
+    let numbered = OwnNames::of(&[column("a"), column("RowID")]);
+    assert_eq!(numbered.number(), Some(NUMBER_COLUMN));
+    assert_eq!(
+        crate::csv::create_sql("t", "f.csv", "o", numbered.number()),
+        "CREATE TABLE t AS SELECT row_number() OVER () - 1 AS __tycho_row, * FROM read_csv('f.csv', o)"
+    );
+    assert_eq!(
+        crate::csv::create_sql("t", "f.csv", "o", None),
+        "CREATE TABLE t AS SELECT * FROM read_csv('f.csv', o)"
+    );
+    let mut chunks = Chunks::new(numbered);
+    chunks.push(table(1, 0), 100);
+    chunks.push(table(1, 1), 100);
+    assert_eq!(
+        chunks.page_sql(10..20),
+        "SELECT * EXCLUDE (__tycho_row) FROM tycho_csv.f1.c0 WHERE __tycho_row >= 10 AND __tycho_row < 20 ORDER BY __tycho_row"
+    );
+    chunks.widen("pdes");
+    let across = chunks.page_sql(90..110);
+    assert!(across.contains(
+        "SELECT 1 AS tycho_part, __tycho_row AS tycho_row, * EXCLUDE (__tycho_row) REPLACE (CAST(\"pdes\" AS VARCHAR) AS \"pdes\") \
+         FROM tycho_csv.f1.c1 WHERE __tycho_row >= 0 AND __tycho_row < 10"
+    ));
+}
+
+#[test]
+fn a_files_columns_never_share_a_name_of_tychos_own() {
+    // DuckDB matches names without regard to ASCII case: beside a
+    // column named alike, it renames one (`__TYCHO_ROW_1`, read back
+    // under a name the table doesn't know) and reads the other.
+    let column = |name: &str| ColumnInfo::new(name, "BIGINT");
+    let names = OwnNames::of(&[
+        column("rowid"),
+        column("__TYCHO_ROW"),
+        column("__tycho_row_1"),
+        column("Tycho_Part"),
+        column("TYCHO_ROW"),
+    ]);
+    assert_eq!(names.number(), Some("__tycho_row_2"));
+    assert_eq!(
+        crate::csv::create_sql("t", "f.csv", "o", names.number()),
+        "CREATE TABLE t AS SELECT row_number() OVER () - 1 AS __tycho_row_2, * FROM read_csv('f.csv', o)"
+    );
+    let mut chunks = Chunks::new(names);
+    chunks.push(table(1, 0), 100);
+    chunks.push(table(1, 1), 100);
+    assert_eq!(
+        chunks.page_sql(90..110),
+        "SELECT * EXCLUDE (tycho_part_1, tycho_row_1) FROM (\
+         SELECT 0 AS tycho_part_1, __tycho_row_2 AS tycho_row_1, * EXCLUDE (__tycho_row_2) \
+         FROM tycho_csv.f1.c0 WHERE __tycho_row_2 >= 90 AND __tycho_row_2 < 100 UNION ALL \
+         SELECT 1 AS tycho_part_1, __tycho_row_2 AS tycho_row_1, * EXCLUDE (__tycho_row_2) \
+         FROM tycho_csv.f1.c1 WHERE __tycho_row_2 >= 0 AND __tycho_row_2 < 10) \
+         ORDER BY tycho_part_1, tycho_row_1"
+    );
+    // A file with none of them reads as it always has.
+    let plain = OwnNames::of(&[column("a")]);
+    assert_eq!(
+        (plain.row.as_str(), plain.part.as_str(), plain.at.as_str()),
+        ("rowid", "tycho_part", "tycho_row")
+    );
+}
+
+#[test]
+fn a_chunk_stops_the_load_when_memory_runs_out() {
+    assert_eq!(check_chunk(8 << 20, 70_000, 1 << 30), Ok(()));
+    // Empty but tiny: a trailing blank line.
+    assert_eq!(check_chunk(2, 0, 1 << 30), Ok(()));
+    // Empty with little memory used: a block of comment lines.
+    assert_eq!(check_chunk(8 << 20, 0, 300 << 20), Ok(()));
+    let empty = check_chunk(8 << 20, 0, EMPTY_CHUNK_SUSPECT).unwrap_err();
+    assert!(empty.contains("no rows"), "{empty}");
+    let full = check_chunk(8 << 20, 70_000, MEMORY_BUDGET).unwrap_err();
+    assert!(full.contains("limit for a file it reads in"), "{full}");
+}
+
+#[test]
+fn sizer_aims_at_the_target_and_stays_in_bounds() {
+    let mut sizer = Sizer::new();
+    assert_eq!(sizer.next(), Sizer::FIRST);
+    // 1 MiB in 10 ms: 200 ms would hold 20 MiB. Halfway (geometrically),
+    // then capped.
+    sizer.record(1 << 20, 10.0);
+    assert_eq!(
+        sizer.next(),
+        (((1u64 << 20) as f64 * (20u64 << 20) as f64).sqrt() as u64).min(Sizer::MAX)
+    );
+    for _ in 0..10 {
+        sizer.record(sizer.next(), 10.0);
+    }
+    assert_eq!(sizer.next(), Sizer::MAX);
+    // Very slow chunks (throttled CPU): down to the floor, not below.
+    for _ in 0..20 {
+        sizer.record(sizer.next(), 5_000.0);
+    }
+    assert_eq!(sizer.next(), Sizer::MIN);
+}
+
+fn chunks() -> Chunks {
+    let mut chunks = Chunks::new(OwnNames::of(&[]));
+    chunks.push(table(1, 0), 100);
+    chunks.push(table(1, 1), 0);
+    chunks.push(table(1, 2), 50);
+    chunks
+}
+
+#[test]
+fn the_files_rows_numbered_across_its_chunks() {
+    let mut chunks = chunks();
+    // Every row: each chunk, numbered from its first.
+    assert_eq!(
+        chunks.numbered_sql(None),
+        "SELECT 0 + rowid AS __seiza_row, * FROM tycho_csv.f1.c0 UNION ALL \
+         SELECT 100 + rowid AS __seiza_row, * FROM tycho_csv.f1.c1 UNION ALL \
+         SELECT 100 + rowid AS __seiza_row, * FROM tycho_csv.f1.c2"
+    );
+    // A range reads only its chunks, by their own row numbers.
+    assert_eq!(
+        chunks.numbered_sql(Some(90..120)),
+        "SELECT 0 + rowid AS __seiza_row, * FROM tycho_csv.f1.c0 WHERE rowid >= 90 AND rowid < 100 UNION ALL \
+         SELECT 100 + rowid AS __seiza_row, * FROM tycho_csv.f1.c2 WHERE rowid >= 0 AND rowid < 20"
+    );
+    // An empty range keeps the columns.
+    assert_eq!(
+        chunks.numbered_sql(Some(0..0)),
+        "SELECT 0::BIGINT AS __seiza_row, * FROM tycho_csv.f1.c0 LIMIT 0"
+    );
+    // A widened column is cast in every chunk.
+    chunks.widen("pdes");
+    assert!(chunks.numbered_sql(Some(0..1)).contains(
+        "SELECT 0 + rowid AS __seiza_row, * REPLACE (CAST(\"pdes\" AS VARCHAR) AS \"pdes\") FROM tycho_csv.f1.c0"
+    ));
+    // Loading until it's finished: then it can be sorted and filtered.
+    assert!(chunks.loading());
+    chunks.finish();
+    assert!(!chunks.loading());
+}
+
+#[test]
+fn many_chunks_read_as_a_balanced_union() {
+    // The 1 GB CSV's 131 chunk tables: a chain of them ran out of stack
+    // in WebKit, so they nest, each still once and in order.
+    let mut chunks = Chunks::new(OwnNames::of(&[]));
+    for k in 0..131 {
+        chunks.push(table(1, k), 10);
+    }
+    let sql = chunks.numbered_sql(None);
+    assert!(sql.contains(" UNION ALL SELECT * FROM ("), "{sql}");
+    let starts: Vec<u64> = sql
+        .match_indices(" + rowid AS __seiza_row")
+        .map(|(at, _)| sql[..at].rsplit(' ').next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(starts, (0..131).map(|k| k * 10).collect::<Vec<_>>());
+    // A range of a few chunks stays a chain.
+    assert!(!chunks.numbered_sql(Some(5..25)).contains('('));
+}
+
+#[test]
+fn a_page_inside_one_chunk() {
+    let chunks = chunks();
+    assert_eq!((chunks.rows(), chunks.len()), (150, 3));
+    assert_eq!(
+        chunks.page_sql(10..20),
+        "SELECT * FROM tycho_csv.f1.c0 WHERE rowid >= 10 AND rowid < 20 ORDER BY rowid"
+    );
+    assert_eq!(
+        chunks.page_sql(120..150),
+        "SELECT * FROM tycho_csv.f1.c2 WHERE rowid >= 20 AND rowid < 50 ORDER BY rowid"
+    );
+}
+
+#[test]
+fn a_page_across_chunks_skips_empty_ones() {
+    let mut chunks = chunks();
+    chunks.widen("pdes");
+    chunks.widen("pdes");
+    assert_eq!(
+        chunks.page_sql(90..110),
+        "SELECT * EXCLUDE (tycho_part, tycho_row) FROM (\
+         SELECT 0 AS tycho_part, rowid AS tycho_row, * REPLACE (CAST(\"pdes\" AS VARCHAR) AS \"pdes\") \
+         FROM tycho_csv.f1.c0 WHERE rowid >= 90 AND rowid < 100 UNION ALL \
+         SELECT 1 AS tycho_part, rowid AS tycho_row, * REPLACE (CAST(\"pdes\" AS VARCHAR) AS \"pdes\") \
+         FROM tycho_csv.f1.c2 WHERE rowid >= 0 AND rowid < 10) ORDER BY tycho_part, tycho_row"
+    );
+}
+
+#[test]
+fn a_page_past_the_end_reads_nothing() {
+    assert_eq!(
+        chunks().page_sql(150..160),
+        "SELECT * FROM tycho_csv.f1.c0 LIMIT 0"
+    );
+    assert_eq!(
+        Chunks::new(OwnNames::of(&[])).page_sql(0..10),
+        "SELECT NULL LIMIT 0"
+    );
+}
+
+#[test]
+fn created_rows_reads_the_count() {
+    let answer = result(vec![("Count", Arc::new(Int64Array::from(vec![7792])))]);
+    assert_eq!(created_rows(&answer), Ok(7792));
+}
+
+#[test]
+fn names() {
+    assert_eq!(table(3, 12), "tycho_csv.f3.c12");
+    assert_eq!(schema_sql(3), "CREATE SCHEMA IF NOT EXISTS tycho_csv.f3");
+    assert_eq!(drop_sql(3), "DROP SCHEMA IF EXISTS tycho_csv.f3 CASCADE");
+}
+
+#[test]
+fn a_chunk_taken_adds_its_late_columns_then_widens_then_grows() {
+    let chunk = |index: u64, late: Vec<ColumnInfo>, widened: &[&str]| Chunk {
+        table: table(1, index),
+        rows: 10,
+        bytes_read: 0.0,
+        ms: 0.0,
+        widened: widened
+            .iter()
+            .map(|column| Widening {
+                column: (*column).into(),
+                data_type: "VARCHAR".into(),
+                zeros: false,
+            })
+            .collect(),
+        late,
+        memory: 7,
+    };
+    let mut chunks = Chunks::new(OwnNames::of(&[ColumnInfo::new("n", "BIGINT")]));
+    // A first chunk's widened column is its type from the start: nothing
+    // before it to cast.
+    chunks.take(&chunk(0, Vec::new(), &["n"]));
+    assert_eq!(
+        chunks.page_sql(0..10),
+        "SELECT * FROM tycho_csv.f1.c0 WHERE rowid >= 0 AND rowid < 10 ORDER BY rowid"
+    );
+    // A late column widened in the chunk that found it.
+    chunks.take(&chunk(
+        1,
+        vec![ColumnInfo::new("error", "BIGINT")],
+        &["error"],
+    ));
+    assert_eq!((chunks.rows(), chunks.memory()), (20, 7));
+    assert_eq!(chunks.late(), &[ColumnInfo::new("error", "VARCHAR")]);
+    // Shown at the load's end: NULL of its type now in the table before
+    // it, cast in the table that holds it.
+    chunks.finish();
+    assert_eq!(
+        chunks.page_sql(0..10),
+        "SELECT *, CAST(NULL AS VARCHAR) AS \"error\" \
+         FROM tycho_csv.f1.c0 WHERE rowid >= 0 AND rowid < 10 ORDER BY rowid"
+    );
+    assert_eq!(
+        chunks.page_sql(10..20),
+        "SELECT * REPLACE (CAST(\"error\" AS VARCHAR) AS \"error\") \
+         FROM tycho_csv.f1.c1 WHERE rowid >= 0 AND rowid < 10 ORDER BY rowid"
+    );
+}

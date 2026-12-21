@@ -36,8 +36,9 @@ pub mod ask;
 pub enum Source {
     /// A registered Parquet file, read where it lies.
     Parquet(Parquet),
-    /// A CSV file's chunk tables, growing while it loads.
-    Csv(crate::csv::Chunks),
+    /// A CSV's or a JSON Lines file's chunk tables, growing while it loads
+    /// (`crate::chunked`).
+    Chunks(crate::chunked::Chunks),
     /// A table Tycho stored in [`VIEW_DATABASE`]: a grouping's groups,
     /// read by `rowid` in the order they were stored.
     Stored(Stored),
@@ -104,6 +105,12 @@ pub trait Paged {
     /// Its pages from now on read their columns through `texts`
     /// (`ViewRows::set_texts`).
     fn set_texts(&mut self, _texts: Option<String>) {}
+
+    /// Its columns' SQL names, by index, are `names` now: columns added
+    /// after the file's own (a JSON Lines file's late keys,
+    /// `crate::view::Controller::retype`), which a sort and a find name by
+    /// their index (`ViewRows::set_columns`).
+    fn set_names(&mut self, _names: Vec<String>) {}
 }
 
 impl<R: Runner> Paged for Rows<R> {
@@ -113,6 +120,10 @@ impl<R: Runner> Paged for Rows<R> {
 
     fn set_texts(&mut self, texts: Option<String>) {
         self.query.set_texts(texts);
+    }
+
+    fn set_names(&mut self, names: Vec<String>) {
+        self.query.set_columns(names);
     }
 }
 
@@ -298,7 +309,7 @@ impl Source {
             Self::Parquet(parquet) => parquet
                 .bytes
                 .map_or(16, |bytes| per_row(bytes, parquet.rows)),
-            Self::Csv(chunks) => per_row(chunks.memory(), chunks.rows()),
+            Self::Chunks(chunks) => per_row(chunks.memory(), chunks.rows()),
             Self::Stored(_) => 0,
         }
     }
@@ -308,7 +319,7 @@ impl PageQuery for Source {
     fn page_sql(&self, rows: Range<u64>) -> String {
         match self {
             Self::Parquet(parquet) => parquet.file.page_sql(rows),
-            Self::Csv(chunks) => chunks.page_sql(rows),
+            Self::Chunks(chunks) => chunks.page_sql(rows),
             Self::Stored(stored) => stored.page_sql(rows),
         }
     }
@@ -318,7 +329,7 @@ impl RowSource for Source {
     fn numbered_sql(&self, rows: Option<Range<u64>>) -> String {
         match self {
             Self::Parquet(parquet) => parquet.file.numbered_sql(rows),
-            Self::Csv(chunks) => chunks.numbered_sql(rows),
+            Self::Chunks(chunks) => chunks.numbered_sql(rows),
             Self::Stored(stored) => stored.numbered_sql(rows),
         }
     }
@@ -326,7 +337,7 @@ impl RowSource for Source {
     fn rows(&self) -> u64 {
         match self {
             Self::Parquet(parquet) => parquet.rows,
-            Self::Csv(chunks) => chunks.rows(),
+            Self::Chunks(chunks) => chunks.rows(),
             Self::Stored(stored) => stored.rows,
         }
     }
@@ -339,7 +350,7 @@ impl RowSource for Source {
     fn rows_id(&self) -> String {
         match self {
             Self::Parquet(parquet) => format!("parquet {} rows", parquet.rows),
-            Self::Csv(chunks) => chunks.numbered_sql(None),
+            Self::Chunks(chunks) => chunks.numbered_sql(None),
             Self::Stored(stored) => stored.numbered_sql(None),
         }
     }
@@ -357,7 +368,7 @@ impl RowSource for Source {
         match self {
             Self::Parquet(parquet) => parquet.file.listed_sql(rows),
             // Never asked (only a remote file reads by rows): the range.
-            Self::Csv(chunks) => match (rows.first(), rows.last()) {
+            Self::Chunks(chunks) => match (rows.first(), rows.last()) {
                 (Some(&first), Some(&last)) => chunks.numbered_sql(Some(first..last + 1)),
                 _ => chunks.numbered_sql(Some(0..0)),
             },
@@ -370,7 +381,7 @@ impl RowSource for Source {
 
     fn busy(&self) -> Option<String> {
         match self {
-            Self::Csv(chunks) if chunks.loading() => Some(LOADING.into()),
+            Self::Chunks(chunks) if chunks.loading() => Some(LOADING.into()),
             Self::Stored(stored) if stored.table.is_empty() => Some(MAKING.into()),
             _ => None,
         }
@@ -382,14 +393,14 @@ impl RowSource for Source {
             Self::Parquet(parquet) => parquet_sort_refusal(parquet.bytes?),
             // The copy takes about the rows' share of what the file's
             // tables take.
-            Self::Csv(chunks) => {
+            Self::Chunks(chunks) => {
                 let share = rows as f64 / chunks.rows().max(1) as f64;
                 let copy = (chunks.memory() as f64 * share) as u64;
-                (chunks.memory() + copy > crate::csv::MEMORY_BUDGET).then(|| {
+                (chunks.memory() + copy > crate::chunked::MEMORY_BUDGET).then(|| {
                     format!(
                         "Sorting copies the rows in view, about {} more of DuckDB's memory than Tycho's limit of {}",
-                        format_bytes(chunks.memory() + copy - crate::csv::MEMORY_BUDGET),
-                        format_bytes(crate::csv::MEMORY_BUDGET)
+                        format_bytes(chunks.memory() + copy - crate::chunked::MEMORY_BUDGET),
+                        format_bytes(crate::chunked::MEMORY_BUDGET)
                     )
                 })
             }
@@ -412,7 +423,7 @@ pub fn view_settings(open: u64, view: crate::views::ViewId) -> ViewSettings {
         } else {
             format!("f{open}_w{view}_")
         },
-        memory_budget: crate::csv::MEMORY_BUDGET,
+        memory_budget: crate::chunked::MEMORY_BUDGET,
     }
 }
 
@@ -1682,50 +1693,47 @@ pub mod icons {
     }
 }
 
-/// A CSV chunk became `table`, holding `rows` more rows, DuckDB holding
-/// `memory` bytes after it.
+/// A chunk of a CSV or a JSON Lines file is in: its table, its rows, the
+/// columns it widened and found late, DuckDB's memory after it
+/// (`crate::chunked::Chunks::take`). A widened or a late column changes the
+/// table's columns too: [`retyped`] gives it them after.
 pub fn grow(
     table: &mut RowTable,
-    chunk: String,
-    rows: u64,
-    memory: u64,
+    chunk: &crate::chunked::Chunk,
     cx: &mut gpui_kit::Context<RowTable>,
 ) {
     let total = {
         let mut source = table.delegate_mut().query_mut();
-        let Source::Csv(chunks) = &mut *source else {
+        let Source::Chunks(chunks) = &mut *source else {
             return;
         };
-        chunks.push(chunk, rows);
-        chunks.set_memory(memory);
+        chunks.take(chunk);
         chunks.rows()
     };
     table.set_rows(total, cx);
 }
 
-/// A CSV's load ended (all in, or stopped): it can be filtered and sorted.
+/// A chunked file's load ended (all in, or stopped): it can be filtered
+/// and sorted, and its late columns are read from now on, last, empty in
+/// the rows before them (`docs/DECISIONS.md`, "Scope", 2026-12-20, "A key
+/// that first appears after the first rows becomes a column…").
 pub fn finish(table: &mut RowTable) {
-    if let Source::Csv(chunks) = &mut *table.delegate_mut().query_mut() {
+    if let Source::Chunks(chunks) = &mut *table.delegate_mut().query_mut() {
         chunks.finish();
     }
 }
 
-/// A later CSV chunk had values `widened` columns' types couldn't hold, so
-/// they're text from here on: `view` is the controller's calls for the
-/// file's columns with them widened, its order, widths, and pins kept.
-/// Pages already loaded keep their values; new reads cast the earlier
-/// chunks' values to text too.
-pub fn widen(
+/// The file's columns changed after its chunks were read (a CSV's column
+/// widened to text, a JSON Lines file's to decimals or text, its late
+/// columns shown at the load's end): `view` is the controller's calls for
+/// them (`crate::view::Controller::retype`), its order, widths, and pins
+/// kept. Pages already loaded keep their values; new reads cast the
+/// earlier chunks' values, and read a late column as NULL in them.
+pub fn retyped(
     table: &mut RowTable,
-    widened: &[String],
     view: crate::view::TableCalls,
     cx: &mut gpui_kit::Context<RowTable>,
 ) {
-    if let Source::Csv(chunks) = &mut *table.delegate_mut().query_mut() {
-        for column in widened {
-            chunks.widen(column);
-        }
-    }
     view.apply(table, cx);
 }
 

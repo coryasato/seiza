@@ -199,7 +199,7 @@ impl Rng {
         let mut state = json!({
             "v": if self.one_in(40) { self.below(4) } else { 1 },
             "source": {
-                "kind": self.pick(&["parquet", "csv", "url", "sample"]),
+                "kind": self.pick(&["parquet", "csv", "jsonl", "url", "sample"]),
                 "name": if self.one_in(3) { self.hostile() } else { "gcat.parquet".into() },
             },
         });

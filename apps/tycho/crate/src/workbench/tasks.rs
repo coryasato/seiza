@@ -2364,7 +2364,7 @@ pub(super) fn scan_of(
 
     match source {
         Source::Parquet(parquet) => Scan::parquet(parquet.name(read), parquet.rows),
-        Source::Csv(chunks) => Scan::relation(&chunks.numbered_sql(None), chunks.rows()),
+        Source::Chunks(chunks) => Scan::relation(&chunks.numbered_sql(None), chunks.rows()),
         Source::Stored(stored) => Scan::relation(&source.numbered_sql(None), stored.rows),
     }
 }

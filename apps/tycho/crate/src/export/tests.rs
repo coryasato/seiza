@@ -394,6 +394,39 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
         .unwrap(),
         "SELECT \"name\", \"launch_date\", \"mass_kg\", \"orbit\" FROM read_csv('it''s.csv', OPTIONS)"
     );
+    // A JSON Lines file with its columns as Tycho ended with them.
+    let jsonl = Controller::of_file(source(SourceKind::Jsonl, "evals.jsonl"), &file());
+    let columns = vec![crate::jsonl::Column {
+        name: "mass_kg".into(),
+        data_type: "DOUBLE".into(),
+        read: crate::jsonl::Read::Decimal,
+    }];
+    assert_eq!(
+        as_sql(
+            &jsonl,
+            &file(),
+            &FileRead::Jsonl {
+                columns: columns.clone(),
+                marked: false
+            }
+        )
+        .unwrap(),
+        format!(
+            "SELECT \"name\", \"launch_date\", \"mass_kg\", \"orbit\" FROM {}",
+            crate::jsonl::copied_sql("evals.jsonl", &columns)
+        )
+    );
+    // One that starts with a byte-order mark, which DuckDB's JSON reader
+    // refuses where the load reads past it: said in a line before.
+    let marked = FileRead::Jsonl {
+        columns,
+        marked: true,
+    };
+    assert!(
+        as_sql(&jsonl, &file(), &marked)
+            .unwrap()
+            .starts_with(&format!("{}\nSELECT ", crate::jsonl::MARK_NOTE))
+    );
 }
 
 #[test]

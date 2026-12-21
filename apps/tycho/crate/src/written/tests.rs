@@ -911,6 +911,28 @@ fn a_grouped_view_is_checked_against_the_file_then_its_grouping() {
 }
 
 #[test]
+fn a_json_lines_files_view_reads_back_as_its_kind() {
+    let view = Controller::of_file(
+        SourceView {
+            kind: SourceKind::Jsonl,
+            name: "evals.jsonl".into(),
+            rows: 10,
+            read: None,
+        },
+        &file(),
+    );
+    let written = Written::linked(&view, None);
+    assert!(
+        written
+            .text()
+            .contains(r#""source":{"kind":"jsonl","name":"evals.jsonl"}"#)
+    );
+    let back = read(&written.text(), From::Link).unwrap();
+    assert_eq!(back.source.kind, SourceKind::Jsonl);
+    assert!(back.over(&file()).is_ok());
+}
+
+#[test]
 fn a_csvs_corrections_ride_in_the_source() {
     let mut corrections = Corrections::default();
     corrections.read_as_text("id");

@@ -32,7 +32,8 @@ use super::{
     Corrections, DateOrder, Delimiter, FirstRow, Misfit, Numbers, Reading, best, date_candidates,
     widen,
 };
-use crate::csv::{self, Chunks, Dialect};
+use crate::chunked::Chunks;
+use crate::csv::{self, Dialect};
 
 struct Case {
     name: &'static str,
@@ -294,7 +295,7 @@ fn order_word(order: DateOrder) -> String {
 fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask> {
     let file = format!("{dir}/{}", case.file);
     let corrections = &case.corrections;
-    answers.must("schema", csv::schema_sql(open))?;
+    answers.must("schema", crate::chunked::schema_sql(open))?;
     let sniff = answers.must("sniff", corrections.sniff_sql(&file, None))?;
     let (mut dialect, mut sniffed) = Dialect::from_sniff(&sniff).expect("the sniff's answer");
     if let Some(order) = corrections.dates {
@@ -322,18 +323,20 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
         None => Default::default(),
     };
     let mut columns = reading.columns();
-    let names = csv::OwnNames::of(&columns);
+    let names = crate::chunked::OwnNames::of(&columns);
     let mut chunks = Chunks::new(names.clone());
     let mut widened = Vec::new();
     let files =
         std::iter::once(file.clone()).chain(case.later.map(|later| format!("{dir}/{later}")));
     for (index, file) in files.enumerate() {
-        let table = csv::table(open, index as u64);
+        let table = crate::chunked::table(open, index as u64);
         let mut attempt = 0;
         let rows = loop {
             let sql = reading.create_sql(&table, &file, &columns, index == 0, names.number());
             match answers.get(&format!("chunk {index}, try {attempt}"), sql)? {
-                Ok(created) => break csv::created_rows(&created).expect("a chunk's rows"),
+                Ok(created) => {
+                    break crate::chunked::created_rows(&created).expect("a chunk's rows");
+                }
                 // The guard's words or DuckDB's in a cell widen nothing but
                 // the column DuckDB's own error names.
                 Err(error) => {
@@ -444,7 +447,7 @@ fn print_read_checks() {
             .expect("the answers as JSON"),
         Err(_) => BTreeMap::new(),
     };
-    println!("{}", json!({ "setup": [csv::ATTACH_SQL] }));
+    println!("{}", json!({ "setup": [crate::chunked::ATTACH_SQL] }));
     for line in marks() {
         println!("{line}");
     }

@@ -16,7 +16,7 @@
 // `rows_relation`):
 // - `source`: no filter, no sort: the file's rows by number (a Parquet
 //   file's `file_row_number` range, a CSV's chunk tables each by its own
-//   row numbers, as `csv::Chunks::numbered_sql`);
+//   row numbers, as `chunked::Chunks::numbered_sql`);
 // - `sorted`: the sort's copy by `rowid`;
 // - `filtered`: the filter's index, its slice's first and last row number
 //   read first (`bounds`), then either the slice joined to the source's

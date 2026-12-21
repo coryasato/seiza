@@ -253,6 +253,37 @@ fn every_chunk_is_read_with_its_columns_fixed_and_guarded() {
 }
 
 #[test]
+fn the_copied_sql_reads_the_file_as_the_load_ended_with_it() {
+    let columns = [
+        column("id", "BIGINT", Read::Integer),
+        column("score", "DOUBLE", Read::Decimal),
+        column("ok", "BOOLEAN", Read::Boolean),
+        column("at", "TIMESTAMP", Read::Time),
+        column("error", "JSON", Read::Pending),
+        column("name", "VARCHAR", Read::Typed),
+        column("meta", "JSON", Read::Typed),
+        column("day", "DATE", Read::Date),
+        column("clock", "TIME", Read::Clock),
+        column("kinds", "JSON", Read::Mixed),
+    ];
+    assert_eq!(
+        copied_sql("evals.jsonl", &columns),
+        "(SELECT * REPLACE (CAST(\"id\" AS BIGINT) AS \"id\", CAST(\"score\" AS DOUBLE) AS \"score\", \
+         CAST(\"ok\" AS BOOLEAN) AS \"ok\", CAST(TRY_CAST(\"at\" AS TIMESTAMPTZ) AS TIMESTAMP) AS \"at\", \
+         CAST(\"day\" AS DATE) AS \"day\", CAST(\"clock\" AS TIME) AS \"clock\") \
+         FROM read_json('evals.jsonl', format = 'newline_delimited', records = true, \
+         columns = {'id': 'JSON', 'score': 'JSON', 'ok': 'JSON', 'at': 'VARCHAR', 'error': 'JSON', \
+         'name': 'VARCHAR', 'meta': 'JSON', 'day': 'VARCHAR', 'clock': 'VARCHAR', 'kinds': 'JSON'}))"
+    );
+    // Nothing cast: `*`, and the file's own quote in its name.
+    assert_eq!(
+        copied_sql("it's.jsonl", &[column("name", "VARCHAR", Read::Typed)]),
+        "(SELECT * FROM read_json('it''s.jsonl', format = 'newline_delimited', records = true, \
+         columns = {'name': 'VARCHAR'}))"
+    );
+}
+
+#[test]
 fn a_guards_misfit_is_read_from_its_first_line_alone() {
     assert_eq!(
         misfit("Invalid Input Error: tycho-json decimal 3"),
@@ -739,4 +770,461 @@ fn the_reading_says_what_was_nested_timed_late_and_widened() {
         reply,
         "Keys that first appear after the first lines, the first at row 101. They are the last columns, empty in the rows before."
     );
+}
+
+// --- The reading through the chunked load, on a host of the tests' own ---
+
+mod loaded {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    use seiza_duckdb::EngineError;
+    use seiza_duckdb::arrow::QueryResult;
+
+    use super::super::*;
+    use super::column;
+    use crate::chunked::testing::{Fake, created, ints, memory, nothing, now};
+    use crate::chunked::{Ingest, MEMORY_BUDGET, MEMORY_SQL, Scan, Sizer};
+    use crate::read::testing::{result, strings};
+
+    type Answer = Result<QueryResult, EngineError>;
+
+    /// What the fake DuckDB answers, by the statement: each sniff, each
+    /// chunk's keys, and each `CREATE` from its queue (a `CREATE` past it
+    /// makes 1,000 rows); `empty` the typing reads' columns that hold no
+    /// value, by their place among the asked.
+    #[derive(Default)]
+    struct Script {
+        sniffs: VecDeque<Answer>,
+        keys: VecDeque<Answer>,
+        creates: VecDeque<Answer>,
+        checkpoints: VecDeque<Answer>,
+        empty: Vec<usize>,
+        memory: i64,
+    }
+
+    fn sniff(columns: &[(&str, &str)]) -> Answer {
+        let names: Vec<Option<&str>> = columns.iter().map(|(name, _)| Some(*name)).collect();
+        let types: Vec<Option<&str>> = columns.iter().map(|(_, ty)| Some(*ty)).collect();
+        Ok(result(vec![
+            ("column_name", strings(&names)),
+            ("column_type", strings(&types)),
+        ]))
+    }
+
+    fn keys_at(keys: &[(&str, i64)]) -> Answer {
+        let names: Vec<Option<&str>> = keys.iter().map(|(name, _)| Some(*name)).collect();
+        let lines: Vec<i64> = keys.iter().map(|(_, line)| *line).collect();
+        Ok(result(vec![
+            ("key", strings(&names)),
+            ("line", ints(&lines)),
+        ]))
+    }
+
+    fn refused(message: &str) -> Answer {
+        Err(EngineError::Engine(message.into()))
+    }
+
+    /// The typing read's answer: every `v<n>` and `t<n>` it asks, a value
+    /// in each but those `empty` says, and no ISO time.
+    fn typing(sql: &str, empty: &[usize]) -> Answer {
+        let names: Vec<String> = sql
+            .split(" AS ")
+            .skip(1)
+            .map(|rest| rest.split([',', ' ']).next().unwrap().to_owned())
+            .filter(|name| name.starts_with('v') || name.starts_with('t'))
+            .collect();
+        let columns = names
+            .iter()
+            .map(|name| {
+                let at: usize = name[1..].parse().unwrap();
+                let held = name.starts_with('v') && !empty.contains(&at);
+                (name.as_str(), ints(&[i64::from(held)]))
+            })
+            .collect();
+        Ok(result(columns))
+    }
+
+    fn fake(bytes: Vec<u8>, script: Script) -> (Fake, Rc<RefCell<Script>>) {
+        let script = Rc::new(RefCell::new(script));
+        let held = script.clone();
+        let answers = Box::new(move |sql: &str| {
+            let mut script = held.borrow_mut();
+            let next = |queue: &mut VecDeque<Answer>, or: Answer| queue.pop_front().unwrap_or(or);
+            if sql.starts_with("DESCRIBE") {
+                next(&mut script.sniffs, refused("no sniff left"))
+            } else if sql.starts_with("SELECT key") {
+                next(&mut script.keys, keys_at(&[]))
+            } else if sql.starts_with("SELECT count(") {
+                let empty = script.empty.clone();
+                typing(sql, &empty)
+            } else if sql.starts_with("CREATE TABLE") {
+                next(&mut script.creates, Ok(created(1_000)))
+            } else if sql.starts_with("CHECKPOINT") {
+                next(&mut script.checkpoints, Ok(nothing()))
+            } else if sql == MEMORY_SQL {
+                Ok(memory(script.memory))
+            } else {
+                Ok(nothing())
+            }
+        });
+        (Fake::new(bytes, answers), script)
+    }
+
+    /// A file of `lines` lines of about 100 bytes, after UTF-8's mark.
+    fn file(lines: usize) -> Vec<u8> {
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        for n in 0..lines {
+            bytes.extend(format!("{{\"id\":{n},\"name\":\"{}\"}}\n", "x".repeat(80)).bytes());
+        }
+        bytes
+    }
+
+    fn first(script: Script) -> Script {
+        let mut script = script;
+        script
+            .sniffs
+            .push_front(sniff(&[("id", "BIGINT"), ("name", "VARCHAR")]));
+        script.keys.push_front(keys_at(&[("id", 0), ("name", 0)]));
+        script.memory = 64 << 20;
+        script
+    }
+
+    #[test]
+    fn a_json_lines_file_loads_chunk_by_chunk_past_its_mark_each_checkpointed() {
+        let (host, _) = fake(file(30_000), first(Script::default()));
+        let size = host.bytes.len() as f64;
+        let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+        // Past UTF-8's mark, which DuckDB's JSON reader refuses (the copied
+        // SQL says so); to a line's end near the first chunk's size.
+        assert_eq!(first.start, 3.0);
+        assert!(reader.marked());
+        assert!(
+            first.end <= 3.0 + Sizer::FIRST as f64 && first.end > 3.0 + Sizer::FIRST as f64 - 200.0
+        );
+        assert_eq!(host.bytes[first.end as usize - 1], b'\n');
+        assert_eq!(
+            reader.reading().columns,
+            [
+                column("id", "BIGINT", Read::Integer),
+                column("name", "VARCHAR", Read::Typed)
+            ]
+        );
+        assert_eq!(
+            host.sent_starting("CREATE SCHEMA"),
+            ["CREATE SCHEMA IF NOT EXISTS tycho_csv.f1"]
+        );
+        let mut ingest = Ingest::new(&host, reader, 1, first);
+        let mut chunks = Vec::new();
+        while let Some(chunk) = now(ingest.next()) {
+            chunks.push(chunk.unwrap());
+        }
+        assert!(chunks.len() >= 3, "{}", chunks.len());
+        let registered = host.registered.borrow().clone();
+        assert_eq!(
+            registered.len(),
+            chunks.len(),
+            "the first chunk is registered once"
+        );
+        for (index, (name, start, end)) in registered.iter().enumerate() {
+            assert_eq!(*name, chunk_file(1, index as u64));
+            assert_eq!(chunks[index].table, crate::chunked::table(1, index as u64));
+            assert_eq!(chunks[index].bytes_read, *end);
+            if index > 0 {
+                assert_eq!(*start, registered[index - 1].2);
+            }
+            // Every chunk ends at a line's end.
+            assert_eq!(host.bytes[*end as usize - 1], b'\n');
+        }
+        assert_eq!(registered.last().unwrap().2, size);
+        // Each chunk's `CREATE`, then its checkpoint, then DuckDB's memory;
+        // the keys of every line read past the first chunk.
+        let sent = host.sent.borrow().clone();
+        let creates: Vec<usize> = (0..sent.len())
+            .filter(|at| sent[*at].starts_with("CREATE TABLE"))
+            .collect();
+        assert_eq!(creates.len(), chunks.len());
+        for at in creates {
+            assert_eq!(sent[at + 1], CHECKPOINT_SQL);
+            assert_eq!(sent[at + 2], MEMORY_SQL);
+        }
+        assert_eq!(host.sent_starting("SELECT key").len(), chunks.len());
+        assert!(
+            chunks
+                .iter()
+                .all(|chunk| chunk.late.is_empty() && chunk.widened.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_first_chunk_duckdb_refuses_is_the_first_screens_refusal() {
+        let run = |head: &[u8], script: Script| {
+            let mut bytes = head.to_vec();
+            bytes.extend(b"\n{\"a\":1}\n");
+            let (host, _) = fake(bytes, script);
+            now(start(&host, 1, "evals.jsonl")).unwrap_err().to_string()
+        };
+        let lines = |answer: Answer| Script {
+            sniffs: VecDeque::from([answer]),
+            ..Script::default()
+        };
+        assert_eq!(
+            run(
+                b"{\"a\":1}",
+                lines(refused(
+                    "Invalid Input Error: json_read expected records, but got non-record JSON instead."
+                ))
+            ),
+            "evals.jsonl isn't JSON Lines. Some of its lines aren't objects. Tycho reads JSON Lines: one object on each line."
+        );
+        // A first line of `[`: the first line isn't one whole object.
+        assert_eq!(
+            run(
+                b"[1, 2]",
+                lines(refused(
+                    "Invalid Input Error: json_read expected records, but got non-record JSON instead."
+                ))
+            ),
+            "evals.jsonl isn't JSON Lines. Its first line isn't one whole object. Tycho reads JSON Lines: one object on each line."
+        );
+        // Keys DuckDB can't name apart, by name.
+        let twins = Script {
+            sniffs: VecDeque::from([sniff(&[("Name", "VARCHAR"), ("name_1", "VARCHAR")])]),
+            keys: VecDeque::from([keys_at(&[("Name", 0), ("name", 0)])]),
+            ..Script::default()
+        };
+        assert_eq!(
+            run(b"{\"Name\":\"a\",\"name\":\"b\"}", twins),
+            "evals.jsonl has keys that differ only by their case: \"Name\", \"name\". Tycho can't show both."
+        );
+    }
+
+    /// A load past its first chunk, of `script`'s answers after the first.
+    fn loaded(script: Script) -> (Fake, Rc<RefCell<Script>>) {
+        fake(file(30_000), first(script))
+    }
+
+    #[test]
+    fn a_late_key_is_typed_by_its_chunks_sniff_and_a_decimal_widens_its_column() {
+        let (host, _) = loaded(Script {
+            keys: VecDeque::from([keys_at(&[("id", 0), ("name", 0), ("error", 4)])]),
+            sniffs: VecDeque::from([sniff(&[
+                ("id", "BIGINT"),
+                ("name", "VARCHAR"),
+                ("error", "BOOLEAN"),
+            ])]),
+            creates: VecDeque::from([
+                Ok(created(9_000)),
+                refused("Invalid Input Error: tycho-json decimal 0"),
+            ]),
+            ..Script::default()
+        });
+        let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+        let mut ingest = Ingest::new(&host, reader, 1, first);
+        assert_eq!(now(ingest.next()).unwrap().unwrap().rows, 9_000);
+        let chunk = now(ingest.next()).unwrap().unwrap();
+        assert_eq!(chunk.late, [ColumnInfo::new("error", "BOOLEAN")]);
+        assert_eq!(
+            chunk.widened,
+            [crate::chunked::Widening {
+                column: "id".into(),
+                data_type: "DOUBLE".into(),
+                zeros: false
+            }]
+        );
+        let reading = ingest.reader().reading();
+        assert_eq!(
+            reading.late,
+            [Late {
+                column: "error".into(),
+                row: 9_004
+            }]
+        );
+        assert_eq!(
+            reading.widened,
+            [Widened {
+                column: "id".into(),
+                data_type: "DOUBLE".into(),
+                rows: 9_000
+            }]
+        );
+        // Sent again with the late key read, and the widened column read
+        // as decimals.
+        let creates = host.sent_starting("CREATE TABLE tycho_csv.f1.c1");
+        assert_eq!(creates.len(), 2);
+        assert!(creates[0].contains("'error': 'JSON'") && creates[0].contains("'id': 'JSON'"));
+        assert!(
+            creates[1].contains("THEN CAST(\"id\" AS DOUBLE)"),
+            "{}",
+            creates[1]
+        );
+        assert_eq!(
+            ingest.columns(),
+            [
+                ColumnInfo::new("id", "DOUBLE"),
+                ColumnInfo::new("name", "VARCHAR"),
+                ColumnInfo::new("error", "BOOLEAN")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_misfit_duckdb_names_no_column_of_and_a_key_with_no_value_are_typed_by_the_chunk() {
+        // `uid` sniffed as a UUID holds a value that isn't one; `error`, empty
+        // through the first chunk, holds text in the second.
+        let mut script = Script {
+            sniffs: VecDeque::from([
+                sniff(&[("uid", "UUID"), ("error", "JSON")]),
+                sniff(&[("uid", "VARCHAR"), ("error", "VARCHAR")]),
+            ]),
+            keys: VecDeque::from([
+                keys_at(&[("uid", 0), ("error", 0)]),
+                keys_at(&[("uid", 0), ("error", 2)]),
+            ]),
+            creates: VecDeque::from([
+                Ok(created(9_000)),
+                refused(
+                    "Invalid Input Error: JSON transform error in file \"tycho/file-1-1.jsonl\", in line 3: Could not convert string 'abc' to UUID",
+                ),
+                refused("Invalid Input Error: tycho-json pending 1"),
+            ]),
+            memory: 64 << 20,
+            ..Script::default()
+        };
+        // The first chunk's typing read: `error` holds nothing.
+        script.empty = vec![0];
+        let (host, held) = fake(file(30_000), script);
+        let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+        assert_eq!(
+            reader.reading().columns,
+            [
+                column("uid", "UUID", Read::Typed),
+                column("error", "JSON", Read::Pending)
+            ]
+        );
+        held.borrow_mut().empty.clear();
+        let mut ingest = Ingest::new(&host, reader, 1, first);
+        now(ingest.next()).unwrap().unwrap();
+        let chunk = now(ingest.next()).unwrap().unwrap();
+        let widened: Vec<(&str, &str)> = chunk
+            .widened
+            .iter()
+            .map(|widened| (widened.column.as_str(), widened.data_type.as_str()))
+            .collect();
+        assert_eq!(widened, [("uid", "VARCHAR"), ("error", "VARCHAR")]);
+        // The chunk sniffed once for both.
+        assert_eq!(host.sent_starting("DESCRIBE").len(), 2);
+        assert_eq!(
+            ingest.reader().reading().columns,
+            [
+                column("uid", "VARCHAR", Read::Typed),
+                column("error", "VARCHAR", Read::Typed)
+            ]
+        );
+    }
+
+    #[test]
+    fn past_the_first_chunk_a_refusal_or_a_late_key_stops_the_read_in_words() {
+        let run = |script: Script| {
+            let (host, _) = loaded(script);
+            let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+            let mut ingest = Ingest::new(&host, reader, 1, first);
+            now(ingest.next()).unwrap().unwrap();
+            now(ingest.next()).unwrap().unwrap_err().to_string()
+        };
+        assert_eq!(
+            run(Script {
+                creates: VecDeque::from([
+                    Ok(created(9_000)),
+                    refused(
+                        "Invalid Input Error: Malformed JSON in file \"tycho/file-1-1.jsonl\", at byte 1 in line 4: invalid literal."
+                    ),
+                ]),
+                ..Script::default()
+            }),
+            "Stopped reading after row 9,000: a line after it isn't JSON. The rows before it are shown."
+        );
+        assert_eq!(
+            run(Script {
+                creates: VecDeque::from([Ok(created(9_000))]),
+                keys: VecDeque::from([keys_at(&[("id", 0), ("Name", 7)])]),
+                ..Script::default()
+            }),
+            "Stopped reading after row 9,000: a line after it has the key \"Name\", which differs from the column \"name\" only by its case. Tycho can't show both. The rows before it are shown."
+        );
+        // A chunk that stops the read leaves no late key and no widening in
+        // the reading: no table holds them.
+        let (host, _) = loaded(Script {
+            creates: VecDeque::from([
+                Ok(created(9_000)),
+                refused("Invalid Input Error: tycho-json decimal 0"),
+                refused(
+                    "Invalid Input Error: Malformed JSON in file \"tycho/file-1-1.jsonl\", at byte 1 in line 4: invalid literal.",
+                ),
+            ]),
+            keys: VecDeque::from([keys_at(&[("id", 0), ("name", 0), ("site", 2)])]),
+            sniffs: VecDeque::from([sniff(&[
+                ("id", "BIGINT"),
+                ("name", "VARCHAR"),
+                ("site", "VARCHAR"),
+            ])]),
+            ..Script::default()
+        });
+        let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+        let before = reader.reading().clone();
+        let mut ingest = Ingest::new(&host, reader, 1, first);
+        now(ingest.next()).unwrap().unwrap();
+        assert!(now(ingest.next()).unwrap().is_err());
+        assert_eq!(ingest.reader().reading(), &before);
+        assert_eq!(ingest.reader().reading().late_said(), None);
+        // DuckDB's memory at the budget stops it, in the load's words.
+        let (host, held) = loaded(Script::default());
+        let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+        let mut ingest = Ingest::new(&host, reader, 1, first);
+        held.borrow_mut().memory = MEMORY_BUDGET as i64;
+        let full = now(ingest.next()).unwrap().unwrap_err().to_string();
+        assert!(full.contains("limit for a file it reads in"), "{full}");
+    }
+
+    #[test]
+    fn a_checkpoint_refused_leaves_the_load_going_and_a_stop_ends_it() {
+        let refused_checkpoint = || {
+            refused(
+                "TransactionContext Error: Cannot CHECKPOINT: there are other write transactions active",
+            )
+        };
+        let (host, _) = loaded(Script {
+            checkpoints: VecDeque::from([
+                refused_checkpoint(),
+                refused_checkpoint(),
+                refused_checkpoint(),
+            ]),
+            ..Script::default()
+        });
+        let (reader, first) = now(start(&host, 1, "evals.jsonl")).unwrap();
+        let mut ingest = Ingest::new(&host, reader, 1, first);
+        assert!(now(ingest.next()).unwrap().is_ok());
+        assert_eq!(host.sent_starting("CHECKPOINT").len(), 3);
+        host.stopped.set(true);
+        assert!(matches!(
+            now(ingest.next()),
+            Some(Err(EngineError::Cancelled))
+        ));
+    }
+
+    #[test]
+    fn a_chunk_ends_at_a_line_end_a_long_line_whole_and_the_last_line_at_the_files_end() {
+        let (host, _) = fake(
+            b"aaaa\nbbbbbbbbbbbbbbbbbbbb\ncc".to_vec(),
+            Script::default(),
+        );
+        // The last line end before the aim.
+        assert_eq!(now(LineScan.end(&host, 0.0, 8.0)), Ok(5.0));
+        // None between the start and the aim: the line is followed forward.
+        assert_eq!(now(LineScan.end(&host, 5.0, 10.0)), Ok(26.0));
+        // A last line with no end, and an aim past the file: its size.
+        assert_eq!(now(LineScan.end(&host, 26.0, 27.0)), Ok(28.0));
+        assert_eq!(now(LineScan.end(&host, 0.0, 99.0)), Ok(28.0));
+    }
 }

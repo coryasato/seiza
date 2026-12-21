@@ -1346,6 +1346,9 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
             }
             Step::Read(changes) => {
                 let source = view.source();
+                if source.kind == SourceKind::Jsonl {
+                    return Err(refuse(read_jsonl_refused(&source.name), false));
+                }
                 if source.kind != SourceKind::Csv {
                     return Err(refuse(
                         format!(
@@ -1554,6 +1557,17 @@ pub const NOTHING_TO_CLEAR: &str = "Nothing to clear";
 /// "Scope", 2026-11-21 and 2026-12-09): an export never rides along.
 pub const EXPORT_ALONE: &str =
     "export runs on a line of its own: send it alone, and the rest before it.";
+
+/// Why `read` leaves a JSON Lines file named `name` as it was read: JSON
+/// writes each value's type, so its reading is shown and not corrected
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-20, "A JSON Lines file's reading
+/// is shown and not corrected…").
+pub fn read_jsonl_refused(name: &str) -> String {
+    format!(
+        "read corrects how a CSV is read, and {} is a JSON Lines file: JSON writes each value's type, so how it was read is shown under its name, not corrected.",
+        said(name)
+    )
+}
 
 /// A `read`'s changes, each with the file's name for its column (none for a
 /// setting).
@@ -4070,6 +4084,24 @@ mod tests {
                 )
             );
         }
+        // A JSON Lines file, in its own words.
+        let mut jsonl = plain.clone();
+        jsonl.view = Controller::of_file(
+            SourceView {
+                kind: SourceKind::Jsonl,
+                name: "evals.jsonl".into(),
+                rows: 1,
+                read: None,
+            },
+            plain.view.columns(),
+        );
+        assert_eq!(
+            why("read id as text", &jsonl),
+            (
+                r#"read corrects how a CSV is read, and "evals.jsonl" is a JSON Lines file: JSON writes each value's type, so how it was read is shown under its name, not corrected."#.into(),
+                false
+            )
+        );
         // A column the file doesn't have.
         let (missing, error) = why("read nope as text", &plain);
         assert!(error && missing.contains("nope"), "{missing}");

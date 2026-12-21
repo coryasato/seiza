@@ -11,14 +11,14 @@
 // The JSON extension is no part of the build: `json-extension.ts` serves
 // and loads it (a proxy of the script's own, an init script before the lock).
 //
-// The load is the script's own stand-in for the crate's (`crate/src/csv.rs`),
+// The load is the script's own stand-in for the crate's (`crate/src/chunked.rs`),
 // written in the page: a file handed over as a visitor's is, cut where a
 // line ends (the last line end in the 64 KiB before the size aimed at, read
 // alone; a line longer than that is followed to its end), each chunk a
 // slice registered under its own name and copied into its own table in
 // `tycho_csv` (`CREATE TABLE … AS SELECT * FROM read_json(…)`, its columns
 // fixed from the first chunk's sniff with the options the notes arrived at),
-// the next chunk's size aimed at 200 ms as `csv::Sizer` aims it (1 to
+// the next chunk's size aimed at 200 ms as `chunked::Sizer` aims it (1 to
 // 8 MiB), DuckDB's counted memory (`MEMORY_SQL`) asked after every chunk. A
 // `.csv` file is read the same way by `read_csv`, its columns fixed from a
 // `DESCRIBE` of its first chunk: a CSV's cost in this harness, without the
@@ -34,7 +34,7 @@
 //   the manifest's, DuckDB's memory at the end and at its highest, the
 //   tables' own bytes, and the page's own heap where a browser tells it;
 //   then the tables dropped and the memory read again. It stops where the
-//   crate's load would, at `csv::MEMORY_BUDGET`, and says how much of the
+//   crate's load would, at `chunked::MEMORY_BUDGET`, and says how much of the
 //   file it had read. `--checkpoint n` sends `CHECKPOINT tycho_csv` after
 //   every `n`th chunk (the crate's load sends none; DuckDB compacts the
 //   tables on a schedule of its own, and this asks whether a load can).
@@ -86,10 +86,10 @@ const passes = list('only') ?? ['load', 'keys', 'ways'];
 const runs = Number(flag('runs') ?? 5);
 const chunkMib = Number(flag('chunk-mib') ?? 8);
 const checkpoint = Number(flag('checkpoint') ?? 0);
-/** `csv::MEMORY_BUDGET`. */
+/** `chunked::MEMORY_BUDGET`. */
 const BUDGET = (() => {
-  const mibs = Number(readFileSync(join(import.meta.dirname, '../crate/src/csv.rs'), 'utf8').match(/pub const MEMORY_BUDGET: u64 = (\d+) << 20;/)?.[1]);
-  if (!mibs) throw new Error("couldn't read MEMORY_BUDGET from crate/src/csv.rs");
+  const mibs = Number(readFileSync(join(import.meta.dirname, '../crate/src/chunked.rs'), 'utf8').match(/pub const MEMORY_BUDGET: u64 = (\d+) << 20;/)?.[1]);
+  if (!mibs) throw new Error("couldn't read MEMORY_BUDGET from crate/src/chunked.rs");
   return mibs * MIB;
 })();
 const BROWSERS: Record<string, BrowserType> = { chromium, firefox, webkit };
@@ -236,13 +236,13 @@ function loadInPage({ csv, memorySql, tablesSql, checkpoint, budget }: { csv: bo
       }
       const memory = Number(await read(memorySql));
       answer.chunks.push({ bytes: end - from, cut: cutMs, register: registerMs, create: createMs, checkpoint: checkpointMs, memory });
-      // `csv::check_chunk`: the load stops at the budget.
+      // `chunked::check_chunk`: the load stops at the budget.
       if (memory >= budget) {
         answer.stopped = end;
         break;
       }
       answer.peak = Math.max(answer.peak, memory);
-      // `csv::Sizer::record`: the geometric mean of where it was and where this chunk says.
+      // `chunked::Sizer::record`: the geometric mean of where it was and where this chunk says.
       const ideal = ((end - from) / Math.max(cutMs + registerMs + createMs + checkpointMs, 1)) * 200;
       aim = Math.min(Math.max(Math.floor(Math.sqrt(aim * ideal)), MIB), 8 * MIB);
       from = end;
