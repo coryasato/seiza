@@ -205,7 +205,8 @@ export const frame = {
       "type": "number",
       "dataType": "DOUBLE",
       "pinned": true,
-      "hidden": false
+      "hidden": false,
+      "unsortable": "tags holds lists: there's no order to sort them by."
     }
   ],
   "tools": {
@@ -291,6 +292,77 @@ export const frame = {
         }
       ],
       "topLine": "the 6 most common of 1,985 values",
+      "held": {
+        "kind": "lengths",
+        "line": "0 to 12 items, half have 3 or fewer"
+      },
+      "figures": [
+        {
+          "label": "Nulls",
+          "value": "0.3%"
+        }
+      ],
+      "note": "Read from a sample.",
+      "lead": {
+        "text": "87 values repeat · find duplicates",
+        "repeats": true
+      },
+      "previewLine": "from the profile of the 29,118 rows in view",
+      "previewRange": [
+        "1957",
+        "2026"
+      ],
+      "values": [
+        {
+          "value": "Payload",
+          "count": 12031,
+          "words": "12,031 · 16.8%"
+        }
+      ],
+      "ask": {
+        "ask": 4,
+        "bytes": 318000000,
+        "line": "Reading every row fetches about 318 MB.",
+        "button": "Read 318 MB"
+      },
+      "first": "First appears at row 48,201; empty before."
+    },
+    {
+      "column": "mass kg",
+      "stage": "exact",
+      "line": "every row",
+      "error": true,
+      "reading": true,
+      "bins": [
+        3,
+        9,
+        4
+      ],
+      "sampled": true,
+      "range": [
+        "0",
+        "22,000"
+      ],
+      "top": [
+        {
+          "value": "Payload",
+          "count": 12031,
+          "words": "12,031 · 16.8%"
+        }
+      ],
+      "topLine": "the 6 most common of 1,985 values",
+      "held": {
+        "kind": "keys",
+        "keys": [
+          {
+            "value": "Payload",
+            "count": 12031,
+            "words": "12,031 · 16.8%"
+          }
+        ],
+        "rows": 71431,
+        "line": "its 4 keys, by the rows that hold them"
+      },
       "figures": [
         {
           "label": "Nulls",
@@ -709,7 +781,8 @@ export const press = {
     "type": "number",
     "dataType": "DOUBLE",
     "pinned": true,
-    "hidden": false
+    "hidden": false,
+    "unsortable": "tags holds lists: there's no order to sort them by."
   },
   "row": 5,
   "value": "Soyuz",
@@ -829,9 +902,62 @@ export const groupWords = {
   "functions": [
     {
       "function": "sum",
-      "label": "sum",
+      "label": "sum of",
       "takes": [
         "number"
+      ]
+    },
+    {
+      "function": "avg",
+      "label": "average of",
+      "takes": [
+        "number"
+      ]
+    },
+    {
+      "function": "min",
+      "label": "least of",
+      "takes": [
+        "number",
+        "time"
+      ]
+    },
+    {
+      "function": "max",
+      "label": "greatest of",
+      "takes": [
+        "number",
+        "time"
+      ]
+    },
+    {
+      "function": "count",
+      "label": "values in",
+      "takes": [
+        "number",
+        "text",
+        "time",
+        "boolean",
+        "nested"
+      ]
+    },
+    {
+      "function": "distinct",
+      "label": "distinct values in",
+      "takes": [
+        "number",
+        "text",
+        "time",
+        "boolean",
+        "nested"
+      ]
+    },
+    {
+      "function": "median",
+      "label": "median of",
+      "takes": [
+        "number",
+        "time"
       ]
     }
   ],

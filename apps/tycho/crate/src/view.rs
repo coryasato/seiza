@@ -1456,6 +1456,14 @@ impl Controller {
         self.file.get(index).and_then(no_order)
     }
 
+    /// Why column `index` has no sort, its name first: "tags holds lists:
+    /// there's no order to sort them by". What the bar, the page's menus and
+    /// editors, and a change of the rows refuse it with.
+    pub fn no_order_said(&self, index: usize) -> Option<String> {
+        let why = self.no_order(index)?;
+        Some(format!("{} {why}", self.said(index)))
+    }
+
     /// Why the table may not sort this file, if it may not: the whole
     /// view's refusal, a column's own [`Controller::no_order`].
     pub fn sort_refusal(&self) -> Option<&str> {

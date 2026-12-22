@@ -151,6 +151,7 @@ const BAR: Record<ColumnType, string> = {
   time: 'bg-type-time',
   text: 'bg-type-text',
   boolean: 'bg-type-boolean',
+  nested: 'bg-type-text',
 };
 
 /** `item` (a row, or a row and its open profile) kept in its list's
@@ -194,9 +195,12 @@ function Bars({ profile, type }: { profile: PanelProfile | undefined; type: Colu
 }
 
 /** A text column's most common values, as the Grouping page's sketch of
- *  a text column's profile draws them. */
+ *  a text column's profile draws them; a nested column's keys and its line
+ *  the same way. */
 function TopValues({ profile, type }: { profile: PanelProfile; type: ColumnType }) {
-  const top = profile.top ?? [];
+  const { held } = profile;
+  const top = held?.kind === 'keys' ? held.keys : (profile.top ?? []);
+  const line = held?.line ?? profile.topLine;
   const most = Math.max(1, ...top.map((value) => value.count));
   return (
     <div className="flex flex-col gap-[5px]">
@@ -211,9 +215,9 @@ function TopValues({ profile, type }: { profile: PanelProfile; type: ColumnType 
           <span className="shrink-0 text-right text-foreground-subtle tabular-nums">{value.words}</span>
         </div>
       ))}
-      {profile.topLine && (
+      {line && (
         <span data-top-line className="text-[10.5px] text-foreground-subtle">
-          {profile.topLine}
+          {line}
         </span>
       )}
     </div>
@@ -245,7 +249,7 @@ const fitsHalf = (figure: { label: string; value: string }): boolean => figure.l
 /** A column's profile, under its row: the type and the stage's line, the
  *  shape, the figures, and the foot. */
 function Profile({ id, column, profile, unsortable, row }: { id: string; column: ColumnFacts; profile: PanelProfile | undefined; unsortable: string | null; row: () => HTMLElement | null }) {
-  const text = column.type === 'text' || column.type === 'boolean';
+  const text = column.type === 'text' || column.type === 'boolean' || column.type === 'nested';
   // A stage's ask drawn in another's place (the next stage's) takes no
   // press for a moment (`hold.ts`); the press names the ask it answers.
   const pressable = usePressable(profile?.ask?.ask ?? null);
@@ -283,7 +287,7 @@ function Profile({ id, column, profile, unsortable, row }: { id: string; column:
           </button>
         </div>
       )}
-      {text && profile?.top ? <TopValues profile={profile} type={column.type} /> : text ? null : <Bars profile={profile} type={column.type} />}
+      {text && (profile?.top || profile?.held) ? <TopValues profile={profile} type={column.type} /> : text ? null : <Bars profile={profile} type={column.type} />}
       <dl className={`m-0 grid gap-x-4 gap-y-1 ${(profile?.figures ?? []).every(fitsHalf) ? 'grid-cols-2' : 'grid-cols-1'}`}>
         {(profile?.figures ?? []).map((figure) => (
           <div key={figure.label} className="flex min-w-0 justify-between gap-2 text-[11.5px]">
@@ -316,7 +320,8 @@ function Profile({ id, column, profile, unsortable, row }: { id: string; column:
         ) : (
           <>
             <FootButton icon="filter" label="Filter" onPress={() => openFilterEditor(column.index, row())} />
-            <FootButton icon="sort" label="Sort" disabled={unsortable !== null} title={unsortable ?? undefined} onPress={(button) => openSortMenu(column.index, button)} />
+            {/* A nested column has no sort in any file, so no button (Nested 12). */}
+            {column.unsortable === null && <FootButton icon="sort" label="Sort" disabled={unsortable !== null} title={unsortable ?? undefined} onPress={(button) => openSortMenu(column.index, button)} />}
             <FootButton icon="eyeoff" label="Hide" onPress={() => act(`hide ${column.typed}`)} />
           </>
         )}

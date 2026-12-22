@@ -706,7 +706,7 @@ export const QUIET = 'h-[26px] cursor-pointer rounded-md px-2.5 text-[12.5px] te
 /** The operator a column's editor starts on, by its type, as Filter 1
  *  to 3 draw them: a number's `is at least`, text's `is any of`, a time's
  *  `is between`. */
-const FIRST_OP: Record<ColumnFacts['type'], string> = { number: '>=', text: 'in', time: 'between', boolean: '=' };
+const FIRST_OP: Record<ColumnFacts['type'], string> = { number: '>=', text: 'in', time: 'between', boolean: '=', nested: 'in' };
 
 /** A date `days` ago (0: today), as ISO writes it, in the page's zone. */
 function isoDay(days: number, from = new Date()): string {
@@ -721,6 +721,7 @@ const BAR: Record<ColumnType, string> = {
   time: 'bg-type-time',
   text: 'bg-type-text',
   boolean: 'bg-type-boolean',
+  nested: 'bg-type-text',
 };
 
 /** Filter 1's and 3's histogram under the fields: the profile's bars, those
@@ -828,9 +829,10 @@ function FilterEditor({ state, column: asked, phone }: { state: FrameState; colu
   const [query, setQuery] = useState('');
   const first = useRef<HTMLInputElement>(null);
   // The preview's profile, read while the editor is on its column; a
-  // boolean has none.
+  // boolean has none, nor has a nested column (its lengths or keys show
+  // nothing of what a filter keeps), so neither is read.
   const asker = useId();
-  const asking = column && column.type !== 'boolean' ? column.name : null;
+  const asking = column && column.type !== 'boolean' && column.type !== 'nested' ? column.name : null;
   useEffect(() => {
     askProfileFor(asker, asking);
     return () => askProfileFor(asker, null);
@@ -1015,23 +1017,27 @@ function FilterEditor({ state, column: asked, phone }: { state: FrameState; colu
  *  its foot, and Remove the sort. A direction pressed sorts at once; a
  *  column picked with a sort in effect sorts by it, its type's first
  *  direction (the header's cycle), and without one waits for a direction.
- *  A file that can't be sorted says why. */
+ *  A file that can't be sorted says why. A column with no sort of its own
+ *  (a nested one) isn't listed; where every column is one, it says why. */
 function SortEditor({ state, phone }: { state: FrameState; phone: boolean }) {
   const done = useDone();
   const sort = state.tools.sort;
-  const [picked, setPicked] = useState(() => sort?.column ?? startColumn(state)?.index ?? 0);
+  const sortable = state.columns.filter((column) => column.unsortable === null);
+  const [picked, setPicked] = useState(() => sort?.column ?? (startColumn({ ...state, columns: sortable }) ?? sortable[0] ?? startColumn(state))?.index ?? 0);
   // The sort moved under it (a header's arrow, the bar): the editor follows.
   useEffect(() => {
     if (sort) setPicked(sort.column);
   }, [sort?.column]);
   const column = state.columns.find((column) => column.index === picked);
   if (!column) return null;
+  // Its directions alone: a column named `tags count` completes after `tags`.
   const directions = (completion(`sort ${column.typed} `)?.items ?? [])
+    .filter((item) => item.text === 'asc' || item.text === 'desc')
     .map((item) => ({ value: item.text as 'asc' | 'desc', words: item.detail }))
     .sort((a, b) => (a.value === 'asc' ? -1 : b.value === 'asc' ? 1 : 0));
   const current = sort?.column === column.index ? sort.direction : null;
   const line = current ? `sort ${column.typed} ${current}` : `sort ${column.typed}`;
-  const unsortable = state.tools.unsortable;
+  const unsortable = state.tools.unsortable ?? column.unsortable;
   return (
     <div role="group" aria-label="Sort" className={phone ? 'w-full' : 'w-[300px]'}>
       <div className="flex flex-col gap-2.5 p-3">
@@ -1040,7 +1046,7 @@ function SortEditor({ state, phone }: { state: FrameState; phone: boolean }) {
           <Choice
             label="Column"
             value={column.index}
-            items={columnItems(state.columns)}
+            items={columnItems(sortable.length > 0 ? sortable : state.columns)}
             disabled={!!unsortable}
             onChange={(next) => {
               setPicked(next);

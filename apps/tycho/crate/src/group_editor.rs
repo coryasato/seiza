@@ -132,28 +132,21 @@ pub fn functions() -> Vec<FunctionWords> {
                 "distinct" => "distinct values in",
                 _ => "median of",
             };
-            // Each name once: text's and a nested column's are one.
-            let mut takes: Vec<&'static str> = Vec::new();
-            for &kind in summary.takes() {
-                if !takes.contains(&kind_name(kind)) {
-                    takes.push(kind_name(kind));
-                }
-            }
             FunctionWords {
                 function,
                 label,
-                takes,
+                takes: summary.takes().iter().copied().map(kind_name).collect(),
             }
         })
         .collect()
 }
 
-/// A kind as the frame names a column's type (`table::type_name`, which
-/// calls a nested column text).
+/// A kind as the frame names a column's type (`table::type_name`).
 fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Number => "number",
-        Kind::Text | Kind::Nested => "text",
+        Kind::Text => "text",
+        Kind::Nested => "nested",
         Kind::Time => "time",
         Kind::Boolean => "boolean",
     }
@@ -483,7 +476,18 @@ mod tests {
         assert_eq!(max.takes, ["number", "time"]);
         let count = functions.iter().find(|f| f.function == "count").unwrap();
         assert_eq!(count.label, "values in");
-        assert_eq!(count.takes.len(), 4);
+        assert_eq!(count.takes.len(), Kind::ALL.len());
+        // A column's badge names the kind a function takes, a nested one's
+        // among them, or the editor would offer it nothing.
+        let flat = ["BIGINT", "VARCHAR", "TIMESTAMP", "BOOLEAN"];
+        for data_type in flat.iter().chain(crate::nested::TYPES) {
+            let column = ColumnInfo::new("x", *data_type);
+            assert_eq!(
+                crate::table::type_name(&column),
+                super::kind_name(Kind::of(&column)),
+                "{data_type}"
+            );
+        }
         assert_eq!(
             reads(Some(1_364), "Geostationary pioneers").text(),
             "Reads the 1,364 rows of Geostationary pioneers, and opens as a view of its own."

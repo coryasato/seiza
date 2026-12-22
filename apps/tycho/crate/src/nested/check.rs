@@ -24,7 +24,7 @@ use seiza_duckdb::sql::ColumnInfo;
 use serde_json::{Value, json};
 
 use super::tree::{self, Held, Shown, Step, Tree};
-use crate::panel::PanelProfile;
+use crate::panel::{HeldShown, PanelProfile};
 use crate::profile::{ProfileFacts, Scan, exact_sql, read_exact, read_sample, sample_sql};
 
 struct Case {
@@ -188,11 +188,18 @@ fn print_nested_read() {
                 let figure = panel.figures.iter().find(|figure| figure.label == label);
                 figure.map(|figure| figure.value.clone())
             };
+            // What stands in the values' place, a text column's of plain
+            // values among them, as one shape.
+            let (line, top) = match panel.held {
+                Some(HeldShown::Lengths { line }) => (Some(line), Vec::new()),
+                Some(HeldShown::Keys { keys, line, .. }) => (Some(line), keys),
+                None => (panel.top_line, panel.top.unwrap_or_default()),
+            };
             json!({
-                "line": panel.top_line,
+                "line": line,
                 "bins": panel.bins,
                 "range": panel.range,
-                "top": panel.top.iter().flatten().map(|top| [&top.value, &top.words]).collect::<Vec<_>>(),
+                "top": top.iter().map(|top| [&top.value, &top.words]).collect::<Vec<_>>(),
                 "note": panel.note,
                 "nulls": figure("Nulls"),
                 "distinct": figure("Distinct"),

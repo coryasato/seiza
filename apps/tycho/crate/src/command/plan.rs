@@ -1115,8 +1115,8 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 let info = &view.columns()[index];
                 let typed = view.typed(index);
                 let shown = view.said(index);
-                if let Some(why) = view.no_order(index) {
-                    return Err(refuse(format!("{shown} {why}."), false));
+                if let Some(why) = view.no_order_said(index) {
+                    return Err(refuse(format!("{why}."), false));
                 }
                 let direction = direction.unwrap_or_else(|| crate::filter::first_direction(info));
                 let words = Kind::of(info).order_words(direction);

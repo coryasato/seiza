@@ -349,8 +349,9 @@ export interface ActiveCell {
   column: number;
 }
 
-/** A column's type, for its badge. */
-export type ColumnType = 'number' | 'text' | 'time' | 'boolean';
+/** A column's type, for its badge; `nested`, a list, an object, a map, or
+ *  a JSON value, whose cells are its text. */
+export type ColumnType = 'number' | 'text' | 'time' | 'boolean' | 'nested';
 
 /** What a column's menu shows of it (`crate/src/frame.rs`, `ColumnFacts`). */
 export interface ColumnFacts {
@@ -364,6 +365,10 @@ export interface ColumnFacts {
   dataType: string;
   pinned: boolean;
   hidden: boolean;
+  /** Why this column has no sort where the rest of the view may
+   *  (`Tools.unsortable` is the whole view's): "tags holds lists: there's
+   *  no order to sort them by."; null for one that sorts. */
+  unsortable: string | null;
 }
 
 /** A press in the table the page answers (`crate/src/frame.rs`, `Press`):
@@ -556,8 +561,9 @@ export interface PanelProfile {
   error: boolean;
   /** A later stage is still to come. */
   reading: boolean;
-  /** A number's or a time's rows per bin, low to high; null for text, or
-   *  before any are read (the placeholder bars). */
+  /** A number's or a time's rows per bin, low to high, or a list's by its
+   *  length where they differ; null for text, or before any are read (the
+   *  placeholder bars). */
   bins: number[] | null;
   /** The bars or the values are a sample's: drawn muted. */
   sampled: boolean;
@@ -567,6 +573,12 @@ export interface PanelProfile {
   top: { value: string; count: number; words: string }[] | null;
   /** "the 6 most common of 1,985 values". */
   topLine: string | null;
+  /** What a nested column's values hold, in the place of the most common
+   *  ones (Nested 12 to 15): a list's lengths in a line, under `bins` and
+   *  `range` where they differ; an object's first-level keys, most first,
+   *  each with the rows that hold it (of `rows`) and its share in words,
+   *  none where it looks keyed by an id, which the line then says. */
+  held: { kind: 'lengths'; line: string } | { kind: 'keys'; keys: { value: string; count: number; words: string }[]; rows: number; line: string } | null;
   figures: { label: string; value: string }[];
   note: string | null;
   /** A text column's lead to duplicates once every row in view is read:
@@ -1146,7 +1158,7 @@ export interface CompletionItem {
   /** A verb of the grammar not built yet. */
   later: boolean;
   /** A column's kind, for its badge; null for a verb. */
-  kind: 'number' | 'text' | 'time' | 'boolean' | null;
+  kind: ColumnType | null;
   /** A part follows it: a space goes after it. */
   space: boolean;
 }

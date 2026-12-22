@@ -668,13 +668,18 @@ pub struct ColumnFacts {
     /// Its name as a command writes it, quoted where the grammar needs
     /// (`crate::command::quote`): the page's menus act with it.
     pub typed: String,
-    /// `number`, `text`, `time`, or `boolean`: its badge.
+    /// `number`, `text`, `time`, `boolean`, or `nested`: its badge.
     #[serde(rename = "type")]
     pub kind: &'static str,
     /// DuckDB's type name, cut ([`crate::nested::type_shown`]).
     pub data_type: String,
     pub pinned: bool,
     pub hidden: bool,
+    /// Why this column has no sort where the rest of the view may
+    /// (`Tools::unsortable` is the whole view's), as a sort typed on it is
+    /// refused: a nested one's "tags holds lists: there's no order to sort
+    /// them by."
+    pub unsortable: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -697,6 +702,7 @@ impl ColumnFacts {
             data_type: crate::nested::type_shown(&info.data_type),
             pinned: view.is_pinned(index),
             hidden: view.is_hidden(index),
+            unsortable: view.no_order_said(index).map(|why| format!("{why}.")),
         }
     }
 }
@@ -2733,6 +2739,43 @@ mod tests {
             out,
             entry: Some(7),
             notice: None,
+        }
+    }
+
+    #[test]
+    fn a_nested_column_says_its_own_type_and_why_it_has_no_sort() {
+        use crate::view::{Controller, SourceKind, SourceView};
+        let source = || SourceView {
+            kind: SourceKind::Parquet,
+            name: "chats.parquet".into(),
+            rows: 3,
+            read: None,
+        };
+        for (data_type, why) in [
+            (
+                "VARCHAR[]",
+                "\"tags\" holds lists: there's no order to sort them by.",
+            ),
+            (
+                "JSON",
+                "\"tags\" is kept as JSON: there's no order to sort it by.",
+            ),
+        ] {
+            let columns = [
+                ColumnInfo::new("id", "BIGINT"),
+                ColumnInfo::new("tags", data_type),
+            ];
+            let view = Controller::of_file(source(), &columns);
+            let id = ColumnFacts::of(&view, 0);
+            assert_eq!((id.kind, id.unsortable), ("number", None));
+            let tags = ColumnFacts::of(&view, 1);
+            assert_eq!(
+                (tags.kind, tags.unsortable.as_deref()),
+                ("nested", Some(why))
+            );
+            // The whole view's refusal is the toolbar's, apart from it.
+            let view = view.unsortable("too large".into());
+            assert_eq!(ColumnFacts::of(&view, 0).unsortable, None);
         }
     }
 

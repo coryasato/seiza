@@ -43,7 +43,7 @@ pub struct Field {
     /// The column's index in the file.
     pub index: usize,
     pub name: String,
-    /// `number`, `text`, `time`, or `boolean`: its badge.
+    /// `number`, `text`, `time`, `boolean`, or `nested`: its badge.
     #[serde(rename = "type")]
     pub kind: &'static str,
     /// DuckDB's type name, cut ([`crate::nested::type_shown`]).

@@ -177,9 +177,10 @@ export function Badge({ kind }: { kind: ColumnType }) {
     number: 'bg-type-number-tint text-type-number',
     time: 'bg-type-time-tint text-type-time',
     boolean: 'bg-type-boolean/15 text-type-boolean',
+    nested: 'bg-type-text-tint text-type-text',
   }[kind];
   const glyph =
-    kind === 'text' ? (
+    kind === 'text' || kind === 'nested' ? (
       <span className="text-[9.5px] font-semibold tracking-[-0.02em]">Aa</span>
     ) : (
       <Icon name={kind === 'number' ? 'hash' : kind === 'time' ? 'clock' : 'check'} size={10} />

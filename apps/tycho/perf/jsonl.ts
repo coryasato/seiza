@@ -1368,7 +1368,11 @@ async function kept(page: Page, check: Check): Promise<void> {
   await other.locator('[data-link-block]').waitFor({ timeout: TIMEOUT });
   const [linkChooser] = await Promise.all([other.waitForEvent('filechooser', { timeout: STEP }), other.click('[data-link-block] [data-action=pick]')]);
   await linkChooser.setFiles(path);
-  await until(other, views, (v) => v.length >= 2 && v.at(-1)!.current, LONG);
+  // The kept All rows, back first, already shows the link's rows: the link
+  // switches to it and opens no view, so the log's line says it's in.
+  await panel(other, 'log', true);
+  const linked = await until(other, entries, (all) => all.some((entry) => /link's view/.test(entry)), TIMEOUT);
+  check('the link\'s view said in the log', linked.some((entry) => /link's view/.test(entry)), linked.at(-1) ?? 'no entry');
   await idle(other);
   check("the link's view in front once the file is in, its late column's filter whole", (await table(other))?.rows === counts.timeout && (await view(other))?.filters?.[0]?.column === 'error', `${(await table(other))?.rows} rows`);
   await other.close();

@@ -435,10 +435,7 @@ impl Workbench {
             let refused = next
                 .sort_refusal()
                 .map(str::to_owned)
-                .or_else(|| {
-                    let (index, _) = next.sort()?;
-                    Some(format!("{} {}", next.said(index), next.no_order(index)?))
-                })
+                .or_else(|| next.no_order_said(next.sort()?.0))
                 .or_else(|| source.busy())
                 // The rows it would copy are known only where they stay.
                 .or_else(|| {

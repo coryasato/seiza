@@ -36,7 +36,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState, useSyn
 import { act, appNow, canvasKeys, getFind, subscribeFind } from './core.ts';
 import { Badge, Icon } from './icons.tsx';
 import { usePhone } from './log.tsx';
-import { type FrameState, getState, type ReadEditor, type ReadSettings } from './state.ts';
+import { type ColumnType, type FrameState, getState, type ReadEditor, type ReadSettings } from './state.ts';
 import { QUIET } from './toolbar.tsx';
 
 /** What opens it: a column added to a list, or the dates' field to focus;
@@ -143,7 +143,7 @@ function ColumnList({ label, names, offered, typeOf, frozen, big, onAdd, onRemov
   label: string;
   names: string[];
   offered: string[];
-  typeOf: (name: string) => 'text' | 'number' | 'time' | 'boolean';
+  typeOf: (name: string) => ColumnType;
   frozen: boolean;
   big: boolean;
   onAdd: (name: string) => void;

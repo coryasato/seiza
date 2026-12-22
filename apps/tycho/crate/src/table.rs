@@ -1593,8 +1593,12 @@ fn mac_browser() -> bool {
 }
 
 /// A column's type, as its badge and the page's lists name it: `number`,
-/// `text`, `time`, or `boolean`.
+/// `text`, `time`, `boolean`, or `nested` (text to the table itself, whose
+/// cells are the value's text).
 pub fn type_name(info: &ColumnInfo) -> &'static str {
+    if crate::nested::nested(&info.data_type) {
+        return "nested";
+    }
     match info.tall_table_column().kind() {
         ColumnKind::Boolean => "boolean",
         ColumnKind::Date | ColumnKind::Timestamp => "time",

@@ -91,6 +91,7 @@ fn column() -> ColumnFacts {
         data_type: "DOUBLE".into(),
         pinned: true,
         hidden: false,
+        unsortable: Some("tags holds lists: there's no order to sort them by.".into()),
     }
 }
 
@@ -99,6 +100,36 @@ fn shown() -> crate::panel::TopShown {
         value: "Payload".into(),
         count: 12_031,
         words: "12,031 · 16.8%".into(),
+    }
+}
+
+fn profile(held: crate::panel::HeldShown) -> crate::panel::PanelProfile {
+    crate::panel::PanelProfile {
+        column: "mass kg".into(),
+        stage: "exact",
+        line: "every row".into(),
+        error: true,
+        reading: true,
+        bins: Some(vec![3, 9, 4]),
+        sampled: true,
+        range: Some(("0".into(), "22,000".into())),
+        top: Some(vec![shown()]),
+        top_line: Some("the 6 most common of 1,985 values".into()),
+        held: Some(held),
+        figures: vec![crate::panel::Figure {
+            label: "Nulls",
+            value: "0.3%".into(),
+        }],
+        note: Some("Read from a sample.".into()),
+        lead: Some(crate::panel::Lead {
+            text: "87 values repeat · find duplicates".into(),
+            repeats: true,
+        }),
+        preview_line: "from the profile of the 29,118 rows in view".into(),
+        preview_range: Some(("1957".into(), "2026".into())),
+        values: Some(vec![shown()]),
+        ask: Some(asks()),
+        first: Some("First appears at row 48,201; empty before.".into()),
     }
 }
 
@@ -298,32 +329,16 @@ fn frame() -> FrameView {
             landed: true,
             opens: 1,
         },
-        profiles: Rc::from(vec![crate::panel::PanelProfile {
-            column: "mass kg".into(),
-            stage: "exact",
-            line: "every row".into(),
-            error: true,
-            reading: true,
-            bins: Some(vec![3, 9, 4]),
-            sampled: true,
-            range: Some(("0".into(), "22,000".into())),
-            top: Some(vec![shown()]),
-            top_line: Some("the 6 most common of 1,985 values".into()),
-            figures: vec![crate::panel::Figure {
-                label: "Nulls",
-                value: "0.3%".into(),
-            }],
-            note: Some("Read from a sample.".into()),
-            lead: Some(crate::panel::Lead {
-                text: "87 values repeat · find duplicates".into(),
-                repeats: true,
+        profiles: Rc::from(vec![
+            profile(crate::panel::HeldShown::Lengths {
+                line: "0 to 12 items, half have 3 or fewer".into(),
             }),
-            preview_line: "from the profile of the 29,118 rows in view".into(),
-            preview_range: Some(("1957".into(), "2026".into())),
-            values: Some(vec![shown()]),
-            ask: Some(asks()),
-            first: Some("First appears at row 48,201; empty before.".into()),
-        }]),
+            profile(crate::panel::HeldShown::Keys {
+                keys: vec![shown()],
+                rows: 71_431,
+                line: "its 4 keys, by the rows that hold them".into(),
+            }),
+        ]),
         null_shares: Rc::new([("mass_kg".to_owned(), "0.3% null".to_owned())].into()),
         views: vec![crate::views::ViewFacts {
             id: 1,
@@ -723,11 +738,8 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
             "GroupWords",
             json(&crate::group_editor::EditorWords {
                 count: "count of rows",
-                functions: vec![crate::group_editor::FunctionWords {
-                    function: "sum",
-                    label: "sum",
-                    takes: vec!["number"],
-                }],
+                // Every one: between them they take each type a column has.
+                functions: crate::group_editor::functions(),
                 reads: crate::group_editor::Reads {
                     before: "Reads the 1,364 rows of ".into(),
                     view: "All rows".into(),

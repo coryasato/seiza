@@ -41,13 +41,14 @@ pub struct PanelProfile {
     pub sampled: bool,
     /// The range under the bars, low and high.
     pub range: Option<(String, String)>,
-    /// A text column's most common values, most first; an object's keys,
-    /// each with its share of the rows; none in a list's.
+    /// A text column's most common values, most first; a `JSON` column's,
+    /// where most of its values are plain.
     pub top: Option<Vec<TopShown>>,
-    /// Under them: "the 6 most common of 1,985 values", a list's "0 to 12
-    /// items, half have 3 or fewer", an object's "its 4 keys, by the rows
-    /// that hold them".
+    /// Under them: "the 6 most common of 1,985 values".
     pub top_line: Option<String>,
+    /// A nested column's lengths or keys, in the place of the most common
+    /// values.
+    pub held: Option<HeldShown>,
     /// The figures, in the grid's order: Nulls, Distinct, Median, Mean,
     /// and "Infinite or NaN" where there are any.
     pub figures: Vec<Figure>,
@@ -76,6 +77,30 @@ pub struct PanelProfile {
     /// appears in, under the head ("First appears at row 48,201; empty
     /// before.", JSONL 7; `crate::jsonl::Reading::first_appears`).
     pub first: Option<String>,
+}
+
+/// What a nested column's values hold (Nested 12 to 15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum HeldShown {
+    /// A list's: "0 to 12 items, half have 3 or fewer", under the profile's
+    /// `bins` and `range` where the lengths differ, alone where they don't.
+    Lengths { line: String },
+    /// An object's.
+    Keys {
+        /// Its first-level keys, most first (a struct's as its type orders
+        /// those alike), each with the rows that hold it and its share of
+        /// the rows read, `rows`; none where it looks keyed by an id.
+        keys: Vec<TopShown>,
+        rows: u64,
+        /// "its 4 keys, by the rows that hold them", or, of one keyed by an
+        /// id, that alone.
+        line: String,
+    },
 }
 
 /// A text column's lead to duplicates (the Grouping page's lead board;
@@ -168,6 +193,7 @@ impl PanelProfile {
             range: None,
             top: None,
             top_line: None,
+            held: None,
             figures: Vec::new(),
             note: None,
             lead: None,
@@ -200,37 +226,36 @@ impl PanelProfile {
                 view.top_line = profile.and_then(|profile| top_line(shown.len(), profile));
                 view.top = Some(shown);
             }
-            // The lengths' words stand as a text column's line under no
-            // values, and the keys as its values, their shares for counts,
-            // where the page draws a nested column as text.
             Some(Shape::Lengths(lengths)) => {
                 view.sampled = sampled;
                 if lengths.hi > lengths.lo {
                     view.bins = Some(lengths.bins.clone());
                     view.range = Some((format_count(lengths.lo), format_count(lengths.hi)));
                 }
-                view.top = Some(Vec::new());
-                view.top_line = profile.map(|profile| lengths_line(lengths, profile, sampled));
+                view.held = profile.map(|profile| HeldShown::Lengths {
+                    line: lengths_line(lengths, profile, sampled),
+                });
                 view.note = profile
                     .and_then(|profile| others_note(profile, lengths.lists, "lists", sampled));
             }
             Some(Shape::Keys(keys)) => {
                 view.sampled = sampled;
-                view.top = Some(
-                    match profile.filter(|_| keys.objects > 0 && !keys.by_id()) {
-                        Some(profile) => keys
-                            .top
+                view.held = profile.map(|profile| HeldShown::Keys {
+                    keys: if keys.objects == 0 || keys.by_id() {
+                        Vec::new()
+                    } else {
+                        keys.top
                             .iter()
                             .map(|(key, rows)| TopShown {
                                 value: crate::profile::shown_value(key),
                                 count: *rows,
                                 words: crate::catalog::percent(*rows, profile.rows),
                             })
-                            .collect(),
-                        None => Vec::new(),
+                            .collect()
                     },
-                );
-                view.top_line = Some(keys_line(keys, sampled));
+                    rows: profile.rows,
+                    line: keys_line(keys, sampled),
+                });
                 view.note = profile
                     .and_then(|profile| others_note(profile, keys.objects, "objects", sampled));
             }
@@ -1326,6 +1351,24 @@ mod tests {
             top: vec![("a".into(), 3)],
         };
         assert_eq!(labels(of(Shape::Keys(keys), None), "JSON"), "Nulls");
+        // Its keys and its lengths never stand as a text column's values.
+        let list = Lengths {
+            lists: 3,
+            lo: 0,
+            hi: 2,
+            median: 1,
+            at_median: 1,
+            bins: vec![1, 1, 1],
+        };
+        let column = ColumnInfo::new("tags", "JSON");
+        let view = PanelProfile::of(
+            &facts(of(Shape::Lengths(list), None), None),
+            &column,
+            &HashMap::new(),
+        );
+        assert!(view.top.is_none() && view.top_line.is_none());
+        assert_eq!(view.bins.as_deref(), Some(&[1, 1, 1][..]));
+        assert!(matches!(view.held, Some(HeldShown::Lengths { .. })));
         let values = Shape::Top(vec![("1".into(), 3)]);
         assert_eq!(
             labels(of(values, Some(Distinct::Exact(1))), "JSON"),
