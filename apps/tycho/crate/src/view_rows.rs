@@ -1010,7 +1010,35 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
             cancelled: Cell::new(false),
             sent: Cell::new(None),
         });
-        self.read_with(rows, request)
+        self.read_with(rows, request, None)
+    }
+
+    /// Reads the view's rows `rows` outside the table through `write`, the
+    /// query over them as one relation, in the view's order, each column as
+    /// it is ([`ViewRows::set_texts`] left to `write`): a row's nested
+    /// values read whole. Canceled as a page is ([`TallTableDelegate::cancel`]).
+    pub fn read_through(
+        &mut self,
+        rows: Range<u64>,
+        write: impl FnOnce(&str) -> String + 'static,
+    ) -> (ViewRequest, PageLoad<QueryResult>) {
+        let (id, request) = self.request();
+        let read = self.read_with(rows, request, Some(Box::new(write)));
+        (id, self.forgotten_after(id, read))
+    }
+
+    /// `read`, its request `id` forgotten once it answers.
+    fn forgotten_after(
+        &self,
+        id: ViewRequest,
+        read: PageLoad<QueryResult>,
+    ) -> PageLoad<QueryResult> {
+        let requests = self.requests.clone();
+        Box::pin(async move {
+            let result = read.await;
+            requests.borrow_mut().retain(|(held, _)| *held != id.0);
+            result
+        })
     }
 
     /// The view's rows `rows` (0-based, in its order) as one relation, for
@@ -1069,7 +1097,14 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
         })
     }
 
-    fn read_with(&self, rows: Range<u64>, request: Rc<Request<R::Id>>) -> PageLoad<QueryResult> {
+    /// A page's read of `rows`, or with `write` its query over them, their
+    /// columns as they are.
+    fn read_with(
+        &self,
+        rows: Range<u64>,
+        request: Rc<Request<R::Id>>,
+        write: Option<Write>,
+    ) -> PageLoad<QueryResult> {
         if let Err(other) = self.holds_its_rows() {
             return Box::pin(async move { Err(other_rows(other)) });
         }
@@ -1083,7 +1118,12 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
         let texts = self
             .texts
             .as_deref()
+            .filter(|_| write.is_none())
             .map_or(String::new(), |texts| format!(" {texts}"));
+        let write = move |sql: String| match write {
+            Some(write) => write(&sql),
+            None => sql,
+        };
         let sql = match &kind {
             Kind::Source => Some(with_texts(self.query.page_sql(rows.clone()), &texts)),
             Kind::Copy(table) => Some(copy_page_sql(table, rows.clone(), &texts)),
@@ -1099,14 +1139,14 @@ impl<Q: RowSource + Clone + 'static, R: Runner> ViewRows<Q, R> {
                 })?;
             }
             match sql {
-                Some(sql) => reader.send(&sql).await,
+                Some(sql) => reader.send(&write(sql)).await,
                 None => {
                     let rows =
                         rows_relation(&reader, &kind, &*numbered, listed.as_ref(), rows).await?;
                     let sql = format!(
                         "SELECT * EXCLUDE ({AT}, {ROW}){texts} FROM ({rows}) ORDER BY {AT}"
                     );
-                    reader.send(&sql).await
+                    reader.send(&write(sql)).await
                 }
             }
         })
@@ -1849,6 +1889,10 @@ impl Gate {
     }
 }
 
+/// Writes a read's query over its rows as one relation
+/// ([`ViewRows::read_through`]).
+type Write = Box<dyn FnOnce(&str) -> String>;
+
 /// A read's queries, each sent unless the table cancelled it first.
 struct Reader<R: Runner> {
     runner: R,
@@ -1926,14 +1970,8 @@ impl<Q: RowSource + Clone, R: Runner> TallTableDelegate for ViewRows<Q, R> {
 
     fn load_page(&mut self, rows: Range<u64>, _: &mut App) -> (ViewRequest, PageLoad<QueryResult>) {
         let (id, request) = self.request();
-        let read = self.read_with(rows, request);
-        let requests = self.requests.clone();
-        let load = async move {
-            let result = read.await;
-            requests.borrow_mut().retain(|(held, _)| *held != id.0);
-            result
-        };
-        (id, Box::pin(load))
+        let read = self.read_with(rows, request, None);
+        (id, self.forgotten_after(id, read))
     }
 
     fn cancel(&mut self, request: ViewRequest, _: &mut App) {

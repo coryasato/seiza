@@ -26,7 +26,8 @@
 // - a grouping's key, which its table holds as text whatever its type: a
 //   text column's profile, and a `JSON` one's still by what it holds;
 // - a value's tree and its copy, on every nested type and on what JSON has
-//   no form for, and a value each side of the tree's limit.
+//   no form for, and a value each side of the tree's limit; each read alone,
+//   and in the one query that reads its page's text too.
 //
 // Run: just tycho nested-check (needs `just tycho data-deps`).
 
@@ -81,7 +82,7 @@ interface Profile {
 type Whole = 'NULL' | 'plain' | string | { tree: string[]; copy: string };
 interface Case {
   case: string;
-  ask: 'profile' | 'sample' | 'grouped' | 'row';
+  ask: 'profile' | 'sample' | 'grouped' | 'row' | 'beside';
   from: string;
   condition?: string;
   columns: [string, string][];
@@ -236,20 +237,31 @@ const TYPED: Value[] = [
   ['union', 'union_value(n := [1.10::DECIMAL(9,2)])', 'UNION(n DECIMAL(9,2)[], s VARCHAR)', ['1 field', 'n: ', '  1 number, 1.10 to 1.10', '  0: 1.10'], '{"n":[1.10]}'],
   ['inside', `{'j': '{"x":[1,NaN,{"y":"z"}]}'::JSON, 'p': '"a"'::JSON, 'n': '12'::JSON, 'u': NULL}`, 'STRUCT(j JSON, p JSON, n JSON, u JSON)', ['4 fields', 'j: ', '  1 field', '  x: ', '    3 items', '    0: 1', '    1: NaN', '    2: ', '      1 field', '      y: "z"', 'p: "a"', 'n: 12', 'u: NULL'], '{"j":{"x":[1,NaN,{"y":"z"}]},"p":"a","n":12,"u":null}'],
 ];
-/** A row's case: each value's column, and what it reads as. */
+/** A row's case: each value's column, and what it reads as; read alone, and
+ *  beside its page's text, as a row the table never read is. */
 async function row(name: string, values: Value[], options: { parquet: boolean } = { parquet: true }): Promise<void> {
   const from = await stored(`SELECT ${values.map(([column, value, type]) => `CAST(${value} AS ${type}) AS "${column}"`).join(', ')}`, options.parquet);
-  cases.push({
-    case: name,
-    ask: 'row',
-    from,
-    columns: values.map(([column, , type]) => [column, type]),
-    values: Object.fromEntries(values.map(([column, , , tree, copy]) => [column, tree.length ? { tree, copy } : copy])),
-  });
+  for (const ask of ['row', 'beside'] as const)
+    cases.push({
+      case: ask === 'row' ? name : `${name}, beside its page's text`,
+      ask,
+      from,
+      columns: values.map(([column, , type]) => [column, type]),
+      values: Object.fromEntries(values.map(([column, , , tree, copy]) => [column, tree.length ? { tree, copy } : copy])),
+    });
 }
 const memoryOnly = new Set(['array', 'words', 'union', 'inside']);
 await row('what JSON has no form for, from Parquet', TYPED.filter(([name]) => !memoryOnly.has(name)));
 await row('what JSON has no form for, from a table', TYPED, { parquet: false });
+// A file's own flat columns named as the read names its own: none is taken
+// for the value beside it, nor left out.
+cases.push({
+  case: "a file's own __tycho_j0, beside its page's text",
+  ask: 'beside',
+  from: await stored(`SELECT 1::BIGINT AS id, 'mine' AS "__tycho_j0", ['a', 'b'] AS tags, 'too' AS "__TYCHO_V0"`, false),
+  columns: [['id', 'BIGINT'], ['__tycho_j0', 'VARCHAR'], ['tags', 'VARCHAR[]'], ['__TYCHO_V0', 'VARCHAR']],
+  values: { tags: { tree: ['2 items', '0: "a"', '1: "b"'], copy: '["a","b"]' } },
+});
 await row('each type empty', [
   ['l', '[]', 'VARCHAR[]', ['no items'], '[]'],
   ['m', 'MAP {}', 'MAP(INTEGER, VARCHAR)', ['no fields'], '{}'],

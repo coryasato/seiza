@@ -30,7 +30,7 @@ use crate::profile::{ProfileFacts, Scan, exact_sql, read_exact, read_sample, sam
 struct Case {
     name: String,
     /// `profile`, `sample` (of every row), `grouped` (a profile of a
-    /// grouping's table), or `row`.
+    /// grouping's table), `row`, or `beside`.
     ask: String,
     from: String,
     condition: Option<String>,
@@ -70,6 +70,16 @@ impl Case {
             "grouped" => exact_sql(&Scan::grouped(&self.from, 0), &self.columns[0]),
             "sample" => sample_sql(&scan, &self.columns[0], 100.0),
             "row" => tree::row_sql(&self.columns, &self.from).unwrap(),
+            // As a row the table never read is: a page's text, and beside it
+            // each value whole.
+            "beside" => {
+                let texts = super::replace(&self.columns);
+                // As the workbench asks: the columns with trees, and every
+                // name.
+                let trees = self.columns.iter().filter(|column| tree::reads(column));
+                let nested: Vec<ColumnInfo> = trees.cloned().collect();
+                tree::beside_sql(&nested, &self.columns, texts.as_deref(), &self.from)
+            }
             other => panic!("no ask named {other}"),
         }
     }
@@ -150,7 +160,7 @@ fn print_nested_read() {
     for case in &cases {
         let result = answer(&answers[&case.name]);
         let column = &case.columns[0];
-        let read = if case.ask == "row" {
+        let read = if matches!(case.ask.as_str(), "row" | "beside") {
             let held = tree::read(&case.columns, &result).unwrap();
             let values: serde_json::Map<String, Value> = held
                 .into_iter()

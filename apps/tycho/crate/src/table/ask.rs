@@ -495,6 +495,21 @@ impl<K: Copy + PartialEq> Asking<K> {
         }
     }
 
+    /// Whether `groups`, those of rows the table holds, are read again now
+    /// (`Consent::read_again`: under a live grant alone, asking nothing), or
+    /// what they would fetch.
+    pub fn read_again(&self, groups: &Groups) -> Result<Read, u64> {
+        self.ledger.borrow().read_again(&self.key(), groups)
+    }
+
+    /// The press on what [`Asking::read_again`] said
+    /// (`Consent::allow_again`): whether `groups` are allowed now. The
+    /// ledger changed, so the caller resyncs every table.
+    pub fn allow_again(&self, groups: &Groups, shown: u64) -> bool {
+        let key = self.key();
+        self.ledger.borrow_mut().allow_again(&key, groups, shown)
+    }
+
     /// Asks the ledger for page read `request` of `groups`, its view's
     /// `view`: read, or held under its key's ask.
     fn request(&mut self, request: K, rows: Range<u64>, groups: Groups, view: Groups) -> Decision {

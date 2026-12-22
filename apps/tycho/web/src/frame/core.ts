@@ -1,6 +1,6 @@
 import { Address, type GaveUp } from './address.ts';
 import { leavingPrompts } from './export.ts';
-import { type AskRef, type CellRows, type Completion, getState, type GroupWords, type PeriodWords, type RowValues, type SettingsView, type SpreadLine, subscribe } from './state.ts';
+import { type AskRef, type CellRows, type Completion, getState, type GroupWords, type NestedLevel, type NestedText, type NestedValues, type PeriodWords, type RowValues, type SettingsView, type SpreadLine, subscribe } from './state.ts';
 
 /**
  * What the frame does before React and without it: plain TypeScript in the
@@ -209,11 +209,24 @@ export interface App {
    *  column and the filter editor's; none closes them. */
   profile: (columns: string[]) => void;
   /** A row's values (0-based) for the Row tab; null with no file open, no
-   *  such row, or a read that failed. */
+   *  such row, or a read that failed. Its nested values' read begins with
+   *  it (`row_nested`), the row before's canceled. */
   row: (row: number) => Promise<RowValues | null>;
-  /** The Row tab's last read no longer wanted: one held for the press
-   *  lets go, unread. */
+  /** The Row tab's row no longer wanted: its reads are canceled, one held
+   *  for the press unread, and what was read of it let go. */
   row_let_go: () => void;
+  /** The tab's row's nested values (the fields marked `whole`), once their
+   *  one read is in; null where the tab's row is another by then. */
+  row_nested: (rows: string, row: number) => Promise<NestedValues | null>;
+  /** The press under a nested value with no tree: its `bytes` allowed and
+   *  read, or with none tried again; the values then. */
+  row_nested_read: (rows: string, row: number, bytes?: number) => Promise<NestedValues | null>;
+  /** A level of column `column`'s tree at `path` (`NestedStep[]` as JSON):
+   *  its first lines, or the next after the `have` the page has; null with
+   *  no such level. */
+  nested_level: (rows: string, row: number, column: number, path: string, have: number) => Promise<NestedLevel | null>;
+  /** A long text in column `column`'s tree, at `path` as `nested_level`'s. */
+  nested_text: (rows: string, row: number, column: number, path: string) => Promise<NestedText | null>;
   /** A column's menu's Fit: column `column` (its index) fitted to its
    *  values, as a double-click on its header's edge fits it. */
   fit: (column: number) => void;
@@ -225,8 +238,9 @@ export interface App {
    *  it. Run in the press's own task, so the clipboard still counts it as
    *  the press's gesture: never queue it. */
   copy: () => void;
-  /** The Row tab's copies: column `column`'s whole value (its index), or
-   *  with none the whole row, a line of names and a line of values, of
+  /** The Row tab's copies: column `column`'s whole value (its index), a
+   *  nested one as JSON where it has a tree (waited for while it reads),
+   *  else the text its field shows; or with none the whole row, a line of names and a line of values, of
    *  row `row` of the rows named `rows` (`RowValues.rows`); null with no
    *  such row or column, or rows changed since. */
   row_text: (rows: string, row: number, column?: number) => Promise<string | null>;
@@ -967,6 +981,11 @@ export function openConnections(): void {
 /** A row's values for the Row tab (`App.row`). */
 export function rowValues(row: number): Promise<RowValues | null> {
   return new Promise((resolve) => call((app) => app.row(row).then(resolve, () => resolve(null))));
+}
+
+/** That row's nested values, once read whole (`App.row_nested`). */
+export function rowNested(rows: string, row: number): Promise<NestedValues | null> {
+  return new Promise((resolve) => call((app) => app.row_nested(rows, row).then(resolve, () => resolve(null))));
 }
 
 /** The Row tab's read no longer wanted (`App.row_let_go`). */

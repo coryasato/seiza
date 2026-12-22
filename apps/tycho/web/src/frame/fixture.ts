@@ -8,7 +8,7 @@
 import type { App } from './core.ts';
 import type { PageCounts } from '../trust.ts';
 import type { Room } from './export.ts';
-import type { CellRows, Completion, Footing, FrameState, GroupWords, Origin, PeriodWords, ReadSettings, RowValues, SettingsView, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';
+import type { CellRows, Completion, Footing, FrameState, GroupWords, NestedLevel, NestedShown, NestedStep, NestedText, NestedValue, NestedValues, Origin, PeriodWords, ReadSettings, RowValues, SettingsView, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';
 
 export const frame = {
   "engine": {
@@ -866,10 +866,99 @@ export const rowValues = {
       "value": "2025-01-01",
       "length": 10,
       "cut": false,
+      "whole": true,
       "shown": "2025"
     }
   ]
 } satisfies RowValues;
+
+export const nestedValues = {
+  "rows": "4294967297.3",
+  "row": 5,
+  "fields": [
+    {
+      "index": 2,
+      "value": {
+        "kind": "tree",
+        "level": {
+          "what": "object",
+          "counted": "768 numbers",
+          "opens": true,
+          "from": 100,
+          "lines": [
+            {
+              "at": 0,
+              "key": "role",
+              "step": [
+                "role",
+                0
+              ],
+              "value": {
+                "kind": "leaf",
+                "text": "Classify the ticket",
+                "quoted": true,
+                "more": "Show all 1,012 characters"
+              }
+            },
+            {
+              "at": 1,
+              "key": "role",
+              "step": [
+                "role",
+                0
+              ],
+              "value": {
+                "kind": "empty",
+                "counted": "no items"
+              }
+            },
+            {
+              "at": 2,
+              "key": "role",
+              "step": [
+                "role",
+                0
+              ],
+              "value": {
+                "kind": "closed",
+                "counted": "3 fields"
+              }
+            },
+            {
+              "at": 3,
+              "key": "role",
+              "step": [
+                "role",
+                0
+              ],
+              "value": {
+                "kind": "null"
+              }
+            }
+          ],
+          "more": "Show all 768",
+          "ends": [
+            "-0.412",
+            "0.388"
+          ]
+        }
+      }
+    }
+  ]
+} satisfies NestedValues;
+
+export const nestedText = {
+  "text": "Classify the ticket",
+  "line": "The first 10,000 of 12,400 characters."
+} satisfies NestedText;
+
+export const nestedPath = [
+  [
+    "role",
+    0
+  ],
+  3
+] satisfies NestedStep[];
 
 export const cellRows = {
   "line": "rows country = China",
@@ -1053,6 +1142,9 @@ export const variants = {
   dates: ["day first","month first","year first"] satisfies NonNullable<ReadSettings['dates']>[],
   numbers: ["decimal point","decimal comma"] satisfies NonNullable<ReadSettings['numbers']>[],
   theme: ["light","dark"] satisfies NonNullable<SettingsView['theme']>[],
+  nestedWhat: ["object","list","numbers"] satisfies NestedLevel['what'][],
+  nestedShown: [{"kind":"leaf","text":"Classify the ticket","quoted":true,"more":"Show all 1,012 characters"},{"kind":"empty","counted":"no items"},{"kind":"closed","counted":"3 fields"},{"kind":"null"}] satisfies NestedShown[],
+  nestedValue: [{"kind":"text","lines":[{"text":"Couldn't read this value whole: IO Error.","error":true}],"press":{"label":"Read about 22 MB","bytes":22000000}},{"kind":"tree","level":{"what":"object","counted":"768 numbers","opens":true,"from":100,"lines":[{"at":0,"key":"role","step":["role",0],"value":{"kind":"leaf","text":"Classify the ticket","quoted":true,"more":"Show all 1,012 characters"}},{"at":1,"key":"role","step":["role",0],"value":{"kind":"empty","counted":"no items"}},{"at":2,"key":"role","step":["role",0],"value":{"kind":"closed","counted":"3 fields"}},{"at":3,"key":"role","step":["role",0],"value":{"kind":"null"}}],"more":"Show all 768","ends":["-0.412","0.388"]}},{"kind":"plain"}] satisfies NestedValue[],
   origin: ["drop","pick","sample","typed","pasted","click","tycho","link","device","tab"] satisfies Origin[],
   taskKind: ["group","allRows","duplicates","sort","filter","totals","export"] satisfies TaskFacts['kind'][],
   viewKind: ["rows","group"] satisfies ViewFacts['kind'][],

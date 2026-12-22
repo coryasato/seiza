@@ -86,7 +86,11 @@ import init, {
   link_dismiss,
   row,
   row_let_go,
+  row_nested,
+  row_nested_read,
   row_text,
+  nested_level,
+  nested_text,
   group_rows,
   keep_value,
   select,
@@ -108,7 +112,7 @@ import sampleUrl from '../../data/gcat.parquet?url';
 import { bindExports } from './frame/export.ts';
 import { keptListen, keptPairs } from './frame/kept.ts';
 import { appNow, askProfiles, bindFrame, connectApp, focusFirstScreen, isDark, isRemote, onRetryLoad, sendCommand, slotCanvas } from './frame/core.ts';
-import { type CellRows, type Completion, frameSink, type GroupWords, type PeriodWords, type RowValues, type SpreadLine } from './frame/state.ts';
+import { type CellRows, type Completion, frameSink, type GroupWords, type NestedLevel, type NestedText, type NestedValues, type PeriodWords, type RowValues, type SpreadLine } from './frame/state.ts';
 // The page's other weights (the canvas draws Regular alone), the same
 // release of Plex Sans as the UI face; fetched after the first frame.
 import mediumUrl from './fonts/IBMPlexSans-Medium.woff2?url';
@@ -326,6 +330,11 @@ const hydrate = () => {
     // Typed by the crate (`row::RowValues`).
     row: (index) => row(index) as Promise<RowValues | null>,
     row_let_go,
+    // Typed by the crate (`nested::whole`, `nested::tree`).
+    row_nested: (rows, index) => row_nested(rows, index) as Promise<NestedValues | null>,
+    row_nested_read: (rows, index, bytes) => row_nested_read(rows, index, bytes) as Promise<NestedValues | null>,
+    nested_level: (rows, index, column, path, have) => nested_level(rows, index, column, path, have) as Promise<NestedLevel | null>,
+    nested_text: (rows, index, column, path) => nested_text(rows, index, column, path) as Promise<NestedText | null>,
     fit,
     set_shade,
     copy,

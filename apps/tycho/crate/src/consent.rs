@@ -421,6 +421,69 @@ impl Consent {
         }
     }
 
+    /// Whether a read of `groups` again, for `key`'s pages, reads now: only
+    /// where a live grant holds them, however little it fetches (a row's
+    /// nested values read whole, whose page is already drawn: being under
+    /// the line isn't enough). Asks nothing and allows nothing; not
+    /// allowed, what it would fetch, for the caller to say.
+    pub fn read_again(&self, key: &Key, groups: &Groups) -> Result<Read, u64> {
+        let Some(remote) = &self.remote else {
+            return Ok(Read::new());
+        };
+        if self.covers(key, groups) {
+            Ok(Read::new())
+        } else {
+            Err(remote.cost(groups))
+        }
+    }
+
+    /// The press on what [`Consent::read_again`] said, shown `shown` bytes:
+    /// `groups` allowed for `key`'s pages, as a table's "This screen" allows
+    /// its own. The key's held pages it covers let go, each to decide
+    /// again. Whether they are allowed now: not where the figure isn't the
+    /// one shown, which changes nothing.
+    pub fn allow_again(&mut self, key: &Key, groups: &Groups, shown: u64) -> bool {
+        let Some(remote) = &self.remote else {
+            return true;
+        };
+        if self.covers(key, groups) {
+            return true;
+        }
+        if remote.cost(groups) != shown {
+            return false;
+        }
+        let grant = self.grant_mut(key, Grant::no_groups());
+        grant.allow(groups);
+        if let Grant::Groups { pressed, .. } = grant {
+            *pressed = true;
+        }
+        let mut let_go = Vec::new();
+        if let Some(at) = self.asks.iter().position(|ask| ask.key == *key) {
+            let going: Vec<u64> = self.asks[at]
+                .held
+                .iter()
+                .filter(|(_, groups)| self.covers(key, groups))
+                .map(|(page, _)| *page)
+                .collect();
+            for page in &going {
+                self.asks[at].held.remove(page);
+            }
+            if self.asks[at].held.is_empty() {
+                self.asks.remove(at);
+            } else if !going.is_empty() {
+                let_go.push(key.clone());
+            }
+        }
+        self.refigure_renewing(&let_go);
+        true
+    }
+
+    /// Whether `key`'s live grant holds every one of `groups`.
+    fn covers(&self, key: &Key, groups: &Groups) -> bool {
+        matches!(self.grant(key), Some(Grant::Groups { every, groups: allowed, .. })
+            if *every || matches!(groups, Groups::Of(of) if of.is_subset(allowed)))
+    }
+
     /// Whether step `step` reads `bytes` now: granted, or asked.
     pub fn request(&mut self, step: Step, bytes: u64) -> Answer {
         if self.remote.is_none() {

@@ -419,10 +419,85 @@ export interface RowValues {
     /** A nested value the app carries cut: `value` is its first 10,000
      *  characters, its length unknown, and its copy holds those. */
     cut: boolean;
+    /** A nested value read whole beside this one, for its tree: what its
+     *  field draws comes from `App.row_nested`. Not NULL, nor a plain
+     *  value in a `JSON` column. */
+    whole: boolean;
     /** What its cell draws, where that isn't the value: a period key's
      *  period (`2025` for `2025-01-01`). */
     shown?: string;
   }[];
+}
+
+/** The Row tab's nested values, read whole (`crate/src/nested/whole.rs`,
+ *  `NestedValues`): one for each field marked `whole`, in their order. */
+export interface NestedValues {
+  /** As `RowValues`'. */
+  rows: string;
+  row: number;
+  fields: {
+    /** The column's index in the file. */
+    index: number;
+    value: NestedValue;
+  }[];
+}
+
+/** How a field draws its nested value. */
+export type NestedValue =
+  /** As its cell's text: it turned out to be a plain value. */
+  | { kind: 'plain' }
+  /** A tree, its own first level. */
+  | { kind: 'tree'; level: NestedLevel }
+  /** Its cell's text, with these lines under it (a failure's marked), and
+   *  the row's one button under its first such value: "Read about 22 MB",
+   *  its `bytes` given back with the press, or "Try again", with none
+   *  (`App.row_nested_read`). */
+  | { kind: 'text'; lines: { text: string; error: boolean }[]; press?: { label: string; bytes?: number } };
+
+/** A step into a nested value: an entry by its place, or a key's nth entry
+ *  of that name, which holds from one row to the next. */
+export type NestedStep = number | [string, number];
+
+/** Some lines of a level of a nested value (`crate/src/nested/tree.rs`). */
+export interface NestedLevel {
+  what: 'object' | 'list' | 'numbers';
+  /** "3 fields", "768 numbers". */
+  counted: string;
+  /** Drawn open at first, where it is the value's own. */
+  opens: boolean;
+  /** The place of the first line here: the lines the page had. */
+  from: number;
+  lines: {
+    /** Its place in the level: a list's index. */
+    at: number;
+    /** An object's key; null in a list. */
+    key: string | null;
+    /** The step to it, added to its level's path. */
+    step: NestedStep;
+    value: NestedShown;
+  }[];
+  /** The press for the lines after these: "Show all 768". */
+  more: string | null;
+  /** A list of numbers' least and greatest. */
+  ends: [string, string] | null;
+}
+
+/** A line's value in a tree. */
+export type NestedShown =
+  | { kind: 'null' }
+  /** Its first 300 characters, in quotes or not, and the press for the
+   *  rest (`App.nested_text`). */
+  | { kind: 'leaf'; text: string; quoted: boolean; more: string | null }
+  /** "no items". */
+  | { kind: 'empty'; counted: string }
+  /** A level of its own, closed: "3 fields". */
+  | { kind: 'closed'; counted: string };
+
+/** A long text in a tree: its first 10,000 characters, with what is said
+ *  where it goes on. */
+export interface NestedText {
+  text: string;
+  line?: string;
 }
 
 /** One of the view's filters (`crate/src/frame.rs`, `FilterFacts`). */

@@ -21,7 +21,7 @@
 //! selection's anchor is the frame's active cell (none for a range of
 //! columns), a copy goes to the
 //! clipboard through the bridge's writer, and a row's values are read for
-//! the Row tab (`Workbench::row_values`).
+//! the Row tab (`Workbench::show_row`).
 
 #[cfg(target_family = "wasm")]
 mod contexting;
@@ -33,6 +33,8 @@ mod holding;
 mod keeping;
 #[cfg(target_family = "wasm")]
 mod linking;
+#[cfg(target_family = "wasm")]
+mod nesting;
 #[cfg(target_family = "wasm")]
 mod recovering;
 #[cfg(target_family = "wasm")]
@@ -1131,6 +1133,10 @@ pub struct Workbench {
     /// (`workbench/summing.rs`): canceled in DuckDB when dropped.
     #[cfg(target_family = "wasm")]
     summing: Option<summing::Out>,
+    /// The Row tab's row, its nested values read whole
+    /// (`workbench/nesting.rs`).
+    #[cfg(target_family = "wasm")]
+    nesting: nesting::Nesting,
     /// The summary reads an overflow asked again for, by view and its
     /// readout's ask: each read in doubles once allowed. One a view, as
     /// each view's readout asks on its own (another's overflow never
@@ -1232,19 +1238,6 @@ pub struct Workbench {
     /// The panel's visibility is part of the frame's state.
     _panel: Subscription,
     _focus_lost: Subscription,
-}
-
-#[cfg(target_family = "wasm")]
-/// What a row's read answers where the table's rows were replaced before
-/// it did ([`Workbench::row_values`]).
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Moved {
-    /// The Row tab, which follows the number: the row there now, as the
-    /// table draws it.
-    ReadAgain,
-    /// A press on a row (its "Show rows", a copy of it), which meant the row
-    /// pressed: nothing, never another row's values.
-    Nothing,
 }
 
 /// A catalog entry's question out: its log entry, the command it answers,
@@ -1382,6 +1375,8 @@ impl Workbench {
             spread_asks: 0,
             #[cfg(target_family = "wasm")]
             summing: None,
+            #[cfg(target_family = "wasm")]
+            nesting: Default::default(),
             doubles: Vec::new(),
             laid_out: None,
             #[cfg(target_family = "wasm")]
@@ -2165,6 +2160,7 @@ impl Workbench {
     fn close_current(&mut self, cx: &mut Context<Self>) {
         // What's due of its kept views is written before they go.
         self.keep_now(cx);
+        self.let_go_row(cx);
         let engine = cx.global::<seiza_duckdb::Engine>().clone();
         self.held = None;
         // A context copied of this file numbers no other's columns.
@@ -3736,7 +3732,7 @@ impl Workbench {
             return;
         }
         let (values, read) = futures::channel::oneshot::channel();
-        self.row_values(row, usize::MAX, Moved::Nothing, values, cx);
+        self.row_values(row, usize::MAX, values, cx);
         cx.spawn(async move |this, cx| {
             let values = read.await.ok().flatten();
             let line = this
@@ -3787,13 +3783,13 @@ impl Workbench {
     /// `answer`: from the page the table holds, else read alone (Tycho's
     /// rule 3). None with no file open, past the rows, or when the read
     /// fails; and where the table's rows were replaced before the read
-    /// answered, as `moved` says.
+    /// answered: a press on a row meant that one, never another's values
+    /// (the Row tab follows the number: [`Self::show_row`]).
     #[cfg(target_family = "wasm")]
     pub(crate) fn row_values(
         &mut self,
         row: u64,
         most: usize,
-        moved: Moved,
         answer: futures::channel::oneshot::Sender<Option<crate::row::RowValues>>,
         cx: &mut Context<Self>,
     ) {
@@ -3812,8 +3808,8 @@ impl Workbench {
                 rows: name,
                 ..crate::row::read(view, &*page, at, row, most)
             };
-            // A row read held before it is no longer wanted.
-            table.update(cx, |table, cx| table.delegate_mut().let_go_row(cx));
+            // A read held before it is no longer wanted.
+            table.update(cx, |table, cx| table.delegate_mut().let_go_read(cx));
             let _ = answer.send(Some(values));
             return;
         }
@@ -3840,10 +3836,7 @@ impl Workbench {
                 // Rows replaced meanwhile (a sort, a filter, a view's rows
                 // made again) put another row at its number.
                 if shown.read(cx).delegate().replaced() != replaced {
-                    return match moved {
-                        Moved::ReadAgain => this.row_values(row, most, moved, answer, cx),
-                        Moved::Nothing => drop(answer.send(None)),
-                    };
+                    return drop(answer.send(None));
                 }
                 let values = match page {
                     Ok(page) if page.num_rows() == 1 => Some(crate::row::RowValues {
@@ -3856,15 +3849,6 @@ impl Workbench {
             });
         })
         .detach();
-    }
-
-    /// The Row tab's read no longer wanted (its row left, or the tab
-    /// closed): one still held for the press lets go, unread.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn let_go_row(&mut self, cx: &mut Context<Self>) {
-        if let Load::Open { table, .. } = &self.load {
-            table.update(cx, |table, cx| table.delegate_mut().let_go_row(cx));
-        }
     }
 
     /// The open file's own columns (All rows' view's, shown or parked):
@@ -3987,7 +3971,7 @@ impl Workbench {
             .file_columns()
             .and_then(|file| grouping.across_name(file));
         let (values, read) = futures::channel::oneshot::channel();
-        self.row_values(row, usize::MAX, Moved::Nothing, values, cx);
+        self.row_values(row, usize::MAX, values, cx);
         cx.spawn(async move |this, cx| {
             let mut rows = read
                 .await
@@ -6839,6 +6823,7 @@ impl Render for Workbench {
         #[cfg(target_family = "wasm")]
         {
             self.question_outlived();
+            self.sync_nesting(cx);
             self.sync_find(cx);
             self.sync_profile(cx);
             self.publish_profile();

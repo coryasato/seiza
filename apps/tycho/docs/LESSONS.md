@@ -2212,3 +2212,13 @@ Results: no results note (Tycho records no measurements); the evidence is A1 to 
 - **Two readers of one text have to agree on where it starts.** One trimmed Unicode's white space and the other ASCII's, and a no-break space before a bracket would have stopped the page. What decides that a value has a tree is now the reader that draws it.
 
 Results: no results note (Tycho records no measurements); the evidence is B1 to B4's lines in `PLAN.md`.
+
+## M39, part C: the workbench on a nested column, and the Row tab's whole values (2026-12-21)
+
+- **A read that's canceled can't simply be dropped.** Dropping the future stops the row group's count that other pages wait on, and they would wait forever; the Row tab's read stays running and is canceled by name, in the ledger and in DuckDB.
+- **A cleanup that runs too often undid the thing kept.** The page let its row go each time it read it again, which hiding a column does; harmless while a read was one short query, it would have thrown away the trees the same row still shows.
+- **A query held in front of the bridge isn't a query in flight.** A script that held the read, stopped DuckDB, and let it go got the tree back: the call reached the engine started since. The stop was tried only once the query was sent for real.
+- **A script that knew the read by its SQL waited forever on a `JSON` column,** whose value needs no `to_json`. The hang looked like the app's.
+- **A name is free only against every column the query carries.** The read checked its own names against the columns it was handed, which were the nested ones; the page's flat columns ride in the same `SELECT *`, and `EXCLUDE` dropped the file's instead, with no error. The code review ran it.
+
+Results: no results note (Tycho records no measurements); the evidence is C1 and C2's lines in `PLAN.md`.

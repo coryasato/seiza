@@ -19,6 +19,9 @@
 //! - **A press on an id that is gone, or with other bytes than the ask
 //!   shows, or that the ask doesn't draw, changes nothing,** the ledger
 //!   compared whole before and after; a press on a live ask answers it.
+//! - **A read again** (a row's nested values, whole) reads only under a
+//!   live grant of its groups, however few its bytes, and asks nothing;
+//!   its press allows them at the figure it was told, and no other.
 //! - **The asks are the model's:** one a key, each with the id its last
 //!   request answered (a new one, never seen, where its figure changed),
 //!   its figure what the model reckons from the footer.
@@ -111,6 +114,11 @@ enum Do {
     /// A page of a view under a filter (by [`FILTERS`]' place), its name
     /// and its groups.
     Page(ViewId, usize, u64, G),
+    /// A row's groups read again (its nested values, whole): only under a
+    /// live grant, nothing asked.
+    ReadAgain(ViewId, usize, G),
+    /// The press that allows it; `true`: with the bytes it was told.
+    AllowAgain(ViewId, usize, G, bool),
     /// The table cancels a page.
     Withdraw(ViewId, usize, u64),
     /// A step's read is given up.
@@ -147,6 +155,8 @@ impl Do {
             Do::Request(..) => "request",
             Do::Replace(..) => "replace",
             Do::Page(..) => "page",
+            Do::ReadAgain(..) => "read_again",
+            Do::AllowAgain(..) => "allow_again",
             Do::Withdraw(..) => "withdraw",
             Do::GiveUp(..) => "give_up",
             Do::Press(..) => "press",
@@ -401,6 +411,12 @@ impl Model {
             Do::Page(view, filter, page, groups) => {
                 self.sent = Some(event);
                 self.page(view, filter, page, groups);
+            }
+            Do::ReadAgain(view, filter, groups) => {
+                self.read_again(view, filter, groups);
+            }
+            Do::AllowAgain(view, filter, groups, right) => {
+                self.allow_again(view, filter, groups, right);
             }
             Do::Withdraw(view, filter, page) => {
                 let f = FILTERS[filter % FILTERS.len()];
@@ -662,6 +678,87 @@ impl Model {
         }
     }
 
+    /// A row's groups read again: read only where the model allowed them,
+    /// however few bytes, and the ledger left as it was.
+    fn read_again(&mut self, view: ViewId, filter: usize, groups: G) {
+        let f = FILTERS[filter % FILTERS.len()];
+        let (groups, _) = page_groups(filter, groups);
+        let key = Key::Pages {
+            view,
+            filter: f.map(str::to_owned),
+        };
+        let before = self.consent.clone();
+        let answer = self.consent.read_again(&key, &groups);
+        assert!(self.consent == before, "a read again changed the ledger");
+        let named = name(&key);
+        match answer {
+            Ok(_) => assert!(
+                !self.remote || self.covers(&named, &groups),
+                "{named} read {groups:?} again with nothing allowed"
+            ),
+            Err(bytes) => {
+                assert!(
+                    self.remote && !self.covers(&named, &groups),
+                    "{named} refused {groups:?} again, though allowed"
+                );
+                assert_eq!(bytes, self.cost(&groups));
+            }
+        }
+    }
+
+    /// The press on a read again: allowed at its figure, else nothing
+    /// changes; the key's held pages it covers let go.
+    fn allow_again(&mut self, view: ViewId, filter: usize, groups: G, right: bool) {
+        let f = FILTERS[filter % FILTERS.len()];
+        let (groups, _) = page_groups(filter, groups);
+        let key = Key::Pages {
+            view,
+            filter: f.map(str::to_owned),
+        };
+        let named = name(&key);
+        let covered = !self.remote || self.covers(&named, &groups);
+        let cost = self.cost(&groups);
+        let shown = if right { cost } else { cost.wrapping_add(1) };
+        let before = self.consent.clone();
+        let allowed = self.consent.allow_again(&key, &groups, shown);
+        assert_eq!(allowed, covered || right, "{named}'s press on {groups:?}");
+        if covered || !right {
+            assert!(self.consent == before, "a press on another figure allowed");
+            return;
+        }
+        let was = self
+            .asked
+            .get(&named)
+            .map(|asked| (asked.id, self.pages_figure(&named, asked)));
+        let mut grown = self.allowed.remove(&named).unwrap_or(Allowed::Groups {
+            every: false,
+            groups: BTreeSet::new(),
+            pressed: false,
+        });
+        grow(&mut grown, &groups);
+        if let Allowed::Groups { pressed, .. } = &mut grown {
+            *pressed = true;
+        }
+        self.allow(&key, grown);
+        let Some((id, figure)) = was else {
+            return;
+        };
+        let mut asked = self.asked.remove(&named).expect("asks");
+        let held = asked.held.len();
+        asked.held.retain(|_, page| !self.covers(&named, page));
+        if asked.held.is_empty() {
+            return;
+        }
+        if asked.held.len() < held || self.pages_figure(&named, &asked) != figure {
+            let new = self.consent.ask_of(&key).expect("the ask stays").id;
+            asked.id = new;
+            self.asked.insert(named, asked);
+            self.new_id(new, Some(id));
+        } else {
+            self.asked.insert(named, asked);
+        }
+    }
+
     /// A page granted leaves its key's ask, which is new if any stays:
     /// whether it was given a new id.
     fn drop_page(&mut self, named: &str, page: u64) -> bool {
@@ -919,8 +1016,10 @@ impl Rng {
         if matches!(last, Some(Do::Press(..) | Do::Late(..) | Do::Again)) && self.one_in(2) {
             return Do::Again;
         }
-        match self.below(44) {
+        match self.below(50) {
             40..=43 => Do::Again,
+            44..=46 => Do::ReadAgain(self.view(), self.at(3), self.groups()),
+            47..=49 => Do::AllowAgain(self.view(), self.at(3), self.groups(), !self.one_in(5)),
             0 => Do::File(!self.one_in(6)),
             1 | 2 => Do::Footer,
             3..=10 => Do::Request(self.step(), self.at(BYTES.len())),

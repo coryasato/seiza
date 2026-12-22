@@ -4099,6 +4099,7 @@ mod tests {
             value: value.map(str::to_owned),
             length: 0,
             cut: false,
+            whole: false,
             shown: None,
         };
         // In the view's order, not the table's: a moved key is still found.

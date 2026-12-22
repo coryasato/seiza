@@ -488,3 +488,70 @@ fn a_read_is_counted_while_it_lives() {
     drop(door);
     assert_eq!(live_reads(), before);
 }
+
+fn pages(view: ViewId) -> Key {
+    Key::Pages { view, filter: None }
+}
+
+#[test]
+fn a_read_again_needs_a_live_grant_and_asks_nothing() {
+    let mut consent = Consent::new();
+    consent.file(None);
+    assert!(consent.read_again(&pages(0), &Groups::Every).is_ok());
+
+    let mut consent = remote();
+    let group = Groups::of([3]);
+    let before = consent.clone();
+    let cost = consent.read_again(&pages(0), &group).unwrap_err();
+    assert!(cost <= ASK_ABOVE, "under the line, and still not allowed");
+    assert!(consent == before, "asking changed the ledger");
+    // Its page, read under the line, allows its groups, for its own view
+    // and filter alone.
+    assert!(consent.request_page(0, None, page(1, &[3])).granted());
+    assert!(consent.read_again(&pages(0), &group).is_ok());
+    assert!(consent.read_again(&pages(1), &group).is_err());
+    assert!(consent.read_again(&pages(0), &Groups::of([3, 4])).is_err());
+    assert!(consent.read_again(&pages(0), &Groups::Every).is_err());
+    // Gone with its filters; a stop leaves it, as the pages' own.
+    consent.end(Scope::Stop);
+    assert!(consent.read_again(&pages(0), &group).is_ok());
+    consent.end(Scope::Filters(0));
+    assert_eq!(consent.read_again(&pages(0), &group).unwrap_err(), cost);
+}
+
+#[test]
+fn a_press_to_read_again_allows_its_groups_at_the_figure_shown() {
+    let mut consent = remote();
+    let group = Groups::of([3]);
+    let cost = consent.read_again(&pages(0), &group).unwrap_err();
+    let before = consent.clone();
+    assert!(!consent.allow_again(&pages(0), &group, cost + 1));
+    assert!(
+        consent == before,
+        "another figure's press changed the ledger"
+    );
+    assert!(consent.allow_again(&pages(0), &group, cost));
+    assert!(consent.read_again(&pages(0), &group).is_ok());
+    // Pressed twice, it changes nothing.
+    let before = consent.clone();
+    assert!(consent.allow_again(&pages(0), &group, cost));
+    assert!(consent == before);
+}
+
+#[test]
+fn a_press_to_read_again_lets_go_the_held_pages_it_covers() {
+    let mut consent = remote();
+    let first = asked(consent.request_page(0, None, page(1, &[0, 3])));
+    let second = asked(consent.request_page(0, None, page(2, &[6, 9])));
+    assert_ne!(first, second);
+    let groups = Groups::of([0, 3]);
+    let cost = consent.read_again(&pages(0), &groups).unwrap_err();
+    assert!(consent.allow_again(&pages(0), &groups, cost));
+    let ask = &consent.asking()[0];
+    assert_eq!(ask.pages().collect::<Vec<_>>(), [2]);
+    assert_ne!(ask.id, second, "its figure is another: a new ask");
+    let left = Groups::of([6, 9]);
+    let cost = consent.read_again(&pages(0), &left).unwrap_err();
+    assert!(consent.allow_again(&pages(0), &left, cost));
+    assert!(consent.asking().is_empty());
+}

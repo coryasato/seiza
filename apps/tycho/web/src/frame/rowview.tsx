@@ -24,10 +24,10 @@
  */
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { copyRowText, dropRowFocus, getFieldCopy, getRowFocusAsks, letGoRow, rowValues, selectCell, subscribeFieldCopy, subscribeRowFocus, takeRowFocus } from './core.ts';
+import { copyRowText, dropRowFocus, getFieldCopy, getRowFocusAsks, letGoRow, rowNested, rowValues, selectCell, subscribeFieldCopy, subscribeRowFocus, takeRowFocus } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { closeFieldMenuOff, openFieldMenu, useFieldMenu } from './menus.tsx';
-import type { FrameState, RowValues } from './state.ts';
+import type { FrameState, NestedValues, RowValues } from './state.ts';
 
 type Field = RowValues['fields'][number];
 
@@ -76,7 +76,7 @@ function keepInSight(list: HTMLElement, field: HTMLElement): void {
 }
 
 /** A value: NULL as NULL; long text cut at eight lines with Show all. */
-function Value({ field }: { field: Field }) {
+function Value({ field, nested }: { field: Field; nested: NestedValues | null }) {
   const text = useRef<HTMLDivElement>(null);
   const [cut, setCut] = useState(false);
   const [open, setOpen] = useState(false);
@@ -112,7 +112,7 @@ function Value({ field }: { field: Field }) {
       )}
       {field.cut && (
         <div className="text-[11px] leading-4 text-foreground-subtle select-none">
-          The first {count(field.length)} characters of a longer value. Copy this value copies these {count(field.length)}.
+          {cutLine(field, nested)}
         </div>
       )}
       {open && partial && (
@@ -124,10 +124,22 @@ function Value({ field }: { field: Field }) {
   );
 }
 
-function FieldRow({ field, rows, row, active, menu }: { field: Field; rows: string; row: number; active: boolean; menu: boolean }) {
+/** What is said under a value the page cut: what its copy writes. One read
+ *  whole (`nested`, once it is) is copied whole where it has a tree, and
+ *  where it has none its line is the app's. */
+function cutLine(field: Field, nested: NestedValues | null): string {
+  const first = `The first ${count(field.length)} characters of a longer value.`;
+  const value = field.whole ? nested?.fields.find((other) => other.index === field.index)?.value : undefined;
+  if (value?.kind === 'text' && value.lines[0]) return value.lines[0].text;
+  if (field.whole && value?.kind !== 'plain') return first;
+  return `${first} Copy this value copies these ${count(field.length)}.`;
+}
+
+function FieldRow({ field, nested, rows, row, active, menu }: { field: Field; nested: NestedValues | null; rows: string; row: number; active: boolean; menu: boolean }) {
   // The value when the tab holds it whole: a copy writes it at once where
-  // a browser has no ClipboardItem (`core.ts`'s `copyRowText`).
-  const known = field.value !== null && field.length === [...field.value].length ? field.value : null;
+  // a browser has no ClipboardItem (`core.ts`'s `copyRowText`). One read
+  // whole is copied as JSON, which only the app has.
+  const known = !field.whole && field.value !== null && field.length === [...field.value].length ? field.value : null;
   return (
     <div
       data-field={field.index}
@@ -160,7 +172,7 @@ function FieldRow({ field, rows, row, active, menu }: { field: Field; rows: stri
         </div>
       </div>
       {/* Keyed by its row: an opened value closes on another row. */}
-      <Value key={row} field={field} />
+      <Value key={row} field={field} nested={nested} />
     </div>
   );
 }
@@ -204,12 +216,25 @@ export function RowView({ state }: { state: FrameState }) {
     });
     return () => {
       live = false;
-      // Its read, if a remote file's held for the press, isn't wanted
-      // now (the row left, or the tab closed): the ask in the table's
-      // place no longer counts it.
-      letGoRow();
     };
   }, [active?.row, viewKey, state.rows, opening]);
+  // Its reads aren't wanted once the row is left or the tab closed: what
+  // was read of it goes, and one a remote file's row holds for the press
+  // leaves the ask in the table's place. Not where the same row is read
+  // again (a column hidden), which keeps its nested values. (React runs
+  // this before the next row's ask above.)
+  useEffect(() => letGoRow, [active?.row, state.rows, opening]);
+  // What a cut value's line says of its copy, once the value is read whole.
+  const [whole, setNested] = useState<NestedValues | null>(null);
+  const nested = values && whole?.rows === values.rows && whole.row === values.row ? whole : null;
+  useEffect(() => {
+    if (!values?.fields.some((field) => field.cut && field.whole)) return;
+    let live = true;
+    void rowNested(values.rows, values.row).then((next) => live && setNested(next));
+    return () => {
+      live = false;
+    };
+  }, [values]);
   // The field Enter asked for, once its row is drawn: now if it is, or
   // when its values come.
   useLayoutEffect(() => {
@@ -293,7 +318,7 @@ export function RowView({ state }: { state: FrameState }) {
           )
         )}
         {!failed && shown?.fields.map((field) => (
-          <FieldRow key={field.index} field={field} rows={shown.rows} row={shown.row} active={field.index === active.column} menu={menu?.index === field.index && menu.row === shown.row} />
+          <FieldRow key={field.index} field={field} nested={nested} rows={shown.rows} row={shown.row} active={field.index === active.column} menu={menu?.index === field.index && menu.row === shown.row} />
         ))}
       </div>
     </>

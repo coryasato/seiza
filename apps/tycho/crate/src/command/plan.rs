@@ -3653,6 +3653,7 @@ mod tests {
                         value: value.map(str::to_owned),
                         length: value.map_or(0, |value| value.chars().count()),
                         cut: false,
+                        whole: false,
                         shown: None,
                     }
                 })

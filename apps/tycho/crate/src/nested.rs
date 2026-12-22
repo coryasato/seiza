@@ -15,12 +15,13 @@
 //! ([`Shape::no_order`]).
 //!
 //! What the Row tab draws of a value is read apart from the page, whole:
-//! [`tree`], over the type read by [`types`].
+//! [`tree`], over the type read by [`types`], a row's at a time ([`whole`]).
 
 #[cfg(test)]
 mod check;
 pub mod tree;
 pub mod types;
+pub mod whole;
 
 use seiza_duckdb::sql::{ColumnInfo, quote_identifier};
 

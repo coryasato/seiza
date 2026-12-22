@@ -21,6 +21,8 @@ use std::rc::Rc;
 use serde_json::Value;
 
 use super::*;
+use crate::nested::tree::{self, Level, Shown, Step, What};
+use crate::nested::whole::{LongText, NestedField, NestedValue, NestedValues};
 
 /// Every variant of a unit enum, `$type` with `$variant`s: the match
 /// fails to compile when one is added and not listed here.
@@ -31,6 +33,67 @@ macro_rules! every {
         };
         vec![$($variant),+]
     }};
+}
+
+/// A line's value in a nested value's tree, each kind.
+fn nested_shown() -> Vec<Shown> {
+    let _listed = |shown: Shown| match shown {
+        Shown::Null | Shown::Leaf { .. } | Shown::Empty { .. } | Shown::Closed { .. } => (),
+    };
+    vec![
+        Shown::Leaf {
+            text: "Classify the ticket".into(),
+            quoted: true,
+            more: Some("Show all 1,012 characters".into()),
+        },
+        Shown::Empty {
+            counted: "no items",
+        },
+        Shown::Closed {
+            counted: "3 fields".into(),
+        },
+        Shown::Null,
+    ]
+}
+
+/// A nested value as its field draws it, each kind.
+fn nested_values() -> Vec<NestedValue> {
+    let _listed = |value: NestedValue| match value {
+        NestedValue::Plain | NestedValue::Tree { .. } | NestedValue::Text { .. } => (),
+    };
+    vec![
+        NestedValue::Text {
+            lines: vec![Line {
+                text: "Couldn't read this value whole: IO Error.".into(),
+                error: true,
+            }],
+            press: Some(crate::nested::whole::Press {
+                label: "Read about 22 MB".into(),
+                bytes: Some(22_000_000),
+            }),
+        },
+        NestedValue::Tree {
+            level: Level {
+                what: What::Object,
+                counted: "768 numbers".into(),
+                opens: true,
+                from: 100,
+                lines: nested_shown()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, value)| tree::Line {
+                        at,
+                        key: Some("role".into()),
+                        step: Step::Key("role".into(), 0),
+                        value,
+                    })
+                    .collect(),
+                more: Some("Show all 768".into()),
+                ends: Some(("-0.412".into(), "0.388".into())),
+            },
+        },
+        NestedValue::Plain,
+    ]
 }
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../web/src/frame/fixture.ts");
@@ -696,9 +759,35 @@ fn others() -> Vec<(&'static str, &'static str, Value)> {
                     value: Some("2025-01-01".into()),
                     length: 10,
                     cut: false,
+                    whole: true,
                     shown: Some("2025".into()),
                 }],
             }),
+        ),
+        (
+            "nestedValues",
+            "NestedValues",
+            json(&NestedValues {
+                rows: "4294967297.3".into(),
+                row: 5,
+                fields: vec![NestedField {
+                    index: 2,
+                    value: nested_values().remove(1),
+                }],
+            }),
+        ),
+        (
+            "nestedText",
+            "NestedText",
+            json(&LongText {
+                text: "Classify the ticket".into(),
+                line: Some("The first 10,000 of 12,400 characters.".into()),
+            }),
+        ),
+        (
+            "nestedPath",
+            "NestedStep[]",
+            json(&vec![Step::Key("role".into(), 0), Step::At(3)]),
         ),
         (
             "cellRows",
@@ -836,6 +925,13 @@ fn variants() -> Vec<(&'static str, &'static str, Value)> {
             )),
         ),
         (
+            "nestedWhat",
+            "NestedLevel['what'][]",
+            json(&every!(What: What::Object, What::List, What::Numbers)),
+        ),
+        ("nestedShown", "NestedShown[]", json(&nested_shown())),
+        ("nestedValue", "NestedValue[]", json(&nested_values())),
+        (
             "origin",
             "Origin[]",
             json(&every!(Origin:
@@ -943,7 +1039,7 @@ fn written() -> String {
          import type { App } from './core.ts';\n\
          import type { PageCounts } from '../trust.ts';\n\
          import type { Room } from './export.ts';\n\
-         import type { CellRows, Completion, Footing, FrameState, GroupWords, Origin, PeriodWords, ReadSettings, RowValues, SettingsView, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';\n\n",
+         import type { CellRows, Completion, Footing, FrameState, GroupWords, NestedLevel, NestedShown, NestedStep, NestedText, NestedValue, NestedValues, Origin, PeriodWords, ReadSettings, RowValues, SettingsView, SpreadLine, TablePress, TaskFacts, ViewFacts } from './state.ts';\n\n",
     );
     let pretty = |value: &Value| serde_json::to_string_pretty(value).expect("writes");
     text.push_str(&format!(

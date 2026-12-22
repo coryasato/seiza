@@ -1872,8 +1872,8 @@ mod web {
         })
     }
 
-    /// The Row tab's last read no longer wanted (its row left, or the tab
-    /// closed): one held for the press lets go, unread.
+    /// The Row tab's row no longer wanted (another selected, or the tab
+    /// closed): its reads are canceled, one held for the press unread.
     #[wasm_bindgen]
     pub fn row_let_go() {
         send(on_workbench(|workbench, _, cx| workbench.let_go_row(cx)));
@@ -1882,20 +1882,15 @@ mod web {
     /// Row `row`'s values (0-based), for the Row tab: a promise of
     /// `crate::row::RowValues`, or null with no file open, no such row, or
     /// its read failed. From the page the table holds when it's loaded, else
-    /// read alone.
+    /// read alone. Its nested values' read is begun with it, the one before
+    /// canceled (`Workbench::show_row`): [`row_nested`] answers them.
     #[wasm_bindgen]
     pub fn row(row: f64) -> js_sys::Promise {
         let (answer, answered) = futures::channel::oneshot::channel();
         // A row's number is whole and not negative; anything else is no row.
         if row.is_finite() && row >= 0.0 && row.fract() == 0.0 {
             send(on_workbench(move |workbench, _, cx| {
-                workbench.row_values(
-                    row as u64,
-                    crate::row::MOST_CHARS,
-                    crate::workbench::Moved::ReadAgain,
-                    answer,
-                    cx,
-                )
+                workbench.show_row(row as u64, answer, cx)
             }));
         } else {
             let _ = answer.send(None);
@@ -1934,8 +1929,88 @@ mod web {
         })
     }
 
-    /// What the Row tab's copy buttons write (`crate::row::copy_text`):
-    /// column `column`'s whole value (its index), or with none the whole
+    /// The Row tab's nested values of row `row` of the rows named `rows`
+    /// (`RowValues::rows`), read whole: a promise of
+    /// `crate::nested::whole::NestedValues`, once their read is in, or null
+    /// where the tab's row is another by then.
+    #[wasm_bindgen]
+    pub fn row_nested(rows: String, row: f64) -> js_sys::Promise {
+        let (answer, answered) = futures::channel::oneshot::channel();
+        send(on_workbench(move |workbench, _, _| {
+            workbench.nested_values(&rows, row as u64, answer)
+        }));
+        json_of(answered)
+    }
+
+    /// The press under a nested value that has no tree
+    /// (`crate::nested::whole::Press`), its `bytes` given back with it, or
+    /// none for "Try again": a promise as [`row_nested`]'s, of the values
+    /// then.
+    #[wasm_bindgen]
+    pub fn row_nested_read(rows: String, row: f64, bytes: Option<f64>) -> js_sys::Promise {
+        let (answer, answered) = futures::channel::oneshot::channel();
+        send(on_workbench(move |workbench, _, cx| {
+            let bytes = bytes.map(|bytes| bytes as u64);
+            workbench.read_nested(&rows, row as u64, bytes, answer, cx)
+        }));
+        json_of(answered)
+    }
+
+    /// A level of the Row tab's tree of column `column` (its index), at
+    /// `path` (its steps as JSON, `crate::nested::tree::Step`): its first
+    /// lines, or the next after the `have` the page has. A promise of
+    /// `crate::nested::tree::Level`, or null with no such level.
+    #[wasm_bindgen]
+    pub fn nested_level(
+        rows: String,
+        row: f64,
+        column: u32,
+        path: String,
+        have: u32,
+    ) -> js_sys::Promise {
+        let (answer, answered) = futures::channel::oneshot::channel();
+        match serde_json::from_str::<Vec<crate::nested::tree::Step>>(&path) {
+            Ok(path) => send(on_workbench(move |workbench, _, _| {
+                let (row, column, have) = (row as u64, column as usize, have as usize);
+                let _ = answer.send(workbench.nested_level(&rows, row, column, &path, have));
+            })),
+            Err(_) => refuse("nested_level", "path", &path),
+        }
+        json_of(answered)
+    }
+
+    /// A long text in the Row tab's tree of column `column` (its index), at
+    /// `path` as [`nested_level`]'s: a promise of
+    /// `crate::nested::whole::LongText`, or null with no such text.
+    #[wasm_bindgen]
+    pub fn nested_text(rows: String, row: f64, column: u32, path: String) -> js_sys::Promise {
+        let (answer, answered) = futures::channel::oneshot::channel();
+        match serde_json::from_str::<Vec<crate::nested::tree::Step>>(&path) {
+            Ok(path) => send(on_workbench(move |workbench, _, _| {
+                let (row, column) = (row as u64, column as usize);
+                let _ = answer.send(workbench.nested_text(&rows, row, column, &path));
+            })),
+            Err(_) => refuse("nested_text", "path", &path),
+        }
+        json_of(answered)
+    }
+
+    /// A promise of what `answered` brings, as the page reads it; null for
+    /// nothing, or where the workbench let it go.
+    fn json_of<T: serde::Serialize + 'static>(
+        answered: futures::channel::oneshot::Receiver<Option<T>>,
+    ) -> js_sys::Promise {
+        wasm_bindgen_futures::future_to_promise(async move {
+            Ok(match answered.await {
+                Ok(Some(value)) => json(&value),
+                _ => JsValue::NULL,
+            })
+        })
+    }
+
+    /// What the Row tab's copy buttons write (`Workbench::copy_row`):
+    /// column `column`'s whole value (its index), a nested one as JSON where
+    /// the tab has its tree, waited for while it reads, or with none the whole
     /// row as a header line and a line of values, of row `row` of the rows
     /// named `rows` (the Row tab's values', `RowValues::rows`). A promise
     /// of the text, or null with no file open, no such row or column, rows
@@ -1947,25 +2022,14 @@ mod web {
         let (answer, answered) = futures::channel::oneshot::channel();
         if row.is_finite() && row >= 0.0 && row.fract() == 0.0 {
             send(on_workbench(move |workbench, _, cx| {
-                if !workbench.rows_are(&rows, cx) {
-                    let _ = answer.send(None);
-                    return;
-                }
-                workbench.row_values(
-                    row as u64,
-                    usize::MAX,
-                    crate::workbench::Moved::Nothing,
-                    answer,
-                    cx,
-                )
+                let column = column.map(|column| column as usize);
+                workbench.copy_row(&rows, row as u64, column, answer, cx)
             }));
         } else {
             let _ = answer.send(None);
         }
         wasm_bindgen_futures::future_to_promise(async move {
-            let text = answered.await.ok().flatten().and_then(|values| {
-                crate::row::copy_text(&values, column.map(|column| column as usize))
-            });
+            let text: Option<String> = answered.await.ok().flatten();
             Ok(text.map_or(JsValue::NULL, |text| JsValue::from_str(&text)))
         })
     }

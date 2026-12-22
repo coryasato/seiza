@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use seiza_duckdb::arrow::{QueryResult, Value as Cell};
-use seiza_duckdb::sql::{ColumnInfo, quote_identifier};
+use seiza_duckdb::sql::{ColumnInfo, name_starts, quote_identifier};
 use serde::{Deserialize, Serialize};
 
 use super::types::{self, Type};
@@ -61,6 +61,30 @@ fn json_sql(column: &ColumnInfo) -> Option<String> {
     Some(format!("CAST(to_json(CAST({name} AS {text})) AS VARCHAR)"))
 }
 
+/// Whether `column`'s values can be read as trees: it is nested, and its
+/// type is one [`types::read`] reads.
+pub fn reads(column: &ColumnInfo) -> bool {
+    json_sql(column).is_some()
+}
+
+/// Each of `values` as `j0`, `j1`, …, their names starting with `name`.
+fn values_sql(values: &[String], name: &str) -> String {
+    let named = |(at, value): (usize, &String)| format!("{value} AS {name}j{at}");
+    let named: Vec<String> = values.iter().enumerate().map(named).collect();
+    named.join(", ")
+}
+
+/// Each of `count` values of [`values_sql`] as its length in characters
+/// and, up to [`MOST`], itself.
+fn held_sql(count: usize, name: &str) -> String {
+    let held = |at: usize| {
+        format!(
+            "CAST(length({name}j{at}) AS BIGINT) AS {name}n{at}, CASE WHEN length({name}j{at}) <= {MOST} THEN {name}j{at} END AS {name}v{at}"
+        )
+    };
+    (0..count).map(held).collect::<Vec<_>>().join(", ")
+}
+
 /// The query that reads every nested value of `row`, a relation of one row
 /// holding `columns` by their names: for each column that has a tree, in
 /// order, its length in characters and, up to [`MOST`], the value. None when
@@ -70,21 +94,37 @@ pub fn row_sql(columns: &[ColumnInfo], row: &str) -> Option<String> {
     if values.is_empty() {
         return None;
     }
-    let inner = values
-        .iter()
-        .enumerate()
-        .map(|(at, value)| format!("{value} AS j{at}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let outer = (0..values.len())
-        .map(|at| {
-            format!(
-                "CAST(length(j{at}) AS BIGINT) AS n{at}, CASE WHEN length(j{at}) <= {MOST} THEN j{at} END AS v{at}"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(format!("SELECT {outer} FROM (SELECT {inner} FROM ({row}))"))
+    let (held, inner) = (held_sql(values.len(), ""), values_sql(&values, ""));
+    Some(format!("SELECT {held} FROM (SELECT {inner} FROM ({row}))"))
+}
+
+/// The query that reads `row` as a page does, its columns through `texts`
+/// (`crate::view_rows::ViewRows::set_texts`), and in the same read every
+/// nested value of it, as [`row_sql`] does, in columns after the page's
+/// own: a row whose page was never read is read once. [`read`] takes its
+/// answer. With no column that has a tree, the page's read alone. `every`
+/// is every column `row` holds, nested or not: its own columns are named as
+/// none of them is, or the file's would be left out in their place.
+pub fn beside_sql(
+    columns: &[ColumnInfo],
+    every: &[ColumnInfo],
+    texts: Option<&str>,
+    row: &str,
+) -> String {
+    let texts = texts.map_or(String::new(), |texts| format!(" {texts}"));
+    let values: Vec<String> = columns.iter().filter_map(json_sql).collect();
+    if values.is_empty() {
+        return format!("SELECT *{texts} FROM ({row})");
+    }
+    // Names no column of the file starts with, as DuckDB matches them.
+    let mut name = "__tycho_".to_owned();
+    while every.iter().any(|column| name_starts(&column.name, &name)) {
+        name.push('_');
+    }
+    let held = held_sql(values.len(), &name);
+    let own: Vec<String> = (0..values.len()).map(|at| format!("{name}j{at}")).collect();
+    let (own, inner) = (own.join(", "), values_sql(&values, &name));
+    format!("SELECT * EXCLUDE ({own}), {held} FROM (SELECT *{texts}, {inner} FROM ({row}))")
 }
 
 /// One nested value of a row, as [`row_sql`] read it.
@@ -99,8 +139,9 @@ pub enum Held {
     Tree(Tree),
 }
 
-/// [`row_sql`]'s answer for the same `columns`: each value by its column's
-/// index. None for an answer that isn't one row of them.
+/// [`row_sql`]'s answer for the same `columns`, or [`beside_sql`]'s: each
+/// value by its column's index. None for an answer that isn't one row of
+/// them.
 pub fn read(columns: &[ColumnInfo], result: &QueryResult) -> Option<HashMap<usize, Held>> {
     let read: Vec<usize> = (0..columns.len())
         .filter(|&index| json_sql(&columns[index]).is_some())
@@ -108,15 +149,18 @@ pub fn read(columns: &[ColumnInfo], result: &QueryResult) -> Option<HashMap<usiz
     if result.num_rows() != 1 {
         return None;
     }
+    // After the page's own columns, where it read them too.
+    let first = result.fields.len().checked_sub(read.len() * 2)?;
     read.into_iter()
         .enumerate()
         .map(|(at, index)| {
-            let length = match result.value(0, at * 2)? {
+            let at = first + at * 2;
+            let length = match result.value(0, at)? {
                 Cell::Int(length) => u64::try_from(length).ok()?,
                 Cell::Null => return Some((index, Held::Null)),
                 _ => return None,
             };
-            let json = match result.value(0, at * 2 + 1)? {
+            let json = match result.value(0, at + 1)? {
                 Cell::Str(json) => json.to_string(),
                 Cell::Null => return Some((index, Held::Past(length))),
                 _ => return None,
@@ -248,6 +292,15 @@ pub struct Tree {
 }
 
 impl Tree {
+    /// A `JSON` column's value.
+    #[cfg(test)]
+    pub(crate) fn json(json: &str) -> Self {
+        Self {
+            json: json.into(),
+            kind: None,
+        }
+    }
+
     /// The level at `path` (none, the value's own): its first lines, or,
     /// where the page has `have` of them, the next. None where no level is
     /// there (a path kept from another row).
@@ -871,6 +924,39 @@ mod tests {
         for data_type in crate::nested::TYPES {
             assert!(json_sql(&ColumnInfo::new("v", *data_type)).is_some());
         }
+    }
+
+    #[test]
+    fn a_row_never_read_is_read_as_a_page_with_its_values_beside_it() {
+        let columns = [
+            ColumnInfo::new("id", "BIGINT"),
+            ColumnInfo::new("tags", "VARCHAR[]"),
+        ];
+        assert_eq!(
+            beside_sql(
+                &columns,
+                &columns,
+                Some("REPLACE (left(\"tags\") AS \"tags\")"),
+                "SELECT * FROM t"
+            ),
+            "SELECT * EXCLUDE (__tycho_j0), CAST(length(__tycho_j0) AS BIGINT) AS __tycho_n0, \
+             CASE WHEN length(__tycho_j0) <= 4000000 THEN __tycho_j0 END AS __tycho_v0 FROM \
+             (SELECT * REPLACE (left(\"tags\") AS \"tags\"), \
+             CAST(to_json(CAST(\"tags\" AS VARCHAR[])) AS VARCHAR) AS __tycho_j0 FROM (SELECT * FROM t))"
+        );
+        // A row with none is read as its page alone.
+        assert_eq!(
+            beside_sql(&columns[..1], &columns, None, "SELECT * FROM t"),
+            "SELECT * FROM (SELECT * FROM t)"
+        );
+        // A file's own column may start as these do, in any case, one with
+        // no tree too.
+        let every = [
+            ColumnInfo::new("__TYCHO_j0", "VARCHAR"),
+            ColumnInfo::new("tags", "VARCHAR[]"),
+        ];
+        let sql = beside_sql(&every[1..], &every, None, "SELECT * FROM t");
+        assert!(sql.contains("EXCLUDE (__tycho__j0)"), "{sql}");
     }
 
     #[test]

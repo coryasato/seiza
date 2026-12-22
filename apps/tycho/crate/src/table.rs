@@ -471,8 +471,14 @@ pub struct Rows<R: Runner = EngineRunner> {
     asking: Rc<RefCell<ask::Asking<Asker>>>,
     /// Told after a page is held or lets go: the frame's ask changed.
     on_asking: Option<AskingChanged>,
-    /// The row view's reads made ([`Rows::read`]): each one's name.
+    /// The one-row reads asked of the ledger ([`Rows::read`],
+    /// [`Rows::read_beside`]): the last one's name.
     reading: u64,
+    /// [`Rows::read`]'s last, which the next lets go while it's held.
+    row_read: Option<Asker>,
+    /// The Row tab's read out ([`Rows::read_beside`], [`Rows::read_whole`]):
+    /// its request, and its name where the ledger is asked.
+    tab_read: Option<(ViewRequest, Option<Asker>)>,
     /// How many times the table's rows were replaced ([`land`], [`lose`],
     /// [`replace`]): a row's number read before one and answered after it
     /// names another row.
@@ -588,6 +594,8 @@ impl<R: Runner> Rows<R> {
             asking: Rc::new(RefCell::new(asking)),
             on_asking: None,
             reading: 0,
+            row_read: None,
+            tab_read: None,
             replaced: 0,
         }
     }
@@ -836,13 +844,12 @@ impl<R: Runner> Rows<R> {
         let Some(reads) = reads else {
             return read;
         };
-        // A request of its own, never one the table's pages use; the row
-        // view reads one row at a time, so the last one, if still held,
-        // lets go and is never read.
-        self.let_go_row(cx);
-        self.reading += 1;
-        let request = Asker::Row(self.reading);
-        self.asking.borrow_mut().enter(request);
+        // A request of its own, never one the table's pages use; one row is
+        // read at a time, so the last one, if still held, lets go and is
+        // never read.
+        self.let_go_read(cx);
+        let request = self.next_asker();
+        self.row_read = Some(request);
         let told = self.told(cx);
         let admit = admit(
             self.asking.clone(),
@@ -860,19 +867,134 @@ impl<R: Runner> Rows<R> {
         })
     }
 
-    /// The row view's last read ([`Rows::read`]), if still held for the
-    /// press, lets go and is never read: its row is no longer wanted (the
-    /// next row is one the table holds, or the Row tab closed). The ask
-    /// in the table's place no longer counts it.
-    pub fn let_go_row(&mut self, cx: &mut App) {
-        if self.reading == 0 {
-            return;
-        }
-        let last = Asker::Row(self.reading);
-        if self.asking.borrow_mut().cancel(last)
+    /// The next one-row read's name, a cancel of it heard from now.
+    fn next_asker(&mut self) -> Asker {
+        self.reading += 1;
+        let request = Asker::Row(self.reading);
+        self.asking.borrow_mut().enter(request);
+        request
+    }
+
+    /// Read `request`, if still held for the press, lets go and is never
+    /// read: the ask in the table's place no longer counts it.
+    fn let_go(&mut self, request: Asker, cx: &mut App) {
+        if self.asking.borrow_mut().cancel(request)
             && let Some(listener) = self.on_asking.clone()
         {
             cx.defer(move |cx| listener(cx));
+        }
+    }
+
+    /// Row `row` for the Row tab, which the table doesn't hold: read as a
+    /// page reads it, and in the same query `nested`'s values whole after
+    /// the page's columns (`crate::nested::tree::beside_sql`, whose answer
+    /// `tree::read` takes; `every` the table's columns, whose names its own
+    /// keep clear of), so a remote file's row is asked and fetched
+    /// once. Asked of the ledger as a page is: held with the table's own
+    /// pages past the line. The tab's last read, held or sent, is canceled.
+    pub fn read_beside(
+        &mut self,
+        row: u64,
+        nested: Vec<ColumnInfo>,
+        every: Vec<ColumnInfo>,
+        cx: &mut App,
+    ) -> PageLoad<QueryResult> {
+        self.cancel_tab_read(cx);
+        let reads = self.reads_file();
+        let texts = self.query.texts().map(str::to_owned);
+        let (request, read) = self.query.read_through(row..row + 1, move |row| {
+            crate::nested::tree::beside_sql(&nested, &every, texts.as_deref(), row)
+        });
+        let Some(reads) = reads else {
+            self.tab_read = Some((request, None));
+            return read;
+        };
+        let asker = self.next_asker();
+        self.tab_read = Some((request, Some(asker)));
+        let told = self.told(cx);
+        let admit = admit(
+            self.asking.clone(),
+            self.query.runner().clone(),
+            asker,
+            reads,
+            row..row + 1,
+            told,
+        );
+        Box::pin(async move {
+            // One canceled reads anyway: the view answers it canceled
+            // before it's sent.
+            let _granted = admit.await;
+            read.await
+        })
+    }
+
+    /// `nested`'s values whole, of row `row`, which the table holds: one
+    /// query (`crate::nested::tree::row_sql`), its answer `tree::read`'s.
+    /// Read of a remote file only where a live grant holds the row's group,
+    /// however little it fetches, with nothing asked: else the bytes it
+    /// would fetch, for the Row tab to say. The tab's last read, held or
+    /// sent, is canceled. None with no column that has a tree.
+    pub fn read_whole(
+        &mut self,
+        row: u64,
+        nested: Vec<ColumnInfo>,
+        cx: &mut App,
+    ) -> Option<Result<PageLoad<QueryResult>, u64>> {
+        self.cancel_tab_read(cx);
+        if !nested.iter().any(crate::nested::tree::reads) {
+            return None;
+        }
+        let granted = match self.range_groups(row..row + 1) {
+            Some(groups) => match self.asking.borrow().read_again(&groups) {
+                Ok(granted) => Some(granted),
+                Err(bytes) => return Some(Err(bytes)),
+            },
+            None => None,
+        };
+        let (request, read) = self.query.read_through(row..row + 1, move |row| {
+            crate::nested::tree::row_sql(&nested, row).unwrap_or_default()
+        });
+        self.tab_read = Some((request, None));
+        Some(Ok(Box::pin(async move {
+            let answer = read.await;
+            drop(granted);
+            answer
+        })))
+    }
+
+    /// The press on what [`Rows::read_whole`] said of row `row`, shown
+    /// `shown` bytes: whether its row group is allowed now.
+    pub fn allow_whole(&self, row: u64, shown: u64) -> bool {
+        self.range_groups(row..row + 1)
+            .is_none_or(|groups| self.asking.borrow().allow_again(&groups, shown))
+    }
+
+    /// The Row tab's read out isn't wanted: held for the press, it lets go
+    /// unread; sent, its query is canceled in DuckDB.
+    pub fn cancel_tab_read(&mut self, cx: &mut App) {
+        let Some((request, asker)) = self.tab_read.take() else {
+            return;
+        };
+        if let Some(asker) = asker {
+            self.let_go(asker, cx);
+        }
+        self.query.cancel(request, cx);
+    }
+
+    /// The Row tab's row is no longer wanted (the tab closed, or no row is
+    /// selected): its read ([`Rows::cancel_tab_read`]) goes, and a menu's or
+    /// a copy's of one row ([`Rows::read`]) still held for the press lets
+    /// go, never read.
+    pub fn let_go_row(&mut self, cx: &mut App) {
+        self.cancel_tab_read(cx);
+        self.let_go_read(cx);
+    }
+
+    /// [`Rows::read`]'s last, if still held for the press, lets go and is
+    /// never read.
+    pub fn let_go_read(&mut self, cx: &mut App) {
+        if let Some(last) = self.row_read.take() {
+            self.let_go(last, cx);
         }
     }
 
@@ -1836,6 +1958,8 @@ mod tests {
         /// The index's kept rows by row group, as `table::ask::kept_sql`
         /// asks them.
         kept: Rc<RefCell<Vec<(i64, i64)>>>,
+        /// A row's nested values are held too, until released or canceled.
+        hold_nested: Rc<Cell<bool>>,
     }
 
     impl Fake {
@@ -1870,7 +1994,9 @@ mod tests {
         fn query(&self, sql: &str) -> (usize, QueryLoad) {
             let id = self.sent.borrow().len();
             self.sent.borrow_mut().push(sql.to_owned());
-            if sql.starts_with("CREATE TABLE") && sql.contains(" AS SELECT * FROM") {
+            if sql.starts_with("CREATE TABLE") && sql.contains(" AS SELECT * FROM")
+                || self.hold_nested.get() && sql.contains("to_json(")
+            {
                 let (sender, receiver) = oneshot::channel();
                 self.held.borrow_mut().push((id, sql.to_owned(), sender));
                 let fake = self.clone();
@@ -2358,6 +2484,195 @@ mod tests {
             .map(|ask| ask.pages().count())
             .sum::<usize>();
         assert_eq!(held, 1);
+    }
+
+    /// The columns of a row's nested values, as the Row tab reads them.
+    fn tags() -> Vec<seiza_duckdb::sql::ColumnInfo> {
+        vec![seiza_duckdb::sql::ColumnInfo::new("tags", "VARCHAR[]")]
+    }
+
+    type Said = Rc<RefCell<Option<Result<(), super::PageError>>>>;
+
+    /// `load` run, and what it answered so far.
+    fn run(load: super::PageLoad<QueryResult>, cx: &mut TestAppContext) -> Said {
+        let said = Said::default();
+        let saying = said.clone();
+        cx.foreground_executor()
+            .spawn(async move {
+                let read = load.await;
+                *saying.borrow_mut() = Some(read.map(|_| ()));
+            })
+            .detach();
+        cx.run_until_parked();
+        said
+    }
+
+    /// The Row tab's read of a row's nested values: one at a time, the next
+    /// row's canceling it in DuckDB, and never a menu's read of one row.
+    #[gpui_kit::test]
+    fn the_row_tabs_nested_read_is_canceled_by_the_next(cx: &mut TestAppContext) {
+        let bench = bench(cx, 9);
+        bench.fake.hold_nested.set(true);
+        let whole = |row: u64, cx: &mut TestAppContext| {
+            bench.table.update(cx, |table, cx| {
+                table
+                    .delegate_mut()
+                    .read_whole(row, tags(), cx)
+                    .expect("a tree")
+                    .expect("a file from the device asks nothing")
+            })
+        };
+        let load = whole(3, cx);
+        let first = run(load, cx);
+        assert!(first.borrow().is_none());
+        let sql = bench.fake.building();
+        assert!(sql[0].contains("rowid >= 3 AND rowid < 4"), "{sql:?}");
+        assert!(!sql[0].contains("REPLACE"), "the values as they are");
+        let load = whole(4, cx);
+        let second = run(load, cx);
+        assert_eq!(*bench.fake.cancelled.borrow(), [sql[0].clone()]);
+        assert_eq!(*first.borrow(), Some(Err(super::PageError::Cancelled)));
+        assert!(second.borrow().is_none());
+        // A menu's read of a row leaves it be; the next row the table
+        // doesn't hold cancels it, its own values in the one query.
+        let load = bench
+            .table
+            .update(cx, |table, cx| table.delegate_mut().read(9..10, cx));
+        let menu = run(load, cx);
+        assert!(menu.borrow().is_some() && second.borrow().is_none());
+        let load = bench.table.update(cx, |table, cx| {
+            table.delegate_mut().read_beside(50, tags(), tags(), cx)
+        });
+        let beside = run(load, cx);
+        assert_eq!(*second.borrow(), Some(Err(super::PageError::Cancelled)));
+        assert!(beside.borrow().is_none());
+        assert!(bench.fake.building()[0].contains("EXCLUDE (__tycho_j0)"));
+        // The row left: nothing of it is held.
+        bench
+            .table
+            .update(cx, |table, cx| table.delegate_mut().let_go_row(cx));
+        cx.run_until_parked();
+        assert_eq!(*beside.borrow(), Some(Err(super::PageError::Cancelled)));
+        assert!(bench.fake.building().is_empty());
+        // With no column that has a tree, nothing is read.
+        let none = bench.table.update(cx, |table, cx| {
+            table.delegate_mut().read_whole(3, Vec::new(), cx).is_none()
+        });
+        assert!(none);
+    }
+
+    /// A remote file's row is read whole only under a live grant of its row
+    /// group, however little it fetches; its press allows that group at the
+    /// figure it was shown. A row the table never read waits on the table's
+    /// own ask, its nested values in the same query.
+    #[gpui_kit::test]
+    fn a_remote_rows_nested_values_need_its_groups_grant(cx: &mut TestAppContext) {
+        use super::Parquet;
+        use crate::fetch::{ChunkRow, Layout};
+
+        // 30 row groups of 10 MB, but the twentieth, of 50.
+        let mut at = 4;
+        let chunks: Vec<ChunkRow> = (0..30u64)
+            .map(|group| {
+                let bytes = if group == 20 { 50_000_000 } else { 10_000_000 };
+                at += bytes;
+                ChunkRow {
+                    group,
+                    rows: 1_000,
+                    path: "name".into(),
+                    at: at - bytes,
+                    bytes,
+                }
+            })
+            .collect();
+        let layout = Rc::new(Layout::from_chunks(&chunks, &["name"], at + 100));
+        let file = Parquet::new(
+            "tycho/file-1.parquet",
+            30_000,
+            Some(at + 100),
+            true,
+            Some(layout),
+        );
+        let bench = bench_over(cx, Source::Parquet(file));
+        cx.run_until_parked();
+        let whole = |row: u64, cx: &mut TestAppContext| {
+            bench.table.update(cx, |table, cx| {
+                table.delegate_mut().read_whole(row, tags(), cx).unwrap()
+            })
+        };
+        let nested = |bench: &Bench| {
+            let sent = bench.fake.sent.borrow();
+            sent.iter().filter(|sql| sql.contains("to_json(")).count()
+        };
+        // The first page read, so its group is allowed: nothing asked.
+        let Ok(load) = whole(10, cx) else {
+            panic!("its group is allowed");
+        };
+        assert!(run(load, cx).borrow().is_some());
+        assert_eq!(nested(&bench), 1);
+        // Another group's row, under the line: not read, and no ask drawn.
+        let Err(bytes) = whole(5_500, cx) else {
+            panic!("its group isn't allowed");
+        };
+        assert!(bytes <= crate::remote::ASK_ABOVE, "{bytes}");
+        assert_eq!(nested(&bench), 1);
+        assert!(bench.ledger.borrow().asking().is_empty());
+        let allow = |bytes: u64, cx: &mut TestAppContext| {
+            bench
+                .table
+                .read_with(cx, |table, _| table.delegate().allow_whole(5_500, bytes))
+        };
+        assert!(!allow(bytes + 1, cx));
+        assert!(whole(5_500, cx).is_err());
+        assert!(allow(bytes, cx));
+        let Ok(load) = whole(5_500, cx) else {
+            panic!("its press allowed it");
+        };
+        assert!(run(load, cx).borrow().is_some());
+        assert_eq!(nested(&bench), 2);
+        // A row in the large group, its page never read: held for the
+        // table's ask, then read once, the page's text and its values.
+        let load = bench.table.update(cx, |table, cx| {
+            table.delegate_mut().read_beside(20_500, tags(), tags(), cx)
+        });
+        let beside = run(load, cx);
+        assert!(beside.borrow().is_none(), "held for the press");
+        assert_eq!(nested(&bench), 2);
+        let asked = bench
+            .table
+            .read_with(cx, |table, _| table.delegate().asked())
+            .expect("asked");
+        let press = crate::consent::Press::Screen;
+        let answered = bench
+            .ledger
+            .borrow_mut()
+            .answer(asked.id, asked.screen, press);
+        assert!(answered.is_some());
+        bench
+            .table
+            .read_with(cx, |table, _| table.delegate().resync());
+        cx.run_until_parked();
+        assert_eq!(*beside.borrow(), Some(Ok(())));
+        assert_eq!(nested(&bench), 3);
+        // Allowed now, its nested values are read again unasked; a row left
+        // while it's held for the press is never read.
+        assert!(whole(20_600, cx).is_ok());
+        bench
+            .ledger
+            .borrow_mut()
+            .end(crate::consent::Scope::Filters(0));
+        let load = bench.table.update(cx, |table, cx| {
+            table.delegate_mut().read_beside(20_700, tags(), tags(), cx)
+        });
+        let left = run(load, cx);
+        assert!(left.borrow().is_none());
+        bench
+            .table
+            .update(cx, |table, cx| table.delegate_mut().let_go_row(cx));
+        cx.run_until_parked();
+        assert_eq!(*left.borrow(), Some(Err(super::PageError::Cancelled)));
+        assert_eq!(nested(&bench), 3);
+        assert!(bench.ledger.borrow().asking().is_empty());
     }
 
     /// A remote file's filtered page that would fetch past the line waits

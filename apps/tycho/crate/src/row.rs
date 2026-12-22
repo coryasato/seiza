@@ -60,6 +60,10 @@ pub struct Field {
     /// tells a value the page cut…"). Its copy holds those; it keeps and
     /// leaves out nothing, and a group keyed by it shows no rows.
     pub cut: bool,
+    /// A nested value read whole beside this one, for its tree
+    /// ([`crate::nested::whole`]): what is drawn of it is asked for apart.
+    /// Set in the Row tab's values alone.
+    pub whole: bool,
     /// What its cell draws, where that isn't the value: a period key's
     /// period (`2025` for `2025-01-01`). The copy, the popover, and find
     /// keep the value.
@@ -137,6 +141,7 @@ pub fn read(
                     value,
                     length,
                     cut,
+                    whole: false,
                 }
             })
             .collect(),
@@ -292,7 +297,7 @@ mod tests {
         let json = serde_json::to_string(&row.fields[0]).unwrap();
         assert_eq!(
             json,
-            r#"{"index":2,"name":"mass","type":"number","dataType":"DOUBLE","hidden":false,"value":"83.6","length":4,"cut":false}"#
+            r#"{"index":2,"name":"mass","type":"number","dataType":"DOUBLE","hidden":false,"value":"83.6","length":4,"cut":false,"whole":false}"#
         );
     }
 

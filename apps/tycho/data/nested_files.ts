@@ -20,6 +20,11 @@
 // `-text` (each nested value as JSON text, whole) and `-cut` (that text's
 // first 200 characters).
 //
+// And `nested-long`, as JSON Lines and as Parquet: five rows past each limit
+// of the Row tab's tree (`crate/src/nested/tree.rs`): a value past 4,000,000
+// characters, which has none, levels of 100, 101, 1,000, and 2,500 items, and
+// texts past 300 and 10,000 characters inside a list of objects.
+//
 // And `nested-<case>.parquet` for each hand-written `fixtures-src/jsonl/nested-*.jsonl`:
 // the file as native DuckDB's `read_json` types it, written as Parquet, so
 // a nested value's text is tried on both sources of the same values.
@@ -132,6 +137,17 @@ await write(
   `${embeddingSource}, none repeated`,
   4096,
 );
+
+// Past each limit of the Row tab's tree, a row a case; the last holds an
+// empty list and a NULL.
+const LONG = `SELECT i AS id,
+  CASE i WHEN 0 THEN list_transform(range(100000), k -> 'step ' || k || ', a line of a trace that goes on and on') WHEN 4 THEN [] ELSE ['step 0'] END AS trace,
+  CASE WHEN i < 4 THEN list_transform(range([2500, 1000, 101, 100][1 + i]), k -> 'event ' || k) END AS events,
+  [{'role': 'user', 'content': repeat('Why was I charged twice? ', 1 + i::INTEGER * 20)}, {'role': 'assistant', 'content': repeat('One of them is a pending hold. ', 400)}] AS messages
+  FROM range(5) r(i)`;
+const longSource = "generated: a nested value past each of the Row tab's limits: 4,000,000 characters; 100, 101, 1,000, and 2,500 items; texts past 300 and 10,000 characters";
+await write('drop/nested-long.jsonl', LONG, longSource);
+await write('drop/nested-long.parquet', LONG, longSource);
 
 // Each hand-written nested case as Parquet, as native DuckDB types it, and
 // what a nested column is in the file: a row of `parquet_metadata` for each
