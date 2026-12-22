@@ -642,5 +642,19 @@
     "bytes": 98,
     "sha256": "2130f42bd77d7439b54d8b39da6593739ad51c3d1afe1e9f5b757e4c29d37d06",
     "source": "written by hand: sniff.jsonl's later chunk: text that isn't a time in a key the first chunk read as ISO times, and two more ISO times, with a Z and an offset"
+  },
+  "drop/nested-typed.parquet": {
+    "rows": 3,
+    "bytes": 3963,
+    "sha256": "84bde78aa69a2c418da222828532e511774f0220848e34af0176bba7be1b61ca",
+    "source": "generated: nested values whose types JSON has no form for, a column a case, then each empty, then NULL",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "drop/embeddings-random.parquet": {
+    "rows": 20000,
+    "bytes": 56631847,
+    "sha256": "6a6bfae9694a3529c139fa44b13ebf71531de29b92d7caa4b2bb65acb4b4884d",
+    "source": "generated: 20,000 rows of an id, a label, and a list of 768 floats, none repeated",
+    "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 4096"
   }
 }

@@ -84,7 +84,6 @@ apps/tycho/
   README.md         # for visitors: the rebuild's note, canvas tradeoffs, file size limits, how to run it
   CLAUDE.md         # this file: context and rules
   PLAN.md           # what's next: status, the active milestone, the roadmap, open questions
-  queue/            # temporary: roadmap items' specs written ahead, one file each, pasted into PLAN.md when opened (queue/README.md)
   justfile          # loaded from the root as the `tycho` module
 ```
 
@@ -96,7 +95,7 @@ One line each; each recipe's line is in its folder's `CLAUDE.md` (in brackets), 
 just tycho data | data-deps | drop-files | nested-files | jsonl-files | group-check | summary-check | read-check | jsonl-check | export-check | figure-check   # the sample, data/'s native DuckDB, the test files, the nested test files, the large JSON Lines test files, a grouping's counts, the selection's summary, how a CSV is read, how a JSON Lines file is read, an export, and a remote read's figures, on native DuckDB (data)
 just tycho extensions                                   # the DuckDB extensions the engine pins, then Tycho's own (JSON), into web/public/duckdb-ext/ (web)
 just tycho worker-check | deploy | pause | resume       # the Worker's checks, the deploy, production's pause switch (worker)
-just tycho smoke [url] | lockdown [url] | engine [url] | recovery [url] | heap [url] | view [url] | command [url] | context [url] | policy [flags] | trust [flags] | table [url] | filter [url] | profile [url] | views [url] | kept [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | groupings [url] | pivots [url] | totals [url] | summary [url] | read-options [url] | jsonl [url] | jsonl-read [url] | nested-text [url] | jsonl-limits [url] | export-routes [url] | remote-hosts [url] | remote-cost [url] | view-sizes [url] | storage [url] | remote [url] | export [url] | read [url] | selection [url] | sorts [url] | builds [url] | interplay [url] | home-paths | deps-control | waits-control | models [count] [first]   # checks (perf; each feature's check in its rule, .claude/rules/tycho/)
+just tycho smoke [url] | lockdown [url] | engine [url] | recovery [url] | heap [url] | view [url] | command [url] | context [url] | policy [flags] | trust [flags] | table [url] | filter [url] | profile [url] | views [url] | kept [url] | group [url] | memory [url] | parked [url] | sizes [url] | peaks [url] | groupings [url] | pivots [url] | totals [url] | summary [url] | read-options [url] | jsonl [url] | jsonl-read [url] | nested-text [url] | nested-tree [url] | jsonl-limits [url] | export-routes [url] | remote-hosts [url] | remote-cost [url] | view-sizes [url] | storage [url] | remote [url] | export [url] | read [url] | selection [url] | sorts [url] | builds [url] | interplay [url] | home-paths | deps-control | waits-control | models [count] [first]   # checks (perf; each feature's check in its rule, .claude/rules/tycho/)
 ```
 
 ```

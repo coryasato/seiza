@@ -83,8 +83,9 @@ drop-files *args: data-deps
 # native DuckDB into data/drop/ (gitignored, about 0.6 GB): nested-wide (50,000
 # rows of 101 columns, ten nested) and embeddings (20,000 rows of an id, a
 # label, and 768 floats), each as JSON Lines and Parquet, each Parquet file
-# again with its nested values as JSON text, whole and cut, and each hand-written
-# nested case as Parquet; and MANIFEST.json's entries for them and for the
+# again with its nested values as JSON text, whole and cut, embeddings-random
+# (floats that don't compress), nested-typed (types JSON has no form for), and
+# each hand-written nested case as Parquet; and MANIFEST.json's entries for them and for the
 # hand-written JSON Lines cases (fixtures-src/jsonl/). Pass name parts to
 # build only some.
 nested-files *args: data-deps
@@ -548,6 +549,18 @@ jsonl-read url="http://localhost:4173/" *args:
 # perf/nested-text.ts. Against the preview by default.
 nested-text url="http://localhost:4173/" *args:
     node {{app_dir}}/perf/nested-text.ts {{url}} {{args}}
+
+# By hand, on the release build, through ?bench's bridge, in three browsers:
+# a nested value read whole for the Row tab's tree, and what a nested column's
+# own answer in a feature would cost (values JSON has no form for, three ways;
+# one row's values from each source, and Next row held down; a value and a
+# tree's lines by size; a grouping, lengths, keys, and a sort's copy; and, in
+# Chromium, what a value read on a remote file fetches). Needs `just tycho
+# nested-files`. --only typed,value,caps,features,remote; --files
+# wide,embeddings,random; --browsers; --port n; --out file: the header of
+# perf/nested-tree.ts. Against the preview by default.
+nested-tree url="http://localhost:4173/" *args:
+    node {{app_dir}}/perf/nested-tree.ts {{url}} {{args}}
 
 # By hand, on the release build, through ?bench's bridge, in three browsers:
 # a JSON Lines file's limits (a stand-in for the crate's load, written in the

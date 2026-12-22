@@ -2189,3 +2189,13 @@ Results: no results note (Tycho records no measurements); the evidence is E1 and
 - **A WebKit press before its hover landed** failed `kept` once in a full run of every check and never alone: the harness rule's race, in a step no session had changed. A row's menu opened by hover is pressed two frames after the hover.
 
 Results: no results note (Tycho records no measurements); the evidence is F1 and F2's lines in `docs/milestones.md`.
+
+## M39, part A: the whole value's read priced, and a nested column's answers proposed (2026-12-21)
+
+- **JSON can carry a typed value whole if it carries only text.** `to_json` respells floats, drops a decimal's zeros, and writes `NaN` bare; the same value cast first to its own type with every leaf `VARCHAR` keeps DuckDB's own digits, and the column's type says what each leaf was. The spec's two dearer ways (a query a level, the engine's reader learning nested types) were never needed.
+- **The tree's cost is the page's lines, not the read.** A million doubles come back in under 0.2 s; 100,000 lines take WebKit 3.7 s to lay out, and 1,000 lines of long text 1.4.
+- **A sort's copy holds every column, so an embedding is no dearer to sort by than to have.** The spec's case against the sort by its copy's memory was wrong; what stands is that the same lists sort two ways by the kind of file.
+- **Floats made by a formula compress as no model's do:** `embeddings.parquet` is 9.7 MB where the same shape with floats that don't repeat is 57. A remote read's cost was read on the second.
+- **A new case in an enum is guarded only where a `match` lists the cases.** The first count of what a fifth `Kind` would slip past was four places; the cross-check found some thirty (`== Kind::Text`, `matches!`, wildcard arms), several of which would have ended "as today, over the text" in silence.
+
+Results: no results note (Tycho records no measurements); the evidence is A1 and A2's lines in `PLAN.md`.

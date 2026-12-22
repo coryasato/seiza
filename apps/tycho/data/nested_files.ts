@@ -12,6 +12,9 @@
 //   text, booleans, dates): an evaluation log's shape.
 // - `embeddings`: 20,000 rows of an id, a label, and a list of 768 floats
 //   (FLOAT[] in the Parquet file, seven decimals in the JSON Lines).
+// - `embeddings-random`, as Parquet alone: the same shape with floats that
+//   don't repeat, so they compress as a model's do (hardly), in row groups
+//   of 4,096: what one value costs to read, and to fetch, of a real file.
 // And each Parquet file twice more with its nested columns already text,
 // so the app as it stands opens what a page of text would hand its table:
 // `-text` (each nested value as JSON text, whole) and `-cut` (that text's
@@ -20,6 +23,12 @@
 // And `nested-<case>.parquet` for each hand-written `fixtures-src/jsonl/nested-*.jsonl`:
 // the file as native DuckDB's `read_json` types it, written as Parquet, so
 // a nested value's text is tried on both sources of the same values.
+//
+// And `nested-typed.parquet`: a few rows of nested values whose types JSON
+// can't write as they are (`perf/nested-tree.ts`, `typed`): floats, decimals
+// with zeros at their end, NaN and the infinities, integers past 64 bits,
+// maps keyed by numbers and by objects, bytes, times, UUIDs, names that need
+// quotes, text that looks like another type, and NULL at every level.
 //
 // Each file's rows, bytes, and SHA-256 go into MANIFEST.json, under `drop/`.
 //
@@ -94,15 +103,15 @@ const db = await (await DuckDBInstance.create(':memory:')).connect();
 const version = String((await (await db.run('SELECT version()')).getRows())[0]![0]);
 mkdirSync(join(dataDir, 'drop'), { recursive: true });
 
-async function write(name: string, select: string, source: string): Promise<void> {
+async function write(name: string, select: string, source: string, rowGroup = 30_720): Promise<void> {
   if (!wanted(name)) return;
   const path = join(dataDir, name);
   const parquet = name.endsWith('.parquet');
   const started = Date.now();
-  await db.run(`COPY (${select}) TO '${sql(path)}' ${parquet ? '(FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 30720)' : '(FORMAT json)'}`);
+  await db.run(`COPY (${select}) TO '${sql(path)}' ${parquet ? `(FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE ${rowGroup})` : '(FORMAT json)'}`);
   const rows = Number((await (await db.run(`SELECT count(*) FROM ${parquet ? 'read_parquet' : 'read_json'}('${sql(path)}'${parquet ? '' : ", format = 'newline_delimited', sample_size = 1000"})`)).getRows())[0]![0]);
   const bytes = statSync(path).size;
-  manifest[name] = { rows, bytes, sha256: await sha256(path), source, writer: `DuckDB ${version}, ${parquet ? 'ZSTD, ROW_GROUP_SIZE 30720' : 'JSON Lines'}` };
+  manifest[name] = { rows, bytes, sha256: await sha256(path), source, writer: `DuckDB ${version}, ${parquet ? `ZSTD, ROW_GROUP_SIZE ${rowGroup}` : 'JSON Lines'}` };
   console.log(`${name}: ${rows.toLocaleString('en-US')} rows, ${(bytes / 2 ** 20).toFixed(1)} MiB, ${((Date.now() - started) / 1000).toFixed(1)} s`);
 }
 
@@ -117,6 +126,13 @@ await write('drop/embeddings.parquet', EMBEDDINGS, embeddingSource);
 await write('drop/embeddings-text.parquet', asText(EMBEDDINGS, ['embedding']), `${embeddingSource}, the list as its JSON text`);
 await write('drop/embeddings-cut.parquet', asText(EMBEDDINGS, ['embedding'], CUT), `${embeddingSource}, the list as its JSON text's first ${CUT} characters`);
 
+await write(
+  'drop/embeddings-random.parquet',
+  `SELECT i AS id, ${word("'label'")} AS label, list_transform(range(768), k -> ((hash(i, k) % 2000003) / 1000001.0 - 1)::FLOAT) AS embedding FROM range(${EMBEDDING_ROWS}) r(i)`,
+  `${embeddingSource}, none repeated`,
+  4096,
+);
+
 // Each hand-written nested case as Parquet, as native DuckDB types it, and
 // what a nested column is in the file: a row of `parquet_metadata` for each
 // leaf of each column, which is what a remote read's figures count.
@@ -124,6 +140,29 @@ for (const file of readdirSync(casesDir).filter((file) => /^nested-.*\.jsonl$/.t
   const name = `drop/${file.replace('.jsonl', '.parquet')}`;
   await write(name, `SELECT * FROM read_json('${sql(join(casesDir, file))}', format = 'newline_delimited')`, `fixtures-src/jsonl/${file}, as read_json types it`);
 }
+/** The first row holds each case, the second the same column empty, the
+ *  third NULL (no UNION: a Parquet file has none). */
+const TYPED: [string, string, string][] = [
+  ['floats', '[0.8116034, 1.5, 1e-7, NULL]', 'FLOAT[]'],
+  ['odd', "['nan'::DOUBLE, 'inf'::DOUBLE, '-inf'::DOUBLE, -0.0::DOUBLE, 0.1::DOUBLE + 0.2::DOUBLE, 1e300::DOUBLE]", 'DOUBLE[]'],
+  ['prices', '[1.10, 2.00, 1234567.89]', 'DECIMAL(9,2)[]'],
+  ['big', '[12345678901234567890123, 9007199254740993]', 'DECIMAL(38,0)[]'],
+  ['ids', '[9007199254740993, 9223372036854775807]', 'BIGINT[]'],
+  ['by_number', "MAP {2: ['a', NULL], 10: [], 1: NULL}", 'MAP(INTEGER, VARCHAR[])'],
+  ['by_object', "MAP {{'k': 1}: 2}", 'MAP(STRUCT(k INTEGER), INTEGER)'],
+  ['bytes', "['\\xAA\\x00Az'::BLOB]", 'BLOB[]'],
+  ['times', "{'d': DATE '2026-01-05', 't': TIME '08:30:00.5', 'at': TIMESTAMP '2026-01-05 08:30:00.123456', 'zoned': TIMESTAMPTZ '2026-01-05 08:30:00+02'}", 'STRUCT(d DATE, t TIME, "at" TIMESTAMP, zoned TIMESTAMP WITH TIME ZONE)'],
+  ['uuids', "['6d8f0c0e-7f1b-4c1e-9f0a-2f6b1f7f0a11'::UUID]", 'UUID[]'],
+  ['names', `{'a b': 1, 'B"q': 'x, y', 'select': true, 'É,(': [1], '2': 0}`, 'STRUCT("a b" INTEGER, "B""q" VARCHAR, "select" BOOLEAN, "É,(" INTEGER[], "2" INTEGER)'],
+  ['looks', "['null', '12', 'true', '', '[1]', 'a' || chr(10) || 'b', '\"q\"', chr(8238) || 'x']", 'VARCHAR[]'],
+  ['holes', "{'a': NULL, 'b': {'c': NULL}, 'l': [NULL, NULL]}", 'STRUCT(a INTEGER, b STRUCT(c VARCHAR), l DOUBLE[])'],
+];
+const blank = (type: string) => (type.endsWith(']') ? '[]' : type.startsWith('MAP(') ? 'MAP {}' : 'NULL');
+await write(
+  'drop/nested-typed.parquet',
+  [0, 1, 2].map((row) => `SELECT ${row} AS id, ${TYPED.map(([name, value, type]) => `(${row === 0 ? value : row === 1 ? blank(type) : 'NULL'})::${type} AS ${name}`).join(', ')}`).join(' UNION ALL '),
+  'generated: nested values whose types JSON has no form for, a column a case, then each empty, then NULL',
+);
 for (const name of ['drop/nested-wide.parquet', 'drop/embeddings.parquet']) {
   if (!wanted(name)) continue;
   const leaves = await (await db.run(`SELECT path_in_schema, count(*) AS chunks, sum(total_compressed_size) AS bytes FROM parquet_metadata('${sql(join(dataDir, name))}') GROUP BY ALL ORDER BY min(column_id)`)).getRows();

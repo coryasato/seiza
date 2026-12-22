@@ -406,7 +406,7 @@ Each feature's SQL read, and run on native DuckDB over a list, a struct, a map, 
 
 **What reads the value, so differs from the text:**
 
-- **A sort** orders lists, structs, and maps by value (a shorter list first, a number by its size), never as text, and its words say "A to Z".
+- **A sort** orders lists, structs, and maps by value (item by item, a list before a longer one it begins: `[2]`, `[2, 1]`, `[9]`, `[10]`), never as text, and its words say "A to Z".
 - **A grouping's key, `duplicates`, the catalog's `distinct` and `top`, a summary's `distinct`** group by value; "Show rows" then filters by the key's text. They part where equal values print differently (`[0.0]` and `[-0.0]` are one group and two texts).
 - **A pivot's count of its row keys is wrong on a nested key:** `count(DISTINCT hash(…))` answered 4 for 6 groups (`[]`, `[NULL]`, and NULL hash alike). A defect today, on any nested Parquet column.
 - **An export to Parquet** keeps the type; to CSV, the whole text in one field.
