@@ -134,6 +134,15 @@ read-check: data-deps
 jsonl-check: data-deps
     cd {{root}} && node {{app_dir}}/data/jsonl-check.ts
 
+# A nested column's profile (a list's lengths, an object's keys, a JSON
+# column by what most of its values are) and one row's nested values read
+# whole, on native DuckDB: the crate's SQL and its read
+# (`crate/src/nested/check.rs`, run by data/nested-check.ts in two passes)
+# over tables made in the script, against words, trees, and copies written
+# by hand.
+nested-check: data-deps
+    cd {{root}} && node {{app_dir}}/data/nested-check.ts
+
 # An export on native DuckDB: each view the crate writes (its `COPY` and its
 # SQL text, `crate/src/export/check.rs`, run by data/export-check.ts) over
 # the sample and the test files, each file read back against the view's rows,

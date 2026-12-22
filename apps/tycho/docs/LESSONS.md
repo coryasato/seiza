@@ -2201,3 +2201,14 @@ Results: no results note (Tycho records no measurements); the evidence is F1 and
 - **"Never fetches by itself" had no meaning the ledger could keep.** It grants any page under 32 MB at once, and knows what was allowed, never what the browser still holds. The cross-check set the board's 22 MB against the line; the question went back to the owner as "on an allowed row", which the ledger can answer.
 
 Results: no results note (Tycho records no measurements); the evidence is A1 to A3's lines in `PLAN.md`.
+
+## M39, part B: each feature's answer in the crate, and the tree's data (2026-12-21)
+
+- **DuckDB's JSON is wider than JSON.** It keeps a bare `NaN`, `nan`, `Infinity`, and `inf` in a `JSON` column, and `serde_json` refuses the whole value for one. The bench had read every odd number through a typed value, whose leaves are text, and never a `JSON` column that held one.
+- **"The file's own text" is the text DuckDB kept:** `read_json` respells a nested `1.10` as `1.1`. The checks through the page passed because `JSON.stringify` writes numbers the same way.
+- **What a column is can be the answer to the query that reads it.** A `JSON` column's kind isn't in its type, and asking first would have read a remote column twice; one query that carries each value's length and keys costs one read and answers for whichever it was.
+- **A decision's "half the rows" was two rules** where most rows are NULL. The case written by hand (150 keys in each of 40 of 100 rows) asked which; the words alone hadn't.
+- **A column's type can say what its table doesn't hold.** A grouped key keeps the file's type while its table holds text, so SQL chosen by the type counted a list's characters as its items, and failed on a struct. Every case of the check had read a file; the code review asked about the grouping.
+- **Two readers of one text have to agree on where it starts.** One trimmed Unicode's white space and the other ASCII's, and a no-break space before a bracket would have stopped the page. What decides that a value has a tree is now the reader that draws it.
+
+Results: no results note (Tycho records no measurements); the evidence is B1 to B4's lines in `PLAN.md`.

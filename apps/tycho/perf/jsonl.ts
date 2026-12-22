@@ -53,12 +53,14 @@
 //    `data/drop/nested-*.parquet`): a nested cell's text, its popover, and
 //    its Row tab field against the file's value (an object four deep, a
 //    list of objects, 768 numbers, an empty list beside a NULL), and a
-//    filter, find, the profile's top values, a grouping's key, and a copy
-//    each reading what the cell shows, a sort refused; a list of decimals a text
+//    filter, find, a grouping's key, and a copy each reading what the cell
+//    shows, a list's profile its lengths and an object's its keys, a sort
+//    refused; a list of decimals a text
 //    column; a pivot keyed by a nested column counting its row keys; a
 //    value past 10,000 characters cut in its cell and its popover, no Keep
 //    or Leave out in its menu, its copy said, and a group's "Show rows" on
-//    it answered in words; the same Parquet file's cell DuckDB's text.
+//    it answered in words; the same Parquet file's cell DuckDB's text, and
+//    a grouping's key of it profiled as text.
 // 7. `views` (the log): a view made, switched, and parked once the file is
 //    in; another file opened mid-load leaving only its own tables; DuckDB
 //    stopped mid-load (the file closes) and after the load with a sorted,
@@ -924,17 +926,18 @@ const readout = (page: Page) =>
     for (const figure of at.querySelectorAll<HTMLElement>('[data-figure]')) figures[figure.dataset.figure!] = figure.getAttribute('title') ?? figure.lastElementChild?.textContent ?? '';
     return { figures, ring: !!at.querySelector('svg.animate-spin'), text: (at as HTMLElement).innerText };
   });
-/** The profile drawn in the column list: its top values and its line. */
+/** The profile drawn in the column list: its top values, its line, and the
+ *  line under the values (a list's lengths, with no values over it). */
 const profileOf = (page: Page, name: string) =>
   page.evaluate((name) => {
     const at = document.querySelector(`#columns [data-profile="${name}"]`);
     if (!at) return null;
-    return { stage: at.getAttribute('data-stage') ?? '', top: [...at.querySelectorAll('[data-top]')].map((span) => span.textContent ?? ''), line: at.querySelector('[data-line]')?.textContent ?? '' };
+    return { stage: at.getAttribute('data-stage') ?? '', top: [...at.querySelectorAll('[data-top]')].map((span) => span.textContent ?? ''), line: at.querySelector('[data-line]')?.textContent ?? '', topLine: at.querySelector('[data-top-line]')?.textContent ?? '' };
   }, name);
 async function profile(page: Page, name: string) {
   await panel(page, 'columns', true);
   await page.click(`#columns button[data-column]:is([aria-label="${name}"], [aria-label^="${name}, "])`);
-  return until(page, (p) => profileOf(p, name), (d) => d?.stage === 'exact' && d.top.length > 0 && !/reading/.test(d.line), TIMEOUT);
+  return until(page, (p) => profileOf(p, name), (d) => d?.stage === 'exact' && d.topLine !== '' && !/reading/.test(d.line), TIMEOUT);
 }
 const totals = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#totals [data-total]')].map((cell) => cell.dataset.total ?? ''));
 async function showView(page: Page, name: string): Promise<void> {
@@ -1157,7 +1160,9 @@ async function nested(page: Page, check: Check): Promise<void> {
   const sortedBy = (await view(page))?.sort ?? null;
   check('a sort on a nested column is refused, and the view stays unsorted', refusedSort.includes('"tags" is kept as JSON: there\'s no order to sort it by.') && sortedBy === null, `${refusedSort} | ${JSON.stringify(sortedBy)}`);
   const shown = await profile(page, 'tags');
-  check("the profile's top values are the cells' text", !!shown && shown.top.includes('["x","y"]') && shown.top.includes('[]'), JSON.stringify(shown?.top));
+  check("a list's profile is its lengths, with no values", !!shown && shown.top.length === 0 && shown.topLine === '0 to 2 items, half have none', JSON.stringify(shown));
+  const keys = await profile(page, 'deep');
+  check("an object's profile is its keys, each with its share of the rows", !!keys && keys.top.join() === 'customer' && keys.topLine === 'its one key, by the rows that hold it', JSON.stringify(keys));
   await opensView(page, 'group tags');
   const groupKeys: (string | null)[] = [];
   for (let row = 0; row < 3; row++) groupKeys.push((await cellsAt(page, row, ['tags']))['tags'] ?? null);
@@ -1181,6 +1186,10 @@ async function nested(page: Page, check: Check): Promise<void> {
   await open(page, parquet);
   const objects = (await cellsAt(page, 0, ['objects']))['objects'] ?? '';
   check("a nested Parquet cell is DuckDB's text, beside a JSON Lines cell's JSON", /^\[\{'role': user, 'content': hi, /.test(objects), objects.slice(0, 80));
+  // A grouping holds its key as text, whatever the file's type for it.
+  await opensView(page, 'group strings');
+  const key = await profile(page, 'strings');
+  check("a grouped view's nested Parquet key is profiled as its text", !!key && [...key.top].sort().join('|') === '[]|[a, b]|[c]' && key.topLine === 'all 3 values', JSON.stringify(key));
   await nothingHeld(page, check, 'after the Parquet file');
 }
 

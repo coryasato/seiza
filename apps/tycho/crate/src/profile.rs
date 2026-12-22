@@ -10,7 +10,8 @@
 //!   shape ([`sample_sql`]). A source of [`SMALL_ROWS`] or fewer skips it.
 //! - **Stage 3, every row in view:** a number's or a timestamp's figures,
 //!   then its bins over the finite range they found ([`exact_sql`],
-//!   [`bins_sql`]); a text column's in one query.
+//!   [`bins_sql`]); a text column's in one query, and a nested one's
+//!   lengths or keys in one of its own (`nested`).
 //!
 //! The view's filters reach every query as a `CASE` projection the query
 //! keeps the rows of, never a `WHERE`: DuckDB-Wasm pushes a text comparison
@@ -21,6 +22,8 @@
 //! out of a number's figures and counted. Each query is sent in the engine's
 //! background, so page reads go first (`Profiling`).
 
+mod nested;
+
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -30,6 +33,7 @@ use seiza_duckdb::sql::{ColumnInfo, keep_case, quote_identifier, string_literal,
 use serde::Serialize;
 
 use crate::filter::Kind;
+pub use nested::{Keys, Lengths};
 
 /// A source of this many rows or fewer is read whole after its footer: no
 /// sample (GCAT whole answers in 60 ms; 4.7 M rows in 0.2–1.2 s).
@@ -87,6 +91,9 @@ pub struct Scan {
     rows: u64,
     /// The filters, combined with `AND`; none keeps every row.
     condition: Option<String>,
+    /// Whether it's a grouping's table, which holds a nested key as its
+    /// text under the type it was grouped from.
+    grouped: bool,
 }
 
 impl Scan {
@@ -96,6 +103,7 @@ impl Scan {
             from: format!("read_parquet({})", string_literal(name)),
             rows,
             condition: None,
+            grouped: false,
         }
     }
 
@@ -106,6 +114,16 @@ impl Scan {
             from: format!("({sql})"),
             rows,
             condition: None,
+            grouped: false,
+        }
+    }
+
+    /// A grouping's table, as [`Scan::relation`] reads one: its nested keys
+    /// are text.
+    pub fn grouped(sql: &str, rows: u64) -> Self {
+        Self {
+            grouped: true,
+            ..Self::relation(sql, rows)
         }
     }
 
@@ -198,6 +216,9 @@ enum Read {
     Numeric { time: bool },
     /// Figures, and the most common values as text.
     Values,
+    /// A list's lengths, an object's keys, or, for a `JSON` column of
+    /// neither, the most common values (`nested`).
+    Nested,
 }
 
 impl Read {
@@ -205,17 +226,19 @@ impl Read {
         match Kind::of(column) {
             Kind::Number => Self::Numeric { time: false },
             Kind::Time => Self::Numeric { time: true },
-            Kind::Text | Kind::Boolean | Kind::Nested => Self::Values,
+            Kind::Text | Kind::Boolean => Self::Values,
+            Kind::Nested => Self::Nested,
         }
     }
 }
 
 /// `column`'s value as the profile reads it: a text kind DuckDB doesn't
 /// store as `VARCHAR` (a UUID, a boolean) as the text the table shows.
-fn value_sql(column: &ColumnInfo, read: Read) -> String {
+fn value_sql(scan: &Scan, column: &ColumnInfo, read: Read) -> String {
     let name = quote_identifier(&column.name);
     match read {
         Read::Values if column.data_type != "VARCHAR" => format!("CAST({name} AS VARCHAR)"),
+        Read::Nested => nested::value_sql(column, scan.grouped),
         _ => name,
     }
 }
@@ -282,7 +305,7 @@ pub fn footer_sql(file: &str, columns: &[ColumnInfo]) -> Option<String> {
     for column in columns {
         let cast = match Read::of(column) {
             Read::Numeric { time } => Some((column.data_type.as_str(), time)),
-            Read::Values => None,
+            Read::Values | Read::Nested => None,
         }
         .filter(|cast| {
             arms.iter().any(|(arm, _)| *arm == Some(*cast))
@@ -363,7 +386,7 @@ pub fn sample_sql(scan: &Scan, column: &ColumnInfo, percent: f64) -> String {
     let read = Read::of(column);
     let rows = format!(
         "SELECT v FROM ({}) WHERE k",
-        scan.rows_sql(&value_sql(column, read), Some(percent))
+        scan.rows_sql(&value_sql(scan, column, read), Some(percent))
     );
     match read {
         Read::Numeric { time } => {
@@ -386,6 +409,7 @@ pub fn sample_sql(scan: &Scan, column: &ColumnInfo, percent: f64) -> String {
             )
         }
         Read::Values => values_sql(&rows),
+        Read::Nested => nested::profile_sql(column, scan.grouped, &rows),
     }
 }
 
@@ -396,7 +420,7 @@ pub fn sample_sql(scan: &Scan, column: &ColumnInfo, percent: f64) -> String {
 /// [`sample_sql`]'s.
 pub fn exact_sql(scan: &Scan, column: &ColumnInfo) -> String {
     let read = Read::of(column);
-    let rows = scan.kept(&value_sql(column, read));
+    let rows = scan.kept(&value_sql(scan, column, read));
     match read {
         Read::Numeric { time } => {
             let (finite, position) = (finite(time), position(time));
@@ -413,12 +437,13 @@ pub fn exact_sql(scan: &Scan, column: &ColumnInfo) -> String {
             )
         }
         Read::Values => values_sql(&rows),
+        Read::Nested => nested::profile_sql(column, scan.grouped, &rows),
     }
 }
 
 /// Whether every row's stage of `column` reads it twice: its figures,
-/// then its bins ([`bins_sql`], a number's or a time's), where a text
-/// column's reads it once. What a remote file's figure of the stage counts.
+/// then its bins ([`bins_sql`], a number's or a time's), where a text or a
+/// nested column's reads it once. What a remote file's figure of the stage counts.
 pub fn reads_bins(column: &ColumnInfo) -> bool {
     matches!(Read::of(column), Read::Numeric { .. })
 }
@@ -430,7 +455,7 @@ pub fn bins_sql(scan: &Scan, column: &ColumnInfo, lo_at: f64, hi_at: f64) -> Opt
     let Read::Numeric { time } = Read::of(column) else {
         return None;
     };
-    let inner = scan.rows_sql(&value_sql(column, Read::Numeric { time }), None);
+    let inner = scan.rows_sql(&value_sql(scan, column, Read::Numeric { time }), None);
     let keep = if scan.unfiltered() { "" } else { "k AND " };
     Some(format!(
         "SELECT {bin} AS bin, count(*) AS c FROM ({inner}) WHERE {keep}{finite} GROUP BY bin ORDER BY bin",
@@ -502,6 +527,10 @@ pub enum Shape {
     Bins(Vec<u64>),
     /// A text column's most common values and their rows, most first.
     Top(Vec<(String, u64)>),
+    /// A list's lengths.
+    Lengths(Lengths),
+    /// An object's first-level keys.
+    Keys(Keys),
 }
 
 /// What a stage read of a column.
@@ -632,6 +661,7 @@ pub fn read_sample(
     let mut profile = match Read::of(column) {
         Read::Numeric { .. } => read_numeric(result, Stage::Sample(percent))?,
         Read::Values => read_values(result, Stage::Sample(percent))?,
+        Read::Nested => nested::read(result, Stage::Sample(percent))?,
     };
     // Exact for the sample, a floor for the column.
     profile.distinct = profile.distinct.map(|distinct| match distinct {
@@ -672,6 +702,7 @@ pub fn read_exact(
             Ok((profile, range))
         }
         Read::Values => Ok((read_values(result, Stage::Exact)?, None)),
+        Read::Nested => Ok((nested::read(result, Stage::Exact)?, None)),
     }
 }
 
@@ -1706,7 +1737,8 @@ pub(crate) fn line(column: &ColumnInfo, profile: &Profile) -> Option<String> {
                 format!("{lo} to {hi}")
             })
         }
-        Read::Values => {
+        // A list's or an object's has no count of values: its type stays.
+        Read::Values | Read::Nested => {
             let (floor, n) = match profile.distinct? {
                 Distinct::Exact(n) => (false, n),
                 Distinct::AtLeast(n) | Distinct::AllUnique(n) => (true, n),
@@ -3017,6 +3049,58 @@ mod tests {
         assert_eq!(profile.nulls, Some(5));
         assert_eq!(profile.repeated, Some(1));
         assert_eq!(profile.shape, Some(Shape::Top(Vec::new())));
+    }
+
+    #[test]
+    fn a_nested_column_is_one_read_and_never_a_count_of_values() {
+        for data_type in crate::nested::TYPES {
+            let column = column("tags", data_type);
+            // A remote file's figure of its stage counts one read.
+            assert!(!reads_bins(&column), "{data_type}");
+            let scan = Scan::parquet("tycho/f.parquet", 10).filtered(Some("(id = 1)".into()));
+            assert_eq!(bins_sql(&scan, &column, 0.0, 1.0), None);
+            let exact = exact_sql(&scan, &column);
+            let sample = sample_sql(&scan, &column, 1.0);
+            for sql in [&exact, &sample] {
+                assert_eq!(sql.matches("read_parquet(").count(), 1, "{sql}");
+                assert!(sql.contains("CASE WHEN"), "{sql}");
+            }
+            assert!(sample.contains("TABLESAMPLE 1% (system, 42)"));
+        }
+        // The bar's line of one whose profile has no count is its type's.
+        let lengths = Profile {
+            shape: Some(Shape::Lengths(Lengths {
+                lists: 2,
+                lo: 1,
+                hi: 2,
+                median: 1,
+                at_median: 1,
+                bins: vec![1, 1],
+            })),
+            ..FooterColumn::default().profile(2)
+        };
+        assert_eq!(line(&column("tags", "VARCHAR[]"), &lengths), None);
+    }
+
+    #[test]
+    fn a_struct_whose_type_isnt_read_is_profiled_as_text() {
+        let scan = Scan::parquet("tycho/f.parquet", 10);
+        let sql = exact_sql(&scan, &column("pair", "STRUCT(INTEGER, INTEGER)"));
+        assert!(sql.contains("CAST(\"pair\" AS VARCHAR)"), "{sql}");
+        assert!(!sql.contains("struct_extract_at"), "{sql}");
+    }
+
+    #[test]
+    fn a_grouped_views_nested_key_is_profiled_as_the_text_its_table_holds() {
+        let scan = Scan::grouped("SELECT * FROM tycho_view.g1", 10);
+        for data_type in crate::nested::TYPES {
+            let key = column("tags", data_type);
+            for sql in [exact_sql(&scan, &key), sample_sql(&scan, &key, 1.0)] {
+                assert!(sql.contains("CAST(\"tags\" AS VARCHAR)"), "{sql}");
+                // A JSON key's text is JSON still, read by what it holds.
+                assert_eq!(sql.contains("json_keys"), *data_type == "JSON", "{sql}");
+            }
+        }
     }
 
     #[test]

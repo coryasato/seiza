@@ -86,6 +86,8 @@ A small reader over `serde_json`'s `RawValue`, already on in this build, loses n
 
 **Proposed:** the crate keeps the row's texts and reads a level when it is opened; the page is given that level's lines and never the JSON.
 
+**Found as it was built, 2026-12-21 (native DuckDB 1.4.5): `serde_json` refuses some of what a `JSON` column holds.** DuckDB takes a bare `NaN`, `nan`, `Infinity`, or `inf` as JSON and keeps it, and text cast to `JSON` unchecked may hold a comma before a closing bracket. The reader built splits a level itself, by its quotes and brackets, with the same digits, order, and repeated keys. It wasn't timed. Two smaller finds: `read_json` respells a nested number (`1.10` as `1.1`, `1E5` as `100000.0`, `-0` as `0`; a whole number keeps its digits), so a JSON Lines value isn't quite the file's own text; and a `DECIMAL(2,2)` prints `.10`, which isn't a JSON number.
+
 ### The caps
 
 - **The read isn't the limit.** A million doubles (22 MB) are read in 146 to 188 ms, 100,000 in 15 to 20, 10 MB already stored as JSON in 5 to 8, and a line's most, 32 MiB, in 17 to 19.
@@ -154,7 +156,7 @@ The app reserves 2.3 MiB for each. Native DuckDB's own peak (one thread) goes wi
 ## What is left open
 
 - The parse was timed in Node, not in the app's wasm on a visitor's machine.
-- An `ENUM` inside a nested type: its name holds quoted values, which the bench's reader of type names wasn't given. (A `UNION` can't come up: a Parquet file has none, and a JSON Lines file's nested keys are `JSON`.)
+- An `ENUM` inside a nested type: its name holds quoted values, which the bench's reader of type names wasn't given; the crate's reads one (2026-12-21, `just tycho nested-check`). (A `UNION` can't come up: a Parquet file has none, and a JSON Lines file's nested keys are `JSON`.)
 - A remote value's read once the read-ahead has let its page go, and the tab's own frame as a tree opens: neither exists to be run yet.
 
 ## Reproducing it

@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::dataset::format_count;
 use crate::filter::Kind;
-use crate::profile::{Distinct, Profile, ProfileFacts, Reading, Shape, Stage};
+use crate::profile::{Distinct, Keys, Lengths, Profile, ProfileFacts, Reading, Shape, Stage};
 
 /// The most common values a text column's profile shows, as the Grouping
 /// page's sketch of one draws them.
@@ -33,21 +33,26 @@ pub struct PanelProfile {
     pub error: bool,
     /// A later stage is still to come.
     pub reading: bool,
-    /// A number's or a time's rows in each bin, low to high; none for a
-    /// text column, or before any bins are read (the placeholder bars).
+    /// A number's or a time's rows in each bin, low to high, or a list's
+    /// by its length where the lengths differ; none for a text column, or
+    /// before any bins are read (the placeholder bars).
     pub bins: Option<Vec<u64>>,
     /// The bars are a sample's, drawn muted.
     pub sampled: bool,
     /// The range under the bars, low and high.
     pub range: Option<(String, String)>,
-    /// A text column's most common values, most first.
+    /// A text column's most common values, most first; an object's keys,
+    /// each with its share of the rows; none in a list's.
     pub top: Option<Vec<TopShown>>,
-    /// Under them: "the 6 most common of 1,985 values".
+    /// Under them: "the 6 most common of 1,985 values", a list's "0 to 12
+    /// items, half have 3 or fewer", an object's "its 4 keys, by the rows
+    /// that hold them".
     pub top_line: Option<String>,
     /// The figures, in the grid's order: Nulls, Distinct, Median, Mean,
     /// and "Infinite or NaN" where there are any.
     pub figures: Vec<Figure>,
-    /// A line under the figures: a sample's every value different.
+    /// A line under the figures: a sample's every value different; how many
+    /// of a `JSON` column's values aren't what most of them are.
     pub note: Option<String>,
     /// A text column's lead to duplicates, once every row in view is read.
     pub lead: Option<Lead>,
@@ -195,6 +200,40 @@ impl PanelProfile {
                 view.top_line = profile.and_then(|profile| top_line(shown.len(), profile));
                 view.top = Some(shown);
             }
+            // The lengths' words stand as a text column's line under no
+            // values, and the keys as its values, their shares for counts,
+            // where the page draws a nested column as text.
+            Some(Shape::Lengths(lengths)) => {
+                view.sampled = sampled;
+                if lengths.hi > lengths.lo {
+                    view.bins = Some(lengths.bins.clone());
+                    view.range = Some((format_count(lengths.lo), format_count(lengths.hi)));
+                }
+                view.top = Some(Vec::new());
+                view.top_line = profile.map(|profile| lengths_line(lengths, profile, sampled));
+                view.note = profile
+                    .and_then(|profile| others_note(profile, lengths.lists, "lists", sampled));
+            }
+            Some(Shape::Keys(keys)) => {
+                view.sampled = sampled;
+                view.top = Some(
+                    match profile.filter(|_| keys.objects > 0 && !keys.by_id()) {
+                        Some(profile) => keys
+                            .top
+                            .iter()
+                            .map(|(key, rows)| TopShown {
+                                value: crate::profile::shown_value(key),
+                                count: *rows,
+                                words: crate::catalog::percent(*rows, profile.rows),
+                            })
+                            .collect(),
+                        None => Vec::new(),
+                    },
+                );
+                view.top_line = Some(keys_line(keys, sampled));
+                view.note = profile
+                    .and_then(|profile| others_note(profile, keys.objects, "objects", sampled));
+            }
             None => {}
         }
         if numeric {
@@ -270,6 +309,12 @@ impl PanelProfile {
             label: "Nulls",
             value: nulls(profile, footer),
         });
+        // A list's or an object's has no Distinct: what it holds isn't read
+        // for it, and a `JSON` column's kind isn't known until it's read.
+        let shape = profile.and_then(|profile| profile.shape.as_ref());
+        if kind == Kind::Nested && !matches!(shape, Some(Shape::Top(_))) {
+            return view;
+        }
         view.figures.push(Figure {
             label: "Distinct",
             value: match profile.and_then(|profile| profile.distinct) {
@@ -422,6 +467,114 @@ fn top_line(shown: usize, profile: &Profile) -> Option<String> {
         ),
         Distinct::AllUnique(_) => format!("{shown} of a sample whose values all differ"),
     })
+}
+
+/// "0 to 12 items, half have 3 or fewer", or "768 items in every row"
+/// where every list is one length ("in every list" where a row holds none).
+/// Where the middle length is an end of the range, how many have it: "0 to
+/// 12 items, most have none".
+fn lengths_line(lengths: &Lengths, profile: &Profile, sampled: bool) -> String {
+    let Lengths {
+        lists,
+        lo,
+        hi,
+        median,
+        at_median,
+        ..
+    } = *lengths;
+    if lists == 0 {
+        return if profile.nulls == Some(profile.rows) {
+            "no values".into()
+        } else {
+            "no lists".into()
+        };
+    }
+    let sample = if sampled { " of the sample" } else { "" };
+    if lo == hi {
+        let held = if lists == profile.rows { "row" } else { "list" };
+        return match lo {
+            0 => format!("no items in any {held}{sample}"),
+            1 => format!("1 item in every {held}{sample}"),
+            n => format!("{} items in every {held}{sample}", format_count(n)),
+        };
+    }
+    let middle = if median > lo && median < hi {
+        format!("half have {} or fewer", format_count(median))
+    } else {
+        format!(
+            "{} have {}",
+            if at_median * 2 > lists {
+                "most"
+            } else {
+                "half"
+            },
+            match median {
+                0 => "none".into(),
+                n => format_count(n),
+            }
+        )
+    };
+    format!(
+        "{} to {} items, {middle}",
+        format_count(lo),
+        format_count(hi)
+    )
+}
+
+/// "its 4 keys, by the rows that hold them", "the 20 most common of 57
+/// keys, by the rows that hold them", or, for an object that looks keyed by
+/// an id, that alone.
+fn keys_line(keys: &Keys, sampled: bool) -> String {
+    let different = format_count(keys.different);
+    if keys.by_id() {
+        let most = keys.most();
+        return format!(
+            "{}{different} different keys, none in more than {} row{}{}: it looks keyed by an id.",
+            if sampled { "At least " } else { "" },
+            format_count(most),
+            if most == 1 { "" } else { "s" },
+            if sampled { " of the sample" } else { "" },
+        );
+    }
+    let shown = keys.top.len() as u64;
+    if keys.objects == 0 {
+        return "no values".into();
+    }
+    match (keys.different, sampled) {
+        (0, false) => "no keys in any row".into(),
+        (0, true) => "no keys in any row of the sample".into(),
+        (n, false) if n > shown => {
+            format!("the {shown} most common of {different} keys, by the rows that hold them")
+        }
+        (n, true) if n > shown => format!(
+            "the {shown} most common of at least {different} keys, by the rows that hold them"
+        ),
+        (1, false) => "its one key, by the rows that hold it".into(),
+        (1, true) => "the one key in the sample, by the rows that hold it".into(),
+        (_, false) => format!("its {different} keys, by the rows that hold them"),
+        (_, true) => {
+            format!("the {different} keys in the sample, by the rows that hold them")
+        }
+    }
+}
+
+/// A `JSON` column's values that aren't what most of them are: "12 values
+/// aren't lists."
+fn others_note(profile: &Profile, held: u64, what: &str, sampled: bool) -> Option<String> {
+    let others = (profile.rows - profile.nulls?).saturating_sub(held);
+    let sample = if sampled { " in the sample" } else { "" };
+    match others {
+        0 => None,
+        1 => Some(format!(
+            "1 value{sample} isn't {}.",
+            if what == "lists" {
+                "a list"
+            } else {
+                "an object"
+            }
+        )),
+        n => Some(format!("{} values{sample} aren't {what}.", format_count(n))),
+    }
 }
 
 /// The nulls: an exact count from every row or the footer; a sample's as
@@ -1139,5 +1292,61 @@ mod tests {
         let shares = null_shares(&counts);
         assert_eq!(shares.get("orbit").map(String::as_str), Some("0.3% null"));
         assert!(!shares.contains_key("name"));
+    }
+
+    /// A nested column's words are held to their tables by `just tycho
+    /// nested-check`; here, what it doesn't show.
+    #[test]
+    fn a_nested_columns_figures_are_its_nulls_and_distinct_only_of_plain_values() {
+        let labels = |profile: Option<Profile>, data_type: &str| {
+            let column = ColumnInfo::new("tags", data_type);
+            let view = PanelProfile::of(&facts(profile, None), &column, &HashMap::new());
+            assert!(view.lead.is_none() && view.values.is_none());
+            let labels: Vec<&str> = view.figures.iter().map(|figure| figure.label).collect();
+            labels.join(", ")
+        };
+        let of = |shape: Shape, distinct: Option<Distinct>| {
+            Some(Profile {
+                shape: Some(shape),
+                distinct,
+                lo: None,
+                hi: None,
+                mean: None,
+                median: None,
+                repeated: distinct.map(|_| 1),
+                ..figures(4, Stage::Exact)
+            })
+        };
+        for data_type in crate::nested::TYPES {
+            assert_eq!(labels(None, data_type), "Nulls", "{data_type}");
+        }
+        let keys = Keys {
+            objects: 3,
+            different: 1,
+            top: vec![("a".into(), 3)],
+        };
+        assert_eq!(labels(of(Shape::Keys(keys), None), "JSON"), "Nulls");
+        let values = Shape::Top(vec![("1".into(), 3)]);
+        assert_eq!(
+            labels(of(values, Some(Distinct::Exact(1))), "JSON"),
+            "Nulls, Distinct"
+        );
+    }
+
+    #[test]
+    fn keys_look_like_ids_past_100_of_them_with_none_in_half_the_objects() {
+        let by_id = |different: u64, most: u64, objects: u64| {
+            Keys {
+                objects,
+                different,
+                top: vec![("a".into(), most)],
+            }
+            .by_id()
+        };
+        assert!(by_id(101, 49, 100));
+        assert!(!by_id(100, 49, 100));
+        assert!(!by_id(101, 50, 100));
+        assert!(by_id(101, 50, 101));
+        assert!(!by_id(0, 0, 0));
     }
 }

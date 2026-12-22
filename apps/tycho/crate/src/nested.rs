@@ -13,6 +13,14 @@
 //! count of distinct values cast the whole value, never the page's cut
 //! ([`key_sql`]), and an export reads the value itself. No sort reads one
 //! ([`Shape::no_order`]).
+//!
+//! What the Row tab draws of a value is read apart from the page, whole:
+//! [`tree`], over the type read by [`types`].
+
+#[cfg(test)]
+mod check;
+pub mod tree;
+pub mod types;
 
 use seiza_duckdb::sql::{ColumnInfo, quote_identifier};
 
