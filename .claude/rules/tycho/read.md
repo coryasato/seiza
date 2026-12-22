@@ -11,7 +11,7 @@ paths:
 
 # How a CSV is read, and read again (Tycho)
 
-What the sniffer chose for a CSV, the visitor's corrections to it, the opening's lines, the guard against zeros, the refusals, and their checks. A read again is the recovery's machine's (`.claude/rules/tycho/recovery.md`); its verb, `read`, the command bar's (`.claude/rules/tycho/command.md`). Tycho's rules and map: `apps/tycho/CLAUDE.md`. Paths are relative to `apps/tycho/`.
+What the sniffer chose for a CSV, the visitor's corrections to it, the opening's lines, the guard against zeros, the refusals, and their checks. A JSON Lines file's reading, which has no correction, is `.claude/rules/tycho/jsonl.md`'s. A read again is the recovery's machine's (`.claude/rules/tycho/recovery.md`); its verb, `read`, the command bar's (`.claude/rules/tycho/command.md`). Tycho's rules and map: `apps/tycho/CLAUDE.md`. Paths are relative to `apps/tycho/`.
 
 ## In the crate
 

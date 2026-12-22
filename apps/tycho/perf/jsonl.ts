@@ -1,6 +1,6 @@
 // A JSON Lines file through the page (`crate/src/jsonl.rs`, its load
 // `crate/src/chunked.rs`, opened by the workbench as a CSV is;
-// `.claude/rules/tycho/read.md`), in Chromium, Firefox, and WebKit,
+// `.claude/rules/tycho/jsonl.md`), in Chromium, Firefox, and WebKit,
 // driven as a visitor drives it: the first screen, a drop, the file
 // dialog, the command bar, the file's menu, the panels, the menus, Share.
 // What it reads: the first screen's lines and the haze, the cells the
@@ -76,7 +76,7 @@
 // Against the dev server by default (`just tycho dev`); pass the
 // preview's URL for the release build. `nested` needs the nested test
 // files (`just tycho nested-files nested-`). The load stopped at the
-// memory budget is read by hand (`.claude/rules/tycho/read.md`).
+// memory budget is read by hand (`.claude/rules/tycho/jsonl.md`).
 // Usage: node apps/tycho/perf/jsonl.ts [url] [--only cases,refusals,…] [--browsers chromium,firefox,webkit]
 
 import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';

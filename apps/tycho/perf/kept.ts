@@ -540,6 +540,9 @@ async function rowMenu(page: Page, name: string, item: string): Promise<void> {
   const target = (await views(page)).find((v) => v.name === name)!;
   await page.waitForSelector('[data-row-menu]', { state: 'detached', timeout: STEP });
   await page.hover(`#views li[data-view="${target.id}"]`);
+  // WebKit can take a press before its hover lands: two frames first
+  // (`.claude/rules/perf-harness.md`, "What every app's scripts meet").
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.click(`#views li[data-view="${target.id}"] [data-view-menu]`);
   await page.waitForSelector('[data-row-menu][data-open]', { timeout: STEP });
   await page.locator('[data-row-menu] [role=menuitem]', { hasText: item }).click();

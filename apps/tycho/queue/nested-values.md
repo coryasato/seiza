@@ -24,6 +24,14 @@ The first release's item 1 in [`../PLAN.md`](../PLAN.md)'s roadmap. How this fol
 - **Two lines of the spec below to write again on open:** Part A's "a kind of its own" names the kind by the column's DuckDB type (`STRUCT(…)`, `MAP(…)`, `…[]`), which misses a JSON Lines file's `JSON` columns; and its "Export" proposes Parquet keeping the types and a CSV holding JSON text, where JSONL decided an export holds a JSON Lines file's nested value as its JSON text in both, and a Parquet file's as its type in Parquet and DuckDB's own text in a CSV.
 - **Fixed by JSONL, so not this milestone's:** a list of decimals or timestamps taken for a number or a time; a pivot's row keys miscounted on a nested key; a type's name never cut.
 
+**Read again at JSONL's close (2026-12-21), against what was built** (its spec and evidence in `docs/milestones.md`; the rules `.claude/rules/tycho/jsonl.md` and `table.md`):
+
+- **Where the text is made:** `crate/src/nested.rs` names a nested type by DuckDB's name (a list or an array of any items, `STRUCT(`, `MAP(`, `UNION(`, `JSON`: `nested::nested`) and writes each one's `REPLACE`, `left(CAST(c AS VARCHAR), 10001)`, which every page read, a filter's slice, a sort's copy's page, and a row read outside the table go through (`ViewRows::set_texts`); a build, a range read whole, and an export read the value. A short form in the cell is a change to that one expression, which find's SQL and the filter's cast would have to share. Add `nested.rs` to the files this spec quotes.
+- **A `JSON` column isn't always nested:** a JSON Lines key whose values are of mixed kinds in the first chunk (`1` and `"a"`) is kept as `JSON` too, so a column of that type may hold scalars alone. A kind "by the column's DuckDB type" calls it nested; A2 reads what a nested kind does on it.
+- **The cut, as built:** the page carries 10,001 characters, so a cut is known and its length isn't (decided: never read). Every reader of a row holds 10,000 (`row::field_text`, `cut` on a field and a press); the Row tab says "The first 10,000 characters of a longer value. Copy this value copies these 10,000."; a cut value's cell and field menus have no Keep or Leave out; a group's "Show rows" on a cut key has no item and says why; the table's copy writes the page's 10,001 and says it was cut ("Scope", 2026-12-21). A tree of a value past the cap starts from these.
+- **A type's name** is cut at 24 characters wherever it's shown or sent (`nested::type_shown`), and the copied context's type is one word, `list`, `object`, or `json` (`context::column_word`): A2's "What goes out" starts from three words, not two.
+- **Nothing of a nested column's own kind was built:** a nested column is `filter::Kind`'s text, every feature's text column over the page's text, but for what still reads a Parquet value itself (above).
+
 ---
 
 ### M<n>: Nested values

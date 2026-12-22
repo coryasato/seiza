@@ -2,7 +2,7 @@
 
 > *Tycho Brahe catalogued a thousand stars in a lifetime. Tycho scrolls 25 million before your coffee cools.*
 
-**Tycho** is a local-first data workbench in the browser. Drop a CSV or Parquet file and scroll through every row instantly. The data is queried locally with DuckDB-Wasm, locked down to the files Tycho registers, and the table is drawn by GPUI (via GPUI Kit) on a canvas with WebGPU, or WebGL2 where WebGPU isn't available; the page's frame around it is HTML. Nothing is uploaded.
+**Tycho** is a local-first data workbench in the browser. Drop a CSV, JSON Lines, or Parquet file and scroll through every row instantly. The data is queried locally with DuckDB-Wasm, locked down to the files Tycho registers, and the table is drawn by GPUI (via GPUI Kit) on a canvas with WebGPU, or WebGL2 where WebGPU isn't available; the page's frame around it is HTML. Nothing is uploaded.
 
 The project's claim, as Tycho takes it: the canvas for the GPUI components, the heavy parts; the DOM where text lives (root `CLAUDE.md`). Tycho is a utility app (root `CLAUDE.md`, "Tiers"): a tool people use, which grows features as it needs them. Its DuckDB layer is the repo's first engine, `engines/duckdb/`, and its table the first component, `components/tall-table/`.
 
@@ -57,6 +57,7 @@ Each feature's crate, page, and checks are one rule in `.claude/rules/tycho/`, w
 | `build-checks.md` | The checks by hand of builds: peaks, sorts in several views, interplay, what a build leaves behind |
 | `selection.md` | The selection's summary and density; their checks |
 | `read.md` | How a CSV is read: the sniffer's choices, the corrections, the opening's lines, the guard against zeros, the refusals; their checks |
+| `jsonl.md` | A JSON Lines file: the file told, its reading, its late and widened columns, a read again, its facts; their checks |
 | `export.md` | Export and the view as SQL: the `COPY`, the name, the estimates, the room, the copied SQL, Share's menu; their checks |
 | `remote.md` | A file from a URL: the switch and the page's two states, the address, its words, the open, every figure of what a read fetches; their checks |
 | `trust.md` | Trust: the connection policy and the headers beside it, the Connections section and its doors, the offline line; their checks |

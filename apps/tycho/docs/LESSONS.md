@@ -2181,3 +2181,11 @@ Results: no results note (Tycho records no measurements); the evidence is D1 to 
 
 Results: no results note (Tycho records no measurements); the evidence is E1 and E2's lines in `PLAN.md`.
 
+
+## M38, part F: every check, the docs, and the close (2026-12-21)
+
+- **The app's load ran three to five times the stand-in's on the same files** (35 s for 1 GB of long text, 49 s for flat keys, against about 10), and its slowest chunk 350 to 440 ms against 33 to 142: each chunk's keys are read beside its rows and its columns guarded, which the stand-in never did. The checkpoint still held the 5 s stall away; a stand-in's time is a floor for a decision, not the app's.
+- **The budget's stop is said in the file's facts and the status bar, not in a notice:** a check that waits for the notice after a stop waits for nothing. A CSV's stop is said the same way.
+- **A WebKit press before its hover landed** failed `kept` once in a full run of every check and never alone: the harness rule's race, in a step no session had changed. A row's menu opened by hover is pressed two frames after the hover.
+
+Results: no results note (Tycho records no measurements); the evidence is F1 and F2's lines in `docs/milestones.md`.
