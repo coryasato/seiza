@@ -157,7 +157,7 @@ The app reserves 2.3 MiB for each. Native DuckDB's own peak (one thread) goes wi
 
 - The parse was timed in Node, not in the app's wasm on a visitor's machine.
 - An `ENUM` inside a nested type: its name holds quoted values, which the bench's reader of type names wasn't given; the crate's reads one (2026-12-21, `just tycho nested-check`). (A `UNION` can't come up: a Parquet file has none, and a JSON Lines file's nested keys are `JSON`.)
-- A remote value's read once the read-ahead has let its page go, and the tab's own frame as a tree opens: neither exists to be run yet.
+- A remote value's read once the read-ahead has let its page go: not run yet. The tab's own frame is built and was timed (2026-12-21, the release build, `nested-long` as JSON Lines and as Parquet, one reading each, the three browsers running at once, from the press to its frame's end, the crate's answer included): 100 lines in 22 to 23 ms in Chromium, 19 to 29 in Firefox, and 33 to 49 in WebKit; 1,000 more in 40 to 48, 46 to 65, and 68 to 80.
 
 ## Reproducing it
 

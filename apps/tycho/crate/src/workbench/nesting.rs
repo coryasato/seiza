@@ -418,7 +418,8 @@ impl Workbench {
     /// The Row tab's copies, on `answer`: column `column`'s whole value, a
     /// nested one as its field shows it (its tree as JSON, waited for while
     /// it reads; else its text: `crate::nested::whole`), or with none the
-    /// row (`crate::row::copy_text`). None on other rows than `rows`.
+    /// row (`crate::row::copy_text`). None on other rows than `rows`, and for
+    /// a nested value of a row the tab has left ([`whole::copy_unheld`]).
     pub(crate) fn copy_row(
         &mut self,
         rows: &str,
@@ -440,10 +441,14 @@ impl Workbench {
             };
         }
         let (values, valued) = oneshot::channel();
+        let columns = self.tree_columns(cx);
         self.row_values(row, usize::MAX, values, cx);
         cx.spawn(async move |_, _| {
             let values = valued.await.ok().flatten();
-            let _ = answer.send(values.and_then(|values| crate::row::copy_text(&values, column)));
+            let _ = answer.send(values.and_then(|mut values| match column {
+                Some(column) => whole::copy_unheld(&columns, &mut values, column),
+                None => crate::row::copy_text(&values, None),
+            }));
         })
         .detach();
     }

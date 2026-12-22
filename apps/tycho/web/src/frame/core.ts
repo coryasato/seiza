@@ -1,6 +1,6 @@
 import { Address, type GaveUp } from './address.ts';
 import { leavingPrompts } from './export.ts';
-import { type AskRef, type CellRows, type Completion, getState, type GroupWords, type NestedLevel, type NestedText, type NestedValues, type PeriodWords, type RowValues, type SettingsView, type SpreadLine, subscribe } from './state.ts';
+import { type AskRef, type CellRows, type Completion, getState, type GroupWords, type NestedLevel, type NestedStep, type NestedText, type NestedValues, type PeriodWords, type RowValues, type SettingsView, type SpreadLine, subscribe } from './state.ts';
 
 /**
  * What the frame does before React and without it: plain TypeScript in the
@@ -986,6 +986,22 @@ export function rowValues(row: number): Promise<RowValues | null> {
 /** That row's nested values, once read whole (`App.row_nested`). */
 export function rowNested(rows: string, row: number): Promise<NestedValues | null> {
   return new Promise((resolve) => call((app) => app.row_nested(rows, row).then(resolve, () => resolve(null))));
+}
+
+/** The press under a nested value with no tree (`App.row_nested_read`). */
+export function readNested(rows: string, row: number, bytes: number | undefined): Promise<NestedValues | null> {
+  return new Promise((resolve) => call((app) => app.row_nested_read(rows, row, bytes).then(resolve, () => resolve(null))));
+}
+
+/** A level of a nested value's tree, or its lines after `have`
+ *  (`App.nested_level`). */
+export function nestedLevel(rows: string, row: number, column: number, path: NestedStep[], have: number): Promise<NestedLevel | null> {
+  return new Promise((resolve) => call((app) => app.nested_level(rows, row, column, JSON.stringify(path), have).then(resolve, () => resolve(null))));
+}
+
+/** A long text in a tree, past its line's start (`App.nested_text`). */
+export function nestedText(rows: string, row: number, column: number, path: NestedStep[]): Promise<NestedText | null> {
+  return new Promise((resolve) => call((app) => app.nested_text(rows, row, column, JSON.stringify(path)).then(resolve, () => resolve(null))));
 }
 
 /** The Row tab's read no longer wanted (`App.row_let_go`). */

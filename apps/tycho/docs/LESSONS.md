@@ -2222,3 +2222,12 @@ Results: no results note (Tycho records no measurements); the evidence is B1 to 
 - **A name is free only against every column the query carries.** The read checked its own names against the columns it was handed, which were the nested ones; the page's flat columns ride in the same `SELECT *`, and `EXCLUDE` dropped the file's instead, with no error. The code review ran it.
 
 Results: no results note (Tycho records no measurements); the evidence is C1 and C2's lines in `PLAN.md`.
+
+## M39, part D: a nested column on the page, and the Row tab's tree (2026-12-21)
+
+- **The head names the new row before the tab draws it.** The row before stays drawn, faded, so a check that waited for "Row 2" read row 1's tree and called the twists lost. What to wait for is a value only the new row has.
+- **A check that passes can still be waiting for nothing.** `jsonl`'s `nested` left the panel on the Row tab, where the log isn't in the page, and `command` waits for a log entry: 15 s for each command, every one a pass. With the Log tab opened first, the scenario takes about 25 s a browser.
+- **"Late" is what the field says, not which ask answered.** The same row is asked again when a column is hidden, and a quick second answer counted as on time though "Reading…" was on screen. The code review found it; the page now reads it from what is drawn.
+- **A value that lands closed needs its own twist.** The boards drew an object's first level with nothing to close it; the rule that nothing moves as a tree lands made one necessary.
+
+Results: no results note (Tycho records no measurements); the evidence is D1 and D2's lines in `PLAN.md`.

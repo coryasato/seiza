@@ -705,8 +705,9 @@ export const QUIET = 'h-[26px] cursor-pointer rounded-md px-2.5 text-[12.5px] te
 
 /** The operator a column's editor starts on, by its type, as Filter 1
  *  to 3 draw them: a number's `is at least`, text's `is any of`, a time's
- *  `is between`. */
-const FIRST_OP: Record<ColumnFacts['type'], string> = { number: '>=', text: 'in', time: 'between', boolean: '=', nested: 'in' };
+ *  `is between`; a nested column's `contains` (Nested 10), since its text
+ *  holds the commas a typed list is split at. */
+const FIRST_OP: Record<ColumnFacts['type'], string> = { number: '>=', text: 'in', time: 'between', boolean: '=', nested: 'contains' };
 
 /** A date `days` ago (0: today), as ISO writes it, in the page's zone. */
 function isoDay(days: number, from = new Date()): string {
@@ -721,7 +722,7 @@ const BAR: Record<ColumnType, string> = {
   time: 'bg-type-time',
   text: 'bg-type-text',
   boolean: 'bg-type-boolean',
-  nested: 'bg-type-text',
+  nested: 'bg-foreground-muted',
 };
 
 /** Filter 1's and 3's histogram under the fields: the profile's bars, those
@@ -989,6 +990,12 @@ function FilterEditor({ state, column: asked, phone }: { state: FrameState; colu
           </span>
         )}
         {(column.type === 'number' || column.type === 'time') && <PreviewBars profile={profile} type={column.type} keeps={keeps} />}
+        {column.type === 'nested' && arity !== 0 && (
+          // What it's matched against, as the file's kind writes it.
+          <span data-matched-as className="text-[11.5px] leading-4 text-pretty text-foreground-subtle">
+            Matched as the text its cells show, like <span className="font-mono text-foreground-muted">{column.dataType === 'JSON' ? '{"role":"user"}' : "{'role': user}"}</span>.
+          </span>
+        )}
         {fault && (
           <span role="status" className="text-[11.5px] leading-4 text-error">
             {fault}

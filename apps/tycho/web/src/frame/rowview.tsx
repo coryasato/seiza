@@ -10,6 +10,13 @@
  * text is cut at eight lines with "Show all N characters" (Row 3); with
  * nothing selected the tab says so (Row 4).
  *
+ * A nested value is read whole beside the row and drawn as a tree
+ * (`nested.tsx`; Nested 1 to 8). The row before stays drawn, faded, until the
+ * new row's values are in and either its trees are too or `WAIT` has passed
+ * since the ask; past it each nested field says "Reading…" in one line, and
+ * its tree lands closed in that line. A value with no tree keeps its text,
+ * the crate's lines and the row's one press under it.
+ *
  * One state: the tab follows the table's active cell (`FrameState.active`),
  * its values read from the app (`App.row`: the page the table holds, or
  * that one row read alone). The values and the field names are the text;
@@ -23,13 +30,18 @@
  * fields and their buttons.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { copyRowText, dropRowFocus, getFieldCopy, getRowFocusAsks, letGoRow, rowNested, rowValues, selectCell, subscribeFieldCopy, subscribeRowFocus, takeRowFocus } from './core.ts';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
+import { copyRowText, dropRowFocus, getFieldCopy, getRowFocusAsks, letGoRow, nestedLevel, nestedText, readNested, rowNested, rowValues, selectCell, subscribeFieldCopy, subscribeRowFocus, takeRowFocus } from './core.ts';
 import { Badge, Icon, type IconName } from './icons.tsx';
 import { closeFieldMenuOff, openFieldMenu, useFieldMenu } from './menus.tsx';
-import type { FrameState, NestedValues, RowValues } from './state.ts';
+import { type DrawnRow, levelKey, openInside, OwnCount, Reading, Tree, type TreePresses, twistsOf } from './nested.tsx';
+import type { FrameState, NestedLevel, NestedValue, NestedValues, RowValues } from './state.ts';
 
 type Field = RowValues['fields'][number];
+
+/** The one wait of a row's trees, from its ask, in milliseconds. */
+const WAIT = 100;
 
 const count = (n: number): string => n.toLocaleString('en-US');
 
@@ -75,8 +87,13 @@ function keepInSight(list: HTMLElement, field: HTMLElement): void {
   else if (inner.bottom > outer.bottom) list.scrollTop += Math.min(inner.bottom - outer.bottom, inner.top - outer.top);
 }
 
-/** A value: NULL as NULL; long text cut at eight lines with Show all. */
-function Value({ field, nested }: { field: Field; nested: NestedValues | null }) {
+/** A nested value with no tree: what is said under its text, and the row's
+ *  press. */
+type NoTree = Extract<NestedValue, { kind: 'text' }>;
+
+/** A value: NULL as NULL; long text cut at eight lines with Show all; a
+ *  nested one with no tree, its lines and the row's press under it. */
+function Value({ field, noTree, asking, onRead }: { field: Field; noTree: NoTree | null; asking: boolean; onRead: (bytes: number | undefined) => void }) {
   const text = useRef<HTMLDivElement>(null);
   const [cut, setCut] = useState(false);
   const [open, setOpen] = useState(false);
@@ -110,10 +127,26 @@ function Value({ field, nested }: { field: Field; nested: NestedValues | null })
           <span>{field.cut ? `Show the first ${count(field.length)} characters` : `Show all ${count(field.length)} characters`}</span>
         </button>
       )}
-      {field.cut && (
+      {field.cut && !noTree && (
         <div className="text-[11px] leading-4 text-foreground-subtle select-none">
-          {cutLine(field, nested)}
+          The first {count(field.length)} characters of a longer value. Copy this value copies these {count(field.length)}.
         </div>
+      )}
+      {noTree?.lines.map((line, i) => (
+        <div key={i} data-nested-line className={`text-[11px] leading-4 text-pretty select-none ${line.error ? 'text-error' : 'text-foreground-subtle'}`}>
+          {line.text}
+        </div>
+      ))}
+      {noTree?.press && (
+        <button
+          type="button"
+          data-nested-press
+          aria-disabled={asking || undefined}
+          onClick={() => !asking && onRead(noTree.press!.bytes)}
+          className="mt-1 h-[26px] cursor-pointer self-start rounded-[5px] border border-border-strong px-2 text-[11.5px] text-foreground outline-none select-none hover:bg-surface-active focus-visible:shadow-[0_0_0_2px_var(--accent)] aria-disabled:cursor-default aria-disabled:opacity-50"
+        >
+          {noTree.press.label}
+        </button>
       )}
       {open && partial && (
         <div className="text-[11px] leading-4 text-foreground-subtle select-none">
@@ -124,22 +157,24 @@ function Value({ field, nested }: { field: Field; nested: NestedValues | null })
   );
 }
 
-/** What is said under a value the page cut: what its copy writes. One read
- *  whole (`nested`, once it is) is copied whole where it has a tree, and
- *  where it has none its line is the app's. */
-function cutLine(field: Field, nested: NestedValues | null): string {
-  const first = `The first ${count(field.length)} characters of a longer value.`;
-  const value = field.whole ? nested?.fields.find((other) => other.index === field.index)?.value : undefined;
-  if (value?.kind === 'text' && value.lines[0]) return value.lines[0].text;
-  if (field.whole && value?.kind !== 'plain') return first;
-  return `${first} Copy this value copies these ${count(field.length)}.`;
+/** Commits `change` at once. A press that goes with it (its button drawn no
+ *  longer) would drop its focus to the page: `to` takes it. */
+function settle(change: () => void, to: () => HTMLElement | null | undefined): void {
+  const had = document.activeElement;
+  flushSync(change);
+  if (had instanceof HTMLElement && had !== document.body && !had.isConnected) to()?.focus({ preventScroll: true });
 }
 
-function FieldRow({ field, nested, rows, row, active, menu }: { field: Field; nested: NestedValues | null; rows: string; row: number; active: boolean; menu: boolean }) {
+/** The field a press is in, once it's gone. */
+const fieldOf = (list: HTMLElement | null, column: number): HTMLElement | null => list?.querySelector<HTMLElement>(`[data-field="${column}"]`) ?? null;
+
+function FieldRow({ field, drawn, view, presses, onRead, active, menu }: { field: Field; drawn: DrawnRow; view: string; presses: TreePresses; onRead: (bytes: number | undefined) => void; active: boolean; menu: boolean }) {
+  const { rows, row } = drawn.values;
   // The value when the tab holds it whole: a copy writes it at once where
   // a browser has no ClipboardItem (`core.ts`'s `copyRowText`). One read
   // whole is copied as JSON, which only the app has.
   const known = !field.whole && field.value !== null && field.length === [...field.value].length ? field.value : null;
+  const nested = field.whole ? drawn.nested?.fields.find((other) => other.index === field.index)?.value : undefined;
   return (
     <div
       data-field={field.index}
@@ -157,7 +192,8 @@ function FieldRow({ field, nested, rows, row, active, menu }: { field: Field; ne
         {field.hidden && <span className="shrink-0 text-[10.5px] whitespace-nowrap text-foreground-subtle select-none">hidden in the table</span>}
         {field.shown && <span className="shrink-0 text-[10.5px] whitespace-nowrap text-foreground-subtle select-none">drawn as {field.shown}</span>}
         <span className="flex-1" />
-        <div className={`flex items-center gap-0.5 ${menu ? '' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-done]]:opacity-100 [@media(hover:none)]:opacity-100'}`}>
+        {nested?.kind === 'tree' && <OwnCount drawn={drawn} view={view} column={field.index} name={field.name} presses={presses} />}
+        <div className={`flex shrink-0 items-center gap-0.5 ${menu ? '' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-done]]:opacity-100 [@media(hover:none)]:opacity-100'}`}>
           <CopyButton label="Copy this value" run={() => copyRowText(rows, row, field.index, known)} field={{ row, column: field.index }} className={smallButton} size={12} />
           <button
             type="button"
@@ -171,17 +207,82 @@ function FieldRow({ field, nested, rows, row, active, menu }: { field: Field; ne
           </button>
         </div>
       </div>
-      {/* Keyed by its row: an opened value closes on another row. */}
-      <Value key={row} field={field} nested={nested} />
+      {isReading(field, drawn.nested) ? (
+        <Reading />
+      ) : nested?.kind === 'tree' ? (
+        <Tree drawn={drawn} view={view} column={field.index} name={field.name} presses={presses} />
+      ) : (
+        // Keyed by its row: an opened value closes on another row.
+        <Value key={row} field={field} noTree={nested?.kind === 'text' ? nested : null} asking={drawn.asking} onRead={onRead} />
+      )}
     </div>
   );
+}
+
+const sameRow = (a: RowValues, b: RowValues): boolean => a.rows === b.rows && a.row === b.row;
+
+/** A row's nested values, with each level drawn with them: a value's own,
+ *  and those the visitor left open inside it. */
+async function readTrees(read: Promise<NestedValues | null>, open: Map<string, boolean>): Promise<{ nested: NestedValues; levels: Map<string, NestedLevel> } | null> {
+  const nested = await read;
+  if (!nested) return null;
+  const levels = new Map<string, NestedLevel>();
+  await Promise.all(
+    nested.fields.map(async ({ index, value }) => {
+      if (value.kind !== 'tree') return;
+      levels.set(levelKey(index, []), value.level);
+      await openInside(nested, index, [], value.level, open, levels);
+    }),
+  );
+  return { nested, levels };
+}
+type Trees = NonNullable<Awaited<ReturnType<typeof readTrees>>>;
+
+const NO_TREES = { nested: null, levels: new Map<string, NestedLevel>(), texts: new Map(), shut: new Set<number>(), asking: false } satisfies Omit<DrawnRow, 'values'>;
+
+/** Whether `field` says "Reading…": its nested value isn't in yet. */
+const isReading = (field: Field, nested: NestedValues | null): boolean => field.whole === true && !nested?.fields.some((other) => other.index === field.index);
+
+/** `drawn`'s columns that say "Reading…" for the row `values` is. */
+const readingIn = (drawn: DrawnRow | null, values: RowValues): number[] =>
+  drawn && sameRow(drawn.values, values) ? drawn.values.fields.filter((field) => isReading(field, drawn.nested)).map((field) => field.index) : [];
+
+/** `values` with `trees`, over what's drawn: the same row read again (a
+ *  column hidden) keeps what was opened in it, and a tree whose field says
+ *  "Reading…" lands closed in that line, whichever ask it answers. */
+function landed(drawn: DrawnRow | null, values: RowValues, trees: Trees): DrawnRow {
+  const same = drawn?.nested && sameRow(drawn.values, values) ? drawn : null;
+  return {
+    values,
+    nested: trees.nested,
+    levels: same ? new Map([...trees.levels, ...same.levels]) : trees.levels,
+    texts: same ? same.texts : new Map(),
+    shut: new Set([...(same?.shut ?? []), ...readingIn(drawn, values)]),
+    asking: false,
+  };
+}
+
+/** What a screen reader hears of nested values that came after their row:
+ *  that they're in, and why one has no tree, by its column's name; where
+ *  none has, or the row waits for its press, the reason alone. */
+function lateWords(values: RowValues, nested: NestedValues): string {
+  const row = `Row ${count(nested.row + 1)}`;
+  const said = (value: NestedValue): string => (value.kind === 'text' ? value.lines.map((line) => line.text).join(' ') : '');
+  const press = nested.fields.find(({ value }) => value.kind === 'text' && value.press);
+  if (press) return `${row}: ${said(press.value)}`;
+  const why = nested.fields.filter(({ value }) => said(value)).map(({ index, value }) => `${values.fields.find((field) => field.index === index)?.name ?? ''}: ${said(value)}`);
+  if (why.length === nested.fields.length && why.length > 0) return `${row}, ${why.join(' ')}`;
+  return [`${row}’s nested values are read.`, ...why].join(' ');
 }
 
 /** The tab's body, while a file is open. */
 export function RowView({ state }: { state: FrameState }) {
   const active = state.active;
   const rows = state.file?.rows ?? 0;
-  const [values, setValues] = useState<RowValues | null>(null);
+  const [drawn, setDrawn] = useState<DrawnRow | null>(null);
+  const values = drawn?.values ?? null;
+  /** Said once by the live region: nested values that came late. */
+  const [said, setSaid] = useState('');
   /** The row last asked for, and whether its read failed. */
   const [read, setRead] = useState<{ row: number; failed: boolean } | null>(null);
   const fields = useRef<HTMLDivElement>(null);
@@ -194,14 +295,17 @@ export function RowView({ state }: { state: FrameState }) {
   // frame's `columns` is a new array at every publish, so it's compared by
   // this, not by itself.
   const viewKey = state.columns.map((column) => `${column.index}:${column.dataType}${column.hidden ? ':h' : ''}`).join(',');
+  // What the visitor opened in a tree is kept while this is the same.
+  const treesOf = `${opening}:${state.views.find((view) => view.current)?.id ?? ''}`;
   // Read again when the row, the view, the rows shown (another view's
   // table, or its rows replaced: `state.rows`), or the file changes; an
   // answer that comes after the next ask is dropped. A read failed is said.
   useEffect(() => {
     // A field's menu on another row closes: its Copy would copy that row.
     closeFieldMenuOff(active?.row ?? null);
+    setSaid('');
     if (!active) {
-      setValues(null);
+      setDrawn(null);
       return;
     }
     // An ask for focus at another row is stale now (Enter, then an arrow
@@ -209,13 +313,40 @@ export function RowView({ state }: { state: FrameState }) {
     dropRowFocus(active.row);
     setRead({ row: active.row, failed: false });
     let live = true;
-    void rowValues(active.row).then((next) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const asked = performance.now();
+    void (async () => {
+      const next = await rowValues(active.row);
       if (!live) return;
-      if (next) setValues(next);
       setRead({ row: active.row, failed: next === null });
-    });
+      if (!next) return;
+      if (!next.fields.some((field) => field.whole)) {
+        setDrawn({ values: next, ...NO_TREES });
+        return;
+      }
+      const reading = readTrees(rowNested(next.rows, next.row), twistsOf(treesOf));
+      const waited = new Promise<'late'>((resolve) => {
+        timer = setTimeout(() => resolve('late'), Math.max(0, asked + WAIT - performance.now()));
+      });
+      const first = await Promise.race([reading, waited]);
+      if (!live) return;
+      if (first && first !== 'late') {
+        // The same row asked again while it still said "Reading…".
+        const late = readingIn(now.current.drawn, next).length > 0;
+        setDrawn((drawn) => landed(drawn, next, first));
+        if (late) setSaid(lateWords(next, first.nested));
+        return;
+      }
+      setDrawn((drawn) => (drawn && sameRow(drawn.values, next) ? { ...drawn, values: next } : { values: next, ...NO_TREES }));
+      const trees = await reading;
+      if (!live || !trees) return;
+      const late = readingIn(now.current.drawn, next).length > 0;
+      setDrawn((drawn) => landed(drawn, next, trees));
+      if (late) setSaid(lateWords(next, trees.nested));
+    })();
     return () => {
       live = false;
+      clearTimeout(timer);
     };
   }, [active?.row, viewKey, state.rows, opening]);
   // Its reads aren't wanted once the row is left or the tab closed: what
@@ -224,17 +355,124 @@ export function RowView({ state }: { state: FrameState }) {
   // again (a column hidden), which keeps its nested values. (React runs
   // this before the next row's ask above.)
   useEffect(() => letGoRow, [active?.row, state.rows, opening]);
-  // What a cut value's line says of its copy, once the value is read whole.
-  const [whole, setNested] = useState<NestedValues | null>(null);
-  const nested = values && whole?.rows === values.rows && whole.row === values.row ? whole : null;
-  useEffect(() => {
-    if (!values?.fields.some((field) => field.cut && field.whole)) return;
-    let live = true;
-    void rowNested(values.rows, values.row).then((next) => live && setNested(next));
-    return () => {
-      live = false;
+  // The row drawn, for a press's answer: one to a row left since changes
+  // nothing.
+  const now = useRef<{ drawn: DrawnRow | null; treesOf: string }>({ drawn, treesOf });
+  now.current = { drawn, treesOf };
+  const presses = useMemo<TreePresses>(() => {
+    /** Presses out, by their level's or text's key: one answers once, and a
+     *  twist pressed again takes its press back. */
+    const out = new Set<string>();
+    const change = (values: RowValues, to: (drawn: DrawnRow) => DrawnRow) => setDrawn((drawn) => (drawn && sameRow(drawn.values, values) ? to(drawn) : drawn));
+    /** The line, the numbers, or the text a press added to takes the focus
+     *  its button had, so Tab and a screen reader go on from there. */
+    const goOn = (had: boolean, to: Element | null | undefined) => {
+      if (!had || !(to instanceof HTMLElement)) return;
+      to.tabIndex = -1;
+      to.focus({ preventScroll: true });
     };
-  }, [values]);
+    const pressed = () => document.activeElement?.hasAttribute('data-nested-more') ?? false;
+    return {
+      twist(column, path, open) {
+        const { drawn, treesOf } = now.current;
+        if (!drawn) return;
+        const { values } = drawn;
+        const kept = twistsOf(treesOf);
+        const key = levelKey(column, path);
+        const own = path.length === 0;
+        const show = (levels: Map<string, NestedLevel> | null) => {
+          kept.set(key, open);
+          const to = () => fieldOf(fields.current, column)?.querySelector<HTMLElement>('[data-twist=own]');
+          settle(
+            () =>
+              change(values, (drawn) => {
+                const shut = new Set(drawn.shut);
+                if (own) shut.delete(column);
+                return { ...drawn, shut, levels: levels ? new Map([...levels, ...drawn.levels]) : drawn.levels };
+              }),
+            own ? to : () => null,
+          );
+        };
+        if (out.delete(key)) return;
+        const held = drawn.levels.get(key);
+        if (!open) {
+          show(null);
+          return;
+        }
+        out.add(key);
+        void (async () => {
+          const level = held ?? (await nestedLevel(values.rows, values.row, column, path, 0));
+          const levels = new Map<string, NestedLevel>();
+          if (level) {
+            levels.set(key, level);
+            await openInside(values, column, path, level, kept, levels, drawn.levels);
+          }
+          if (!out.delete(key) || !level) return;
+          show(levels);
+        })();
+      },
+      more(column, path, from) {
+        const { drawn, treesOf } = now.current;
+        const key = levelKey(column, path);
+        const level = drawn?.levels.get(key);
+        const press = `${key}+`;
+        if (!drawn || !level || out.has(press)) return;
+        const { values } = drawn;
+        out.add(press);
+        void (async () => {
+          const next = await nestedLevel(values.rows, values.row, column, path, level.lines.length);
+          const levels = new Map<string, NestedLevel>();
+          if (next) await openInside(values, column, path, next, twistsOf(treesOf), levels, drawn.levels);
+          out.delete(press);
+          if (!next) return;
+          const had = pressed();
+          flushSync(() =>
+            change(values, (drawn) => {
+              levels.set(key, { ...level, lines: [...level.lines, ...next.lines], more: next.more });
+              return { ...drawn, levels: new Map([...drawn.levels, ...levels]) };
+            }),
+          );
+          goOn(had, level.what === 'numbers' ? from : from?.children[level.lines.length]);
+        })();
+      },
+      text(column, path, from) {
+        const { drawn } = now.current;
+        const key = levelKey(column, path);
+        if (!drawn || out.has(key)) return;
+        const { values } = drawn;
+        out.add(key);
+        void nestedText(values.rows, values.row, column, path).then((text) => {
+          out.delete(key);
+          if (!text) return;
+          const had = pressed();
+          flushSync(() => change(values, (drawn) => ({ ...drawn, texts: new Map(drawn.texts).set(key, text) })));
+          goOn(had, from);
+        });
+      },
+    };
+  }, []);
+  // The row's press under a nested value with no tree: "Read about 22 MB",
+  // which allows the bytes it names, or "Try again".
+  const readWhole = useMemo(
+    () => (bytes: number | undefined) => {
+      const { drawn, treesOf } = now.current;
+      if (!drawn || drawn.asking) return;
+      const { values } = drawn;
+      const still = () => now.current.drawn !== null && sameRow(now.current.drawn.values, values);
+      setDrawn({ ...drawn, asking: true });
+      setSaid('');
+      void readTrees(readNested(values.rows, values.row, bytes), twistsOf(treesOf)).then((trees) => {
+        if (!still()) return;
+        const field = document.activeElement?.closest<HTMLElement>('[data-field]');
+        settle(
+          () => setDrawn((drawn) => (!drawn || !sameRow(drawn.values, values) ? drawn : trees ? landed({ ...drawn, levels: new Map(), shut: new Set() }, drawn.values, trees) : { ...drawn, asking: false })),
+          () => field,
+        );
+        if (trees) setSaid(lateWords(values, trees.nested));
+      });
+    },
+    [],
+  );
   // The field Enter asked for, once its row is drawn: now if it is, or
   // when its values come.
   useLayoutEffect(() => {
@@ -318,9 +556,12 @@ export function RowView({ state }: { state: FrameState }) {
           )
         )}
         {!failed && shown?.fields.map((field) => (
-          <FieldRow key={field.index} field={field} nested={nested} rows={shown.rows} row={shown.row} active={field.index === active.column} menu={menu?.index === field.index && menu.row === shown.row} />
+          <FieldRow key={field.index} field={field} drawn={drawn!} view={treesOf} presses={presses} onRead={readWhole} active={field.index === active.column} menu={menu?.index === field.index && menu.row === shown.row} />
         ))}
       </div>
+      <span role="status" data-nested-said className="sr-only">
+        {said}
+      </span>
     </>
   );
 }

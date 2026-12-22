@@ -51,13 +51,13 @@
 //    file holds; the selection's summary and a grouping's totals.
 // 6. `nested` (`nested-wide`-like lines written here, beside
 //    `data/drop/nested-*.parquet`): a nested cell's text, its popover, and
-//    its Row tab field against the file's value (an object four deep, a
-//    list of objects, 768 numbers, an empty list beside a NULL), and a
-//    filter, find, a grouping's key, and a copy each reading what the cell
-//    shows, a list's profile its lengths and an object's its keys, a sort
-//    refused; a list of decimals a text
-//    column; a pivot keyed by a nested column counting its row keys; a
-//    value past 10,000 characters cut in its cell and its popover, no Keep
+//    its Row tab field's tree against the file's value (an object four
+//    deep opened a twist at a time, 768 numbers), its twists kept on the
+//    next row; a filter, find, a grouping's key, and a copy each reading
+//    what the cell shows, a list's profile its lengths and an object's its
+//    keys, a sort refused; a list of decimals a text column; a pivot keyed
+//    by a nested column counting its row keys; a value past 10,000
+//    characters cut in its cell and its popover, no Keep
 //    or Leave out in its menu, its copy said, and a group's "Show rows" on
 //    it answered in words; the same Parquet file's cell DuckDB's text, and
 //    a grouping's key of it profiled as text.
@@ -1118,13 +1118,32 @@ async function nested(page: Page, check: Check): Promise<void> {
   await activate(page, 'deep', 0);
   await page.locator('#log [role=tab]', { hasText: 'Row' }).click();
   await page.waitForSelector('#row-view [data-field]', { timeout: STEP });
-  const fields = await rowFields(page);
-  check("the Row tab's field holds the value's JSON", (fields['deep'] ?? '').includes(JSON.stringify(rows[0]!.deep)) && (fields['embedding'] ?? '').replace(/\s/g, '').includes(JSON.stringify(EMBEDDING).slice(0, 200)), JSON.stringify({ deep: (fields['deep'] ?? '').slice(0, 120), embedding: (fields['embedding'] ?? '').slice(0, 160), names: Object.keys(fields) }));
+  // Its values are read whole after the row's own: wait for the trees.
+  await page.waitForFunction(() => !document.querySelector('[data-nested-reading]') && document.querySelectorAll('#row-view [data-twist]').length > 0, null, { timeout: STEP });
+  // Trees that came late land closed; each own level opened, then each
+  // twist inside `deep`, one level at a time.
+  for (let left = await page.locator('#row-view [data-twist=own][aria-expanded=false]').count(); left > 0; left--) await page.locator('#row-view [data-twist=own][aria-expanded=false]').first().click();
+  const deepField = page.locator('#row-view [data-field][aria-label^=deep]');
+  const scrolled = () => page.evaluate(() => document.querySelector('#row-view')!.scrollTop);
+  const top = await scrolled();
+  for (const key of ['customer', 'plan', 'limits', 'regions']) {
+    await deepField.locator('[data-twist]:not([data-twist=own])', { hasText: key }).evaluate((twist) => (twist as HTMLElement).click());
+    await page.waitForFunction((key) => [...document.querySelectorAll('#row-view [data-twist][aria-expanded=true]')].some((twist) => twist.textContent!.includes(key)), key, { timeout: STEP });
+  }
+  const fields = Object.fromEntries(Object.entries(await rowFields(page)).map(([name, text]) => [name, text.replace(/\s+/g, ' ')]));
+  check("the Row tab's field is the value's tree, a twist a level, no scroll moved", /customer 1 field plan 1 field limits 2 fields seats 0 regions 2 items 0 "us" 1 "eu"/.test(fields['deep'] ?? '') && (await scrolled()) === top, `${fields['deep']}; scroll ${top} → ${await scrolled()}`);
+  check('768 numbers as running text, the first eight and the rest behind a press', new RegExp(`768 numbers ${EMBEDDING.slice(0, 8).join(', ')}, … least .* greatest .* Show all 768`).test(fields['embedding'] ?? ''), (fields['embedding'] ?? '').slice(0, 240));
+  // The twists kept on the next row, by their path; the head names the new
+  // row while the last one is still drawn, faded.
+  await page.click('#log [data-row-step=next]');
+  await page.waitForFunction(() => document.querySelector('[data-row-head]')?.textContent === 'Row 2' && !document.querySelector('[data-nested-reading]') && /seats\s+1\s/.test((document.querySelector('#row-view [data-field][aria-label^=deep]') as HTMLElement | null)?.innerText ?? ''), null, { timeout: STEP }).catch(() => null);
+  const kept = ((await rowFields(page))['deep'] ?? '').replace(/\s+/g, ' ');
+  check("the next row's tree opens where the last one was left", /seats 1 regions 1 item 0 "eu"/.test(kept), kept);
   // A copy writes what the cell shows.
   const before = (await copied(page)).length;
   await pressAt(page, await activate(page, 'calls', 0), { button: 'right' });
   const callsMenu = await menuText(page);
-  check("a nested cell's menu, as any text cell's", /^Aacalls · row 1/.test(callsMenu) && /Keep rows with this value/.test(callsMenu), callsMenu.slice(0, 80));
+  check("a nested cell's menu, as any text cell's", /^\{ \}calls · row 1/.test(callsMenu) && /Keep rows with this value/.test(callsMenu), callsMenu.slice(0, 80));
   await runItem(page, /^Copy/);
   const copy = await until(page, copied, (c) => c.length > before && !!c.at(-1));
   check("a nested cell's copy writes its JSON, quoted as a spreadsheet pastes a cell", unquoted(copy.at(-1)) === JSON.stringify(rows[0]!.calls), JSON.stringify(copy.at(-1))?.slice(0, 120));
@@ -1139,7 +1158,9 @@ async function nested(page: Page, check: Check): Promise<void> {
   // The table's copy writes the page's text, the character past the cap
   // that marks a cut among it ("Scope", 2026-12-21).
   check("a cut value's copy from the table writes the page's 10,001 characters and says so", unquoted(cutCopy.at(-1))?.length === MOST_CHARS + 1 && cutSaid === COPY_CUT, `${unquoted(cutCopy.at(-1))?.length} characters, ${JSON.stringify(cutCopy.at(-1)?.slice(0, 16))}…${JSON.stringify(cutCopy.at(-1)?.slice(-8))}; ${cutSaid}`);
-  // A filter, find, a refused sort, the profile, a grouping, and a pivot on it.
+  // A filter, find, a refused sort, the profile, a grouping, and a pivot on
+  // it, with the log in the page: `command` waits for its entry.
+  await openLog(page);
   await command(page, 'filter prices contains 2.25');
   await idle(page);
   check('a filter on a list of decimals reads its text', (await table(page))?.rows === 1, `${(await table(page))?.rows} rows`);
@@ -1154,8 +1175,7 @@ async function nested(page: Page, check: Check): Promise<void> {
   await page.keyboard.press('Escape');
   await command(page, 'sort tags');
   await idle(page);
-  // From the live region: the panel is on the Row tab, the log's entries
-  // not in the page.
+  // From the live regions, as it is heard.
   const refusedSort = await page.evaluate(() => [...document.querySelectorAll('[aria-live], [role=status], [role=alert]')].map((region) => region.textContent ?? '').join(' | '));
   const sortedBy = (await view(page))?.sort ?? null;
   check('a sort on a nested column is refused, and the view stays unsorted', refusedSort.includes('"tags" is kept as JSON: there\'s no order to sort it by.') && sortedBy === null, `${refusedSort} | ${JSON.stringify(sortedBy)}`);

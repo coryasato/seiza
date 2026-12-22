@@ -140,6 +140,25 @@ pub fn mark(columns: &[TreeColumn], values: &mut RowValues) {
     }
 }
 
+/// What a copy of column `column` writes of a row read again for it, whose
+/// nested values the tab no longer holds (the row before, still drawn while
+/// the next one reads): its text, or none for a value drawn as a tree. The
+/// text isn't what the tree's copy writes, and this row's may be cut.
+pub fn copy_unheld(
+    columns: &[TreeColumn],
+    values: &mut RowValues,
+    column: usize,
+) -> Option<String> {
+    mark(columns, values);
+    let tree = values
+        .fields
+        .iter()
+        .any(|field| field.index == column && field.whole);
+    (!tree)
+        .then(|| crate::row::copy_text(values, Some(column)))
+        .flatten()
+}
+
 fn line(text: impl Into<String>) -> Line {
     Line {
         text: text.into(),
@@ -479,6 +498,29 @@ mod tests {
         let mut whole = Whole::new("7.1".into(), 5, columns());
         whole.fields(&values);
         whole
+    }
+
+    #[test]
+    fn a_row_no_longer_held_copies_no_nested_value_as_its_text() {
+        let mut values = RowValues {
+            rows: "7.1".into(),
+            row: 5,
+            fields: vec![
+                field(0, "JSON", Some("{\"a\":1}"), true),
+                field(1, "VARCHAR[]", Some("[a, b]"), false),
+                field(2, "JSON", Some("12"), false),
+                field(3, "VARCHAR[]", None, false),
+                field(4, "BIGINT", Some("12"), false),
+            ],
+        };
+        let mut copy = |column| copy_unheld(&columns(), &mut values, column);
+        assert_eq!(copy(0), None);
+        assert_eq!(copy(1), None);
+        // Drawn as their text, so copied as it.
+        assert_eq!(copy(2).as_deref(), Some("12"));
+        assert_eq!(copy(3).as_deref(), Some(""));
+        assert_eq!(copy(4).as_deref(), Some("12"));
+        assert_eq!(copy(9), None);
     }
 
     fn tree(json: &str) -> Held {

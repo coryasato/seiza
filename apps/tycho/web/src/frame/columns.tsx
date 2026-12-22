@@ -151,7 +151,7 @@ const BAR: Record<ColumnType, string> = {
   time: 'bg-type-time',
   text: 'bg-type-text',
   boolean: 'bg-type-boolean',
-  nested: 'bg-type-text',
+  nested: 'bg-foreground-muted',
 };
 
 /** `item` (a row, or a row and its open profile) kept in its list's
@@ -194,13 +194,47 @@ function Bars({ profile, type }: { profile: PanelProfile | undefined; type: Colu
   );
 }
 
+/** What a nested column's values hold, in the place of the most common
+ *  ones (Nested 12 to 15): a list's lengths as bars, where they differ,
+ *  over their line; an object's keys, each bar its share of the rows; and
+ *  where there are no keys to list (one that looks keyed by an id), the
+ *  line alone. */
+function Held({ profile, held }: { profile: PanelProfile; held: NonNullable<PanelProfile['held']> }) {
+  if (held.kind === 'lengths' || held.keys.length === 0) {
+    return (
+      <>
+        {profile.bins && <Bars profile={profile} type="nested" />}
+        <span data-top-line className="text-[11.5px] leading-4 text-pretty text-foreground">
+          {held.line}
+        </span>
+      </>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-[5px]">
+      {held.keys.map((key, i) => (
+        // By its place: two keys cut to one start are drawn alike.
+        <div key={i} className="flex items-center gap-2 text-[11.5px]">
+          <span data-top title={key.value} className="w-[104px] shrink-0 truncate text-foreground">
+            {key.value}
+          </span>
+          <span aria-hidden="true" className="flex h-1.5 min-w-0 flex-1">
+            <span style={{ width: `${Math.max(2, Math.round((key.count / Math.max(1, held.rows)) * 100))}%`, opacity: profile.sampled ? 0.32 : 0.7 }} className={`h-1.5 rounded-[2px] ${BAR.nested}`} />
+          </span>
+          <span className="min-w-10 shrink-0 text-right text-foreground-subtle tabular-nums">{key.words}</span>
+        </div>
+      ))}
+      <span data-top-line className="text-[10.5px] text-foreground-subtle">
+        {held.line}
+      </span>
+    </div>
+  );
+}
+
 /** A text column's most common values, as the Grouping page's sketch of
- *  a text column's profile draws them; a nested column's keys and its line
- *  the same way. */
+ *  a text column's profile draws them. */
 function TopValues({ profile, type }: { profile: PanelProfile; type: ColumnType }) {
-  const { held } = profile;
-  const top = held?.kind === 'keys' ? held.keys : (profile.top ?? []);
-  const line = held?.line ?? profile.topLine;
+  const top = profile.top ?? [];
   const most = Math.max(1, ...top.map((value) => value.count));
   return (
     <div className="flex flex-col gap-[5px]">
@@ -215,9 +249,9 @@ function TopValues({ profile, type }: { profile: PanelProfile; type: ColumnType 
           <span className="shrink-0 text-right text-foreground-subtle tabular-nums">{value.words}</span>
         </div>
       ))}
-      {line && (
+      {profile.topLine && (
         <span data-top-line className="text-[10.5px] text-foreground-subtle">
-          {line}
+          {profile.topLine}
         </span>
       )}
     </div>
@@ -287,7 +321,7 @@ function Profile({ id, column, profile, unsortable, row }: { id: string; column:
           </button>
         </div>
       )}
-      {text && (profile?.top || profile?.held) ? <TopValues profile={profile} type={column.type} /> : text ? null : <Bars profile={profile} type={column.type} />}
+      {profile?.held ? <Held profile={profile} held={profile.held} /> : text && profile?.top ? <TopValues profile={profile} type={column.type} /> : text ? null : <Bars profile={profile} type={column.type} />}
       <dl className={`m-0 grid gap-x-4 gap-y-1 ${(profile?.figures ?? []).every(fitsHalf) ? 'grid-cols-2' : 'grid-cols-1'}`}>
         {(profile?.figures ?? []).map((figure) => (
           <div key={figure.label} className="flex min-w-0 justify-between gap-2 text-[11.5px]">

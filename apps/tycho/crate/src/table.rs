@@ -1754,6 +1754,12 @@ pub fn type_icon(info: &ColumnInfo) -> HeaderIcon {
             |theme| tokens(theme).type_boolean.into(),
             |theme| Hsla::from(tokens(theme).type_boolean).opacity(0.15),
         ),
+        // Neutral, as the page's (`web/src/frame/icons.tsx`, `Badge`).
+        "nested" => (
+            icons::NESTED,
+            |theme| tokens(theme).foreground_muted.into(),
+            |theme| tokens(theme).surface_active.into(),
+        ),
         _ => (
             icons::TEXT,
             |theme| tokens(theme).type_text.into(),
@@ -1776,17 +1782,19 @@ pub mod icons {
     pub const NUMBER: &str = "tycho/number.svg";
     pub const TIME: &str = "tycho/time.svg";
     pub const BOOLEAN: &str = "tycho/boolean.svg";
+    pub const NESTED: &str = "tycho/nested.svg";
     pub const CHEVRON_DOWN: &str = "tycho/chevron-down.svg";
     pub const CHEVRON_UP: &str = "tycho/chevron-up.svg";
     pub const SORT_UP: &str = "tycho/sort-up.svg";
     pub const SORT_DOWN: &str = "tycho/sort-down.svg";
     pub const SORT_NONE: &str = "tycho/sort-none.svg";
 
-    const ALL: [(&str, &[u8]); 9] = [
+    const ALL: [(&str, &[u8]); 10] = [
         (TEXT, include_bytes!("../assets/icons/text.svg")),
         (NUMBER, include_bytes!("../assets/icons/number.svg")),
         (TIME, include_bytes!("../assets/icons/time.svg")),
         (BOOLEAN, include_bytes!("../assets/icons/boolean.svg")),
+        (NESTED, include_bytes!("../assets/icons/nested.svg")),
         (
             CHEVRON_DOWN,
             include_bytes!("../assets/icons/chevron-down.svg"),
