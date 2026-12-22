@@ -728,6 +728,18 @@ read url="http://localhost:5173/" *args:
 jsonl url="http://localhost:5173/" *args: data-deps
     node {{app_dir}}/perf/jsonl.ts {{url}} {{args}}
 
+# Nested values through the page, in Chromium, Firefox, and WebKit, one set of
+# them written by the script as JSON Lines and as Parquet: the Row tab's trees
+# against the values, their copies, by keyboard and by touch; a tree held back
+# or refused; each feature on a nested column; "Show rows"; the profile; a
+# kept view and a link that sort by one; a remote row allowed and not. --only
+# <scenarios> (one file's with .jsonl or .parquet), --browsers <names>,
+# --at-once n, --quiet (failures alone). About two minutes, a browser alone
+# about 40 s. Steps in perf/nested.ts's header. Against the dev server by
+# default; `remote` needs the preview's URL.
+nested url="http://localhost:5173/" *args: data-deps
+    node {{app_dir}}/perf/nested.ts {{url}} {{args}}
+
 # By hand, in Chromium, on data/drop/asteroids-x3.parquet: what a build in
 # tycho_view leaves behind, each case in a fresh page through the bridge: a
 # copy's CREATE canceled at set points (with and without another connection

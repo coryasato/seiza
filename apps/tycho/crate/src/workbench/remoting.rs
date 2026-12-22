@@ -913,6 +913,16 @@ impl Workbench {
         self.consent_changed(cx);
     }
 
+    /// `?bench`'s hook (`crate::frame`'s `__tychoEndGrants`): what the shown
+    /// view was allowed ends, as its filters' change ends it, with its pages
+    /// still loaded.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn end_grants_for_bench(&mut self, cx: &mut Context<Self>) {
+        if let Some(current) = self.views().map(crate::views::Views::current) {
+            self.end_consent(Scope::Filters(current), cx);
+        }
+    }
+
     /// The ledger changed: every table's held pages it let go decide
     /// again, and the frame's ask is drawn anew.
     pub(super) fn consent_changed(&mut self, cx: &mut Context<Self>) {

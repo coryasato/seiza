@@ -1386,6 +1386,7 @@ mod web {
             install_pin_hook();
             install_pages_hook();
             install_stop_hook();
+            install_grants_hook();
         }
     }
 
@@ -1404,6 +1405,25 @@ mod web {
         let _ = Reflect::set(
             &js_sys::global(),
             &JsValue::from_str("__tychoStopEngine"),
+            hook.as_ref(),
+        );
+        hook.forget();
+    }
+
+    /// `?bench` only: `globalThis.__tychoEndGrants()` ends what the shown
+    /// view's reads of a remote file were allowed, its loaded pages kept: a
+    /// row on screen whose nested values aren't read without a press. No
+    /// step a visitor takes ends a grant and leaves its page
+    /// (`docs/DECISIONS.md`, "Perf tooling and budgets", 2026-12-21).
+    fn install_grants_hook() {
+        let hook = Closure::<dyn Fn()>::new(|| {
+            send(on_workbench(|workbench, _, cx| {
+                workbench.end_grants_for_bench(cx);
+            }));
+        });
+        let _ = Reflect::set(
+            &js_sys::global(),
+            &JsValue::from_str("__tychoEndGrants"),
             hook.as_ref(),
         );
         hook.forget();

@@ -2231,3 +2231,12 @@ Results: no results note (Tycho records no measurements); the evidence is C1 and
 - **A value that lands closed needs its own twist.** The boards drew an object's first level with nothing to close it; the rule that nothing moves as a tree lands made one necessary.
 
 Results: no results note (Tycho records no measurements); the evidence is D1 and D2's lines in `PLAN.md`.
+
+## M39, part E: nested values checked through the page (2026-12-21)
+
+- **A file written for a check may not hold what was written.** DuckDB's Parquet writer keeps `-0.0` and `0.0` as one entry of a column's dictionary, so every row came back `-0.0` and two groups were one. The trees were right and the file was wrong: `DICTIONARY_SIZE_LIMIT 0` writes both.
+- **In WebKit a click on a button focuses the field around it, and the next Tab goes on from the button.** The script's `focus()` on that field moved nothing, and Tab left the field. A keyboard step starts from a focus that really moves.
+- **A wait that swallows its timeout costs its whole timeout, and says nothing.** A menu item that opens an editor waited 15 s for a menu that the editor had replaced, and passed. The harness's rule says so already; it was found by timing each step.
+- **A request count proves little where DuckDB holds the bytes.** The remote row's press fetched nothing: the page's read had brought them. The check counts the tree's queries sent, none before the press and one after.
+
+Results: no results note (Tycho records no measurements); the evidence is E1's line in `PLAN.md`.
