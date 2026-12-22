@@ -60,6 +60,7 @@
 
 use std::collections::BTreeMap;
 
+use super::texts::Texts;
 use super::{Copy, Estimate, Format, Said, Saved, Storage, room};
 use crate::views::ViewId;
 
@@ -388,6 +389,8 @@ pub struct Machine {
     /// Its bytes as last read through the page's handle: none before a
     /// read has landed.
     read: Option<u64>,
+    /// What it says of the values it wrote as text.
+    texts: Texts,
     /// Ends with a down failure: DuckDB's stop's notice names it.
     down: bool,
     /// What its entry said as it ended.
@@ -415,6 +418,7 @@ impl Machine {
             estimate: None,
             done: None,
             read: None,
+            texts: Texts::None,
             down: false,
             last: None,
         };
@@ -756,6 +760,7 @@ impl Machine {
         match event {
             Event::Saved(Ok(bytes)) => {
                 let name = self.name.clone();
+                let texts = self.texts.clone();
                 let said = match (&self.picked, self.stored) {
                     (Some(picked), stored) => {
                         out.extend(stored.map(Effect::Remove));
@@ -764,6 +769,7 @@ impl Machine {
                             to: Saved::Picked(picked.clone()),
                             bytes,
                             copy: Copy::None,
+                            texts,
                         }
                     }
                     // A download's copy is kept for "Save again", but
@@ -776,6 +782,7 @@ impl Machine {
                             name,
                             bytes,
                             copy: Copy::Kept,
+                            texts,
                         }
                     }
                     (None, stored) => {
@@ -784,6 +791,7 @@ impl Machine {
                             name,
                             bytes,
                             copy: Copy::None,
+                            texts,
                         }
                     }
                 };
@@ -1191,10 +1199,13 @@ impl Exports {
         };
         effects.push((id, Effect::Remove(kept.stored)));
         let said = match kept.said {
-            Said::Sent { name, bytes, .. } => Said::Sent {
+            Said::Sent {
+                name, bytes, texts, ..
+            } => Said::Sent {
                 name,
                 bytes,
                 copy: Copy::Gone,
+                texts,
             },
             said => said,
         };

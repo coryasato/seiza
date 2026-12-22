@@ -670,5 +670,15 @@
     "sha256": "7d6956dc0e836c64a08d7ea9c02f0bfad0b28342b59588bcdfb9409e783b9c90",
     "source": "generated: a nested value past each of the Row tab's limits: 4,000,000 characters; 100, 101, 1,000, and 2,500 items; texts past 300 and 10,000 characters",
     "writer": "DuckDB v1.4.5, ZSTD, ROW_GROUP_SIZE 30720"
+  },
+  "fixtures-src/jsonl/words-later.jsonl": {
+    "bytes": 510,
+    "sha256": "4e00b05e293f886204062b7841076ed6dfa6eb68f8840f4168f448675065650a",
+    "source": "written by hand: words.jsonl's later chunk: a word first in decimals, in whole numbers, in a key null till then, and in a new key; other text after words; dates after an infinite one"
+  },
+  "fixtures-src/jsonl/words.jsonl": {
+    "bytes": 1386,
+    "sha256": "d869615478bc6ee407fc215915a4b3484e7ca7f9e619e159c337d539955d0b62",
+    "source": "written by hand: NaN and the infinities as text: among decimals, whole numbers, and dates, alone, spelled another way, beside other text, among times, and inside a nested value"
   }
 }

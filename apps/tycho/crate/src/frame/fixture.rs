@@ -117,6 +117,7 @@ fn entry(id: u32) -> crate::log::EntryView {
             action: "numbers",
         }],
         read: vec!["postal_code read as numbers.".into()],
+        wrote: vec!["\"apogee_km\": 51 values written as text (Infinity)".into()],
         save_again: Some("Kept for this session."),
     }
 }

@@ -18,8 +18,56 @@ fn column(name: &str, data_type: &str, read: Read) -> Column {
         name: name.into(),
         data_type: data_type.into(),
         read,
+        words: false,
+        words_alone: false,
         earlier: Vec::new(),
     }
+}
+
+/// `column`, a value of it one of the words.
+fn worded(column: Column) -> Column {
+    Column {
+        words: true,
+        ..column
+    }
+}
+
+/// A column whose first chunk held the words alone.
+fn alone(column: Column) -> Column {
+    Column {
+        words_alone: true,
+        ..worded(column)
+    }
+}
+
+/// After the words alone, a whole number a double would round is a misfit,
+/// its digits kept as text; once decimals were seen, it's a decimal.
+#[test]
+fn a_whole_number_past_a_doubles_after_the_words_alone_is_a_misfit() {
+    let held = |values, words, numbers, decimals| Held {
+        values,
+        words,
+        numbers,
+        decimals,
+        ..Held::default()
+    };
+    let only = Column::of(&info("x", "VARCHAR"), &held(3, 3, 0, 0));
+    assert_eq!(only, alone(column("x", "DOUBLE", Read::Decimal)));
+    let among = Column::of(&info("x", "JSON"), &held(3, 1, 2, 1));
+    assert_eq!(among, worded(column("x", "DOUBLE", Read::Decimal)));
+    let rounds = "WHEN regexp_full_match(CAST(\"x\" AS VARCHAR), '-?[0-9]{16,}') AND \
+                  coalesce(abs(TRY_CAST(CAST(\"x\" AS VARCHAR) AS HUGEINT)) > 9007199254740992, true) \
+                  THEN error('tycho-json value 0') WHEN json_type(\"x\") IN";
+    assert!(
+        only.guard(0).unwrap().contains(rounds),
+        "{:?}",
+        only.guard(0)
+    );
+    assert!(!among.guard(0).unwrap().contains("HUGEINT"));
+    // A key with no value till a later chunk brings the words alone.
+    let mut columns = [column("x", "JSON", Read::Pending)];
+    widen(&mut columns, Misfit::Pending(0), Some(&only), 10).unwrap();
+    assert!(columns[0].words && columns[0].words_alone);
 }
 
 fn info(name: &str, data_type: &str) -> ColumnInfo {
@@ -103,7 +151,12 @@ fn keys_duckdb_cant_name_apart_refuse_the_open_by_name() {
 #[test]
 fn each_sniffed_type_is_read_as_it_is_stored() {
     let of = |data_type: &str, holds: bool, times: bool| {
-        let column = Column::of(&info("c", data_type), holds, times);
+        let held = Held {
+            values: u64::from(holds),
+            times: u64::from(times),
+            ..Held::default()
+        };
+        let column = Column::of(&info("c", data_type), &held);
         (column.data_type, column.read)
     };
     let pair = |data_type: &str, read| (data_type.to_owned(), read);
@@ -146,6 +199,89 @@ fn each_sniffed_type_is_read_as_it_is_stored() {
 }
 
 #[test]
+fn decimals_with_the_words_or_the_words_alone_are_numbers() {
+    let of = |data_type: &str, values, words, numbers, decimals, times| {
+        let held = Held {
+            values,
+            times,
+            words,
+            numbers,
+            decimals,
+            ..Held::default()
+        };
+        let column = Column::of(&info("c", data_type), &held);
+        assert_eq!(column.words, words > 0, "{data_type}");
+        (column.data_type, column.read)
+    };
+    let number = ("DOUBLE".to_owned(), Read::Decimal);
+    // Decimals beside them; a whole number among the decimals too.
+    assert_eq!(of("JSON", 5, 2, 3, 1, 0), number);
+    // The words alone, before a date or a time is looked for: the
+    // infinities are sniffed as a `DATE`, and each casts to a time.
+    assert_eq!(of("DATE", 3, 3, 0, 0, 0), number);
+    assert_eq!(of("VARCHAR", 3, 3, 0, 0, 3), number);
+    // Whole numbers beside them keep their digits, as `JSON`; so does any
+    // column with other text or another kind.
+    let mixed = ("JSON".to_owned(), Read::Mixed);
+    assert_eq!(of("JSON", 5, 2, 3, 0, 0), mixed);
+    assert_eq!(of("JSON", 6, 2, 3, 1, 0), mixed);
+    // No word: as before.
+    assert_eq!(of("JSON", 3, 0, 3, 3, 0), mixed);
+    assert_eq!(of("JSON", 0, 0, 0, 0, 0), ("JSON".into(), Read::Pending));
+    // Dates and times with an infinite one, and text with a word.
+    assert_eq!(of("DATE", 3, 1, 0, 0, 0), ("DATE".into(), Read::Date));
+    assert_eq!(
+        of("VARCHAR", 3, 1, 0, 0, 3),
+        ("TIMESTAMP".into(), Read::Time)
+    );
+    // Dates beside `inf`, each of which casts to a time, are text.
+    let days = Held {
+        values: 3,
+        times: 3,
+        days: 3,
+        ..Held::default()
+    };
+    assert_eq!(Column::of(&info("c", "VARCHAR"), &days).read, Read::Typed);
+    assert_eq!(
+        of("VARCHAR", 3, 1, 0, 0, 1),
+        ("VARCHAR".into(), Read::Typed)
+    );
+}
+
+#[test]
+fn a_chunks_words_are_noted_in_every_column_of_decimals_that_holds_one() {
+    let mut columns = vec![
+        column("loss", "DOUBLE", Read::Decimal),
+        column("norm", "DOUBLE", Read::Decimal),
+        column("rate", "DOUBLE", Read::Decimal),
+        column("step", "BIGINT", Read::Integer),
+    ];
+    let chunk = [
+        worded(column("norm", "JSON", Read::Mixed)),
+        column("rate", "DOUBLE", Read::Decimal),
+        worded(column("step", "JSON", Read::Mixed)),
+    ];
+    note_words(&mut columns, 0, &chunk);
+    let words: Vec<bool> = columns.iter().map(|column| column.words).collect();
+    assert_eq!(words, [true, true, false, false]);
+    // Noted, not widened; a later text widens it, its words kept as the
+    // file wrote them.
+    assert_eq!(widen(&mut columns, Misfit::Word(0), None, 40), None);
+    widen(&mut columns, Misfit::Value(0), None, 40).unwrap();
+    assert_eq!(
+        earlier_text(&columns[0], "\"loss\"", "r", 0).unwrap(),
+        "CASE WHEN r < 40 THEN CASE CAST(TRY_CAST(\"loss\" AS DOUBLE) AS VARCHAR) \
+         WHEN 'nan' THEN 'NaN' WHEN 'inf' THEN 'Infinity' WHEN '-inf' THEN '-Infinity' \
+         ELSE CAST(TRY_CAST(\"loss\" AS DOUBLE) AS VARCHAR) END ELSE \"loss\" END"
+    );
+    // A key with no value yet, its first one a word.
+    let mut pending = vec![column("gone", "JSON", Read::Pending)];
+    let sniffed = worded(column("gone", "DOUBLE", Read::Decimal));
+    widen(&mut pending, Misfit::Pending(0), Some(&sniffed), 40).unwrap();
+    assert_eq!(pending, [sniffed]);
+}
+
+#[test]
 fn a_chunks_text_and_json_columns_are_read_once_more_for_their_values() {
     let sniffed = [
         info("id", "BIGINT"),
@@ -153,24 +289,55 @@ fn a_chunks_text_and_json_columns_are_read_once_more_for_their_values() {
         info("error", "JSON"),
         info("name", "VARCHAR"),
         info("mixed", "JSON"),
+        info("day", "DATE"),
+        info("loss", "JSON"),
     ];
     assert_eq!(
         typing_sql("f.jsonl", &sniffed).unwrap(),
-        "SELECT count(\"at\") AS v0, count(CAST(TRY_CAST(\"at\" AS TIMESTAMPTZ) AS TIMESTAMP)) AS t0, \
-         count(\"error\") AS v1, \
-         count(\"name\") AS v2, count(CAST(TRY_CAST(\"name\" AS TIMESTAMPTZ) AS TIMESTAMP)) AS t2, \
-         count(\"mixed\") AS v3 \
+        "SELECT count(\"at\") AS v0, count(*) FILTER (\"at\" IN ('NaN', 'Infinity', '-Infinity')) AS w0, \
+         count(CAST(TRY_CAST(\"at\" AS TIMESTAMPTZ) AS TIMESTAMP)) AS t0, \
+         count(*) FILTER (regexp_full_match(trim(\"at\"), '[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|-?(?i:infinity)|-?(?i:inf)')) AS d0, \
+         count(\"error\") AS v1, count(*) FILTER (CAST(\"error\" AS VARCHAR) IN ('\"NaN\"', '\"Infinity\"', '\"-Infinity\"')) AS w1, \
+         count(*) FILTER (json_type(\"error\") IN ('UBIGINT', 'BIGINT', 'DOUBLE')) AS n1, \
+         count(*) FILTER (json_type(\"error\") = 'DOUBLE' AND NOT regexp_full_match(CAST(\"error\" AS VARCHAR), '-?[0-9]+')) AS d1, \
+         count(\"name\") AS v2, count(*) FILTER (\"name\" IN ('NaN', 'Infinity', '-Infinity')) AS w2, \
+         count(CAST(TRY_CAST(\"name\" AS TIMESTAMPTZ) AS TIMESTAMP)) AS t2, \
+         count(*) FILTER (regexp_full_match(trim(\"name\"), '[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|-?(?i:infinity)|-?(?i:inf)')) AS d2, \
+         count(\"mixed\") AS v3, count(*) FILTER (CAST(\"mixed\" AS VARCHAR) IN ('\"NaN\"', '\"Infinity\"', '\"-Infinity\"')) AS w3, \
+         count(*) FILTER (json_type(\"mixed\") IN ('UBIGINT', 'BIGINT', 'DOUBLE')) AS n3, \
+         count(*) FILTER (json_type(\"mixed\") = 'DOUBLE' AND NOT regexp_full_match(CAST(\"mixed\" AS VARCHAR), '-?[0-9]+')) AS d3, \
+         count(\"day\") AS v4, count(*) FILTER (\"day\" IN ('NaN', 'Infinity', '-Infinity')) AS w4, \
+         count(\"loss\") AS v5, count(*) FILTER (CAST(\"loss\" AS VARCHAR) IN ('\"NaN\"', '\"Infinity\"', '\"-Infinity\"')) AS w5, \
+         count(*) FILTER (json_type(\"loss\") IN ('UBIGINT', 'BIGINT', 'DOUBLE')) AS n5, \
+         count(*) FILTER (json_type(\"loss\") = 'DOUBLE' AND NOT regexp_full_match(CAST(\"loss\" AS VARCHAR), '-?[0-9]+')) AS d5 \
          FROM read_json('f.jsonl', format = 'newline_delimited', records = true, \
-         columns = {'at': 'VARCHAR', 'error': 'JSON', 'name': 'VARCHAR', 'mixed': 'JSON'})"
+         columns = {'at': 'VARCHAR', 'error': 'JSON', 'name': 'VARCHAR', 'mixed': 'JSON', \
+         'day': 'VARCHAR', 'loss': 'JSON'})"
     );
     assert_eq!(typing_sql("f.jsonl", &[info("id", "BIGINT")]), None);
     let answer = result(vec![
         ("v0", ints(&[3])),
+        ("w0", ints(&[0])),
         ("t0", ints(&[3])),
+        ("d0", ints(&[1])),
         ("v1", ints(&[0])),
+        ("w1", ints(&[0])),
+        ("n1", ints(&[0])),
+        ("d1", ints(&[0])),
         ("v2", ints(&[3])),
+        ("w2", ints(&[0])),
         ("t2", ints(&[1])),
+        ("d2", ints(&[0])),
         ("v3", ints(&[2])),
+        ("w3", ints(&[0])),
+        ("n3", ints(&[1])),
+        ("d3", ints(&[0])),
+        ("v4", ints(&[3])),
+        ("w4", ints(&[1])),
+        ("v5", ints(&[3])),
+        ("w5", ints(&[2])),
+        ("n5", ints(&[1])),
+        ("d5", ints(&[1])),
     ]);
     let columns = typed(&sniffed, Some(&answer)).unwrap();
     let reads: Vec<(&str, &str, Read)> = columns
@@ -185,6 +352,8 @@ fn a_chunks_text_and_json_columns_are_read_once_more_for_their_values() {
             ("error", "JSON", Read::Pending),
             ("name", "VARCHAR", Read::Typed),
             ("mixed", "JSON", Read::Mixed),
+            ("day", "DATE", Read::Date),
+            ("loss", "DOUBLE", Read::Decimal),
         ]
     );
     assert_eq!(
@@ -211,6 +380,7 @@ fn every_chunk_is_read_with_its_columns_fixed_and_guarded() {
         column("meta", "JSON", Read::Typed),
         column("day", "DATE", Read::Date),
         column("clock", "TIME", Read::Clock),
+        worded(column("loss", "DOUBLE", Read::Decimal)),
     ];
     assert_eq!(
         create_sql("tycho_csv.f3.c1", "tycho/file-3-1.jsonl", &columns, None),
@@ -220,19 +390,23 @@ fn every_chunk_is_read_with_its_columns_fixed_and_guarded() {
          WHEN json_type(\"id\") = 'DOUBLE' THEN error('tycho-json decimal 0') \
          ELSE error('tycho-json value 0') END AS \"id\", \
          CASE WHEN \"score\" IS NULL THEN NULL WHEN json_type(\"score\") IN ('UBIGINT', 'BIGINT', 'DOUBLE') \
-         THEN CAST(\"score\" AS DOUBLE) ELSE error('tycho-json value 1') END AS \"score\", \
+         THEN CAST(\"score\" AS DOUBLE) WHEN CAST(\"score\" AS VARCHAR) IN ('\"NaN\"', '\"Infinity\"', '\"-Infinity\"') \
+         THEN error('tycho-json word 1') ELSE error('tycho-json value 1') END AS \"score\", \
          CASE WHEN \"ok\" IS NULL THEN NULL WHEN json_type(\"ok\") = 'BOOLEAN' \
          THEN CAST(\"ok\" AS BOOLEAN) ELSE error('tycho-json value 2') END AS \"ok\", \
          CASE WHEN \"at\" IS NULL THEN NULL ELSE coalesce(CAST(TRY_CAST(\"at\" AS TIMESTAMPTZ) AS TIMESTAMP), \
          error('tycho-json value 3')) END AS \"at\", \
          CASE WHEN \"error\" IS NULL THEN CAST(NULL AS JSON) ELSE error('tycho-json pending 4') END AS \"error\", \
          CASE WHEN \"day\" IS NULL THEN NULL ELSE coalesce(CASE WHEN regexp_full_match(trim(\"day\"), \
-         '[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}') THEN TRY_CAST(\"day\" AS DATE) END, error('tycho-json value 7')) END AS \"day\", \
+         '[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|-?(?i:infinity)') THEN TRY_CAST(\"day\" AS DATE) END, error('tycho-json value 7')) END AS \"day\", \
          CASE WHEN \"clock\" IS NULL THEN NULL ELSE coalesce(CASE WHEN regexp_full_match(trim(\"clock\"), \
-         '[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?') THEN TRY_CAST(\"clock\" AS TIME) END, error('tycho-json value 8')) END AS \"clock\") \
+         '[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?') THEN TRY_CAST(\"clock\" AS TIME) END, error('tycho-json value 8')) END AS \"clock\", \
+         CASE WHEN \"loss\" IS NULL THEN NULL WHEN json_type(\"loss\") IN ('UBIGINT', 'BIGINT', 'DOUBLE') \
+         THEN CAST(\"loss\" AS DOUBLE) WHEN CAST(\"loss\" AS VARCHAR) IN ('\"NaN\"', '\"Infinity\"', '\"-Infinity\"') \
+         THEN CAST(\"loss\" AS DOUBLE) ELSE error('tycho-json value 9') END AS \"loss\") \
          FROM read_json('tycho/file-3-1.jsonl', format = 'newline_delimited', records = true, \
          columns = {'id': 'JSON', 'score': 'JSON', 'ok': 'JSON', 'at': 'VARCHAR', 'error': 'JSON', \
-         'name': 'VARCHAR', 'meta': 'JSON', 'day': 'VARCHAR', 'clock': 'VARCHAR'})"
+         'name': 'VARCHAR', 'meta': 'JSON', 'day': 'VARCHAR', 'clock': 'VARCHAR', 'loss': 'JSON'})"
     );
     // A file with its own `rowid` numbers its rows as a CSV's does, and a
     // file of nothing guarded reads `*`.
@@ -306,11 +480,13 @@ fn rows_before_a_widening_to_text_read_as_their_tables_stored_them() {
             Earlier {
                 read: Read::Integer,
                 data_type: "BIGINT".into(),
+                words: false,
                 until: 50
             },
             Earlier {
                 read: Read::Decimal,
                 data_type: "DOUBLE".into(),
+                words: false,
                 until: 200
             }
         ]
@@ -705,6 +881,8 @@ fn the_reading_says_what_was_nested_timed_late_and_widened() {
         column("latency_ms", "BIGINT", Read::Integer),
         column("label", "JSON", Read::Mixed),
         column("retries", "JSON", Read::Pending),
+        worded(column("loss", "DOUBLE", Read::Decimal)),
+        worded(column("note", "VARCHAR", Read::Typed)),
     ]);
     let facts = |reading: &Reading, stopped| {
         let facts = reading.facts(stopped);
@@ -728,6 +906,7 @@ fn the_reading_says_what_was_nested_timed_late_and_widened() {
             pair("Nested, kept as JSON", "messages, usage"),
             pair("Mixed kinds, kept as JSON", "label"),
             pair("Times, read from ISO text", "created_at"),
+            pair("Numbers, NaN and Infinity read from text", "loss"),
         ]
     );
     assert_eq!(reading.late_said(), None);
@@ -745,7 +924,7 @@ fn the_reading_says_what_was_nested_timed_late_and_widened() {
             column("error", "VARCHAR", Read::Typed),
         ],
     );
-    assert_eq!(reading.columns.len(), 9);
+    assert_eq!(reading.columns.len(), 11);
     assert_eq!(
         reading.late,
         vec![
@@ -794,6 +973,7 @@ fn the_reading_says_what_was_nested_timed_late_and_widened() {
             pair("Read as", "JSONL, one object on each line"),
             pair("Nested, kept as JSON", "messages, usage, tool_calls"),
             pair("Mixed kinds, kept as JSON", "label"),
+            pair("Numbers, NaN and Infinity read from text", "loss"),
             pair("First appear at row 48,201", "tool_calls, error"),
             pair("Decimals from row 812,400 on", "latency_ms"),
             pair("Text from row 900,001 on", "created_at"),
@@ -855,7 +1035,7 @@ mod loaded {
     use super::super::*;
     use super::column;
     use crate::chunked::testing::{Fake, created, ints, memory, nothing, now};
-    use crate::chunked::{Ingest, MEMORY_BUDGET, MEMORY_SQL, Scan, Sizer};
+    use crate::chunked::{Chunks, Ingest, MEMORY_BUDGET, MEMORY_SQL, OwnNames, Scan, Sizer};
     use crate::read::testing::{result, strings};
 
     type Answer = Result<QueryResult, EngineError>;
@@ -871,6 +1051,8 @@ mod loaded {
         creates: VecDeque<Answer>,
         checkpoints: VecDeque<Answer>,
         empty: Vec<usize>,
+        /// Those whose every value is one of the words.
+        words: Vec<usize>,
         memory: i64,
     }
 
@@ -896,20 +1078,25 @@ mod loaded {
         Err(EngineError::Engine(message.into()))
     }
 
-    /// The typing read's answer: every `v<n>` and `t<n>` it asks, a value
-    /// in each but those `empty` says, and no ISO time.
-    fn typing(sql: &str, empty: &[usize]) -> Answer {
+    /// The typing read's answer: every count it asks (`v<n>`, `w<n>`, …), a
+    /// value in each but those `empty` says, a word of it where `words` does,
+    /// and no ISO time and no number.
+    fn typing(sql: &str, empty: &[usize], words: &[usize]) -> Answer {
         let names: Vec<String> = sql
             .split(" AS ")
             .skip(1)
             .map(|rest| rest.split([',', ' ']).next().unwrap().to_owned())
-            .filter(|name| name.starts_with('v') || name.starts_with('t'))
+            .filter(|name| name.starts_with(['v', 'w', 't', 'n', 'd']))
             .collect();
         let columns = names
             .iter()
             .map(|name| {
                 let at: usize = name[1..].parse().unwrap();
-                let held = name.starts_with('v') && !empty.contains(&at);
+                let held = match &name[..1] {
+                    "v" => !empty.contains(&at),
+                    "w" => words.contains(&at),
+                    _ => false,
+                };
                 (name.as_str(), ints(&[i64::from(held)]))
             })
             .collect();
@@ -927,8 +1114,7 @@ mod loaded {
             } else if sql.starts_with("SELECT key") {
                 next(&mut script.keys, keys_at(&[]))
             } else if sql.starts_with("SELECT count(") {
-                let empty = script.empty.clone();
-                typing(sql, &empty)
+                typing(sql, &script.empty, &script.words)
             } else if sql.starts_with("CREATE TABLE") {
                 next(&mut script.creates, Ok(created(1_000)))
             } else if sql.starts_with("CHECKPOINT") {
@@ -1100,7 +1286,8 @@ mod loaded {
             [crate::chunked::Widening {
                 column: "id".into(),
                 data_type: "DOUBLE".into(),
-                zeros: false
+                zeros: false,
+                words: false
             }]
         );
         let reading = ingest.reader().reading();
@@ -1191,11 +1378,72 @@ mod loaded {
         uid.earlier.push(Earlier {
             read: Read::Typed,
             data_type: "UUID".into(),
+            words: false,
             until: 9_000,
         });
         assert_eq!(
             ingest.reader().reading().columns,
             [uid, column("error", "VARCHAR", Read::Typed)]
+        );
+    }
+
+    #[test]
+    fn a_later_chunks_first_word_is_noted_and_the_chunk_read_again() {
+        let mut script = Script {
+            creates: VecDeque::from([
+                Ok(created(9_000)),
+                refused("Invalid Input Error: tycho-json word 0"),
+                Ok(created(9_000)),
+                refused("Invalid Input Error: tycho-json value 1"),
+            ]),
+            words: vec![0, 1],
+            memory: 64 << 20,
+            ..Script::default()
+        };
+        let both = [("loss", "DOUBLE"), ("norm", "DOUBLE")];
+        script.sniffs.push_back(sniff(&both));
+        script
+            .sniffs
+            .push_back(sniff(&[("loss", "VARCHAR"), ("norm", "JSON")]));
+        script.keys.push_back(keys_at(&[("loss", 0), ("norm", 0)]));
+        let (host, _) = fake(file(60_000), script);
+        let (reader, first) = now(start(&host, 1, "runs.jsonl")).unwrap();
+        let mut ingest = Ingest::new(&host, reader, 1, first);
+        let mut chunks = Chunks::new(OwnNames::of(&ingest.columns()));
+        let mut take = |ingest: &mut Ingest<_, _>| {
+            let chunk = now(ingest.next()).unwrap().unwrap();
+            chunks.take(&chunk);
+            (chunk.widened, chunks.page_sql(0..1))
+        };
+        take(&mut ingest);
+        // Both columns noted from one sniff: no type changes.
+        let (widened, _) = take(&mut ingest);
+        assert!(widened.is_empty());
+        assert_eq!(host.sent_starting("DESCRIBE").len(), 2);
+        assert!(
+            ingest
+                .reader()
+                .reading()
+                .columns
+                .iter()
+                .all(|c| c.words && c.read == Read::Decimal)
+        );
+        // Then text: the rows before it read with the words as written.
+        let (widened, page) = take(&mut ingest);
+        assert_eq!(widened.len(), 1);
+        assert!(widened[0].words && widened[0].data_type == "VARCHAR");
+        assert!(
+            page.contains(&format!(
+                "REPLACE ({} AS \"norm\")",
+                spelled_sql("CAST(\"norm\" AS VARCHAR)")
+            )),
+            "{page}"
+        );
+        // The table made as text is read as it is.
+        assert_eq!(
+            chunks.page_sql(18_000..18_001),
+            "SELECT * REPLACE (CAST(\"norm\" AS VARCHAR) AS \"norm\") FROM tycho_csv.f1.c2 \
+             WHERE rowid >= 0 AND rowid < 1 ORDER BY rowid"
         );
     }
 

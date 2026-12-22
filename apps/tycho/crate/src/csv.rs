@@ -632,6 +632,7 @@ impl crate::chunked::Reader for Reader {
                             column: self.columns[misfit.column()].name.clone(),
                             data_type: "VARCHAR".into(),
                             zeros: matches!(misfit, Misfit::Zeros(_)),
+                            words: false,
                         }),
                         None if not_utf8(&message) => {
                             return Err(EngineError::Engine(NOT_UTF8.into()));

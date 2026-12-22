@@ -22,10 +22,18 @@ export interface Expected {
   late?: [string, number][];
   /** A column widened, and the type it holds from then. */
   widened?: [string, string][];
+  /** The columns of numbers the facts say had NaN or an infinity read from
+   *  text, in the table's order. */
+  words?: string[];
 }
 
 const SNIFF_NAMES = ['id', 'name', 'score', 'active', 'day', 'at', 'at_t', 'at_z', 'at_offset', 'clock', 'big', 'exp', 'ratio', 'zip', 'digits', 'none', 'uuid'];
 const TYPE_CHANGES = { id: 'BIGINT', mixed: 'JSON', shape: 'JSON', scalar_then_object: 'JSON', int_then_float: 'DOUBLE' };
+const WORDS = {
+  loss: 'DOUBLE', peak: 'DOUBLE', only_nan: 'DOUBLE', whole: 'JSON', huge: 'JSON', lower: 'JSON', inf: 'JSON', other: 'JSON',
+  until: 'DATE', until_upper: 'DATE', forever: 'DATE', day_inf: 'VARCHAR', at: 'TIMESTAMP', nested: 'JSON', plain: 'DOUBLE', count: 'BIGINT',
+  day: 'DATE', gone: 'JSON', norm: 'DOUBLE', ids: 'DOUBLE', few: 'DOUBLE',
+};
 export const EXPECTED: Record<string, Expected> = {
   // Each value's own type. Text of a `T` form, with `Z`, or with an
   // offset is a time at UTC (+02:00's 08:30 is 06:30; -08:00's 17:05:09 is
@@ -170,5 +178,47 @@ export const EXPECTED: Record<string, Expected> = {
   'keys by case': {
     refused: 'names-case.jsonl has keys that differ only by their case:',
     says: ['"Name"', '"name"', '"NAME"', "Tycho can't show them all"],
+  },
+  // "NaN", "Infinity", and "-Infinity", spelled so, are numbers beside
+  // decimals and alone (`peak`, `only_nan`); beside whole numbers they leave
+  // the column as JSON, every digit kept (`whole`, `huge`), as "nan", "inf",
+  // or other text do. An infinite date is a date in any case ("inf" isn't
+  // one), and alone its spelling decides: `forever`'s is a date's.
+  words: {
+    rows: 4,
+    types: WORDS,
+    cells: {
+      '0.loss': '1.5', '1.loss': 'nan', '2.loss': 'inf', '3.loss': null,
+      '0.peak': 'inf', '1.peak': '-inf', '2.peak': null, '0.only_nan': 'nan', '1.only_nan': null,
+      '1.whole': '"NaN"', '2.whole': '9007199254740993', '0.huge': '123456789012345678901234567890', '1.huge': '"Infinity"',
+      '1.lower': '"nan"', '1.inf': '"inf"', '1.other': '"NaN"', '2.other': '"n/a"',
+      '0.until': '2026-01-05', '1.until': 'infinity', '2.until': '-infinity', '3.until': 'infinity',
+      '0.until_upper': 'infinity', '1.until_upper': '2026-01-05', '2.until_upper': '-infinity', '0.forever': 'infinity',
+      '0.day_inf': '2026-01-05', '1.day_inf': 'inf', '0.at': '2026-01-05 08:30:00', '1.at': 'infinity', '2.at': '2026-01-05 06:30:00', '3.at': '-infinity',
+      '0.nested': '{"x":"NaN"}', '1.norm': '-inf', '2.norm': '1000.0',
+    },
+    late: [],
+    widened: [],
+    words: ['loss', 'peak', 'only_nan', 'norm', 'ids', 'few'],
+  },
+  // A later chunk: a word in decimals that had none (`plain`), first in a
+  // key empty till then (`gone`) and in a late one; among whole numbers, text
+  // as before (`count`). Other text widens numbers to text, the words before
+  // it as the file wrote them (`only_nan`, `norm`), and "inf" a date's. So
+  // does a whole number a double would round after the words alone (`ids`).
+  'words, later': {
+    rows: 6,
+    types: { ...WORDS, only_nan: 'VARCHAR', norm: 'VARCHAR', until_upper: 'VARCHAR', count: 'VARCHAR', ids: 'VARCHAR', gone: 'DOUBLE', late_peak: 'DOUBLE' },
+    cells: {
+      '4.loss': '-inf', '5.loss': '7.0', '4.peak': '7.5', '5.peak': 'nan',
+      '0.only_nan': 'NaN', '1.only_nan': null, '4.only_nan': 'n/a', '5.only_nan': '2.5',
+      '0.ids': 'NaN', '1.ids': 'Infinity', '4.ids': '9007199254740993', '5.ids': '123456789012345678901234567890', '1.few': 'inf', '4.few': '5.0', '5.few': '9007199254740992.0',
+      '0.norm': '2.25', '1.norm': '-Infinity', '2.norm': '1000.0', '4.norm': 'later', '5.norm': 'NaN',
+      '4.until': '2026-01-06', '5.until': '-infinity', '0.until_upper': 'infinity', '1.until_upper': '2026-01-05', '4.until_upper': 'inf',
+      '4.forever': '2026-02-01', '5.forever': '-infinity', '4.plain': '4.5', '5.plain': 'nan', '0.count': '1', '5.count': 'NaN',
+      '4.day': 'infinity', '5.day': '2026-01-09', '0.gone': null, '5.gone': '-inf', '0.late_peak': null, '4.late_peak': 'inf', '5.late_peak': '2.5',
+    },
+    late: [['late_peak', 4]],
+    words: ['loss', 'peak', 'plain', 'gone', 'few', 'late_peak'],
   },
 };

@@ -194,6 +194,10 @@ interface Case {
   sample: string;
   header: number;
   lines_sample: string;
+  /** The query that counts the values written as text, three a column that
+   *  can hold one; null for none. */
+  texts: string | null;
+  text_columns: string[];
   /** Each nested column's type with every leaf text; null for a flat one. */
   text_types: (string | null)[];
   page: string;
@@ -228,6 +232,8 @@ const parseLine = JSON.parse as (text: string, reviver: (key: string, value: unk
 /** `text` parsed, each number kept as its digits. */
 const parsed = (text: string): unknown => parseLine(text, (_, value, context) => (typeof value === 'number' ? new Digits(context.source ?? '') : value));
 const WORDS: Record<string, string> = { nan: 'NaN', '-nan': 'NaN', inf: 'Infinity', '-inf': '-Infinity' };
+/** The words a line holds, in the order they're counted. */
+const SPELLED = ['NaN', 'Infinity', '-Infinity'];
 const NUMBER = /^(U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?|FLOAT|DOUBLE|DECIMAL\(.*\))$/;
 /** Whether `value`, a parsed line's, is DuckDB's text `text` of a value of
  *  `type`; none known (a nested value's leaf), of any type it could be. */
@@ -257,9 +263,18 @@ function sameLeaves(value: unknown, leaves: unknown): boolean {
   const [left, right] = [Object.entries(value), Object.entries(leaves)];
   return Array.isArray(value) === Array.isArray(leaves) && left.length === right.length && left.every(([key, each], at) => key === right[at]?.[0] && sameLeaves(each, right[at]?.[1]));
 }
+/** Adds the words `value`, a parsed line's, holds for DuckDB's `text` of it
+ *  (a nested value's: its leaves) to `counts`, one a word. */
+function countWords(value: unknown, text: unknown, counts: number[]): void {
+  if (typeof text === 'string') {
+    if (WORDS[text] !== undefined && WORDS[text] === value) counts[SPELLED.indexOf(value as string)]! += 1;
+  } else if (text !== null && value !== null && typeof text === 'object' && typeof value === 'object') {
+    for (const [at, each] of Object.values(value).entries()) countWords(each, Object.values(text)[at], counts);
+  }
+}
 /** What's wrong with the JSONL file `path` of case `c`, whose rows are the
  *  table `expected`: the first line that differs; null for none. */
-async function wrongLines(path: string, c: Case, expected: string): Promise<string | null> {
+async function wrongLines(path: string, c: Case, expected: string, words: number[][]): Promise<string | null> {
   const written = readFileSync(path, 'utf8').split('\n');
   if (written.pop() !== '') return "its last line doesn't end";
   const values = c.labels.map((_, at) => {
@@ -283,6 +298,7 @@ async function wrongLines(path: string, c: Case, expected: string): Promise<stri
     for (const [at, [key, value]] of entries.entries()) {
       const text = want[row]?.[at] ?? null;
       const same = text === null ? value === null : c.types[at] === 'JSON' ? sameJson(value, parsed(text)) : c.text_types[at] ? sameLeaves(value, JSON.parse(text)) : isText(value, text, c.types[at] ?? '');
+      if (c.types[at] !== 'JSON') countWords(value, c.text_types[at] && text !== null ? JSON.parse(text) : text, words[at]!);
       if (!same) return `line ${row + 1}, ${key}: ${JSON.stringify(value)?.slice(0, 200)}, for ${text?.slice(0, 200)}`;
     }
   }
@@ -339,8 +355,16 @@ for (const [at, c] of cases.entries()) {
   await connection.run(c.copy.jsonl.replace(literal('{OUT}'), literal(jsonl)));
   const jsonlBytes = statSync(jsonl).size;
   if (viewRows === 0 ? jsonlBytes !== 0 : jsonlBytes === 0) fail(`${c.case}: ${viewRows} rows are a JSONL file of ${jsonlBytes} B`);
-  const wrong = viewRows === 0 ? null : await wrongLines(jsonl, c, expected);
+  const words = c.labels.map(() => [0, 0, 0]);
+  const wrong = viewRows === 0 ? null : await wrongLines(jsonl, c, expected, words);
   if (wrong) fail(`${c.case}: the JSONL file: ${wrong}`);
+  // The values it has written as text, counted by the crate's query, against
+  // the words its lines hold.
+  const some = (counts: [string, number[]][]): string => JSON.stringify(counts.filter(([, each]) => each.some((n) => n > 0)));
+  const counted = c.texts ? ((await rows(c.texts))[0] ?? []).map(Number) : [];
+  const [asked, held] = [some(c.text_columns.map((label, at) => [label, counted.slice(at * 3, at * 3 + 3)])), some(c.labels.map((label, at) => [label, words[at]!]))];
+  if (!wrong && asked !== held) fail(`${c.case}: counted as written as text ${asked}, the file has ${held}`);
+  if (held !== '[]') said.push(`written as text (NaN, Infinity, -Infinity) ${held}`);
   pages.push({ types: c.types, labels: c.labels, rows: (await connection.runAndReadAll(c.page)).getRows() as Cell[][] });
   sizes.push({ rows: viewRows, bytes: jsonlBytes });
 
@@ -460,6 +484,9 @@ for (const [at, line] of printed('print_line_checks', { TYCHO_EXPORT_VALUES: val
   try {
     await connection.run(String(line.copy).replace(literal('{OUT}'), literal(file)));
     const got = readFileSync(file, 'utf8');
+    const inLine = type === 'JSON' ? [0, 0, 0] : SPELLED.map((word) => want.split(JSON.stringify(word)).length - 1);
+    const counted = line.texts ? ((await rows(String(line.texts)))[0] ?? []).map(Number) : [0, 0, 0];
+    if (JSON.stringify(counted) !== JSON.stringify(inLine)) fail(`${value} (${type}): counted as written as text ${JSON.stringify(counted)}, its line has ${JSON.stringify(inLine)}`);
     if (got !== `{"v":${want}}\n`) fail(`${value} (${type}) is written ${JSON.stringify(got)}, not ${JSON.stringify(`{"v":${want}}\n`)}`);
   } catch (error) {
     fail(`${value} (${type}): ${(error as Error).message.split('\n')[0]}`);

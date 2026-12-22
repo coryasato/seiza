@@ -713,8 +713,11 @@ pub(crate) fn date_text(text: &str) -> String {
     }
 }
 
-/// Its year: `1957`, or `0044 (BC)` before year 1.
+/// Its year: `1957`, or `0044 (BC)` before year 1; an infinite one's word.
 pub(crate) fn year_text(text: &str) -> Option<String> {
+    if text.ends_with("infinity") {
+        return Some(text.to_owned());
+    }
     let year = text.get(..4)?;
     Some(if is_bc(text) {
         format!("{year} (BC)")
@@ -1040,6 +1043,7 @@ mod tests {
         assert_eq!(date_text("1957-10-04 19:28:34"), "1957-10-04");
         assert_eq!(year_text("0044-03-15 (BC)").as_deref(), Some("0044 (BC)"));
         assert_eq!(year_text("0044-03-15").as_deref(), Some("0044"));
+        assert_eq!(year_text("-infinity").as_deref(), Some("-infinity"));
         assert_eq!(
             time_figure("0044-03-15 (BC) 12:30:00", false),
             "0044-03-15 (BC)"

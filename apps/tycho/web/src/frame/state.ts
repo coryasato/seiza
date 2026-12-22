@@ -194,6 +194,9 @@ export interface LogEntry {
    *  type, what each view lost, where it stopped (`crate/src/read.rs`,
    *  `read_lines`); empty for any other entry. */
   read: string[];
+  /** An export's lines under its reply, the values its file has written as
+   *  text (`crate/src/export/texts.rs`); empty for any other entry. */
+  wrote: string[];
   /** An export's entry whose stored copy is kept: its "Save again" saves
    *  it from there (`App.export_save_again`), and this note says for how
    *  long. */

@@ -82,3 +82,14 @@ Each change Tycho makes to the engine until M35 closes, one line: what it is, wh
   | TanStack contender, every level | | unchanged | none |
 
   Named for the re-measure: the GPUI contender's first-paint wasm at each level, which grew 16 bytes by a branch it runs once a column. `just duckdb check` passed; `just observatory fixtures` passed; the observatory's check was not run.
+
+- **2026-12-22, an infinite date or time written as DuckDB's word** (Tycho M40 part C; the engine's `docs/DECISIONS.md`, "Engine and bridge", 2026-12-22): the Arrow reader's text of a `Value` (`engines/duckdb/crate/src/arrow.rs`) says `infinity` or `-infinity` for a date or a time stored as its type's greatest number or that number's negative, which it wrote as `5881580-07-11`. **Code the GPUI contender calls:** each date or time it writes as a cell's text is compared with those two first, and its data files hold no infinite one, so what it draws is unchanged. Nothing else of the core changed: the page SQL and the engine's JS are as they were.
+
+  | | Before (2026-12-20's line) | After | Change |
+  |---|---|---|---|
+  | GPUI contender, the wasm (first paint), base | 9,231,466 B, 2,475,217 B brotli | 9,231,609 B, 2,475,177 B brotli, SHA-256 `ee04bb3ce796a27b…` | +143 B raw, −40 B brotli |
+  | GPUI contender, the wasm, wide, market, tail, and wall | 9,305,646 B, 9,296,420 B, 9,300,118 B, 9,310,206 B | 9,305,789 B, 9,296,564 B, 9,300,263 B, 9,310,349 B | +143, +144, +145, and +143 B raw |
+  | GPUI contender, the entry, the fonts chunk, and `index.html` | | | the wasm's hashed name alone |
+  | TanStack contender, every level | | unchanged | none |
+
+  Named for the re-measure: the GPUI contender's first-paint wasm at each level, and its cells' text on a file with dates. `just duckdb check` and `just observatory fixtures` passed; the observatory's check was not run.

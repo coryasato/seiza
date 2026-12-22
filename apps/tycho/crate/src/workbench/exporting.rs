@@ -964,6 +964,7 @@ impl Workbench {
         }
         let error = matches!(said, Said::Failed { .. } | Said::Unmeasured { .. });
         let words = said.words();
+        self.log.wrote(entry, said.lines());
         self.log.settle(
             entry,
             if error {

@@ -28,12 +28,15 @@
 //!   anything else; said "about", to two figures ([`about`]).
 //! - **Whether it fits** ([`room`]): the estimate against the storage's
 //!   free room, or, in a window with no storage, against [`MEMORY_CAP`].
+//! - **What a JSONL file has written as text** ([`texts`]): NaN and the
+//!   infinities, counted and said.
 //! - **The view as SQL** ([`as_sql`]): one `SELECT` over the file by its
 //!   name, in DuckDB's dialect.
 
 use seiza_duckdb::sql::{ColumnInfo, added, quote_identifier, string_literal};
 use serde::{Deserialize, Serialize};
 
+use self::texts::Texts;
 use crate::filter::Direction;
 use crate::profile::Scan;
 use crate::view::{Controller, Of};
@@ -925,6 +928,7 @@ pub enum Said {
         to: Saved,
         bytes: u64,
         copy: Copy,
+        texts: Texts,
     },
     Stopped,
     /// It failed, `why`; the entry names its file as the notice does
@@ -954,6 +958,7 @@ pub enum Said {
         name: String,
         bytes: u64,
         copy: Copy,
+        texts: Texts,
     },
     /// Its size couldn't be measured: nothing was written.
     Unmeasured {
@@ -1058,7 +1063,9 @@ impl Said {
             Said::Saving { name, bytes: None } => {
                 format!("Saving {name} · copying it to the file you picked")
             }
-            Said::Sent { name, bytes, copy } => {
+            Said::Sent {
+                name, bytes, copy, ..
+            } => {
                 let sent = format!("Sent {name} to your downloads · {}", size(*bytes));
                 match copy {
                     Copy::Gone => format!("{sent}. {COPY_GONE}"),
@@ -1069,6 +1076,15 @@ impl Said {
                 "Couldn't measure the size of {name}: {}. Nothing was saved.",
                 why.trim_end_matches('.')
             ),
+        }
+    }
+
+    /// The entry's lines under its reply, kept through "Save again": the
+    /// values the file has written as text ([`Texts::lines`]).
+    pub fn lines(&self) -> Vec<String> {
+        match self {
+            Said::Saved { texts, .. } | Said::Sent { texts, .. } => texts.lines(),
+            _ => Vec::new(),
         }
     }
 
@@ -1096,13 +1112,17 @@ impl Said {
     /// (`docs/DECISIONS.md`, "Scope", 2026-12-09, "An export's end is said
     /// in the notice"): as its entry says it, a failure with the file's
     /// name; nothing for a Stop, whose press was the answer, or while it
-    /// goes.
+    /// goes. A saved file's values written as text are said after it.
     pub fn notice(&self) -> Option<String> {
         match self {
-            Said::Saved { .. }
-            | Said::Sent { .. }
-            | Said::Failed { .. }
-            | Said::Unmeasured { .. } => Some(self.words()),
+            Said::Saved { texts, .. } | Said::Sent { texts, .. } => {
+                let words = self.words();
+                Some(match texts.notice() {
+                    Some(texts) => format!("{words}. {texts}"),
+                    None => words,
+                })
+            }
+            Said::Failed { .. } | Said::Unmeasured { .. } => Some(self.words()),
             Said::Waiting { .. }
             | Said::Writing { .. }
             | Said::Measuring { .. }
@@ -1130,11 +1150,8 @@ impl Said {
         match self {
             Said::Waiting { .. } | Said::Measuring { .. } | Said::Saving { .. } => None,
             Said::Writing { name, .. } => Some(format!("Writing {name}.")),
-            Said::Saved { .. }
-            | Said::Sent { .. }
-            | Said::Stopped
-            | Said::Failed { .. }
-            | Said::Unmeasured { .. } => Some(self.words()),
+            Said::Saved { .. } | Said::Sent { .. } => self.notice(),
+            Said::Stopped | Said::Failed { .. } | Said::Unmeasured { .. } => Some(self.words()),
         }
     }
 }
@@ -1402,6 +1419,7 @@ pub struct ExportView {
 
 pub mod jsonl;
 pub mod machine;
+pub mod texts;
 
 #[cfg(test)]
 pub(crate) mod check;

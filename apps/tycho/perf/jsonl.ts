@@ -33,8 +33,9 @@
 //    a compressed file, UTF-16, and a file over the size limit.
 // 3. `held`: a file dropped before DuckDB is locked: held, then opened.
 // 4. `late` (a log of 60,000 lines written here, its chunks slowed): while
-//    it loads, a filter, a sort, a new view, and "Copy as SQL" refused in
-//    their words, `read` refused in a JSON Lines file's, columns hidden
+//    it loads, every verb that waits typed and each refused by its step's
+//    name, and so a new view, "Duplicate", a header's arrow, and "Copy as
+//    SQL" pressed, `read` refused in a JSON Lines file's, columns hidden
 //    and pinned, a range of columns selected, a popover open, and the Row
 //    tab open; at the load's end the two late columns given once, last,
 //    with one notice and one log entry naming them, the hidden and pinned
@@ -89,6 +90,7 @@ import { gzipSync } from 'node:zlib';
 import { chromium, firefox, webkit, type BrowserType, type ConsoleMessage, type Page, type Request } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { EXPECTED, type Expected } from '../data/jsonl-expected.ts';
+import { answerTo } from './answers.ts';
 import { firstPaintRequest } from './first-paint.ts';
 import { panel } from './panels.ts';
 
@@ -171,6 +173,8 @@ const PAGE_CASES: { name: string; files: string[] }[] = [
   { name: 'nested empty', files: ['nested-empty.jsonl'] },
   { name: 'nulls, then text', files: ['nulls.jsonl', 'nulls-later.jsonl'] },
   { name: 'blank lines', files: ['lines-blank.jsonl'] },
+  { name: 'words', files: ['words.jsonl'] },
+  { name: 'words, later', files: ['words.jsonl', 'words-later.jsonl'] },
 ];
 
 /** An evaluation log of `LOG_ROWS` lines (about 9 MiB, several chunks):
@@ -376,7 +380,7 @@ type CheckGlobal = {
   __tychoView?: ViewState | null;
   __tychoViews?: { views: { id: number; name: string; current: boolean; error?: string | null }[]; tasks: unknown[] };
   __tychoTable?: TableProbe;
-  __tychoTableLayout?: { left: number; top: number; rowHeight: number; pinned?: number; columns: { name: string; x: number; width: number; hidden: boolean }[] };
+  __tychoTableLayout?: { left: number; top: number; rowHeight: number; pinned?: number; columns: { name: string; x: number; width: number; hidden: boolean; arrow?: { x: number; width: number } | null }[] };
   __tychoCells?: DrawnCell[];
   __tychoBuilt?: { views: Built[] };
   __tychoProfile?: { profiles: { column: string; profile: { stage: string; rows: number } | null; reading: boolean; failed: boolean }[] } | null;
@@ -510,22 +514,9 @@ async function idle(page: Page): Promise<void> {
 }
 const frames = (page: Page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
-/** A command sent as typed in the bar (`__tychoCommand`), once the page
- *  took it: a new log entry, or a notice that changed. What it answered:
- *  the notice's text, else the newest entry's. */
-async function command(page: Page, line: string): Promise<string> {
-  const now = () =>
-    page.evaluate(() => ({
-      count: document.querySelectorAll('#log li[data-entry]').length,
-      notice: document.querySelector('[data-notice]')?.textContent ?? '',
-      last: (document.querySelector('#log li[data-entry]:last-child') as HTMLElement | null)?.innerText.replace(/\s+/g, ' ').trim() ?? '',
-      notices: (globalThis as CheckGlobal).__tychoWorkbench?.notice ?? '',
-    }));
-  const before = await now();
-  await page.evaluate((line) => (globalThis as CheckGlobal).__tychoCommand!(line), line);
-  const after = await until(page, now, (at) => at.count !== before.count || at.notice !== before.notice || at.notices !== before.notices || at.last !== before.last);
-  return after.notice !== before.notice && after.notice ? after.notice : after.notices !== before.notices && after.notices ? after.notices : after.last;
-}
+/** What the page answers to `line`, sent as typed in the bar
+ *  (`answers.ts`). */
+const command = (page: Page, line: string): Promise<string> => answerTo(page, line, LONG);
 
 /** A file chosen in the first screen's dialog (`pick`), dropped (`drop`),
  *  or chosen from the bar's "Choose a file" row (`bar`), and read whole. */
@@ -659,8 +650,10 @@ async function nothingHeld(page: Page, check: Check, when: string): Promise<void
  *  shortest text, `7` for `7.0`). A text column is compared exactly, so a
  *  lost leading zero (`02134`) fails. */
 const NUMERIC = /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|FLOAT|DOUBLE|DECIMAL)/;
+// The table's word for NaN is "NaN", DuckDB's text of it "nan".
 const same = (drawn: string | null | undefined, value: string | null, type?: string) =>
   drawn === value ||
+  (type === 'DOUBLE' && drawn === 'NaN' && value === 'nan') ||
   (value === null && drawn === 'NULL') ||
   (!!type && NUMERIC.test(type) && drawn !== null && drawn !== undefined && value !== null && Number(drawn) === Number(value));
 const rowSaid = (row: number) => row.toLocaleString('en-US');
@@ -693,6 +686,10 @@ async function cases(page: Page, check: Check): Promise<void> {
     check(`${name}: its cells as the case's values`, misses.length === 0, misses.join('; ') || `${Object.keys(expected.cells ?? {}).length} cells`);
     const read = await facts(page);
     check(`${name}: its facts say JSONL, with nothing to correct`, read.rows['Read as'] === 'JSONL, one object on each line' && !read.editable, JSON.stringify(read.rows));
+    if (expected.words) {
+      const named = read.rows['Numbers, NaN and Infinity read from text'];
+      check(`${name}: its facts name the numbers NaN and Infinity were read into`, named === expected.words.join(', '), JSON.stringify(read.rows));
+    }
     for (const [column, row] of expected.late ?? []) {
       const label = Object.keys(read.rows).find((label) => label.startsWith(`First appear`) && label.endsWith(`at row ${rowSaid(where(row) + 1)}`));
       check(`${name}: ${column} said to first appear at its row`, !!label && read.rows[label]!.split(', ').includes(column), JSON.stringify(read.rows));
@@ -700,6 +697,18 @@ async function cases(page: Page, check: Check): Promise<void> {
     for (const [column, type] of expected.widened ?? []) {
       const what = type === 'DOUBLE' ? 'Decimals' : 'Text';
       check(`${name}: ${column} said to be ${what.toLowerCase()} from a row on`, Object.entries(read.rows).some(([label, value]) => label.startsWith(`${what} from row`) && value.split(', ').includes(column)), JSON.stringify(read.rows));
+    }
+    if (name === 'words') {
+      // An infinite date is a value a filter takes, and a group's key.
+      const kept = async () => (await idle(page), (await table(page))?.rows);
+      const said = await command(page, 'filter until = infinity');
+      const filtered = await kept();
+      check('an infinite date filtered to: its 2 rows', filtered === 2, `${filtered} rows; ${said}`);
+      await command(page, 'clear filters');
+      await opensView(page, 'group until');
+      const opened = await opensView(page, 'rows infinity');
+      const shown = await kept();
+      check("and its group's rows opened", shown === 2, `${shown} rows; ${opened}`);
     }
   }
   await nothingHeld(page, check, 'after the cases');
@@ -759,6 +768,7 @@ async function place(page: Page, name: string) {
     index: at,
     // Past its icon, which opens its menu, as table.ts presses a header.
     header: { x: l.left + c.x + c.width / 2 + 10, y: l.top - l.rowHeight / 2 },
+    arrow: c.arrow ? { x: l.left + c.x + c.arrow.x + c.arrow.width / 2 } : null,
     cell: (row: number) => ({ x: l.left + c.x + Math.min(30, c.width / 2), y: l.top + l.rowHeight * (row + 0.5) }),
   };
 }
@@ -786,7 +796,21 @@ const rowFields = (page: Page) =>
       ]),
     ),
   );
-const LOADING_REFUSED = /Still loading\. You can sort and filter when it's done\./;
+/** Why `step` waits while the file loads (`table::still_loading`). */
+const loadingWords = (step: string): string => `Still loading. You can ${step} when it's done.`;
+/** Each verb that waits, and the step its refusal names. */
+const WAITS: [line: string, step: string][] = [
+  ['filter label = refund', 'sort and filter'],
+  ['sort n', 'sort and filter'],
+  ['export jsonl', 'export'],
+  ['export csv', 'export'],
+  ['sql', 'copy the SQL'],
+  ['group label', 'group'],
+  ['duplicates label', 'find duplicates'],
+  ['nulls n', 'ask about columns'],
+  ['distinct label', 'ask about columns'],
+  ['top label', 'ask about columns'],
+];
 
 async function late(page: Page, check: Check): Promise<void> {
   const { path, counts } = logFile();
@@ -797,30 +821,46 @@ async function late(page: Page, check: Check): Promise<void> {
   await waitProbe(page, "w.state === 'open' && w.ingest === 'loading' && w.rows > 0", TIMEOUT);
   await openLog(page);
   // While it loads: each step refused in its words.
-  const filtered = await command(page, 'filter label = refund');
-  const sorted = await command(page, 'sort n');
-  check('while it loads, a filter and a sort refused in the CSV\'s words', LOADING_REFUSED.test(filtered) && LOADING_REFUSED.test(sorted), `${filtered} | ${sorted}`);
-  const viewsBefore = (await views(page)).length;
-  // Any notice up dismissed first: the refusal must come from the new
-  // view's press, not linger from a step before it.
-  if (await page.$('[data-notice]')) {
-    await page.locator('[data-notice] button[aria-label=Dismiss]').click();
-    await page.waitForSelector('[data-notice]', { state: 'detached', timeout: STEP });
+  const others: string[] = [];
+  for (const [line, step] of WAITS) {
+    const said = await command(page, line);
+    if (said !== loadingWords(step)) others.push(`${line}: ${said}`);
   }
+  check(`while it loads, each of ${WAITS.length} commands refused, its step named`, others.length === 0, others.join(' | '));
+  const viewsBefore = (await views(page)).length;
+  // Each press's refusal is a notice of its own: any up is dismissed
+  // first, so none lingers from the step before.
+  const pressed = async (press: () => Promise<void>): Promise<string> => {
+    if (await page.$('[data-notice]')) {
+      await page.locator('[data-notice] button[aria-label=Dismiss]').click();
+      await page.waitForSelector('[data-notice]', { state: 'detached', timeout: STEP });
+    }
+    await press();
+    return until(page, noticeText, (text) => /Still loading/.test(text));
+  };
+  const newView = (item: RegExp) => async () => {
+    await page.click('section[aria-label=Views] [data-new-view]');
+    await page.locator('[data-plus-menu] [role=menuitem]').filter({ hasText: item }).click();
+  };
   await panel(page, 'columns', true);
-  await page.click('section[aria-label=Views] [data-new-view]');
-  await page.click('[data-plus-menu] [role=menuitem]:has-text("New view of all rows")');
-  const viewRefused = /Still loading\. You can add a view when it's done\./;
-  const refusedView = await until(page, noticeText, (text) => viewRefused.test(text));
-  check('and a new view', viewRefused.test(refusedView) && (await views(page)).length === viewsBefore, refusedView);
+  for (const [what, item] of [['New view of all rows', /^New view of all rows/], ['Duplicate', /^Duplicate/]] as const) {
+    const said = await pressed(newView(item));
+    check(`and "${what}" pressed`, said.includes(loadingWords('add a view')) && (await views(page)).length === viewsBefore, said);
+  }
+  const arrowSaid = await pressed(async () => {
+    // The first column's, drawn whole with both panels open.
+    const { header, arrow } = await place(page, 'id');
+    if (!arrow) throw new Error('no sort arrow on "id"');
+    await pressAt(page, { x: arrow.x, y: header.y });
+  });
+  check("and a header's sort arrow pressed", arrowSaid.includes(loadingWords('sort and filter')) && !(await view(page))?.sort, arrowSaid);
   await page.keyboard.press('Escape');
   await page.click('[data-share-open]');
   await page.click('#share [data-share=sql]');
   const sqlLine = await until(page, () => page.textContent('#share [data-share=sql] [data-share-line]').then((t) => t ?? ''), (t) => /still loading/i.test(t)).catch(() => '');
   const sqlSaid = sqlLine || (await noticeText(page));
-  check('and "Copy as SQL", in its own words', /Still loading\. You can copy the SQL when it's done\./.test(sqlSaid), sqlSaid);
-  // The refusal's log entry is drawn after Share's line: waited for, so
-  // `command` can't take it for the next command's answer.
+  check('and "Copy as SQL" pressed, in its own words', /Still loading\. You can copy the SQL when it's done\./.test(sqlSaid), sqlSaid);
+  // The refusal's log entry is drawn after Share's line.
   const lastEntry = () => page.evaluate(() => document.querySelector('#log li[data-entry]:last-child')?.textContent ?? '');
   await until(page, lastEntry, (text) => /copy the SQL/.test(text));
   await page.keyboard.press('Escape');

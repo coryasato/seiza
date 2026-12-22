@@ -203,6 +203,8 @@ const CASES: Record<string, string> = {
   'keys-nested-later.jsonl': "nested-deep.jsonl's later chunk: a key that first appears inside a nested object",
   'nulls.jsonl': 'a key that is null in every line of the first chunk',
   'nulls-later.jsonl': "nulls.jsonl's later chunk: the key's first value, text, then null again",
+  'words.jsonl': 'NaN and the infinities as text: among decimals, whole numbers, and dates, alone, spelled another way, beside other text, among times, and inside a nested value',
+  'words-later.jsonl': "words.jsonl's later chunk: a word first in decimals, in whole numbers, in a key null till then, and in a new key; other text after words; dates after an infinite one",
   'names-case.jsonl': 'three keys that differ only by case',
   'names-repeated.jsonl': 'a key repeated in one object',
   'names-empty.jsonl': 'an empty key, and a key that is one space',

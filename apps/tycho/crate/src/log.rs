@@ -217,6 +217,9 @@ pub struct Entry {
     /// A step that read the file again (`read`): what it changed of the
     /// reading, and what it says beside its rows.
     pub read: Option<ReadStep>,
+    /// An export's lines under its reply: the values its file has written
+    /// as text (`crate::export::Said::lines`).
+    pub wrote: Vec<String>,
 }
 
 /// A `read` step: the corrections before and after it, for `undo` to set
@@ -288,6 +291,8 @@ pub struct EntryView {
     /// A read again's lines: what changed, what each view lost, where it
     /// stopped.
     pub read: Vec<String>,
+    /// An export's lines: the values its file has written as text.
+    pub wrote: Vec<String>,
     /// An export's entry whose stored copy is kept: its "Save again"
     /// saves it from there (`Log::keep`), and this note says for how long
     /// (`crate::export::COPY_KEPT`).
@@ -633,6 +638,16 @@ impl Log {
         }
     }
 
+    /// Entry `id` is an export's, its file's `lines` under its reply.
+    pub fn wrote(&mut self, id: u32, lines: Vec<String>) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
+            && entry.wrote != lines
+        {
+            entry.wrote = lines;
+            self.changed();
+        }
+    }
+
     /// Entry `id` is an export's whose stored copy is kept ("Save again"),
     /// or none is: one copy is kept at a time.
     pub fn keep(&mut self, id: Option<u32>) {
@@ -677,6 +692,7 @@ impl Log {
             came_from: None,
             said: Vec::new(),
             read: None,
+            wrote: Vec::new(),
         });
         self.set_current(id, index);
         self.next_id += 1;
@@ -746,6 +762,7 @@ impl Log {
             came_from: None,
             said: Vec::new(),
             read: None,
+            wrote: Vec::new(),
         });
         self.next_id += 1;
         self.changed();
@@ -1204,6 +1221,7 @@ impl Log {
                                 .as_ref()
                                 .map(|read| read.lines.clone())
                                 .unwrap_or_default(),
+                            wrote: entry.wrote.clone(),
                             save_again: (kept == Some(entry.id))
                                 .then_some(crate::export::COPY_KEPT),
                         })

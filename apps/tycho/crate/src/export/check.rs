@@ -34,7 +34,7 @@ use seiza_duckdb::sql::{ColumnInfo, keep_case, quote_identifier, string_literal}
 
 use super::{
     Column, FileRead, Format, SAMPLE_ROWS, Target, as_sql, columns, copy_sql, csv_sample_sql,
-    footer_sql, header_bytes, jsonl, rows_sql,
+    footer_sql, header_bytes, jsonl, rows_sql, texts,
 };
 use crate::csv::Dialect;
 use crate::filter::{Direction, Filter, Filters, Op, Value, Values};
@@ -511,7 +511,15 @@ fn cases(files: &BTreeMap<String, File>) -> Vec<Case> {
         let source = &files[file];
         let columns: Vec<crate::jsonl::Column> = infos(source)
             .iter()
-            .map(|info| crate::jsonl::Column::of(info, true, false))
+            .map(|info| {
+                crate::jsonl::Column::of(
+                    info,
+                    &crate::jsonl::Held {
+                        values: 1,
+                        ..Default::default()
+                    },
+                )
+            })
             .collect();
         let stored = crate::jsonl::infos(&columns);
         let mut view = Controller::of_file(source_view(source, SourceKind::Jsonl), &stored);
@@ -672,7 +680,8 @@ fn print_line_checks() {
             "{OUT}",
             Target::Memory,
         );
-        println!("{}", json!({ "copy": copy }));
+        let texts = texts::count_sql(&format!("SELECT {value} AS v"), &columns);
+        println!("{}", json!({ "copy": copy, "texts": texts }));
     }
     println!("{}", json!({ "cases": values.len() }));
 }
@@ -782,6 +791,8 @@ fn print_export_checks() {
                 "text_types": columns.iter().map(|c| text_type(&c.data_type)).collect::<Vec<_>>(),
                 "page": page_sql(&whole, &columns),
                 "footer": footer,
+                "texts": texts::count_sql(&whole, &columns),
+                "text_columns": texts::holders(&columns).iter().map(|(c, _)| &c.label).collect::<Vec<_>>(),
                 "kept": kept,
                 "source_rows": file.rows,
             })

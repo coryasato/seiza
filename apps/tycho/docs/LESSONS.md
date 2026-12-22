@@ -2264,3 +2264,13 @@ Results: no results note (Tycho records no measurements); the evidence is A1 to 
 - **A constant's words were read out of the source by a script.** `perf/duckdb-side.ts` finds `table::LOADING` by a pattern in `table.rs`, so replacing it with a function broke a check no grep for the words would name.
 
 Results: no results note (Tycho records no measurements); the evidence is B1 to B5's lines in `PLAN.md`.
+
+## M40, part C: the words read back, and said (2026-12-22)
+
+- **A date the reader now accepts was drawn wrong.** With an infinite date read as a date, its cell said `5881580-07-11`: the engine's reader wrote the days DuckDB stores it as. The native check passed, since it reads DuckDB's own text; only the page's cells showed it, and any Parquet file with such a date had it before. The engine's README had it as a limit, never checked in a browser.
+- **`inf` casts to a time, `count_if` over nothing is NULL.** A column of dates beside `"inf"` became a time column, every value casting to one; a count of what looks like a date alone was needed beside it. And `count_if` answers NULL for a column of NULLs, where `count(*) FILTER` answers 0.
+- **Native DuckDB hung in the check, not in the app.** On several threads, a guard's `error` ending a read of a 58 MB file now and then left it spinning in its JSON reader for good (once in the check, once in under 1,000 tries by hand; never in 2,400 on one thread). The page's DuckDB has one thread and reads 8 MiB at most, so the check runs on one too.
+- **A column's new type takes away what its old one could do.** Read as a number, a column of the words alone rounded a later `9007199254740993` with nothing said; read as a date, one with `infinity` could no longer be filtered to it, nor its group opened, since the filter's own reader of a date had never taken the word. Both worked while the columns were text, and every case here checked what a cell showed, not what a visitor does next. The code review found both.
+- **A command's answer was guessed from what changed.** The page has kept the last answer with its command since M34; the two checks read the notice or the newest entry instead, which another step can draw. The same line sent twice is told apart by marking the answer already there.
+
+Results: no results note (Tycho records no measurements); the evidence is C1 to C3's lines in `PLAN.md`.

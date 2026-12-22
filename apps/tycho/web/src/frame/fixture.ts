@@ -163,6 +163,9 @@ export const frame = {
         "read": [
           "postal_code read as numbers."
         ],
+        "wrote": [
+          "\"apogee_km\": 51 values written as text (Infinity)"
+        ],
         "saveAgain": "Kept for this session."
       }
     ],

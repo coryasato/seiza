@@ -427,6 +427,8 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
         name: "mass_kg".into(),
         data_type: "DOUBLE".into(),
         read: crate::jsonl::Read::Decimal,
+        words: false,
+        words_alone: false,
         earlier: Vec::new(),
     }];
     assert_eq!(
@@ -664,6 +666,7 @@ fn an_exports_entry_says_each_turn() {
         name: name.clone(),
         bytes: 8_100_000,
         copy: Copy::Kept,
+        texts: Texts::None,
     };
     assert_eq!(
         downloaded.words(),
@@ -673,6 +676,7 @@ fn an_exports_entry_says_each_turn() {
         name: name.clone(),
         bytes: 8_100_000,
         copy: Copy::Gone,
+        texts: Texts::None,
     };
     assert_eq!(
         gone.words(),
@@ -683,6 +687,7 @@ fn an_exports_entry_says_each_turn() {
         to: Saved::Picked("launches.csv".into()),
         bytes: 8_100_000,
         copy: Copy::None,
+        texts: Texts::None,
     };
     assert_eq!(picked.words(), r#"Saved "launches.csv" · 8.1 MB"#);
     assert_eq!(Said::Stopped.words(), "Stopped. Nothing was saved.");
@@ -1010,6 +1015,7 @@ fn an_exports_end_is_said_in_the_notice_but_for_a_stop() {
         name: "gcat-all-rows.csv".into(),
         bytes: 20_606_496,
         copy: Copy::Kept,
+        texts: Texts::None,
     };
     assert_eq!(
         saved.notice().as_deref(),
@@ -1020,6 +1026,7 @@ fn an_exports_end_is_said_in_the_notice_but_for_a_stop() {
         to: Saved::Picked("launches.csv".into()),
         bytes: 1_200,
         copy: Copy::None,
+        texts: Texts::None,
     };
     assert_eq!(
         picked.notice().as_deref(),
@@ -1223,6 +1230,7 @@ fn save_again_failing_is_said_after_its_entrys_words() {
         name: "gcat-all-rows.csv".into(),
         bytes: 8_100_000,
         copy: Copy::Kept,
+        texts: Texts::None,
     };
     assert_eq!(
         save_again_failed(&sent, "the stored file is gone."),

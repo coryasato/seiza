@@ -55,6 +55,7 @@ import { join } from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { chromium, firefox, webkit, type Browser, type BrowserType, type ConsoleMessage, type Locator, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
+import { answerTo } from './answers.ts';
 import { panel } from './panels.ts';
 import { turnSwitchOn } from './switch-on.ts';
 
@@ -367,23 +368,12 @@ async function idle(page: Page): Promise<void> {
 
 const tab = (page: Page, name: 'Log' | 'Row') => page.locator('#log [role=tab]', { hasText: name }).click();
 
-/** A command sent as typed in the bar, with the log in the page: what it
- *  answered, the notice's text, else the newest entry's. */
+/** What the page answers to `line`, sent as typed in the bar
+ *  (`answers.ts`), once it's at rest. */
 async function command(page: Page, line: string): Promise<string> {
-  const now = () =>
-    page.evaluate(() => ({
-      count: document.querySelectorAll('#log li[data-entry]').length,
-      notice: document.querySelector('[data-notice]')?.textContent ?? '',
-      last: (document.querySelector('#log li[data-entry]:last-child') as HTMLElement | null)?.innerText.replace(/\s+/g, ' ').trim() ?? '',
-      notices: (globalThis as CheckGlobal).__tychoWorkbench?.notice ?? '',
-    }));
-  const before = await now();
-  await page.evaluate((line) => (globalThis as CheckGlobal).__tychoCommand!(line), line);
-  const after = await until(page, now, (at) => at.count !== before.count || at.notice !== before.notice || at.notices !== before.notices || at.last !== before.last);
+  const answer = await answerTo(page, line, TIMEOUT);
   await idle(page);
-  if (after.notice !== before.notice && after.notice) return after.notice;
-  // A question's answer lands in its own entry.
-  return (await until(page, now, (at) => !/(Reading|Counting) [^…]*…/.test(at.last), TIMEOUT)).last;
+  return answer;
 }
 
 /** `file` dropped on the page, and read whole. */

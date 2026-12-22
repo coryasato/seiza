@@ -178,6 +178,11 @@ pub struct Chunks {
     /// there (text, for a CSV's): earlier chunks still hold the type they
     /// were read with, so every read casts them.
     widened: Vec<(String, String)>,
+    /// Columns of numbers widened to text whose NaN and infinities the
+    /// file wrote as words, each with the rows before it widened: those
+    /// tables' values are cast to the words, not to DuckDB's text of them
+    /// (`crate::jsonl::spelled_sql`).
+    spelled: Vec<(String, u64)>,
     /// A JSON Lines file's columns found after its first chunk, in order,
     /// each with its type: every table made from then on holds them, the
     /// earlier ones read them as NULL (`crate::jsonl::late`).
@@ -203,6 +208,7 @@ impl Chunks {
             tables: Vec::new(),
             rows: 0,
             widened: Vec::new(),
+            spelled: Vec::new(),
             late: Vec::new(),
             shown: 0,
             names,
@@ -295,40 +301,37 @@ impl Chunks {
         let first = self
             .tables
             .partition_point(|(_, start, count, _)| start + count <= rows.start);
-        let parts: Vec<(&str, Range<u64>, usize)> = self.tables[first..]
+        let parts: Vec<(&str, Range<u64>, String)> = self.tables[first..]
             .iter()
             .take_while(|(_, start, ..)| *start < rows.end)
             .map(|(table, start, count, held)| {
                 let from = rows.start.max(*start) - start;
                 let to = rows.end.min(start + count) - start;
-                (table.as_str(), from..to, *held)
+                (table.as_str(), from..to, self.projection(*held, *start))
             })
             .filter(|(_, range, _)| !range.is_empty())
             .collect();
         match parts.as_slice() {
             [] => match self.tables.first() {
                 Some((table, .., held)) => {
-                    format!("SELECT {} FROM {table} LIMIT 0", self.projection(*held))
+                    let columns = self.projection(*held, 0);
+                    format!("SELECT {columns} FROM {table} LIMIT 0")
                 }
                 None => crate::view_rows::NO_ROWS.into(),
             },
-            [(table, range, held)] => format!(
-                "SELECT {} FROM {table} WHERE {row} >= {} AND {row} < {} ORDER BY {row}",
-                self.projection(*held),
-                range.start,
-                range.end
+            [(table, range, columns)] => format!(
+                "SELECT {columns} FROM {table} WHERE {row} >= {} AND {row} < {} ORDER BY {row}",
+                range.start, range.end
             ),
             parts => {
                 let selects: Vec<String> = parts
                     .iter()
                     .enumerate()
-                    .map(|(index, (table, range, held))| {
+                    .map(|(index, (table, range, columns))| {
                         format!(
-                            "SELECT {index} AS {part}, {row} AS {at}, {} FROM {table} \
+                            "SELECT {index} AS {part}, {row} AS {at}, {columns} FROM {table} \
                              WHERE {row} >= {} AND {row} < {}",
-                            self.projection(*held),
-                            range.start,
-                            range.end
+                            range.start, range.end
                         )
                     })
                     .collect();
@@ -343,11 +346,11 @@ impl Chunks {
 
 impl Chunks {
     /// The file's columns as every read of a table holding `held` late
-    /// columns writes them: without the row number a file with its own
+    /// columns, its first row the file's `start`, writes them: without the row number a file with its own
     /// `rowid` adds, the widened columns cast to the type they hold now,
     /// the late columns a page doesn't read yet left out, and those it
     /// reads that the table doesn't hold as NULLs of their type, last.
-    fn projection(&self, held: usize) -> String {
+    fn projection(&self, held: usize, start: u64) -> String {
         let shown = &self.late[..self.shown];
         let hidden = &self.late[self.shown.min(held)..held];
         let mut excluded: Vec<String> =
@@ -367,8 +370,18 @@ impl Chunks {
             .iter()
             .filter(|(column, _)| read(column))
             .map(|(column, data_type)| {
+                let spelled = self
+                    .spelled
+                    .iter()
+                    .any(|(name, until)| name == column && start < *until);
                 let column = quote_identifier(column);
-                format!("CAST({column} AS {data_type}) AS {column}")
+                let cast = format!("CAST({column} AS {data_type})");
+                let cast = if spelled {
+                    crate::jsonl::spelled_sql(&cast)
+                } else {
+                    cast
+                };
+                format!("{cast} AS {column}")
             })
             .collect();
         if !casts.is_empty() {
@@ -412,7 +425,7 @@ impl Chunks {
                 };
                 Some(format!(
                     "SELECT {start} + {row} AS {ROW}, {} FROM {table}{condition}",
-                    self.projection(*held)
+                    self.projection(*held, *start)
                 ))
             })
             .collect();
@@ -420,7 +433,7 @@ impl Chunks {
             return match self.tables.first() {
                 Some((table, .., held)) => format!(
                     "SELECT 0::BIGINT AS {ROW}, {} FROM {table} LIMIT 0",
-                    self.projection(*held)
+                    self.projection(*held, 0)
                 ),
                 None => format!("SELECT NULL::BIGINT AS {ROW} LIMIT 0"),
             };
@@ -481,6 +494,9 @@ pub struct Widening {
     pub column: String,
     pub data_type: String,
     pub zeros: bool,
+    /// A JSON Lines file's column of numbers widened to text, whose NaN
+    /// and infinities the file wrote as words ([`Chunks::spelled`]).
+    pub words: bool,
 }
 
 /// A chunk that's now a table.
@@ -512,6 +528,9 @@ impl Chunks {
         if !self.tables.is_empty() {
             for widened in &chunk.widened {
                 self.widen_to(&widened.column, &widened.data_type);
+                if widened.words {
+                    self.spelled.push((widened.column.clone(), self.rows));
+                }
             }
         }
         self.push(chunk.table.clone(), chunk.rows);

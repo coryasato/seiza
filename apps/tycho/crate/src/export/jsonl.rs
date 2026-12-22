@@ -43,7 +43,7 @@ pub const OPTIONS: &str = "FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMI
 
 /// A lambda's parameter at `depth`, a name no column is likely to have; the
 /// parameter hides one that does.
-fn item(depth: usize) -> String {
+pub(super) fn item(depth: usize) -> String {
     format!("__tycho_e{depth}")
 }
 

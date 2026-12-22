@@ -34,14 +34,23 @@
 //   with and its chunks cut elsewhere (`, read again`), reading the same
 //   values, a time back to text among them, and the copied SQL over the
 //   same file reading every cell the page does;
+// - "NaN", "Infinity", and "-Infinity" as numbers in a column of decimals
+//   or alone, in the first chunk and later ones, and kept as written once
+//   other text widens the column; an infinite date as a date; and the
+//   columns the facts name for it;
+// - GCAT written by the crate's own JSONL export and read back: its
+//   `apogee_km` the same type, with the same infinities and NULLs, in the
+//   file's order and sorted by it largest first, the first chunk then the
+//   infinities alone;
 // - a first chunk refused as not JSON Lines (a line that isn't JSON,
 //   lines that aren't objects, a pretty-printed object), and keys that
 //   differ only by case refused by name.
 //
-// Run: just tycho jsonl-check (needs `just tycho data-deps`).
+// Run: just tycho jsonl-check (needs `just tycho data-deps`, and
+// data/gcat.parquet: `just tycho data`).
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
@@ -52,6 +61,11 @@ const dir = mkdtempSync(join(tmpdir(), 'tycho-jsonl-'));
 const work = join(dir, 'work');
 process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
 const answersFile = join(dir, 'answers.json');
+const GCAT = join(import.meta.dirname, 'gcat.parquet');
+if (!existsSync(GCAT)) {
+  console.log("data/gcat.parquet isn't there: just tycho data");
+  process.exit(1);
+}
 // Cargo runs from where the script was started (the repo's root), the
 // script's DuckDB from the work folder.
 const root = process.cwd();
@@ -60,13 +74,20 @@ type Line = Record<string, unknown>;
 type Answer = { sql: string; columns: string[]; types: string[]; rows: unknown[][] } | { sql: string; error: string };
 const answers: Record<string, Answer> = {};
 
+// One thread, as the page's DuckDB has: on several, native DuckDB 1.4.5 now
+// and then never ends a read of a large file that a guard's `error` stops.
+const db = await DuckDBInstance.create(':memory:', { threads: '1' });
+const connection = await db.connect();
+const literal = (text: string): string => `'${text.replaceAll("'", "''")}'`;
+const gcat = JSON.stringify([GCAT, (await connection.runAndReadAll(`DESCRIBE SELECT * FROM read_parquet(${literal(GCAT)})`)).getRowsJson().map((row) => [row[0], row[1]])]);
+
 /** One run of the crate's side: its JSON lines, checked against its count. */
 function pass(): Line[] {
   writeFileSync(answersFile, JSON.stringify(answers));
   const output = execFileSync('cargo', ['test', '-q', '-p', 'tycho', 'print_jsonl_checks', '--', '--ignored', '--nocapture'], {
     cwd: root,
     encoding: 'utf8',
-    env: { ...process.env, TYCHO_JSONL_DIR: CASES_DIR, TYCHO_JSONL_WORK: work, TYCHO_JSONL_ANSWERS: answersFile },
+    env: { ...process.env, TYCHO_JSONL_DIR: CASES_DIR, TYCHO_JSONL_WORK: work, TYCHO_JSONL_ANSWERS: answersFile, TYCHO_JSONL_GCAT: gcat },
     maxBuffer: 1 << 28,
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -83,12 +104,25 @@ function pass(): Line[] {
   return lines;
 }
 
-// The crate writes the first pass's chunks before DuckDB reads them; the
-// chunks' names are relative, read from the work folder.
-let lines = pass();
+// The first pass gives the setup and the exports' writes, whose files the
+// cases read from the second on; every name is relative, to the work folder.
+mkdirSync(join(work, 'exported'), { recursive: true });
+const { setup, writes } = pass().find((line) => 'setup' in line) as { setup: string[]; writes: { file: string; sql: string }[] };
 process.chdir(work);
-const db = await DuckDBInstance.create(':memory:');
-const connection = await db.connect();
+for (const statement of setup) await connection.run(statement);
+process.chdir(join(work, 'exported'));
+for (const write of writes) await connection.run(write.sql);
+process.chdir(work);
+const apogee = (order = ''): Promise<(string | null)[]> =>
+  connection.runAndReadAll(`SELECT apogee_km::VARCHAR FROM read_parquet(${literal(GCAT)}) ${order}`).then((read) => read.getRowsJson().map((row) => row[0] as string | null));
+const APOGEE = { 'GCAT, exported': await apogee(), 'GCAT, exported sorted': await apogee('ORDER BY apogee_km DESC NULLS LAST') };
+// The sorted one's first chunk: its infinities, each an orbit that leaves
+// Earth, and nothing after.
+const infinities = APOGEE['GCAT, exported'].filter((value) => value === 'inf').length;
+const sorted = readFileSync('exported/gcat-sorted-whole.jsonl', 'utf8').split('\n');
+writeFileSync('exported/gcat-sorted.jsonl', `${sorted.slice(0, infinities).join('\n')}\n`);
+writeFileSync('exported/gcat-sorted-rest.jsonl', sorted.slice(infinities).join('\n'));
+let lines = pass();
 async function ask(sql: string): Promise<Answer> {
   try {
     const reader = await connection.runAndReadAll(sql);
@@ -111,13 +145,13 @@ interface Done {
   columns: [string, string][];
   late: [string, number][];
   widened: [string, string, number][];
+  words: string[];
   rows: number;
   stopped: string | null;
   page: string;
   /** A read again's: the copied SQL over its file. */
   copied?: string;
 }
-for (const statement of (lines.find((line) => 'setup' in line)?.setup ?? []) as string[]) await connection.run(statement);
 let asked = 0;
 for (let round = 0; round < 40; round++) {
   const asks = lines.filter((line) => 'ask' in line) as unknown as { case: string; ask: number; sql: string }[];
@@ -183,6 +217,9 @@ for (const [name, expected] of Object.entries(EXPECTED)) {
     const widened = read.widened.map(([column, type]) => [column, type]);
     check(name, JSON.stringify(widened) === JSON.stringify(expected.widened), `widened ${JSON.stringify(widened)}, expected ${JSON.stringify(expected.widened)}`);
   }
+  if (expected.words) {
+    check(name, JSON.stringify(read.words) === JSON.stringify(expected.words), `words in ${read.words.join(', ')}, expected ${expected.words.join(', ')}`);
+  }
   const page = await cells(read.page);
   check(name, page.length === read.rows, `the page read ${page.length} rows of ${read.rows}`);
   for (const [at, value] of Object.entries(expected.cells ?? {})) {
@@ -196,7 +233,24 @@ for (const [name, expected] of Object.entries(EXPECTED)) {
     check(name, JSON.stringify(copied) === JSON.stringify(page), `the copied SQL reads ${JSON.stringify(copied.slice(0, 2))}…, the page ${JSON.stringify(page.slice(0, 2))}…`);
   }
 }
-for (const name of done.keys()) if (!(name in EXPECTED)) check(name, false, 'no values by hand for it here');
+// GCAT exported and read back, against the file itself.
+for (const [name, source] of Object.entries(APOGEE)) {
+  const read = done.get(name);
+  if (!read || read.refused || read.stopped) {
+    check(name, false, `not read: ${read?.refused ?? read?.stopped ?? 'no such case'}`);
+    continue;
+  }
+  const type = read.columns.find(([column]) => column === 'apogee_km')?.[1];
+  check(name, type === 'DOUBLE', `apogee_km is ${type}, expected DOUBLE`);
+  check(name, JSON.stringify(read.words) === '["apogee_km"]', `words in ${read.words.join(', ')}, expected apogee_km`);
+  const back = (await cells(read.page)).map((row) => row.apogee_km ?? null);
+  const count = (values: (string | null)[], value: string | null) => values.filter((held) => held === value).length;
+  check(name, infinities > 0 && count(back, 'inf') === infinities, `${count(back, 'inf')} infinities, expected ${infinities}`);
+  check(name, count(back, null) === count(source, null), `${count(back, null)} NULLs, expected ${count(source, null)}`);
+  const differs = source.findIndex((value, row) => value !== back[row]);
+  check(name, back.length === source.length && differs < 0, `row ${differs} is ${back[differs]}, expected ${source[differs]}`);
+}
+for (const name of done.keys()) if (!(name in EXPECTED) && !(name in APOGEE)) check(name, false, 'no values by hand for it here');
 
 console.log(failed === 0 ? `${done.size} of ${done.size} cases pass (${asked} statements asked)` : `${failed} checks failed`);
 process.exit(failed === 0 ? 0 : 1);

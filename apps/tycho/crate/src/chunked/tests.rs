@@ -300,6 +300,7 @@ fn a_chunk_taken_adds_its_late_columns_then_widens_then_grows() {
                 column: (*column).into(),
                 data_type: "VARCHAR".into(),
                 zeros: false,
+                words: false,
             })
             .collect(),
         late,

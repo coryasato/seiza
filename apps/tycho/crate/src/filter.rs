@@ -1018,9 +1018,17 @@ pub fn first_direction(column: &ColumnInfo) -> Direction {
 
 /// `text` as an ISO date (`2024-03-01`), or with `timestamp` also a date and
 /// a time (`2024-03-01T12:30`, seconds and their fraction optional, a
-/// space for the `T`): its normal form, or none.
+/// space for the `T`): its normal form, or none. An infinite one is
+/// DuckDB's word for it, `infinity` or `-infinity`, in any case: what a
+/// cell shows, so what a group's "Show rows" names.
 pub(crate) fn iso_time(text: &str, timestamp: bool) -> Option<String> {
     let text = text.trim();
+    if ["infinity", "-infinity"]
+        .iter()
+        .any(|word| text.eq_ignore_ascii_case(word))
+    {
+        return Some(text.to_ascii_lowercase());
+    }
     let (date, time) = match text.split_once(['T', ' ']) {
         Some((date, time)) if timestamp => (date, Some(time)),
         Some(_) => return None,
@@ -1161,6 +1169,31 @@ pub struct SortView {
 
 #[cfg(test)]
 mod tests {
+    /// An infinite date or time is filtered by DuckDB's word for it, as a
+    /// cell shows it and "Show rows" names it.
+    #[test]
+    fn an_infinite_time_is_a_value() {
+        use super::typed_value;
+
+        for (data_type, sql) in [
+            ("DATE", "DATE"),
+            ("TIMESTAMP", "TIMESTAMP"),
+            ("TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ"),
+        ] {
+            let column = ColumnInfo::new("until", data_type);
+            for (typed, word) in [
+                ("infinity", "infinity"),
+                ("-Infinity", "-infinity"),
+                (" INFINITY ", "infinity"),
+            ] {
+                let value = typed_value(&column, typed);
+                assert_eq!(value, Value::Text(word.into()));
+                assert_eq!(literal(&column, &value).unwrap(), format!("{sql} '{word}'"));
+            }
+            assert!(literal(&column, &Value::Text("inf".into())).is_err());
+        }
+    }
+
     #[test]
     fn a_nested_column_is_a_kind_of_its_own_and_takes_what_text_does() {
         use super::*;

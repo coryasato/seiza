@@ -1035,6 +1035,18 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+/// DuckDB's words for an infinite date or time, which it holds as its
+/// type's greatest number and that number's negative, in any unit.
+fn infinite(value: i64, greatest: i64) -> Option<&'static str> {
+    if value == greatest {
+        Some("infinity")
+    } else if value == -greatest {
+        Some("-infinity")
+    } else {
+        None
+    }
+}
+
 fn write_date(f: &mut fmt::Formatter<'_>, days: i64) -> fmt::Result {
     let (year, month, day) = civil_from_days(days);
     write!(f, "{year:04}-{month:02}-{day:02}")
@@ -1088,9 +1100,15 @@ impl fmt::Display for Value<'_> {
             Self::Decimal { value, scale } => write_decimal(f, value, scale),
             Self::Str(value) => f.write_str(value),
             Self::Bytes(value) => value.iter().try_for_each(|byte| write!(f, "\\x{byte:02X}")),
-            Self::Date(days) => write_date(f, days),
+            Self::Date(days) => match infinite(days, i32::MAX.into()) {
+                Some(word) => f.write_str(word),
+                None => write_date(f, days),
+            },
             Self::Time { value, unit } => write_time_of_day(f, value, unit),
             Self::Timestamp { value, unit, utc } => {
+                if let Some(word) = infinite(value, i64::MAX) {
+                    return f.write_str(word);
+                }
                 let per_day = 86_400 * unit.per_second();
                 write_date(f, value.div_euclid(per_day))?;
                 f.write_str(" ")?;
@@ -1234,6 +1252,40 @@ mod tests {
         assert_eq!(cells(&result, 1), ["a", "bb", "ccc", "Δ"]);
         assert_eq!(result.fields[1].data_type, DataType::Utf8 { large: true });
         assert_eq!(cells(&result, 2), ["\\x00\\xFF", "", "\\x41", "\\x7A"]);
+    }
+
+    #[test]
+    fn an_infinite_date_or_time_is_duckdbs_word() {
+        let result = decode(stream(&[batch(vec![
+            (
+                "d",
+                Arc::new(Date32Array::from(vec![i32::MAX, -i32::MAX, 0])) as ArrayRef,
+            ),
+            (
+                "ts",
+                Arc::new(TimestampMicrosecondArray::from(vec![
+                    i64::MAX,
+                    -i64::MAX,
+                    0,
+                ])),
+            ),
+            (
+                "ts_utc",
+                Arc::new(
+                    TimestampSecondArray::from(vec![i64::MAX, -i64::MAX, 0]).with_timezone("UTC"),
+                ),
+            ),
+        ])]))
+        .unwrap();
+        assert_eq!(cells(&result, 0), ["infinity", "-infinity", "1970-01-01"]);
+        assert_eq!(
+            cells(&result, 1),
+            ["infinity", "-infinity", "1970-01-01 00:00:00"]
+        );
+        assert_eq!(
+            cells(&result, 2),
+            ["infinity", "-infinity", "1970-01-01 00:00:00 UTC"]
+        );
     }
 
     #[test]

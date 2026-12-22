@@ -113,6 +113,29 @@ const CASES: &[Case] = &[
         name: "keys by case",
         files: &["names-case.jsonl"],
     },
+    Case {
+        name: "words",
+        files: &["words.jsonl"],
+    },
+    Case {
+        name: "words, later",
+        files: &["words.jsonl", "words-later.jsonl"],
+    },
+    // GCAT as Tycho's own JSONL export writes it ([`writes`]), its first
+    // chunk the load's, the rest one chunk more.
+    Case {
+        name: "GCAT, exported",
+        files: &["exported/gcat.jsonl"],
+    },
+    // Sorted by its apogee, largest first, the first chunk cut where the
+    // infinities end.
+    Case {
+        name: "GCAT, exported sorted",
+        files: &[
+            "exported/gcat-sorted.jsonl",
+            "exported/gcat-sorted-rest.jsonl",
+        ],
+    },
 ];
 
 /// The cases read again after their load, as after DuckDB's stop: a time
@@ -124,12 +147,54 @@ const AGAIN: &[&str] = &[
     "type changes, text",
     "type changes, a decimal",
     "nulls, then text",
+    "words, later",
 ];
 
 /// The setup the script runs first: the chunk tables' database, as the
 /// lockdown attaches it, and UTC, as an engine with no ICU reads a time.
 fn setup() -> Vec<String> {
     vec![ATTACH_SQL.to_owned(), "SET TimeZone = 'UTC'".to_owned()]
+}
+
+/// The `COPY`s that write GCAT as a JSONL export does (`crate::export`), as
+/// the case each is for and its SQL: `TYCHO_JSONL_GCAT` holds its path and
+/// its columns, each a name and a type.
+fn writes() -> Vec<Json> {
+    use crate::export::{Column, Format, Target, copy_sql};
+    use seiza_duckdb::sql::string_literal;
+
+    let given = std::env::var("TYCHO_JSONL_GCAT").expect("TYCHO_JSONL_GCAT, GCAT's columns");
+    let (path, columns): (String, Vec<(String, String)>) =
+        serde_json::from_str(&given).expect("GCAT's path and columns as JSON");
+    let columns: Vec<Column> = columns
+        .into_iter()
+        .map(|(name, data_type)| Column {
+            sql: name.clone(),
+            label: name,
+            data_type,
+            grouped: false,
+        })
+        .collect();
+    let rows = format!("SELECT * FROM read_parquet({})", string_literal(&path));
+    let sorted = format!("{rows} ORDER BY apogee_km DESC NULLS LAST");
+    [("gcat.jsonl", rows), ("gcat-sorted-whole.jsonl", sorted)]
+        .into_iter()
+        .map(|(file, rows)| {
+            let sql = copy_sql(&rows, &columns, Format::Jsonl, file, Target::Memory);
+            json!({ "file": file, "sql": sql })
+        })
+        .collect()
+}
+
+/// A case's file: an export's under the work folder, where the script wrote
+/// it, any other a test file.
+fn case_bytes(dir: &str, work: &str, file: &str) -> Vec<u8> {
+    let folder = if file.starts_with("exported/") {
+        work
+    } else {
+        dir
+    };
+    std::fs::read(format!("{folder}/{file}")).expect("a case's file")
 }
 
 /// An answer as the script wrote it, typed by DuckDB's own types: its
@@ -274,14 +339,25 @@ async fn run(host: &Replay<'_>, open: u64, case: &Case, dir: &str) -> (Json, Opt
     let own = OwnNames::of(&reader.columns());
     let mut chunks = Chunks::new(own.clone());
     let mut stopped = None;
-    for (index, file) in case.files.iter().enumerate() {
-        let index = index as u64;
+    // Each chunk's bytes past the first: what the first left of its file
+    // (one longer than a chunk), then each later file.
+    let left = &host.bytes[first.end as usize..];
+    let mut later: Vec<Vec<u8>> = Vec::new();
+    if !left.is_empty() {
+        later.push(left.to_vec());
+    }
+    let work = host.work.to_string_lossy();
+    later.extend(
+        case.files[1..]
+            .iter()
+            .map(|file| case_bytes(dir, &work, file)),
+    );
+    for index in 0..=later.len() as u64 {
         let name = if index == 0 {
             first.file.clone()
         } else {
             let name = chunk_file(open, index);
-            let bytes = std::fs::read(format!("{dir}/{file}")).expect("a later chunk's file");
-            host.place(&name, &bytes);
+            host.place(&name, &later[index as usize - 1]);
             name
         };
         let table = table(open, index);
@@ -339,6 +415,12 @@ fn read(reader: &super::Reader, chunks: &Chunks, stopped: Option<String>) -> Jso
             .widened
             .iter()
             .map(|widened| json!([widened.column, widened.data_type, widened.rows]))
+            .collect::<Vec<_>>(),
+        "words": reading
+            .columns
+            .iter()
+            .filter(|column| column.spells())
+            .map(|column| &column.name)
             .collect::<Vec<_>>(),
         "rows": chunks.rows(),
         "stopped": stopped,
@@ -400,12 +482,19 @@ fn print_jsonl_checks() {
             .expect("the answers as JSON"),
         Err(_) => BTreeMap::new(),
     };
-    println!("{}", json!({ "setup": setup() }));
+    println!("{}", json!({ "setup": setup(), "writes": writes() }));
+    // The first run writes the exports' `COPY`s, which the script runs
+    // before the cases over their files.
+    let exported = PathBuf::from(&work).join("exported/gcat.jsonl").exists();
+    if !exported {
+        println!("{}", json!({ "cases": 0 }));
+        return;
+    }
     let mut again = 0;
     for (index, case) in CASES.iter().enumerate() {
         let host = Replay {
             case: case.name.to_owned(),
-            bytes: std::fs::read(format!("{dir}/{}", case.files[0])).expect("a case's file"),
+            bytes: case_bytes(&dir, &work, case.files[0]),
             work: PathBuf::from(&work),
             answers: &all,
             sent: Cell::new(0),

@@ -765,6 +765,7 @@ impl Model {
                             said,
                             Said::Sent {
                                 copy: Copy::Gone,
+                                texts: Texts::None,
                                 ..
                             }
                         ) && !seen.gone,

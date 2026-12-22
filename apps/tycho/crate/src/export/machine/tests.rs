@@ -225,6 +225,7 @@ fn a_download_through_the_storage_from_its_turn_to_its_end() {
         name: NAME.into(),
         bytes: 5_003,
         copy: Copy::Kept,
+        texts: Texts::None,
     };
     let saved = on(&mut exports, id, Event::Saved(Ok(5_003)));
     assert_eq!(
@@ -298,7 +299,8 @@ fn a_save_to_the_file_picked_has_no_stop_and_removes_its_stored_copy() {
             name: NAME.into(),
             to: Saved::Picked("mine.csv".into()),
             bytes: 5_003,
-            copy: Copy::None
+            copy: Copy::None,
+            texts: Texts::None,
         }]
     );
 }
@@ -641,7 +643,8 @@ fn in_memory_it_copies_reads_out_lets_go_then_downloads() {
         [Said::Sent {
             name: NAME.into(),
             bytes: 5_003,
-            copy: Copy::None
+            copy: Copy::None,
+            texts: Texts::None,
         }]
     );
     assert!(exports.kept().is_none());
@@ -705,6 +708,7 @@ fn a_second_download_replaces_the_kept_copy() {
         name: NAME.into(),
         bytes: 10,
         copy: Copy::Gone,
+        texts: Texts::None,
     };
     let at = made
         .iter()
@@ -757,6 +761,7 @@ fn a_kept_copy_forgotten_is_removed_and_its_entry_says_so() {
                     name: NAME.into(),
                     bytes: 10,
                     copy: Copy::Gone,
+                    texts: Texts::None,
                 },
             },
             Effect::Unkeep,

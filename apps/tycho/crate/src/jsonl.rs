@@ -16,8 +16,10 @@
 //! **The first chunk is sniffed whole** ([`sniff_sql`]), its keys read
 //! beside it ([`keys_sql`]): keys DuckDB can't name apart refuse the open
 //! ([`Unnamable`]). Its text and `JSON` columns are then read once more
-//! ([`typing_sql`]) for which hold a value and which are all ISO times
-//! ([`typed`]). **Every chunk is read with its columns fixed**
+//! ([`typing_sql`]) for which hold a value, which are all ISO times, and
+//! which are numbers beside the words `"NaN"`, `"Infinity"`, and
+//! `"-Infinity"` ([`Held`], [`typed`]; `docs/DECISIONS.md`, "Scope",
+//! 2026-12-22). **Every chunk is read with its columns fixed**
 //! ([`create_sql`]), and a fixed read changes some values with no error
 //! (`7.5` read as `8` by an integer, `5` as true by a boolean, `true` as 1
 //! by a decimal), so each such column is read as its JSON and cast under a
@@ -189,7 +191,7 @@ pub enum Read {
     /// `7.5` to `8`).
     Integer,
     /// Numbers: read as JSON, `DOUBLE` where the value is a number (a fixed
-    /// read takes `true` and `"5"`).
+    /// read takes `true` and `"5"`) or one of [`WORDS`].
     Decimal,
     /// True and false: read as JSON, `BOOLEAN` where the value is one (a
     /// fixed read takes `5`, `2.5`, and `"yes"` as true).
@@ -201,7 +203,7 @@ pub enum Read {
     /// its fixed read of a `TIMESTAMP` drops an offset with no error.
     Time,
     /// Dates: read as text, `DATE` where the value is a date alone (a
-    /// fixed read takes a timestamp and drops its time).
+    /// fixed read takes a timestamp and drops its time) or an infinite one.
     Date,
     /// Times of day: read as text, `TIME` where the value is one alone (a
     /// fixed read drops an offset, and takes a date as midnight).
@@ -223,6 +225,13 @@ pub struct Column {
     /// The type its chunk tables store, the page's.
     pub data_type: String,
     pub read: Read,
+    /// Whether a value of it is one of [`WORDS`] as text: numbers with it
+    /// are named in the file's facts, and a chunk's guard takes the words.
+    pub words: bool,
+    /// Whether the words were all it held where it was typed: nothing yet
+    /// said its numbers are decimals, so a whole number a double would
+    /// round widens it to text ([`Column::guard`]).
+    pub words_alone: bool,
     /// How it was read before each widening, oldest first: the rows before
     /// each are stored as that read stored them, and a page reads them
     /// cast to its type now ([`earlier_text`]).
@@ -235,22 +244,59 @@ pub struct Column {
 pub struct Earlier {
     pub read: Read,
     pub data_type: String,
+    /// Its [`Column::words`] then: its text keeps them as the file wrote
+    /// them ([`spelled_sql`]).
+    pub words: bool,
     pub until: u64,
 }
 
+/// What a sniffed chunk's text, `JSON`, or date column holds, counted
+/// ([`typing_sql`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Held {
+    pub values: u64,
+    /// Of a text column, its values that read as an ISO time.
+    pub times: u64,
+    /// Of a text column, its values that are a date alone or `inf`, which
+    /// casts to a time: one of nothing else holds no times.
+    pub days: u64,
+    /// Its values that are one of [`WORDS`], spelled exactly so.
+    pub words: u64,
+    /// Of a `JSON` column, its values that are numbers.
+    pub numbers: u64,
+    /// Those of them written as decimals: not in whole digits alone.
+    pub decimals: u64,
+}
+
+impl Held {
+    /// Whether they're decimals but for the words, or the words alone: read
+    /// as numbers (`docs/DECISIONS.md`, "Scope", 2026-12-22, "In a JSON
+    /// Lines export NaN and the infinities are text…"). Whole numbers beside
+    /// a word aren't: as decimals they'd lose digits.
+    fn numbers_and_words(&self) -> bool {
+        self.words > 0
+            && self.words + self.numbers == self.values
+            && (self.numbers == 0 || self.decimals > 0)
+    }
+}
+
 impl Column {
-    /// A column read as DuckDB sniffed it, `holds` whether its sniffed
-    /// chunk holds a value, `times` whether every one of them is an ISO
-    /// time ([`typing_sql`]). A nested key is kept as `JSON`, the file's
+    /// A column read as DuckDB sniffed it, `held` what its sniffed chunk
+    /// holds of it, where that was counted ([`typing_sql`]). **The words
+    /// are looked for before a time or a date is:** `"Infinity"` alone is
+    /// sniffed as a `DATE`, and casts to a time. A nested key is kept as `JSON`, the file's
     /// own text (`docs/DECISIONS.md`, "Scope", 2026-12-20, "A JSON Lines
     /// file's nested value is kept as the file's own JSON…"); one of mixed
     /// kinds is `JSON` already.
-    pub fn of(sniffed: &ColumnInfo, holds: bool, times: bool) -> Self {
+    pub fn of(sniffed: &ColumnInfo, held: &Held) -> Self {
         let name = sniffed.name.clone();
         let (data_type, read) = match sniffed.data_type.as_str() {
-            "JSON" if !holds => ("JSON", Read::Pending),
+            _ if held.numbers_and_words() => ("DOUBLE", Read::Decimal),
+            "JSON" if held.values == 0 => ("JSON", Read::Pending),
             "JSON" => ("JSON", Read::Mixed),
-            "VARCHAR" if holds && times => ("TIMESTAMP", Read::Time),
+            "VARCHAR" if held.days < held.values && held.times == held.values => {
+                ("TIMESTAMP", Read::Time)
+            }
             "TIMESTAMP" => ("TIMESTAMP", Read::Time),
             "DATE" => ("DATE", Read::Date),
             "TIME" => ("TIME", Read::Clock),
@@ -264,6 +310,8 @@ impl Column {
             name,
             data_type: data_type.into(),
             read,
+            words: held.words > 0,
+            words_alone: held.words > 0 && held.words == held.values,
             earlier: Vec::new(),
         }
     }
@@ -275,9 +323,15 @@ impl Column {
             self.earlier.push(Earlier {
                 read: self.read,
                 data_type: self.data_type.clone(),
+                words: self.spells(),
                 until,
             });
         }
+    }
+
+    /// Whether it's numbers, some of them written as [`WORDS`].
+    fn spells(&self) -> bool {
+        self.read == Read::Decimal && self.words
     }
 
     /// The type `read_json`'s `columns` names for it.
@@ -305,8 +359,22 @@ impl Column {
                 misfit("decimal"),
                 misfit("value")
             ),
+            // The first word of a column is a misfit of its own, which
+            // changes no type: the file's facts name the column.
             Read::Decimal => format!(
-                "WHEN {kind} IN ('UBIGINT', 'BIGINT', 'DOUBLE') THEN CAST({name} AS DOUBLE) ELSE {}",
+                "{}WHEN {kind} IN ('UBIGINT', 'BIGINT', 'DOUBLE') THEN CAST({name} AS DOUBLE) \
+                 WHEN {} THEN {} ELSE {}",
+                if self.words_alone {
+                    format!("WHEN {} THEN {} ", rounded_sql(&name), misfit("value"))
+                } else {
+                    String::new()
+                },
+                json_word_sql(&name),
+                if self.words {
+                    format!("CAST({name} AS DOUBLE)")
+                } else {
+                    misfit("word")
+                },
                 misfit("value")
             ),
             Read::Boolean => format!(
@@ -341,8 +409,46 @@ impl Column {
     }
 }
 
-/// A date alone, as DuckDB's sniffer reads one (`2026-01-05`, `2026-1-5`).
-const DATE_FORM: &str = "[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}";
+/// The texts read as numbers in a column of decimals, or alone, spelled
+/// exactly so: what a JSONL export writes for NaN and the infinities, which
+/// JSON has no form for.
+pub const WORDS: [&str; 3] = [
+    crate::nested::tree::NAN,
+    crate::nested::tree::INFINITY,
+    crate::nested::tree::NEGATIVE_INFINITY,
+];
+
+/// Whether `name`, a column read as `JSON`, holds one of [`WORDS`] as text:
+/// its JSON's own text, so a bare `NaN` (a number to DuckDB) isn't one.
+fn json_word_sql(name: &str) -> String {
+    let words = WORDS.map(|word| format!("'\"{word}\"'")).join(", ");
+    format!("CAST({name} AS VARCHAR) IN ({words})")
+}
+
+/// Whether `name`, a column read as `JSON`, is a whole number past 2^53,
+/// which a double may round (`9007199254740993`), by its own digits.
+fn rounded_sql(name: &str) -> String {
+    let text = format!("CAST({name} AS VARCHAR)");
+    format!(
+        "regexp_full_match({text}, '-?[0-9]{{16,}}') AND \
+         coalesce(abs(TRY_CAST({text} AS HUGEINT)) > 9007199254740992, true)"
+    )
+}
+
+/// `text`, DuckDB's text of a number (an SQL expression), with NaN and the
+/// infinities as [`WORDS`] spells them: what a column of numbers with the
+/// words holds once it's widened to text.
+pub fn spelled_sql(text: &str) -> String {
+    let [nan, infinity, negative] = WORDS;
+    format!(
+        "CASE {text} WHEN 'nan' THEN '{nan}' WHEN 'inf' THEN '{infinity}' \
+         WHEN '-inf' THEN '{negative}' ELSE {text} END"
+    )
+}
+
+/// A date alone, as DuckDB's sniffer reads one (`2026-01-05`, `2026-1-5`),
+/// or an infinite one, in any case (`infinity`; never `inf`).
+const DATE_FORM: &str = "[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|-?(?i:infinity)";
 /// A time of day alone, as DuckDB's sniffer reads one (`08:30:00`,
 /// `8:30`, `08:30:00.123`).
 const CLOCK_FORM: &str = "[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?";
@@ -366,14 +472,19 @@ pub fn infos(columns: &[Column]) -> Vec<ColumnInfo> {
         .collect()
 }
 
-/// What a sniffed chunk's text and `JSON` columns hold, read once more
-/// with them fixed: for each, its values, and for a text column its values
-/// that read as an ISO time ([`time_sql`]). None where no column is text
-/// or `JSON`.
+/// Whether a column sniffed as `data_type` is read once more for what it
+/// holds: text, `JSON`, and a date, which `"Infinity"` alone is sniffed as.
+fn asked(data_type: &str) -> bool {
+    matches!(data_type, "VARCHAR" | "JSON" | "DATE")
+}
+
+/// What a sniffed chunk's text, `JSON`, and date columns hold ([`Held`]),
+/// read once more with them fixed, a date as its text. None where no column
+/// is one of them.
 pub fn typing_sql(file: &str, sniffed: &[ColumnInfo]) -> Option<String> {
     let asked: Vec<&ColumnInfo> = sniffed
         .iter()
-        .filter(|column| matches!(column.data_type.as_str(), "VARCHAR" | "JSON"))
+        .filter(|column| asked(&column.data_type))
         .collect();
     if asked.is_empty() {
         return None;
@@ -383,13 +494,36 @@ pub fn typing_sql(file: &str, sniffed: &[ColumnInfo]) -> Option<String> {
     for (at, column) in asked.iter().enumerate() {
         let name = quote_identifier(&column.name);
         counts.push(format!("count({name}) AS v{at}"));
-        if column.data_type == "VARCHAR" {
-            counts.push(format!("count({}) AS t{at}", time_sql(&name)));
-        }
+        let read_type = if column.data_type == "JSON" {
+            let kind = format!("json_type({name})");
+            counts.push(format!(
+                "count(*) FILTER ({}) AS w{at}",
+                json_word_sql(&name)
+            ));
+            counts.push(format!(
+                "count(*) FILTER ({kind} IN ('UBIGINT', 'BIGINT', 'DOUBLE')) AS n{at}"
+            ));
+            // A whole number past 64 bits is a `DOUBLE` to DuckDB too.
+            counts.push(format!(
+                "count(*) FILTER ({kind} = 'DOUBLE' AND \
+                 NOT regexp_full_match(CAST({name} AS VARCHAR), '-?[0-9]+')) AS d{at}"
+            ));
+            "JSON"
+        } else {
+            let words = WORDS.map(string_literal).join(", ");
+            counts.push(format!("count(*) FILTER ({name} IN ({words})) AS w{at}"));
+            if column.data_type == "VARCHAR" {
+                counts.push(format!("count({}) AS t{at}", time_sql(&name)));
+                counts.push(format!(
+                    "count(*) FILTER (regexp_full_match(trim({name}), '{DATE_FORM}|-?(?i:inf)')) AS d{at}"
+                ));
+            }
+            "VARCHAR"
+        };
         fixed.push(format!(
             "{}: {}",
             string_literal(&column.name),
-            string_literal(&column.data_type)
+            string_literal(read_type)
         ));
     }
     Some(format!(
@@ -403,26 +537,30 @@ pub fn typing_sql(file: &str, sniffed: &[ColumnInfo]) -> Option<String> {
 /// The columns of `sniffed`, read as [`typing_sql`]'s `answer` says (none
 /// where it asked nothing).
 pub fn typed(sniffed: &[ColumnInfo], answer: Option<&QueryResult>) -> Result<Vec<Column>, String> {
-    let mut asked = 0;
+    let mut at = 0;
     sniffed
         .iter()
         .map(|column| {
-            if !matches!(column.data_type.as_str(), "VARCHAR" | "JSON") {
-                return Ok(Column::of(column, true, false));
+            if !asked(&column.data_type) {
+                return Ok(Column::of(column, &Held::default()));
             }
-            let at = asked;
-            asked += 1;
             let answer = answer.ok_or("the values weren't read")?;
-            let count = |name: &str| {
-                seiza_duckdb::sql::count(answer, seiza_duckdb::sql::column(answer, name)?)
+            let count = |name: char| {
+                let name = format!("{name}{at}");
+                seiza_duckdb::sql::count(answer, seiza_duckdb::sql::column(answer, &name)?)
             };
-            let values = count(&format!("v{at}"))?;
-            let times = if column.data_type == "VARCHAR" {
-                count(&format!("t{at}"))? == values
-            } else {
-                false
+            let mut held = Held {
+                values: count('v')?,
+                words: count('w')?,
+                ..Held::default()
             };
-            Ok(Column::of(column, values > 0, times))
+            match column.data_type.as_str() {
+                "JSON" => (held.numbers, held.decimals) = (count('n')?, count('d')?),
+                "VARCHAR" => (held.times, held.days) = (count('t')?, count('d')?),
+                _ => {}
+            }
+            at += 1;
+            Ok(Column::of(column, &held))
         })
         .collect()
 }
@@ -537,7 +675,8 @@ pub fn create_sql_at(
 /// then cast to text as a page casts those rows' tables
 /// (`crate::chunked::Chunks`), so a read again with the column fixed as
 /// text, or the copied SQL, gives the text the load showed (`2026-01-05`
-/// where the file wrote `2026-1-5`, `1000.0` for `1000` read as decimals).
+/// where the file wrote `2026-1-5`, `1000.0` for `1000` read as decimals,
+/// `Infinity` where it wrote that).
 /// `row` is the file's row (an SQL expression); none where no earlier
 /// read's rows lie at or past `from`, or the column isn't text.
 pub fn earlier_text(column: &Column, raw: &str, row: &str, from: u64) -> Option<String> {
@@ -553,10 +692,13 @@ pub fn earlier_text(column: &Column, raw: &str, row: &str, from: u64) -> Option<
                 Read::Time => time_sql(raw),
                 _ => format!("TRY_CAST({raw} AS {})", earlier.data_type),
             };
-            format!(
-                "WHEN {row} < {} THEN CAST({stored} AS VARCHAR)",
-                earlier.until
-            )
+            let text = format!("CAST({stored} AS VARCHAR)");
+            let text = if earlier.words {
+                spelled_sql(&text)
+            } else {
+                text
+            };
+            format!("WHEN {row} < {} THEN {text}", earlier.until)
         })
         .collect();
     (!cases.is_empty()).then(|| format!("CASE {} ELSE {raw} END", cases.join(" ")))
@@ -574,12 +716,18 @@ pub enum Misfit {
     Value(usize),
     /// A value in a column that had none: typed by its chunk's sniff.
     Pending(usize),
+    /// The first of [`WORDS`] in a column of decimals: noted, no type
+    /// changed ([`Column::words`]).
+    Word(usize),
 }
 
 impl Misfit {
     pub fn column(self) -> usize {
         match self {
-            Self::Decimal(column) | Self::Value(column) | Self::Pending(column) => column,
+            Self::Decimal(column)
+            | Self::Value(column)
+            | Self::Pending(column)
+            | Self::Word(column) => column,
         }
     }
 }
@@ -606,6 +754,7 @@ pub fn misfit(message: &str) -> Option<Misfit> {
         "decimal" => Some(Misfit::Decimal(column)),
         "value" => Some(Misfit::Value(column)),
         "pending" => Some(Misfit::Pending(column)),
+        "word" => Some(Misfit::Word(column)),
         _ => None,
     }
 }
@@ -643,7 +792,7 @@ pub fn widened_type(current: &str, found: &str) -> Option<&'static str> {
 /// `columns[misfit]` widened for its misfit in a chunk after `rows` rows:
 /// to decimals, to text, or typed as `sniffed` (its chunk's sniff) reads
 /// it. Returns what changed; none where nothing would (the column text
-/// already, or no sniff for a pending one).
+/// already, a word among decimals, or no sniff for a pending one).
 pub fn widen(
     columns: &mut [Column],
     misfit: Misfit,
@@ -653,10 +802,13 @@ pub fn widen(
     let column = columns.get_mut(misfit.column())?;
     let (data_type, read): (String, Read) = match misfit {
         Misfit::Decimal(_) => ("DOUBLE".to_owned(), Read::Decimal),
+        Misfit::Word(_) => return None,
         Misfit::Value(_) if column.data_type == "VARCHAR" => return None,
         Misfit::Value(_) => ("VARCHAR".to_owned(), Read::Typed),
         Misfit::Pending(_) => {
             let sniffed = sniffed.filter(|sniffed| sniffed.read != Read::Pending)?;
+            column.words = sniffed.words;
+            column.words_alone = sniffed.words_alone;
             (sniffed.data_type.clone(), sniffed.read)
         }
     };
@@ -710,6 +862,19 @@ pub fn widen_to(
         data_type: column.data_type.clone(),
         rows,
     })
+}
+
+/// The columns of decimals that hold one of [`WORDS`] in a chunk, noted at
+/// its first (`found`'s): every one of them that `chunk`, its sniff, found
+/// words in, so a chunk is read again once for them all.
+pub fn note_words(columns: &mut [Column], found: usize, chunk: &[Column]) {
+    for (index, column) in columns.iter_mut().enumerate() {
+        column.words |= index == found
+            || (column.read == Read::Decimal
+                && chunk
+                    .iter()
+                    .any(|sniffed| sniffed.words && sniffed.name == column.name));
+    }
 }
 
 /// What DuckDB's refusal of a chunk is.
@@ -1033,6 +1198,10 @@ pub struct Reading {
 /// The facts' foot (JSONL 5 on the design canvas).
 pub const FACTS_FOOT: &str = "Each key's type is the file's own. Nothing here is corrected.";
 
+/// The facts' label for the columns of numbers with some written as
+/// [`WORDS`].
+const WORDS_FACT: &str = "Numbers, NaN and Infinity read from text";
+
 /// `names` in one line, as the facts list a CSV's.
 fn listed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     names.into_iter().collect::<Vec<_>>().join(", ")
@@ -1170,6 +1339,7 @@ impl Reading {
                 "Times, read from ISO text",
                 named(&|column| column.read == Read::Time && !widened(&column.name)),
             ),
+            (WORDS_FACT, named(&Column::spells)),
         ] {
             if !value.is_empty() {
                 rows.push(fact(label.into(), value));
@@ -1589,12 +1759,28 @@ impl crate::chunked::Reader for Reader {
                 Err(error) => return Err(error),
             };
             let found = misfit(&message);
-            let needs_sniff = matches!(found, Some(Misfit::Pending(_)))
+            let needs_sniff = matches!(found, Some(Misfit::Pending(_) | Misfit::Word(_)))
                 || (found.is_none() && refused_misfit(&message));
             if needs_sniff && sniffed.is_none() {
                 sniffed = Some(self.sniff_chunk(host, chunk).await?);
             }
             let own = sniffed.as_deref().unwrap_or_default();
+            if let Some(Misfit::Word(index)) = found
+                && reading
+                    .columns
+                    .get(index)
+                    .is_some_and(|column| !column.words)
+            {
+                note_words(&mut reading.columns, index, own);
+                continue;
+            }
+            // What was spelled in words before it's widened.
+            let spelled: Vec<String> = reading
+                .columns
+                .iter()
+                .filter(|column| column.spells())
+                .map(|column| column.name.clone())
+                .collect();
             let widened: Vec<Widened> = match found {
                 Some(found) => {
                     let pending = match found {
@@ -1626,6 +1812,7 @@ impl crate::chunked::Reader for Reader {
                     column: widened.column.clone(),
                     data_type: widened.data_type.clone(),
                     zeros: false,
+                    words: spelled.contains(&widened.column),
                 });
                 reading.widened.push(widened);
             }
