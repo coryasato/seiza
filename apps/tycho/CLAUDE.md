@@ -48,7 +48,8 @@ Each feature's crate, page, and checks are one rule in `.claude/rules/tycho/`, w
 | `instructions.md` | What an assistant or an agent reads: the instructions, the capability schema, the context and its presses, the two files served; their check |
 | `find-filter.md` | Find; the toolbar and find's bar; the check of sort, filter, and find |
 | `menus.md` | The menus and the row view; the check of the menus, the column list, the popover, and the row view |
-| `profile.md` | The profile, a nested column's and a nested value read whole with it, the catalog's questions, the panel's words, the column list; their checks |
+| `nested.md` | A nested value, from any file: its column's kind, its text in a page, the value read whole, the Row tab's tree; their checks |
+| `profile.md` | The profile, a nested column's with it, the catalog's questions, the panel's words, the column list; their checks |
 | `grouping.md` | Grouping, the pivot, and the group editor; the check of views, grouping, and the pivot end to end |
 | `views.md` | Views, the views list, the notice; their checks |
 | `kept.md` | Kept views and the link: the written form, the store, two tabs merged, the address's view, the page's settings; the first screen's kept files and link block; their check |

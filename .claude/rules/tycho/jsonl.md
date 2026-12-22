@@ -17,7 +17,7 @@ paths:
 
 # A JSON Lines file (Tycho)
 
-How a JSON Lines file is told, read, and read again; its late and widened columns; its facts; and their checks. Its load is a CSV's (`crate/src/chunked.rs`, `crate/CLAUDE.md`'s CSV paragraph); a nested value's text, any source's, is the table's (`.claude/rules/tycho/table.md`); the JSON extension's pin and fetch, `web/CLAUDE.md`'s. Why each choice: `docs/DECISIONS.md`, "Scope" and "Files and CSV", 2026-12-20; what DuckDB answers to each case, the notes (`docs/research/tycho-jsonl.md` at the repo root). Tycho's rules and map: `apps/tycho/CLAUDE.md`. Paths are relative to `apps/tycho/`.
+How a JSON Lines file is told, read, and read again; its late and widened columns; its facts; and their checks. Its load is a CSV's (`crate/src/chunked.rs`, `crate/CLAUDE.md`'s CSV paragraph); a nested value's text and its tree, any source's, are `.claude/rules/tycho/nested.md`'s; the JSON extension's pin and fetch, `web/CLAUDE.md`'s. Why each choice: `docs/DECISIONS.md`, "Scope" and "Files and CSV", 2026-12-20; what DuckDB answers to each case, the notes (`docs/research/tycho-jsonl.md` at the repo root). Tycho's rules and map: `apps/tycho/CLAUDE.md`. Paths are relative to `apps/tycho/`.
 
 ## In the crate
 

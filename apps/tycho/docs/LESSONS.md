@@ -2239,4 +2239,7 @@ Results: no results note (Tycho records no measurements); the evidence is D1 and
 - **A wait that swallows its timeout costs its whole timeout, and says nothing.** A menu item that opens an editor waited 15 s for a menu that the editor had replaced, and passed. The harness's rule says so already; it was found by timing each step.
 - **A request count proves little where DuckDB holds the bytes.** The remote row's press fetched nothing: the page's read had brought them. The check counts the tree's queries sent, none before the press and one after.
 
-Results: no results note (Tycho records no measurements); the evidence is E1's line in `PLAN.md`.
+- **Facts written down a part at a time landed in four rules.** Each part put its line in the rule open beside its code, and by the close a nested value was told in `controller.md`, `table.md`, `menus.md`, and `profile.md`, one line of it two parts out of date ("The page still calls the column text"). A feature that will have a rule can be given it in the first part that builds it.
+- **The checks a change to the kinds meets run about two and a half hours, one after another:** `export` 29 minutes, `remote` about 47, `kept` 14. They are started at a sitting's beginning, or split by `--browsers`, never last thing at night.
+
+Results: no results note (Tycho records no measurements); the evidence is E1 to E3's lines in `docs/milestones.md`.
