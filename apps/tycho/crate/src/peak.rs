@@ -79,7 +79,9 @@ const CONDITION_ROW: u64 = 28;
 /// Measured over 1.57 M groups, the same on ×3 (4.7 M rows) and ×27 (42
 /// M): one column 93 MiB, two 178–224 (a median among them), six 251–286;
 /// a few groups 2 MiB. So 192 MiB and 32 a column; past that many groups,
-/// DuckDB's own error is said on its view.
+/// DuckDB's own error is said on its view. Long keys (an embedding's text,
+/// a long `VARCHAR`) peak far past it, at 3.5 to 4 times their text, and
+/// are left to that error too (`docs/DECISIONS.md`, "Scope", 2026-12-21).
 const GROUP_FIXED: u64 = 192 * MIB;
 const GROUP_COLUMN: u64 = 32 * MIB;
 

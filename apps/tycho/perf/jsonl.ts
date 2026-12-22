@@ -53,8 +53,8 @@
 //    `data/drop/nested-*.parquet`): a nested cell's text, its popover, and
 //    its Row tab field against the file's value (an object four deep, a
 //    list of objects, 768 numbers, an empty list beside a NULL), and a
-//    filter, find, a sort, the profile's top values, a grouping's key, and
-//    a copy each reading what the cell shows; a list of decimals a text
+//    filter, find, the profile's top values, a grouping's key, and a copy
+//    each reading what the cell shows, a sort refused; a list of decimals a text
 //    column; a pivot keyed by a nested column counting its row keys; a
 //    value past 10,000 characters cut in its cell and its popover, no Keep
 //    or Leave out in its menu, its copy said, and a group's "Show rows" on
@@ -1136,7 +1136,7 @@ async function nested(page: Page, check: Check): Promise<void> {
   // The table's copy writes the page's text, the character past the cap
   // that marks a cut among it ("Scope", 2026-12-21).
   check("a cut value's copy from the table writes the page's 10,001 characters and says so", unquoted(cutCopy.at(-1))?.length === MOST_CHARS + 1 && cutSaid === COPY_CUT, `${unquoted(cutCopy.at(-1))?.length} characters, ${JSON.stringify(cutCopy.at(-1)?.slice(0, 16))}…${JSON.stringify(cutCopy.at(-1)?.slice(-8))}; ${cutSaid}`);
-  // A filter, find, a sort, the profile, a grouping, and a pivot on it.
+  // A filter, find, a refused sort, the profile, a grouping, and a pivot on it.
   await command(page, 'filter prices contains 2.25');
   await idle(page);
   check('a filter on a list of decimals reads its text', (await table(page))?.rows === 1, `${(await table(page))?.rows} rows`);
@@ -1151,10 +1151,11 @@ async function nested(page: Page, check: Check): Promise<void> {
   await page.keyboard.press('Escape');
   await command(page, 'sort tags');
   await idle(page);
-  const sortedTags = (await cellsAt(page, 0, ['tags']))['tags'];
-  check('a sort on a nested column orders its text', sortedTags === '["x","y"]', JSON.stringify(sortedTags));
-  await command(page, 'clear sort');
-  await idle(page);
+  // From the live region: the panel is on the Row tab, the log's entries
+  // not in the page.
+  const refusedSort = await page.evaluate(() => [...document.querySelectorAll('[aria-live], [role=status], [role=alert]')].map((region) => region.textContent ?? '').join(' | '));
+  const sortedBy = (await view(page))?.sort ?? null;
+  check('a sort on a nested column is refused, and the view stays unsorted', refusedSort.includes('"tags" is kept as JSON: there\'s no order to sort it by.') && sortedBy === null, `${refusedSort} | ${JSON.stringify(sortedBy)}`);
   const shown = await profile(page, 'tags');
   check("the profile's top values are the cells' text", !!shown && shown.top.includes('["x","y"]') && shown.top.includes('[]'), JSON.stringify(shown?.top));
   await opensView(page, 'group tags');

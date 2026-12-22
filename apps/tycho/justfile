@@ -554,9 +554,9 @@ nested-text url="http://localhost:4173/" *args:
 # a nested value read whole for the Row tab's tree, and what a nested column's
 # own answer in a feature would cost (values JSON has no form for, three ways;
 # one row's values from each source, and Next row held down; a value and a
-# tree's lines by size; a grouping, lengths, keys, and a sort's copy; and, in
-# Chromium, what a value read on a remote file fetches). Needs `just tycho
-# nested-files`. --only typed,value,caps,features,remote; --files
+# tree's lines by size; a grouping, lengths, keys, and a sort's copy; the memory
+# a grouping by a list takes; and, in Chromium, what a value read on a remote file fetches). Needs `just tycho
+# nested-files`. --only typed,value,caps,features,memory,remote; --files
 # wide,embeddings,random; --browsers; --port n; --out file: the header of
 # perf/nested-tree.ts. Against the preview by default.
 nested-tree url="http://localhost:4173/" *args:

@@ -159,7 +159,8 @@ impl Op {
     }
 
     /// Whether a column of `kind` takes it: the comparisons and `between`
-    /// for numbers and times, `contains` and `starts` for text, `=`, `!=`,
+    /// for numbers and times, `contains` and `starts` for text (a nested
+    /// column's too, matched as its cells' text), `=`, `!=`,
     /// `in`, `not in`, and the nulls for every type but a boolean's, which
     /// takes `=`, `!=`, and the nulls.
     pub fn takes(self, kind: Kind) -> bool {
@@ -169,7 +170,7 @@ impl Op {
             Op::Gt | Op::Ge | Op::Lt | Op::Le | Op::Between => {
                 matches!(kind, Kind::Number | Kind::Time)
             }
-            Op::Contains | Op::Starts => kind == Kind::Text,
+            Op::Contains | Op::Starts => kind.is_text(),
         }
     }
 }
@@ -197,10 +198,29 @@ pub enum Kind {
     Text,
     Time,
     Boolean,
+    /// A list, an object, or a JSON value (`crate::nested`): matched as the
+    /// text its cells show, and with no order to sort by
+    /// (`docs/DECISIONS.md`, "Scope", 2026-12-21, "A nested column is a kind
+    /// of its own…").
+    Nested,
 }
 
 impl Kind {
+    /// Every kind: what a question or a summary takes that takes any column.
+    pub const ALL: &'static [Kind] = &[
+        Kind::Number,
+        Kind::Text,
+        Kind::Time,
+        Kind::Boolean,
+        Kind::Nested,
+    ];
+
+    /// `column`'s, by its type alone. A nested column's is asked first: the
+    /// table draws it as text, so its `ColumnKind` doesn't say.
     pub fn of(column: &ColumnInfo) -> Self {
+        if crate::nested::nested(&column.data_type) {
+            return Kind::Nested;
+        }
         match column.tall_table_column().kind() {
             ColumnKind::Integer { .. } | ColumnKind::Float | ColumnKind::Decimal => Kind::Number,
             ColumnKind::Date | ColumnKind::Timestamp => Kind::Time,
@@ -209,20 +229,29 @@ impl Kind {
         }
     }
 
+    /// Whether its values are compared as text: a text column's, and a
+    /// nested one's, by the text its cells show. **Ask this, never
+    /// `== Kind::Text`,** which passes over a nested column.
+    pub fn is_text(self) -> bool {
+        matches!(self, Kind::Text | Kind::Nested)
+    }
+
     /// The operators a column of this kind takes, in the grammar's order.
     pub fn ops(self) -> impl Iterator<Item = Op> {
         Op::ALL.into_iter().filter(move |op| op.takes(self))
     }
 
-    /// A sort's direction in this kind's words: `oldest first`, `A to Z`.
+    /// A sort's direction in this kind's words: `oldest first`, `A to Z`. A
+    /// nested column has no sort (`crate::nested::Shape::no_order`), so its
+    /// words, a text's, are never said.
     pub fn order_words(self, direction: Direction) -> &'static str {
         match (self, direction) {
             (Kind::Number, Direction::Asc) => "smallest first",
             (Kind::Number, Direction::Desc) => "largest first",
             (Kind::Time, Direction::Asc) => "oldest first",
             (Kind::Time, Direction::Desc) => "newest first",
-            (Kind::Text, Direction::Asc) => "A to Z",
-            (Kind::Text, Direction::Desc) => "Z to A",
+            (Kind::Text | Kind::Nested, Direction::Asc) => "A to Z",
+            (Kind::Text | Kind::Nested, Direction::Desc) => "Z to A",
             (Kind::Boolean, Direction::Asc) => "false first",
             (Kind::Boolean, Direction::Desc) => "true first",
         }
@@ -235,6 +264,7 @@ impl Kind {
             Kind::Text => "text",
             Kind::Time => "a time",
             Kind::Boolean => "true or false",
+            Kind::Nested => "a nested value",
         }
     }
 }
@@ -439,7 +469,7 @@ impl Filter {
             .collect::<Result<Vec<_>, _>>()?;
         // A text kind DuckDB doesn't store as VARCHAR (a UUID, a list) is
         // compared as the text the table shows.
-        let operand = if kind == Kind::Text && column.data_type != "VARCHAR" {
+        let operand = if kind.is_text() && column.data_type != "VARCHAR" {
             format!("CAST({name} AS VARCHAR)")
         } else {
             name.clone()
@@ -807,7 +837,7 @@ pub fn literal(column: &ColumnInfo, value: &Value) -> Result<String, FilterRefus
             Ok(format!("{sql_type} {}", string_literal(&iso)))
         }
         (Kind::Boolean, Value::Bool(on)) => Ok(on.to_string()),
-        (Kind::Text, Value::Text(text)) => {
+        (Kind::Text | Kind::Nested, Value::Text(text)) => {
             if text.contains('\0') {
                 return Err(FilterRefused::Nul);
             }
@@ -1131,6 +1161,43 @@ pub struct SortView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_nested_column_is_a_kind_of_its_own_and_takes_what_text_does() {
+        use super::*;
+
+        for data_type in crate::nested::TYPES {
+            let nested = ColumnInfo::new("tags", *data_type);
+            assert_eq!(Kind::of(&nested), Kind::Nested, "{data_type}");
+            // Every operator writes the SQL a UUID's text does.
+            let uuid = ColumnInfo::new("tags", "UUID");
+            assert_eq!(Kind::of(&uuid), Kind::Text);
+            assert!(Kind::Nested.ops().eq(Kind::Text.ops()));
+            for op in Kind::Nested.ops() {
+                let value = |text: &str| Value::Text(text.into());
+                let filter = Filter {
+                    column: "tags".into(),
+                    period: None,
+                    op,
+                    value: match op.arity() {
+                        Arity::None => Values::None,
+                        Arity::One => Values::One(value("[a, 'b']")),
+                        _ => Values::Many(vec![value("[]"), Value::Null]),
+                    },
+                };
+                let sql = filter.sql(&nested).unwrap();
+                assert_eq!(sql, filter.sql(&uuid).unwrap());
+                assert!(
+                    op.arity() == Arity::None || sql.contains("CAST(\"tags\" AS VARCHAR)"),
+                    "{sql}"
+                );
+            }
+            // As typed, whatever it reads as.
+            for text in ["12", "true", "2024-01-01"] {
+                assert_eq!(typed_value(&nested, text), Value::Text(text.into()));
+            }
+        }
+    }
+
     use seiza_duckdb::sql::ColumnInfo;
 
     use super::{

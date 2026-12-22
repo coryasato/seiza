@@ -114,6 +114,17 @@ Each starts from what runs today, read in the code. The costs are over every row
 
 The other two Parquet columns grouped by their text are dearer by 5 to 12 ms (`messages` 24 to 28 ms, `usage` 11 to 18), and `tags` and `by_user` cheaper by 2 to 8, across the three browsers. Firefox and WebKit are within a third of these or a few milliseconds, the widest gap an embedding's text in Firefox (2.1 s to group by it, and the same for its most common values). A sort's copy of `embeddings` holds 50 MiB from the Parquet file and 125 MiB from JSON Lines **whichever column it is sorted by**; sorting by the embedding takes 425 ms against 258 by its id (950 against 628 from JSON Lines, 1,483 in WebKit).
 
+**The memory of a grouping by an embedding's text, measured 2026-12-21** (`just tycho nested-tree --only memory`, Chromium; the texts' four runs agreed, the value's is one; each peak over what was held, a floor, since three readings land while one builds):
+
+| 20,000 embeddings grouped into a table | Peak | Kept |
+|---|---|---|
+| `embeddings`, Parquet, by its value | 198 MiB | 50 MiB |
+| `embeddings`, Parquet, by its text | 522 MiB | 66 MiB |
+| `embeddings`, JSON Lines, by its text | 887 MiB | 125 MiB |
+| `embeddings-random`, Parquet, by its text | 542 MiB | 70 MiB |
+
+The app reserves 2.3 MiB for each. Native DuckDB's own peak (one thread) goes with the text's size: 3.4 to 3.5 times it from Parquet at 5,000, 10,000, and 20,000 rows, and about 4 for each byte more from a table, a plain `VARCHAR` column's the same as a `JSON` one's. The text's `md5` as the key, the text kept beside it, saves little (552 MiB against 604). Near DuckDB's limit it takes less: 160,000 rows grouped at 2,870 MiB; 280,000, or 80,000 beside 1.8 GiB held, end in DuckDB's out-of-memory error with everything given back. Decided the same day: the reserve stays (`apps/tycho/docs/DECISIONS.md`, "Scope").
+
 ### Proposed, feature by feature
 
 - **The kind: a fifth, nested,** in `filter::Kind`, so each `match` that lists the kinds has to say what it does. **Many places don't list them, and the compiler would pass over each:** the lists of every kind (`catalog.rs`' `ANY`, `group.rs` twice) and the case left over that makes a column text (`filter.rs`, `Kind::of`); every `== Kind::Text`, which would silently stop reading a nested column as its text (`filter.rs`: `contains` and `starts`, and the filter's own cast; `group.rs`: a spread's cast; `panel.rs` twice); and the `matches!` and wildcard arms in `filter.rs`, `group.rs`, `panel.rs`, `preview.rs`, `written.rs`, `command/plan.rs`, and `command/complete.rs`. So the kind goes in with each of these read, and with a test that a nested column still filters, finds, and spreads by its text.
@@ -142,7 +153,6 @@ The other two Parquet columns grouped by their text are dearer by 5 to 12 ms (`m
 
 ## What is left open
 
-- Whether grouping by an embedding's text needs a warning or the value's hash as its key: its memory wasn't measured.
 - The parse was timed in Node, not in the app's wasm on a visitor's machine.
 - An `ENUM` inside a nested type: its name holds quoted values, which the bench's reader of type names wasn't given. (A `UNION` can't come up: a Parquet file has none, and a JSON Lines file's nested keys are `JSON`.)
 - A remote value's read once the read-ahead has let its page go, and the tab's own frame as a tree opens: neither exists to be run yet.

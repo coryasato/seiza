@@ -184,7 +184,7 @@
         "sort"
       ],
       "additionalProperties": false,
-      "description": "sort: by one column, \"asc\" or \"desc\"."
+      "description": "sort: by one column, \"asc\" or \"desc\". A column whose type is list, object, or json takes no sort."
     },
     "find": {
       "type": "object",

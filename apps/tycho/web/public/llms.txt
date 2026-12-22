@@ -29,7 +29,7 @@ filter: keep the rows that match. "op" is one of = != > >= < <= between (a numbe
   {"filter": {"column": "ordered_on", "period": "month", "op": "=", "value": "2026-03-01"}}
   {"filter": {"column": "notes", "op": "contains", "value": "gift"}}
   {"filter": {"column": "amount", "op": "is null"}}
-sort: by one column, "asc" or "desc".
+sort: by one column, "asc" or "desc". A column whose type is list, object, or json takes no sort.
   {"sort": {"column": "ordered_on", "direction": "desc"}}
 find: text anywhere in a row, in any column.
   {"find": "brandt"}

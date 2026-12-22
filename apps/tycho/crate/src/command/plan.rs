@@ -1115,6 +1115,9 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 let info = &view.columns()[index];
                 let typed = view.typed(index);
                 let shown = view.said(index);
+                if let Some(why) = view.no_order(index) {
+                    return Err(refuse(format!("{shown} {why}."), false));
+                }
                 let direction = direction.unwrap_or_else(|| crate::filter::first_direction(info));
                 let words = Kind::of(info).order_words(direction);
                 if view.sort() == Some((index, direction)) {
@@ -1802,6 +1805,9 @@ fn filter_refused(why: &FilterRefused, shown: &str, kind: Kind) -> String {
                 said(value)
             ),
             Kind::Text => format!("{shown} holds text: write the value in quotes."),
+            Kind::Nested => {
+                format!("{shown} is matched as the text its cells show: write the value in quotes.")
+            }
         },
         FilterRefused::Nul => "A value can't hold a NUL character.".into(),
         FilterRefused::Digits { value } => {
@@ -2945,6 +2951,129 @@ mod tests {
         let refused = run("sort id", &catalog).unwrap_err();
         assert_eq!(refused.why, "Sorting reads the whole file.");
         assert!(!refused.error);
+    }
+
+    /// `file` as an open Parquet file's catalog.
+    fn nested_catalog(file: &[ColumnInfo]) -> Catalog {
+        let mut catalog = catalog(false);
+        catalog.view = Controller::of_file(catalog.view.view().source, file);
+        catalog
+    }
+
+    #[test]
+    fn a_nested_columns_sort_is_refused_typed_and_as_json() {
+        let catalog = nested_catalog(&[
+            ColumnInfo::new("id", "BIGINT"),
+            ColumnInfo::new("tags", "VARCHAR[]"),
+            ColumnInfo::new("meta", "STRUCT(a INTEGER)"),
+            ColumnInfo::new("extra", "JSON"),
+        ]);
+        for (column, why) in [
+            (
+                "tags",
+                r#""tags" holds lists: there's no order to sort them by."#,
+            ),
+            (
+                "meta",
+                r#""meta" holds objects: there's no order to sort them by."#,
+            ),
+            (
+                "extra",
+                r#""extra" is kept as JSON: there's no order to sort it by."#,
+            ),
+        ] {
+            for text in [
+                format!("sort {column}"),
+                format!("sort {column} desc"),
+                format!(r#"{{"sort": {{"column": "{column}"}}}}"#),
+                format!(
+                    r#"{{"actions": [{{"filter": {{"column": "id", "op": ">", "value": 1}}}}, {{"sort": {{"column": "{column}", "direction": "asc"}}}}]}}"#
+                ),
+            ] {
+                let refused = run(&text, &catalog).unwrap_err();
+                assert_eq!(refused.why, why, "{text}");
+                assert!(!refused.error, "{text}");
+            }
+        }
+        // The file's own refusal comes first: it's every column's.
+        let mut large = nested_catalog(catalog.view.columns());
+        large.view.set_unsortable("too large".into());
+        assert_eq!(run("sort tags", &large).unwrap_err().why, "Too large.");
+        // A grouped view's nested key, and a pivot's; its count sorts.
+        let grouping = crate::group::Grouping::new(
+            vec![crate::group::Key::column("tags")],
+            Vec::new(),
+            Vec::new(),
+        );
+        let mut spread = grouping.clone();
+        spread.across = Some(crate::group::Across::new("id", None));
+        for grouping in [grouping, spread] {
+            let mut grouped = nested_catalog(&[]);
+            grouped.view = Controller::made_of(
+                catalog.view.view().source,
+                &grouping.columns(catalog.view.columns()).unwrap(),
+                Of::Grouping(grouping),
+            );
+            assert_eq!(
+                run("sort tags", &grouped).unwrap_err().why,
+                r#""tags" holds lists: there's no order to sort them by."#
+            );
+            assert!(run("sort count asc", &grouped).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_nested_column_filters_and_keeps_by_its_text() {
+        for data_type in crate::nested::TYPES {
+            let catalog = nested_catalog(&[
+                ColumnInfo::new("id", "BIGINT"),
+                ColumnInfo::new("tags", *data_type),
+            ]);
+            let kept = |line: &str| {
+                let plan = run(line, &catalog).unwrap_or_else(|why| panic!("{line}: {why:?}"));
+                plan.view.where_sql().unwrap().unwrap()
+            };
+            assert_eq!(
+                kept("filter tags contains refund"),
+                "(contains(lower(CAST(\"tags\" AS VARCHAR)), lower('refund')))"
+            );
+            // "Keep rows with this value" and "Leave out": the cell's text,
+            // quoted as the line needs it, and digits alone still text.
+            for text in ["{'role': user, 'n': \"1\"}", "[1, 2]", "12"] {
+                for (op, sql) in [("=", "="), ("!=", "IS DISTINCT FROM")] {
+                    let line = crate::command::filter_line(
+                        catalog.view.columns(),
+                        1,
+                        op,
+                        &[text.to_owned()],
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        kept(&line),
+                        format!(
+                            "(CAST(\"tags\" AS VARCHAR) {sql} {})",
+                            seiza_duckdb::sql::string_literal(text)
+                        ),
+                        "{line}"
+                    );
+                }
+            }
+            assert_eq!(
+                run("filter tags > 3", &catalog).unwrap_err().why,
+                "> doesn't apply to \"tags\", which holds a nested value: it takes =, !=, \
+                 contains, starts, in, not in, is null, or not null."
+            );
+            // A number an agent's JSON writes bare isn't the text.
+            assert_eq!(
+                run(
+                    r#"{"filter": {"column": "tags", "op": "=", "value": 3}}"#,
+                    &catalog
+                )
+                .unwrap_err()
+                .why,
+                "\"tags\" is matched as the text its cells show: write the value in quotes."
+            );
+        }
     }
 
     #[test]

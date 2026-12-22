@@ -441,6 +441,8 @@ pub enum Refused {
     AllHidden,
     /// A filter that can't apply to its column.
     Filter { column: String, why: String },
+    /// A sort by a column that has none (`crate::nested::Shape::no_order`).
+    Sort { column: String, why: &'static str },
 }
 
 impl fmt::Display for Refused {
@@ -471,6 +473,9 @@ impl fmt::Display for Refused {
             Self::AllHidden => f.write_str("the view hides every column"),
             Self::Filter { column, why } => {
                 write!(f, "the view's filter on {column} can't apply: {why}")
+            }
+            Self::Sort { column, why } => {
+                write!(f, "the view sorts by {column}, which {why}")
             }
         }
     }
@@ -1125,6 +1130,14 @@ impl Controller {
             let index = file.iter().position(|info| info.name == sort.column)?;
             Some((index, sort.direction))
         });
+        if let Some((index, _)) = sort
+            && let Some(why) = no_order(&file[index])
+        {
+            return Err(Refused::Sort {
+                column: file[index].name.clone(),
+                why,
+            });
+        }
         order.extend((0..file.len()).filter(|&index| !used[index]));
         Ok(Self {
             source: view.source.clone(),
@@ -1307,7 +1320,7 @@ impl Controller {
                     column
                         .icon(crate::table::type_icon(info))
                         .hidden(self.hidden[index])
-                        .sortable(self.unsortable.is_none())
+                        .sortable(self.sorts_by(index))
                 })
                 .collect(),
             order: self.order.clone(),
@@ -1431,12 +1444,20 @@ impl Controller {
         changed
     }
 
-    /// Whether the table may sort this file.
-    pub fn is_sortable(&self) -> bool {
-        self.unsortable.is_none()
+    /// Whether the view may sort by column `index`: the file may be sorted,
+    /// and the column's values have an order.
+    pub fn sorts_by(&self, index: usize) -> bool {
+        self.unsortable.is_none() && self.no_order(index).is_none()
     }
 
-    /// Why the table may not sort this file, if it may not.
+    /// Why column `index` has no sort, after its name, whatever the file's
+    /// own refusal says: a nested one, a grouping's nested key among them.
+    pub fn no_order(&self, index: usize) -> Option<&'static str> {
+        self.file.get(index).and_then(no_order)
+    }
+
+    /// Why the table may not sort this file, if it may not: the whole
+    /// view's refusal, a column's own [`Controller::no_order`].
     pub fn sort_refusal(&self) -> Option<&str> {
         self.unsortable.as_deref()
     }
@@ -1583,6 +1604,11 @@ impl Retyped {
     pub fn is_empty(&self) -> bool {
         self.filters.is_empty() && self.formats.is_empty()
     }
+}
+
+/// Why `column` has no sort, after its name: a nested one's.
+pub(crate) fn no_order(column: &ColumnInfo) -> Option<&'static str> {
+    crate::nested::Shape::of(&column.data_type).map(crate::nested::Shape::no_order)
 }
 
 /// Whether `column`'s values are numbers a format writes.
@@ -1837,6 +1863,65 @@ mod tests {
         assert_eq!(calls.columns[4].kind(), seiza_tall_table::ColumnKind::Text);
         // A file with none reads its pages as they are.
         assert_eq!(Controller::of_file(source(), &file()).calls().texts, None);
+    }
+
+    #[test]
+    fn a_nested_column_has_no_arrow_and_no_state_sorts_by_one() {
+        for data_type in crate::nested::TYPES {
+            let mut nested = file();
+            nested.push(ColumnInfo::new("tags", *data_type));
+            let view = Controller::of_file(source(), &nested);
+            // Its own column alone: the others keep their arrows.
+            let arrows: Vec<bool> = (0..5).map(|index| view.sorts_by(index)).collect();
+            assert_eq!(arrows, [true, true, true, true, false], "{data_type}");
+            let expected = |index: usize, on: bool| {
+                nested[index]
+                    .tall_table_column()
+                    .icon(crate::table::type_icon(&nested[index]))
+                    .sortable(on)
+            };
+            let calls = view.calls();
+            assert_eq!(calls.columns[1], expected(1, true));
+            assert_eq!(calls.columns[4], expected(4, false));
+            // A state that sorts by one is refused, the view left as it was.
+            let mut state = view.view();
+            state.sort = Some(super::SortView {
+                column: "tags".into(),
+                direction: crate::filter::Direction::Asc,
+            });
+            let mut kept = view.clone();
+            let why = kept.restore(&state).unwrap_err();
+            assert!(
+                why.to_string()
+                    .starts_with("the view sorts by tags, which "),
+                "{why}"
+            );
+            assert_eq!(kept, view);
+        }
+    }
+
+    #[test]
+    fn a_groupings_nested_key_has_no_sort_and_is_read_as_nested() {
+        use crate::group::{Across, Grouping, Key};
+
+        let mut nested = file();
+        nested.push(ColumnInfo::new("tags", "VARCHAR[]"));
+        let mut grouping = Grouping::new(vec![Key::column("tags")], Vec::new(), Vec::new());
+        for across in [None, Some(Across::new("name", None))] {
+            grouping.across = across;
+            let columns = grouping.columns(&nested).unwrap();
+            assert_eq!(columns[0].data_type, "VARCHAR[]");
+            let view = Controller::made_of(source(), &columns, Of::Grouping(grouping.clone()));
+            assert!(!view.sorts_by(0));
+            assert!((1..columns.len()).all(|index| view.sorts_by(index)));
+            // Its cells are the text, cut as any nested cell's.
+            assert!(
+                view.calls()
+                    .texts
+                    .unwrap()
+                    .contains("CAST(\"tags\" AS VARCHAR)")
+            );
+        }
     }
 
     #[test]

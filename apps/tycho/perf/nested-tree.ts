@@ -32,13 +32,17 @@
 //   profile's common values as today, a list's lengths, an object's
 //   first-level keys, and a sort's copy with DuckDB's memory; from the
 //   Parquet file and from a table holding the JSON.
+// - `memory`: a grouping by each list built into a table as the app builds
+//   one (`crate/src/group.rs`'s SQL, written out here), by its value and by
+//   its text: the memory DuckDB counts, polled while it builds, its peak and
+//   what stays, against what the app's admission reserves for it.
 // - `remote`: in Chromium, from a host of the script's own: what a value read
 //   whole fetches after the page that holds its row was read.
 //
 // Each line is printed and appended to a JSON Lines file in the gitignored
 // `perf/results/raw/` (`--out` names another).
 //
-// Usage: node apps/tycho/perf/nested-tree.ts [url] [--only typed,value,caps,features,remote]
+// Usage: node apps/tycho/perf/nested-tree.ts [url] [--only typed,value,caps,features,memory,remote]
 //        [--files wide,embeddings,random] [--browsers chromium,firefox,webkit] [--port n] [--out file]
 // `url` is the release build's (`just tycho preview`, the default).
 
@@ -61,7 +65,7 @@ const MIB = 1 << 20;
 /** The most characters of a value the tree is proposed to read. */
 const CAP = 4_000_000;
 const PORT = Number(flag('port') ?? 4394);
-const passes = list('only') ?? ['typed', 'value', 'caps', 'features', 'remote'];
+const passes = list('only') ?? ['typed', 'value', 'caps', 'features', 'memory', 'remote'];
 const BROWSERS: Record<string, BrowserType> = { chromium, firefox, webkit };
 const browsers = list('browsers') ?? ['chromium', 'firefox', 'webkit'];
 const out = flag('out') ?? join(RAW, `nested-tree-${new Date().toISOString().replaceAll(':', '-').slice(0, 19)}.jsonl`);
@@ -555,6 +559,62 @@ async function features(browser: Browser, name: string, dataset: Dataset): Promi
   }
 }
 
+// ───────────────────────── memory ─────────────────────────
+
+/** What `crate/src/peak.rs` reserves for a grouping of one column over
+ *  `rows` rows, in MiB (`Build::Group`). */
+const reserved = (rows: number) => Math.min((192 + 32) * MIB, rows * (64 + 56)) / MIB;
+
+async function memory(browser: Browser, name: string, dataset: Dataset): Promise<void> {
+  console.log(`\nmemory (${name}): ${dataset.name}, a grouping by a list built into a table; the app reserves ${reserved(dataset.rows).toFixed(1)} MiB for it`);
+  if (!there(`${dataset.name}.parquet`) || (dataset.chunk && !there(`${dataset.name}.jsonl`))) return;
+  const column = dataset.lists[0] ?? dataset.probe;
+  const c = ident(column);
+  // A page a case: what one leaves held isn't the next one's start.
+  for (const [label, json, key] of [
+    ['from Parquet, by its value', false, 'c0'],
+    ['from Parquet, by its text', false, 'CAST(c0 AS VARCHAR)'],
+    ...(dataset.chunk ? ([['from JSON Lines, by its text', true, 'CAST(c0 AS VARCHAR)']] as const) : []),
+  ] as const) {
+    const { context, page } = await fresh(browser);
+    try {
+      const { parquet } = await sources(page, json ? dataset : { ...dataset, chunk: 0 }, json);
+      const from = json ? `${SCHEMA}.json` : `read_parquet(${literal(parquet)})`;
+      const before = await counted(page);
+      let building = true;
+      let peak = before;
+      let readings = 0;
+      const poller = (async () => {
+        while (building) {
+          const now = await counted(page).catch(() => 0);
+          peak = Math.max(peak, now);
+          if (building) readings++;
+          // wait: poll
+          await new Promise((done) => setTimeout(done, 20));
+        }
+      })();
+      const made = await send(
+        page,
+        `CREATE TABLE ${SCHEMA}.grouped AS SELECT ${key} AS ${c}, count(*) AS "count", CAST(count(*) AS DOUBLE) * 100 / sum(count(*)) OVER () AS "share" ` +
+          `FROM (SELECT c0 FROM (SELECT ${c} AS c0, true AS k FROM ${from})) GROUP BY ALL ORDER BY "count" DESC, ${c} NULLS LAST`,
+      );
+      building = false;
+      await poller;
+      await send(page, 'CHECKPOINT tycho_csv');
+      const kept = (await counted(page)) - before;
+      const groups = made.error ? '' : await read(page, `SELECT count(*) FROM ${SCHEMA}.grouped`);
+      console.log(
+        made.error
+          ? `    ERROR ${label}: ${made.error.split('\n')[0]!.slice(0, 200)} (its peak ${(peak - before).toFixed(0)} MiB)`
+          : `    ${`${made.ms.toFixed(0)} ms`.padStart(8)}  ${label}: ${groups} groups, its peak ${(peak - before).toFixed(0)} MiB over ${before.toFixed(0)} held (${readings} readings), ${kept.toFixed(0)} MiB kept`,
+      );
+      record({ pass: 'memory', browser: name, file: dataset.name, label, ms: made.ms, error: made.error, before, peak: peak - before, kept, readings, groups, reserved: reserved(dataset.rows) });
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 // ───────────────────────── remote ─────────────────────────
 
 async function remote(browser: Browser): Promise<void> {
@@ -631,6 +691,7 @@ for (const name of browsers) {
     if (passes.includes('value')) for (const dataset of datasets) await attempt(`value (${name}) ${dataset.name}`, () => value(browser, name, dataset));
     if (passes.includes('caps')) await attempt(`caps (${name})`, () => caps(browser, name));
     if (passes.includes('features')) for (const dataset of datasets.filter((d) => d.chunk)) await attempt(`features (${name}) ${dataset.name}`, () => features(browser, name, dataset));
+    if (passes.includes('memory')) for (const dataset of datasets) await attempt(`memory (${name}) ${dataset.name}`, () => memory(browser, name, dataset));
     if (passes.includes('remote') && name === 'chromium') await attempt('remote', () => remote(browser));
   } finally {
     await browser.close();

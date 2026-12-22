@@ -573,6 +573,9 @@ pub enum Misfit {
     Gone { column: String, by: Use },
     /// A filter its column's type no longer takes.
     Filter { column: String, why: FilterRefused },
+    /// A sort by a column whose type has none, a nested one's, and why
+    /// (`crate::nested::Shape::no_order`).
+    Sort { column: String, why: &'static str },
     /// A column the view names more times than the file has it.
     Repeated(String),
     /// Every column hidden.
@@ -624,6 +627,9 @@ impl fmt::Display for Misfit {
                     said(column)
                 ),
             },
+            Self::Sort { column, why } => {
+                write!(f, "The view sorts by {}, which {why}.", said(column))
+            }
             Self::Repeated(column) => write!(
                 f,
                 "The view names {} more times than this file has it.",
@@ -996,6 +1002,12 @@ impl Opening {
             Some(sort) if earlier(&sort.column) => {}
             Some(sort) => match columns.iter().position(|info| info.name == sort.column) {
                 Some(at) => {
+                    if let Some(why) = settled.no_order(at) {
+                        return Err(Misfit::Sort {
+                            column: sort.column.clone(),
+                            why,
+                        });
+                    }
                     settled.set_sort(Some((at, sort.direction)));
                 }
                 None if waiting => {}

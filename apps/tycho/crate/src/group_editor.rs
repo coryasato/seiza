@@ -132,24 +132,28 @@ pub fn functions() -> Vec<FunctionWords> {
                 "distinct" => "distinct values in",
                 _ => "median of",
             };
+            // Each name once: text's and a nested column's are one.
+            let mut takes: Vec<&'static str> = Vec::new();
+            for &kind in summary.takes() {
+                if !takes.contains(&kind_name(kind)) {
+                    takes.push(kind_name(kind));
+                }
+            }
             FunctionWords {
                 function,
                 label,
-                takes: summary
-                    .takes()
-                    .iter()
-                    .map(|&kind| kind_name(kind))
-                    .collect(),
+                takes,
             }
         })
         .collect()
 }
 
-/// A kind as the frame names a column's type (`table::type_name`).
+/// A kind as the frame names a column's type (`table::type_name`, which
+/// calls a nested column text).
 fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Number => "number",
-        Kind::Text => "text",
+        Kind::Text | Kind::Nested => "text",
         Kind::Time => "time",
         Kind::Boolean => "boolean",
     }

@@ -853,11 +853,11 @@ fn sort_part(
     catalog: Option<&Catalog>,
 ) -> (Part, std::ops::Range<usize>, Vec<Item>) {
     if let Some(catalog) = catalog
-        && catalog.view.is_sortable()
         && let Some((index, span, typed)) =
             after_column(text, rest, caret, catalog, |index, typed| {
                 !directions(catalog, index, typed).is_empty()
             })
+        && catalog.view.sorts_by(index)
     {
         return (Part::Direction, span, directions(catalog, index, &typed));
     }
@@ -870,8 +870,8 @@ fn sort_part(
     {
         return (Part::None, caret..caret, Vec::new());
     }
-    column_part(text, rest, caret, catalog, true, |catalog, _| {
-        catalog.view.is_sortable()
+    column_part(text, rest, caret, catalog, true, |catalog, index| {
+        catalog.view.sorts_by(index)
     })
 }
 
@@ -2267,6 +2267,37 @@ mod tests {
         let refused = complete("sort ", 5, Some(&large));
         assert!(refused.items.is_empty());
         assert!(complete("sort name ", 10, Some(&large)).part != Part::Direction);
+    }
+
+    #[test]
+    fn a_nested_column_is_left_out_of_a_sort_and_offers_a_texts_operators() {
+        let catalog = Catalog {
+            view: Controller::of_file(
+                catalog().view.view().source,
+                &[
+                    ColumnInfo::new("tag", "VARCHAR"),
+                    ColumnInfo::new("tags", "VARCHAR[]"),
+                    ColumnInfo::new("tagged", "JSON"),
+                ],
+            ),
+            ..catalog()
+        };
+        let at = |text: &str| complete(text, text.encode_utf16().count(), Some(&catalog));
+        assert_eq!(labels(&at("sort ")), ["tag"]);
+        assert_eq!(labels(&at("sort ta")), ["tag"]);
+        assert_eq!(at("sort tag ").part, Part::Direction);
+        assert_ne!(at("sort tags ").part, Part::Direction);
+        assert_ne!(at("sort tagged d").part, Part::Direction);
+        // Its refusal, as it's typed.
+        assert_eq!(
+            at("sort tags").preview.text.as_deref(),
+            Some(r#""tags" holds lists: there's no order to sort them by."#)
+        );
+        // Everything else takes it as a text column.
+        for verb in ["filter ", "top ", "distinct ", "duplicates ", "group "] {
+            assert!(labels(&at(verb)).contains(&"tags"), "{verb}");
+        }
+        assert_eq!(labels(&at("filter tags ")), labels(&at("filter tag ")));
     }
 
     #[test]

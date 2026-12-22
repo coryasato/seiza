@@ -18,7 +18,11 @@
 //!   keys' and its build once they're read, and "Show all rows"'
 //!   condition);
 //! - a state that opens always writes that SQL: nothing the check lets
-//!   through is refused later, where a build would fail.
+//!   through is refused later, where a build would fail;
+//! - **no view that opens sorts by a nested column,** the file's or its
+//!   grouping's key, and one that asks to is a misfit; and All rows takes
+//!   the state of any view of the file's rows that opens, as a kept one is
+//!   given back (`workbench/keeping.rs`, `kept_all_rows`).
 //!
 //! `cargo test -p tycho written::model` runs [`COUNT`] seeds from 1;
 //! `WRITTEN_MODEL_SEED` and `WRITTEN_MODEL_COUNT` set the first and how
@@ -51,6 +55,9 @@ fn file() -> Vec<ColumnInfo> {
         ("seen", "TIMESTAMP"),
         ("active", "BOOLEAN"),
         ("count", "BIGINT"),
+        ("tags", "VARCHAR[]"),
+        ("meta", "STRUCT(a INTEGER)"),
+        ("extra", "JSON"),
     ]
     .into_iter()
     .map(|(name, data_type)| ColumnInfo::new(name, data_type))
@@ -329,6 +336,9 @@ struct Tally {
     all_rows: u64,
     sql: u64,
     refused: u64,
+    /// Refused for a nested column's sort: a view of the file's rows (All
+    /// rows, kept, among them), and a grouped one.
+    sorts: [u64; 2],
 }
 
 fn scan() -> Scan {
@@ -361,9 +371,16 @@ fn hold(text: &str, file: &[ColumnInfo], tally: &mut Tally) -> Result<(), String
     if again.as_ref() != Ok(&written) {
         return Err(format!("written back, it reads as {again:?}"));
     }
-    let Ok(opening) = written.over(file) else {
-        tally.refused += 1;
-        return Ok(());
+    let opening = match written.over(file) {
+        Ok(opening) => opening,
+        Err(why) => {
+            tally.refused += 1;
+            if matches!(why, Misfit::Sort { .. }) {
+                let grouped = matches!(written.of, Some(WrittenOf::Grouping(_)));
+                tally.sorts[usize::from(grouped)] += 1;
+            }
+            return Ok(());
+        }
     };
     tally.opened += 1;
     let source = SourceView {
@@ -379,6 +396,16 @@ fn hold(text: &str, file: &[ColumnInfo], tally: &mut Tally) -> Result<(), String
     opening
         .settle(&mut view)
         .map_err(|why| format!("checked, then refused as it settles: {why}"))?;
+    if let Some((index, _)) = view.sort()
+        && let Some(why) = view.no_order(index)
+    {
+        return Err(format!("it opened sorted by a column that {why}"));
+    }
+    if opening.of.is_none() {
+        Controller::of_file(view.view().source, file)
+            .restore(&view.view())
+            .map_err(|why| format!("checked, and All rows refuses its state: {why}"))?;
+    }
     let mut sql: Vec<String> = Vec::new();
     let said = |what: &str, why: GroupRefused| format!("checked, and {what} is refused: {why}");
     match &opening.of {
@@ -519,6 +546,7 @@ fn no_written_state_names_anything_but_the_files_columns_and_literals() {
             all_rows,
             sql,
             refused,
+            sorts,
         } = tally;
         assert!(read > count / 2, "{tally:?}");
         assert!(opened > count / 10, "{tally:?}");
@@ -528,9 +556,11 @@ fn no_written_state_names_anything_but_the_files_columns_and_literals() {
             ("groupings", groupings),
             ("pivots", pivots),
             ("every group's rows", all_rows),
+            ("a nested column's sort", sorts[0]),
         ] {
             assert!(seen > count / 200, "{kind}: {tally:?}");
         }
+        assert!(sorts[1] > 0, "{tally:?}");
         assert!(sql > opened / 4, "{tally:?}");
     }
 }

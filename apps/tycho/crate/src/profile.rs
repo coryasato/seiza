@@ -205,7 +205,7 @@ impl Read {
         match Kind::of(column) {
             Kind::Number => Self::Numeric { time: false },
             Kind::Time => Self::Numeric { time: true },
-            Kind::Text | Kind::Boolean => Self::Values,
+            Kind::Text | Kind::Boolean | Kind::Nested => Self::Values,
         }
     }
 }

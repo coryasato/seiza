@@ -84,9 +84,6 @@ pub struct Entry {
     pub example: &'static str,
 }
 
-/// Every column type.
-const ANY: &[Kind] = &[Kind::Number, Kind::Text, Kind::Time, Kind::Boolean];
-
 const COLUMN: Part = Part {
     name: "column",
     kind: PartKind::Column,
@@ -105,7 +102,7 @@ pub const ENTRIES: &[Entry] = &[
         which: Which::Top,
         name: "top",
         hint: "A column's most common values",
-        takes: ANY,
+        takes: Kind::ALL,
         parts: &[
             COLUMN,
             Part {
@@ -124,7 +121,7 @@ pub const ENTRIES: &[Entry] = &[
         which: Which::Nulls,
         name: "nulls",
         hint: "Count the empty cells in a column",
-        takes: ANY,
+        takes: Kind::ALL,
         parts: &[COLUMN],
         answers: Answers::Log,
         example: "nulls end_date",
@@ -133,7 +130,7 @@ pub const ENTRIES: &[Entry] = &[
         which: Which::Distinct,
         name: "distinct",
         hint: "Count a column's different values",
-        takes: ANY,
+        takes: Kind::ALL,
         parts: &[COLUMN],
         answers: Answers::Log,
         example: "distinct owner",
@@ -232,7 +229,13 @@ impl Entry {
             )
             .unwrap_or_else(|why| format!("SELECT error({})", string_literal(&why.to_string())));
         }
-        let rows = scan.kept(&quote_identifier(&column.name));
+        let name = quote_identifier(&column.name);
+        // A nested column's different values are its different texts, as a
+        // grouping by it has them.
+        let rows = scan.kept(&match self.which {
+            Which::Nulls => name,
+            _ => crate::nested::key_sql(&name, column),
+        });
         match self.which {
             Which::Duplicates => unreachable!("answered above"),
             Which::Nulls => {
@@ -241,7 +244,7 @@ impl Entry {
                         "count(*) FILTER (v IS NOT NULL AND NOT ({}))",
                         finite(kind == Kind::Time)
                     ),
-                    Kind::Text | Kind::Boolean => "0".into(),
+                    Kind::Text | Kind::Boolean | Kind::Nested => "0".into(),
                 };
                 format!(
                     "SELECT count(*) AS n, count(*) FILTER (v IS NULL) AS nulls, {nonfinite} AS nonfinite FROM ({rows})"
@@ -444,6 +447,29 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_columns_values_are_told_apart_by_their_text() {
+        let scan = Scan::parquet("f.parquet", 10);
+        for data_type in crate::nested::TYPES {
+            let tags = ColumnInfo::new("tags", *data_type);
+            for entry in ["distinct", "top"] {
+                let sql = named(entry).sql(&scan, &tags, 5);
+                assert!(
+                    sql.contains(r#"SELECT CAST("tags" AS VARCHAR) AS v"#),
+                    "{sql}"
+                );
+            }
+            let sql = named("duplicates").sql(&scan, &tags, 0);
+            assert!(
+                sql.contains(r#"SELECT CAST(c0 AS VARCHAR) AS "tags""#),
+                "{sql}"
+            );
+            // Its nulls are the value's own.
+            let sql = named("nulls").sql(&scan, &tags, 0);
+            assert!(!sql.contains("CAST("), "{sql}");
+        }
+    }
+
+    #[test]
     fn the_first_entries_are_named_and_typed() {
         let names: Vec<&str> = ENTRIES.iter().map(|entry| entry.name).collect();
         assert_eq!(names, ["top", "nulls", "distinct", "duplicates"]);
@@ -460,7 +486,7 @@ mod tests {
         assert!(ENTRIES.iter().all(|entry| entry.takes(Kind::Boolean)));
         assert_eq!(
             named("nulls").refusal("mag", Kind::Number),
-            "nulls doesn't apply to mag, which holds a number: it takes a number, text, a time, or true or false."
+            "nulls doesn't apply to mag, which holds a number: it takes a number, text, a time, true or false, or a nested value."
         );
         // The table reads as JSON, for the capability schema to come.
         let json = serde_json::to_value(named("top")).unwrap();

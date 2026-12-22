@@ -911,6 +911,63 @@ fn a_grouped_view_is_checked_against_the_file_then_its_grouping() {
 }
 
 #[test]
+fn a_view_sorted_by_a_nested_column_is_a_misfit() {
+    // Kept or linked where the columns were text; nested in this file.
+    let mut view = plain();
+    view.set_sort(Some((at("orbit"), Direction::Asc)));
+    let written = Written::linked(&view, None);
+    let over = |data_type: &str| {
+        let mut nested = file();
+        nested[at("orbit")] = column("orbit", data_type);
+        opened(&written, &nested, WIDE, &orbits())
+    };
+    assert!(over("VARCHAR").is_ok());
+    for (data_type, why) in [
+        (
+            "VARCHAR[]",
+            r#"The view sorts by "orbit", which holds lists: there's no order to sort them by."#,
+        ),
+        (
+            "MAP(VARCHAR, INTEGER)",
+            r#"The view sorts by "orbit", which holds objects: there's no order to sort them by."#,
+        ),
+        (
+            "JSON",
+            r#"The view sorts by "orbit", which is kept as JSON: there's no order to sort it by."#,
+        ),
+    ] {
+        assert_eq!(over(data_type).unwrap_err().to_string(), why);
+    }
+    // As each is said: a link's file opens as All rows, a kept view stays
+    // kept, and All rows opens without what was kept of it.
+    let why = over("VARCHAR[]").unwrap_err();
+    assert_eq!(link::unfit(&why), format!("{why} It's open as All rows."));
+    assert_eq!(
+        keep::unfit(&[("by orbit".into(), why.clone())]),
+        Some((
+            format!("The kept view \"by orbit\" isn't open. {why}"),
+            keep::FORGET_IT
+        ))
+    );
+    assert_eq!(
+        keep::all_rows_unfit(&why.to_string()),
+        format!("All rows opened without what was kept of it. {why}")
+    );
+
+    // A grouping's nested key, sorted by; its count sorts as it did.
+    let grouping = Grouping::new(vec![Key::column("orbit")], Vec::new(), Vec::new());
+    let columns = grouping.columns(&file()).unwrap();
+    let mut view = Controller::made_of(source(), &columns, Of::Grouping(grouping));
+    let mut nested = file();
+    nested[at("orbit")] = column("orbit", "VARCHAR[]");
+    for (sorted, fits) in [(0, false), (1, true)] {
+        view.set_sort(Some((sorted, Direction::Asc)));
+        let opened = opened(&Written::linked(&view, None), &nested, WIDE, &orbits());
+        assert_eq!(opened.is_ok(), fits, "{opened:?}");
+    }
+}
+
+#[test]
 fn a_json_lines_files_view_reads_back_as_its_kind() {
     let view = Controller::of_file(
         SourceView {

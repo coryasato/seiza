@@ -278,7 +278,7 @@ pub fn verbs() -> Vec<Verb> {
         },
         Verb {
             name: "sort",
-            does: r#"by one column, "asc" or "desc"."#,
+            does: r#"by one column, "asc" or "desc". A column whose type is list, object, or json takes no sort."#,
             forms: vec![Form::Parts(SORT.to_vec())],
             alone: Alone::No,
             examples: &[r#"{"sort": {"column": "ordered_on", "direction": "desc"}}"#],

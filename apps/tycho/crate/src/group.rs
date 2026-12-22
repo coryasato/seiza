@@ -476,13 +476,20 @@ impl Summary {
         match self {
             Summary::Sum(_) | Summary::Avg(_) => &[Kind::Number],
             Summary::Min(_) | Summary::Max(_) | Summary::Median(_) => &[Kind::Number, Kind::Time],
-            Summary::Count | Summary::CountOf(_) | Summary::Distinct(_) => {
-                &[Kind::Number, Kind::Text, Kind::Time, Kind::Boolean]
-            }
+            Summary::Count | Summary::CountOf(_) | Summary::Distinct(_) => Kind::ALL,
         }
     }
 
-    /// Its SQL over `operand`, the column's value.
+    /// Its operand, `value` of `column`: a distinct count's a nested
+    /// value's text ([`crate::nested::key_sql`]), any other's the value.
+    fn operand(&self, value: String, column: &ColumnInfo) -> String {
+        match self {
+            Summary::Distinct(_) => crate::nested::key_sql(&value, column),
+            _ => value,
+        }
+    }
+
+    /// Its SQL over `operand` ([`Summary::operand`]).
     fn sql(&self, operand: &str) -> String {
         match self {
             Summary::Count => "count(*)".into(),
@@ -506,6 +513,19 @@ impl Summary {
             (Summary::Median(_), Some(column)) if column.data_type == "DATE" => "TIMESTAMP".into(),
             (_, Some(column)) if Kind::of(column) == Kind::Time => column.data_type.clone(),
             _ => "DOUBLE".into(),
+        }
+    }
+}
+
+impl Key {
+    /// The key over `value`, a value of its `column`: its period's, a nested
+    /// value's whole text ([`crate::nested::key_sql`]), any other value
+    /// itself. **Whatever writes a key of the rows writes this:** the
+    /// grouping, a pivot's rows, "Show all rows", and the totals' match.
+    fn sql(&self, value: &str, column: &ColumnInfo) -> String {
+        match self.period {
+            Some(period) => period.sql(value, column),
+            None => crate::nested::key_sql(value, column),
         }
     }
 }
@@ -1061,7 +1081,7 @@ impl Spread<'_> {
     fn value(&self, operand: &str) -> String {
         match self.across.period {
             Some(period) => period.sql(operand, self.column),
-            None if Kind::of(self.column) == Kind::Text && self.column.data_type != "VARCHAR" => {
+            None if Kind::of(self.column).is_text() && self.column.data_type != "VARCHAR" => {
                 format!("CAST({operand} AS VARCHAR)")
             }
             None => operand.to_owned(),
@@ -1601,7 +1621,9 @@ impl Grouping {
     /// column, and its period: `launch_date (year)`, a zoned timestamp's
     /// `(year, UTC)`), `count`, then each summary as it's written; a name
     /// met before takes a number (`count 2`). Their types are DuckDB's as
-    /// far as a column's kind goes.
+    /// far as a column's kind goes; **a nested key's stays its column's,
+    /// though its table holds the text** ([`Key::sql`]), so its cells are
+    /// cut in a page, a cut one offers no "Show rows", and it has no sort.
     pub fn columns(&self, source: &[ColumnInfo]) -> Result<Vec<ColumnInfo>, GroupRefused> {
         Ok(self.check(source)?.columns)
     }
@@ -1795,11 +1817,7 @@ impl Grouping {
         // only names are its own.
         let matches = key_match(&checked, &|at: usize| {
             let (key, column): (&Key, &ColumnInfo) = checked.keys[at];
-            let name = quote_identifier(&column.name);
-            match key.period {
-                Some(period) => period.sql(&name, column),
-                None => name,
-            }
+            key.sql(&quote_identifier(&column.name), column)
         });
         let exists = format!("EXISTS (SELECT 1 FROM ({groups}) {ALL_ROWS_GROUPS} WHERE {matches})");
         Ok(match &checked.condition {
@@ -1943,7 +1961,7 @@ impl Grouping {
         let summaries = checked.first_summary();
         for (at, (summary, column)) in checked.summaries.iter().enumerate() {
             let operand = column
-                .map(|column| alias(&mut read, column))
+                .map(|column| summary.operand(alias(&mut read, column), column))
                 .unwrap_or_default();
             select.push(cast(summaries + at, summary.sql(&operand)));
         }
@@ -1955,10 +1973,7 @@ impl Grouping {
                     .position(|seen| seen.name == column.name)
                     .unwrap_or_default()
             );
-            match key.period {
-                Some(period) => period.sql(&operand, column),
-                None => operand,
-            }
+            key.sql(&operand, column)
         };
         let rows = semi(rows_in_view(&checked, scan, &read), &outer);
         Ok(format!("SELECT {} FROM ({rows})", select.join(", ")))
@@ -2250,11 +2265,7 @@ fn grouped_sql(checked: &Checked, scan: Scan) -> String {
     let mut read: Vec<&ColumnInfo> = Vec::new();
     let mut select = Vec::new();
     for (at, (key, column)) in checked.keys.iter().enumerate() {
-        let operand = alias(&mut read, column);
-        let value = match key.period {
-            Some(period) => period.sql(&operand, column),
-            None => operand,
-        };
+        let value = key.sql(&alias(&mut read, column), column);
         select.push(format!(
             "{value} AS {}",
             quote_identifier(&checked.columns[at].name)
@@ -2276,7 +2287,7 @@ fn grouped_sql(checked: &Checked, scan: Scan) -> String {
     let first = checked.first_summary();
     for (at, (summary, column)) in checked.summaries.iter().enumerate() {
         let operand = column
-            .map(|column| alias(&mut read, column))
+            .map(|column| summary.operand(alias(&mut read, column), column))
             .unwrap_or_default();
         select.push(format!(
             "{} AS {}",
@@ -2313,17 +2324,14 @@ fn spread_rows(checked: &Checked, spread: &Spread, scan: Scan, keys: bool, value
     let mut select = Vec::new();
     let keys = if keys { checked.keys.as_slice() } else { &[] };
     for (at, (key, column)) in keys.iter().enumerate() {
-        let operand = alias(&mut read, column);
-        let key = match key.period {
-            Some(period) => period.sql(&operand, column),
-            None => operand,
-        };
+        let key = key.sql(&alias(&mut read, column), column);
         select.push(format!("{key} AS k{at}"));
     }
     let operand = alias(&mut read, spread.column);
     select.push(format!("{} AS s", spread.value(&operand)));
     if value && let Some(column) = spread.value_column {
-        select.push(format!("{} AS x", alias(&mut read, column)));
+        let operand = spread.value.operand(alias(&mut read, column), column);
+        select.push(format!("{operand} AS x"));
     }
     let rows = rows_in_view(checked, scan, &read);
     format!("SELECT {} FROM ({rows})", select.join(", "))
@@ -2337,22 +2345,12 @@ fn spread_rows(checked: &Checked, spread: &Spread, scan: Scan, keys: bool, value
 /// several keys are one value and **a NULL key is counted** (`hash(NULL)`
 /// is a value), as the pivot's row of it is. Two keys that hash alike
 /// would count once: at 64 bits, about one in a million at 5 M keys, and
-/// only ever under. **A nested key is hashed as its text** (`docs/DECISIONS.md`,
-/// "Scope", 2026-12-20, "Three defects a nested column has today…"):
-/// DuckDB hashes `[]`, `[NULL]`, and a NULL list alike, which counted 4
-/// keys for 6 groups (native DuckDB 1.4.5), where their texts differ.
+/// only ever under. A nested key is its text by then ([`Key::sql`]), which
+/// it has to be: DuckDB hashes `[]`, `[NULL]`, and a NULL list alike, which
+/// counted 4 keys for 6 groups (native DuckDB 1.4.5; `docs/DECISIONS.md`,
+/// "Scope", 2026-12-20, "Three defects a nested column has today…").
 fn row_keys(keys: &[(&Key, &ColumnInfo)]) -> String {
-    let keys: Vec<String> = keys
-        .iter()
-        .enumerate()
-        .map(|(at, (_, column))| {
-            if crate::nested::nested(&column.data_type) {
-                format!("CAST(k{at} AS VARCHAR)")
-            } else {
-                format!("k{at}")
-            }
-        })
-        .collect();
+    let keys: Vec<String> = (0..keys.len()).map(|at| format!("k{at}")).collect();
     format!("count(DISTINCT hash({}))", keys.join(", "))
 }
 
@@ -2499,7 +2497,7 @@ pub const DUPLICATES: Entry = Entry {
     which: Which::Duplicates,
     name: "duplicates",
     hint: "Find the values that repeat",
-    takes: &[Kind::Number, Kind::Text, Kind::Time, Kind::Boolean],
+    takes: Kind::ALL,
     parts: &[Part {
         name: "columns",
         kind: PartKind::Columns,
@@ -3525,7 +3523,7 @@ mod tests {
                 .unwrap()
                 .starts_with("SELECT count(DISTINCT hash(k0, k1)) AS n FROM (SELECT c0 AS k0,")
         );
-        // A nested key is counted by its text: DuckDB hashes `[]`,
+        // A nested key is its text, so counted by it: DuckDB hashes `[]`,
         // `[NULL]`, and a NULL list alike (4 keys for 6 groups).
         let mut lists = source.clone();
         lists.push(ColumnInfo::new("tags", "VARCHAR[]"));
@@ -3538,12 +3536,15 @@ mod tests {
             by_tags
                 .row_keys_sql(scan(), &lists)
                 .unwrap()
-                .starts_with("SELECT count(DISTINCT hash(CAST(k0 AS VARCHAR), k1)) AS n FROM ")
+                .starts_with(
+                    "SELECT count(DISTINCT hash(k0, k1)) AS n FROM (SELECT CAST(c0 AS VARCHAR) AS k0, c1 AS k1,"
+                )
         );
         assert!(
-            by_tags.across_values_sql(scan(), &lists).unwrap().contains(
-                "(SELECT count(DISTINCT hash(CAST(k0 AS VARCHAR), k1)) FROM r) AS groups"
-            )
+            by_tags
+                .across_values_sql(scan(), &lists)
+                .unwrap()
+                .starts_with("WITH r AS (SELECT CAST(c0 AS VARCHAR) AS k0, c1 AS k1,")
         );
         // A grouping has neither.
         let plain = Grouping::new(vec![Key::column("country")], Vec::new(), Vec::new());
@@ -4548,6 +4549,103 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_column_groups_counts_and_spreads_by_its_whole_text() {
+        const TEXT: &str = "CAST(c0 AS VARCHAR)";
+        for data_type in crate::nested::TYPES {
+            let mut source = gcat();
+            source.push(column("tags", data_type));
+            let scan = || Scan::parquet("f.parquet", 10);
+            // Its key, its distinct count, and `count` of it, which is of
+            // the values that aren't null.
+            let grouping = Grouping::new(
+                vec![Key::column("tags")],
+                vec![
+                    Summary::Distinct("tags".into()),
+                    Summary::CountOf("tags".into()),
+                ],
+                Vec::new(),
+            );
+            let sql = grouping.sql(scan(), &source).unwrap();
+            assert!(
+                sql.starts_with(&format!("SELECT {TEXT} AS \"tags\", count(*)")),
+                "{sql}"
+            );
+            assert!(sql.contains(&format!("count(DISTINCT {TEXT})")), "{sql}");
+            assert!(sql.contains("count(c0)"), "{sql}");
+            // Its table's column goes on saying it was nested.
+            assert_eq!(grouping.columns(&source).unwrap()[0].data_type, *data_type);
+            // "Show rows" and "Show all rows" match by the same cast, and so
+            // do the totals.
+            let rows = grouping.group_rows(&[text("[a]")]).unwrap();
+            assert_eq!(
+                where_sql(&rows, &source).unwrap().as_deref(),
+                Some("(CAST(\"tags\" AS VARCHAR) = '[a]')")
+            );
+            let all = grouping
+                .all_rows_sql(scan(), &source, &Filters::new())
+                .unwrap();
+            assert!(
+                all.ends_with("IS NOT DISTINCT FROM CAST(\"tags\" AS VARCHAR))"),
+                "{all}"
+            );
+            let kept = Filters::from(vec![filter(
+                "count",
+                Op::Gt,
+                Values::One(Value::Number(1.into())),
+            )]);
+            let totals = grouping
+                .totals_sql(scan(), &source, Some(("tycho_view.g1", &kept)))
+                .unwrap();
+            assert!(
+                totals.contains("IS NOT DISTINCT FROM CAST(__tycho_gr.c0 AS VARCHAR)")
+                    && totals.contains(&format!("count(DISTINCT {TEXT})")),
+                "{totals}"
+            );
+            // Spread across, summarized in a pivot, and `duplicates`.
+            let mut spread = pivot(vec![Key::column("orbit")], Across::new("tags", None));
+            spread.summaries = vec![Summary::Distinct("tags".into())];
+            spread
+                .across
+                .as_mut()
+                .unwrap()
+                .take(&read(&[("[a]", 9)], 2, 3), &column("tags", data_type));
+            let sql = spread.sql(scan(), &source).unwrap();
+            assert!(
+                sql.contains("CAST(c1 AS VARCHAR) AS s, CAST(c1 AS VARCHAR) AS x")
+                    && sql.contains("WHEN s = '[a]' THEN 0"),
+                "{sql}"
+            );
+            assert!(
+                duplicates_sql(&["tags".into(), "orbit".into()], scan(), &source)
+                    .unwrap()
+                    .contains(&format!("SELECT {TEXT} AS \"tags\", c1 AS \"orbit\""))
+            );
+            // It has no sum, least, or median, and no period.
+            for summary in ["sum(tags)", "min(tags)", "median(tags)"] {
+                assert_eq!(
+                    Grouping::new(
+                        vec![Key::column("orbit")],
+                        vec![Summary::read(summary).unwrap()],
+                        Vec::new()
+                    )
+                    .columns(&source)
+                    .unwrap_err()
+                    .to_string(),
+                    format!("{summary} doesn't apply to a column that holds a nested value.")
+                );
+            }
+            assert!(!Period::Year.takes(&column("tags", data_type)));
+        }
+        // A flat key is its value, a UUID's too.
+        let mut source = gcat();
+        source.push(column("uid", "UUID"));
+        let sql = Grouping::new(vec![Key::column("uid")], Vec::new(), Vec::new())
+            .sql(Scan::parquet("f.parquet", 10), &source)
+            .unwrap();
+        assert!(sql.starts_with("SELECT c0 AS \"uid\""), "{sql}");
+    }
+
+    #[test]
     fn duplicates_answer_how_many_repeat() {
         let sql = duplicates_sql(
             &["name".into(), "owner".into()],
@@ -4807,6 +4905,164 @@ mod tests {
                     ),
                 );
             }
+        }
+        // Nested keys: each column holds values DuckDB calls equal that print
+        // differently (three rows of one, two of the other), an empty list
+        // (one row), and a NULL (two). Each text's group holds its own rows,
+        // counted by hand, by "Show rows", and by "Show all rows".
+        let pair = |a: &str, b: &str, empty: &str, name: &str| {
+            format!(
+                "CASE WHEN i < 3 THEN {a} WHEN i < 5 THEN {b} WHEN i = 5 THEN {empty} END AS {name}"
+            )
+        };
+        let nested = [
+            (
+                "zeros",
+                "DOUBLE[]",
+                pair("[0.0::DOUBLE]", "['-0.0'::DOUBLE]", "[]", "zeros"),
+                ["[0.0]", "[-0.0]", "[]"],
+            ),
+            (
+                "nans",
+                "DOUBLE[]",
+                pair("['nan'::DOUBLE]", "['-nan'::DOUBLE]", "[]", "nans"),
+                ["[nan]", "[-nan]", "[]"],
+            ),
+            (
+                "spans",
+                "INTERVAL[]",
+                pair("[INTERVAL '1 day']", "[INTERVAL '24 hours']", "[]", "spans"),
+                ["[1 day]", "['24:00:00']", "[]"],
+            ),
+            (
+                "objects",
+                "STRUCT(a DOUBLE)",
+                pair(
+                    "{'a': 0.0::DOUBLE}",
+                    "{'a': '-0.0'::DOUBLE}",
+                    "{'a': NULL::DOUBLE}",
+                    "objects",
+                ),
+                ["{'a': 0.0}", "{'a': -0.0}", "{'a': NULL}"],
+            ),
+            (
+                "json",
+                "JSON",
+                pair("'[1]'::JSON", "'[1.0]'::JSON", "'[]'::JSON", "json"),
+                ["[1]", "[1.0]", "[]"],
+            ),
+        ];
+        let columns: Vec<ColumnInfo> = nested
+            .iter()
+            .map(|(name, data_type, ..)| column(name, data_type))
+            .chain([column("i", "BIGINT")])
+            .collect();
+        let from = format!(
+            "SELECT i, {} FROM range(8) t(i)",
+            nested
+                .iter()
+                .map(|(_, _, sql, _)| sql.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let scan = || Scan::relation(&from, 8);
+        for (name, _, _, texts) in &nested {
+            let grouping = Grouping::new(
+                vec![Key::column(*name)],
+                vec![Summary::Distinct((*name).into())],
+                Vec::new(),
+            );
+            let sql = grouping.sql(scan(), &columns).unwrap();
+            for (value, rows) in texts
+                .iter()
+                .map(|text| Some(*text))
+                .chain([None])
+                .zip([3, 2, 1, 2])
+            {
+                let said = value.unwrap_or("NULL");
+                let value = value.map(|text| Value::Text(text.into()));
+                let picked = value.as_ref().map_or_else(
+                    || filter(name, Op::IsNull, Values::None),
+                    |value| filter(name, Op::Eq, Values::One(value.clone())),
+                );
+                let table = grouping.columns(&columns).unwrap();
+                let picked = where_sql(&Filters::from(vec![picked]), &table)
+                    .unwrap()
+                    .unwrap();
+                line(
+                    &format!("{name}, the group {said}"),
+                    format!("SELECT {rows} AS n"),
+                    format!("SELECT count AS n FROM ({sql}) WHERE {picked}"),
+                );
+                let rows_of = where_sql(&grouping.group_rows(&[value]).unwrap(), &columns).unwrap();
+                line(
+                    &format!("{name}, the rows of {said}"),
+                    format!("SELECT {rows} AS n"),
+                    format!(
+                        "SELECT count(*) AS n FROM ({})",
+                        scan().filtered(rows_of).kept("1")
+                    ),
+                );
+            }
+            // Three texts and a NULL: four groups, three distinct values,
+            // seven rows in the groups of two rows or more.
+            line(
+                &format!("{name}, how many groups"),
+                "SELECT 4 AS n".into(),
+                format!("SELECT count(*) AS n FROM ({sql})"),
+            );
+            let spread = pivot(vec![Key::column(*name)], Across::new("i", None));
+            line(
+                &format!("{name}, a pivot's row keys"),
+                "SELECT 4 AS n".into(),
+                spread.row_keys_sql(scan(), &columns).unwrap(),
+            );
+            line(
+                &format!("{name}, a summary's distinct"),
+                "SELECT 3 AS n".into(),
+                format!(
+                    "SELECT t2 AS n FROM ({})",
+                    grouping.totals_sql(scan(), &columns, None).unwrap()
+                ),
+            );
+            let distinct = crate::catalog::entry("distinct").unwrap();
+            let one = columns.iter().find(|info| info.name == *name).unwrap();
+            line(
+                &format!("distinct {name}"),
+                "SELECT 3 AS n".into(),
+                format!(
+                    "SELECT distinct_values AS n FROM ({})",
+                    distinct.sql(&scan(), one, 0)
+                ),
+            );
+            let top = crate::catalog::entry("top").unwrap();
+            line(
+                &format!("top {name}, its first value's rows"),
+                "SELECT 3 AS n".into(),
+                format!("SELECT max(c) AS n FROM ({})", top.sql(&scan(), one, 5)),
+            );
+            line(
+                &format!("duplicates {name}'s rows"),
+                "SELECT 7 AS n".into(),
+                format!(
+                    "SELECT rows AS n FROM ({})",
+                    duplicates_sql(&[(*name).into()], scan(), &columns).unwrap()
+                ),
+            );
+            let more = Filters::from(vec![filter(
+                "count",
+                Op::Gt,
+                Values::One(Value::Number(1.into())),
+            )]);
+            let condition = grouping.all_rows_sql(scan(), &columns, &more).unwrap();
+            line(
+                &format!("rows all of duplicates {name}"),
+                "SELECT 7 AS n".into(),
+                format!(
+                    "SELECT count(*) AS n FROM ({})",
+                    scan().filtered(Some(condition)).kept("1")
+                ),
+            );
         }
         // The last line: how many there are, so the runner knows none was
         // lost to a panic partway.

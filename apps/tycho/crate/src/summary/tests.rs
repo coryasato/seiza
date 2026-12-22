@@ -95,6 +95,17 @@ fn each_kind_of_column_is_read_for_its_own_figures() {
 }
 
 #[test]
+fn a_nested_column_is_counted_as_text_is() {
+    let sql = |data_type: &str| {
+        let columns = [column("tags", data_type)];
+        every(&columns, 0..5).sql("SELECT * FROM t", &columns)
+    };
+    for data_type in crate::nested::TYPES {
+        assert_eq!(sql(data_type), sql("VARCHAR"), "{data_type}");
+    }
+}
+
+#[test]
 fn a_range_across_columns_sums_its_numbers_and_counts_the_rest() {
     // 10 rows of an integer, a decimal, a double, and a text: the double
     // has 2 nulls and 3 infinite or NaN; the text 4 nulls.

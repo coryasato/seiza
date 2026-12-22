@@ -9,21 +9,58 @@
 //! page SQL and in the view's reads of a filtered view's pages and a sort's
 //! copy (`crate::view_rows::ViewRows::set_texts`), so the core's SQL and
 //! the observatory's fixture don't change. Only the page is read so: a
-//! filter, find, the profile, and a pivot's spread cast the whole value as
-//! they cast any text kind DuckDB doesn't store as `VARCHAR`, and a sort, a
-//! grouping's key, and an export read the value itself.
+//! filter, find, the profile, a pivot's spread, a grouping's key, and every
+//! count of distinct values cast the whole value, never the page's cut
+//! ([`key_sql`]), and an export reads the value itself. No sort reads one
+//! ([`Shape::no_order`]).
 
 use seiza_duckdb::sql::{ColumnInfo, quote_identifier};
 
-/// Whether DuckDB's type `data_type` is nested: a list or an array (`[]`,
-/// `[3]` at its end, whatever its items' type), a struct, a map, a union,
-/// or `JSON` (a JSON Lines file's nested key, its JSON text).
+/// What a nested column's type says it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// A list or an array: `[]` or `[3]` at the type's end, whatever its
+    /// items' type.
+    List,
+    /// A struct or a map.
+    Object,
+    /// A union, whose values are each one of its members'.
+    Union,
+    /// `JSON`: a JSON Lines file's nested key, its JSON text, or one whose
+    /// values mix kinds; its type doesn't say which.
+    Json,
+}
+
+impl Shape {
+    /// DuckDB's type `data_type`'s, none for a type that isn't nested.
+    pub fn of(data_type: &str) -> Option<Self> {
+        if data_type.ends_with(']') {
+            Some(Self::List)
+        } else if data_type.starts_with("STRUCT(") || data_type.starts_with("MAP(") {
+            Some(Self::Object)
+        } else if data_type.starts_with("UNION(") {
+            Some(Self::Union)
+        } else {
+            (data_type == "JSON").then_some(Self::Json)
+        }
+    }
+
+    /// Why a column of it has no sort, after its name (`docs/DECISIONS.md`,
+    /// "Scope", 2026-12-21, "A nested column has no sort"): "tags holds
+    /// lists: there's no order to sort them by".
+    pub fn no_order(self) -> &'static str {
+        match self {
+            Self::List => "holds lists: there's no order to sort them by",
+            Self::Object => "holds objects: there's no order to sort them by",
+            Self::Union => "holds nested values: there's no order to sort them by",
+            Self::Json => "is kept as JSON: there's no order to sort it by",
+        }
+    }
+}
+
+/// Whether DuckDB's type `data_type` is nested ([`Shape::of`]).
 pub fn nested(data_type: &str) -> bool {
-    data_type.ends_with(']')
-        || ["STRUCT(", "MAP(", "UNION("]
-            .iter()
-            .any(|start| data_type.starts_with(start))
-        || data_type == "JSON"
+    Shape::of(data_type).is_some()
 }
 
 /// The most characters of a nested value a page carries: the popover's
@@ -78,6 +115,21 @@ pub fn text_sql(column: &str) -> String {
     format!("left(CAST({column} AS VARCHAR), {PAGE_CHARS})")
 }
 
+/// `operand`, a value of `column`, as what tells two of its values apart: a
+/// nested value's whole text, never the page's cut (two long ones that start
+/// alike are two), any other value itself. So a group holds the rows its
+/// "Show rows" filters by that text, where DuckDB calls equal two values
+/// that print differently (`[0.0]` and `[-0.0]`; `docs/DECISIONS.md`,
+/// "Scope", 2026-12-21, "Nested values are grouped, counted, and told apart
+/// by their whole text…").
+pub fn key_sql(operand: &str, column: &ColumnInfo) -> String {
+    if nested(&column.data_type) {
+        format!("CAST({operand} AS VARCHAR)")
+    } else {
+        operand.to_owned()
+    }
+}
+
 /// The `REPLACE` a page's `SELECT *` writes its nested columns with, each
 /// as its text under its own name ([`text_sql`]); none when no column is
 /// nested, so such a file's pages read as they did.
@@ -92,6 +144,20 @@ pub fn replace(columns: &[ColumnInfo]) -> Option<String> {
         .collect();
     (!texts.is_empty()).then(|| format!("REPLACE ({})", texts.join(", ")))
 }
+
+/// A type of each nested kind, for each feature's test: lists and arrays,
+/// a struct, a map, a union, and a JSON Lines file's `JSON`, a nested key's
+/// or one's whose values mix kinds.
+#[cfg(test)]
+pub(crate) const TYPES: &[&str] = &[
+    "VARCHAR[]",
+    "FLOAT[768]",
+    "STRUCT(\"role\" VARCHAR, content VARCHAR)[]",
+    "STRUCT(a INTEGER, b DOUBLE[])",
+    "MAP(BIGINT, VARCHAR)",
+    "UNION(n INTEGER, s VARCHAR)",
+    "JSON",
+];
 
 #[cfg(test)]
 mod tests {
@@ -127,6 +193,51 @@ mod tests {
             "BOOLEAN",
         ] {
             assert!(!nested(data_type), "{data_type}");
+        }
+    }
+
+    #[test]
+    fn a_nested_columns_sort_is_refused_by_what_its_type_holds() {
+        for (data_type, why) in [
+            (
+                "STRUCT(a INTEGER)[]",
+                "holds lists: there's no order to sort them by",
+            ),
+            (
+                "FLOAT[768]",
+                "holds lists: there's no order to sort them by",
+            ),
+            (
+                "STRUCT(a INTEGER[])",
+                "holds objects: there's no order to sort them by",
+            ),
+            (
+                "MAP(VARCHAR, INTEGER)",
+                "holds objects: there's no order to sort them by",
+            ),
+            (
+                "UNION(n INTEGER, s VARCHAR)",
+                "holds nested values: there's no order to sort them by",
+            ),
+            ("JSON", "is kept as JSON: there's no order to sort it by"),
+        ] {
+            assert_eq!(
+                Shape::of(data_type).map(Shape::no_order),
+                Some(why),
+                "{data_type}"
+            );
+        }
+        assert_eq!(Shape::of("VARCHAR"), None);
+    }
+
+    #[test]
+    fn a_nested_value_is_told_apart_by_its_whole_text() {
+        let whole = |data_type| key_sql("c0", &ColumnInfo::new("x", data_type));
+        assert_eq!(whole("DOUBLE[]"), "CAST(c0 AS VARCHAR)");
+        assert_eq!(whole("JSON"), "CAST(c0 AS VARCHAR)");
+        // A UUID's, an INTERVAL's, and any flat type's: the value itself.
+        for flat in ["VARCHAR", "UUID", "INTERVAL", "DOUBLE"] {
+            assert_eq!(whole(flat), "c0", "{flat}");
         }
     }
 

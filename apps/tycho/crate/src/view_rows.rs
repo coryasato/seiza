@@ -2721,6 +2721,17 @@ mod tests {
     const KEPT: &str = "SELECT * EXCLUDE (__seiza_keep) FROM (SELECT *, CASE WHEN mass > 1 THEN true ELSE false END AS __seiza_keep FROM (NUMBERED)) WHERE __seiza_keep";
 
     #[test]
+    fn find_matches_a_nested_column_by_its_text() {
+        // By name alone, whatever the type: every column's text.
+        assert_eq!(
+            super::match_sum(&["id".into(), "tags".into()], "Refund", &[1]).as_deref(),
+            Some(
+                "(coalesce(contains(lower(CAST(\"tags\" AS VARCHAR)), lower('Refund')), false))::INT"
+            )
+        );
+    }
+
+    #[test]
     fn a_filter_is_an_index_of_row_numbers_in_the_sources_order() {
         let fake = Fake::default();
         let view = view(&fake);

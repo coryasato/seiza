@@ -2,7 +2,9 @@
 // (one, several, a period, NULL, a period's NULL, a zoned time, under
 // filters), a group's count against the count of its "Show rows" view's
 // rows; for "Show all rows", the rows its groups hold against the rows its
-// condition keeps; `duplicates`' rows; and `in` and `not in`, with and
+// condition keeps; `duplicates`' rows; nested keys that DuckDB calls equal
+// and prints apart (`[0.0]` and `[-0.0]`), each text's group, rows, and
+// counts against figures written by hand; and `in` and `not in`, with and
 // without `null` in the list, against counts added up by hand. The SQL is
 // the crate's own, printed one JSON line a case (`{"case", "expected",
 // "actual"}`) by `crate/src/group.rs`'s ignored test `print_group_checks`;
