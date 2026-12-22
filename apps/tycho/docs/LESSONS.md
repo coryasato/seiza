@@ -2253,3 +2253,14 @@ Results: no results note (Tycho records no measurements); the evidence is E1 to 
 - **A name asked of one feature was answered for the whole app.** "What is the menu item called" came back as "JSONL everywhere", some 25 strings built two milestones earlier. A question about a word should list where Tycho says it already.
 
 Results: no results note (Tycho records no measurements); the evidence is A1 to A3's lines in `PLAN.md`, and [the notes](../../../docs/research/tycho-jsonl-export.md).
+
+## M40, part B: the writer in the crate (2026-12-22)
+
+- **A list has one comma fewer than its items, and the size measured from rows held was a byte short a row.** 1,000 embeddings came to 8,017,560 bytes of 8,018,560, inside every tolerance the check had; only a test that said "never under" found it. An estimate that decides room is held to a side, not to a ratio.
+- **A check's own arithmetic can accuse the app.** `export-check` read a nested column's Parquet size as 1,642 bytes of 487,088, since its script matched a leaf's path to a column's name; the crate sums the leaves. No case had a nested Parquet column until this part added them.
+- **DuckDB renames a header that differs from another only by case,** in a CSV and a Parquet file alike, and no case had shown it. The case was added for JSONL, which keeps both.
+- **The type a grouping gives a summary is its kind, not its type.** `min` of a `DECIMAL(2,2)` is called `DOUBLE`, enough for a filter, and the writer took it at its word: `.10`, which is no JSON. 85 values by type had passed, since each was given its true type. The code review found it.
+- **A verb that runs is out, whatever part draws its button.** With `export jsonl` typed, Chrome's save dialog already called the file Parquet, and a refusal could offer JSONL where the panel had no such choice; the plan had both under a later part.
+- **A constant's words were read out of the source by a script.** `perf/duckdb-side.ts` finds `table::LOADING` by a pattern in `table.rs`, so replacing it with a function broke a check no grep for the words would name.
+
+Results: no results note (Tycho records no measurements); the evidence is B1 to B5's lines in `PLAN.md`.

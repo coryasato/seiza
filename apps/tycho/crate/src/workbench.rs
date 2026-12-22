@@ -1961,7 +1961,7 @@ impl Workbench {
         use crate::files::{Kind, sniff};
 
         let format_hint =
-            "Tycho opens Parquet, CSV (.csv, .tsv), and JSON Lines (.jsonl, .ndjson) files.";
+            "Tycho opens Parquet, CSV (.csv, .tsv), and JSONL (.jsonl, .ndjson) files.";
 
         let open = self.opens.chosen();
         // An address asked of its host over the file shown gives way to
@@ -1987,7 +1987,7 @@ impl Workbench {
                     }
                     Ok(Kind::CompressedJsonLines) => Some(crate::files::compressed_refusal(
                         &name,
-                        "the JSON Lines file",
+                        "the JSONL file",
                     )),
                     Ok(Kind::Utf16Csv) => Some(crate::files::not_utf8_refusal(&name, true)),
                     Ok(Kind::Utf32Csv) => Some(crate::files::utf32_refusal(&name)),
@@ -2001,7 +2001,7 @@ impl Workbench {
                     Ok(Kind::Spreadsheet) => Some(crate::files::spreadsheet_refusal(&name)),
                     Ok(Kind::Empty) => Some(format!("{name} is empty.")),
                     Ok(Kind::Other) => Some(format!(
-                        "{name} isn't a Parquet, CSV, or JSON Lines file (no PAR1 marker at its ends, not named .csv, .tsv, .jsonl, or .ndjson). {format_hint}"
+                        "{name} isn't a Parquet, CSV, or JSONL file (no PAR1 marker at its ends, not named .csv, .tsv, .jsonl, or .ndjson). {format_hint}"
                     )),
                     Err(error) => Some(format!("Couldn't read {name}: {error}")),
                 };

@@ -67,8 +67,9 @@ const UNNAMED: &str = "A view";
 pub const OPEN_THE_VIEW: &str = "Open the view";
 
 /// The offer pressed while a CSV is still read: kept.
-pub const LOADING: &str =
-    "The file is still loading: open the link's view once its rows are all in.";
+pub fn loading() -> String {
+    crate::table::still_loading("open the link's view")
+}
 
 /// Before the file's name, in the block's hint.
 pub const MADE_OVER: &str = "It was made over";

@@ -381,7 +381,7 @@ pub fn verbs() -> Vec<Verb> {
             does: "save the view in front as a file, on the person's device. Only when they asked for a file.",
             forms: vec![Form::Bare(Type::Format)],
             alone: Alone::Yes,
-            examples: &[r#"{"export": "csv"}   {"export": "parquet"}"#],
+            examples: &[r#"{"export": "csv"}   {"export": "parquet"}   {"export": "jsonl"}"#],
         },
         Verb {
             name: "read",
@@ -700,7 +700,7 @@ fn type_schema(ty: Type) -> Value {
         ),
         Type::FirstRow => words(FirstRow::ALL.iter().map(|row| row.word().to_owned())),
         Type::Format => words(
-            [crate::export::Format::Csv, crate::export::Format::Parquet]
+            crate::export::Format::ALL
                 .iter()
                 .map(|format| format.as_str().to_owned()),
         ),

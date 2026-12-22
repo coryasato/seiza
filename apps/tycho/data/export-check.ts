@@ -17,7 +17,18 @@
 //   CSV; `footer`'s kept columns by the share of rows for a Parquet file of
 //   a Parquet file's own rows): printed for every case, and failed outside
 //   0.7 to 1.5 for a CSV over 100 kB (the routes' measurement ran 0.95 to 1.31) and
-//   0.5 to 1.5 for a Parquet file over a megabyte (0.59 to 1.12).
+//   0.5 to 1.5 for a Parquet file over a megabyte (0.59 to 1.12);
+// - the JSONL file's every line parsed by `JSON.parse`, its keys the view's
+//   headers in order and its values the view's rows, each number by its
+//   digits (`context.source`), a view with no rows 0 bytes, and two
+//   estimates against its size: the writer's own lines over the first rows
+//   (0.9 to 1.15, over 100 kB), and the one measured from the rows a table
+//   holds, as a remote file's is (0.9 to 1.6 for any size over 2 kB: never
+//   much under, since it decides the room), or none where a value was cut.
+//
+// Then the writer alone (`VALUES`): a value of each type, at the top and
+// inside a list, a struct, a map, and a union, through its own `COPY`, the
+// file's text against the line written here by hand.
 //
 // The test files it writes itself (in a folder of the system's temp
 // directory, listed at the end and never deleted): `odd.parquet`, values a
@@ -25,13 +36,17 @@
 // `=`, a quote, a comma, a line end, a decimal's zeros, a zoned time, an
 // infinite date, NaN and infinity), `odd.csv`, NULL beside an empty
 // string in a CSV, and `r[1].parquet`, `odd.parquet`'s rows under a name
-// DuckDB would read as a pattern, beside `r1.parquet`, which it matches. The CSV fixtures are `fixtures-src/read/`'s, the JSON Lines
-// files `fixtures-src/jsonl/`'s (nested values, read as the load reads them).
+// DuckDB would read as a pattern, beside `r1.parquet`, which it matches; and
+// `types.parquet`, a column of each type under names JSON escapes. The CSV
+// fixtures are `fixtures-src/read/`'s, the JSON Lines files
+// `fixtures-src/jsonl/`'s (nested values, read as the load reads them), and
+// the nested Parquet files `drop/`'s.
 //
-// Run: just tycho export-check (needs data/gcat.parquet: `just tycho data`).
+// Run: just tycho export-check (needs data/gcat.parquet: `just tycho data`;
+// and `just tycho nested-files nested- embeddings`).
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,6 +56,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const GCAT = join(HERE, 'gcat.parquet');
 const READ = join(HERE, 'fixtures-src', 'read');
 const JSONL = join(HERE, 'fixtures-src', 'jsonl');
+const DROP = join(HERE, 'drop');
+const NESTED = { nested_typed: 'nested-typed', nested_lists: 'nested-lists', nested_text: 'nested-text', nested_long: 'nested-long', embeddings: 'embeddings' };
+for (const name of Object.values(NESTED)) {
+  if (existsSync(join(DROP, `${name}.parquet`))) continue;
+  console.log(`data/drop/${name}.parquet isn't there: just tycho nested-files nested- embeddings`);
+  process.exit(1);
+}
 
 const db = await DuckDBInstance.create(':memory:');
 const connection = await db.connect();
@@ -80,6 +102,22 @@ await connection.run(`COPY (SELECT * FROM read_parquet(${literal(ODD)})) TO ${li
 await connection.run(`COPY (SELECT * FROM read_parquet(${literal(ODD)})) TO ${literal(BRACKETED)} (FORMAT parquet)`);
 await connection.run(`COPY (SELECT * FROM read_parquet(${literal(ODD)}) WHERE id < 4) TO ${literal(join(dir, 'r1.parquet'))} (FORMAT parquet)`);
 
+// A row of each type's ordinary value, one of its odd one, and one of NULLs,
+// under names JSON escapes. `made` is a JSON column as Python's
+// `json.dumps(indent=2)` and Windows' line ends leave one, with digits a
+// parse would respell.
+const TYPES = join(dir, 'types.parquet');
+await connection.run(`COPY (
+  SELECT * FROM (VALUES
+    (1::BIGINT, 1.10::DECIMAL(9,2), 0.5::DECIMAL(2,2), 0.8116034::FLOAT, 1e20::DOUBLE, true, 'plain', DATE '2026-01-05', TIMESTAMP '2026-01-05 08:30:00.123', TIMESTAMPTZ '2026-01-05 08:30:00+02', TIME '08:30:00', 'x'::BLOB, '6d8f0c0e-7f1b-4c1e-9f0a-2f6b1f7f0a11'::UUID, 12345678901234567890123::HUGEINT, '{\r\n  "a": 1.10,\n  "b": [10.50, -0]\n}'::JSON),
+    (-9223372036854775807, -2.00, -0.05, 'inf', 'nan', false, 'say "hi"\\' || chr(10) || chr(9) || chr(1) || 'é😀', 'infinity', 'infinity', '-infinity', '00:00:00', '\\xAA\\x00'::BLOB, NULL, -1, '"text"'),
+    (0, 0.00, 0.00, '-inf', '-inf', NULL, '', '-infinity', '-infinity', 'infinity', NULL, ''::BLOB, NULL, 0, 'null'),
+    (NULL, NULL, NULL, 'nan', '-0.0', NULL, 'null', '0044-03-15 (BC)', '0044-03-15 (BC) 10:00:00', '2026-01-05 00:00:00+00', NULL, NULL, NULL, NULL, '[]'),
+    (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+  ) AS t(id, price, "a ""share"" of", ratio, "back\\slash", ok, "line
+end", "day", "at", zoned, "clock", bytes, uuid, "é, 😀", made)
+) TO ${literal(TYPES)} (FORMAT parquet)`);
+
 /** A file's columns and rows, as `DESCRIBE` and a count read them. */
 async function describe(from: string): Promise<{ columns: [string, string][]; rows: number }> {
   const columns = (await rows(`DESCRIBE SELECT * FROM ${from}`)).map((row) => [String(row[0]), String(row[1])] as [string, string]);
@@ -114,37 +152,56 @@ const files = {
   // Sniffed as Tycho sniffs a first chunk: the crate reads its columns.
   lines_text: await jsonlFile(join(JSONL, 'nested-text.jsonl')),
   lines_lists: await jsonlFile(join(JSONL, 'nested-lists.jsonl')),
+  types: { path: TYPES, ...(await describe(`read_parquet(${literal(TYPES)})`)) },
+  ...Object.fromEntries(
+    await Promise.all(
+      Object.entries(NESTED).map(async ([key, name]) => {
+        const path = join(DROP, `${name}.parquet`);
+        return [key, { path, ...(await describe(`read_parquet(${literal(path)})`)) }] as const;
+      }),
+    ),
+  ),
 };
 const filesJson = join(dir, 'files.json');
 writeFileSync(filesJson, JSON.stringify(files));
 
-const output = execFileSync('cargo', ['test', '-q', '-p', 'tycho', 'print_export_checks', '--', '--ignored', '--nocapture'], {
-  encoding: 'utf8',
-  env: { ...process.env, TYCHO_EXPORT_FILES: filesJson },
-  maxBuffer: 1 << 30,
-  stdio: ['ignore', 'pipe', 'inherit'],
-});
+/** What the crate's ignored test `test` prints, a JSON value a line, checked
+ *  against its closing count. */
+function printed(test: string, env: Record<string, string>): Record<string, unknown>[] {
+  const output = execFileSync('cargo', ['test', '-q', '-p', 'tycho', test, '--', '--ignored', '--nocapture'], {
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+    maxBuffer: 1 << 30,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const lines = output.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line) as Record<string, unknown>);
+  const last = lines.pop();
+  if (!last || last.cases !== lines.length) {
+    console.log(`FAIL  ${test} printed ${lines.length} cases and ${last && 'cases' in last ? `said ${String(last.cases)}` : 'no count'}: it stopped partway (read cargo's output)`);
+    process.exit(1);
+  }
+  return lines;
+}
 interface Case {
   case: string;
   setup: string[];
-  copy: Record<'csv' | 'parquet', string>;
+  copy: Record<'csv' | 'parquet' | 'jsonl', string>;
   rows: string;
   labels: string[];
+  types: string[];
   as_sql: string;
   total: boolean;
   sample: string;
   header: number;
+  lines_sample: string;
+  /** Each nested column's type with every leaf text; null for a flat one. */
+  text_types: (string | null)[];
+  page: string;
   footer: string | null;
   kept: string[];
   source_rows: number;
 }
-const lines = output.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line) as Record<string, unknown>);
-const last = lines.pop();
-if (!last || last.cases !== lines.length) {
-  console.log(`FAIL  print_export_checks printed ${lines.length} cases and ${last && 'cases' in last ? `said ${String(last.cases)}` : 'no count'}: it stopped partway (read cargo's output)`);
-  process.exit(1);
-}
-const cases = lines as unknown as Case[];
+const cases = printed('print_export_checks', { TYCHO_EXPORT_FILES: filesJson }) as unknown as Case[];
 
 let failed = 0;
 const fail = (what: string): void => {
@@ -160,11 +217,88 @@ async function differ(a: string, b: string): Promise<[number, number]> {
 /** `sql`'s rows with each value as text, numbered in their order. */
 const asText = (sql: string, n: number): string =>
   `SELECT row_number() OVER () AS i, ${Array.from({ length: n }, (_, at) => `CAST(#${at + 1} AS VARCHAR) AS v${at}`).join(', ')} FROM (${sql})`;
+/** A number's own digits, as a line writes it. */
+class Digits {
+  digits: string;
+  constructor(digits: string) {
+    this.digits = digits;
+  }
+}
+const parseLine = JSON.parse as (text: string, reviver: (key: string, value: unknown, context: { source?: string }) => unknown) => unknown;
+/** `text` parsed, each number kept as its digits. */
+const parsed = (text: string): unknown => parseLine(text, (_, value, context) => (typeof value === 'number' ? new Digits(context.source ?? '') : value));
+const WORDS: Record<string, string> = { nan: 'NaN', '-nan': 'NaN', inf: 'Infinity', '-inf': '-Infinity' };
+const NUMBER = /^(U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?|FLOAT|DOUBLE|DECIMAL\(.*\))$/;
+/** Whether `value`, a parsed line's, is DuckDB's text `text` of a value of
+ *  `type`; none known (a nested value's leaf), of any type it could be. */
+function isText(value: unknown, text: string, type: string | null): boolean {
+  if (value instanceof Digits) return (type === null || NUMBER.test(type)) && value.digits === text.replace(/^(-?)\./, '$10.');
+  if (typeof value === 'boolean') return (type === null || type === 'BOOLEAN') && String(value) === text;
+  if (typeof value !== 'string') return false;
+  if (type !== null && NUMBER.test(type)) return value === WORDS[text];
+  if (type === 'BOOLEAN') return false;
+  const iso = text.includes('(') ? text : text.replace(/^(\d+-\d\d-\d\d) (\d)/, '$1T$2').replace(/\+00$/, 'Z');
+  if (type !== null) return value === (type.startsWith('TIMESTAMP') ? iso : text);
+  return value === text || value === iso || value === WORDS[text];
+}
+/** Whether two parsed values are one: a `JSON` column's, digit for digit. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a instanceof Digits || b instanceof Digits) return a instanceof Digits && b instanceof Digits && a.digits === b.digits;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  const [left, right] = [Object.entries(a), Object.entries(b)];
+  return Array.isArray(a) === Array.isArray(b) && left.length === right.length && left.every(([key, value], at) => key === right[at]?.[0] && sameJson(value, right[at]?.[1]));
+}
+/** Whether `value` is `leaves`, the same nested value with each leaf as
+ *  DuckDB's text of it. */
+function sameLeaves(value: unknown, leaves: unknown): boolean {
+  if (leaves === null || value === null) return leaves === value;
+  if (typeof leaves === 'string') return isText(value, leaves, null);
+  if (typeof leaves !== 'object' || typeof value !== 'object') return false;
+  const [left, right] = [Object.entries(value), Object.entries(leaves)];
+  return Array.isArray(value) === Array.isArray(leaves) && left.length === right.length && left.every(([key, each], at) => key === right[at]?.[0] && sameLeaves(each, right[at]?.[1]));
+}
+/** What's wrong with the JSONL file `path` of case `c`, whose rows are the
+ *  table `expected`: the first line that differs; null for none. */
+async function wrongLines(path: string, c: Case, expected: string): Promise<string | null> {
+  const written = readFileSync(path, 'utf8').split('\n');
+  if (written.pop() !== '') return "its last line doesn't end";
+  const values = c.labels.map((_, at) => {
+    const column = `#${at + 2}`;
+    return c.text_types[at] ? `CAST(to_json(CAST(${column} AS ${c.text_types[at]})) AS VARCHAR)` : `CAST(${column} AS VARCHAR)`;
+  });
+  const reader = await connection.runAndReadAll(`SELECT ${values.join(', ')} FROM ${expected} ORDER BY i`);
+  const want = reader.getRows() as (string | null)[][];
+  if (written.length !== want.length) return `${written.length} lines, for ${want.length} rows`;
+  for (const [row, line] of written.entries()) {
+    let object: Record<string, unknown>;
+    try {
+      object = parsed(line) as Record<string, unknown>;
+    } catch (error) {
+      return `line ${row + 1} isn't JSON (${(error as Error).message}): ${line.slice(0, 200)}`;
+    }
+    const entries = Object.entries(object);
+    // An object's keys that are whole numbers come first, whatever their
+    // order: none here is one.
+    if (entries.length !== c.labels.length || entries.some(([key], at) => key !== c.labels[at])) return `line ${row + 1}'s keys are ${JSON.stringify(entries.map(([key]) => key))}`;
+    for (const [at, [key, value]] of entries.entries()) {
+      const text = want[row]?.[at] ?? null;
+      const same = text === null ? value === null : c.types[at] === 'JSON' ? sameJson(value, parsed(text)) : c.text_types[at] ? sameLeaves(value, JSON.parse(text)) : isText(value, text, c.types[at] ?? '');
+      if (!same) return `line ${row + 1}, ${key}: ${JSON.stringify(value)?.slice(0, 200)}, for ${text?.slice(0, 200)}`;
+    }
+  }
+  return null;
+}
+/** Each case's rows as a page holds them, for the estimate measured there. */
+const pages: { types: string[]; labels: string[]; rows: Cell[][] }[] = [];
+const sizes: { rows: number; bytes: number }[] = [];
 const numbered = (sql: string): string => `SELECT row_number() OVER () AS i, * FROM (${sql})`;
 
 for (const [at, c] of cases.entries()) {
   for (const sql of c.setup) await connection.run(sql);
   const n = c.labels.length;
+  // Two headers alike but for case are one name to DuckDB, which writes the
+  // second as `x_1` in a CSV and a Parquet file; a JSONL line keeps both.
+  const headed = c.labels.map((label, at) => (c.labels.slice(0, at).some((other) => other.toLowerCase() === label.toLowerCase()) ? `${label}_1` : label));
   const viewRows = Number(await one(`SELECT count(*) FROM (${c.rows})`));
   const expected = `export_expected_${at}`;
   await connection.run(`CREATE TABLE ${expected} AS ${numbered(c.rows)}`);
@@ -174,10 +308,10 @@ for (const [at, c] of cases.entries()) {
   const csv = join(dir, `case-${at}.csv`);
   await connection.run(c.copy.csv.replace(literal('{OUT}'), literal(csv)));
   const csvBytes = statSync(csv).size;
-  const header = (await rows(`DESCRIBE SELECT * FROM read_csv(${literal(csv)}, header = true, all_varchar = true, allow_quoted_nulls = false)`)).map((row) => String(row[0]));
-  if (viewRows > 0 && JSON.stringify(header) !== JSON.stringify(c.labels)) fail(`${c.case}: the CSV's header is ${JSON.stringify(header)}, not ${JSON.stringify(c.labels)}`);
+  const header = (await rows(`DESCRIBE SELECT * FROM read_csv(${literal(csv)}, header = true, all_varchar = true, allow_quoted_nulls = false, max_line_size = 16000000)`)).map((row) => String(row[0]));
+  if (viewRows > 0 && JSON.stringify(header) !== JSON.stringify(headed)) fail(`${c.case}: the CSV's header is ${JSON.stringify(header)}, not ${JSON.stringify(headed)}`);
   if (viewRows > 0) {
-    const got = `SELECT row_number() OVER () AS i, * FROM read_csv(${literal(csv)}, header = true, all_varchar = true, allow_quoted_nulls = false)`;
+    const got = `SELECT row_number() OVER () AS i, * FROM read_csv(${literal(csv)}, header = true, all_varchar = true, allow_quoted_nulls = false, max_line_size = 16000000)`;
     const [left, right] = await differ(asText(`SELECT * EXCLUDE (i) FROM ${expected} ORDER BY i`, n), got);
     if (left || right) fail(`${c.case}: the CSV read back differs from the view's rows (${left} rows only in the view, ${right} only in the file)`);
   } else {
@@ -191,7 +325,7 @@ for (const [at, c] of cases.entries()) {
   const parquetBytes = statSync(parquet).size;
   const names = (await rows(`DESCRIBE SELECT * FROM read_parquet(${literal(parquet)})`)).map((row) => [String(row[0]), String(row[1])]);
   const types = (await rows(`DESCRIBE ${c.rows}`)).map((row) => [String(row[0]), String(row[1])]);
-  if (JSON.stringify(names.map(([name]) => name)) !== JSON.stringify(c.labels)) fail(`${c.case}: the Parquet file's names are ${JSON.stringify(names.map(([name]) => name))}, not ${JSON.stringify(c.labels)}`);
+  if (JSON.stringify(names.map(([name]) => name)) !== JSON.stringify(headed)) fail(`${c.case}: the Parquet file's names are ${JSON.stringify(names.map(([name]) => name))}, not ${JSON.stringify(headed)}`);
   if (JSON.stringify(names.map(([, type]) => type)) !== JSON.stringify(types.map(([, type]) => type))) fail(`${c.case}: the Parquet file's types are ${JSON.stringify(names.map(([, type]) => type))}, not the view's ${JSON.stringify(types.map(([, type]) => type))}`);
   const codecs = (await rows(`SELECT DISTINCT compression FROM parquet_metadata(${literal(parquet)})`)).map((row) => String(row[0]));
   if (viewRows > 0 && (codecs.length !== 1 || codecs[0] !== 'ZSTD')) fail(`${c.case}: the Parquet file's codecs are ${codecs.join(', ')}, not ZSTD`);
@@ -199,6 +333,16 @@ for (const [at, c] of cases.entries()) {
     const [left, right] = await differ(asText(`SELECT * EXCLUDE (i) FROM ${expected} ORDER BY i`, n), asText(`SELECT * FROM read_parquet(${literal(parquet)})`, n));
     if (left || right) fail(`${c.case}: the Parquet file read back differs from the view's rows (${left} only in the view, ${right} only in the file)`);
   }
+
+  // The JSONL file.
+  const jsonl = join(dir, `case-${at}.jsonl`);
+  await connection.run(c.copy.jsonl.replace(literal('{OUT}'), literal(jsonl)));
+  const jsonlBytes = statSync(jsonl).size;
+  if (viewRows === 0 ? jsonlBytes !== 0 : jsonlBytes === 0) fail(`${c.case}: ${viewRows} rows are a JSONL file of ${jsonlBytes} B`);
+  const wrong = viewRows === 0 ? null : await wrongLines(jsonl, c, expected);
+  if (wrong) fail(`${c.case}: the JSONL file: ${wrong}`);
+  pages.push({ types: c.types, labels: c.labels, rows: (await connection.runAndReadAll(c.page)).getRows() as Cell[][] });
+  sizes.push({ rows: viewRows, bytes: jsonlBytes });
 
   // The copied SQL, over the source file by its name.
   try {
@@ -224,9 +368,18 @@ for (const [at, c] of cases.entries()) {
   const csvRatio = csvEstimate / csvBytes;
   said.push(`CSV ${csvBytes} B, estimated ${csvEstimate} (${csvRatio.toFixed(2)})`);
   if (csvBytes > 100_000 && (csvRatio < 0.7 || csvRatio > 1.5)) fail(`${c.case}: the CSV's estimate is ${csvRatio.toFixed(2)} of its size`);
+  {
+    const [lines] = await rows(c.lines_sample);
+    const estimate = Number(lines?.[0]) === 0 ? 0 : Math.round((Number(lines?.[1]) / Number(lines?.[0])) * viewRows);
+    const ratio = estimate / jsonlBytes;
+    said.push(`JSONL ${jsonlBytes} B, estimated ${estimate}${jsonlBytes ? ` (${ratio.toFixed(2)})` : ''}`);
+    if (jsonlBytes > 100_000 && (ratio < 0.9 || ratio > 1.15)) fail(`${c.case}: the JSONL file's estimate is ${ratio.toFixed(2)} of its size`);
+    if (viewRows <= 2048 && estimate !== jsonlBytes) fail(`${c.case}: the JSONL file's estimate is ${estimate} B of ${jsonlBytes}, every row sampled`);
+  }
   if (c.footer) {
     const footer = await rows(c.footer);
-    const kept = footer.filter(([name]) => c.kept.includes(String(name))).reduce((sum, [, size]) => sum + Number(size), 0);
+    // A nested column's leaves (`a, list, element`) with it, as `Footer` has them.
+    const kept = footer.filter(([name]) => c.kept.some((column) => String(name) === column || String(name).startsWith(`${column}, `))).reduce((sum, [, size]) => sum + Number(size), 0);
     const estimate = c.source_rows ? Math.round((kept * viewRows) / c.source_rows) : 0;
     const ratio = estimate / parquetBytes;
     said.push(`Parquet ${parquetBytes} B, estimated ${estimate} (${ratio.toFixed(2)})`);
@@ -236,6 +389,83 @@ for (const [at, c] of cases.entries()) {
   }
   console.log(`ok    ${c.case}: ${said.join('; ')}`);
 }
+
+// The size measured from the rows a table holds.
+const pagesJson = join(dir, 'pages.json');
+writeFileSync(pagesJson, JSON.stringify(pages));
+const held = printed('print_held_estimates', { TYCHO_EXPORT_PAGES: pagesJson }) as { held: [number, number] | null }[];
+for (const [at, { held: measured }] of held.entries()) {
+  const [c, size, page] = [cases[at], sizes[at], pages[at]];
+  if (!c || !size || !page) continue;
+  const cut = page.rows.some((row) => row.some((cell, column) => /[\])]$|^JSON$/.test(page.types[column] ?? '') && !/^(DECIMAL|ENUM)\([^\]]*\)$/.test(page.types[column] ?? '') && typeof cell === 'string' && [...cell].length > 10_000));
+  if ((measured === null) !== cut) fail(`${c.case}: ${cut ? 'a value was cut, and its rows held were measured' : "nothing was cut, and its rows held weren't measured"}`);
+  if (!measured) {
+    console.log(`ok    ${c.case}: not measured from the rows held, a value cut`);
+    continue;
+  }
+  const estimate = measured[0] === 0 ? 0 : Math.round((measured[1] / measured[0]) * size.rows);
+  const ratio = estimate / size.bytes;
+  if (size.bytes) console.log(`ok    ${c.case}: measured from the rows held, ${estimate} B (${ratio.toFixed(2)})`);
+  if (size.bytes > 2_000 && (ratio < 0.9 || ratio > 1.6)) fail(`${c.case}: measured from the rows held, ${ratio.toFixed(2)} of its size`);
+}
+
+/** A value in SQL, the line it is written as after `{"v":`, and its type
+ *  where that isn't what DuckDB says. */
+const VALUES: [string, string, string?][] = [
+  ['1::TINYINT', '1'], ['NULL::INTEGER', 'null'], ['18446744073709551615::UBIGINT', '18446744073709551615'],
+  ['340282366920938463463374607431768211455::UHUGEINT', '340282366920938463463374607431768211455'],
+  ['1.10::DECIMAL(9,2)', '1.10'], ['0.5::DECIMAL(2,2)', '0.50'], ['-0.05::DECIMAL(2,2)', '-0.05'], ['NULL::DECIMAL(2,2)', 'null'],
+  ['0.8116034::FLOAT', '0.8116034'], ['1::DOUBLE', '1.0'], ["'-0.0'::DOUBLE", '-0.0'], ['1e300::DOUBLE', '1e+300'], ['1e-7::DOUBLE', '1e-07'], ['NULL::DOUBLE', 'null'],
+  ...['FLOAT', 'DOUBLE'].flatMap((type): [string, string][] => [[`'nan'::${type}`, '"NaN"'], [`'-nan'::${type}`, '"NaN"'], [`'inf'::${type}`, '"Infinity"'], [`'-inf'::${type}`, '"-Infinity"']]),
+  ['true', 'true'], ['false', 'false'], ['NULL::BOOLEAN', 'null'],
+  ["'nan'", '"nan"'], ["'null'", '"null"'], ["''", '""'], ['NULL::VARCHAR', 'null'],
+  [String.raw`'a"b\c' || chr(10) || chr(13) || chr(9) || chr(1) || 'é😀'`, String.raw`"a\"b\\c\n\r\t\u0001é😀"`],
+  ["DATE '2026-01-05'", '"2026-01-05"'], ["'infinity'::DATE", '"infinity"'], ["'-infinity'::DATE", '"-infinity"'], ['NULL::DATE', 'null'],
+  ["TIMESTAMP '2026-01-05 08:30:00'", '"2026-01-05T08:30:00"'], ["TIMESTAMP '2026-01-05 08:30:00.123456'", '"2026-01-05T08:30:00.123456"'],
+  ["'infinity'::TIMESTAMP", '"infinity"'], ["'-infinity'::TIMESTAMP", '"-infinity"'], ['NULL::TIMESTAMP', 'null'],
+  ["'2026-01-05 08:30:00'::TIMESTAMP_S", '"2026-01-05T08:30:00"'], ["'2026-01-05 08:30:00.5'::TIMESTAMP_MS", '"2026-01-05T08:30:00.5"'], ["'2026-01-05 08:30:00.123456789'::TIMESTAMP_NS", '"2026-01-05T08:30:00.123456789"'],
+  ["TIMESTAMP '0044-03-15 (BC) 10:00:00'", '"0044-03-15 (BC) 10:00:00"'],
+  ["TIMESTAMPTZ '2026-01-05 08:30:00+02'", '"2026-01-05T06:30:00Z"'], ["TIMESTAMPTZ '2026-01-05 08:30:00.25+00'", '"2026-01-05T08:30:00.25Z"'], ["'infinity'::TIMESTAMPTZ", '"infinity"'], ['NULL::TIMESTAMPTZ', 'null'],
+  ["TIME '08:30:00.5'", '"08:30:00.5"'], [String.raw`'\xAA\x00Az'::BLOB`, String.raw`"\\xAA\\x00Az"`], ["'6d8f0c0e-7f1b-4c1e-9f0a-2f6b1f7f0a11'::UUID", '"6d8f0c0e-7f1b-4c1e-9f0a-2f6b1f7f0a11"'],
+  ['INTERVAL 3 DAY', '"3 days"'], ["'a, b'::ENUM('a, b', 'it''s')", '"a, b"'], ["'101'::BIT", '"101"'],
+  // A JSON column's own text, its line breaks made spaces.
+  [`'{"a": 1.10, "b": 1E5, "c": -0}'::JSON`, '{"a": 1.10, "b": 1E5, "c": -0}'],
+  [String.raw`('{' || chr(13) || chr(10) || '  "a": "x\ny"' || chr(10) || '}')::JSON`, String.raw`{    "a": "x\ny" }`],
+  ["'null'::JSON", 'null'], ['NULL::JSON', 'null'], [`'"NaN"'::JSON`, '"NaN"'],
+  // Not strict JSON, as the file had it: the one such line.
+  [`'{"score": NaN, "best": -Infinity, "tags": [1, 2, ]}'::JSON`, '{"score": NaN, "best": -Infinity, "tags": [1, 2, ]}'],
+  // Text a Parquet file's JSON column can hold that isn't JSON.
+  [`'not "json"'`, String.raw`"not \"json\""`, 'JSON'], ["''", '""', 'JSON'], [`'{"a":1} {"a":2}'`, String.raw`"{\"a\":1} {\"a\":2}"`, 'JSON'],
+  // Nested, by the same rules.
+  ["['1.5', 'nan', '-nan', 'inf', '-inf', NULL]::DOUBLE[]", '[1.5,"NaN","NaN","Infinity","-Infinity",null]'], ['[0.25, 1]::FLOAT[2]', '[0.25,1.0]'],
+  ['[]::DOUBLE[]', '[]'], ['NULL::DOUBLE[]', 'null'], ['[NULL]::INTEGER[]', '[null]'], ["[['a', NULL], [], NULL]::VARCHAR[][]", '[["a",null],[],null]'],
+  [`{'a b': 1, 'B"q': 'x, y', 'none': NULL::VARCHAR, 'in': {'f': 'inf'::DOUBLE, 'd': 0.5::DECIMAL(1,1)}}`, String.raw`{"a b":1,"B\"q":"x, y","none":null,"in":{"f":"Infinity","d":0.5}}`],
+  ['NULL::STRUCT(a INTEGER)', 'null'], ["{'a': NULL::STRUCT(b DOUBLE)}", '{"a":null}'],
+  ["[{'role': 'user', 'at': TIMESTAMP '2026-01-05 08:30:00'}, NULL]", '[{"role":"user","at":"2026-01-05T08:30:00"},null]'],
+  ["{'d': 'infinity'::DATE, 'z': TIMESTAMPTZ '2026-01-05 08:30:00+00', 'j': '[NaN,1.10]'::JSON}", '{"d":"infinity","z":"2026-01-05T08:30:00Z","j":[NaN,1.10]}'],
+  [`MAP {'k': 'nan'::DOUBLE, 'q"': NULL}`, String.raw`{"k":"NaN","q\"":null}`], ['MAP {2: [1], 10: []}', '{"2":[1],"10":[]}'], ["MAP {{'k': 1}: 2}", `{"{'k': 1}":2}`],
+  ['MAP {}::MAP(VARCHAR, INTEGER)', '{}'], ['NULL::MAP(VARCHAR, INTEGER)', 'null'], ["[MAP {'a': [{'x': 'nan'::FLOAT}]}]", '[{"a":[{"x":"NaN"}]}]'],
+  ['union_value(n := 2)::UNION(n INTEGER, s VARCHAR)', '{"n":2}'], ["union_value(s := 'x')::UNION(n INTEGER, s VARCHAR)", '{"s":"x"}'],
+  ['union_value(n := NULL::INTEGER)::UNION(n INTEGER, s VARCHAR)', '{"n":null}'], ['NULL::UNION(n INTEGER, s VARCHAR)', 'null'],
+  // A type the crate doesn't read: DuckDB's text of it, still JSON.
+  [`row(1, 'a')`, '"(1, a)"'], ['row(NULL::DOUBLE)', '"(NULL)"'],
+];
+const values: [string, string][] = [];
+for (const [value, , type] of VALUES) values.push([value, type ?? String(await one(`SELECT typeof(${value})`))]);
+const valuesJson = join(dir, 'values.json');
+writeFileSync(valuesJson, JSON.stringify(values));
+for (const [at, line] of printed('print_line_checks', { TYCHO_EXPORT_VALUES: valuesJson }).entries()) {
+  const [[value, want] = ['', ''], type] = [VALUES[at], values[at]?.[1]];
+  const file = join(dir, `value-${at}.jsonl`);
+  try {
+    await connection.run(String(line.copy).replace(literal('{OUT}'), literal(file)));
+    const got = readFileSync(file, 'utf8');
+    if (got !== `{"v":${want}}\n`) fail(`${value} (${type}) is written ${JSON.stringify(got)}, not ${JSON.stringify(`{"v":${want}}\n`)}`);
+  } catch (error) {
+    fail(`${value} (${type}): ${(error as Error).message.split('\n')[0]}`);
+  }
+}
+console.log(`${VALUES.length} values written as a line each`);
 
 console.log(`\nWritten in ${dir} (left for you to remove).`);
 if (failed) {

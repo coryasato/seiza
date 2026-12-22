@@ -244,7 +244,11 @@ impl Workbench {
         } = &self.load
             && load.state == super::IngestState::Loading
         {
-            self.kept_notice(Notice::new(link::LOADING.into(), false, About::Link(true)));
+            self.kept_notice(Notice::new(
+                link::loading().into(),
+                false,
+                About::Link(true),
+            ));
             cx.notify();
             return;
         }

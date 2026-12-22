@@ -131,8 +131,7 @@ pub struct ExportFacts {
     pub view: String,
     /// The rows in view; none while they're counted.
     pub rows: Option<u64>,
-    pub csv: Option<crate::export::Estimate>,
-    pub parquet: Option<crate::export::Estimate>,
+    pub estimates: crate::export::machine::Estimates,
     /// The browser's storage as last read, none before it's read: what a
     /// format's estimate is judged on (`crate::export::room`).
     pub storage: Option<crate::export::Storage>,
@@ -144,11 +143,7 @@ impl ExportFacts {
     /// Why `format` can't be saved for its size, where its estimate and
     /// the storage are known: no room, or over a private window's cap.
     pub fn room_refusal(&self, format: crate::export::Format) -> Option<String> {
-        let estimate = match format {
-            crate::export::Format::Csv => self.csv,
-            crate::export::Format::Parquet => self.parquet,
-        }?;
-        crate::export::room(estimate, self.storage?).refusal()
+        crate::export::room(self.estimates.of(format)?, self.storage?).refusal()
     }
 
     /// The file `format` saves, as the bar's preview says it: "Saves
@@ -161,10 +156,7 @@ impl ExportFacts {
             let s = if rows == 1 { "" } else { "s" };
             words.push_str(&format!(" · {} row{s}", format_count(rows)));
         }
-        let estimate = match format {
-            crate::export::Format::Csv => self.csv,
-            crate::export::Format::Parquet => self.parquet,
-        };
+        let estimate = self.estimates.of(format);
         if let Some(about) = estimate.and_then(crate::export::Estimate::words) {
             words.push_str(&format!(" · {about}"));
         }
@@ -193,11 +185,12 @@ pub struct ReadFacts {
 }
 
 impl Catalog {
-    /// Why a step that reads the rows in view can't run yet, if so: a CSV
-    /// loading, or a view's rows being made.
-    pub fn waiting(&self) -> Option<String> {
+    /// Why a step that reads the rows in view can't run yet, if so: its file
+    /// loading, which names the `step` ("export"), or its view's rows being
+    /// made.
+    pub fn waiting(&self, step: &str) -> Option<String> {
         if self.loading {
-            Some(loading())
+            Some(crate::table::still_loading(step))
         } else {
             self.building.clone()
         }
@@ -583,7 +576,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 across,
                 summaries,
             } => {
-                if let Some(why) = catalog.waiting() {
+                if let Some(why) = catalog.waiting("group") {
                     return Err(refuse(why, false));
                 }
                 if let Some(of) = view.of() {
@@ -855,7 +848,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 ));
             }
             Step::Duplicates(names) => {
-                if let Some(why) = catalog.waiting() {
+                if let Some(why) = catalog.waiting("find duplicates") {
                     return Err(refuse(why, false));
                 }
                 if let Some(of) = view.of() {
@@ -1024,7 +1017,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 op,
                 value,
             } => {
-                if let Some(why) = catalog.waiting() {
+                if let Some(why) = catalog.waiting(crate::table::SORT_AND_FILTER) {
                     return Err(refuse(why, false));
                 }
                 let index = column_of(column, &view).map_err(|why| refuse(why, true))?;
@@ -1105,7 +1098,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 });
             }
             Step::Sort { column, direction } => {
-                if let Some(why) = catalog.waiting() {
+                if let Some(why) = catalog.waiting(crate::table::SORT_AND_FILTER) {
                     return Err(refuse(why, false));
                 }
                 if let Some(why) = view.sort_refusal() {
@@ -1273,7 +1266,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 column,
                 count,
             } => {
-                if let Some(why) = catalog.waiting() {
+                if let Some(why) = catalog.waiting("ask about columns") {
                     return Err(refuse(why, false));
                 }
                 let index = column_of(column, &view).map_err(|why| {
@@ -1402,7 +1395,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 if let Some(why) = catalog.export.room_refusal(*format) {
                     return Err(refuse(format!("Can't export: {why}."), false));
                 }
-                if let Some(why) = catalog.waiting() {
+                if let Some(why) = catalog.waiting("export") {
                     return Err(refuse(why, false));
                 }
                 checked.push(Checked {
@@ -1414,7 +1407,7 @@ fn planned(steps: &[Step], catalog: &Catalog) -> Result<Plan, Refusal> {
                 export = Some(Exporting::File(*format));
             }
             Step::Sql => {
-                if let Some(why) = catalog.waiting() {
+                if let Some(why) = catalog.waiting("copy the SQL") {
                     return Err(refuse(why, false));
                 }
                 checked.push(Checked {
@@ -1567,7 +1560,7 @@ pub const EXPORT_ALONE: &str =
 /// is shown and not corrected…").
 pub fn read_jsonl_refused(name: &str) -> String {
     format!(
-        "read corrects how a CSV is read, and {} is a JSON Lines file: JSON writes each value's type, so how it was read is shown under its name, not corrected.",
+        "read corrects how a CSV is read, and {} is a JSONL file: JSON writes each value's type, so how it was read is shown under its name, not corrected.",
         said(name)
     )
 }
@@ -1749,11 +1742,6 @@ fn not_the_files_rows(verb: &str, of: &Of) -> String {
 /// Why `verb` is taken in a grouped view only.
 fn not_grouped(verb: &str) -> String {
     format!("{verb} opens a group's rows, in a grouped view: group the rows first.")
-}
-
-/// What a filter or a sort of a CSV still loading is answered.
-fn loading() -> String {
-    format!("{}.", crate::table::LOADING)
 }
 
 /// `text` as a sentence: its first letter capital, a period after it.
@@ -2138,6 +2126,7 @@ mod tests {
 
     #[test]
     fn export_and_sql_run_on_a_line_of_their_own() {
+        use crate::export::machine::Estimates;
         use crate::export::{Estimate, Format};
 
         let mut catalog = catalog(false);
@@ -2151,8 +2140,12 @@ mod tests {
         catalog.export = ExportFacts {
             view: "All rows".into(),
             rows: Some(29_118),
-            csv: Some(Estimate::Bytes(8_100_000)),
-            parquet: Some(Estimate::Unknown { csv: 8_100_000 }),
+            estimates: Estimates {
+                csv: Some(Estimate::Bytes(8_100_000)),
+                parquet: Some(Estimate::Unknown { csv: 8_100_000 }),
+                jsonl: Some(Estimate::Bytes(22_000_000)),
+                cut: false,
+            },
             storage: Some(crate::export::Storage::Room {
                 free: 1 << 30,
                 kept: 0,
@@ -2164,6 +2157,12 @@ mod tests {
             csv.steps[0].words,
             "Saves quakes-all-rows.csv · 29,118 rows · about 8.1 MB"
         );
+        let jsonl = run("export jsonl", &catalog).unwrap();
+        assert_eq!(
+            jsonl.steps[0].words,
+            "Saves quakes-all-rows.jsonl · 29,118 rows · about 22 MB"
+        );
+        assert_eq!(jsonl.export, Some(Exporting::File(Format::Jsonl)));
         // No size for a Parquet file with nothing to go by.
         let parquet = run(r#"{"export": "parquet"}"#, &catalog).unwrap();
         assert_eq!(
@@ -2190,15 +2189,15 @@ mod tests {
         // A private window: judged against its cap on the CSV's estimate.
         catalog.export.storage = Some(crate::export::Storage::None);
         assert!(run("export parquet", &catalog).is_ok());
-        catalog.export.csv = Some(Estimate::Bytes(200_000_000));
-        catalog.export.parquet = Some(Estimate::Unknown { csv: 200_000_000 });
+        catalog.export.estimates.csv = Some(Estimate::Bytes(200_000_000));
+        catalog.export.estimates.parquet = Some(Estimate::Unknown { csv: 200_000_000 });
         assert!(
             run("export parquet", &catalog)
                 .unwrap_err()
                 .why
                 .starts_with("Can't export: A private window keeps no files")
         );
-        catalog.export.csv = Some(Estimate::Bytes(8_100_000));
+        catalog.export.estimates.csv = Some(Estimate::Bytes(8_100_000));
         catalog.export.storage = None;
         // One row.
         catalog.export.rows = Some(1);
@@ -2235,7 +2234,7 @@ mod tests {
             run("export csv", &super::tests::catalog(true))
                 .unwrap_err()
                 .why,
-            loading()
+            "Still loading. You can export when it's done."
         );
         assert!(run("sql", &super::tests::catalog(true)).is_err());
         let mut building = catalog.clone();
@@ -2335,7 +2334,7 @@ mod tests {
             run("group place", &super::tests::catalog(true))
                 .unwrap_err()
                 .why
-                .contains("still loading")
+                .starts_with("Still loading.")
         );
         let grouped = grouped(&catalog, "group place");
         assert!(
@@ -2905,7 +2904,7 @@ mod tests {
         let loading = run("filter mag > 1", &self::catalog(true)).unwrap_err();
         assert_eq!(
             loading.why,
-            "The file is still loading: sort and filter it once its rows are all in."
+            "Still loading. You can sort and filter when it's done."
         );
         assert!(!loading.error);
         assert_eq!(
@@ -3285,6 +3284,41 @@ mod tests {
 
     fn catalog_loading() -> Catalog {
         catalog(true)
+    }
+
+    #[test]
+    fn while_a_file_loads_each_step_is_refused_by_its_name() {
+        for (line, step) in [
+            ("filter mag > 1", "sort and filter"),
+            ("sort mag", "sort and filter"),
+            ("export csv", "export"),
+            ("export jsonl", "export"),
+            ("sql", "copy the SQL"),
+            ("group place", "group"),
+            ("duplicates place", "find duplicates"),
+            ("nulls mag", "ask about columns"),
+            ("distinct mag", "ask about columns"),
+            ("top place", "ask about columns"),
+        ] {
+            let refused = run(line, &catalog_loading()).unwrap_err();
+            assert_eq!(
+                refused.why,
+                format!("Still loading. You can {step} when it's done."),
+                "{line}"
+            );
+            assert!(!refused.error, "{line}");
+        }
+        // The other wait, a view's rows being made, says the same as ever.
+        let making = Catalog {
+            building: Some("Its rows are being made.".into()),
+            ..catalog(false)
+        };
+        for line in ["sort mag", "export jsonl", "sql"] {
+            assert_eq!(
+                run(line, &making).unwrap_err().why,
+                "Its rows are being made."
+            );
+        }
     }
 
     #[test]
@@ -4266,7 +4300,7 @@ mod tests {
         assert_eq!(
             why("read id as text", &jsonl),
             (
-                r#"read corrects how a CSV is read, and "evals.jsonl" is a JSON Lines file: JSON writes each value's type, so how it was read is shown under its name, not corrected."#.into(),
+                r#"read corrects how a CSV is read, and "evals.jsonl" is a JSONL file: JSON writes each value's type, so how it was read is shown under its name, not corrected."#.into(),
                 false
             )
         );

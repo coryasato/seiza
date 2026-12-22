@@ -800,18 +800,18 @@ impl Refused {
         use crate::files::JSON_LINES_ARE;
         match self {
             Self::FirstLineCut => format!(
-                "{name} isn't JSON Lines. Its first line isn't one whole object. {JSON_LINES_ARE}"
+                "{name} isn't JSONL. Its first line isn't one whole object. {JSON_LINES_ARE}"
             ),
             Self::NotLines if !object_first => Self::FirstLineCut.refusal(name, object_first),
-            Self::NotLines => format!(
-                "{name} isn't JSON Lines. Some of its lines aren't objects. {JSON_LINES_ARE}"
-            ),
+            Self::NotLines => {
+                format!("{name} isn't JSONL. Some of its lines aren't objects. {JSON_LINES_ARE}")
+            }
             Self::NotJson { line: Some(line) } => format!(
-                "{name} isn't JSON Lines. Its line {} isn't JSON. {JSON_LINES_ARE}",
+                "{name} isn't JSONL. Its line {} isn't JSON. {JSON_LINES_ARE}",
                 crate::dataset::format_count(*line)
             ),
             Self::NotJson { line: None } => {
-                format!("{name} isn't JSON Lines. A line isn't JSON. {JSON_LINES_ARE}")
+                format!("{name} isn't JSONL. A line isn't JSON. {JSON_LINES_ARE}")
             }
             Self::NotUtf8 => crate::files::json_lines_not_utf8_refusal(name, None),
             Self::Repeated(key) => format!(
@@ -1155,7 +1155,7 @@ impl Reading {
         };
         let mut rows = vec![fact(
             "Read as".into(),
-            "JSON Lines, one object on each line".into(),
+            "JSONL, one object on each line".into(),
         )];
         for (label, value) in [
             (

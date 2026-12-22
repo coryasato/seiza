@@ -26,6 +26,8 @@
 //     native DuckDB writes of the copied SQL; the log's entry "Sent … to
 //     your downloads · …" with "Save again", the live region saying it; "Save
 //     again" downloads it again, alike.
+//     Then JSONL from Share: no mark, a line a row, each an object of the
+//     view's columns in order.
 //  3. `export parquet` typed: the bar's preview ("Saves … · 71,431 rows ·
 //     about …"), Enter, downloaded: the copied SQL's rows in order, its
 //     types, zstd; the CSV's kept copy gone ("Save again" off its entry,
@@ -40,11 +42,12 @@
 //  7. A pasted action of a sort and an export refused, naming the step;
 //     `{"export": "csv"}` pasted alone runs.
 //  8. The save dialog stubbed: a picked file gets the CSV with its mark and
-//     the stored copy goes at once ("Saved picked-…"); a cancel logs
-//     nothing and leaves nothing.
+//     the stored copy goes at once ("Saved picked-…"); the dialog offers
+//     each format's own ending; a cancel logs nothing and leaves nothing.
 //  9. No room (the quota stubbed at 5 MB, no copy kept): CSV's item says so before the
 //     press and opens the panel (its facts, the refusal, no name input,
-//     "Copy as SQL"), the switch to Parquet enables Save, which saves it;
+//     "Copy as SQL"), JSONL's panel offers Parquet, and the switch to
+//     Parquet enables Save, which saves it;
 //     `export csv` typed is refused in the bar.
 // 10. The kept copy gone at the file's close (another file opened), and a
 //     reload's sweep removes a file no tab holds and leaves one a second
@@ -183,6 +186,8 @@ type G = {
   __tychoTableLayout?: { left: number; top: number; rowHeight: number; columns: { name: string; x: number; width: number; icon?: { x: number; width: number } | null }[] };
   __tychoStopEngine?: () => void;
   __xPicker?: 'absent' | 'file' | 'cancel' | 'hold';
+  /** The file name ends the last save dialog offered. */
+  __xPickTypes?: string[];
   /** Answers a held dialog (`__xPicker` 'hold'), with the place picked. */
   __xPickRelease?: () => void;
   /** A picked file's writes: each chunk waits this many ms first. */
@@ -230,7 +235,8 @@ function stubs(noStorage: boolean): void {
     const dir = await (await realDir!()).getDirectoryHandle('picked', { create: true });
     return dir.getFileHandle(`picked-${suggestedName}`, { create: true });
   };
-  const held = async (options: { suggestedName: string }) => {
+  const held = async (options: { suggestedName: string; types?: { accept: Record<string, string[]> }[] }) => {
+    g.__xPickTypes = (options.types ?? []).flatMap((type) => Object.values(type.accept).flat());
     if (g.__xPicker !== 'hold') return picker(options);
     await new Promise<void>((resolve) => (g.__xPickRelease = resolve));
     return picker(options);
@@ -429,9 +435,9 @@ async function shareClose(page: Page): Promise<void> {
 }
 const shareLine = (page: Page, item: string) => page.textContent(`#share [data-share=${item}] [data-share-line]`).then((text) => text ?? '');
 /** The items' lines once both formats' estimates are in. */
-async function shareLines(page: Page): Promise<{ csv: string; parquet: string }> {
+async function shareLines(page: Page): Promise<{ csv: string; parquet: string; jsonl: string }> {
   await shareOpen(page);
-  const read = async () => ({ csv: await shareLine(page, 'csv'), parquet: await shareLine(page, 'parquet') });
+  const read = async () => ({ csv: await shareLine(page, 'csv'), parquet: await shareLine(page, 'parquet'), jsonl: await shareLine(page, 'jsonl') });
   // An item's size joins its line once its estimate is read.
   return until("Share's items estimated", read, (lines) => /about|smaller|over the|more than/i.test(lines.csv) && /about|smaller|over the|more than/i.test(lines.parquet));
 }
@@ -696,7 +702,7 @@ async function shapes(ctx: Ctx): Promise<void> {
 
   // 1. Share's items, and "Copy as SQL".
   const lines = await shareLines(page);
-  check("Share's items", /^71,431 rows · about [\d.]+ MB · A spreadsheet opens it$/.test(lines.csv) && /^71,431 rows · about [\d.]+ MB$/.test(lines.parquet), `CSV "${lines.csv}"; Parquet "${lines.parquet}"`);
+  check("Share's items", /^71,431 rows · about [\d.]+ MB · A spreadsheet opens it$/.test(lines.csv) && /^71,431 rows · about [\d.]+ MB$/.test(lines.parquet) && /^71,431 rows · about [\d.]+ MB · One object on each line$/.test(lines.jsonl), `CSV "${lines.csv}"; Parquet "${lines.parquet}"; JSONL "${lines.jsonl}"`);
   await shareClose(page);
   const sql = await copySql(page, { open: true });
   const copiedRows = Number(await one(`SELECT count(*) FROM (${onDisk(sql, files)})`));
@@ -718,6 +724,25 @@ async function shapes(ctx: Ctx): Promise<void> {
     check('"Save again" downloads it again, alike', readFileSync(again.path).equals(readFileSync(csv.path)) && again.name === 'gcat-all-rows.csv', `${again.name}, ${statSync(again.path).size} bytes`);
     await nothingHeld(page, check, 'a kept copy', 1);
   }
+
+  // JSONL from Share, downloaded: its bytes with no mark, each line an
+  // object of the view's columns in order (its values: `just tycho
+  // export-check`).
+  const loggedBefore = (await exportEntries(page)).length;
+  await shareOpen(page);
+  const lined = await download(page, ctx.dir, () => page.click('#share [data-share=jsonl]'));
+  const linedEntry = await ended(page, loggedBefore + 1);
+  const objects = readFileSync(lined.path, 'utf8').split('\n');
+  const last = objects.pop();
+  const columns = (await rows(`DESCRIBE ${onDisk(sql, files)}`)).map((row) => String(row[0])).join();
+  const wrong = objects.findIndex((line) => {
+    try {
+      return Object.keys(JSON.parse(line) as object).join() !== columns;
+    } catch {
+      return true;
+    }
+  });
+  check('JSONL from Share: a line a row, each an object of the columns', lined.name === 'gcat-all-rows.jsonl' && objects.length === 71431 && last === '' && wrong < 0 && /^Sent "gcat-all-rows\.jsonl" to your downloads/.test(linedEntry.reply), `${lined.name}, ${objects.length} lines${wrong < 0 ? '' : `, line ${wrong + 1} wrong: ${objects[wrong]?.slice(0, 120)}`}; "${linedEntry.reply}"`);
 
   // 3. `export parquet` typed, its preview first.
   let preview = '';
@@ -824,6 +849,13 @@ async function shapes(ctx: Ctx): Promise<void> {
   check('a picked file: the CSV with its mark, the stored copy gone', /^Saved "picked-gcat-all-rows\.csv" · [\d.]+ MB$/.test(pickedEntry.reply) && picked.size > 1_000_000 && picked.head.join() === MARK.join() && !pickedEntry.saveAgain, `"${pickedEntry.reply}"; ${picked.size} bytes, head ${picked.head.join(',')}`);
   await nothingHeld(page, check, 'after a picked file');
   await page.evaluate(() => ((globalThis as unknown as G).__xPicker = 'cancel'));
+  const offered: string[] = [];
+  for (const format of ['csv', 'parquet', 'jsonl']) {
+    await page.evaluate(() => ((globalThis as unknown as G).__xPickTypes = undefined));
+    await command(page, `export ${format}`);
+    offered.push(await until('the dialog', () => page.evaluate(() => (globalThis as unknown as G).__xPickTypes?.join() ?? ''), (types) => !!types).catch(() => 'none'));
+  }
+  check("the save dialog offers each format's own ending", offered.join() === '.csv,.parquet,.jsonl', offered.join());
   const entries = (await log(page)).length;
   await command(page, 'export csv');
   // wait: fixed, nothing may be logged in this span
@@ -854,6 +886,11 @@ async function shapes(ctx: Ctx): Promise<void> {
     };
   });
   check("the refusing panel: its facts, the refusal, no name, Copy as SQL", panel.facts.length === 4 && /^Not enough room in this browser's storage/.test(panel.refusal) && panel.inputs === 0 && panel.sql && panel.save === 'true', `${panel.facts.join(' | ')}; "${panel.refusal.slice(0, 90)}…"; ${panel.inputs} inputs`);
+  const formats = await page.locator('#share [data-format]').allTextContents();
+  check('the switch holds the three formats', formats.join() === 'CSV,Parquet,JSONL', formats.join());
+  await page.click('#share [data-format=jsonl]');
+  const jsonlPanel = await page.textContent('#share [data-export-panel=jsonl]');
+  check("JSONL's panel: refused too, Parquet offered with its size", /one object on each line/.test(jsonlPanel ?? '') && /or switch to Parquet \(about [\d.]+ MB\)\. To take all of it as JSONL,/.test(jsonlPanel ?? ''), (jsonlPanel ?? '').slice(0, 420));
   await page.click('#share [data-format=parquet]');
   const enabled = await page.getAttribute('#share [data-export-save]', 'aria-disabled');
   check('the switch to Parquet enables Save', enabled === null, `aria-disabled ${enabled}`);

@@ -120,7 +120,7 @@ pub enum Step {
     /// `read`: what changes of how the CSV is read, in the order written.
     /// The rest of its reading stays.
     Read(Vec<ReadChange>),
-    /// `export csv`, `export parquet`: the view saved as a file. On a line
+    /// `export csv`, `export parquet`, `export jsonl`: the view saved as a file. On a line
     /// of its own, never a step of an action of several.
     Export(crate::export::Format),
     /// `sql`: the view's SQL in the log, to copy.
@@ -630,20 +630,18 @@ pub const SQL_WORDS: &str = "Write the view as SQL, to copy";
 
 /// `export`'s words, before the view's file is known.
 pub fn export_words(format: crate::export::Format) -> String {
-    format!(
-        "Save the view as a {} file",
-        match format {
-            crate::export::Format::Csv => "CSV",
-            crate::export::Format::Parquet => "Parquet",
-        }
-    )
+    format!("Save the view as a {} file", format.label())
 }
 
 /// `sql`'s refusal of anything after it: it takes no query.
 pub const SQL_FORM: &str = "sql takes nothing: {\"sql\": {}}.";
 
 /// `export`'s refusal of anything but a format after it.
-pub const EXPORT_FORM: &str = "export takes a format: export csv or export parquet.";
+pub const EXPORT_FORM: &str = "export takes a format: export csv, export parquet, or export jsonl.";
+
+/// The same, of a step written as JSON.
+const EXPORT_JSON_FORM: &str =
+    r#"export takes a format: {"export": "csv"}, {"export": "parquet"}, or {"export": "jsonl"}."#;
 
 /// `rows all`'s words.
 pub const ROWS_ALL_WORDS: &str = "Show every row of the groups in view";
@@ -2641,12 +2639,8 @@ fn json_step(
         Some("export") => match parts {
             Value::String(format) => crate::export::Format::read(format)
                 .map(|format| Ok(Step::Export(format)))
-                .ok_or_else(|| {
-                    r#"export takes a format: {"export": "csv"} or {"export": "parquet"}."#.into()
-                }),
-            _ => {
-                Err(r#"export takes a format: {"export": "csv"} or {"export": "parquet"}."#.into())
-            }
+                .ok_or_else(|| EXPORT_JSON_FORM.into()),
+            _ => Err(EXPORT_JSON_FORM.into()),
         },
         Some("sql") => match parts {
             Value::Null | Value::Bool(true) => Ok(Ok(Step::Sql)),
@@ -3135,7 +3129,8 @@ mod tests {
         assert_eq!(json(r#"{"export": "csv"}"#), typed("export csv"));
         assert_eq!(json(r#"{"export": "PARQUET"}"#), typed("export parquet"));
         assert_eq!(json(r#"{"sql": {}}"#), typed("sql"));
-        let form = r#"export takes a format: {"export": "csv"} or {"export": "parquet"}."#;
+        assert_eq!(json(r#"{"export": "jsonl"}"#), typed("export jsonl"));
+        let form = EXPORT_JSON_FORM;
         assert_eq!(
             parse(r#"{"export": {"as": "csv"}}"#),
             Parsed::Error(form.into())
@@ -3147,6 +3142,11 @@ mod tests {
         );
         // Their words and lines.
         assert_eq!(Step::Export(Format::Csv).written(), "export csv");
+        assert_eq!(Step::Export(Format::Jsonl).written(), "export jsonl");
+        assert_eq!(
+            Step::Export(Format::Jsonl).words(),
+            "Save the view as a JSONL file"
+        );
         assert_eq!(
             Step::Export(Format::Parquet).words(),
             "Save the view as a Parquet file"

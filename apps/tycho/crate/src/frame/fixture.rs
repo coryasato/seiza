@@ -517,6 +517,7 @@ fn frame() -> FrameView {
         export: Rc::new(crate::export::ExportView {
             csv: Some(item("launches.csv")),
             parquet: Some(item("launches.parquet")),
+            jsonl: Some(item("launches.jsonl")),
             refused: Some("DuckDB is restarting.".into()),
             writing: vec![1],
             asking: Some("An export is being written. Stop it?".into()),

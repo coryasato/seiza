@@ -43,12 +43,13 @@ export const MEMORY_SQL = (() => {
   return sql;
 })();
 
-/** Why a CSV still loading is neither filtered nor sorted (`table::LOADING`). */
+/** Why a CSV still loading is neither filtered nor sorted (`table::still_loading`). */
 export const LOADING = (() => {
   const source = readFileSync(join(import.meta.dirname, '../crate/src/table.rs'), 'utf8');
-  const words = source.match(/pub const LOADING: &str = "([^"]+)";/)?.[1];
-  if (!words) throw new Error("couldn't read LOADING from crate/src/table.rs");
-  return words;
+  const said = source.match(/pub fn still_loading\(step: &str\) -> String \{\s*format!\("([^"]+)"\)/)?.[1];
+  const step = source.match(/pub const SORT_AND_FILTER: &str = "([^"]+)";/)?.[1];
+  if (!said || !step) throw new Error("couldn't read still_loading and SORT_AND_FILTER from crate/src/table.rs");
+  return said.replace('{step}', step);
 })();
 
 export const TABLES_BYTES = "SELECT coalesce(sum(memory_usage_bytes) FILTER (WHERE tag = 'IN_MEMORY_TABLE'), 0)::BIGINT FROM duckdb_memory()";

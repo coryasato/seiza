@@ -802,7 +802,7 @@ fn an_estimate_lands_only_for_the_key_being_read() {
     let mut estimating = Estimating::default();
     let estimates = Estimates {
         csv: Some(Estimate::Bytes(5)),
-        parquet: None,
+        ..Default::default()
     };
     assert!(estimating.ask("a"));
     assert!(!estimating.ask("a"));
@@ -868,6 +868,7 @@ fn an_exports_ask_counts_a_read_of_its_first_rows_only_where_it_makes_one() {
         Some(Estimates {
             csv: Some(csv),
             parquet,
+            ..Default::default()
         })
     };
     // A remote CSV export with no figure, holding no rows: it reads.
@@ -889,6 +890,17 @@ fn an_exports_ask_counts_a_read_of_its_first_rows_only_where_it_makes_one() {
     assert!(!samples(Format::Parquet, true));
     assert!(samples(Format::Parquet, false));
     assert!(samples(Format::Csv, true));
+    // A JSONL file's figure is its own lines', whatever the footer gives:
+    // the CSV's known isn't its.
+    assert!(samples(Format::Jsonl, true));
+    assert!(reads_first(
+        Format::Jsonl,
+        true,
+        false,
+        true,
+        known(csv, Some(csv))
+    ));
+    assert!(!reads_first(Format::Jsonl, true, true, true, None));
     // Of rows not the file's own, it's judged on the CSV's sample.
     assert!(reads_first(Format::Parquet, true, false, false, None));
     assert!(!reads_first(

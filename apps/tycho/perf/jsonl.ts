@@ -299,16 +299,16 @@ function refusalFiles(): [string, RegExp][] {
     closeSync(fd);
   }
   return [
-    [join(CASES, 'one-array.json'), /^one-array\.json is one JSON array\. Tycho reads JSON Lines: one object on each line\. Save it that way, then drop that file here\.$/],
-    [join(CASES, 'one-array-one-line.json'), /^one-array-one-line\.json is one JSON array\. Tycho reads JSON Lines/],
-    [join(CASES, 'one-object-pretty.json'), /^one-object-pretty\.json isn't JSON Lines\. Its first line isn't one whole object\. Tycho reads JSON Lines: one object on each line\.$/],
-    [join(CASES, 'lines-not-json.jsonl'), /^lines-not-json\.jsonl isn't JSON Lines\. Its line 3 isn't JSON\./],
-    [join(CASES, 'lines-not-objects.jsonl'), /^lines-not-objects\.jsonl isn't JSON Lines\. Some of its lines aren't objects\./],
+    [join(CASES, 'one-array.json'), /^one-array\.json is one JSON array\. Tycho reads JSONL: one object on each line\. Save it that way, then drop that file here\.$/],
+    [join(CASES, 'one-array-one-line.json'), /^one-array-one-line\.json is one JSON array\. Tycho reads JSONL/],
+    [join(CASES, 'one-object-pretty.json'), /^one-object-pretty\.json isn't JSONL\. Its first line isn't one whole object\. Tycho reads JSONL: one object on each line\.$/],
+    [join(CASES, 'lines-not-json.jsonl'), /^lines-not-json\.jsonl isn't JSONL\. Its line 3 isn't JSON\./],
+    [join(CASES, 'lines-not-objects.jsonl'), /^lines-not-objects\.jsonl isn't JSONL\. Some of its lines aren't objects\./],
     [join(CASES, 'names-case.jsonl'), /^names-case\.jsonl has keys that differ only by their case: (?=.*"Name")(?=.*"name")(?=.*"NAME").*Tycho can't show them all\.$/],
     [join(CASES, 'names-empty.jsonl'), /^names-empty\.jsonl has a key that is empty\. Tycho can't show it as a column\.$/],
-    [write('keys.jsonl.gz', gzipSync(keys)), /^keys\.jsonl\.gz is compressed\. Unzip it, then open the JSON Lines file inside\.$/],
+    [write('keys.jsonl.gz', gzipSync(keys)), /^keys\.jsonl\.gz is compressed\. Unzip it, then open the JSONL file inside\.$/],
     [write('utf16.jsonl', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(keys.toString('utf8'), 'utf16le')])), /^utf16\.jsonl isn't UTF-8 text\. It reads as UTF-16\./],
-    [huge, /^huge\.jsonl is 6\.1 GB, too large: Tycho loads JSON Lines files up to 6\.0 GB, because it copies them into memory/],
+    [huge, /^huge\.jsonl is 6\.1 GB, too large: Tycho loads JSONL files up to 6\.0 GB, because it copies them into memory/],
   ];
 }
 
@@ -692,7 +692,7 @@ async function cases(page: Page, check: Check): Promise<void> {
     }
     check(`${name}: its cells as the case's values`, misses.length === 0, misses.join('; ') || `${Object.keys(expected.cells ?? {}).length} cells`);
     const read = await facts(page);
-    check(`${name}: its facts say JSON Lines, with nothing to correct`, read.rows['Read as'] === 'JSON Lines, one object on each line' && !read.editable, JSON.stringify(read.rows));
+    check(`${name}: its facts say JSONL, with nothing to correct`, read.rows['Read as'] === 'JSONL, one object on each line' && !read.editable, JSON.stringify(read.rows));
     for (const [column, row] of expected.late ?? []) {
       const label = Object.keys(read.rows).find((label) => label.startsWith(`First appear`) && label.endsWith(`at row ${rowSaid(where(row) + 1)}`));
       check(`${name}: ${column} said to first appear at its row`, !!label && read.rows[label]!.split(', ').includes(column), JSON.stringify(read.rows));
@@ -786,7 +786,7 @@ const rowFields = (page: Page) =>
       ]),
     ),
   );
-const LOADING_REFUSED = /The file is still loading: sort and filter it once its rows are all in\./;
+const LOADING_REFUSED = /Still loading\. You can sort and filter when it's done\./;
 
 async function late(page: Page, check: Check): Promise<void> {
   const { path, counts } = logFile();
@@ -810,17 +810,22 @@ async function late(page: Page, check: Check): Promise<void> {
   await panel(page, 'columns', true);
   await page.click('section[aria-label=Views] [data-new-view]');
   await page.click('[data-plus-menu] [role=menuitem]:has-text("New view of all rows")');
-  const refusedView = await until(page, noticeText, (text) => LOADING_REFUSED.test(text));
-  check('and a new view', LOADING_REFUSED.test(refusedView) && (await views(page)).length === viewsBefore, refusedView);
+  const viewRefused = /Still loading\. You can add a view when it's done\./;
+  const refusedView = await until(page, noticeText, (text) => viewRefused.test(text));
+  check('and a new view', viewRefused.test(refusedView) && (await views(page)).length === viewsBefore, refusedView);
   await page.keyboard.press('Escape');
   await page.click('[data-share-open]');
   await page.click('#share [data-share=sql]');
-  const sqlLine = await until(page, () => page.textContent('#share [data-share=sql] [data-share-line]').then((t) => t ?? ''), (t) => /still loading/.test(t)).catch(() => '');
+  const sqlLine = await until(page, () => page.textContent('#share [data-share=sql] [data-share-line]').then((t) => t ?? ''), (t) => /still loading/i.test(t)).catch(() => '');
   const sqlSaid = sqlLine || (await noticeText(page));
-  check('and "Copy as SQL", in its own words', /The file is still loading: copy its SQL once its rows are all in\./.test(sqlSaid), sqlSaid);
+  check('and "Copy as SQL", in its own words', /Still loading\. You can copy the SQL when it's done\./.test(sqlSaid), sqlSaid);
+  // The refusal's log entry is drawn after Share's line: waited for, so
+  // `command` can't take it for the next command's answer.
+  const lastEntry = () => page.evaluate(() => document.querySelector('#log li[data-entry]:last-child')?.textContent ?? '');
+  await until(page, lastEntry, (text) => /copy the SQL/.test(text));
   await page.keyboard.press('Escape');
   const read = await command(page, 'read n as text');
-  check('`read` on a JSON Lines file answered in its own words', /read corrects how a CSV is read, and "eval-log\.jsonl" is a JSON Lines file: JSON writes each value's type, so how it was read is shown under its name, not corrected\./.test(read), read);
+  check('`read` on a JSONL file answered in its own words', /read corrects how a CSV is read, and "eval-log\.jsonl" is a JSONL file: JSON writes each value's type, so how it was read is shown under its name, not corrected\./.test(read), read);
   // What a late column meets at the load's end: hidden and pinned
   // columns, a range of columns selected, a popover, the Row tab.
   await command(page, 'hide model');
@@ -866,7 +871,7 @@ async function late(page: Page, check: Check): Promise<void> {
   check('the Row tab, a cell pressed again, holds the late fields', fieldsAfter.includes('error') && fieldsAfter.includes('tool_calls') && !fieldsBefore.includes('error'), `${fieldsBefore.join(', ')} → ${fieldsAfter.join(', ')}`);
   const read2 = await facts(page);
   const rows = read2.rows;
-  check("the file's facts: JSON Lines, its nested keys, its times from ISO text, nothing to correct", rows['Read as'] === 'JSON Lines, one object on each line' && /messages/.test(rows['Nested, kept as JSON'] ?? '') && /tool_calls/.test(rows['Nested, kept as JSON'] ?? '') && rows['Times, read from ISO text'] === 'at' && !read2.editable, JSON.stringify(rows));
+  check("the file's facts: JSONL, its nested keys, its times from ISO text, nothing to correct", rows['Read as'] === 'JSONL, one object on each line' && /messages/.test(rows['Nested, kept as JSON'] ?? '') && /tool_calls/.test(rows['Nested, kept as JSON'] ?? '') && rows['Times, read from ISO text'] === 'at' && !read2.editable, JSON.stringify(rows));
   check("the facts: each late key's row", rows[`First appears at row ${rowSaid(counts.firstError)}`] === 'error' && rows[`First appears at row ${rowSaid(counts.firstTools)}`] === 'tool_calls', JSON.stringify(rows));
   check('the facts: the decimals and the text from a row on', Object.entries(rows).some(([l, v]) => /^Decimals from row [\d,]+ on$/.test(l) && v === 'n') && Object.entries(rows).some(([l, v]) => /^Text from row [\d,]+ on$/.test(l) && v.split(', ').includes('when')), JSON.stringify(rows));
   check('the facts head: JSONL', /^eval-log\.jsonl JSONL · 60,000 rows/.test(read2.text), read2.text.slice(0, 80));
@@ -879,8 +884,8 @@ async function late(page: Page, check: Check): Promise<void> {
   check("a late column's profile says the row it first appears in", first === `First appears at row ${rowSaid(counts.firstError)}; empty before.`, first ?? '');
   // The Engine tab.
   await page.locator('#log [role=tab]', { hasText: 'Engine' }).click();
-  const engine = await until(page, () => page.locator('[data-engine-row]').allInnerTexts(), (rows) => rows.some((row) => /JSON Lines/.test(row)));
-  check('the Engine tab says DuckDB keeps the rows as JSON Lines', engine.some((row) => /The file's rows, as DuckDB keeps JSON Lines/.test(row) && /A JSON Lines file has no index to read by/.test(row)), engine.join(' | '));
+  const engine = await until(page, () => page.locator('[data-engine-row]').allInnerTexts(), (rows) => rows.some((row) => /JSONL/.test(row)));
+  check('the Engine tab says DuckDB keeps the rows as JSONL', engine.some((row) => /The file's rows, as DuckDB keeps JSONL/.test(row) && /A JSONL file has no index to read by/.test(row)), engine.join(' | '));
   await page.locator('#log [role=tab]', { hasText: 'Log' }).click();
   // Filters on what the file holds once it's in.
   await command(page, 'filter error = timeout');
@@ -1205,7 +1210,7 @@ async function nested(page: Page, check: Check): Promise<void> {
   const parquet = join(DROP, 'nested-lists.parquet');
   await open(page, parquet);
   const objects = (await cellsAt(page, 0, ['objects']))['objects'] ?? '';
-  check("a nested Parquet cell is DuckDB's text, beside a JSON Lines cell's JSON", /^\[\{'role': user, 'content': hi, /.test(objects), objects.slice(0, 80));
+  check("a nested Parquet cell is DuckDB's text, beside a JSONL cell's JSON", /^\[\{'role': user, 'content': hi, /.test(objects), objects.slice(0, 80));
   // A grouping holds its key as text, whatever the file's type for it.
   await opensView(page, 'group strings');
   const key = await profile(page, 'strings');
@@ -1406,7 +1411,7 @@ async function phone(page: Page, check: Check): Promise<void> {
   await page.waitForSelector('[data-file-head] [data-read-facts]', { timeout: STEP });
   const head = (await page.locator('[data-file-head]').innerText()).replace(/\s+/g, ' ');
   const button = await page.locator('[data-file-head] [data-read-open]').count();
-  check("at a phone the facts head the views list, with nothing to correct", /JSONL · /.test(head) && /JSON Lines, one object on each line/.test(head) && /First appears? at row/.test(head) && button === 0, head.slice(0, 200));
+  check("at a phone the facts head the views list, with nothing to correct", /JSONL · /.test(head) && /JSONL, one object on each line/.test(head) && /First appears? at row/.test(head) && button === 0, head.slice(0, 200));
   await page.keyboard.press('Escape');
   const notice = await until(page, noticeText, (t) => /appeared after the first lines/.test(t));
   check('and the late columns\' notice', notice === '2 keys appeared after the first lines and were added as columns: late, second_late.', notice);

@@ -97,11 +97,11 @@ fn refusal_as(name: &str, encoding: Option<&str>, way_on: &str) -> String {
 
 /// The first screen's refusal of a spreadsheet's file (Start 3).
 pub fn spreadsheet_refusal(name: &str) -> String {
-    format!("{name} isn't a CSV, JSON Lines, or Parquet file. {SAVE_AS_UTF8}")
+    format!("{name} isn't a CSV, JSONL, or Parquet file. {SAVE_AS_UTF8}")
 }
 
 /// What a JSON Lines file is, in a sentence that explains or refuses.
-pub const JSON_LINES_ARE: &str = "Tycho reads JSON Lines: one object on each line.";
+pub const JSON_LINES_ARE: &str = "Tycho reads JSONL: one object on each line.";
 
 /// The first screen's refusal of a `.json` file that is one array (JSONL
 /// 3 on the design canvas).
@@ -511,16 +511,16 @@ mod tests {
         );
         assert_eq!(
             spreadsheet_refusal("budget_2026.xlsx"),
-            "budget_2026.xlsx isn't a CSV, JSON Lines, or Parquet file. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here."
+            "budget_2026.xlsx isn't a CSV, JSONL, or Parquet file. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here."
         );
         // JSONL 3 on the design canvas.
         assert_eq!(
             json_array_refusal("export.json"),
-            "export.json is one JSON array. Tycho reads JSON Lines: one object on each line. Save it that way, then drop that file here."
+            "export.json is one JSON array. Tycho reads JSONL: one object on each line. Save it that way, then drop that file here."
         );
         assert_eq!(
-            compressed_refusal("rows.jsonl.gz", "the JSON Lines file"),
-            "rows.jsonl.gz is compressed. Unzip it, then open the JSON Lines file inside."
+            compressed_refusal("rows.jsonl.gz", "the JSONL file"),
+            "rows.jsonl.gz is compressed. Unzip it, then open the JSONL file inside."
         );
         assert_eq!(
             compressed_refusal("rows.csv.gz", "the CSV"),

@@ -1040,6 +1040,7 @@ export interface ExportView {
   /** Null with no file open. */
   csv: ExportItem | null;
   parquet: ExportItem | null;
+  jsonl: ExportItem | null;
   /** Why nothing can be saved now (DuckDB restarting). */
   refused: string | null;
   /** The views an export is being written of: closing one asks first. */
@@ -1270,7 +1271,7 @@ export const INITIAL: FrameState = {
   totals: null,
   rowHeight: 30,
   readout: null,
-  export: { csv: null, parquet: null, refused: null, writing: [], asking: null, news: null },
+  export: { csv: null, parquet: null, jsonl: null, refused: null, writing: [], asking: null, news: null },
   rowsAsk: null,
   trust: {
     title: 'Connections',

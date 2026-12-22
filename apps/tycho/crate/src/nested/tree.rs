@@ -401,7 +401,8 @@ impl Tree {
 
     /// The whole value as "Copy this value" writes it: a `JSON` column's own
     /// text; a typed value as JSON, its numbers and booleans bare, NaN and
-    /// the infinities in quotes, since JSON has no form for them.
+    /// the infinities as `"NaN"`, `"Infinity"`, and `"-Infinity"`, since JSON
+    /// has no form for them.
     pub fn copy(&self) -> Cow<'_, str> {
         let Some(kind) = &self.kind else {
             return Cow::Borrowed(&self.json);
@@ -453,7 +454,7 @@ fn step_into<'r, 't>(raw: &'r str, kind: Option<&'t Type>, step: &Step) -> Optio
 fn child<'t>(kind: Option<&'t Type>, key: Option<&str>, at: usize) -> Option<&'t Type> {
     match kind? {
         Type::List(item) | Type::Map(item) => Some(item),
-        Type::Object(fields) => {
+        Type::Object(fields) | Type::Union(fields) => {
             let key = key?;
             fields
                 .get(at)
@@ -497,7 +498,7 @@ fn token<'r, 't>(raw: &'r str, kind: Option<&'t Type>) -> Token<'r, 't> {
         Some(b'"') => {
             let text = decoded(raw);
             match kind {
-                Some(Type::Number) => Token::Number(text),
+                Some(Type::Number(_)) => Token::Number(text),
                 Some(Type::Boolean) => Token::Boolean(text),
                 Some(Type::Json) => match text {
                     Cow::Borrowed(text) => token(text, None),
@@ -688,7 +689,14 @@ fn write_json(raw: &str, kind: Option<&Type>, out: &mut String) {
         Token::Boolean(text) => out.push_str(&text),
         Token::Number(text) => match bare(&text) {
             Some(number) => out.push_str(&number),
-            None => out.push_str(raw),
+            None => match unwritable(&text) {
+                Some(word) => {
+                    out.push('"');
+                    out.push_str(word);
+                    out.push('"');
+                }
+                None => out.push_str(raw),
+            },
         },
         Token::Text(_) => out.push_str(raw),
         Token::Nested(raw, kind) => {
@@ -709,6 +717,23 @@ fn write_json(raw: &str, kind: Option<&Type>, out: &mut String) {
         }
     }
 }
+
+/// The word a number JSON has no form for is written as, in quotes, from
+/// DuckDB's text of it (`-nan` too, which it prints): the copy's, and a
+/// JSONL export's (`docs/DECISIONS.md`, "Scope", 2026-12-22).
+fn unwritable(text: &str) -> Option<&'static str> {
+    match text {
+        "nan" | "-nan" => Some(NAN),
+        "inf" => Some(INFINITY),
+        "-inf" => Some(NEGATIVE_INFINITY),
+        _ => None,
+    }
+}
+
+/// NaN and the infinities as Tycho's JSON writes them, in quotes.
+pub const NAN: &str = "NaN";
+pub const INFINITY: &str = "Infinity";
+pub const NEGATIVE_INFINITY: &str = "-Infinity";
 
 /// A number as JSON writes one, in DuckDB's digits: a `DECIMAL(2,2)`'s
 /// `.10` gains the zero JSON asks for. None for NaN and the infinities.
@@ -1281,13 +1306,13 @@ mod tests {
         }
         // What the copy writes of a typed value, any JSON parser reads.
         let value = tree(
-            "STRUCT(a DECIMAL(2,2)[], b BOOLEAN, c VARCHAR, d DOUBLE)",
-            r#"{"a":[".10","-.05",null],"b":"true","c":"true","d":"nan"}"#,
+            "STRUCT(a DECIMAL(2,2)[], b BOOLEAN, c VARCHAR, d DOUBLE[], e VARCHAR)",
+            r#"{"a":[".10","-.05",null],"b":"true","c":"true","d":["nan","-nan","inf","-inf"],"e":"nan"}"#,
         );
         let copy = value.copy();
         assert_eq!(
             copy,
-            r#"{"a":[0.10,-0.05,null],"b":true,"c":"true","d":"nan"}"#
+            r#"{"a":[0.10,-0.05,null],"b":true,"c":"true","d":["NaN","NaN","Infinity","-Infinity"],"e":"nan"}"#
         );
         assert!(serde_json::from_str::<serde_json::Value>(&copy).is_ok());
     }

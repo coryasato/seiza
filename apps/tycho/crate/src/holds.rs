@@ -412,8 +412,8 @@ pub fn facts(
                     "A CSV has no index to read by, so its rows are copied in.",
                 ),
                 Copied::Lines => (
-                    "The file's rows, as DuckDB keeps JSON Lines",
-                    "A JSON Lines file has no index to read by, so its rows are copied in.",
+                    "The file's rows, as DuckDB keeps JSONL",
+                    "A JSONL file has no index to read by, so its rows are copied in.",
                 ),
             };
             rows.push(RowFacts {
@@ -941,11 +941,11 @@ mod tests {
         );
         assert_eq!(
             lines.rows[0].label,
-            "The file's rows, as DuckDB keeps JSON Lines"
+            "The file's rows, as DuckDB keeps JSONL"
         );
         assert_eq!(
             lines.rows[0].note,
-            Some("A JSON Lines file has no index to read by, so its rows are copied in.")
+            Some("A JSONL file has no index to read by, so its rows are copied in.")
         );
         // Nothing read yet.
         let none = super::facts(None, 1536 * MIB, &[], None, None);

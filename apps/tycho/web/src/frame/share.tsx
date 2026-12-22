@@ -21,12 +21,12 @@ import { Drawer } from '@base-ui/react/drawer';
 import { Popover } from '@base-ui/react/popover';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { act, appNow, canvasKeys, exportCalls } from './core.ts';
+import { EXPORT_FORMATS, type ExportFormat } from './export.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { usePhone } from './log.tsx';
 import type { ExportItem, FrameState } from './state.ts';
 
-type Format = 'csv' | 'parquet';
-const LABEL: Record<Format, string> = { csv: 'CSV', parquet: 'Parquet' };
+const LABEL: Record<ExportFormat, string> = { csv: 'CSV', parquet: 'Parquet', jsonl: 'JSONL' };
 
 /** What "Copy as SQL" said last, for its item and the live region. */
 interface Copied {
@@ -183,7 +183,7 @@ export function copyLink(): void {
 }
 
 /** An export's press: the command a click runs, the table given the keys. */
-function exportAs(format: Format): void {
+function exportAs(format: ExportFormat): void {
   act(`export ${format}`);
   canvasKeys()?.focus({ preventScroll: true });
 }
@@ -206,7 +206,7 @@ function Item({ icon, label, line, error, said, disabled, onPress, data }: { ico
 
 /** The menu's items: "Copy link", "Copy as SQL", the two "Copy context"
  *  items, then the two formats. */
-function Items({ state, panel, done }: { state: FrameState; panel: (format: Format) => void; done: () => void }) {
+function Items({ state, panel, done }: { state: FrameState; panel: (format: ExportFormat) => void; done: () => void }) {
   const said = useCopied();
   // What "Copy as SQL" said since the menu opened, in its line.
   const [since] = useState(() => said?.seq ?? 0);
@@ -232,7 +232,7 @@ function Items({ state, panel, done }: { state: FrameState; panel: (format: Form
   const [linkSince] = useState(() => link?.seq ?? 0);
   const linkNow = link && link.seq > linkSince ? link : null;
   const { export: ex } = state;
-  const exportItem = (format: Format, item: ExportItem | null) => {
+  const exportItem = (format: ExportFormat, item: ExportItem | null) => {
     if (!item) return null;
     const refused = ex.refused;
     const refusal = item.refusal;
@@ -277,8 +277,7 @@ function Items({ state, panel, done }: { state: FrameState; panel: (format: Form
       />
       {contextItem('plain', 'Copy context', 'Column names, types, and number and date ranges for your assistant. No cell text.')}
       {contextItem('rows', 'Copy context with sample rows', "Adds the first 5 rows in view and the common values of text columns you've profiled. Cell text leaves with it.")}
-      {exportItem('csv', ex.csv)}
-      {exportItem('parquet', ex.parquet)}
+      {EXPORT_FORMATS.map((format) => exportItem(format, ex[format]))}
     </div>
   );
 }
@@ -287,12 +286,12 @@ const FACT_ICONS: IconName[] = ['rows', 'columns', 'hash', 'download'];
 const BUTTON = 'h-7 shrink-0 cursor-pointer rounded-md border border-border-strong px-3 text-[12.5px] text-foreground outline-none hover:bg-surface-raised focus-visible:border-accent aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent';
 
 /** The panel a refused item opens (Export 3 and 8): the format, the
- *  file's facts, why it's refused, and the ways around it. The other
- *  format, where it fits, is a press of the switch, and Save then saves
+ *  file's facts, why it's refused, and the ways around it. Another
+ *  format, where one fits, is a press of the switch, and Save then saves
  *  it; "Copy as SQL" is the foot's. It never holds a name: it saves
  *  nothing while refused. */
-function Panel({ state, format, choose, done }: { state: FrameState; format: Format; choose: (format: Format) => void; done: () => void }) {
-  const item = format === 'csv' ? state.export.csv : state.export.parquet;
+function Panel({ state, format, choose, done }: { state: FrameState; format: ExportFormat; choose: (format: ExportFormat) => void; done: () => void }) {
+  const item = state.export[format];
   const said = useCopied();
   const [since] = useState(() => said?.seq ?? 0);
   const copiedNow = said && said.seq > since ? said : null;
@@ -307,7 +306,7 @@ function Panel({ state, format, choose, done }: { state: FrameState; format: For
             Export this view as
           </span>
           <div role="radiogroup" aria-labelledby="export-as" className="flex flex-1 rounded-lg border border-border p-0.5">
-            {(['csv', 'parquet'] as const).map((each) => (
+            {EXPORT_FORMATS.map((each) => (
               <button
                 key={each}
                 type="button"
@@ -371,7 +370,7 @@ function Panel({ state, format, choose, done }: { state: FrameState; format: For
 }
 
 /** What the menu shows: its items, or the panel of a refused item. */
-type Shown = { panel: null } | { panel: Format };
+type Shown = { panel: null } | { panel: ExportFormat };
 
 function Body({ state, shown, show, done }: { state: FrameState; shown: Shown; show: (shown: Shown) => void; done: () => void }) {
   return shown.panel ? (

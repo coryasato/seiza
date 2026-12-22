@@ -12,7 +12,14 @@
 //!   order is total;
 //! - the estimate against the size written: `sample`'s bytes a row with
 //!   `header`, and for a Parquet file of a Parquet file's rows `footer`'s
-//!   `kept` columns by the share of rows.
+//!   `kept` columns by the share of rows;
+//! - the JSONL file's lines, each parsed, against `rows`, and its size
+//!   against its own estimates: `lines_sample`'s, and the one measured from
+//!   the rows a table holds (`page`, those rows as a page holds them, read by
+//!   the script and given back to `print_held_estimates`).
+//!
+//! `print_line_checks` writes the `COPY` of one value of a type at a time
+//! (`TYCHO_EXPORT_VALUES`), for the types no file here holds.
 //!
 //! The source files' columns come from the script (`TYCHO_EXPORT_FILES`,
 //! a JSON object of each file's path, its columns, and its rows), and the
@@ -26,8 +33,8 @@ use serde_json::json;
 use seiza_duckdb::sql::{ColumnInfo, keep_case, quote_identifier, string_literal};
 
 use super::{
-    FileRead, Format, Target, as_sql, columns, copy_sql, csv_sample_sql, footer_sql, header_bytes,
-    rows_sql,
+    Column, FileRead, Format, SAMPLE_ROWS, Target, as_sql, columns, copy_sql, csv_sample_sql,
+    footer_sql, header_bytes, jsonl, rows_sql,
 };
 use crate::csv::Dialect;
 use crate::filter::{Direction, Filter, Filters, Op, Value, Values};
@@ -286,6 +293,34 @@ fn cases(files: &BTreeMap<String, File>) -> Vec<Case> {
             true,
         ),
         parquet(
+            "gcat, a pivot whose headers differ only by case",
+            "gcat",
+            grouped_view(
+                gcat,
+                Grouping {
+                    across: Some(
+                        Across::carried(
+                            "orbit",
+                            None,
+                            ["LEO/I", "leo/i", "GEO/S", "", "Other", "country"]
+                                .into_iter()
+                                .map(|value| Value::Text(value.into()))
+                                .collect(),
+                        )
+                        .unwrap(),
+                    ),
+                    ..Grouping::new(
+                        vec![Key::column("country")],
+                        Vec::new(),
+                        Vec::<Filter>::new(),
+                    )
+                },
+                Vec::new(),
+                None,
+            ),
+            true,
+        ),
+        parquet(
             "gcat, duplicates of name",
             "gcat",
             {
@@ -319,6 +354,102 @@ fn cases(files: &BTreeMap<String, File>) -> Vec<Case> {
             "odd values",
             "odd",
             rows_view(odd, SourceKind::Parquet, Vec::new(), None, |_| {}),
+            true,
+        ),
+        // Every type a JSONL line writes its own way, under names that need
+        // escapes; a `JSON` column pretty-printed; and nested values.
+        parquet(
+            "a value of each type, its names in need of escapes",
+            "types",
+            rows_view(
+                &files["types"],
+                SourceKind::Parquet,
+                Vec::new(),
+                None,
+                |_| {},
+            ),
+            true,
+        ),
+        parquet(
+            "nested values whose types JSON has no form for",
+            "nested_typed",
+            rows_view(
+                &files["nested_typed"],
+                SourceKind::Parquet,
+                Vec::new(),
+                None,
+                |_| {},
+            ),
+            true,
+        ),
+        // A decimal with no digit before its point, whose summaries the
+        // grouping calls `DOUBLE`.
+        parquet(
+            "a grouping's least, most, and median of a decimal under one",
+            "types",
+            grouped_view(
+                &files["types"],
+                Grouping::new(
+                    vec![Key::column("ok")],
+                    ["min", "max", "median"]
+                        .map(|of| Summary::read(&format!("{of}(a \"share\" of)")).unwrap())
+                        .to_vec(),
+                    Vec::<Filter>::new(),
+                ),
+                Vec::new(),
+                None,
+            ),
+            false,
+        ),
+        parquet(
+            "nested lists, grouped by one of them",
+            "nested_lists",
+            grouped_view(
+                &files["nested_lists"],
+                Grouping::new(
+                    vec![Key::column("objects")],
+                    Vec::new(),
+                    Vec::<Filter>::new(),
+                ),
+                Vec::new(),
+                None,
+            ),
+            false,
+        ),
+        parquet(
+            "nested texts",
+            "nested_text",
+            rows_view(
+                &files["nested_text"],
+                SourceKind::Parquet,
+                Vec::new(),
+                None,
+                |_| {},
+            ),
+            true,
+        ),
+        parquet(
+            "nested values past what a page holds",
+            "nested_long",
+            rows_view(
+                &files["nested_long"],
+                SourceKind::Parquet,
+                Vec::new(),
+                None,
+                |_| {},
+            ),
+            true,
+        ),
+        parquet(
+            "embeddings, the first 1,000",
+            "embeddings",
+            rows_view(
+                &files["embeddings"],
+                SourceKind::Parquet,
+                vec![filter("id", Op::Lt, number(1000))],
+                None,
+                |_| {},
+            ),
             true,
         ),
         // Named `r[1].parquet` beside an `r1.parquet` of fewer rows: the
@@ -397,12 +528,12 @@ fn cases(files: &BTreeMap<String, File>) -> Vec<Case> {
         }
     };
     cases.push(lines(
-        "a JSON Lines file, its nested values as their JSON",
+        "a JSONL file, its nested values as their JSON",
         "lines_text",
         None,
     ));
     cases.push(lines(
-        "a JSON Lines file of lists, sorted",
+        "a JSONL file of lists, sorted",
         "lines_lists",
         Some(("id", Direction::Desc)),
     ));
@@ -488,6 +619,117 @@ fn built(at: usize, case: &Case, file: &File) -> (Vec<String>, String) {
     (setup, whole)
 }
 
+/// A nested type with every leaf `VARCHAR`, which the script reads a value's
+/// expected leaves by; none for a flat one.
+fn text_type(data_type: &str) -> Option<String> {
+    (data_type != "JSON" && crate::nested::nested(data_type)).then(|| {
+        crate::nested::types::read(data_type)
+            .expect("a type it reads")
+            .1
+    })
+}
+
+/// The first rows of `whole` as a page holds them, each value as text: a
+/// nested one's cut where a page cuts it.
+fn page_sql(whole: &str, columns: &[Column]) -> String {
+    let values: Vec<String> = columns
+        .iter()
+        .map(|column| {
+            let value = quote_identifier(&column.sql);
+            if crate::nested::nested(&column.data_type) {
+                crate::nested::text_sql(&value)
+            } else {
+                format!("CAST({value} AS VARCHAR)")
+            }
+        })
+        .collect();
+    format!(
+        "SELECT {} FROM ({whole}) LIMIT {SAMPLE_ROWS}",
+        values.join(", ")
+    )
+}
+
+/// The `COPY` of each value of `TYCHO_EXPORT_VALUES` (its SQL and its type's
+/// name) alone in a row, under `v`.
+#[test]
+#[ignore]
+fn print_line_checks() {
+    let values: Vec<(String, String)> = serde_json::from_str(
+        &std::fs::read_to_string(std::env::var("TYCHO_EXPORT_VALUES").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for (value, data_type) in &values {
+        let columns = [Column {
+            sql: "v".into(),
+            label: "v".into(),
+            data_type: data_type.clone(),
+            grouped: false,
+        }];
+        let copy = copy_sql(
+            &format!("SELECT {value} AS v"),
+            &columns,
+            Format::Jsonl,
+            "{OUT}",
+            Target::Memory,
+        );
+        println!("{}", json!({ "copy": copy }));
+    }
+    println!("{}", json!({ "cases": values.len() }));
+}
+
+/// A page of text cells, none for NULL.
+#[derive(Deserialize)]
+struct Page {
+    types: Vec<String>,
+    labels: Vec<String>,
+    rows: Vec<Vec<Option<String>>>,
+}
+
+impl seiza_tall_table::TallTablePage for Page {
+    fn value(&self, row: usize, column: usize) -> Option<seiza_tall_table::CellValue<'_>> {
+        use seiza_tall_table::CellValue;
+        Some(match self.rows.get(row)?.get(column)? {
+            None => CellValue::Null,
+            Some(text) => CellValue::Text(std::borrow::Cow::Borrowed(text)),
+        })
+    }
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+/// What `jsonl::held` measures of each page of `TYCHO_EXPORT_PAGES`: its rows
+/// and bytes, or none where a value was cut.
+#[test]
+#[ignore]
+fn print_held_estimates() {
+    let pages: Vec<Page> = serde_json::from_str(
+        &std::fs::read_to_string(std::env::var("TYCHO_EXPORT_PAGES").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for page in &pages {
+        let columns: Vec<(usize, Column)> = page
+            .types
+            .iter()
+            .zip(&page.labels)
+            .map(|(data_type, label)| Column {
+                sql: label.clone(),
+                label: label.clone(),
+                data_type: data_type.clone(),
+                grouped: false,
+            })
+            .enumerate()
+            .collect();
+        let held = jsonl::held(&[(page, 0..page.rows.len())], &columns);
+        println!(
+            "{}",
+            json!({ "held": held.map(|sample| (sample.rows, sample.bytes)) })
+        );
+    }
+    println!("{}", json!({ "cases": pages.len() }));
+}
+
 #[test]
 #[ignore]
 fn print_export_checks() {
@@ -510,7 +752,7 @@ fn print_export_checks() {
                 marked: false,
             },
         };
-        let copies: BTreeMap<&str, String> = [Format::Csv, Format::Parquet]
+        let copies: BTreeMap<&str, String> = Format::ALL
             .into_iter()
             .map(|format| {
                 (
@@ -522,7 +764,7 @@ fn print_export_checks() {
         // The footer goes by a Parquet source of the file's own rows.
         let footer = (matches!(case.source, Source::Parquet) && case.view.of().is_none())
             .then(|| footer_sql(file.read()));
-        let kept: Vec<&str> = columns.iter().map(|(sql, _)| sql.as_str()).collect();
+        let kept: Vec<&str> = columns.iter().map(|c| c.sql.as_str()).collect();
         println!(
             "{}",
             json!({
@@ -530,11 +772,15 @@ fn print_export_checks() {
                 "setup": setup,
                 "copy": copies,
                 "rows": rows_sql(&whole, &columns),
-                "labels": columns.iter().map(|(_, label)| label).collect::<Vec<_>>(),
+                "labels": columns.iter().map(|c| &c.label).collect::<Vec<_>>(),
+                "types": columns.iter().map(|c| &c.data_type).collect::<Vec<_>>(),
                 "as_sql": as_sql(&case.view, &file_columns(case, file), &read).unwrap(),
                 "total": case.total,
                 "sample": csv_sample_sql(&whole, &columns),
                 "header": header_bytes(&columns),
+                "lines_sample": jsonl::sample_sql(&whole, &columns),
+                "text_types": columns.iter().map(|c| text_type(&c.data_type)).collect::<Vec<_>>(),
+                "page": page_sql(&whole, &columns),
                 "footer": footer,
                 "kept": kept,
                 "source_rows": file.rows,

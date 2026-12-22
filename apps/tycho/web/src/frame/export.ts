@@ -92,6 +92,17 @@ type Picker = (options: { suggestedName: string; types?: { description: string; 
 
 const picker = (): Picker | undefined => (globalThis as { showSaveFilePicker?: Picker }).showSaveFilePicker;
 
+/** The formats a view is saved in, in the order Share lists them. */
+export const EXPORT_FORMATS = ['csv', 'parquet', 'jsonl'] as const;
+export type ExportFormat = (typeof EXPORT_FORMATS)[number];
+
+/** Each format as the save dialog offers it. */
+const PICKED: Record<ExportFormat, { description: string; accept: Record<string, string[]> }> = {
+  csv: { description: 'CSV', accept: { 'text/csv': ['.csv'] } },
+  parquet: { description: 'Parquet', accept: { 'application/vnd.apache.parquet': ['.parquet'] } },
+  jsonl: { description: 'JSONL', accept: { 'application/jsonl': ['.jsonl'] } },
+};
+
 /** Whether the browser has a save dialog (Chrome, Edge). */
 export const exportPickable = (): boolean => typeof picker() === 'function';
 
@@ -99,13 +110,10 @@ export const exportPickable = (): boolean => typeof picker() === 'function';
  *  or `'refused'` where the browser wouldn't open it (no press it still
  *  counts, an agent's command), for the download instead. Called within
  *  the few seconds the browser counts a press for. */
-export async function exportPick(name: string, format: 'csv' | 'parquet'): Promise<FileSystemFileHandle | null | 'refused'> {
+export async function exportPick(name: string, format: ExportFormat): Promise<FileSystemFileHandle | null | 'refused'> {
   const pick = picker();
   if (!pick) return 'refused';
-  const types =
-    format === 'csv'
-      ? [{ description: 'CSV', accept: { 'text/csv': ['.csv'] } }]
-      : [{ description: 'Parquet', accept: { 'application/vnd.apache.parquet': ['.parquet'] } }];
+  const types = [PICKED[format]];
   try {
     return await pick({ suggestedName: name, types });
   } catch (error) {
@@ -117,7 +125,7 @@ export async function exportPick(name: string, format: 'csv' | 'parquet'): Promi
 /** A new file in the storage for DuckDB to write, held under this tab's
  *  lock until `exportRemove`: its name, and its path from the storage's
  *  root, which the engine opens it by (`registerFile`'s `storage`). */
-export async function exportMake(format: 'csv' | 'parquet'): Promise<{ name: string; path: string }> {
+export async function exportMake(format: ExportFormat): Promise<{ name: string; path: string }> {
   if (!tab) tab = Math.random().toString(36).slice(2, 10);
   count += 1;
   const name = `${tab}-${count}.${format}`;

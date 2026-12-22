@@ -514,16 +514,16 @@ fn duckdbs_refusals_in_words() {
     // The first screen's lines (JSONL 4 on the design canvas).
     assert_eq!(
         Refused::FirstLineCut.refusal("settings.json", true),
-        "settings.json isn't JSON Lines. Its first line isn't one whole object. Tycho reads JSON Lines: one object on each line."
+        "settings.json isn't JSONL. Its first line isn't one whole object. Tycho reads JSONL: one object on each line."
     );
     assert_eq!(
         Refused::NotLines.refusal("rows.jsonl", true),
-        "rows.jsonl isn't JSON Lines. Some of its lines aren't objects. Tycho reads JSON Lines: one object on each line."
+        "rows.jsonl isn't JSONL. Some of its lines aren't objects. Tycho reads JSONL: one object on each line."
     );
     // "Expected records" over a first line that is one array.
     assert_eq!(
         Refused::NotLines.refusal("rows.jsonl", false),
-        "rows.jsonl isn't JSON Lines. Its first line isn't one whole object. Tycho reads JSON Lines: one object on each line."
+        "rows.jsonl isn't JSONL. Its first line isn't one whole object. Tycho reads JSONL: one object on each line."
     );
     assert_eq!(
         Refused::FirstLineCut.stopped(9),
@@ -531,7 +531,7 @@ fn duckdbs_refusals_in_words() {
     );
     assert_eq!(
         Refused::NotJson { line: Some(3) }.refusal("rows.jsonl", true),
-        "rows.jsonl isn't JSON Lines. Its line 3 isn't JSON. Tycho reads JSON Lines: one object on each line."
+        "rows.jsonl isn't JSONL. Its line 3 isn't JSON. Tycho reads JSONL: one object on each line."
     );
     assert_eq!(
         Refused::NotUtf8.refusal("rows.jsonl", true),
@@ -724,7 +724,7 @@ fn the_reading_says_what_was_nested_timed_late_and_widened() {
     assert_eq!(
         facts(&reading, None),
         vec![
-            pair("Read as", "JSON Lines, one object on each line"),
+            pair("Read as", "JSONL, one object on each line"),
             pair("Nested, kept as JSON", "messages, usage"),
             pair("Mixed kinds, kept as JSON", "label"),
             pair("Times, read from ISO text", "created_at"),
@@ -791,7 +791,7 @@ fn the_reading_says_what_was_nested_timed_late_and_widened() {
     assert_eq!(
         facts(&reading, Some(786_226)),
         vec![
-            pair("Read as", "JSON Lines, one object on each line"),
+            pair("Read as", "JSONL, one object on each line"),
             pair("Nested, kept as JSON", "messages, usage, tool_calls"),
             pair("Mixed kinds, kept as JSON", "label"),
             pair("First appear at row 48,201", "tool_calls, error"),
@@ -1046,7 +1046,7 @@ mod loaded {
                     "Invalid Input Error: json_read expected records, but got non-record JSON instead."
                 ))
             ),
-            "evals.jsonl isn't JSON Lines. Some of its lines aren't objects. Tycho reads JSON Lines: one object on each line."
+            "evals.jsonl isn't JSONL. Some of its lines aren't objects. Tycho reads JSONL: one object on each line."
         );
         // A first line of `[`: the first line isn't one whole object.
         assert_eq!(
@@ -1056,7 +1056,7 @@ mod loaded {
                     "Invalid Input Error: json_read expected records, but got non-record JSON instead."
                 ))
             ),
-            "evals.jsonl isn't JSON Lines. Its first line isn't one whole object. Tycho reads JSON Lines: one object on each line."
+            "evals.jsonl isn't JSONL. Its first line isn't one whole object. Tycho reads JSONL: one object on each line."
         );
         // Keys DuckDB can't name apart, by name.
         let twins = Script {

@@ -559,6 +559,19 @@ export const frame = {
         "body": "A private window keeps at most 1 GB."
       }
     },
+    "jsonl": {
+      "name": "launches.jsonl",
+      "line": "29,118 rows · about 8 MB · A spreadsheet opens it",
+      "refused": "Not enough room on this device.",
+      "facts": [
+        "29,118 rows"
+      ],
+      "refusal": {
+        "line": "Too large for this window",
+        "title": "Too large to save here",
+        "body": "A private window keeps at most 1 GB."
+      }
+    },
     "refused": "DuckDB is restarting.",
     "writing": [
       1

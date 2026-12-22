@@ -226,7 +226,7 @@ struct Model {
 fn estimates(value: u8) -> Estimates {
     Estimates {
         csv: Some(Estimate::Bytes(u64::from(value) + 1)),
-        parquet: None,
+        ..Default::default()
     }
 }
 

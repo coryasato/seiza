@@ -1037,8 +1037,8 @@ async function refusals(page: Page, check: Check): Promise<void> {
   const refused: [string, RegExp][] = [
     ['contacts.csv', /^contacts\.csv isn't UTF-8 text\. It reads as UTF-16\. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here\.$/],
     ['latin1.csv', /^latin1\.csv isn't UTF-8 text\. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here\.$/],
-    ['budget_2026.xlsx', /^budget_2026\.xlsx isn't a CSV, JSON Lines, or Parquet file\. Save it as a UTF-8 CSV/],
-    ['workbook.csv', /^workbook\.csv isn't a CSV, JSON Lines, or Parquet file\. Save it as a UTF-8 CSV/],
+    ['budget_2026.xlsx', /^budget_2026\.xlsx isn't a CSV, JSONL, or Parquet file\. Save it as a UTF-8 CSV/],
+    ['workbook.csv', /^workbook\.csv isn't a CSV, JSONL, or Parquet file\. Save it as a UTF-8 CSV/],
   ];
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
   for (const [name, words] of refused) {

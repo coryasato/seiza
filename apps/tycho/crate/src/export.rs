@@ -1,5 +1,5 @@
-//! An export: the view in front written as a file, CSV or Parquet, and the
-//! same view as SQL text to run in another tool (`docs/DECISIONS.md`,
+//! An export: the view in front written as a file, CSV, Parquet, or JSONL,
+//! and the same view as SQL text to run in another tool (`docs/DECISIONS.md`,
 //! "Scope", 2026-12-09). Pure: no GPUI, no engine; the workbench runs what
 //! it writes.
 //!
@@ -12,7 +12,8 @@
 //!   pivot's spread columns by their headers. A grouping's stored table
 //!   holds a period key as its date and `share` as a number, and no
 //!   totals row, so the file does too. The CSV is DuckDB's own form (its
-//!   byte-order mark is the save's, never the `COPY`'s); Parquet is zstd.
+//!   byte-order mark is the save's, never the `COPY`'s); Parquet is zstd;
+//!   JSONL is each row's line built as text ([`jsonl`]).
 //!   Written to a file of the browser's storage registered under its
 //!   name, it needs `USE_TMP_FILE false` (the engine's gotchas).
 //! - **Its name** ([`file_name`]): the file's stem and the view's name.
@@ -20,7 +21,9 @@
 //!   of rows ([`Estimate`]): a CSV's from the text of the view's first
 //!   [`SAMPLE_ROWS`] rows, read as a page reads them ([`csv_sample_sql`]),
 //!   or on a remote file from the rows the table already holds, measured
-//!   here with no query ([`Sample::of_rows`]); a Parquet file's from the
+//!   here with no query ([`Sample::of_rows`]); a JSONL file's from its own
+//!   lines over the same rows ([`jsonl::sample_sql`], [`jsonl::held`]); a
+//!   Parquet file's from the
 //!   source's footer ([`footer_sql`]), and none for a Parquet file from
 //!   anything else; said "about", to two figures ([`about`]).
 //! - **Whether it fits** ([`room`]): the estimate against the storage's
@@ -41,32 +44,36 @@ use crate::view::{Controller, Of};
 pub enum Format {
     Csv,
     Parquet,
+    Jsonl,
 }
 
 impl Format {
+    /// Every format, in the order Share's menu lists them.
+    pub const ALL: [Self; 3] = [Self::Csv, Self::Parquet, Self::Jsonl];
+
     /// As a command writes it, and the file's extension.
     pub fn as_str(self) -> &'static str {
         match self {
             Format::Csv => "csv",
             Format::Parquet => "parquet",
+            Format::Jsonl => "jsonl",
         }
     }
 
     pub fn read(word: &str) -> Option<Self> {
-        match word.to_ascii_lowercase().as_str() {
-            "csv" => Some(Format::Csv),
-            "parquet" => Some(Format::Parquet),
-            _ => None,
-        }
+        Self::ALL
+            .into_iter()
+            .find(|format| word.eq_ignore_ascii_case(format.as_str()))
     }
 
     /// `COPY`'s options for it: DuckDB's defaults for a CSV (a comma, a
     /// header, quotes where needed, `\n`), zstd with DuckDB's row groups
-    /// for Parquet.
+    /// for Parquet, and for JSONL each line as it is.
     fn options(self) -> &'static str {
         match self {
             Format::Csv => "FORMAT csv",
             Format::Parquet => "FORMAT parquet, COMPRESSION zstd",
+            Format::Jsonl => jsonl::OPTIONS,
         }
     }
 }
@@ -83,14 +90,45 @@ pub enum Target {
     Memory,
 }
 
+/// A column a file holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Column {
+    /// Its table's SQL name.
+    pub sql: String,
+    /// The name the table heads it with (a pivot's spread columns, `c0`,
+    /// `c1`, …, by their labels).
+    pub label: String,
+    /// The type of the values its table holds.
+    pub data_type: String,
+    /// A grouping's: a `DOUBLE` of it is any number, since a summary's type
+    /// is said as far as its kind goes (`crate::group`) and its table keeps
+    /// DuckDB's own (`min` of a `DECIMAL(2,2)`).
+    pub grouped: bool,
+}
+
 /// The view's columns as the file holds them, in the order drawn, hidden
-/// ones left out: each its table's SQL name and the name the table heads
-/// it with (a pivot's spread columns, `c0`, `c1`, …, by their labels).
-pub fn columns(view: &Controller) -> Vec<(String, String)> {
+/// ones left out.
+pub fn columns(view: &Controller) -> Vec<Column> {
     let sql = view.sql_columns();
+    let grouped = matches!(view.of(), Some(Of::Grouping(_)));
     shown(view)
         .into_iter()
-        .map(|index| (sql[index].name.clone(), view.columns()[index].name.clone()))
+        .map(|index| {
+            let data_type = &sql[index].data_type;
+            // A grouping's nested key says its column's type and holds its
+            // text (`crate::group::Grouping::columns`): JSON where that is.
+            let text = grouped && data_type != "JSON" && crate::nested::nested(data_type);
+            Column {
+                sql: sql[index].name.clone(),
+                label: view.columns()[index].name.clone(),
+                data_type: if text {
+                    "VARCHAR".into()
+                } else {
+                    data_type.clone()
+                },
+                grouped,
+            }
+        })
         .collect()
 }
 
@@ -104,8 +142,8 @@ pub fn shown(view: &Controller) -> Vec<usize> {
 }
 
 /// `columns` read from `rows`, each under its header: the select list
-/// every export writes.
-fn select_list(columns: &[(String, String)]) -> String {
+/// a CSV, a Parquet file, and the copied SQL write.
+fn select_list(columns: &[Column]) -> String {
     if columns.is_empty() {
         // DuckDB refuses a `SELECT` of nothing; a view always shows a
         // column (the controller hides no last one), so this is a guard.
@@ -113,7 +151,7 @@ fn select_list(columns: &[(String, String)]) -> String {
     }
     columns
         .iter()
-        .map(|(sql, label)| {
+        .map(|Column { sql, label, .. }| {
             if sql == label {
                 quote_identifier(sql)
             } else {
@@ -127,14 +165,15 @@ fn select_list(columns: &[(String, String)]) -> String {
 /// The `SELECT` of the view's rows as the file holds them: `whole`, the
 /// view's rows in its order (`ViewRows::whole_sql`), its `columns`
 /// ([`columns`]). No `ORDER BY`: DuckDB keeps `whole`'s order.
-pub fn rows_sql(whole: &str, columns: &[(String, String)]) -> String {
+pub fn rows_sql(whole: &str, columns: &[Column]) -> String {
     format!("SELECT {} FROM ({whole})", select_list(columns))
 }
 
-/// The `COPY` that writes the view: [`rows_sql`] to `path` as `format`.
+/// The `COPY` that writes the view: [`rows_sql`] to `path` as `format`, or
+/// for JSONL each row's line ([`jsonl::line_sql`]).
 pub fn copy_sql(
     whole: &str,
-    columns: &[(String, String)],
+    columns: &[Column],
     format: Format,
     path: &str,
     target: Target,
@@ -143,9 +182,12 @@ pub fn copy_sql(
         Target::Storage => ", USE_TMP_FILE false",
         Target::Memory => "",
     };
+    let rows = match format {
+        Format::Csv | Format::Parquet => rows_sql(whole, columns),
+        Format::Jsonl => format!("SELECT {} AS line FROM ({whole})", jsonl::line_sql(columns)),
+    };
     format!(
-        "COPY ({}) TO {} ({}{tmp})",
-        rows_sql(whole, columns),
+        "COPY ({rows}) TO {} ({}{tmp})",
         string_literal(path),
         format.options()
     )
@@ -208,7 +250,8 @@ pub fn file_name(file: &str, view: &str, format: Format) -> String {
     name + &extension
 }
 
-/// The rows a CSV's estimate reads the text of: two DuckDB vectors.
+/// The rows a CSV's or a JSONL file's estimate reads the text of: two
+/// DuckDB vectors.
 pub const SAMPLE_ROWS: u64 = 2048;
 
 /// The text of the view's first [`SAMPLE_ROWS`] rows, as a CSV writes
@@ -225,10 +268,10 @@ pub const SAMPLE_ROWS: u64 = 2048;
 /// `LIMIT` is met. The `LIMIT` here is a guard. Any relation of the
 /// view's rows in its order gives the same answer, which is how the
 /// native check runs it.
-pub fn csv_sample_sql(first: &str, columns: &[(String, String)]) -> String {
+pub fn csv_sample_sql(first: &str, columns: &[Column]) -> String {
     let fields: Vec<String> = columns
         .iter()
-        .map(|(sql, _)| {
+        .map(|Column { sql, .. }| {
             let text = format!("CAST({} AS VARCHAR)", quote_identifier(sql));
             format!(
                 "coalesce(strlen({text}) + CASE WHEN {text} = '' OR regexp_matches({text}, '[,\"\\n\\r]') \
@@ -263,10 +306,10 @@ fn field_bytes(text: &str) -> u64 {
 
 /// A CSV header's bytes: the names, each quoted where DuckDB would, a
 /// comma between, and a line end.
-pub fn header_bytes(columns: &[(String, String)]) -> u64 {
+pub fn header_bytes(columns: &[Column]) -> u64 {
     let names: u64 = columns
         .iter()
-        .map(|(_, label)| {
+        .map(|Column { label, .. }| {
             let quoted = label.is_empty() || label.contains([',', '"', '\n', '\r']);
             let quotes = label.matches('"').count();
             (label.len() + quotes + if quoted { 2 } else { 0 }) as u64
@@ -275,7 +318,7 @@ pub fn header_bytes(columns: &[(String, String)]) -> u64 {
     names + columns.len().max(1) as u64
 }
 
-/// What [`csv_sample_sql`] answered.
+/// What [`csv_sample_sql`] or [`jsonl::sample_sql`] answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample {
     pub rows: u64,
@@ -332,10 +375,16 @@ impl Sample {
     /// The CSV of `rows` rows with a header of `header` bytes: the
     /// sample's bytes a row for every row, the header alone for none.
     pub fn csv_bytes(self, header: u64, rows: u64) -> u64 {
+        header + self.lines_bytes(rows)
+    }
+
+    /// The JSONL file of `rows` rows, which has no header: the sample's
+    /// bytes a row for every row.
+    pub fn lines_bytes(self, rows: u64) -> u64 {
         if self.rows == 0 {
-            return header;
+            return 0;
         }
-        header + (self.bytes as f64 / self.rows as f64 * rows as f64).round() as u64
+        (self.bytes as f64 / self.rows as f64 * rows as f64).round() as u64
     }
 }
 
@@ -428,6 +477,9 @@ pub enum Estimate {
     /// whole is that over [`UNKNOWN_SHARE`].
     Unknown { csv: u64 },
 }
+
+/// What a Parquet file whose size isn't known says of it.
+const UNKNOWN: &str = "smaller than the CSV";
 
 /// A Parquet file's bar, where its size isn't known: its whole the CSV's
 /// estimate over this.
@@ -609,10 +661,6 @@ pub enum FileRead {
     },
 }
 
-/// Why "Copy as SQL" and `sql` wait while a file loads, in the words a
-/// filter's refusal uses (`crate::table::LOADING`).
-pub const SQL_LOADING: &str = "The file is still loading: copy its SQL once its rows are all in.";
-
 /// The relation's name in [`as_sql`]'s text, where an `ORDER BY` term
 /// must read through it.
 const VIEW: &str = "v";
@@ -713,7 +761,7 @@ pub fn as_sql(
     let shadowed = order.iter().any(|(name, _)| {
         columns
             .iter()
-            .any(|(sql, label)| label == name && sql != name)
+            .any(|column| column.label == *name && column.sql != *name)
     });
     let (relation, through) = if shadowed {
         (format!("{relation} AS {VIEW}"), format!("{VIEW}."))
@@ -1131,7 +1179,15 @@ pub struct Shape {
     pub shown: usize,
     pub total: usize,
     pub sorted: bool,
+    /// A JSONL file's size can't be told from the rows held, a remote
+    /// file's, where a nested value was cut ([`jsonl::held`]): it's measured
+    /// as it's exported.
+    pub cut: bool,
 }
+
+/// What an item says in place of a size that can't be told until the export
+/// measures it ([`Shape::cut`]).
+const SIZED_LATER: &str = "its size is measured when you export";
 
 impl Format {
     /// As the menu and the panel name it.
@@ -1139,8 +1195,37 @@ impl Format {
         match self {
             Format::Csv => "CSV",
             Format::Parquet => "Parquet",
+            Format::Jsonl => "JSONL",
         }
     }
+
+    /// What its item's line and the panel's size say it is, past its rows
+    /// and size: whether a spreadsheet opens a CSV's `rows`, and how a JSONL
+    /// file is laid out.
+    fn about(self, rows: Option<u64>) -> Option<&'static str> {
+        match self {
+            Format::Csv => rows.map(spreadsheet_line),
+            Format::Parquet => None,
+            Format::Jsonl => Some("One object on each line"),
+        }
+    }
+}
+
+/// The smallest format other than `format` whose estimate fits `storage`, a
+/// way around its refusal; one whose size isn't known goes by the CSV's it's
+/// judged on, and before the CSV, being the smaller (`docs/DECISIONS.md`,
+/// "Scope", 2026-12-22, "An export refused for its size offers…").
+pub fn smallest_other(
+    format: Format,
+    estimates: machine::Estimates,
+    storage: Storage,
+) -> Option<(Format, Estimate)> {
+    Format::ALL
+        .into_iter()
+        .filter(|&other| other != format)
+        .filter_map(|other| Some((other, estimates.of(other)?)))
+        .filter(|&(_, estimate)| room(estimate, storage) == Room::Fits)
+        .min_by_key(|(_, estimate)| (estimate.judged(), matches!(estimate, Estimate::Bytes(_))))
 }
 
 /// `text` with its first letter in upper case.
@@ -1154,8 +1239,8 @@ fn capital(text: &str) -> String {
 
 /// Format `format`'s item: `rows` in view (none while they're counted),
 /// its `estimate` (none before it's read), `room` once the storage's is
-/// known, the view's `shape`, and `switch`, the other format with its
-/// estimate where it fits, a way around a refusal.
+/// known, the view's `shape`, and `switch`, another format with its
+/// estimate, a way around a refusal ([`smallest_other`]).
 pub fn item(
     name: String,
     format: Format,
@@ -1172,12 +1257,11 @@ pub fn item(
     }
     match estimate {
         Some(Estimate::Bytes(bytes)) => parts.push(about(bytes)),
-        Some(Estimate::Unknown { .. }) => parts.push("smaller than the CSV".into()),
+        Some(Estimate::Unknown { .. }) => parts.push(UNKNOWN.into()),
+        None if format == Format::Jsonl && shape.cut => parts.push(SIZED_LATER.into()),
         None => {}
     }
-    if let (Format::Csv, Some(rows)) = (format, rows) {
-        parts.push(spreadsheet_line(rows).into());
-    }
+    parts.extend(format.about(rows).map(str::to_owned));
     Item {
         name,
         line: parts.join(" · "),
@@ -1189,7 +1273,8 @@ pub fn item(
 
 /// The panel's facts (Export 3): "1,204,566 rows, in the order they're
 /// sorted here", "All 6 columns", "Values in full, not as rounded here",
-/// "About 480 MB · more rows than a spreadsheet opens".
+/// "About 480 MB · more rows than a spreadsheet opens", or a JSONL file's
+/// "About 570 MB · one object on each line" (Export 14).
 fn facts(
     format: Format,
     rows: Option<u64>,
@@ -1213,11 +1298,12 @@ fn facts(
     };
     let mut size = match estimate {
         Some(Estimate::Bytes(bytes)) => capital(&about(bytes)),
-        Some(Estimate::Unknown { .. }) => "Smaller than the CSV".to_owned(),
+        Some(Estimate::Unknown { .. }) => capital(UNKNOWN),
+        None if format == Format::Jsonl && shape.cut => capital(SIZED_LATER),
         None => "Its size is being estimated".to_owned(),
     };
-    if let (Format::Csv, Some(rows)) = (format, rows) {
-        size = format!("{size} · {}", spreadsheet_line(rows).to_lowercase());
+    if let Some(about) = format.about(rows) {
+        size = format!("{size} · {}", about.to_lowercase());
     }
     vec![
         rows_line,
@@ -1227,8 +1313,8 @@ fn facts(
     ]
 }
 
-/// What a refused item says (Export 2, 3, and 8), the other format
-/// offered where it fits.
+/// What a refused item says (Export 2, 3, 8, and 14), another format
+/// offered where one fits.
 fn refusal(
     format: Format,
     estimate: Estimate,
@@ -1244,7 +1330,7 @@ fn refusal(
     let around = |first: &str| {
         let switch = switch.map(|(other, estimate)| match estimate.words() {
             Some(size) => format!("switch to {} ({size})", other.label()),
-            None => format!("switch to {}", other.label()),
+            None => format!("switch to {} ({UNKNOWN})", other.label()),
         });
         match switch {
             Some(switch) => format!("{first}, hide columns, or {switch}"),
@@ -1303,6 +1389,7 @@ pub struct ExportView {
     /// Share's items; none with no file open.
     pub csv: Option<Item>,
     pub parquet: Option<Item>,
+    pub jsonl: Option<Item>,
     /// Why nothing can be saved now (DuckDB restarting).
     pub refused: Option<String>,
     /// The views an export is being written of: closing one asks first.
@@ -1313,6 +1400,7 @@ pub struct ExportView {
     pub news: Option<(u32, String)>,
 }
 
+pub mod jsonl;
 pub mod machine;
 
 #[cfg(test)]

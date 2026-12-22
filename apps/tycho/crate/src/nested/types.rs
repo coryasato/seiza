@@ -2,7 +2,8 @@
 //! 2026-12-21, "The Row tab reads a nested value whole and draws it as a
 //! tree"): what each leaf of a value is, a struct's keys, and the same type
 //! with every leaf `VARCHAR`, which a value is cast to so that each leaf is
-//! written as DuckDB's own text of it.
+//! written as DuckDB's own text of it. A JSONL export's line is written over
+//! the same tree (`crate::export::jsonl`), a flat column's type a leaf alone.
 //!
 //! DuckDB writes a name bare or in quotes, its quotes doubled; a map as
 //! `MAP(K, V)`, a list as `T[]`, an array as `T[3]`; an `ENUM`'s values in
@@ -19,17 +20,68 @@ use crate::filter::Kind;
 pub enum Type {
     /// A list or an array, each item of one type.
     List(Box<Type>),
-    /// A struct's fields, or a union's members, in the type's order.
+    /// A struct's fields, in the type's order.
     Object(Vec<(String, Type)>),
+    /// A union's members, of which a value holds one, written as an object
+    /// of that one alone.
+    Union(Vec<(String, Type)>),
     /// A map's values; its keys are text as JSON writes one.
     Map(Box<Type>),
     /// `JSON`, whose own text says what it holds.
     Json,
-    /// A number, NaN and the infinities among them.
-    Number,
+    Number(Number),
     Boolean,
     /// Any other leaf: text, a time, bytes, a UUID, an `ENUM`.
-    Text,
+    Text(Text),
+}
+
+/// What DuckDB's text of a number needs to be JSON's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Number {
+    /// Nothing: an integer, a decimal with a digit before its point.
+    Whole,
+    /// Its zero: a `DECIMAL(2,2)` prints `.10`.
+    Pointed,
+    /// Words for NaN and the infinities, which JSON has no form for.
+    Float,
+}
+
+/// What DuckDB's text of a leaf that isn't a number or a boolean is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Text {
+    /// A `TIMESTAMP` of any precision: a date, a space, and a clock.
+    Time,
+    /// A `TIMESTAMPTZ`: the same, and an offset.
+    Zoned,
+    Other,
+}
+
+/// The number DuckDB's type `name` is.
+fn number(name: &str) -> Number {
+    match name {
+        "FLOAT" | "DOUBLE" | "REAL" => Number::Float,
+        _ => {
+            let digits = name
+                .strip_prefix("DECIMAL(")
+                .and_then(|name| name.strip_suffix(')'))
+                .and_then(|name| name.split_once(','));
+            match digits {
+                Some((all, after)) if all.trim() == after.trim() => Number::Pointed,
+                _ => Number::Whole,
+            }
+        }
+    }
+}
+
+/// The text DuckDB's type `name` prints as.
+fn text(name: &str) -> Text {
+    if name == "TIMESTAMP WITH TIME ZONE" {
+        Text::Zoned
+    } else if name.starts_with("TIMESTAMP") {
+        Text::Time
+    } else {
+        Text::Other
+    }
 }
 
 /// The most levels a type is read to: past any file made to be read, and
@@ -86,7 +138,7 @@ impl<'a> Reader<'a> {
             (Type::Object(fields), format!("STRUCT({text})"))
         } else if self.take("UNION(") {
             let (fields, text) = self.fields(depth)?;
-            (Type::Object(fields), format!("UNION({text})"))
+            (Type::Union(fields), format!("UNION({text})"))
         } else if self.take("MAP(") {
             let (_, key) = self.one(depth + 1)?;
             let comma = self.take(", ");
@@ -192,9 +244,9 @@ impl<'a> Reader<'a> {
             Type::Json
         } else {
             match Kind::of(&ColumnInfo::new("", name)) {
-                Kind::Number => Type::Number,
+                Kind::Number => Type::Number(number(name)),
                 Kind::Boolean => Type::Boolean,
-                Kind::Text | Kind::Time | Kind::Nested => Type::Text,
+                Kind::Text | Kind::Time | Kind::Nested => Type::Text(text(name)),
             }
         })
     }
@@ -254,18 +306,25 @@ mod tests {
     #[test]
     fn a_leaf_is_a_number_a_boolean_json_or_text() {
         for (name, leaf) in [
-            ("INTEGER[]", Type::Number),
-            ("UHUGEINT[]", Type::Number),
-            ("DECIMAL(38,0)[]", Type::Number),
-            ("FLOAT[3]", Type::Number),
+            ("INTEGER[]", Type::Number(Number::Whole)),
+            ("UHUGEINT[]", Type::Number(Number::Whole)),
+            ("DECIMAL(38,0)[]", Type::Number(Number::Whole)),
+            ("DECIMAL(9,2)[]", Type::Number(Number::Whole)),
+            ("DECIMAL(2,2)[]", Type::Number(Number::Pointed)),
+            ("FLOAT[3]", Type::Number(Number::Float)),
+            ("DOUBLE[]", Type::Number(Number::Float)),
             ("BOOLEAN[]", Type::Boolean),
             ("JSON[]", Type::Json),
-            ("VARCHAR[]", Type::Text),
-            ("DATE[]", Type::Text),
-            ("BLOB[]", Type::Text),
-            ("UUID[]", Type::Text),
-            ("INTERVAL[]", Type::Text),
-            ("ENUM('1', '2')[]", Type::Text),
+            ("VARCHAR[]", Type::Text(Text::Other)),
+            ("DATE[]", Type::Text(Text::Other)),
+            ("TIME[]", Type::Text(Text::Other)),
+            ("TIMESTAMP[]", Type::Text(Text::Time)),
+            ("TIMESTAMP_NS[]", Type::Text(Text::Time)),
+            ("TIMESTAMP WITH TIME ZONE[]", Type::Text(Text::Zoned)),
+            ("BLOB[]", Type::Text(Text::Other)),
+            ("UUID[]", Type::Text(Text::Other)),
+            ("INTERVAL[]", Type::Text(Text::Other)),
+            ("ENUM('1', '2')[]", Type::Text(Text::Other)),
         ] {
             assert_eq!(read(name).unwrap().0, Type::List(Box::new(leaf)), "{name}");
         }

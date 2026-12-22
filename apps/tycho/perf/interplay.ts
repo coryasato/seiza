@@ -1300,7 +1300,8 @@ async function csvScenario(run: Run): Promise<void> {
     const asked = await pageNow(page);
     const said: string[] = [];
     const refused: [string, boolean][] = [];
-    const words = LOADING.slice(0, 40);
+    // Each step is named, in one pattern: what they all start with.
+    const words = LOADING.slice(0, LOADING.indexOf('can ') + 4);
     for (const line of ['sort H', 'filter H > 18', 'group class count']) {
       // Refused in the bar, which stays open on its answer.
       await openBar(page, `"${line}"`);

@@ -37,7 +37,7 @@ impl Format {
         match self {
             Self::Parquet => "Parquet files",
             Self::Csv => "CSV files",
-            Self::JsonLines => "JSON Lines files",
+            Self::JsonLines => "JSONL files",
         }
     }
 }
@@ -81,7 +81,7 @@ mod tests {
         );
         assert_eq!(
             too_large("evals.jsonl", 7_250_000_000, Format::JsonLines).unwrap(),
-            "evals.jsonl is 7.2 GB, too large: Tycho loads JSON Lines files up to 6.0 GB, because it copies them into memory, \
+            "evals.jsonl is 7.2 GB, too large: Tycho loads JSONL files up to 6.0 GB, because it copies them into memory, \
              and a browser tab's engine holds about 2 GB. Parquet files are read in place, up to 10.0 GB."
         );
         assert_eq!(

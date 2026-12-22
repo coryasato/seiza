@@ -41,6 +41,20 @@ fn gt(column: &str, value: i64) -> Filter {
     }
 }
 
+/// A column of its table's name `sql` headed `label`, of text.
+fn text_column(sql: &str, label: &str) -> Column {
+    column(sql, label, "VARCHAR")
+}
+
+fn column(sql: &str, label: &str, data_type: &str) -> Column {
+    Column {
+        sql: sql.into(),
+        label: label.into(),
+        data_type: data_type.into(),
+        grouped: false,
+    }
+}
+
 fn rows_view() -> Controller {
     Controller::of_file(source(SourceKind::Parquet, "gcat.parquet"), &file())
 }
@@ -82,33 +96,32 @@ fn the_columns_are_those_drawn_in_their_order_under_their_headers() {
     let moved = state.columns.remove(3);
     state.columns.insert(0, moved);
     let view = Controller::new(&state, &file()).unwrap();
-    let names: Vec<(String, String)> = columns(&view);
     assert_eq!(
-        names,
-        [("orbit", "orbit"), ("name", "name"), ("mass_kg", "mass_kg")]
-            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        columns(&view),
+        [
+            text_column("orbit", "orbit"),
+            text_column("name", "name"),
+            column("mass_kg", "mass_kg", "DOUBLE"),
+        ]
     );
     // A pivot's spread columns by their headers: an empty value `""`, a
     // key's name in quotes, NULL's and "Other"'s by theirs.
     let pivot = grouped(pivot());
     let labels: Vec<String> = columns(&pivot)
         .into_iter()
-        .map(|(_, label)| label)
+        .map(|column| column.label)
         .collect();
     assert_eq!(
         labels,
         ["name", "count", "LEO", "\"\"", "\"name\"", "NULL", "Other"]
     );
-    let sql: Vec<String> = columns(&pivot).into_iter().map(|(sql, _)| sql).collect();
+    let sql: Vec<String> = columns(&pivot).into_iter().map(|c| c.sql).collect();
     assert_eq!(&sql[2..], ["c0", "c1", "c2", "c3", "c4"]);
 }
 
 #[test]
 fn the_copy_writes_what_the_view_built_and_never_the_row_number() {
-    let columns = vec![
-        ("name".to_owned(), "name".to_owned()),
-        ("c0".to_owned(), "LEO".to_owned()),
-    ];
+    let columns = vec![text_column("name", "name"), text_column("c0", "LEO")];
     assert_eq!(
         copy_sql(
             "SELECT * FROM tycho_view.f1_v2",
@@ -131,8 +144,25 @@ fn the_copy_writes_what_the_view_built_and_never_the_row_number() {
         "COPY (SELECT \"name\", \"c0\" AS \"LEO\" FROM (W)) TO 'tycho/w1.parquet' \
          (FORMAT parquet, COMPRESSION zstd)"
     );
+    // JSONL: each row's line, one column written as it is.
+    let jsonl = copy_sql(
+        "W",
+        &columns,
+        Format::Jsonl,
+        "tycho/w1.jsonl",
+        Target::Memory,
+    );
+    assert_eq!(
+        jsonl,
+        format!(
+            "COPY (SELECT {} AS line FROM (W)) TO 'tycho/w1.jsonl' ({})",
+            jsonl::line_sql(&columns),
+            jsonl::OPTIONS
+        )
+    );
+    assert!(jsonl.contains(",\"LEO\":"), "{jsonl}");
     // A name with a quote is quoted, the path a literal.
-    let odd = vec![("it\"s".to_owned(), "it\"s".to_owned())];
+    let odd = vec![text_column("it\"s", "it\"s")];
     assert_eq!(
         copy_sql("W", &odd, Format::Csv, "tycho/it's.csv", Target::Memory),
         "COPY (SELECT \"it\"\"s\" FROM (W)) TO 'tycho/it''s.csv' (FORMAT csv)"
@@ -248,10 +278,7 @@ fn a_csvs_estimate_is_its_samples_bytes_a_row() {
 
 #[test]
 fn the_sample_reads_two_vectors_of_the_view_as_text() {
-    let columns = vec![
-        ("a".to_owned(), "a".to_owned()),
-        ("b".to_owned(), "B".to_owned()),
-    ];
+    let columns = vec![text_column("a", "a"), text_column("b", "B")];
     let sql = csv_sample_sql("W", &columns);
     assert!(
         sql.ends_with("FROM (SELECT * FROM (W) LIMIT 2048)"),
@@ -261,7 +288,7 @@ fn the_sample_reads_two_vectors_of_the_view_as_text() {
     assert!(sql.contains("+ 2), 0)::BIGINT AS bytes"), "{sql}");
     // The header: names, quotes where DuckDB would, commas, a line end.
     assert_eq!(header_bytes(&columns), 1 + 1 + 2);
-    let quoted = vec![("x".to_owned(), "a,\"b\"".to_owned())];
+    let quoted = vec![text_column("x", "a,\"b\"")];
     assert_eq!(header_bytes(&quoted), 5 + 2 + 2 + 1);
 }
 
@@ -500,9 +527,9 @@ fn a_sort_by_a_name_another_column_is_headed_reads_through_the_relation() {
     let scan = crate::profile::Scan::parquet("gcat.parquet", 100);
     let inner = grouping.sql(scan, &file()).unwrap();
     let mut view = grouped(grouping);
-    let headed: Vec<(String, String)> = columns(&view);
-    assert_eq!(headed[2], ("c0".to_owned(), "c1".to_owned()));
-    assert_eq!(headed[3], ("c1".to_owned(), "c0".to_owned()));
+    let headed = columns(&view);
+    assert_eq!((&*headed[2].sql, &*headed[2].label), ("c0", "c1"));
+    assert_eq!((&*headed[3].sql, &*headed[3].label), ("c1", "c0"));
     view.set_sort(Some((3, crate::filter::Direction::Desc)));
     let sql = as_sql(&view, &file(), &FileRead::Parquet).unwrap();
     assert!(
@@ -728,11 +755,134 @@ fn a_menu_item_says_its_rows_size_and_refusal() {
 }
 
 #[test]
+fn a_jsonl_item_says_what_a_line_is_and_when_its_size_is_measured() {
+    let shape = Shape {
+        shown: 6,
+        total: 6,
+        sorted: false,
+        cut: true,
+    };
+    let of = |format, estimate, shape| {
+        item(
+            "x.jsonl".into(),
+            format,
+            Some(29_118),
+            estimate,
+            None,
+            shape,
+            None,
+        )
+    };
+    let known = of(
+        Format::Jsonl,
+        Some(Estimate::Bytes(22_000_000)),
+        Shape::default(),
+    );
+    assert_eq!(
+        known.line,
+        "29,118 rows · about 22 MB · One object on each line"
+    );
+    assert_eq!(known.facts[3], "About 22 MB · one object on each line");
+    // Rows held with a value cut: no amount, rather than one too low.
+    let cut = of(Format::Jsonl, None, shape);
+    assert_eq!(
+        cut.line,
+        "29,118 rows · its size is measured when you export · One object on each line"
+    );
+    assert_eq!(
+        cut.facts[3],
+        "Its size is measured when you export · one object on each line"
+    );
+    // A CSV's is measured from the text a page holds: said as ever.
+    assert_eq!(
+        of(Format::Csv, None, shape).line,
+        "29,118 rows · A spreadsheet opens it"
+    );
+}
+
+#[test]
+fn a_refusal_offers_the_smallest_other_format_that_fits() {
+    use machine::Estimates;
+    let free = |free| Storage::Room { free, kept: 0 };
+    let bytes = |n| Some(Estimate::Bytes(n));
+    let of = |csv, parquet, jsonl| Estimates {
+        csv,
+        parquet,
+        jsonl,
+        cut: false,
+    };
+    let known = of(bytes(300), bytes(100), bytes(500));
+    assert_eq!(
+        smallest_other(Format::Jsonl, known, free(400)),
+        Some((Format::Parquet, Estimate::Bytes(100)))
+    );
+    // Never itself, and the smallest though it's listed last.
+    assert_eq!(
+        smallest_other(
+            Format::Parquet,
+            of(bytes(300), bytes(100), bytes(200)),
+            free(400)
+        ),
+        Some((Format::Jsonl, Estimate::Bytes(200)))
+    );
+    assert_eq!(smallest_other(Format::Jsonl, known, free(50)), None);
+    // A Parquet file of a size not known is judged on the CSV's, and goes
+    // before the CSV.
+    let unknown = Estimate::Unknown { csv: 300 };
+    let known = of(bytes(300), Some(unknown), bytes(500));
+    assert_eq!(
+        smallest_other(Format::Jsonl, known, free(400)),
+        Some((Format::Parquet, unknown))
+    );
+    // One with no figure is never offered.
+    assert_eq!(
+        smallest_other(Format::Csv, of(bytes(300), None, None), free(400)),
+        None
+    );
+}
+
+#[test]
+fn a_refused_jsonl_file_names_the_format_that_fits() {
+    let body = |switch| {
+        let estimate = Estimate::Bytes(570_000_000);
+        let storage = Storage::Room {
+            free: 310_000_000,
+            kept: 0,
+        };
+        item(
+            "x.jsonl".into(),
+            Format::Jsonl,
+            Some(1_204_566),
+            Some(estimate),
+            Some(room(estimate, storage)),
+            Shape::default(),
+            switch,
+        )
+        .refusal
+        .unwrap()
+        .body
+    };
+    // Export 14.
+    assert_eq!(
+        body(Some((Format::Parquet, Estimate::Bytes(160_000_000)))),
+        "The file is about 570 MB, and this browser has 310 MB free for Tycho. Filter the view, hide columns, or switch to Parquet (about 160 MB). To take all of it as JSONL, copy the view as SQL and run it in your own tool."
+    );
+    assert!(
+        body(Some((
+            Format::Parquet,
+            Estimate::Unknown { csv: 300_000_000 }
+        )))
+        .contains("or switch to Parquet (smaller than the CSV).")
+    );
+}
+
+#[test]
 fn a_refused_item_opens_a_panel_with_its_facts_and_the_ways_around_it() {
     let shape = Shape {
         shown: 6,
         total: 6,
         sorted: true,
+        cut: false,
     };
     // Over a private window's cap, both formats over it (Export 2 and 3).
     let csv = item(
@@ -779,7 +929,7 @@ fn a_refused_item_opens_a_panel_with_its_facts_and_the_ways_around_it() {
         Shape {
             shown: 5,
             total: 6,
-            sorted: false,
+            ..Shape::default()
         },
         Some((Format::Parquet, Estimate::Bytes(160_000_000))),
     );

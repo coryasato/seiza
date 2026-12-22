@@ -159,13 +159,13 @@ export const EXPECTED: Record<string, Expected> = {
   },
   // The third line isn't JSON.
   'not JSON': {
-    refused: "lines-not-json.jsonl isn't JSON Lines. Its line 3 isn't JSON.",
+    refused: "lines-not-json.jsonl isn't JSONL. Its line 3 isn't JSON.",
   },
   'not objects': {
-    refused: "lines-not-objects.jsonl isn't JSON Lines. Some of its lines aren't objects.",
+    refused: "lines-not-objects.jsonl isn't JSONL. Some of its lines aren't objects.",
   },
   'one object, pretty': {
-    refused: "one-object-pretty.json isn't JSON Lines. Its first line isn't one whole object.",
+    refused: "one-object-pretty.json isn't JSONL. Its first line isn't one whole object.",
   },
   'keys by case': {
     refused: 'names-case.jsonl has keys that differ only by their case:',

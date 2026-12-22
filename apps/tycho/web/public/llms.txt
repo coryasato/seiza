@@ -69,7 +69,7 @@ undo: go back one step: after a group or duplicates, back to the rows it came fr
 sql: the view in front written as SQL, for the person to copy into another tool. It runs nothing.
   {"sql": {}}
 export: save the view in front as a file, on the person's device. Only when they asked for a file.
-  {"export": "csv"}   {"export": "parquet"}
+  {"export": "csv"}   {"export": "parquet"}   {"export": "jsonl"}
 read: for a CSV alone, how it's read, when a column came out wrong (a ZIP code read as a number, dates read month first).
   {"read": {"columns": [{"column": "order_id", "as": "text"}]}}   {"read": {"dates": "day first"}}   {"read": "as found"}
 

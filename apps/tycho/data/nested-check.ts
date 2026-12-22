@@ -218,7 +218,7 @@ await profile('a struct of an unnamed zoned time', 'STRUCT(TIMESTAMP WITH TIME Z
 type Value = [name: string, value: string, type: string, tree: string[], copy: string];
 const TYPED: Value[] = [
   ['floats', '[0.8116034, 1.5, 1e-7, NULL]', 'FLOAT[]', ['4 numbers, 1 of them NULL, 1e-07 to 1.5', '0: 0.8116034', '1: 1.5', '2: 1e-07', '3: NULL'], '[0.8116034,1.5,1e-07,null]'],
-  ['odd', "['nan'::DOUBLE, 'inf'::DOUBLE, '-inf'::DOUBLE, -0.0::DOUBLE, 0.1::DOUBLE + 0.2::DOUBLE, 1e300::DOUBLE]", 'DOUBLE[]', ['6 numbers, 1 of them NaN, 2 infinite, -0.0 to 1e+300', '0: nan', '1: inf', '2: -inf', '3: -0.0', '4: 0.30000000000000004', '5: 1e+300'], '["nan","inf","-inf",-0.0,0.30000000000000004,1e+300]'],
+  ['odd', "['nan'::DOUBLE, 'inf'::DOUBLE, '-inf'::DOUBLE, -0.0::DOUBLE, 0.1::DOUBLE + 0.2::DOUBLE, 1e300::DOUBLE]", 'DOUBLE[]', ['6 numbers, 1 of them NaN, 2 infinite, -0.0 to 1e+300', '0: nan', '1: inf', '2: -inf', '3: -0.0', '4: 0.30000000000000004', '5: 1e+300'], '["NaN","Infinity","-Infinity",-0.0,0.30000000000000004,1e+300]'],
   ['prices', '[1.10, 2.00, 1234567.89]', 'DECIMAL(9,2)[]', ['3 numbers, 1.10 to 1234567.89', '0: 1.10', '1: 2.00', '2: 1234567.89'], '[1.10,2.00,1234567.89]'],
   ['shares', '[0.10, -0.05]', 'DECIMAL(2,2)[]', ['2 numbers, -.05 to .10', '0: .10', '1: -.05'], '[0.10,-0.05]'],
   ['big', '[12345678901234567890123, 9007199254740993]', 'DECIMAL(38,0)[]', ['2 numbers, 9007199254740993 to 12345678901234567890123', '0: 12345678901234567890123', '1: 9007199254740993'], '[12345678901234567890123,9007199254740993]'],

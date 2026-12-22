@@ -737,7 +737,8 @@
         "export": {
           "enum": [
             "csv",
-            "parquet"
+            "parquet",
+            "jsonl"
           ]
         }
       },

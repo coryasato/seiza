@@ -1544,6 +1544,7 @@ const EXAMPLES: Record<string, Example> = {
   '{"sql": {}}': { expect: 'answer' },
   '{"export": "csv"}': { download: true },
   '{"export": "parquet"}': { download: true },
+  '{"export": "jsonl"}': { download: true },
   '{"read": {"columns": [{"column": "order_id", "as": "text"}]}}': { expect: (v) => !!v.source.read, after: ['read as found'] },
   '{"read": {"dates": "day first"}}': { expect: (v) => !!v.source.read, after: ['read as found'] },
   '{"read": "as found"}': { setup: ['read dates day first'], expect: (v) => !v.source.read },

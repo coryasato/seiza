@@ -13,7 +13,7 @@
 //! writes, DuckDB's request in flight, the stored files' names on the
 //! page, the bytes read out of DuckDB's memory).
 //!
-//! - **The press** (`export csv`, `export parquet`, and Share's items, one
+//! - **The press** (`export csv`, `parquet`, or `jsonl`, and Share's items, one
 //!   path): the storage read if it isn't yet (the route), then the machine
 //!   pressed: the save dialog where the browser has one, then its entry
 //!   and its task, which waits its turn behind its view's build and any
@@ -25,7 +25,8 @@
 //! - **The estimates** of the shown view (each item's line, the bar's
 //!   preview, the room) are read whenever what they'd write changed, kept
 //!   only for the key they were read for (`machine::Estimating`): a CSV's
-//!   from its first rows' text, a Parquet file's from the source's footer,
+//!   from its first rows' text, a JSONL file's from their lines, a Parquet
+//!   file's from the source's footer,
 //!   never more than a page of rows; and the storage's room from the page.
 
 use std::cell::{Cell, RefCell};
@@ -116,6 +117,9 @@ struct Run {
     at: f64,
     /// Its task, once queued.
     task: Option<TaskId>,
+    /// Whether its ask counted a read of its view's first rows, as last
+    /// reckoned: at its turn ([`Workbench::export_reads_first`]).
+    counted: Cell<bool>,
     /// The view's rows as they stood at its turn: what it writes.
     rows: Option<Key>,
     /// DuckDB's request in flight, for its cancel.
@@ -144,6 +148,14 @@ enum File {
         save_as: String,
         mark: bool,
     },
+}
+
+/// The columns `view`'s export writes, each with its place in a page.
+fn placed(view: &crate::view::Controller) -> Vec<(usize, export::Column)> {
+    export::shown(view)
+        .into_iter()
+        .zip(export::columns(view))
+        .collect()
 }
 
 /// Which stop the file's tasks take as they all go.
@@ -223,15 +235,23 @@ struct Gate {
 pub(super) struct Key {
     view: ViewId,
     whole: String,
-    columns: Vec<(String, String)>,
+    columns: Vec<export::Column>,
     rows: u64,
     held: bool,
 }
 
-/// Where a CSV's estimate takes its sample from.
+/// An export measuring its size at its turn.
+struct Measuring {
+    format: Format,
+    /// Its ask counted a read of its view's first rows ([`Run::counted`]).
+    counted: bool,
+}
+
+/// Where a CSV's and a JSONL file's estimates take their samples from.
 enum Sampled {
-    /// Measured from the rows the table holds (a remote file).
-    Held(export::Sample),
+    /// Measured from the rows the table holds (a remote file): the CSV's,
+    /// and the JSONL file's where no value held was cut.
+    Held(export::Sample, Option<export::Sample>),
     /// Read by a query of the view's first rows.
     Read(crate::view_rows::RangeRows),
     /// None: a remote file whose table holds no rows yet, for Share's
@@ -251,7 +271,7 @@ type Sending = (Rc<Cell<Option<seiza_duckdb::RequestId>>>, Rc<Cell<bool>>);
 pub(super) const STOP_IT: &str = "An export is being written. Stop it?";
 
 impl Workbench {
-    /// `export csv` or `export parquet`, checked (`Plan::export`), command
+    /// `export csv`, `export parquet`, or `export jsonl`, checked (`Plan::export`), command
     /// `ask`'s: the storage read if it isn't yet (which says the route),
     /// then the export pressed.
     #[expect(clippy::too_many_arguments, reason = "an export's every part")]
@@ -279,6 +299,7 @@ impl Workbench {
             origin,
             at,
             task: None,
+            counted: Cell::new(false),
             rows: None,
             request: Rc::new(Cell::new(None)),
             canceled: Rc::new(Cell::new(false)),
@@ -719,10 +740,7 @@ impl Workbench {
             .exports
             .estimating
             .known(&key)
-            .and_then(|estimates| match run.format {
-                Format::Csv => estimates.csv,
-                Format::Parquet => estimates.parquet,
-            });
+            .and_then(|estimates| estimates.of(run.format));
         run.rows = Some(key);
         Ok(Admission {
             estimate,
@@ -737,9 +755,13 @@ impl Workbench {
             return;
         };
         let (format, request) = (run.format, run.request.clone());
+        let measuring = Measuring {
+            format,
+            counted: run.counted.get(),
+        };
         let sending = (request.clone(), run.canceled.clone());
         let reads = match run.rows.clone() {
-            Some(key) => self.estimate_reads(&key, Some(sending), Some(format), cx),
+            Some(key) => self.estimate_reads(&key, Some(sending), Some(measuring), cx),
             None => None,
         };
         let Some(reads) = reads else {
@@ -751,11 +773,7 @@ impl Workbench {
             reads,
             move |this, estimates, cx| {
                 request.set(None);
-                let estimate = match format {
-                    Format::Csv => estimates.csv,
-                    Format::Parquet => estimates.parquet,
-                };
-                Event::Measured(match estimate {
+                Event::Measured(match estimates.of(format) {
                     Some(estimate) => Ok(estimate),
                     None if this.engine_went_down(cx) => Err(Failure::Down),
                     None => Err(Failure::Error(UNREAD.into())),
@@ -1039,7 +1057,7 @@ impl Workbench {
         &self,
         view: ViewId,
         cx: &App,
-    ) -> Result<(String, Vec<(String, String)>), String> {
+    ) -> Result<(String, Vec<export::Column>), String> {
         let (table, controller) = self
             .view_parts(view)
             .ok_or_else(|| "its view was closed".to_owned())?;
@@ -1089,6 +1107,19 @@ impl Workbench {
         })
     }
 
+    /// Whether the rows view `view`'s table holds have a nested value cut,
+    /// so a JSONL file's size can't be told from them (`export::jsonl::cut`).
+    fn held_cut(&self, view: ViewId, cx: &App) -> bool {
+        self.view_parts(view).is_some_and(|(table, controller)| {
+            let pages = table.read(cx).delegate().held(export::SAMPLE_ROWS as usize);
+            let rows: Vec<_> = pages
+                .iter()
+                .map(|(page, places)| (&**page, places.clone()))
+                .collect();
+            export::jsonl::cut(&rows, &placed(controller))
+        })
+    }
+
     /// Whether export `export`, at its turn now, would measure its size
     /// by reading its view's first rows: no figure known for its rows, a
     /// remote file's whose table holds none to sample, and a figure the
@@ -1108,13 +1139,16 @@ impl Workbench {
         let footer = self
             .view_parts(view)
             .is_some_and(|(_, controller)| controller.of().is_none());
-        machine::reads_first(
+        let holding = key.held && !(run.format == Format::Jsonl && self.held_cut(view, cx));
+        let counted = machine::reads_first(
             run.format,
             self.reads_remote(view, cx),
-            key.held,
+            holding,
             footer,
             self.exports.estimating.known(&key),
-        )
+        );
+        run.counted.set(counted);
+        counted
     }
 
     /// Whether `file` is still the file open.
@@ -1347,7 +1381,7 @@ impl Workbench {
         &mut self,
         key: &Key,
         sending: Option<Sending>,
-        measuring: Option<Format>,
+        measuring: Option<Measuring>,
         cx: &mut Context<Self>,
     ) -> Option<Reads> {
         use crate::view_rows::RangeRows;
@@ -1368,14 +1402,25 @@ impl Workbench {
             (rows.query(), controller.of()),
             (crate::table::Source::Parquet(_), None)
         );
-        let reads = measuring.is_some_and(|format| machine::samples(format, own));
-        let first = match Sample::of(remote, !pages.is_empty(), reads) {
+        // The rows held may have changed since that count (a scroll while
+        // it was admitted): one that didn't count the read never makes it,
+        // and says its size couldn't be measured.
+        let reads = measuring.as_ref().is_some_and(|measuring| {
+            machine::samples(measuring.format, own)
+                && (measuring.counted || !self.reads_file_rows(key.view, cx))
+        });
+        let measuring = measuring.map(|measuring| measuring.format);
+        let of_pages: Vec<_> = pages
+            .iter()
+            .map(|(page, places)| (&**page, places.clone()))
+            .collect();
+        let lines = export::jsonl::held(&of_pages, &placed(controller));
+        // Rows held that can't size a JSONL file are none to measure it by.
+        let holding = !pages.is_empty() && !(measuring == Some(Format::Jsonl) && lines.is_none());
+        let first = match Sample::of(remote, holding, reads) {
             Sample::Held => {
                 let shown = export::shown(controller);
-                Sampled::Held(export::Sample::of_rows(
-                    pages.iter().map(|(page, places)| (&**page, places.clone())),
-                    &shown,
-                ))
+                Sampled::Held(export::Sample::of_rows(of_pages, &shown), lines)
             }
             Sample::None => Sampled::None,
             Sample::Read => Sampled::Read(rows.range_rows(0..export::SAMPLE_ROWS).ok()?),
@@ -1416,9 +1461,11 @@ impl Workbench {
                 }
             };
             let header = export::header_bytes(&asked.columns);
-            let sample = match first {
-                Sampled::Held(sample) => Some(sample),
-                Sampled::None => None,
+            // Each read alone: one that fails leaves the other's figure. An
+            // export measuring reads the one it's judged by.
+            let (csv, lines, cut) = match first {
+                Sampled::Held(sample, lines) => (Some(sample), lines, lines.is_none()),
+                Sampled::None => (None, None, false),
                 Sampled::Read(first) => {
                     let relation = match first {
                         RangeRows::Ready(sql) => Some(sql),
@@ -1427,16 +1474,28 @@ impl Workbench {
                             .ok()
                             .map(|bounds| filtered.rows_sql(&bounds)),
                     };
-                    match relation {
-                        Some(relation) => ask(export::csv_sample_sql(&relation, &asked.columns))
-                            .await
-                            .ok()
-                            .and_then(|read| export::Sample::read(&read).ok()),
-                        None => None,
+                    let csv = relation
+                        .as_ref()
+                        .filter(|_| measuring != Some(Format::Jsonl))
+                        .map(|first| export::csv_sample_sql(first, &asked.columns));
+                    let lines = relation
+                        .as_ref()
+                        .filter(|_| measuring.is_none_or(|format| format == Format::Jsonl))
+                        .map(|first| export::jsonl::sample_sql(first, &asked.columns));
+                    let mut samples = [None, None];
+                    for (sample, sql) in samples.iter_mut().zip([csv, lines]) {
+                        if let Some(sql) = sql {
+                            *sample = ask(sql)
+                                .await
+                                .ok()
+                                .and_then(|read| export::Sample::read(&read).ok());
+                        }
                     }
+                    let [csv, lines] = samples;
+                    (csv, lines, false)
                 }
             };
-            let csv = sample.map(|sample| sample.csv_bytes(header, asked.rows));
+            let csv = csv.map(|sample| sample.csv_bytes(header, asked.rows));
             let parquet = match (footer, csv) {
                 (Some(((sql, _granted), source_rows, names)), _) => ask(sql)
                     .await
@@ -1444,7 +1503,7 @@ impl Workbench {
                     .and_then(|read| export::Footer::read(&read).ok())
                     .map(|footer| {
                         let kept: Vec<&str> =
-                            asked.columns.iter().map(|(sql, _)| sql.as_str()).collect();
+                            asked.columns.iter().map(|c| c.sql.as_str()).collect();
                         let names: Vec<&str> = names.iter().map(String::as_str).collect();
                         Estimate::Bytes(footer.parquet_bytes(
                             &kept,
@@ -1459,6 +1518,8 @@ impl Workbench {
             Estimates {
                 csv: csv.map(Estimate::Bytes),
                 parquet,
+                jsonl: lines.map(|sample| Estimate::Bytes(sample.lines_bytes(asked.rows))),
+                cut,
             }
         }))
     }
@@ -1483,8 +1544,7 @@ impl Workbench {
             rows: self
                 .view_parts(view)
                 .map(|(table, _)| table.read(cx).rows()),
-            csv: estimates.csv,
-            parquet: estimates.parquet,
+            estimates,
             storage: self.exports.storage,
             refused: self.export_refused(cx),
         }
@@ -1513,44 +1573,28 @@ impl Workbench {
                     shown: export::columns(view).len(),
                     total: view.columns().len(),
                     sorted: view.sort().is_some(),
+                    cut: facts.estimates.cut,
                 })
                 .unwrap_or_default();
-            let estimate_of = |format: Format| match format {
-                Format::Csv => facts.csv,
-                Format::Parquet => facts.parquet,
-            };
-            let room_of = |format: Format| {
-                facts
-                    .storage
-                    .zip(estimate_of(format))
-                    .map(|(storage, estimate)| export::room(estimate, storage))
-            };
             let item = |format: Format| {
                 let name = match shown {
                     Some(view) => self.export_name(view, format, cx),
                     None => String::new(),
                 };
-                // The other format, a way around a refusal where it fits.
-                let other = match format {
-                    Format::Csv => Format::Parquet,
-                    Format::Parquet => Format::Csv,
-                };
-                let switch = (room_of(other) == Some(export::Room::Fits))
-                    .then(|| estimate_of(other).map(|estimate| (other, estimate)))
-                    .flatten();
-                export::item(
-                    name,
-                    format,
-                    facts.rows,
-                    estimate_of(format),
-                    room_of(format),
-                    shape,
-                    switch,
-                )
+                let estimate = facts.estimates.of(format);
+                let room = facts
+                    .storage
+                    .zip(estimate)
+                    .map(|(storage, estimate)| export::room(estimate, storage));
+                let switch = facts
+                    .storage
+                    .and_then(|storage| export::smallest_other(format, facts.estimates, storage));
+                export::item(name, format, facts.rows, estimate, room, shape, switch)
             };
             ExportView {
                 csv: Some(item(Format::Csv)),
                 parquet: Some(item(Format::Parquet)),
+                jsonl: Some(item(Format::Jsonl)),
                 refused: facts.refused,
                 writing: self.exports.machines.writing_views(),
                 asking: self.exports.held.as_ref().map(|_| STOP_IT.to_owned()),

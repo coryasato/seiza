@@ -333,7 +333,7 @@ fn part_at(
             }
             let span = at.map_or(caret..caret, |at| rest[at].start..rest[at].end);
             let typed = text[span.start..caret].to_lowercase();
-            let items = [crate::export::Format::Csv, crate::export::Format::Parquet]
+            let items = crate::export::Format::ALL
                 .into_iter()
                 .filter(|format| format.as_str().starts_with(&typed))
                 .map(|format| {
@@ -2526,7 +2526,7 @@ mod tests {
         catalog.export.rows = Some(12);
         let formats = complete("export ", 7, Some(&catalog));
         assert_eq!(formats.part, Part::Value);
-        assert_eq!(labels(&formats), ["csv", "parquet"]);
+        assert_eq!(labels(&formats), ["csv", "parquet", "jsonl"]);
         assert_eq!(
             formats.items[0].detail,
             "Saves quakes-all-rows.csv · 12 rows"

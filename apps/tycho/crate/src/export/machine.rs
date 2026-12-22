@@ -1220,11 +1220,27 @@ impl Exports {
     }
 }
 
-/// The shown view's estimates.
+/// The shown view's estimates, or those an export measured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Estimates {
     pub csv: Option<Estimate>,
     pub parquet: Option<Estimate>,
+    pub jsonl: Option<Estimate>,
+    /// No JSONL figure could be told from the rows held, a nested value cut
+    /// among them (`super::jsonl::held`): an export of it reads its view's
+    /// first rows at its turn, as one with no rows held does.
+    pub cut: bool,
+}
+
+impl Estimates {
+    /// `format`'s, where it's known.
+    pub fn of(self, format: Format) -> Option<Estimate> {
+        match format {
+            Format::Csv => self.csv,
+            Format::Parquet => self.parquet,
+            Format::Jsonl => self.jsonl,
+        }
+    }
 }
 
 /// The shown view's estimates as they're read, by key (`K`: the view, its
@@ -1288,7 +1304,7 @@ mod model;
 #[cfg(test)]
 mod tests;
 
-/// Where a view's CSV figure takes its sample from
+/// Where a view's CSV or JSONL figure takes its sample from
 /// (`docs/DECISIONS.md`, "Scope", 2026-12-11 and 2026-12-13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sample {
@@ -1317,7 +1333,8 @@ impl Sample {
 /// Whether an export at its turn measures its size by reading its view's
 /// first rows from a remote file, a read its ask counts: no figure
 /// `known` for its rows in its `format`, its table `holding` none to
-/// sample, and the `footer` unable to give a Parquet file's figure (a view
+/// sample (for JSONL, with a nested value cut among them:
+/// `super::jsonl::cut`), and the `footer` unable to give a Parquet file's figure (a view
 /// of rows not the file's own).
 pub fn reads_first(
     format: Format,
@@ -1329,15 +1346,13 @@ pub fn reads_first(
     if !remote || !samples(format, footer) || Sample::of(remote, holding, true) != Sample::Read {
         return false;
     }
-    match format {
-        Format::Csv => known.and_then(|estimates| estimates.csv).is_none(),
-        Format::Parquet => known.and_then(|estimates| estimates.parquet).is_none(),
-    }
+    known.and_then(|estimates| estimates.of(format)).is_none()
 }
 
 /// Whether measuring an export in `format` takes a sample of its rows:
-/// a CSV's always, a Parquet file's only where the `footer` can't give its
-/// figure (rows not the file's own), which it's then judged by.
+/// a CSV's and a JSONL file's always, a Parquet file's only where the
+/// `footer` can't give its figure (rows not the file's own), which it's then
+/// judged by.
 pub fn samples(format: Format, footer: bool) -> bool {
-    format == Format::Csv || !footer
+    format != Format::Parquet || !footer
 }

@@ -29,7 +29,7 @@ How a JSON Lines file is told, read, and read again; its late and widened column
 
 ## On the page
 
-- **The facts** are the file menu's "How it was read" (`HowRead`, `view.tsx`; at a phone in the views list's head), with no "Read it differently…": the button is drawn only where the frame sends an editor. A late column's profile says its first row (`columns.tsx`, `[data-first]`). The dialog's `accept` (`core.ts`) and the first screen's row name the third format: "JSONL" where formats are listed, "JSON Lines" in a sentence.
+- **The facts** are the file menu's "How it was read" (`HowRead`, `view.tsx`; at a phone in the views list's head), with no "Read it differently…": the button is drawn only where the frame sends an editor. A late column's profile says its first row (`columns.tsx`, `[data-first]`). The dialog's `accept` (`core.ts`) and the first screen's row name the third format. **Its name is "JSONL" wherever a visitor or an agent reads it,** in a list or a sentence (`docs/DECISIONS.md`, "Scope", 2026-12-22); "JSON Lines" is left to comments and these notes.
 
 ## Its checks
 

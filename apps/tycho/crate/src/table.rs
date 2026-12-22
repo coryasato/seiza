@@ -285,9 +285,19 @@ pub fn parquet_sort_refusal(bytes: u64) -> Option<String> {
     })
 }
 
-/// Why a CSV still loading is neither filtered nor sorted (`docs/DECISIONS.md`,
+/// Why `step` waits while a file loads, one pattern that names it
+/// (`docs/DECISIONS.md`, "Scope", 2026-12-22, "While a file loads…"): "Still
+/// loading. You can export when it's done."
+pub fn still_loading(step: &str) -> String {
+    format!("Still loading. You can {step} when it's done.")
+}
+
+/// A filter's and a sort's step in it (why they wait: `docs/DECISIONS.md`,
 /// "Table and paging", 2026-11-26).
-pub const LOADING: &str = "The file is still loading: sort and filter it once its rows are all in";
+pub const SORT_AND_FILTER: &str = "sort and filter";
+
+/// "New view"'s and "Duplicate"'s step in it.
+pub const ADD_A_VIEW: &str = "add a view";
 
 /// The in-memory database the view's indexes and copies are written to,
 /// attached by the lockdown.
@@ -381,7 +391,7 @@ impl RowSource for Source {
 
     fn busy(&self) -> Option<String> {
         match self {
-            Self::Chunks(chunks) if chunks.loading() => Some(LOADING.into()),
+            Self::Chunks(chunks) if chunks.loading() => Some(still_loading(SORT_AND_FILTER)),
             Self::Stored(stored) if stored.table.is_empty() => Some(MAKING.into()),
             _ => None,
         }

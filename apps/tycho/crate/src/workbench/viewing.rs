@@ -387,12 +387,12 @@ impl Workbench {
         let (_, own) = self.file_parts(cx).ok_or(NO_FILE)?;
         let read = match csv {
             Some(load) if load.state == super::IngestState::Loading => {
-                return Err(crate::export::SQL_LOADING.into());
+                return Err(crate::table::still_loading("copy the SQL"));
             }
             Some(load) if matches!(load.state, super::IngestState::Stopped(_)) => {
                 let file = match load.reading {
                     super::LoadReading::Csv { .. } => "CSV",
-                    super::LoadReading::Lines { .. } => "JSON Lines file",
+                    super::LoadReading::Lines { .. } => "JSONL file",
                 };
                 return Err(format!(
                     "Tycho read only part of this {file}, so SQL over the whole file wouldn't give the view's rows."
@@ -618,7 +618,7 @@ impl Workbench {
         } = &self.load
             && load.state == super::IngestState::Loading
         {
-            return Err(format!("{}.", crate::table::LOADING));
+            return Err(crate::table::still_loading(crate::table::ADD_A_VIEW));
         }
         let open = self.opens_of_file();
         let Load::Open { views, .. } = &mut self.load else {
@@ -705,7 +705,7 @@ impl Workbench {
         } = &self.load
             && load.state == super::IngestState::Loading
         {
-            self.click_notice(format!("{}.", crate::table::LOADING));
+            self.click_notice(crate::table::still_loading(crate::table::ADD_A_VIEW));
             cx.notify();
             return;
         }
