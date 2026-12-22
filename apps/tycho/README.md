@@ -160,7 +160,7 @@ Everything runs in one browser tab, and the engine (DuckDB-Wasm, a 32-bit wasm b
 - **A CSV exported from a CSV is DuckDB's reading of it,** the types Tycho read (with your corrections), not the file's text as it was.
 - **A CSV starts with UTF-8's byte-order mark,** so a spreadsheet on Windows reads it as UTF-8; comma-separated, a header row, quotes where needed, NULL an empty field and an empty string `""`. A zoned time is written in UTC.
 - **A cell that starts with `=`, `+`, `-`, or `@` is written as it is.** A spreadsheet may read it as a formula; Tycho doesn't change your values.
-- **An infinite date is written `infinity`,** which DuckDB reads back as a far date and a spreadsheet as text.
+- **An infinite date is written `infinity`,** which DuckDB reads back as an infinite date and a spreadsheet as text.
 - **The copied SQL is DuckDB's dialect,** over the file by the name you opened it under: run it beside the file. A pivot is written as the aggregates Tycho runs; one whose values aren't read yet, a file still loading, and a CSV whose read stopped part way, can't be written.
 - **One export runs at a time;** a second waits for the first, and an export waits behind a build its view is waiting on (a sort's copy).
 

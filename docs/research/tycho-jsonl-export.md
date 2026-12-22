@@ -63,7 +63,7 @@ A bare `inf`, DuckDB's own text, is refused by Python too. The Row tab's "Copy t
 **Decided 2026-12-22: in quotes, spelled `"NaN"`, `"Infinity"`, and `"-Infinity"`,** with Tycho's reader keeping such a column a number. What that rests on, tried natively:
 
 - **DuckDB reads the three words whole where the column's type is named** (`columns = {'v': 'DOUBLE'}`), and casts each from a `JSON` value too. Sniffed, the column is `JSON`.
-- **Tycho's reader** (`crate/src/jsonl.rs`) would call that column `Read::Mixed`, and a number column's guard would widen it to text at the first such value past the first chunk. So both ends need the words: the first chunk's typing (`typing_sql` counts them, `typed` and `Column::of` take the count) and a number column's guard; and the file's facts, `jsonl/check.rs`, and `data/jsonl-expected.ts` with them. **A first chunk holding the words alone** is sniffed as `VARCHAR`, and a column read as `VARCHAR` takes later numbers as text with no misfit (`1.5` and `7`, tried): a view sorted largest first puts its infinities there. **A whole number beside a word** never comes from Tycho's own writer, whose floats always print a point or an exponent (`1.0`, `1e+20`).
+- **Tycho's reader** (`crate/src/jsonl.rs`) would call that column `Read::Mixed`, and a number column's guard would widen it to text at the first such value past the first chunk. So both ends need the words: the first chunk's typing (`typing_sql` counts them, `typed` and `Column::of` take the count) and a number column's guard; and the file's facts, `jsonl/check.rs`, and `data/jsonl-expected.ts` with them. **A first chunk holding the words alone** is sniffed as `VARCHAR` with a NaN among them and as `DATE` with infinities alone ("Tried at the decisions", below), and a column read as `VARCHAR` takes later numbers as text with no misfit (`1.5` and `7`, tried): a view sorted largest first puts its infinities there. **A whole number beside a word** never comes from Tycho's own writer, whose floats always print a point or an exponent (`1.0`, `1e+20`).
 - **Saying how many were written takes a second read,** since a `COPY` answers only its rows. Counted over every float column: 2 to 7 ms for GCAT (51, all `apogee_km`), 0.2 to 0.3 s for 4.5 million asteroids, 1.9 to 2.9 s for the 1 GB file. What it fetches again on a remote file wasn't tried.
 
 **A time:** DuckDB's `2024-03-05 12:34:56.789` reads back as a `TIMESTAMP`. ISO 8601's `2024-03-05T12:34:56.789` is text to DuckDB's own sniffer and a time to Tycho, which reads a column of ISO times as times. A zoned time is `2024-03-05 12:34:56+00` in DuckDB's text, `2024-03-05T12:34:56Z` in ISO's.
@@ -73,6 +73,24 @@ A bare `inf`, DuckDB's own text, is refused by Python too. The Row tab's "Copy t
 The writer's own lines over the view's first 2,048 rows, their bytes counted (`sum(strlen(line) + 1)`), then by the rows: natively, 1.000 of the size written for GCAT, 1.034 for a million asteroids, 1.000 for `embeddings`, 0.999 for `nested-wide`, in 15 to 135 ms. No second count of quotes and escapes is needed, as the CSV's sample has.
 
 **On a remote file no query is sent** and the rows the table holds are measured instead (`Sample::of_rows`). That is the cells' text, not the writer's line: it has no key names, a struct's is DuckDB's (`{'role': user}`) and not its JSON, and a nested value is cut a character past 10,000. So it is off on every row, not only on a long one.
+
+## Tried at the decisions
+
+2026-12-22, natively (1.4.5, UTC), one column a file, with the options `crate/src/jsonl.rs` reads a first chunk by:
+
+| The column holds | Sniffed | Cast to a time (`time_sql`) |
+|---|---|---|
+| `"Infinity"`, `"-Infinity"`, alone or with NULLs | `DATE` | every one |
+| those with `"NaN"`, or `"NaN"` alone | `VARCHAR` | not `"NaN"` |
+| `"Infinity"` and `1.5` | `JSON` | |
+| a time and `"infinity"` | `VARCHAR` | every one, so it is a time |
+| a date and `"infinity"` | `DATE` | every one, but the reader's guard on a date wants digits, so it is widened to text (the guard with `-?infinity` added, in any case, keeps it a date, and still refuses `inf`) |
+
+DuckDB reads the word in any case as an infinite date or time, so only its exact spelling tells a number's `"Infinity"` from a date's `"infinity"`.
+
+A CSV's column of dates with `infinity`, or `Infinity`, is sniffed as `DATE`, and each reads as infinite. An infinite date truncated to a year or a month stays infinite, and its epoch and its year are NULL.
+
+**The figures on the boards** are this writer's over GCAT's 29,118 payloads, 33 columns shown: 21.8 MB, 45 infinite apogees. The whole file's 36 columns are 58.1 MB, with 51.
 
 ## Not run
 

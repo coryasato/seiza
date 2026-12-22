@@ -2243,3 +2243,13 @@ Results: no results note (Tycho records no measurements); the evidence is D1 and
 - **The checks a change to the kinds meets run about two and a half hours, one after another:** `export` 29 minutes, `remote` about 47, `kept` 14. They are started at a sitting's beginning, or split by `--browsers`, never last thing at night.
 
 Results: no results note (Tycho records no measurements); the evidence is E1 to E3's lines in `docs/milestones.md`.
+
+## M40, part A: the writer tried, and what it writes decided (2026-12-22)
+
+- **DuckDB's `FORMAT json` isn't a JSON writer for every file:** an infinity goes out bare, so the sample's own export would have been refused by `JSON.parse` at 9 of its first 3,682 lines, and every float is respelled.
+- **A chain of `||` overflowed WebKit's stack at 36 columns; one flat `concat` wrote 3,000.** The same text, a different depth of parse.
+- **The page's one-line notice was fit for a file's name and no more.** The export's change to the data would have been said at the end of a line cut at that end, with the log shut the only place it was said. Drawing it with a long name showed it; the words alone hadn't.
+- **A column of nothing but `"Infinity"` is a date to DuckDB's sniffer.** The first trial had a NaN beside it, which made it text, and the note said text for both. The cross-check's question about which rule goes first is what had it run alone.
+- **A name asked of one feature was answered for the whole app.** "What is the menu item called" came back as "JSONL everywhere", some 25 strings built two milestones earlier. A question about a word should list where Tycho says it already.
+
+Results: no results note (Tycho records no measurements); the evidence is A1 to A3's lines in `PLAN.md`, and [the notes](../../../docs/research/tycho-jsonl-export.md).
