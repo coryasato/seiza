@@ -393,13 +393,15 @@ function TopBar({ state }: { state: FrameState }) {
 }
 
 /** At a phone, where there's no status bar: the engine's state while it
- *  isn't ready, or the workbench's line, under the toolbar (Phone 5). */
+ *  isn't ready, or the workbench's line, under the toolbar (Phone 5). With
+ *  no file it takes the empty room over the first screen's heading, so the
+ *  screen doesn't move as it goes (`frame.css`, `.phone-line`). */
 function PhoneLine({ state }: { state: FrameState }) {
   // With no file the workbench's line is the first screen's own.
   const line: Line | null = state.engine.state === 'ready' ? (state.file ? state.message : null) : { text: state.engine.text, error: engineDown(state) };
   if (!line) return null;
   return (
-    <div role="status" className="flex min-h-[26px] items-center gap-1.5 border-b border-border bg-surface px-3 py-1 text-[11.5px] text-foreground-muted [grid-area:line] sm:hidden">
+    <div role="status" className="phone-line flex min-h-[26px] items-center gap-1.5 border-b border-border bg-surface px-3 py-1 text-[11.5px] text-foreground-muted [grid-area:line] sm:hidden">
       <span className="unloaded-hide flex items-center gap-1.5">
         {state.engine.state !== 'ready' && <Dot state={state.engine.state} />}
         <span className={line.error ? 'text-error' : ''}>{line.text}</span>
@@ -437,11 +439,14 @@ function FirstScreen({ state }: { state: FrameState }) {
     <main id="first" className="pointer-events-none relative z-[1] overflow-hidden [grid-area:main]">
       <div aria-hidden="true" className="ghost absolute inset-0" />
       {/* The group (the heading, any line, the box, the instructions'
-          link) in the middle row, so what arrives after the first paint
-          hangs under it in the last row and moves nothing above it: the
-          kept files (Start 5), scrolling where they're longer than the
+          link) in the middle row, its top fixed where the plain group is
+          centered (half its 348.5px above the middle), so an ask taller
+          than the rows grows downward and what arrives after the first
+          paint moves nothing above it; the first row gives way only where
+          the window is too short for the group. The kept files (Start 5)
+          hang in the last row, scrolling where they're longer than the
           room. At a phone the group sits at the top. */}
-      <div className="absolute inset-0 grid grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)] justify-items-center p-6 max-sm:grid-rows-[0_auto_minmax(0,1fr)] max-sm:px-3 max-sm:pt-7">
+      <div className="absolute inset-0 grid grid-rows-[minmax(0,calc(50%-174.25px))_auto_minmax(0,1fr)] justify-items-center p-6 max-sm:grid-rows-[0_auto_minmax(0,1fr)] max-sm:px-3 max-sm:pt-7">
       <div aria-hidden="true" />
       <div className="flex w-full flex-col items-center gap-[18px] max-sm:gap-4 [&>*]:pointer-events-auto">
         <h1 className="m-0 text-center text-[22px] leading-7 font-semibold tracking-[-0.015em] text-foreground max-sm:text-xl max-sm:leading-[26px]">

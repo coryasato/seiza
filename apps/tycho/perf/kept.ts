@@ -76,7 +76,8 @@
 //   an address changed under an open file (offered, taken); a link's view
 //   that an open view already shows (switched to), and one at the ceiling;
 //   a link while DuckDB restarts; Forget while views are brought back; no
-//   shift as the link's block arrives.
+//   shift as the link's block arrives, nor at a phone as the engine's line
+//   goes.
 // - `remote`: a file from the script's own range host (`127.0.0.1`, another
 //   site), the switch on: its link holds its address, then its view; its
 //   kept entry no address. Followed onto the strict page, the built ask
@@ -114,6 +115,7 @@ import { deflateSync, inflateSync } from 'node:zlib';
 import { chromium, firefox, webkit, type Browser, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { firstPaintRequest } from './first-paint.ts';
+import { headingSeen, watchHeading } from './first-screen.ts';
 import { panel } from './panels.ts';
 import { turnSwitchOn } from './switch-on.ts';
 
@@ -1347,6 +1349,16 @@ async function cases(run: Run): Promise<void> {
   await until("the link's block", () => block(shifting), (t) => t.length > 0, TIMEOUT);
   const later = await heading(shifting);
   check("no shift as the link's block arrives", before !== null && before === later, `${before} → ${later}`);
+
+  // Nor at a phone as the engine's line goes (`frame.css`, `.phone-line`).
+  const small = await (await run.context({ phone: true })).newPage();
+  run.watch(small);
+  await watchHeading(small);
+  await small.goto(PAGE);
+  await until("the phone's line drawn", () => headingSeen(small), (seen) => seen.line, TIMEOUT);
+  await small.waitForSelector('.phone-line', { state: 'detached', timeout: TIMEOUT });
+  const { tops } = await headingSeen(small);
+  check("no shift at a phone as the engine's line goes", tops.length === 1, tops);
 }
 
 // ------------------------------------------------------------- rest

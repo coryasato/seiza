@@ -63,7 +63,8 @@
 //   file.
 // - `links`: an address after the `#` followed onto the strict page (the
 //   ask, nothing asked of the host; Enter and a click on Allow as it
-//   draws answer nothing, focus on its group, its foot saying Tab first)
+//   draws answer nothing, focus on its group, its foot saying Tab first,
+//   the heading still as it arrives, the foot inside a short window)
 //   and onto the remote one (one press,
 //   nothing asked before it, then open).
 // - `notnow`: the strict page, x3 dropped and an export of it written (its
@@ -177,6 +178,7 @@ import { tmpdir } from 'node:os';
 import { gzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { chromium, firefox, webkit, type BrowserContext, type BrowserType, type Page } from '@playwright/test';
+import { headingSeen, watchHeading } from './first-screen.ts';
 import { panel } from './panels.ts';
 
 const page0 = new URL(process.argv.find((arg) => /^https?:/.test(arg)) ?? 'http://localhost:4173/');
@@ -1013,6 +1015,7 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
     strict: true,
     async run({ context, page, say }) {
       fileOr('x3.parquet');
+      await watchHeading(page);
       await page.goto(`${page0.href}#${address('x3.parquet')}`);
       await firstFrame(page);
       await page.waitForSelector('[data-ask=link]', { timeout: TIMEOUT });
@@ -1034,6 +1037,15 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const foot = ((await text(page, '[data-ask=link] [data-ask-foot]')) ?? '').replace(/\s+/g, ' ');
       say("…its foot: tab, then ↵ allow, then esc not now", /tab ?then ?↵ ?allow.*esc ?not now/.test(foot), foot);
       say('…nothing asked of the host', asked.length === 0);
+      // The ask is taller than the rows it takes the place of, and grows
+      // downward; in a window too short for that, the group moves up to fit.
+      const { tops } = await headingSeen(page);
+      say('…the heading never moved as it arrived', tops.length === 1, tops);
+      const wide = page.viewportSize()!;
+      await page.setViewportSize({ width: 1280, height: 560 });
+      const short = await page.evaluate(() => ({ foot: document.querySelector('[data-ask-foot]')!.getBoundingClientRect().bottom, room: document.querySelector('#first')!.getBoundingClientRect().bottom }));
+      say('…its foot inside a short window', short.foot > 0 && short.foot <= short.room, short);
+      await page.setViewportSize(wide);
       await turnOn(page);
       await locked(page);
       const tab = await context.newPage();

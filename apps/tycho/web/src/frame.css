@@ -192,6 +192,16 @@
   }
 }
 
+/* The phone's line with no file open: drawn over the 28px above the first
+   screen's heading, taking no room of its own, so nothing moves as the
+   engine gets ready and it goes. Only what a line needs past its 26px (a
+   Retry, words that wrap) pushes the screen down. */
+html:not([data-file]) .phone-line {
+  position: relative;
+  z-index: 2;
+  margin-bottom: -26px;
+}
+
 /* The page didn't finish loading (`data-unloaded`, set by `main.ts` when
    React's chunk fails): the prerendered status bar's words for it, in
    place of the engine's, which nothing can update without React. */

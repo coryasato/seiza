@@ -2403,3 +2403,11 @@ Results: no results note (Tycho records no measurements).
 - **DuckDB runs out of memory in more than one class of error.** Of 166 native failures, 9 were a checkpoint's (`FATAL Error: Failed to create checkpoint because of error: could not allocate block`), after which every statement says only that the database "has been invalidated", the reason on a second line. The first fix knew "Out of Memory Error" alone; the code review found it.
 
 Results: no results note (Tycho records no measurements).
+
+## Bugs: the first screen's shift (2026-12-23)
+
+- **A phone's first screen moved on every visit, and nobody had listed it.** Found by measuring the bug that was listed, at a phone for completeness: the engine's line went as DuckDB got ready and the page rose 26 px, a second or two in, under a finger.
+- **Two readings miss a move between them.** The checks read the heading's top once before and once after what they waited for; they read it in every frame now (`perf/first-screen.ts`).
+- **The size of the shift was the address's.** 25 px for an address on one line, 34 for one that wraps, so no room held for "the ask's height" would have been right for every link.
+
+Results: no results note (Tycho records no measurements).
