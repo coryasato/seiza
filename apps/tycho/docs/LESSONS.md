@@ -2291,3 +2291,12 @@ Results: no results note (Tycho records no measurements); the evidence is D1 to 
 - **Saving a file, opening it, and saving it again to the same bytes is a strong check for little code.** It needs no list of what each type should become, and covers the writer, the reader, and the types between them at once.
 
 Results: no results note (Tycho records no measurements); the evidence is E1 to E3's lines in `docs/milestones.md`.
+
+## M41, part A: gzip tried, and what a compressed file does decided (2026-12-22)
+
+**Notes:** [`docs/research/tycho-gzip.md`](../../../docs/research/tycho-gzip.md)
+
+**Surprises:**
+- The browsers' own `DecompressionStream` fails on a file of several members, in all three, and joined shards and `bgzip`'s files are that. DuckDB's reader takes them, and reads a file with a wrong checksum as sound. Trying the odd files before the fast one chose the inflater; the speeds alone would have chosen the browser's.
+- The plan said the load needed "nothing to change but the host". A cross-check found six readers that compare the bytes read with the file's size, one of them how a load knows it is done. When a value that was two facts at once (the end of the bytes, the size shown) comes apart, list every reader of it before saying what changes.
+- Drawing a stopped load's notice showed that the build has none: a load that stops by itself says why only in the file's menu. A board of a new case is a reading of the old one too.
