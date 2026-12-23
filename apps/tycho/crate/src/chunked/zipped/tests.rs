@@ -519,6 +519,54 @@ fn a_stray_quote_in_a_tsv_without_quotes_refuses_nothing() {
     assert_eq!((loaded.rows(), loaded.why), (200_000, None));
 }
 
+/// DuckDB's sniffer refuses a file where a quote runs on past its 32 MB
+/// buffer, so what it's given is bounded, compressed or not; the chunk is cut
+/// whole after it.
+#[test]
+fn a_quote_that_runs_on_is_sniffed_by_its_first_lines_alone() {
+    let read = As::Csv(Corrections::default());
+    let row = [b"22\t", &[b'-'; 86][..], b"\n"].concat();
+    // A stray quote in a TSV that has none, never closed.
+    let tsv = [b"\"id\tname\n", &row.repeat(70_000)[..]].concat();
+    // A record that closes past it, in a file whose quotes are the usual:
+    // the whole of it is the first chunk's.
+    let row = [b"22,", &[b'-'; 86][..], b"\n"].concat();
+    let csv = [b"\"id,name\n", &row.repeat(50_000)[..], b"22\"\n", &row].concat();
+    for (file, chunk) in [(&tsv, None), (&csv, Some(csv.len()))] {
+        let plain = load_plain(file, &read);
+        for loaded in [&plain, &load_zipped(&member(file), &read)] {
+            assert_eq!(loaded.why, None);
+            let (_, sniffed) = &loaded.given[0];
+            assert!(sniffed.ends_with(b"\n") && file.starts_with(sniffed));
+            assert!(((4 << 20) - 90..=4 << 20).contains(&sniffed.len()));
+            assert_eq!(loaded.given[1].0, "tycho/file-1-0b.csv");
+            assert!(file.starts_with(&loaded.given[1].1));
+            if let Some(chunk) = chunk {
+                assert_eq!(loaded.given[1].1.len(), chunk);
+            }
+            assert_eq!(loaded.rows(), plain.rows());
+        }
+    }
+    assert_eq!(load_plain(&tsv, &read).rows(), 70_000);
+}
+
+/// A first line past what is sniffed is cut there between characters, never
+/// through one, which DuckDB would call a file that isn't UTF-8.
+#[test]
+fn a_long_first_line_is_sniffed_to_a_whole_character() {
+    let read = As::Csv(Corrections::default());
+    for character in ["\u{e9}", "\u{1f600}"] {
+        for pad in 0..character.len() {
+            let long = character.repeat((5 << 20) / character.len());
+            let file = format!("id,{}{long}\n1,2\n", "x".repeat(pad));
+            let loaded = load_plain(file.as_bytes(), &read);
+            assert_eq!((loaded.why.as_deref(), loaded.rows()), (None, 1));
+            let sniffed = std::str::from_utf8(&loaded.given[0].1).unwrap();
+            assert!((4 << 20) - sniffed.len() < character.len());
+        }
+    }
+}
+
 // ------------------------------------------------ damage
 
 const CUT_SHORT: &str = "the compressed file ends early. It may not have been downloaded whole.";

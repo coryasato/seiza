@@ -497,6 +497,22 @@ async fn last_line_end<H: Host>(host: &H, to: f64) -> Result<Option<f64>, Engine
     Ok(None)
 }
 
+/// `to`, or where the UTF-8 character it cuts through starts: DuckDB calls
+/// a file that ends inside one not UTF-8.
+async fn character_end<H: Host>(host: &H, to: f64) -> Result<f64, EngineError> {
+    let bytes = host.read((to - 4.0).max(0.0), to).await?;
+    // The first may be the middle of a character themselves.
+    let from = bytes
+        .iter()
+        .position(|byte| byte & 0xC0 != 0x80)
+        .unwrap_or(bytes.len());
+    let cut = match std::str::from_utf8(&bytes[from..]) {
+        Err(error) if error.error_len().is_none() => bytes.len() - from - error.valid_up_to(),
+        _ => 0,
+    };
+    Ok(to - cut as f64)
+}
+
 impl RecordScan {
     /// Reads `WINDOW` at a time, past `target` until a record ends; a quote
     /// that never closes reads on to the file's end or the host's most, so
@@ -564,6 +580,13 @@ impl Reader {
     }
 }
 
+/// The most of a file its dialect is sniffed from, where RFC 4180's quotes
+/// end no record sooner. A quote its real dialect doesn't have can run on
+/// for all that was read, and past 32 MB of it DuckDB's sniffer takes it as
+/// one line and refuses the file. Twice the longest line DuckDB reads (2 MB),
+/// so a record that passes this is refused whatever is sniffed.
+const SNIFFED_MOST: f64 = (4 << 20) as f64;
+
 /// Finds the first chunk, reads the dialect and columns from it as
 /// `corrections` ask (the sniffer asked again with them, the dates' order
 /// as each candidate format, then the type each column read as numbers
@@ -604,16 +627,21 @@ async fn first_chunk<H: Host>(
         .find(host, 0.0, Sizer::FIRST as f64)
         .await?;
     let end = found.end(0.0);
-    // Where no record ends by RFC 4180's quotes, one may by the file's own:
-    // the lines read are sniffed, never one torn where the reading ended,
-    // and only the cut with those quotes refuses the file.
+    // Where no record ends by RFC 4180's quotes, or none within
+    // [`SNIFFED_MOST`], one may by the file's own: the lines read are
+    // sniffed, never one torn where the reading ended, and only the cut with
+    // those quotes refuses the file.
     let (sniffed, torn) = match end {
-        ChunkEnd::At { at, .. } if at > 0.0 => (at, false),
-        _ => match last_line_end(host, found.read).await? {
-            Some(at) => (at, false),
-            None => (found.read, true),
-        },
+        ChunkEnd::At { at, .. } if at > 0.0 && at <= SNIFFED_MOST => (at, false),
+        _ => {
+            let most = found.read.min(SNIFFED_MOST);
+            match last_line_end(host, most).await? {
+                Some(at) => (at, false),
+                None => (character_end(host, most).await?, true),
+            }
+        }
     };
+    let short = matches!(end, ChunkEnd::At { at, .. } if at > sniffed);
     let mut name = chunk_file(open, 0);
     host.register(&name, 0.0, sniffed).await?;
     *registered = Some(name.clone());
@@ -643,8 +671,9 @@ async fn first_chunk<H: Host>(
     }
     let mut reading = Reading::new(corrections, dialect, columns);
     // Another quote, escape, delimiter, or line end may end the first
-    // record elsewhere: cut the chunk again with the dialect it has.
-    let end = if reading.dialect.records() == rfc4180 {
+    // record elsewhere: cut the chunk again with the dialect it has, or
+    // whole where only its start was sniffed.
+    let end = if reading.dialect.records() == rfc4180 && !short {
         end
     } else {
         let end = RecordScan(reading.dialect.records())

@@ -2336,3 +2336,12 @@ Results: no results note (Tycho records no measurements); the evidence is C1's l
 - **A check that looks, then reads, can lose what it saw.** `read.ts` found the command bar open and then waited 30 s for the text of one that had just closed. It failed once in five runs, on a busy machine; it now reads both in one step.
 
 Results: no results note (Tycho records no measurements); the evidence is C2's and C3's lines in `PLAN.md`.
+
+## M41, part D, first session: the checks through the page (2026-12-23)
+
+- **A fake that answers any size hides the real one's limit.** The native test of a stray quote passed at a bound of 2 MiB with a stand-in for DuckDB's sniffer. Through the page, at the real bound, DuckDB refused the file: its sniffer takes over 32 MB in one quote as one line. The same file unzipped had always failed.
+- **Memory read as a load ends is the browser's timing too.** The zipped file read 74 to 278 MiB over the unzipped one, by when the last chunks were collected; 17 seconds later the two were the same. And `ps`'s resident size is no measure on macOS, which compresses a page's memory: it read under half the footprint for one file and more than it for the other.
+- **A check that waits for nothing to be left needs to know what is left by design.** A plain file's chunk names stay with DuckDB, so every such wait after one ran out its 15 seconds, and a scenario that was only wrong looked hung.
+- **One way of opening a file didn't clear the notice, and nothing showed it until loads spoke at their ends.** Every open cleared it first but a correction that opens the file anew. Harmless while a stop was said only in the file's menu; false once the notice said it (the code review's find).
+
+Results: no results note (Tycho records no measurements); the evidence is D1's line in `PLAN.md`.

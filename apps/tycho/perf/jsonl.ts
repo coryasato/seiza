@@ -26,13 +26,18 @@
 //    (the first file's lines repeated between them), so its late and
 //    widened columns arrive as a later chunk brings them. Opened by the
 //    dialog, a drop, and the bar's "Choose a file" row in turn.
+//    `zipped`: the same cases compressed, held to the same values and
+//    facts, and the unzipped size: as one member, as two that part
+//    mid-line, and under a name that doesn't say so, in turn.
 // 2. `refusals`: each refusal of a file that isn't JSON Lines in its line
 //    on the first screen, with nothing registered or kept: one array (two
 //    ways), a pretty-printed object, a line that isn't JSON, lines that
 //    aren't objects, keys that differ only by case (named), an empty key,
 //    a file compressed with zstd, gzip with a Parquet file or gzip again
-//    inside, named for nothing, or cut short, UTF-16, and a file over the
-//    size limit.
+//    inside, named for nothing, cut short, or damaged before its first
+//    row, one array, UTF-16, nothing, or lines that aren't JSON inside
+//    gzip, a compressed line with no end, UTF-16, and a file over the size
+//    limit, compressed or not.
 // 3. `held`: a file dropped before DuckDB is locked: held, then opened.
 // 4. `late` (a log of 60,000 lines written here, its chunks slowed): while
 //    it loads, every verb that waits typed and each refused by its step's
@@ -78,22 +83,30 @@
 //     list's head with no "Read it differently…", and its late columns'
 //     notice.
 // 11. `gzip` (the log, compressed): opened by the dialog, a drop, and the
-//     bar, as one member, as two, and under a name that doesn't say so,
-//     its late columns and counts the log's; another file opened mid-load,
+//     bar, as one member, as two, under a name that doesn't say so, and
+//     with zeros after its end, and the log itself named `.gz`, its late
+//     columns and counts the log's, and what "Copy as SQL" adds for each;
+//     an export's name; another file opened mid-load,
 //     a line that isn't JSON partway, DuckDB's memory answered as full
 //     partway, and DuckDB stopped mid-load (the file closes), each leaving no unzipped chunk with DuckDB; DuckDB
 //     stopped after the load, and after one that stopped where the file
-//     is cut: read again, with its rows and its words; its views kept, and
-//     a link followed.
+//     is cut: read again, with its rows and its words; its views kept, a
+//     link followed, and none of them there for the log unzipped.
 // 12. `ends` (the log, compressed and not): how a load that ends by itself
 //     is said, in the notice, the log, the status bar, and the facts: a
-//     line that isn't JSON, a file cut short, bytes after its end, a wrong
-//     checksum partway and at the end (a file of one chunk too), each once,
+//     line that isn't JSON, a file cut short, a part that can't be
+//     unzipped, bytes after its end, a wrong checksum partway and at the end (a file of one chunk too), each once,
 //     the late columns' notice after it; the unzipped size, never said
 //     while it loads; a file's kept view that it doesn't fit now, said with
 //     its end and its late columns, "Forget it" taking its own words
 //     alone; a link offered while the file loads, there beside the end and
 //     taken.
+// 13. `bounds` (compressed files written here): a line with no end and a
+//     line past DuckDB's 32 MiB, each stopped in its words with the rows
+//     before it kept, the page drawing frames all the while.
+// 14. `past` (written here): a file that unzips past 6 GB, stopped there in
+//     its words, its rows kept, the bar answering and frames drawn while it
+//     loads. The slowest here, most of a minute.
 //
 // Against the dev server by default (`just tycho dev`); pass the
 // preview's URL for the release build. `nested` needs the nested test
@@ -101,7 +114,7 @@
 // memory budget is read by hand (`.claude/rules/tycho/jsonl.md`).
 // Usage: node apps/tycho/perf/jsonl.ts [url] [--only cases,refusals,…] [--browsers chromium,firefox,webkit]
 
-import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -175,6 +188,29 @@ function caseFile(files: string[]): CaseFile {
   writeFileSync(path, parts.join(''));
   return { path, first: lines.length, pad };
 }
+
+/** `bytes` as two gzip members, the second starting partway through a
+ *  line. */
+function joined(bytes: Buffer): Buffer {
+  let half = bytes.length >> 1;
+  while (bytes[half - 1] === 10) half++;
+  return Buffer.concat([gzipSync(bytes.subarray(0, half)), gzipSync(bytes.subarray(half))]);
+}
+/** `gz`, its last trailer's checksum changed. */
+function wrongChecksum(gz: Buffer): Buffer {
+  const bytes = Buffer.from(gz);
+  bytes[bytes.length - 8]! ^= 0xff;
+  return bytes;
+}
+/** `gz` (one member, its header with no field), its first block of a kind
+ *  that doesn't exist: nothing in it can be unzipped. */
+function broken(gz: Buffer): Buffer {
+  const bytes = Buffer.from(gz);
+  bytes[10] = 0x07;
+  return bytes;
+}
+/** A size as the page says it (`dataset::format_bytes`), under a GiB. */
+const sizeSaid = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes / 1024 < 1023.95 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / (1 << 20)).toFixed(1)} MiB`);
 
 /** The cases of `data/jsonl-expected.ts` the page reads (the crate's
  *  `crate/src/jsonl/check.rs` names each one's files; a read again's are
@@ -314,13 +350,19 @@ function refusalFiles(): [string, RegExp][] {
     writeFileSync(join(scratch, name), bytes);
     return join(scratch, name);
   };
-  const huge = join(scratch, 'huge.jsonl');
-  if (!existsSync(huge)) {
-    // Sparse: 6.1 GB that hold no bytes on the disk.
-    const fd = openSync(huge, 'w');
+  // Sparse: 6.1 GB that hold no bytes on the disk but the first few.
+  const sparse = (name: string, first: Buffer) => {
+    const path = join(scratch, name);
+    if (existsSync(path)) return path;
+    const fd = openSync(path, 'w');
+    writeSync(fd, first);
     ftruncateSync(fd, 6_100_000_000);
     closeSync(fd);
-  }
+    return path;
+  };
+  const huge = sparse('huge.jsonl', Buffer.alloc(0));
+  const hugeZipped = sparse('huge-zipped.jsonl.gz', gzipSync(keys));
+  const partial = Buffer.from('{"id":1,"text":"a first line of more than sixty-four bytes, so what is inside is told');
   return [
     [join(CASES, 'one-array.json'), /^one-array\.json is one JSON array\. Tycho reads JSONL: one object on each line\. Save it that way, then drop that file here\.$/],
     [join(CASES, 'one-array-one-line.json'), /^one-array-one-line\.json is one JSON array\. Tycho reads JSONL/],
@@ -334,8 +376,17 @@ function refusalFiles(): [string, RegExp][] {
     [write('export.gz', gzipSync(keys)), /^export\.gz doesn't say what's inside\. Name it export\.csv\.gz or export\.jsonl\.gz, then open it\.$/],
     [write('twice.jsonl.gz', gzipSync(gzipSync(keys))), /^twice\.jsonl\.gz is compressed twice\. Unzip it once, then open the file inside\.$/],
     [write('cut.jsonl.gz', gzipSync(keys).subarray(0, 10)), /^cut\.jsonl\.gz ends early, before its first row\. It may not have been downloaded whole\.$/],
+    [write('broken.jsonl.gz', broken(gzipSync(keys))), /^broken\.jsonl\.gz is damaged: nothing in it can be unzipped\.$/],
+    [write('first-row.jsonl.gz', Buffer.concat([wrongChecksum(gzipSync(partial)), gzipSync(partial)])), /^first-row\.jsonl\.gz is damaged before the end of its first row\.$/],
+    [write('first-row-more.jsonl.gz', Buffer.concat([gzipSync(partial), Buffer.from('left over')])), /^first-row-more\.jsonl\.gz goes on with bytes that aren't gzip before the end of its first row\.$/],
+    [write('empty.jsonl.gz', gzipSync(Buffer.alloc(0))), /^empty\.jsonl\.gz is empty\.$/],
+    [write('array.json.gz', gzipSync(readFileSync(join(CASES, 'one-array.json')))), /^array\.json\.gz is one JSON array\. Tycho reads JSONL/],
+    [write('lines.jsonl.gz', gzipSync(readFileSync(join(CASES, 'lines-not-json.jsonl')))), /^lines\.jsonl\.gz isn't JSONL\. Its line 3 isn't JSON\./],
+    [write('utf16-zipped.jsonl.gz', gzipSync(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(keys.toString('utf8'), 'utf16le')]))), /^utf16-zipped\.jsonl\.gz isn't UTF-8 text\. It reads as UTF-16\./],
+    [write('endless.jsonl.gz', gzipSync(Buffer.concat([Buffer.from('{"id":"'), Buffer.alloc(80 << 20, 'x')]))), /^endless\.jsonl\.gz starts with a line that runs on past 64\.0 MiB, the most Tycho unzips to find its end\.$/],
     [write('utf16.jsonl', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(keys.toString('utf8'), 'utf16le')])), /^utf16\.jsonl isn't UTF-8 text\. It reads as UTF-16\./],
     [huge, /^huge\.jsonl is 6\.1 GB, too large: Tycho loads JSONL files up to 6\.0 GB, because it copies them into memory/],
+    [hugeZipped, /^huge-zipped\.jsonl\.gz is 6\.1 GB, too large: Tycho loads JSONL files up to 6\.0 GB/],
   ];
 }
 
@@ -428,6 +479,8 @@ type CheckGlobal = {
   __checkSaid?: string[];
   /** The clipboard's writes, in order. */
   __checkCopied?: string[];
+  /** The longest time between two frames since it was last read. */
+  __checkGap?: number;
 };
 
 /** Before the page's scripts: the bridge wrapped as it's set (a chunk's
@@ -707,13 +760,26 @@ const same = (drawn: string | null | undefined, value: string | null, type?: str
   (!!type && NUMERIC.test(type) && drawn !== null && drawn !== undefined && value !== null && Number(drawn) === Number(value));
 const rowSaid = (row: number) => row.toLocaleString('en-US');
 
-async function cases(page: Page, check: Check): Promise<void> {
+/** `file` compressed, each case another way in turn: one member, two that
+ *  part mid-line, and one under the file's own ending. */
+function zippedCase(file: CaseFile, at: number): CaseFile {
+  const bytes = readFileSync(file.path);
+  const name = file.path.split('/').at(-1)!;
+  const [as, gz] = ([[`one-${name}.gz`, gzipSync(bytes)], [`joined-${name}.gz`, joined(bytes)], [`misnamed-${name}`, gzipSync(bytes)]] as const)[at % 3]!;
+  writeFileSync(join(scratch, as), gz);
+  return { ...file, path: join(scratch, as) };
+}
+
+const zippedCases = (page: Page, check: Check) => cases(page, check, true);
+async function cases(page: Page, check: Check, zipped = false): Promise<void> {
   const ways: Way[] = ['pick', 'drop', 'bar'];
   for (const [at, { name, files }] of PAGE_CASES.entries()) {
     const expected: Expected = EXPECTED[name]!;
-    const file = caseFile(files);
+    const plain = caseFile(files);
+    const file = zipped ? zippedCase(plain, at) : plain;
     const way = ways[at % ways.length]!;
     await open(page, file.path, { way });
+    if (zipped) await noChunkHeld(page, check, file.path.split('/').at(-1)!);
     const where = (row: number) => (row < file.first ? row : row + file.pad);
     const w = await probe(page);
     if (expected.rows !== undefined) check(`${name} (${way}): its rows`, w.rows === expected.rows + file.pad, `${w.rows}, expected ${expected.rows + file.pad}`);
@@ -735,6 +801,8 @@ async function cases(page: Page, check: Check): Promise<void> {
     check(`${name}: its cells as the case's values`, misses.length === 0, misses.join('; ') || `${Object.keys(expected.cells ?? {}).length} cells`);
     const read = await facts(page);
     check(`${name}: its facts say JSONL, with nothing to correct`, read.rows['Read as'] === 'JSONL, one object on each line' && !read.editable, JSON.stringify(read.rows));
+    const size = read.rows['Compressed with gzip'];
+    check(`${name}: its unzipped size ${zipped ? 'among its facts' : 'not said'}`, size === (zipped ? `${sizeSaid(statSync(plain.path).size)} unzipped` : undefined), `${size}`);
     if (expected.words) {
       const named = read.rows['Numbers, NaN and Infinity read from text'];
       check(`${name}: its facts name the numbers NaN and Infinity were read into`, named === expected.words.join(', '), JSON.stringify(read.rows));
@@ -1401,6 +1469,15 @@ async function share(page: Page, item: string): Promise<void> {
   await page.click(`#share [data-share=${item}]`);
 }
 
+/** Share closed, and the table's focus landed: its close focuses the table
+ *  at GPUI's next frame, which closes a bar opened before it (the open
+ *  question "A view switch's focus", `PLAN.md`). */
+async function closeShare(page: Page): Promise<void> {
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#share', { state: 'hidden', timeout: STEP });
+  await page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA', null, { timeout: STEP });
+}
+
 async function exportScenario(page: Page, check: Check): Promise<void> {
   const { path, counts } = logFile();
   await open(page, path);
@@ -1493,6 +1570,10 @@ async function kept(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the kept views');
 }
 
+/** Forgets the names of the files read as they are so far: those hold no
+ *  bytes, and stay with DuckDB. */
+const forgetPlainNames = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__checkNames!.clear());
+
 /** No unzipped chunk is left with DuckDB, whose name keeps its bytes. */
 async function noChunkHeld(page: Page, check: Check, when: string): Promise<void> {
   const names = await until(page, (page) => page.evaluate(() => [...(globalThis as CheckGlobal).__checkNames!]), (names) => names.length === 0);
@@ -1510,9 +1591,22 @@ async function gzip(page: Page, check: Check): Promise<void> {
   const zipped = write('eval-log.jsonl.gz', whole);
   // The second member starts partway through a line.
   const half = log.length >> 1;
-  const members = write('eval-log-joined.jsonl.gz', Buffer.concat([gzipSync(log.subarray(0, half)), gzipSync(log.subarray(half))]));
+  const members = write('eval-log-joined.jsonl.gz', joined(log));
   const misnamed = write('eval-log-misnamed.jsonl', whole);
-  for (const [file, way] of [[zipped, 'pick'], [members, 'drop'], [misnamed, 'bar']] as [string, Way][]) {
+  // Zeros after its end, as a tape's or a block device's padding; and the
+  // log as a browser leaves it that unzipped a download and kept its name.
+  const padded = write('eval-log-padded.jsonl.gz', Buffer.concat([whole, Buffer.alloc(4096)]));
+  const unzipped = write('eval-log-unzipped.jsonl.gz', log);
+  /** What "Copy as SQL" adds for the file: nothing, where its name says it. */
+  const ADDS = /compression|^-- Zeros/m;
+  const files: [file: string, way: Way, adds: RegExp | null][] = [
+    [zipped, 'pick', null],
+    [members, 'drop', null],
+    [misnamed, 'bar', /compression = 'gzip'/],
+    [padded, 'drop', /^-- Zeros follow the compressed data in the file, which DuckDB refuses/m],
+    [unzipped, 'bar', /compression = 'uncompressed'/],
+  ];
+  for (const [file, way, adds] of files) {
     const name = file.split('/').at(-1)!;
     await open(page, file, { way });
     const names = await namesOf(page);
@@ -1520,8 +1614,22 @@ async function gzip(page: Page, check: Check): Promise<void> {
     await command(page, 'filter error = timeout');
     await idle(page);
     check(`${name}: filtered on one`, (await table(page))?.rows === counts.timeout, `${(await table(page))?.rows}, expected ${counts.timeout}`);
-    await noChunkHeld(page, check, name);
+    const size = (await facts(page)).rows['Compressed with gzip'];
+    check(`${name}: its unzipped size ${file === unzipped ? 'not said, never compressed' : 'said'}, and nothing wrong with it`, size === (file === unzipped ? undefined : `${sizeSaid(log.length)} unzipped`) && !/checksum|gzip|Stopped/.test(await noticeText(page)), `${size}; ${await noticeText(page)}`);
+    const copies = (await copied(page)).length;
+    await share(page, 'sql');
+    const sql = (await until(page, copied, (all) => all.length > copies)).at(-1) ?? '';
+    await closeShare(page);
+    check(`${name}: "Copy as SQL" adds ${adds ? 'what DuckDB needs to read it' : 'nothing, its name saying it'}`, sql.includes(`'${name}'`) && (adds ? adds.test(sql) : !ADDS.test(sql)), sql.slice(0, 200));
+    if (file === unzipped) await forgetPlainNames(page);
+    else await noChunkHeld(page, check, name);
   }
+  // An export is named for the file inside.
+  await open(page, zipped, { way: 'drop' });
+  const saved = await download(page, () => share(page, 'csv'));
+  await closeShare(page);
+  const savedRows = await one(`SELECT count(*) FROM read_csv(${lit(saved)})`);
+  check('an export is named without .jsonl.gz, every row in it', /\/\d+-eval-log-all-rows\.csv$/.test(saved) && savedRows === LOG_ROWS, `${saved.split('/').at(-1)}, ${savedRows} rows`);
   const accept = await page.locator('input[type=file]').first().getAttribute('accept');
   check("the dialog's filter takes a .gz", !!accept?.split(',').includes('.gz'), accept ?? 'no input');
 
@@ -1630,6 +1738,104 @@ async function gzip(page: Page, check: Check): Promise<void> {
   check("a link's view opened over it", await until(other, timeouts, (ok) => ok), `${(await table(other))?.rows} rows`);
   await other.close();
   await noChunkHeld(page, check, 'after the views');
+  // The same log unzipped is another file to them.
+  await open(page, path, { way: 'drop' });
+  await panel(page, 'columns', true);
+  const own = await views(page);
+  check('its views aren\'t the unzipped file\'s', own.length === 1 && !(await view(page))?.filters?.length && (await table(page))?.rows === LOG_ROWS && (await keep.getAttribute('aria-checked')) === 'false', `${own.map((view) => view.name).join(', ')}; ${(await table(page))?.rows} rows; kept ${await keep.getAttribute('aria-checked')}`);
+  await page.reload();
+  await row.waitFor({ timeout: TIMEOUT });
+  const listed = await page.locator('[data-kept-file]').allTextContents();
+  check('and the first screen lists the compressed one alone', listed.length === 1 && listed[0]!.trim().startsWith('eval-log.jsonl.gz'), listed.join(' | '));
+}
+
+/** Records the longest gap between two frames, until `longestGap` reads it. */
+const watchFrames = (page: Page) =>
+  page.evaluate(() => {
+    const g = globalThis as CheckGlobal;
+    g.__checkGap = 0;
+    let last = performance.now();
+    const next = () => {
+      const now = performance.now();
+      g.__checkGap = Math.max(g.__checkGap!, now - last);
+      last = now;
+      requestAnimationFrame(next);
+    };
+    requestAnimationFrame(next);
+  });
+const longestGap = (page: Page) =>
+  page.evaluate(() => {
+    const g = globalThis as CheckGlobal;
+    const gap = g.__checkGap!;
+    g.__checkGap = 0;
+    return gap;
+  });
+
+/** The most between two frames, in ms, of a page that still answers: not of
+ *  one that's smooth. */
+const ANSWERS = 1000;
+/** The log's first half, whole lines, how many, and the rest. */
+function halves(): { before: Buffer; rows: number; rest: Buffer } {
+  const log = readFileSync(logFile().path);
+  const half = log.indexOf(10, log.length >> 1) + 1;
+  const before = log.subarray(0, half);
+  return { before, rows: before.toString('latin1').split('\n').length - 1, rest: log.subarray(half) };
+}
+const writeParts = (name: string, parts: Buffer[]) => {
+  writeFileSync(join(scratch, name), Buffer.concat(parts));
+  return join(scratch, name);
+};
+
+/** Lines that would hold the tab if nothing bounded them. */
+async function bounds(page: Page, check: Check): Promise<void> {
+  const { before, rows, rest } = halves();
+  const long = (mib: number, end: string) => gzipSync(Buffer.concat([before, Buffer.from('{"id":"'), Buffer.alloc(mib << 20, 'x'), Buffer.from(end)]));
+  const files: { file: string; why: string; all: boolean }[] = [
+    { file: writeParts('bounds-endless.jsonl.gz', [long(80, '')]), why: 'a line after it runs on past 64.0 MiB. The rows before it are shown.', all: true },
+    { file: writeParts('bounds-long.jsonl.gz', [long(40, '"}\n'), gzipSync(rest)]), why: 'a line after it is longer than 32 MiB, the most DuckDB reads as one object. The rows before it are shown.', all: false },
+  ];
+  await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+  await watchFrames(page);
+  for (const { file, why, all } of files) {
+    const name = file.split('/').at(-1)!;
+    await longestGap(page);
+    await open(page, file, { way: 'drop' });
+    const gap = await longestGap(page);
+    const w = await probe(page);
+    const notice = await until(page, noticeText, (text) => /^Stopped reading/.test(text));
+    check(`${name}: stopped in its words, the rows before it kept`, w.ingest === 'stopped' && notice === `Stopped reading after row ${rowSaid(w.rows!)}: ${why}` && (all ? w.rows === rows : w.rows! > 0 && w.rows! <= rows), `${w.rows} rows of ${rows} before it; ${notice}`);
+    check(`${name}: the page still answers`, gap < ANSWERS && (await command(page, 'filter label = refund')).length > 0, `${Math.round(gap)} ms between two frames at most`);
+    await idle(page);
+    await noChunkHeld(page, check, name);
+  }
+  await nothingHeld(page, check, 'after the bounds');
+}
+
+/** 6.4 GB of blank lines after half the log, some 7 MB on the disk: no row
+ *  for the memory budget to meet, so the limit alone ends it. */
+async function past(page: Page, check: Check): Promise<void> {
+  const { before, rows } = halves();
+  await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
+  await watchFrames(page);
+  const blank = gzipSync(Buffer.alloc(64 << 20, '\n'));
+  const file = writeParts('bounds-6gb.jsonl.gz', [gzipSync(before), ...Array<Buffer>(95).fill(blank)]);
+  await longestGap(page);
+  const started = Date.now();
+  await open(page, file, { wait: false, way: 'drop' });
+  await waitProbe(page, "w.name === 'bounds-6gb.jsonl.gz' && w.ingest === 'loading' && w.rows > 0", TIMEOUT);
+  const asked = Date.now();
+  const answer = await command(page, 'jump 100');
+  const answered = Date.now() - asked;
+  const during = (await probe(page)).ingest;
+  await waitProbe(page, "w.ingest === 'stopped' || w.ingest === 'done'", 2 * LONG);
+  const gap = await longestGap(page);
+  await idle(page);
+  const w = await probe(page);
+  const notice = await until(page, noticeText, (text) => /^Stopped reading/.test(text));
+  check('a file that unzips past 6 GB: stopped in its words, its rows kept', w.ingest === 'stopped' && w.rows === rows && notice === `Stopped reading after row ${rowSaid(rows)}: the file unzips to more than 6.0 GB, the most Tycho loads. The rows before it are shown.`, `${w.rows} rows of ${rows}, ${Math.round((Date.now() - started) / 1000)} s; ${notice}`);
+  check('and the page answers while it loads', during === 'loading' && answered < STEP && gap < ANSWERS, `${during}; the bar in ${answered} ms (${answer}); ${Math.round(gap)} ms between two frames at most`);
+  await noChunkHeld(page, check, 'past 6 GB');
+  await nothingHeld(page, check, 'after it');
 }
 
 /** How each load below ends: what the notice starts with, the log's entry
@@ -1642,17 +1848,12 @@ async function ends(page: Page, check: Check): Promise<void> {
     return join(scratch, name);
   };
   const whole = gzipSync(log);
-  /** `gz`, its last trailer's checksum changed. */
-  const wrong = (gz: Buffer) => {
-    const bytes = Buffer.from(gz);
-    bytes[bytes.length - 8]! ^= 0xff;
-    return bytes;
-  };
   const half = log.indexOf(10, log.length >> 1) + 1;
   const small = Buffer.from('{"id":1,"city":"Paris"}\n{"id":2,"city":"Lyon"}\n');
   const zipped = 'the compressed file ends early. It may not have been downloaded whole.';
   const more = "the file goes on with bytes that aren't gzip. Rows may be missing.";
   const line = "a line after it isn't JSON. The rows before it are shown.";
+  const damaged = 'the compressed file is damaged from there. The rows before it are shown.';
   const partway = "a checksum partway through the compressed file doesn't match its contents. Some of these rows may be wrong, and the rest aren't read.";
   const loaded = 'loaded, checksum wrong';
   const files: { file: string; why: string | null; status: RegExp; gzip: boolean }[] = [
@@ -1660,9 +1861,10 @@ async function ends(page: Page, check: Check): Promise<void> {
     { file: write('ends-line.jsonl.gz', gzipSync(Buffer.concat([log.subarray(0, half), Buffer.from('not json\n'), log.subarray(half)]))), why: line, status: /stopped at [1-9]?\d%/, gzip: true },
     { file: write('ends-early.jsonl.gz', whole.subarray(0, Math.floor(whole.length * 0.9))), why: zipped, status: /stopped, file ends early/, gzip: true },
     { file: write('ends-more.jsonl.gz', Buffer.concat([whole, Buffer.from('left over')])), why: more, status: /stopped at 99%/, gzip: true },
-    { file: write('ends-partway.jsonl.gz', Buffer.concat([wrong(gzipSync(log.subarray(0, half))), gzipSync(log.subarray(half))])), why: partway, status: /stopped at [1-9]?\d%/, gzip: true },
-    { file: write('ends-checksum.jsonl.gz', wrong(whole)), why: null, status: new RegExp(loaded), gzip: true },
-    { file: write('ends-small.jsonl.gz', wrong(gzipSync(small))), why: null, status: new RegExp(loaded), gzip: true },
+    { file: write('ends-broken.jsonl.gz', Buffer.concat([gzipSync(log.subarray(0, half)), broken(gzipSync(log.subarray(half)))])), why: damaged, status: /stopped at [1-9]?\d%/, gzip: true },
+    { file: write('ends-partway.jsonl.gz', Buffer.concat([wrongChecksum(gzipSync(log.subarray(0, half))), gzipSync(log.subarray(half))])), why: partway, status: /stopped at [1-9]?\d%/, gzip: true },
+    { file: write('ends-checksum.jsonl.gz', wrongChecksum(whole)), why: null, status: new RegExp(loaded), gzip: true },
+    { file: write('ends-small.jsonl.gz', wrongChecksum(gzipSync(small))), why: null, status: new RegExp(loaded), gzip: true },
     { file: write('ends-small-early.jsonl.gz', gzipSync(small).subarray(0, -8)), why: zipped, status: /stopped, file ends early/, gzip: true },
   ];
   const LATE = / \d keys? appeared after the first lines and (was|were) added as (a column|columns): /;
@@ -1788,6 +1990,7 @@ async function phone(page: Page, check: Check): Promise<void> {
 
 const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void>; width?: number; needs?: string }[] = [
   { name: 'cases', run: cases },
+  { name: 'zipped', run: zippedCases },
   { name: 'refusals', run: refusals },
   { name: 'held', run: held },
   { name: 'late', run: late },
@@ -1799,6 +2002,8 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'phone', run: phone, width: 390 },
   { name: 'gzip', run: gzip },
   { name: 'ends', run: ends },
+  { name: 'bounds', run: bounds },
+  { name: 'past', run: past },
 ];
 const unknown = (only ?? []).filter((name) => !SCENARIOS.some((scenario) => scenario.name === name));
 if (unknown.length) {

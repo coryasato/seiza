@@ -1261,6 +1261,8 @@ impl Workbench {
                         let _ = weak.update(cx, |this, cx| {
                             let at = seiza::marks::now();
                             let read = Chunked::Csv(asked.corrections);
+                            // What's said is of the load this one replaces.
+                            this.notice = None;
                             this.open_chunked(name, file, open, at, read, window, cx);
                         });
                     });

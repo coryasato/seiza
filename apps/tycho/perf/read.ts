@@ -38,7 +38,8 @@
 //    with two views open (the foot's count, the columns' fields held
 //    still), opening the file anew: one view, the log from its start,
 //    `undo` with nothing to take back; the first row read as data on
-//    `first-row-data.csv`; a pipe and a tab found.
+//    `first-row-data.csv`; a load stopped at a line, opened anew and read
+//    whole, the stop no longer said; a pipe and a tab found.
 // 6. `views` (`zeros.csv`): All rows with a filter on order_id and one on
 //    city, a sort, find's term, a pin, a hidden column, a width, and a
 //    selection; a grouping whose summary the read can't write, one it
@@ -68,7 +69,10 @@
 //     the first screen; a UTF-8 file with its mark read; and a Latin-1
 //     byte past the first chunk stopping the read there, the rows before
 //     it kept; a header whose quote never closes refused as it opens,
-//     never shown as no rows, and a header alone opened with none.
+//     never shown as no rows, and a header alone opened with none;
+//     compressed, a UTF-16 file, a Latin-1 one, a workbook, a file of
+//     nothing, one that starts with a quote that never closes, and a CSV
+//     compressed with zstd.
 // 12. `phone`: at 390 px, the facts in the views list's head, the editor
 //     as a sheet, and its Close changing nothing, focus on the table.
 // 13. `duplicates` (`codes.csv`, written here: codes with leading zeros,
@@ -81,9 +85,17 @@
 // 15. `gzip` (a `.csv.gz` written here, several chunks): opened as the CSV
 //     inside it, corrected, stopped and read whole, and corrected during
 //     its first load, no unzipped chunk left with DuckDB after any.
+//     `zipped`: each test file of `data/fixtures-src/read/` read the same
+//     compressed as not (its rows, types, cells, facts, and the opening's
+//     lines, or its refusal), as one member, as two that part mid-line, and
+//     under a name that doesn't say so, in turn; and `later`'s file, its
+//     column widened partway. `quotes`: a stray quote in 72 MB of TSV
+//     without quotes, compressed and not, read whole; and a quote that
+//     never closes, stopped at the most unzipped to find a record's end.
 // 16. `ends`: how a CSV's load that ends by itself is said, in the notice
 //     and the log: a byte that isn't UTF-8 past the first chunk (unzipped),
-//     and a `.csv.gz` whose checksum is wrong at its end; a correction
+//     a `.csv.gz` whose checksum is wrong at its end, and one cut short; a
+//     correction
 //     that meets the same end says it no second time; DuckDB restarted
 //     under one made in the first load, both said; a kept view that
 //     doesn't fit, its "Forget it" left by a correction.
@@ -93,10 +105,10 @@
 // (`just tycho drop-files fixtures/asteroids.csv`).
 // Usage: node apps/tycho/perf/read.ts [url] [--only zeros,later,…] [--browsers chromium,firefox,webkit] [--gcat-csv <path>]
 
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, zstdCompressSync } from 'node:zlib';
 import { chromium, firefox, webkit, type BrowserType, type ConsoleMessage, type Page } from '@playwright/test';
 import { waitMark } from '../../../shared-web/perf/harness.ts';
 import { panel } from './panels.ts';
@@ -185,13 +197,25 @@ function refusalFiles(): Record<string, string> {
     'workbook.csv': Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(60, 1)]),
     'marked.csv': Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('id,name\n1,Ceres\n2,Pallas\n')]),
     'header-only.csv': Buffer.from('id,name\n'),
+    'orders.csv.zst': zstdCompressSync(text),
+    'empty.csv.gz': gzipSync(''),
+    'endless.csv.gz': gzipSync(Buffer.concat([Buffer.from('"id,name\n'), Buffer.alloc(80 << 20, 'x')])),
   };
+  for (const name of ['contacts.csv', 'latin1.csv', 'budget_2026.xlsx']) files[`${name}.gz`] = gzipSync(files[name]!);
   const paths: Record<string, string> = {};
   for (const [name, bytes] of Object.entries(files)) {
     paths[name] = join(scratch, name);
     writeFileSync(paths[name], bytes);
   }
   return paths;
+}
+
+/** `bytes` as two gzip members, the second starting partway through a
+ *  line. */
+function joined(bytes: Buffer): Buffer {
+  let half = bytes.length >> 1;
+  while (bytes[half - 1] === 10) half++;
+  return Buffer.concat([gzipSync(bytes.subarray(0, half)), gzipSync(bytes.subarray(half))]);
 }
 
 /** GCAT as a CSV: `--gcat-csv`'s, or written from the sample with native
@@ -812,6 +836,19 @@ async function anew(page: Page, check: Check): Promise<void> {
   await opensAnew(page, () => command(page, 'read first row as data'));
   check('the first row read as data', JSON.stringify(Object.keys(await typesOf(page))) === '["column0","column1","column2"]' && (await column(page, 'column0', 1))[0] === 'Ceres' && (await probe(page)).rows === 4, `${Object.keys(await typesOf(page)).join(', ')}; ${(await column(page, 'column0', 1))[0]}`);
 
+  // A load that stopped at a line of a column too many, opened anew by a
+  // delimiter no line has: read whole, and the stop said no more.
+  const lines = readFileSync(laterFile(), 'utf8').trimEnd().split('\n');
+  lines[90_000] += ',9';
+  const wide = join(scratch, 'wide-line.csv');
+  writeFileSync(wide, `${lines.join('\n')}\n`);
+  await open(page, wide);
+  const stopped = (await probe(page)).notice ?? '';
+  check('a line of a column too many stops the load, said', (await probe(page)).ingest === 'stopped' && /^Stopped reading after row /.test(stopped), `${(await probe(page)).ingest}; ${stopped.slice(0, 200)}`);
+  await opensAnew(page, () => command(page, 'read delimiter semicolon'));
+  const whole = await probe(page);
+  check('opened anew and read whole, its notice gone', whole.ingest === 'done' && whole.rows === 120_000 && !whole.notice, `${whole.ingest}, ${whole.rows} rows; ${whole.notice ?? 'no notice'}`);
+
   for (const [file, delimiter] of [['pipe.csv', 'Pipe'], ['tab.tsv', 'Tab']] as const) {
     await open(page, join(READ, file));
     const read = await facts(page);
@@ -1075,6 +1112,12 @@ async function refusals(page: Page, check: Check): Promise<void> {
     ['latin1.csv', /^latin1\.csv isn't UTF-8 text\. Save it as a UTF-8 CSV from your spreadsheet app, then drop that file here\.$/],
     ['budget_2026.xlsx', /^budget_2026\.xlsx isn't a CSV, JSONL, or Parquet file\. Save it as a UTF-8 CSV/],
     ['workbook.csv', /^workbook\.csv isn't a CSV, JSONL, or Parquet file\. Save it as a UTF-8 CSV/],
+    ['contacts.csv.gz', /^contacts\.csv\.gz isn't UTF-8 text\. It reads as UTF-16\. Save it as a UTF-8 CSV/],
+    ['latin1.csv.gz', /^latin1\.csv\.gz isn't UTF-8 text\. Save it as a UTF-8 CSV/],
+    ['budget_2026.xlsx.gz', /^budget_2026\.xlsx\.gz isn't a CSV, JSONL, or Parquet file\. Save it as a UTF-8 CSV/],
+    ['orders.csv.zst', /^orders\.csv\.zst is compressed with zstd\. Tycho reads gzip only\. Unzip it, then open the CSV inside\.$/],
+    ['empty.csv.gz', /^empty\.csv\.gz is empty\.$/],
+    ['endless.csv.gz', /^endless\.csv\.gz starts with a line or a quoted field that runs on past 64\.0 MiB, the most Tycho unzips to find its end\.$/],
   ];
   await waitMark(page, 'tycho:engine-locked', 0, TIMEOUT);
   for (const [name, words] of refused) {
@@ -1155,6 +1198,10 @@ async function duplicates(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the read');
 }
 
+/** Forgets the names of the files read as they are so far: those hold no
+ *  bytes, and stay with DuckDB. */
+const forgetPlainNames = (page: Page) => page.evaluate(() => (globalThis as CheckGlobal).__checkNames!.clear());
+
 /** No unzipped chunk is left with DuckDB, whose name keeps its bytes. */
 async function noChunkHeld(page: Page, check: Check, when: string): Promise<void> {
   const names = () => page.evaluate(() => [...(globalThis as CheckGlobal).__checkNames!]);
@@ -1203,6 +1250,99 @@ async function gzip(page: Page, check: Check): Promise<void> {
   await nothingHeld(page, check, 'after the compressed file');
 }
 
+/** What the page shows of the open file, its name written FILE: how it was
+ *  read, and every cell drawn; or why it wasn't. */
+async function asShown(page: Page, name: string): Promise<string> {
+  const w = await probe(page);
+  const as = (text: string) => text.replaceAll(name, 'FILE');
+  if (w.state !== 'open') return as(`${w.state}: ${w.message ?? w.notice ?? ''}`);
+  const { rows: read, foot } = await facts(page);
+  delete read['Compressed with gzip'];
+  await openLog(page);
+  const lines = await openingLines(page);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const drawn = await page.evaluate(() => ((globalThis as CheckGlobal).__tychoCells ?? []).map((cell) => `${cell.row}.${cell.column}=${cell.shown}`).sort());
+  return as(JSON.stringify({ rows: w.rows, ingest: w.ingest, notice: w.notice, types: await typesOf(page), read, foot, lines, drawn }));
+}
+
+async function zipped(page: Page, check: Check): Promise<void> {
+  const names = readdirSync(READ).filter((name) => /\.[ct]sv$/.test(name)).sort();
+  const settled = async (name: string) => {
+    await waitProbe(page, `(w.state === 'open' || w.state === 'failed') && w.name === ${JSON.stringify(name)} && w.ingest !== 'loading'`, LONG);
+    if ((await probe(page)).state === 'open') await idle(page);
+  };
+  // All of them unzipped, then all compressed: a file never follows itself,
+  // so cells left on the table from the one before fail.
+  const plain = new Map<string, string>();
+  for (const name of names) {
+    await open(page, join(READ, name), { wait: false });
+    await settled(name);
+    plain.set(name, await asShown(page, name));
+  }
+  check('the test files unzipped: each opened but the quote that never closes', [...plain].filter(([, is]) => !is.startsWith('{')).map(([name]) => name).join() === 'quote-opens.csv', [...plain].filter(([, is]) => !is.startsWith('{')).map(([name, is]) => `${name}: ${is}`).join('; '));
+  await forgetPlainNames(page);
+  for (const [i, name] of names.entries()) {
+    const bytes = readFileSync(join(READ, name));
+    const [as, gz] = ([[`one-${name}.gz`, gzipSync(bytes)], [`joined-${name}.gz`, joined(bytes)], [`misnamed-${name}`, gzipSync(bytes)]] as const)[i % 3]!;
+    writeFileSync(join(scratch, as), gz);
+    await open(page, join(scratch, as), { wait: false });
+    await settled(as);
+    const is = await asShown(page, as);
+    const was = plain.get(name)!;
+    let differs = 0;
+    while (differs < is.length && is[differs] === was[differs]) differs++;
+    check(`${as}: read as ${name} is`, is === was, is === was ? `${is.length} characters the same` : `…${is.slice(Math.max(0, differs - 60), differs + 120)}, unzipped …${was.slice(Math.max(0, differs - 60), differs + 120)}`);
+    if (is.startsWith('{')) {
+      const size = (await facts(page)).rows['Compressed with gzip'];
+      check(`${as}: its unzipped size`, size === `${bytes.length} B unzipped`, `${size}`);
+    }
+    await noChunkHeld(page, check, as);
+  }
+
+  // Several chunks, a column widened by a later one.
+  const later = join(scratch, 'later.csv.gz');
+  writeFileSync(later, joined(readFileSync(laterFile())));
+  await open(page, later);
+  const units = (await typesOf(page))['units'];
+  await command(page, 'jump 70001');
+  await page.waitForFunction(() => (globalThis as CheckGlobal).__tychoCells?.some((cell) => cell.row === 70_000), null, { timeout: STEP }).catch(() => null);
+  const five = (await cells(page, 'units')).get(70_000);
+  check('zeros in a later chunk widen their column', (await probe(page)).rows === 120_000 && units === 'VARCHAR' && five === '05', `${(await probe(page)).rows} rows, units ${units}, ${five} at row 70,001`);
+  await noChunkHeld(page, check, 'later.csv.gz');
+  await nothingHeld(page, check, 'after the compressed test files');
+}
+
+/** Quotes that run on: one a file's own dialect doesn't have, and one
+ *  never closed. */
+async function quotes(page: Page, check: Check): Promise<void> {
+  // A quote that opens the first name of a TSV that has none, 72 MB of it:
+  // the first search for a record's end meets no other quote, and stops at
+  // the bound compressed and at the file's end not. Neither refuses it, and
+  // DuckDB's sniffer is given its first lines alone, since it refuses more
+  // than 32 MB in one quote.
+  const STRAY = 800_000;
+  const tsv = Buffer.from(`"id\tname\n1\ta\n${`22\t${'-'.repeat(86)}\n`.repeat(STRAY)}`);
+  for (const [name, bytes] of [['stray.tsv.gz', gzipSync(tsv)], ['stray.tsv', tsv]] as const) {
+    writeFileSync(join(scratch, name), bytes);
+    await open(page, join(scratch, name), { wait: false });
+    await waitProbe(page, `w.name === '${name}' && (w.state === 'failed' || w.ingest === 'done' || w.ingest === 'stopped')`, TIMEOUT);
+    const w = await probe(page);
+    check(`${name}: a stray quote in a TSV without quotes, every row read and nothing said of it`, w.ingest === 'done' && w.rows === STRAY + 1 && !w.notice && Object.keys(await typesOf(page)).join() === '"id,name', `${w.state}, ${w.ingest}, ${w.rows} rows; ${Object.keys(await typesOf(page)).join()}; ${w.notice ?? (w.message ?? 'no notice').slice(-300)}`);
+    if (name.endsWith('.gz')) await noChunkHeld(page, check, name);
+  }
+  await forgetPlainNames(page);
+
+  // A quote that never closes, past the first chunk.
+  const ROWS = 200_000;
+  const quote = join(scratch, 'quote.csv.gz');
+  writeFileSync(quote, gzipSync(Buffer.concat([Buffer.from(`id,city\n${Array.from({ length: ROWS }, (_, i) => `${i},City ${i % 91}\n`).join('')}7,"`), Buffer.alloc(80 << 20, 'x')])));
+  await open(page, quote);
+  const q = await probe(page);
+  check('a quote that never closes: stopped at the bound, every row before it kept', q.ingest === 'stopped' && q.rows === ROWS && q.notice === 'Stopped reading after row 200,000: a line or a quoted field after it runs on past 64.0 MiB. The rows before it are shown.', `${q.ingest}, ${q.rows} rows; ${q.notice}`);
+  await noChunkHeld(page, check, 'quote.csv.gz');
+  await nothingHeld(page, check, 'after the quotes');
+}
+
 /** The files whose load ends by itself, each said once. */
 async function ends(page: Page, check: Check): Promise<void> {
   const text = readFileSync(laterFile());
@@ -1210,8 +1350,11 @@ async function ends(page: Page, check: Check): Promise<void> {
   wrong[wrong.length - 8]! ^= 0xff;
   const checksum = join(scratch, 'checksum.csv.gz');
   writeFileSync(checksum, wrong);
+  const early = join(scratch, 'early.csv.gz');
+  writeFileSync(early, wrong.subarray(0, Math.floor(wrong.length * 0.8)));
   for (const { file, correction, notice, head, ingest, sized } of [
     { file: checksum, correction: 'read amount as text', notice: /^Read all 120,000 rows, but the file's checksum doesn't match its contents\. Some of these rows may be wrong\.$/, head: /^The file's checksum doesn't matchAll 120,000 rows were read\. Some of them may be wrong\./, ingest: 'done', sized: /^[\d.]+ MiB unzipped$/ },
+    { file: early, correction: 'read amount as text', notice: /^Stopped reading after row [\d,]+: the compressed file ends early\. It may not have been downloaded whole\.$/, head: /^Stopped reading after row [\d,]+The compressed file ends early\. It may/, ingest: 'stopped', sized: /^[\d.]+ MiB unzipped before it stopped$/ },
     { file: lateLatin1File(), correction: 'read amount as text', notice: /^Stopped reading after row [\d,]+: the file isn't UTF-8 from there\. Save it as a UTF-8 CSV/, head: /^Stopped reading after row [\d,]+The file isn't UTF-8 from there\. Save it/, ingest: 'stopped', sized: null },
   ] as const) {
     const name = file.split('/').at(-1)!;
@@ -1223,7 +1366,7 @@ async function ends(page: Page, check: Check): Promise<void> {
     const size = (await facts(page)).rows['Compressed with gzip'] ?? null;
     check(`${name}: its unzipped size`, sized === null ? size === null : sized.test(size ?? ''), `${size}`);
     await reads(page, () => command(page, correction));
-    check(`${name}: read again to the same end, said no second time`, (await said()) === 1 && (await probe(page)).ingest === ingest && !notice.test((await probe(page)).notice ?? '') && notice.test((await fileMenu(page)).match(/(Stopped reading after|Read all).*?( here\.|wrong\.)/)?.[0] ?? ''), `${await said()} in the log; ${(await probe(page)).notice}; ${await fileMenu(page)}`);
+    check(`${name}: read again to the same end, said no second time`, (await said()) === 1 && (await probe(page)).ingest === ingest && !notice.test((await probe(page)).notice ?? '') && notice.test((await fileMenu(page)).match(/(Stopped reading after|Read all).*?( here\.|wrong\.|whole\.)/)?.[0] ?? ''), `${await said()} in the log; ${(await probe(page)).notice}; ${await fileMenu(page)}`);
     // An unzipped file's names hold no bytes, and stay.
     if (sized) await noChunkHeld(page, check, `after ${name}`);
   }
@@ -1285,6 +1428,8 @@ const SCENARIOS: { name: string; run: (page: Page, check: Check) => Promise<void
   { name: 'duplicates', run: duplicates },
   { name: 'gcat', run: gcat },
   { name: 'gzip', run: gzip },
+  { name: 'zipped', run: zipped },
+  { name: 'quotes', run: quotes },
   { name: 'ends', run: ends },
 ];
 const unknown = (only ?? []).filter((name) => !SCENARIOS.some((scenario) => scenario.name === name));
