@@ -139,6 +139,13 @@ pub fn compressed_refusal(name: &str, inside: &str) -> String {
     format!("{name} is compressed. Unzip it, then open {inside} inside.")
 }
 
+/// The first screen's refusal of a compressed file that ends before its
+/// first row does: before a byte of it ([`told`]), or as its first chunk is
+/// cut (`crate::chunked::Cut::refusal`).
+pub fn cut_short_refusal(name: &str) -> String {
+    format!("{name} ends early, before its first row. It may not have been downloaded whole.")
+}
+
 /// Why the file named `name`, told as `told` says, can't be opened; none
 /// where it can.
 pub fn refusal(name: &str, told: Told) -> Option<String> {
@@ -171,9 +178,7 @@ pub fn refusal(name: &str, told: Told) -> Option<String> {
         Kind::ZippedTwice => {
             format!("{name} is compressed twice. Unzip it once, then open the file inside.")
         }
-        Kind::CutShort => format!(
-            "{name} ends early, before its first row. It may not have been downloaded whole."
-        ),
+        Kind::CutShort => cut_short_refusal(name),
         Kind::Damaged => format!("{name} is damaged: nothing in it can be unzipped."),
         Kind::Empty => format!("{name} is empty."),
         Kind::Other => format!(

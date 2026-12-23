@@ -1541,6 +1541,7 @@ impl Workbench {
         load.finished_at = Some(seiza::marks::now());
         load.widened.clone_from(&read.widened);
         load.reading = read.reading.clone();
+        load.unzipped = read.unzipped;
         load.open = open;
         let ids: Vec<ViewId> = views.list().iter().map(|view| view.id).collect();
         for id in &ids {
@@ -2155,6 +2156,8 @@ pub(super) struct Reread {
     halted: bool,
     /// How it was read: a CSV's, with what its first chunk says of it.
     reading: LoadReading,
+    /// A compressed file's, as the load's.
+    unzipped: Option<crate::chunked::Unzipped>,
     /// The columns a CSV's chunks made text.
     widened: Vec<crate::read::Widened>,
     /// The file's bytes read, its chunks made, and the slowest, in ms.
@@ -2226,17 +2229,16 @@ async fn read_again(
         });
         cx.notify();
     });
-    let host = Browser::new(engine, file, stop.clone());
+    let host = Browser::of(engine, file, stop.clone()).await;
     let again = Again {
         open,
         stop,
         halt,
-        bytes,
         began,
     };
     let read = match read {
         ReadAs::Csv(corrections) => {
-            let started = crate::csv::start(&host, open, corrections);
+            let started = crate::csv::start(&host, open, name, corrections);
             crate::targets::gate("open-file:sent");
             let started = started.await.map_err(|error| error.to_string())?;
             again.read(this, host, started, cx).await
@@ -2255,12 +2257,11 @@ async fn read_again(
 }
 
 /// A read again under way: the number its tables are named with, what
-/// stops it, the visitor's Stop, the file's size, and when it began.
+/// stops it, the visitor's Stop, and when it began.
 struct Again {
     open: u64,
     stop: crate::chunked::Stop,
     halt: std::rc::Rc<std::cell::Cell<bool>>,
-    bytes: f64,
     began: f64,
 }
 
@@ -2279,13 +2280,13 @@ impl Again {
             open,
             stop,
             halt,
-            bytes,
             began,
         } = self;
         let mut ingest = Ingest::new(host, reader, open, first);
         let mut chunks = Chunks::new(ingest.own_names());
         let mut columns = ingest.columns();
         let mut failed = None;
+        let mut halted = false;
         let mut widened = Vec::new();
         let csv = !R::LINES;
         let (mut read, mut made, mut slowest_ms) = (0.0, 0, 0.0_f64);
@@ -2312,6 +2313,10 @@ impl Again {
                         }
                     }
                     let rows = chunk.rows;
+                    // The visitor's Stop, once a chunk is in: what was read
+                    // is kept. After the last there's nothing left to stop,
+                    // only how the file ended to hear.
+                    halted = halt.get() && !chunk.last;
                     chunks.take(&chunk);
                     read = chunk.bytes_read;
                     made += 1;
@@ -2327,8 +2332,7 @@ impl Again {
             if stop.stopped() {
                 return Err("it was stopped".into());
             }
-            // The visitor's Stop, once a chunk is in: what was read is kept.
-            if halt.get() {
+            if halted {
                 break;
             }
         }
@@ -2339,15 +2343,13 @@ impl Again {
         // A JSON Lines file's late columns are its tables' last, as its
         // first load's were.
         columns.extend_from_slice(chunks.late());
-        // A chunk that failed is the read's end, whatever was pressed
-        // meanwhile: its own line, and no way on that would fail again.
-        let halted = failed.is_none() && halt.get() && read < bytes;
         Ok(Reread {
             chunks,
             columns,
             failed,
             halted,
             reading: ingest.reader().shown(),
+            unzipped: ingest.unzipped(),
             widened,
             read,
             made,

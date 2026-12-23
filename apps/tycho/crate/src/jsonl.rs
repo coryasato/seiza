@@ -34,7 +34,8 @@ use seiza_duckdb::arrow::{QueryResult, Value};
 use seiza_duckdb::sql::{ColumnInfo, column, quote_identifier, same_name, string_literal, text};
 
 use crate::chunked::{
-    Created, First, Host, Made, Making, OwnNames, Scan, Sizer, WINDOW, Widening, schema_sql,
+    ChunkEnd, Created, Ended, Ending, First, Host, Made, Making, OwnNames, Scan, Sizer, WINDOW,
+    Widening, schema_sql,
 };
 use crate::command::said;
 
@@ -1051,7 +1052,7 @@ pub fn first_failed(name: &str, message: &str) -> FirstFailed {
 /// ([`Refused::stopped`], [`LateStop::stopped`]), else the load's reason
 /// (the memory budget's, a part that couldn't be read) in them.
 pub fn stopped_note(rows: u64, message: &str) -> String {
-    if message.starts_with("Stopped reading after row ") {
+    if message.starts_with(crate::chunked::STOPPED) {
         message.to_owned()
     } else {
         stopped_words(rows, message.trim_end_matches('.'), None)
@@ -1478,27 +1479,89 @@ where
 pub struct LineScan;
 
 impl Scan for LineScan {
-    async fn end<H: Host>(&self, host: &H, start: f64, target: f64) -> Result<f64, EngineError> {
-        let size = host.size();
-        if target >= size {
-            return Ok(size);
+    const RECORD: &'static str = "a line";
+
+    async fn end<H: Host>(
+        &self,
+        host: &H,
+        start: f64,
+        target: f64,
+    ) -> Result<ChunkEnd, EngineError> {
+        if let Some(ending) = host.reach(target).await? {
+            return last_end(host, start, ending).await;
         }
         let back = (target - BACK as f64).max(start);
         let bytes = host.read(back, target).await?;
         if let Some(end) = last_line_end(&bytes) {
-            return Ok(back + end as f64);
+            return Ok(ChunkEnd::At {
+                at: back + end as f64,
+                last: false,
+            });
         }
         let mut position = target;
-        while position < size {
-            let end = (position + WINDOW).min(size);
+        while position - start < host.most() {
+            let to = position + WINDOW;
+            let ending = host.reach(to).await?;
+            let end = ending.map_or(to, |ending| ending.at);
             let bytes = host.read(position, end).await?;
-            if let Some(end) = first_line_end(&bytes) {
-                return Ok(position + end as f64);
+            if let Some(line) = first_line_end(&bytes) {
+                let at = position + line as f64;
+                return Ok(ChunkEnd::At {
+                    at,
+                    last: ending.is_some_and(|ending| at >= ending.at),
+                });
+            }
+            if let Some(ending) = ending {
+                return last_end(host, start, ending).await;
             }
             position = end;
         }
-        Ok(size)
+        // The line has no end in reach: the whole ones before it are a chunk.
+        let line = line_start(host, start, target).await?;
+        Ok(if line > start {
+            ChunkEnd::At {
+                at: line,
+                last: false,
+            }
+        } else {
+            ChunkEnd::Never { read: position }
+        })
     }
+}
+
+/// Where the line that holds the byte before `at` starts, looked for back to
+/// `start`, where one does.
+async fn line_start<H: Host>(host: &H, start: f64, at: f64) -> Result<f64, EngineError> {
+    let mut line = at;
+    while line > start {
+        let back = (line - BACK as f64).max(start);
+        let bytes = host.read(back, line).await?;
+        if let Some(end) = last_line_end(&bytes) {
+            return Ok(back + end as f64);
+        }
+        line = back;
+    }
+    Ok(line)
+}
+
+/// Where the chunk from `start` ends in a file that ends at `ending`: there,
+/// a last line with no line end included. Where the file is cut, that line
+/// is one only if it's whole, else the lines before it are the chunk.
+async fn last_end<H: Host>(host: &H, start: f64, ending: Ending) -> Result<ChunkEnd, EngineError> {
+    let at = |at: f64| Ok(ChunkEnd::At { at, last: true });
+    if !matches!(ending.how, Ended::Cut(_)) {
+        return at(ending.at);
+    }
+    let line = line_start(host, start, ending.at).await?;
+    let tail = host.read(line, ending.at).await?;
+    at(if whole_object(&tail) { ending.at } else { line })
+}
+
+/// Whether `line` is an object that closes, which no part of a longer line
+/// is.
+fn whole_object(line: &[u8]) -> bool {
+    crate::files::first_character(line) == Some(b'{')
+        && serde_json::from_slice::<serde::de::IgnoredAny>(line).is_ok()
 }
 
 impl Reader {
@@ -1588,10 +1651,24 @@ pub async fn start<H: Host>(
     open: u64,
     name: &str,
 ) -> Result<(Reader, First), EngineError> {
-    let failed = |error: String| EngineError::Engine(error);
     let (mut reader, first) = first_chunk(host, open, name).await?;
-    let file = first.file.clone();
-    let columns = match sniff_typed(host, &file).await {
+    let started = sniff_first(host, open, name, &mut reader, &first.file).await;
+    if started.is_err() {
+        host.unregister(&first.file).await;
+    }
+    started.map(|()| (reader, first))
+}
+
+/// [`start`]'s reading of its first chunk, registered as `file`.
+async fn sniff_first<H: Host>(
+    host: &H,
+    open: u64,
+    name: &str,
+    reader: &mut Reader,
+    file: &str,
+) -> Result<(), EngineError> {
+    let failed = |error: String| EngineError::Engine(error);
+    let columns = match sniff_typed(host, file).await {
         Ok(columns) => columns,
         Err(Sniffed::Query(EngineError::Engine(message))) => {
             return Err(reader.refused(&message, 0, 0));
@@ -1599,13 +1676,13 @@ pub async fn start<H: Host>(
         Err(Sniffed::Query(error)) => return Err(error),
         Err(Sniffed::Read(error)) => return Err(failed(error)),
     };
-    let keys = keys(&host.query(&keys_sql(&file)).await?).map_err(failed)?;
+    let keys = keys(&host.query(&keys_sql(file)).await?).map_err(failed)?;
     if let Some(unnamable) = unnamable(keys.iter().map(|key| key.name.as_str())) {
         return Err(failed(unnamable.refusal(name)));
     }
     host.query(&schema_sql(open)).await?;
     reader.reading = Reading::new(columns);
-    Ok((reader, first))
+    Ok(())
 }
 
 /// The first chunk found past UTF-8's mark and registered, and a reader
@@ -1615,8 +1692,10 @@ async fn first_chunk<H: Host>(
     open: u64,
     name: &str,
 ) -> Result<(Reader, First), EngineError> {
+    let head = crate::files::HEAD_BYTES as f64;
+    let ending = host.reach(head).await?;
     let head = host
-        .read(0.0, host.size().min(crate::files::HEAD_BYTES as f64))
+        .read(0.0, ending.map_or(head, |ending| ending.at))
         .await?;
     let start = first_chunk_start(&head) as f64;
     let reader = Reader {
@@ -1628,8 +1707,12 @@ async fn first_chunk<H: Host>(
     let end = LineScan
         .end(host, start, start + Sizer::FIRST as f64)
         .await?;
+    let at = match (end.refusal(host, start, name, LineScan::RECORD), end) {
+        (None, ChunkEnd::At { at, .. }) => at,
+        (refusal, _) => return Err(EngineError::Engine(refusal.unwrap_or_default())),
+    };
     let file = chunk_file(open, 0);
-    host.register(&file, start, end).await?;
+    host.register(&file, start, at).await?;
     Ok((reader, First { start, end, file }))
 }
 
@@ -1666,7 +1749,25 @@ pub async fn start_again<H: Host>(
     reading: Reading,
 ) -> Result<(Reader, First), Unread> {
     let (mut reader, first) = first_chunk(host, open, name).await?;
-    let found = match host.query(&keys_sql(&first.file)).await {
+    let fits = same_keys(host, open, &reader, &first.file, &reading).await;
+    if fits.is_err() {
+        host.unregister(&first.file).await;
+    }
+    fits?;
+    reader.reading = reading;
+    Ok((reader, first))
+}
+
+/// Whether the first chunk, registered as `file`, holds no key `reading`'s
+/// columns don't; then the tables' schema.
+async fn same_keys<H: Host>(
+    host: &H,
+    open: u64,
+    reader: &Reader,
+    file: &str,
+    reading: &Reading,
+) -> Result<(), Unread> {
+    let found = match host.query(&keys_sql(file)).await {
         Ok(answer) => keys(&answer).map_err(EngineError::Engine)?,
         Err(EngineError::Engine(message)) => return Err(reader.refused(&message, 0, 0).into()),
         Err(error) => return Err(error.into()),
@@ -1678,8 +1779,7 @@ pub async fn start_again<H: Host>(
         return Err(Unread::Changed);
     }
     host.query(&schema_sql(open)).await?;
-    reader.reading = reading;
-    Ok((reader, first))
+    Ok(())
 }
 
 impl crate::chunked::Reader for Reader {

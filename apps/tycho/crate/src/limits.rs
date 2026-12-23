@@ -21,6 +21,16 @@ pub const MAX_PARQUET_BYTES: u64 = 10 * GB;
 /// 2026-12-20, "A JSON Lines file loads as a CSV does…").
 pub const MAX_COPIED_BYTES: u64 = 6 * GB;
 
+/// [`MAX_COPIED_BYTES`], said: a compressed file's load stops there too,
+/// by its unzipped bytes as they're met.
+pub fn max_copied() -> String {
+    gb(MAX_COPIED_BYTES)
+}
+
+fn gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / GB as f64)
+}
+
 /// How a file's bytes reach DuckDB, for its limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -44,7 +54,6 @@ impl Format {
 
 /// Why a file of `bytes` in `format` is too large to open, or None.
 pub fn too_large(name: &str, bytes: u64, format: Format) -> Option<String> {
-    let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / GB as f64);
     match format {
         Format::Csv | Format::JsonLines if bytes > MAX_COPIED_BYTES => Some(format!(
             "{name} is {}, too large: Tycho loads {} up to {}, because it copies them into memory, \

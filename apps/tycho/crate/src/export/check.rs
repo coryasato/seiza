@@ -28,14 +28,15 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 use seiza_duckdb::sql::{ColumnInfo, keep_case, quote_identifier, string_literal};
 
 use super::{
-    Column, FileRead, Format, SAMPLE_ROWS, Target, as_sql, columns, copy_sql, csv_sample_sql,
-    footer_sql, header_bytes, jsonl, rows_sql, texts,
+    Column, FileRead, Format, SAMPLE_ROWS, Target, ZEROS_NOTE, as_sql, columns, copy_sql,
+    csv_sample_sql, footer_sql, header_bytes, jsonl, rows_sql, texts,
 };
+use crate::chunked::Unzipped;
 use crate::csv::Dialect;
 use crate::filter::{Direction, Filter, Filters, Op, Value, Values};
 use crate::group::{Across, Grouping, Key, Period, Summary};
@@ -755,10 +756,12 @@ fn print_export_checks() {
             Source::Parquet => FileRead::Parquet,
             Source::Csv(dialect) => FileRead::Csv {
                 options: dialect.read_options(&infos(file), true),
+                unzipped: None,
             },
             Source::Lines(columns) => FileRead::Jsonl {
                 columns: columns.clone(),
                 marked: false,
+                unzipped: None,
             },
         };
         let copies: BTreeMap<&str, String> = Format::ALL
@@ -799,4 +802,51 @@ fn print_export_checks() {
         );
     }
     println!("{}", json!({ "cases": cases.len() }));
+}
+
+/// The copied SQL over a file of `bytes` compressed, read as `read` says of
+/// what its load knew: the file named `.gz`, one that isn't, one padded with
+/// zeros (`refused`: DuckDB refuses it, as the line above its SQL says), and
+/// one never compressed that kept its `.gz`. Each is written in `folder`,
+/// as `name`; the scripts of a CSV's and a JSON Lines file's reading run
+/// each and hold it to the page's own cells.
+pub(crate) fn compressed_copies(
+    folder: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+    (kind, columns): (SourceKind, &[ColumnInfo]),
+    read: impl Fn(Option<Unzipped>) -> FileRead,
+) -> Vec<Json> {
+    std::fs::create_dir_all(folder).expect("the copies' folder");
+    let zipped = crate::gzip::testing::member(bytes);
+    let padded = [&zipped[..], &[0; 512]].concat();
+    let known = |zeros| {
+        Some(Unzipped {
+            bytes: bytes.len() as f64,
+            zeros,
+        })
+    };
+    [
+        (format!("{name}.gz"), &zipped[..], known(false)),
+        (format!("{name}.export"), &zipped, known(false)),
+        (format!("{name}-padded.gz"), &padded, known(true)),
+        (format!("{name}-plain.gz"), bytes, None),
+    ]
+    .into_iter()
+    .map(|(name, bytes, unzipped)| {
+        let path = folder.join(name);
+        std::fs::write(&path, bytes).expect("a copy");
+        let source = SourceView {
+            kind,
+            name: path.to_str().expect("a path of text").to_owned(),
+            rows: 0,
+            read: None,
+        };
+        let view = Controller::of_file(source, columns);
+        let sql = as_sql(&view, columns, &read(unzipped)).expect("the copied SQL");
+        let refused = unzipped.is_some_and(|unzipped| unzipped.zeros);
+        assert_eq!(refused, sql.starts_with(ZEROS_NOTE), "{sql}");
+        json!({ "sql": sql, "refused": refused })
+    })
+    .collect()
 }

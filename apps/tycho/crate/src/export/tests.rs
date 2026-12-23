@@ -184,6 +184,12 @@ fn the_name_is_the_files_stem_and_the_views_name() {
         file_name("a/b\\c.csv", "x: \"y\" <z>|?*", Format::Csv),
         "a-b-c-x-y-z.csv"
     );
+    // A compressed file's, without either ending.
+    assert_eq!(
+        file_name("evals.jsonl.gz", "All rows", Format::Csv),
+        "evals-all-rows.csv"
+    );
+    assert_eq!(file_name("Q3.CSV.GZ", "b", Format::Jsonl), "q3-b.jsonl");
     assert_eq!(file_name("--x--.csv", " -- ", Format::Csv), "x.csv");
     // No stem but an extension, and a dot file.
     assert_eq!(
@@ -415,7 +421,8 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
             &csv,
             &file(),
             &FileRead::Csv {
-                options: "OPTIONS".into()
+                options: "OPTIONS".into(),
+                unzipped: None,
             }
         )
         .unwrap(),
@@ -437,7 +444,8 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
             &file(),
             &FileRead::Jsonl {
                 columns: columns.clone(),
-                marked: false
+                marked: false,
+                unzipped: None,
             }
         )
         .unwrap(),
@@ -451,6 +459,7 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
     let marked = FileRead::Jsonl {
         columns,
         marked: true,
+        unzipped: None,
     };
     assert!(
         as_sql(&jsonl, &file(), &marked)
@@ -465,6 +474,7 @@ fn the_view_as_sql_reads_the_file_by_its_name() {
 fn a_plain_file_named_gz_is_read_as_it_is() {
     let csv = FileRead::Csv {
         options: "header = true".into(),
+        unzipped: None,
     };
     let sql = |name: &str| {
         let view = Controller::of_file(source(SourceKind::Csv, name), &file());
@@ -491,16 +501,45 @@ fn a_plain_file_named_gz_is_read_as_it_is() {
             earlier: Vec::new(),
         }],
         marked: false,
+        unzipped: None,
     };
     let sql = as_sql(&view, &file(), &read).unwrap();
     assert!(sql.ends_with("}, compression = 'uncompressed'))"), "{sql}");
-    // The side a gzip file whose name doesn't say so needs.
-    assert_eq!(compression("evals.jsonl", true), ", compression = 'gzip'");
-    assert_eq!(compression("evals.jsonl.gz", true), "");
-    assert_eq!(
-        compression("EVALS.JSONL.GZ", true),
-        ", compression = 'gzip'"
-    );
+}
+
+/// A compressed file's SQL names it as it is: DuckDB unzips it by a
+/// lower-case `.gz`, any other name is told to it, and zeros it refuses are
+/// said in a line above.
+#[test]
+fn a_compressed_file_is_named_as_it_is() {
+    let sql = |name: &str, zeros: bool| {
+        let unzipped = Some(crate::chunked::Unzipped { bytes: 9.0, zeros });
+        let view = Controller::of_file(source(SourceKind::Csv, name), &file());
+        let csv = FileRead::Csv {
+            options: "header = true".into(),
+            unzipped,
+        };
+        let csv = as_sql(&view, &file(), &csv).unwrap();
+        let view = Controller::of_file(source(SourceKind::Jsonl, name), &file());
+        let jsonl = FileRead::Jsonl {
+            columns: Vec::new(),
+            marked: false,
+            unzipped,
+        };
+        [csv, as_sql(&view, &file(), &jsonl).unwrap()]
+    };
+    for sql in sql("rows.gz", false) {
+        assert!(!sql.contains("compression"), "{sql}");
+        assert!(sql.starts_with("SELECT "), "{sql}");
+    }
+    for name in ["rows.jsonl", "ROWS.GZ"] {
+        for sql in sql(name, false) {
+            assert!(sql.contains(", compression = 'gzip')"), "{sql}");
+        }
+    }
+    for sql in sql("rows.gz", true) {
+        assert!(sql.starts_with(&format!("{ZEROS_NOTE}\nSELECT ")), "{sql}");
+    }
 }
 
 #[test]
@@ -1253,7 +1292,8 @@ fn a_name_duckdb_would_read_as_a_pattern_is_bracketed_with_a_line_saying_why() {
             &csv,
             &file(),
             &FileRead::Csv {
-                options: "O".into()
+                options: "O".into(),
+                unzipped: None
             }
         )
         .unwrap(),

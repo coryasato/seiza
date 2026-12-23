@@ -13,7 +13,8 @@ use seiza_duckdb::arrow::{QueryResult, Value};
 use seiza_duckdb::sql::{ColumnInfo, column, string_literal, text};
 
 use crate::chunked::{
-    Created, First, Host, Made, Making, Scan, Sizer, WINDOW, Widening, created_rows, schema_sql,
+    ChunkEnd, Created, Ended, Ending, First, Host, Made, Making, Scan, Sizer, WINDOW, Widening,
+    created_rows, schema_sql,
 };
 use crate::read::{Corrections, Misfit, Opening, Reading};
 
@@ -265,8 +266,12 @@ pub fn not_utf8(message: &str) -> bool {
 }
 
 /// The file's note for a load that stopped after `rows` rows with
-/// `message`: a part that isn't UTF-8 says the way on, and any other why.
+/// `message`: the load's own words where they're the note whole, a part
+/// that isn't UTF-8 with the way on, and any other why.
 pub fn stopped_words(rows: u64, message: &str) -> String {
+    if message.starts_with(crate::chunked::STOPPED) {
+        return message.to_owned();
+    }
     let rows = crate::dataset::format_count(rows);
     if not_utf8(message) {
         format!(
@@ -450,33 +455,89 @@ pub fn first_chunk_rows(bytes: &[u8], dialect: &Dialect) -> Result<(), String> {
 #[derive(Debug, Clone, Copy)]
 pub struct RecordScan(Records);
 
-impl Scan for RecordScan {
-    /// Reads `WINDOW` at a time; a quote that never closes reads on to the
-    /// file's end, so the host's stop is asked before every read.
-    async fn end<H: Host>(&self, host: &H, start: f64, target: f64) -> Result<f64, EngineError> {
+/// What [`RecordScan::find`] found: where the last record it read ends, how
+/// far it read, and the file's end where it met it.
+#[derive(Debug, Clone, Copy)]
+struct Found {
+    last: Option<f64>,
+    read: f64,
+    ending: Option<Ending>,
+}
+
+impl Found {
+    /// Where the chunk from `start` ends. What follows a file's last line
+    /// end is a record too, but where the file is cut: nothing says it's
+    /// whole.
+    fn end(self, start: f64) -> ChunkEnd {
+        match (self.ending, self.last) {
+            (Some(ending), last) => ChunkEnd::At {
+                at: match ending.how {
+                    Ended::Whole | Ended::WrongChecksum => ending.at,
+                    Ended::Cut(_) => last.unwrap_or(start),
+                },
+                last: true,
+            },
+            (None, Some(at)) => ChunkEnd::At { at, last: false },
+            (None, None) => ChunkEnd::Never { read: self.read },
+        }
+    }
+}
+
+/// Just past the last line end before `to`, whatever quotes hold it.
+async fn last_line_end<H: Host>(host: &H, to: f64) -> Result<Option<f64>, EngineError> {
+    let mut end = to;
+    while end > 0.0 {
+        let start = (end - WINDOW).max(0.0);
+        let bytes = host.read(start, end).await?;
+        if let Some(at) = bytes.iter().rposition(|byte| matches!(byte, b'\n' | b'\r')) {
+            return Ok(Some(start + (at + 1) as f64));
+        }
+        end = start;
+    }
+    Ok(None)
+}
+
+impl RecordScan {
+    /// Reads `WINDOW` at a time, past `target` until a record ends; a quote
+    /// that never closes reads on to the file's end or the host's most, so
+    /// the host's stop is asked before every read.
+    async fn find<H: Host>(&self, host: &H, start: f64, target: f64) -> Result<Found, EngineError> {
         let mut records = self.0;
-        let size = host.size();
-        let target = target.min(size);
-        let mut position = start;
+        let mut read = start;
         let mut last = None;
-        while position < size {
-            let limit = if position < target { target } else { size };
-            let end = (position + WINDOW).min(limit);
-            let bytes = host.read(position, end).await?;
+        loop {
+            let to = if read < target {
+                (read + WINDOW).min(target)
+            } else {
+                read + WINDOW
+            };
+            let ending = host.reach(to).await?;
+            let end = ending.map_or(to, |ending| ending.at);
+            let bytes = host.read(read, end).await?;
             // A UTF-8 file's own mark isn't its first field's.
-            let skip = if position == 0.0 { mark_len(&bytes) } else { 0 };
+            let skip = if read == 0.0 { mark_len(&bytes) } else { 0 };
             if let Some(offset) = records.scan(&bytes[skip..]) {
-                last = Some(position + (skip + offset) as f64);
+                last = Some(read + (skip + offset) as f64);
             }
-            position = end;
-            if position >= target && last.is_some() {
-                break;
+            read = end;
+            if ending.is_some() || (read >= target && last.is_some()) || read - start >= host.most()
+            {
+                return Ok(Found { last, read, ending });
             }
         }
-        Ok(match last {
-            Some(last) if position < size => last,
-            _ => size,
-        })
+    }
+}
+
+impl Scan for RecordScan {
+    const RECORD: &'static str = "a line or a quoted field";
+
+    async fn end<H: Host>(
+        &self,
+        host: &H,
+        start: f64,
+        target: f64,
+    ) -> Result<ChunkEnd, EngineError> {
+        Ok(self.find(host, start, target).await?.end(start))
     }
 }
 
@@ -507,21 +568,60 @@ impl Reader {
 /// `corrections` ask (the sniffer asked again with them, the dates' order
 /// as each candidate format, then the type each column read as numbers
 /// takes), reads what the opening says of it, and sets up the tables'
-/// schema. The load's first `next` then makes chunk 0.
+/// schema. The load's first `next` then makes chunk 0. `file` is the
+/// file's name, for the refusal of one cut before its first record ends.
 pub async fn start<H: Host>(
     host: &H,
     open: u64,
+    file: &str,
     corrections: Corrections,
+) -> Result<(Reader, First), EngineError> {
+    let mut registered = None;
+    let started = first_chunk(host, open, file, corrections, &mut registered).await;
+    if let (Err(_), Some(name)) = (&started, registered) {
+        host.unregister(&name).await;
+    }
+    started
+}
+
+/// [`start`], the name its first chunk is registered under kept in
+/// `registered`, dropped if it fails.
+async fn first_chunk<H: Host>(
+    host: &H,
+    open: u64,
+    file: &str,
+    corrections: Corrections,
+    registered: &mut Option<String>,
 ) -> Result<(Reader, First), EngineError> {
     let failed = |error: String| EngineError::Engine(error);
     let unread = |error: String| EngineError::Engine(format!("couldn't read it as CSV: {error}"));
     let rfc4180 = Dialect::default().records();
-    let end = RecordScan(rfc4180)
-        .end(host, 0.0, Sizer::FIRST as f64)
+    let refusal = |end: ChunkEnd| {
+        end.refusal(host, 0.0, file, RecordScan::RECORD)
+            .map(EngineError::Engine)
+    };
+    let found = RecordScan(rfc4180)
+        .find(host, 0.0, Sizer::FIRST as f64)
         .await?;
+    let end = found.end(0.0);
+    // Where no record ends by RFC 4180's quotes, one may by the file's own:
+    // the lines read are sniffed, never one torn where the reading ended,
+    // and only the cut with those quotes refuses the file.
+    let (sniffed, torn) = match end {
+        ChunkEnd::At { at, .. } if at > 0.0 => (at, false),
+        _ => match last_line_end(host, found.read).await? {
+            Some(at) => (at, false),
+            None => (found.read, true),
+        },
+    };
     let mut name = chunk_file(open, 0);
-    host.register(&name, 0.0, end).await?;
+    host.register(&name, 0.0, sniffed).await?;
+    *registered = Some(name.clone());
     let sniff = host.query(&corrections.sniff_sql(&name, None)).await;
+    let sniff = sniff.map_err(|error| match error {
+        EngineError::Engine(_) if torn => refusal(end).unwrap_or(error),
+        error => error,
+    });
     let (mut dialect, mut columns) = Dialect::from_sniff(&sniff?).map_err(unread)?;
     if names_not_utf8(&columns) {
         return Err(EngineError::Engine(NOT_UTF8.into()));
@@ -550,10 +650,22 @@ pub async fn start<H: Host>(
         let end = RecordScan(reading.dialect.records())
             .end(host, 0.0, Sizer::FIRST as f64)
             .await?;
+        if let Some(refusal) = refusal(end) {
+            return Err(refusal);
+        }
+        let ChunkEnd::At { at, .. } = end else {
+            unreachable!("a first record with no end is refused");
+        };
+        host.unregister(&name).await;
+        *registered = None;
         name = crate::engine::path(&format!("file-{open}-0b.csv"));
-        host.register(&name, 0.0, end).await?;
+        host.register(&name, 0.0, at).await?;
+        *registered = Some(name.clone());
         end
     };
+    if let Some(refusal) = refusal(end) {
+        return Err(refusal);
+    }
     if let Some(sql) = reading.numbers_sql(&name) {
         let answer = host.query(&sql).await?;
         reading.take_numbers(&answer).map_err(failed)?;

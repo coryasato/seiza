@@ -293,6 +293,7 @@ fn a_chunk_taken_adds_its_late_columns_then_widens_then_grows() {
         table: table(1, index),
         rows: 10,
         bytes_read: 0.0,
+        last: false,
         ms: 0.0,
         widened: widened
             .iter()

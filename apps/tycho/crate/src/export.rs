@@ -37,6 +37,7 @@ use seiza_duckdb::sql::{ColumnInfo, added, quote_identifier, string_literal};
 use serde::{Deserialize, Serialize};
 
 use self::texts::Texts;
+use crate::chunked::Unzipped;
 use crate::filter::Direction;
 use crate::profile::Scan;
 use crate::view::{Controller, Of};
@@ -209,8 +210,9 @@ pub const NAME_BYTES: usize = 240;
 /// reserved character, a control, a space) made `-`, runs of `-`
 /// collapsed and none at either end, cut at [`NAME_MOST`] characters and
 /// [`NAME_BYTES`] bytes with the extension. `gcat.parquet`'s "All rows" as CSV is
-/// `gcat-all-rows.csv`.
+/// `gcat-all-rows.csv`, and so is `gcat.csv.gz`'s.
 pub fn file_name(file: &str, view: &str, format: Format) -> String {
+    let file = crate::files::inner_name(file);
     let stem = match file.rsplit_once('.') {
         Some((stem, _)) if !stem.is_empty() => stem,
         _ => file,
@@ -652,7 +654,11 @@ pub enum FileRead {
     /// A CSV, with `read_csv`'s options as Tycho ended with them: its
     /// dialect, the visitor's corrections, and each column's type
     /// (`crate::read::Reading::read_options` over the file's columns now).
-    Csv { options: String },
+    Csv {
+        options: String,
+        /// What its load knows of a compressed file.
+        unzipped: Option<Unzipped>,
+    },
     /// A JSON Lines file, read with its columns as Tycho ended with them,
     /// late and widened ones among them (`crate::jsonl::Reading::columns`),
     /// and whether it starts with UTF-8's byte-order mark, which DuckDB's
@@ -661,8 +667,24 @@ pub enum FileRead {
     Jsonl {
         columns: Vec<crate::jsonl::Column>,
         marked: bool,
+        /// As a CSV's.
+        unzipped: Option<Unzipped>,
     },
 }
+
+impl FileRead {
+    /// What the load knows of a compressed file; none of any other.
+    fn unzipped(&self) -> Option<Unzipped> {
+        match self {
+            Self::Parquet => None,
+            Self::Csv { unzipped, .. } | Self::Jsonl { unzipped, .. } => *unzipped,
+        }
+    }
+}
+
+/// The copied SQL's line over a gzip file with zeros after a compressed
+/// part of it, which DuckDB refuses whole where the load reads past them.
+pub const ZEROS_NOTE: &str = "-- Zeros follow the compressed data in the file, which DuckDB refuses: unzip it and compress it again, then run this.";
 
 /// The option the copied SQL needs for DuckDB to read the file named
 /// `name`, gzip or not. DuckDB unzips by the name's `.gz` alone, in lower
@@ -709,11 +731,11 @@ pub fn as_sql(
 ) -> Result<String, Unwritten> {
     let (name, note) = bracketed(&view.source().name);
     let name = &name;
-    // A gzip file is refused as it opens, so what is open isn't one.
-    let compression = compression(name, false);
+    let unzipped = read.unzipped();
+    let compression = compression(name, unzipped.is_some());
     let from = match read {
         FileRead::Parquet => format!("read_parquet({})", string_literal(name)),
-        FileRead::Csv { options } => {
+        FileRead::Csv { options, .. } => {
             format!("read_csv({}, {options}{compression})", string_literal(name))
         }
         FileRead::Jsonl { columns, .. } => crate::jsonl::copied_sql(name, columns, compression),
@@ -794,6 +816,10 @@ pub fn as_sql(
     let mut sql = note.map(|note| format!("{note}\n")).unwrap_or_default();
     if matches!(read, FileRead::Jsonl { marked: true, .. }) {
         sql.push_str(crate::jsonl::MARK_NOTE);
+        sql.push('\n');
+    }
+    if unzipped.is_some_and(|unzipped| unzipped.zeros) {
+        sql.push_str(ZEROS_NOTE);
         sql.push('\n');
     }
     sql.push_str(&format!("SELECT {} FROM {relation}", select_list(&columns)));

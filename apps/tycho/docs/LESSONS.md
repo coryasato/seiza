@@ -2309,3 +2309,11 @@ Results: no results note (Tycho records no measurements); the evidence is E1 to 
 - **The faster build was free and still not worth it.** The bench said 10 to 17% for no bytes. The load's own numbers said no one would wait less, since the inflater already runs ahead of DuckDB.
 
 Results: no results note (Tycho records no measurements); the evidence is B1's and B2's lines in `PLAN.md`.
+
+## M41, part B, second session: the host, and what leans on the name (2026-12-22)
+
+- **A bound changes what "before it" means.** Without one, a line that never ends takes its whole chunk with it. The first version gave up at the bound the same way and lost the good lines ahead of it in that chunk, 21,750 of a test's 90,000. Only the test that counted rows showed it; the words were right.
+- **A stand-in for DuckDB that reads the bytes finds more than one that answers from a script.** The same file loaded zipped and unzipped sent the same statements over the same bytes, chunk by chunk, for every test file of both formats, with no answer written by hand. It also fails on a statement that names bytes already dropped, which a script would have answered.
+- **A test's record size sets its price.** The first files were many short lines, and two tests took 50 s each in a debug build. Records of 200 bytes fill the same chunks with a tenth of the parsing: the load's tests alone had taken 55 s, and the crate's whole suite now takes 12.
+
+Results: no results note (Tycho records no measurements); the evidence is B3's and B4's lines in `PLAN.md`.

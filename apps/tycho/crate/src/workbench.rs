@@ -487,6 +487,9 @@ struct CsvLoad {
     widened: Vec<crate::read::Widened>,
     /// How the file is read: the facts in the menu under its name.
     reading: LoadReading,
+    /// A compressed file's: how much it unzipped to, and what the copied
+    /// SQL needs of it.
+    unzipped: Option<crate::chunked::Unzipped>,
     /// A correction's read of it is under way: the rows it had are
     /// dropped, and the read's own task holds the new ones.
     rereading: bool,
@@ -659,8 +662,11 @@ impl Loading {
                     }
                     let last = !matches!(next, Some(Ok(_)));
                     let lines = ingest.reader().lines();
+                    let unzipped = ingest.unzipped();
                     keep = this
-                        .update(cx, |this, cx| this.chunked_progress(next, lines, cx))
+                        .update(cx, |this, cx| {
+                            this.chunked_progress(next, lines, unzipped, cx);
+                        })
                         .is_ok();
                     if last {
                         break;
@@ -2666,7 +2672,7 @@ impl Workbench {
         {
             let (stop, name) = (stop.clone(), name.clone());
             cx.spawn_in(window, async move |this, cx| {
-                let host = Browser::new(engine.clone(), file, stop.clone());
+                let host = Browser::of(engine.clone(), file, stop.clone()).await;
                 let load = Loading {
                     name,
                     open,
@@ -2675,7 +2681,7 @@ impl Workbench {
                 };
                 let keep = match read {
                     Chunked::Csv(corrections) => {
-                        let started = crate::csv::start(&host, open, corrections).await;
+                        let started = crate::csv::start(&host, open, &load.name, corrections).await;
                         load.run(&this, cx, host, started).await
                     }
                     Chunked::Lines => {
@@ -2731,6 +2737,9 @@ impl Workbench {
             }
         } else if crate::csv::not_utf8(&message) {
             (Some(crate::files::not_utf8_refusal(&name, false)), message)
+        } else if message.starts_with(name.as_ref()) {
+            // The load's own: a file cut before its first record ends.
+            (Some(message.clone()), message)
         } else {
             (None, message)
         };
@@ -2856,13 +2865,15 @@ impl Workbench {
             finished_at: None,
             widened: widened.clone(),
             reading,
+            unzipped: ingest.unzipped(),
             rereading: false,
             halted: false,
             open,
             stop,
         };
-        let done = load.read >= load.bytes;
-        if done {
+        // A damaged file's one chunk is its last too, and the load's next
+        // step says why it stopped.
+        if chunk.last && ingest.cut().is_none() {
             load.state = IngestState::Done;
             load.finished_at = Some(seiza::marks::now());
             table.update(cx, |table, _| crate::table::finish(table));
@@ -2927,12 +2938,14 @@ impl Workbench {
     }
 
     /// The load task's next step: another chunk, the end, or a failure;
-    /// `lines`, a JSON Lines file's reading as its reader holds it now.
+    /// `lines`, a JSON Lines file's reading as its reader holds it now, and
+    /// `unzipped`, what's known of a compressed file.
     #[cfg(target_family = "wasm")]
     fn chunked_progress(
         &mut self,
         next: Option<Result<crate::chunked::Chunk, seiza_duckdb::EngineError>>,
         lines: Option<crate::jsonl::Reading>,
+        unzipped: Option<crate::chunked::Unzipped>,
         cx: &mut Context<Self>,
     ) {
         // The engine stopped under its read: the recovery's to say, never
@@ -2958,6 +2971,7 @@ impl Workbench {
         if let (Some(lines), LoadReading::Lines { reading, .. }) = (lines, &mut load.reading) {
             **reading = lines;
         }
+        load.unzipped = unzipped;
         let csv = load.reading.csv().is_some();
         let mut said = Vec::new();
         let mut ended = false;

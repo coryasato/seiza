@@ -23,7 +23,8 @@
 //! (`jsonl::start_again`, with the reading the load ended with), their
 //! files as one chunk, so the read again cuts its chunks elsewhere: each
 //! printed as `<case>, read again`, which the script holds to the case's
-//! own values, with the copied SQL over the same file (`copied`), which it
+//! own values, with the copied SQL over the same file (`copied`), and over
+//! it compressed (`compressed`: `export::check::compressed_copies`), which it
 //! holds to the page's every cell.
 
 use std::cell::{Cell, RefCell};
@@ -39,8 +40,13 @@ use seiza_duckdb::arrow::QueryResult;
 use serde_json::{Value as Json, json};
 
 use super::{Reading, chunk_file, start, start_again};
-use crate::chunked::{ATTACH_SQL, Chunk, Chunks, Host, Made, Making, OwnNames, Reader as _, table};
+use crate::chunked::{
+    ATTACH_SQL, Chunk, ChunkEnd, Chunks, Host, Made, Making, OwnNames, Reader as _, table,
+};
+use crate::export::FileRead;
+use crate::export::check::compressed_copies;
 use crate::read::testing::result;
+use crate::view::SourceKind;
 
 struct Case {
     name: &'static str,
@@ -341,7 +347,10 @@ async fn run(host: &Replay<'_>, open: u64, case: &Case, dir: &str) -> (Json, Opt
     let mut stopped = None;
     // Each chunk's bytes past the first: what the first left of its file
     // (one longer than a chunk), then each later file.
-    let left = &host.bytes[first.end as usize..];
+    let ChunkEnd::At { at, .. } = first.end else {
+        panic!("a first chunk with no end is refused");
+    };
+    let left = &host.bytes[at as usize..];
     let mut later: Vec<Vec<u8>> = Vec::new();
     if !left.is_empty() {
         later.push(left.to_vec());
@@ -381,6 +390,7 @@ async fn run(host: &Replay<'_>, open: u64, case: &Case, dir: &str) -> (Json, Opt
                     table,
                     rows: created.rows,
                     bytes_read: 0.0,
+                    last: index == later.len() as u64,
                     ms: created.ms,
                     widened: created.widened,
                     late: created.late,
@@ -460,6 +470,7 @@ async fn run_again(host: &Replay<'_>, open: u64, case: &Case, reading: Reading) 
         table,
         rows: created.rows,
         bytes_read: 0.0,
+        last: true,
         ms: created.ms,
         widened: created.widened,
         late: created.late,
@@ -472,6 +483,18 @@ async fn run_again(host: &Replay<'_>, open: u64, case: &Case, reading: Reading) 
         &first.file,
         &reader.reading().columns,
         ""
+    ));
+    // And as it names the same file compressed, or named as if it were.
+    done["compressed"] = json!(compressed_copies(
+        &host.work.join("compressed"),
+        &format!("case-{open}"),
+        &host.bytes,
+        (SourceKind::Jsonl, &reader.columns()),
+        |unzipped| FileRead::Jsonl {
+            columns: reader.reading().columns.clone(),
+            marked: reader.marked(),
+            unzipped,
+        },
     ));
     done
 }

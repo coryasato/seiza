@@ -1035,7 +1035,9 @@ mod loaded {
     use super::super::*;
     use super::column;
     use crate::chunked::testing::{Fake, created, ints, memory, nothing, now};
-    use crate::chunked::{Chunks, Ingest, MEMORY_BUDGET, MEMORY_SQL, OwnNames, Scan, Sizer};
+    use crate::chunked::{
+        ChunkEnd, Chunks, Ingest, MEMORY_BUDGET, MEMORY_SQL, OwnNames, Scan, Sizer,
+    };
     use crate::read::testing::{result, strings};
 
     type Answer = Result<QueryResult, EngineError>;
@@ -1156,10 +1158,11 @@ mod loaded {
         // SQL says so); to a line's end near the first chunk's size.
         assert_eq!(first.start, 3.0);
         assert!(reader.marked());
-        assert!(
-            first.end <= 3.0 + Sizer::FIRST as f64 && first.end > 3.0 + Sizer::FIRST as f64 - 200.0
-        );
-        assert_eq!(host.bytes[first.end as usize - 1], b'\n');
+        let ChunkEnd::At { at, last: false } = first.end else {
+            panic!("{:?}", first.end);
+        };
+        assert!(at <= 3.0 + Sizer::FIRST as f64 && at > 3.0 + Sizer::FIRST as f64 - 200.0);
+        assert_eq!(host.bytes[at as usize - 1], b'\n');
         assert_eq!(
             reader.reading().columns,
             [
@@ -1542,13 +1545,14 @@ mod loaded {
             b"aaaa\nbbbbbbbbbbbbbbbbbbbb\ncc".to_vec(),
             Script::default(),
         );
+        let at = |at: f64, last: bool| Ok(ChunkEnd::At { at, last });
         // The last line end before the aim.
-        assert_eq!(now(LineScan.end(&host, 0.0, 8.0)), Ok(5.0));
+        assert_eq!(now(LineScan.end(&host, 0.0, 8.0)), at(5.0, false));
         // None between the start and the aim: the line is followed forward.
-        assert_eq!(now(LineScan.end(&host, 5.0, 10.0)), Ok(26.0));
+        assert_eq!(now(LineScan.end(&host, 5.0, 10.0)), at(26.0, false));
         // A last line with no end, and an aim past the file: its size.
-        assert_eq!(now(LineScan.end(&host, 26.0, 27.0)), Ok(28.0));
-        assert_eq!(now(LineScan.end(&host, 0.0, 99.0)), Ok(28.0));
+        assert_eq!(now(LineScan.end(&host, 26.0, 27.0)), at(28.0, true));
+        assert_eq!(now(LineScan.end(&host, 0.0, 99.0)), at(28.0, true));
     }
 
     /// How a first load ended: `id` widened to decimals at row 9,001, and

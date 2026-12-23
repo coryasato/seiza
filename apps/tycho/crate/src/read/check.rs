@@ -11,7 +11,10 @@
 //! every answer (`{"case", "done", …}`), then `{"cases": n}`. The answers
 //! so far are `TYCHO_READ_ANSWERS`, a JSON file: for each `case/ask`, its
 //! `columns` and `rows` (each value as JSON gives it), or its `error`.
-//! `TYCHO_READ_DIR` is the test files' folder.
+//! `TYCHO_READ_DIR` is the test files' folder. A case of one file also
+//! prints the copied SQL over it compressed (`compressed`:
+//! `export::check::compressed_copies`, written in `TYCHO_READ_WORK`), which
+//! the script holds to the case's page.
 //!
 //! It also prints, for each of the numbers' settings and each family of
 //! number, a chunk's `CREATE` as `read_csv` reads the column itself and as
@@ -34,16 +37,19 @@ use super::{
 };
 use crate::chunked::Chunks;
 use crate::csv::{self, Dialect};
+use crate::export::FileRead;
+use crate::export::check::compressed_copies;
+use crate::view::SourceKind;
 
-struct Case {
-    name: &'static str,
-    file: &'static str,
+pub(crate) struct Case {
+    pub name: &'static str,
+    pub file: &'static str,
     /// A file with no header, read as the chunk after it.
-    later: Option<&'static str>,
-    corrections: Corrections,
+    pub later: Option<&'static str>,
+    pub corrections: Corrections,
 }
 
-fn cases() -> Vec<Case> {
+pub(crate) fn cases() -> Vec<Case> {
     let case = |name, file, later, corrections| Case {
         name,
         file,
@@ -366,6 +372,21 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
     }
     chunks.finish();
     answers.must("page", chunks.page_sql(0..chunks.rows()))?;
+    // The copied SQL over the same file compressed, or named as if it were:
+    // where the page's rows are one file's.
+    let compressed = match (case.later, std::env::var("TYCHO_READ_WORK")) {
+        (None, Ok(work)) => compressed_copies(
+            std::path::Path::new(&work),
+            &format!("case-{open}"),
+            &std::fs::read(&file).expect("the test file"),
+            (SourceKind::Csv, &columns),
+            |unzipped| FileRead::Csv {
+                options: reading.read_options(&columns, true),
+                unzipped,
+            },
+        ),
+        _ => Vec::new(),
+    };
     Ok(json!({
         "delimiter": reading.dialect.delimiter,
         "header": reading.dialect.header,
@@ -377,6 +398,7 @@ fn run(open: u64, case: &Case, dir: &str, answers: &Answers) -> Result<Json, Ask
             .collect::<Vec<_>>(),
         "rows": chunks.rows(),
         "widened": widened,
+        "compressed": compressed,
         "zeros": opening
             .zeros
             .iter()

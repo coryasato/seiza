@@ -33,7 +33,9 @@
 // - a load read again as after DuckDB's stop, with the columns it ended
 //   with and its chunks cut elsewhere (`, read again`), reading the same
 //   values, a time back to text among them, and the copied SQL over the
-//   same file reading every cell the page does;
+//   same file reading every cell the page does, and over the file
+//   compressed (named `.gz`, and not) or never compressed with a `.gz`
+//   kept; over one padded with zeros, refused by DuckDB, as its line says;
 // - "NaN", "Infinity", and "-Infinity" as numbers in a column of decimals
 //   or alone, in the first chunk and later ones, and kept as written once
 //   other text widens the column; an infinite date as a date; and the
@@ -151,6 +153,8 @@ interface Done {
   page: string;
   /** A read again's: the copied SQL over its file. */
   copied?: string;
+  /** The same over its file compressed, and whether DuckDB refuses it. */
+  compressed?: { sql: string; refused: boolean }[];
 }
 let asked = 0;
 for (let round = 0; round < 40; round++) {
@@ -185,6 +189,7 @@ for (const name of done.keys()) {
   if (own) EXPECTED[name] = own;
 }
 
+let copies = 0;
 for (const [name, expected] of Object.entries(EXPECTED)) {
   const read = done.get(name);
   if (!read) {
@@ -232,7 +237,15 @@ for (const [name, expected] of Object.entries(EXPECTED)) {
     const copied = await cells(read.copied);
     check(name, JSON.stringify(copied) === JSON.stringify(page), `the copied SQL reads ${JSON.stringify(copied.slice(0, 2))}…, the page ${JSON.stringify(page.slice(0, 2))}…`);
   }
+  for (const { sql, refused } of read.compressed ?? []) {
+    copies++;
+    // Its own line ends the comment above it, which a subquery keeps.
+    const copied = await cells(`${sql}\n`).catch((error: unknown) => String(error));
+    if (refused) check(name, typeof copied === 'string' && copied.includes('not a GZIP stream'), `DuckDB doesn't refuse a file padded with zeros, as its comment line says: ${JSON.stringify(copied).slice(0, 200)} (${sql})`);
+    else check(name, JSON.stringify(copied) === JSON.stringify(page), `the copied SQL reads ${JSON.stringify(copied.slice(0, 2))}…, the page ${JSON.stringify(page.slice(0, 2))}… (${sql})`);
+  }
 }
+check('the compressed copies', copies >= 20, `the crate printed ${copies}`);
 // GCAT exported and read back, against the file itself.
 for (const [name, source] of Object.entries(APOGEE)) {
   const read = done.get(name);

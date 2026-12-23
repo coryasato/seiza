@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::csv::{self, Dialect};
 
 #[cfg(test)]
-mod check;
+pub(crate) mod check;
 
 /// A delimiter the visitor can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

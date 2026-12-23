@@ -25,13 +25,25 @@
 //! ([`Scan`]): a CSV's quoted field can hold a line break, a JSON string
 //! can't. The loop is written over a [`Host`] (the web build's engine and
 //! `File`, [`Browser`]; a test's fake), so it's natively tested.
+//!
+//! A compressed file goes through the same loop: its host is [`Zipped`],
+//! which inflates forward and holds the bytes from the start of the chunk
+//! being made. Where such a file ends is known only once it's met
+//! ([`Host::ending`]), and how it ended with it: whole, or cut by its
+//! damage ([`Cut`]), the whole records before it kept.
 
 use std::future::Future;
 use std::ops::Range;
 
+pub use zipped::{Holder, Zipped};
+
+use crate::gzip::Damage;
+
 use seiza_duckdb::EngineError;
 use seiza_duckdb::arrow::QueryResult;
 use seiza_duckdb::sql::{ColumnInfo, column, count, quote_identifier, same_name};
+
+mod zipped;
 
 /// The attached database the chunk tables live in. In memory, compressed:
 /// DuckDB doesn't compress an in-memory database unless asked. Attached
@@ -504,8 +516,12 @@ pub struct Widening {
 pub struct Chunk {
     pub table: String,
     pub rows: u64,
-    /// Bytes of the file read so far, this chunk included.
+    /// How much of the file is read so far, this chunk included, of
+    /// [`Host::size`]: a compressed file's, in its compressed bytes.
     pub bytes_read: f64,
+    /// No record follows it: the next [`Ingest::next`] says how the file
+    /// ended, `None` where it's whole.
+    pub last: bool,
     /// The chunk's time, as its reader counts it ([`Created::ms`]).
     pub ms: f64,
     /// Columns this chunk widened.
@@ -538,16 +554,145 @@ impl Chunks {
     }
 }
 
+/// Where a file's bytes end, and how.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ending {
+    pub at: f64,
+    pub how: Ended,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    Whole,
+    /// A compressed file read to its end, whose last checksum isn't its
+    /// contents': every row is in, and some may be wrong.
+    WrongChecksum,
+    Cut(Cut),
+}
+
+/// What ended a compressed file's bytes before its end: the whole records
+/// before it are kept, and one it cuts through never reaches DuckDB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cut {
+    Damaged(Damage),
+    /// More than [`crate::limits::MAX_COPIED_BYTES`], unzipped.
+    TooLarge,
+}
+
+impl Cut {
+    /// The file's note for a load that stopped here, after `rows` rows.
+    pub fn stopped(self, rows: u64) -> String {
+        let why = match self {
+            Self::Damaged(Damage::CutShort) => {
+                "the compressed file ends early. It may not have been downloaded whole.".to_owned()
+            }
+            Self::Damaged(Damage::Broken) => {
+                "the compressed file is damaged from there. The rows before it are shown."
+                    .to_owned()
+            }
+            Self::Damaged(Damage::Checksum) => {
+                "a checksum partway through the compressed file doesn't match its contents. \
+                 Some of these rows may be wrong, and the rest aren't read."
+                    .to_owned()
+            }
+            Self::Damaged(Damage::NotGzip) => {
+                "the file goes on with bytes that aren't gzip. Rows may be missing.".to_owned()
+            }
+            Self::TooLarge => format!(
+                "the file unzips to more than {}, the most Tycho loads. The rows before it are shown.",
+                crate::limits::max_copied()
+            ),
+        };
+        format!("{STOPPED}{}: {why}", crate::dataset::format_count(rows))
+    }
+
+    /// The first screen's refusal of `name`, cut before a whole record.
+    pub fn refusal(self, name: &str) -> String {
+        match self {
+            Self::Damaged(Damage::CutShort) => crate::files::cut_short_refusal(name),
+            Self::Damaged(Damage::Broken | Damage::Checksum) => {
+                format!("{name} is damaged before the end of its first row.")
+            }
+            Self::Damaged(Damage::NotGzip) => format!(
+                "{name} goes on with bytes that aren't gzip before the end of its first row."
+            ),
+            Self::TooLarge => unending_refusal(name, "a row"),
+        }
+    }
+}
+
+/// How a stopped load's note starts, the rows it kept after it: a message
+/// that starts so is the note whole, any other its reason.
+pub const STOPPED: &str = "Stopped reading after row ";
+
+/// The most a compressed file is unzipped past a chunk's start to find
+/// where the chunk ends, all of it held in the tab: twice what DuckDB reads
+/// as one JSON object (`docs/DECISIONS.md`, "Files and CSV", 2026-12-22).
+pub const MOST_HELD: u64 = 64 << 20;
+
+/// The note of a load whose next record, `what` ("a line"), has no end
+/// within [`MOST_HELD`].
+fn unending_stopped(what: &str, rows: u64) -> String {
+    format!(
+        "{STOPPED}{}: {what} after it runs on past {}. The rows before it are shown.",
+        crate::dataset::format_count(rows),
+        crate::dataset::format_bytes(MOST_HELD)
+    )
+}
+
+/// The same of a file's first record: the first screen's refusal.
+fn unending_refusal(name: &str, what: &str) -> String {
+    format!(
+        "{name} starts with {what} that runs on past {}, the most Tycho unzips to find its end.",
+        crate::dataset::format_bytes(MOST_HELD)
+    )
+}
+
+/// What's known of a compressed file as its load goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Unzipped {
+    /// How much it has unzipped to: the whole of it once it's read.
+    pub bytes: f64,
+    /// Zeros follow a compressed part of it, which DuckDB's own reader
+    /// refuses: the copied SQL says so.
+    pub zeros: bool,
+}
+
 /// What a load reads its file through and sends its statements to: the
-/// web build's engine and `File` ([`Browser`]), or a test's.
+/// web build's engine and `File` ([`Browser`]), or a test's. Every place in
+/// the file is in the bytes its records are written in: a compressed
+/// file's, unzipped. What isn't is [`Host::size`] and [`Host::spent`], what
+/// the visitor is shown.
 pub trait Host {
-    /// The file's size, in bytes.
+    /// The file's size on disk, in bytes, which progress counts to.
     fn size(&self) -> f64;
+    /// How much of `size` holds the file's bytes up to `at`.
+    fn spent(&self, at: f64) -> f64 {
+        at
+    }
+    /// Where the file ends, once that's known: a compressed file's is only
+    /// once it's met.
+    fn ending(&self) -> Option<Ending> {
+        Some(Ending {
+            at: self.size(),
+            how: Ended::Whole,
+        })
+    }
     /// The page's clock, in ms.
     fn now(&self) -> f64;
     /// Whether the load was stopped: nothing more is sent.
     fn stopped(&self) -> bool;
-    /// Bytes `start..end` of the file.
+    /// The most past a chunk's start its end is looked for.
+    fn most(&self) -> f64 {
+        f64::INFINITY
+    }
+    /// Reads on until the file is known to hold a byte past `to`, or to end
+    /// by it: then where.
+    fn reach(&self, to: f64) -> impl Future<Output = Result<Option<Ending>, EngineError>> {
+        let ending = self.ending().filter(|ending| ending.at <= to);
+        async move { Ok(ending) }
+    }
+    /// Bytes `start..end` of the file, [`Host::reach`]ed.
     fn read(&self, start: f64, end: f64) -> impl Future<Output = Result<Vec<u8>, EngineError>>;
     /// Bytes `start..end` registered with DuckDB as `name`.
     fn register(
@@ -556,23 +701,65 @@ pub trait Host {
         start: f64,
         end: f64,
     ) -> impl Future<Output = Result<(), EngineError>>;
+    /// DuckDB is done with `name`. A file's slice holds no bytes, so its
+    /// name is left registered; an unzipped chunk's are dropped with it.
+    fn unregister(&self, _name: &str) -> impl Future<Output = ()> {
+        async {}
+    }
+    /// Nothing before `at` is read again.
+    fn let_go(&self, _at: f64) {}
+    /// What's known of a compressed file; none of any other.
+    fn unzipped(&self) -> Option<Unzipped> {
+        None
+    }
     /// `sql`'s answer: refused as `Cancelled` once stopped, and cancelled
     /// by the stop while it runs.
     fn query(&self, sql: &str) -> impl Future<Output = Result<QueryResult, EngineError>>;
 }
 
+/// Where a chunk ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ChunkEnd {
+    /// At `at`, where a record does. `last`: no whole record follows, so
+    /// `at` is the file's end, or, where the file is cut ([`Cut`]), the end
+    /// of its last whole record: the chunk's own start where none is.
+    At { at: f64, last: bool },
+    /// No record ends within [`Host::most`] of its start; `read`, how far
+    /// it was looked for.
+    Never { read: f64 },
+}
+
+impl ChunkEnd {
+    /// Why the file named `name` can't be opened with a first chunk from
+    /// `start` to here: it's cut before a whole record, or its first one,
+    /// `what`, never ends.
+    pub fn refusal<H: Host>(self, host: &H, start: f64, name: &str, what: &str) -> Option<String> {
+        match self {
+            Self::Never { .. } => Some(unending_refusal(name, what)),
+            Self::At { at, .. } if at <= start => match host.ending()?.how {
+                Ended::Cut(cut) => Some(cut.refusal(name)),
+                Ended::Whole | Ended::WrongChecksum => None,
+            },
+            Self::At { .. } => None,
+        }
+    }
+}
+
 /// Where a format's chunks end, read from the file: copied out of its
 /// reader, so the next chunk's end is found while DuckDB reads this one.
 pub trait Scan {
+    /// What a record is, where one never ends: "a line".
+    const RECORD: &'static str;
+
     /// The end of the last whole record between `start` (where one
     /// starts) and `target`; past `target` where none ends by it (a record
-    /// longer than a chunk); the file's size at its end.
+    /// longer than a chunk); the file's own end at its end.
     fn end<H: Host>(
         &self,
         host: &H,
         start: f64,
         target: f64,
-    ) -> impl Future<Output = Result<f64, EngineError>>;
+    ) -> impl Future<Output = Result<ChunkEnd, EngineError>>;
 }
 
 /// A chunk being made: its table, its registered bytes, its place.
@@ -642,7 +829,7 @@ pub trait Reader {
 #[derive(Debug, Clone, PartialEq)]
 pub struct First {
     pub start: f64,
-    pub end: f64,
+    pub end: ChunkEnd,
     /// The name its bytes are registered under.
     pub file: String,
 }
@@ -656,7 +843,9 @@ pub struct Ingest<H, R> {
     /// Where the next chunk starts, and where it ends once found (the
     /// next chunk's end is found while DuckDB reads the current one).
     start: f64,
-    end: Option<f64>,
+    end: Option<ChunkEnd>,
+    /// The last chunk is made: only how the file ended is left to say.
+    over: bool,
     /// The next chunk's name, when it's registered already (chunk 0).
     registered: Option<String>,
     index: u64,
@@ -678,6 +867,7 @@ impl<H: Host, R: Reader> Ingest<H, R> {
             open,
             start: first.start,
             end: Some(first.end),
+            over: false,
             registered: Some(first.file),
             index: 0,
             rows: 0,
@@ -708,26 +898,58 @@ impl<H: Host, R: Reader> Ingest<H, R> {
         self.host.size()
     }
 
-    /// Makes the next chunk's table. `None` once the whole file is in.
-    pub async fn next(&mut self) -> Option<Result<Chunk, EngineError>> {
-        let size = self.host.size();
-        if self.start >= size && self.index > 0 {
-            return None;
-        }
-        Some(self.make_chunk(size).await)
+    /// What's known of a compressed file so far; none of any other.
+    pub fn unzipped(&self) -> Option<Unzipped> {
+        self.host.unzipped()
     }
 
-    async fn make_chunk(&mut self, size: f64) -> Result<Chunk, EngineError> {
-        let failed = |error: String| EngineError::Engine(error);
-        let (start, index) = (self.start, self.index);
-        let scan = self.reader.scan();
+    /// What cut the file short, once its end is met.
+    pub fn cut(&self) -> Option<Cut> {
+        match self.host.ending()?.how {
+            Ended::Cut(cut) => Some(cut),
+            Ended::Whole | Ended::WrongChecksum => None,
+        }
+    }
+
+    /// Makes the next chunk's table. `None` once the whole file is in; a
+    /// file cut short ends in why, its rows before it in.
+    pub async fn next(&mut self) -> Option<Result<Chunk, EngineError>> {
+        if self.over {
+            return self.ended();
+        }
         let end = match self.end.take() {
             Some(end) => end,
             None => {
-                scan.end(&self.host, start, start + self.sizer.next() as f64)
-                    .await?
+                let target = self.start + self.sizer.next() as f64;
+                let scan = self.reader.scan();
+                match scan.end(&self.host, self.start, target).await {
+                    Ok(end) => end,
+                    Err(error) => return Some(Err(error)),
+                }
             }
         };
+        match end {
+            ChunkEnd::At { at, last } if last && at <= self.start && self.index > 0 => {
+                self.over = true;
+                self.ended()
+            }
+            ChunkEnd::At { at, last } => Some(self.make_chunk(at, last).await),
+            ChunkEnd::Never { .. } => Some(Err(EngineError::Engine(unending_stopped(
+                <R::Scan as Scan>::RECORD,
+                self.rows,
+            )))),
+        }
+    }
+
+    /// How the file ended, every whole record of it in a table.
+    fn ended(&self) -> Option<Result<Chunk, EngineError>> {
+        self.cut()
+            .map(|cut| Err(EngineError::Engine(cut.stopped(self.rows))))
+    }
+
+    async fn make_chunk(&mut self, end: f64, last: bool) -> Result<Chunk, EngineError> {
+        let failed = |error: String| EngineError::Engine(error);
+        let (start, index) = (self.start, self.index);
         let file = match self.registered.take() {
             Some(file) => file,
             None => {
@@ -737,13 +959,55 @@ impl<H: Host, R: Reader> Ingest<H, R> {
             }
         };
         let table = table(self.open, index);
-        let next = (end < size).then(|| end + self.sizer.next() as f64);
-        let (host, reader) = (&self.host, &mut self.reader);
+        let made = self.fill(&table, &file, end, last).await;
+        // Its table is made, or won't be.
+        self.host.unregister(&file).await;
+        let (created, next_end) = made?;
+        self.host.let_go(end);
+        let memory = self.host.query(MEMORY_SQL).await?;
+        let memory = count(&memory, column(&memory, "bytes").map_err(failed)?).map_err(failed)?;
+        check_chunk((end - start) as u64, created.rows, memory).map_err(failed)?;
+        self.sizer.record((end - start) as u64, created.ms);
+        self.start = end;
+        self.end = next_end;
+        self.index += 1;
+        self.rows += created.rows;
+        // Last too where all that follows is a record the file's cut tears.
+        self.over = last || matches!(next_end, Some(ChunkEnd::At { at, last: true }) if at <= end);
+        let read = match self.host.ending() {
+            Some(ending) if self.over => ending.at,
+            _ => end,
+        };
+        Ok(Chunk {
+            table,
+            rows: created.rows,
+            bytes_read: self.host.spent(read),
+            last: self.over,
+            ms: created.ms,
+            widened: created.widened,
+            late: created.late,
+            memory,
+        })
+    }
+
+    /// Copies the chunk from its start to `end`, registered as `file`, into
+    /// `table`, and finds where the one after it ends (none after the
+    /// `last`).
+    async fn fill(
+        &mut self,
+        table: &str,
+        file: &str,
+        end: f64,
+        last: bool,
+    ) -> Result<(Created, Option<ChunkEnd>), EngineError> {
+        let scan = self.reader.scan();
+        let target = end + self.sizer.next() as f64;
+        let (host, reader, index) = (&self.host, &mut self.reader, self.index);
         let created = reader.create(
             host,
             Making {
-                table: &table,
-                file: &file,
+                table,
+                file,
                 index,
                 rows_before: self.rows,
                 own: &self.names,
@@ -753,41 +1017,22 @@ impl<H: Host, R: Reader> Ingest<H, R> {
         // are awaited, so a failed scan doesn't abandon the query (it's
         // found again, and reported, at the next chunk).
         let scanning = async {
-            match next {
-                Some(target) => scan.end(host, end, target).await.ok(),
-                None => None,
+            if last {
+                None
+            } else {
+                scan.end(host, end, target).await.ok()
             }
         };
         let (created, next_end) = futures::future::join(created, scanning).await;
-        self.end = next_end;
         let created = created?;
-        self.reader
-            .after(
-                &self.host,
-                Made {
-                    index,
-                    start,
-                    end,
-                    rows: created.rows,
-                },
-            )
-            .await?;
-        let memory = self.host.query(MEMORY_SQL).await?;
-        let memory = count(&memory, column(&memory, "bytes").map_err(failed)?).map_err(failed)?;
-        check_chunk((end - start) as u64, created.rows, memory).map_err(failed)?;
-        self.sizer.record((end - start) as u64, created.ms);
-        self.start = end;
-        self.index += 1;
-        self.rows += created.rows;
-        Ok(Chunk {
-            table,
+        let made = Made {
+            index,
+            start: self.start,
+            end,
             rows: created.rows,
-            bytes_read: end,
-            ms: created.ms,
-            widened: created.widened,
-            late: created.late,
-            memory,
-        })
+        };
+        self.reader.after(&self.host, made).await?;
+        Ok((created, next_end))
     }
 }
 
@@ -838,22 +1083,154 @@ mod web {
         }
     }
 
-    /// The web build's host: the engine, the visitor's `File`, and the
-    /// load's [`Stop`].
+    /// The web build's host: the visitor's file as it is, or unzipped.
     #[derive(Clone)]
-    pub struct Browser {
+    pub enum Browser {
+        Plain(Direct),
+        Zipped(Zipped<Direct>),
+    }
+
+    impl Browser {
+        /// The host of `file`, unzipped where its first two bytes say it's
+        /// gzip, whatever its name. A file that can't be read here says so
+        /// at the load's own first read.
+        pub async fn of(engine: Engine, file: web_sys::File, stop: Stop) -> Self {
+            let head = crate::files::read(&file, 0.0, 2.0).await;
+            let direct = Direct { engine, file, stop };
+            if head.is_ok_and(|head| head == crate::gzip::MAGIC) {
+                Self::Zipped(Zipped::new(direct))
+            } else {
+                Self::Plain(direct)
+            }
+        }
+
+        fn direct(&self) -> &Direct {
+            match self {
+                Self::Plain(direct) => direct,
+                Self::Zipped(zipped) => zipped.inner(),
+            }
+        }
+    }
+
+    impl Host for Browser {
+        fn size(&self) -> f64 {
+            self.direct().size()
+        }
+
+        fn spent(&self, at: f64) -> f64 {
+            match self {
+                Self::Plain(direct) => direct.spent(at),
+                Self::Zipped(zipped) => zipped.spent(at),
+            }
+        }
+
+        fn ending(&self) -> Option<Ending> {
+            match self {
+                Self::Plain(direct) => direct.ending(),
+                Self::Zipped(zipped) => zipped.ending(),
+            }
+        }
+
+        fn now(&self) -> f64 {
+            self.direct().now()
+        }
+
+        fn stopped(&self) -> bool {
+            self.direct().stopped()
+        }
+
+        fn most(&self) -> f64 {
+            match self {
+                Self::Plain(direct) => direct.most(),
+                Self::Zipped(zipped) => zipped.most(),
+            }
+        }
+
+        async fn reach(&self, to: f64) -> Result<Option<Ending>, EngineError> {
+            match self {
+                Self::Plain(direct) => direct.reach(to).await,
+                Self::Zipped(zipped) => zipped.reach(to).await,
+            }
+        }
+
+        async fn read(&self, start: f64, end: f64) -> Result<Vec<u8>, EngineError> {
+            match self {
+                Self::Plain(direct) => direct.read(start, end).await,
+                Self::Zipped(zipped) => zipped.read(start, end).await,
+            }
+        }
+
+        async fn register(&self, name: &str, start: f64, end: f64) -> Result<(), EngineError> {
+            match self {
+                Self::Plain(direct) => direct.register(name, start, end).await,
+                Self::Zipped(zipped) => zipped.register(name, start, end).await,
+            }
+        }
+
+        async fn unregister(&self, name: &str) {
+            match self {
+                Self::Plain(direct) => direct.unregister(name).await,
+                Self::Zipped(zipped) => zipped.unregister(name).await,
+            }
+        }
+
+        fn let_go(&self, at: f64) {
+            match self {
+                Self::Plain(direct) => direct.let_go(at),
+                Self::Zipped(zipped) => zipped.let_go(at),
+            }
+        }
+
+        fn unzipped(&self) -> Option<Unzipped> {
+            match self {
+                Self::Plain(direct) => direct.unzipped(),
+                Self::Zipped(zipped) => zipped.unzipped(),
+            }
+        }
+
+        fn query(&self, sql: &str) -> impl Future<Output = Result<QueryResult, EngineError>> {
+            self.direct().query(sql)
+        }
+    }
+
+    /// The engine, the visitor's `File`, its bytes as they are on disk, and
+    /// the load's [`Stop`].
+    #[derive(Clone)]
+    pub struct Direct {
         engine: Engine,
         file: web_sys::File,
         stop: Stop,
     }
 
-    impl Browser {
-        pub fn new(engine: Engine, file: web_sys::File, stop: Stop) -> Self {
-            Self { engine, file, stop }
+    impl Holder for Direct {
+        type Piece = web_sys::File;
+
+        fn piece(&self, name: &str, bytes: &[u8]) -> Result<web_sys::File, EngineError> {
+            // Copied out of the wasm's memory: DuckDB's worker reads it.
+            let bytes = js_sys::Uint8Array::from(bytes);
+            web_sys::File::new_with_u8_array_sequence(&js_sys::Array::of1(&bytes), name)
+                .map_err(|_| EngineError::Engine("the browser couldn't hold a part of it".into()))
+        }
+
+        async fn register_piece(
+            &self,
+            name: &str,
+            piece: web_sys::File,
+        ) -> Result<(), EngineError> {
+            self.engine
+                .register_file(name, FileSource::File(piece))
+                .await
+                .map(drop)
+        }
+
+        /// Sent now, stopped or not. An engine that's gone holds no name.
+        fn drop_name(&self, name: &str) -> impl Future<Output = ()> {
+            let dropped = self.engine.drop_file(name);
+            async move { drop(dropped.await) }
         }
     }
 
-    impl Host for Browser {
+    impl Host for Direct {
         fn size(&self) -> f64 {
             self.file.size()
         }

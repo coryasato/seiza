@@ -25,7 +25,11 @@
 //   column DuckDB's error names;
 // - a decimal comma's number with and without thousands marks, and commas
 //   as thousands marks;
-// - each delimiter's columns, and a first row as data.
+// - each delimiter's columns, and a first row as data;
+// - the copied SQL over each file of one chunk compressed (named `.gz`, and
+//   not), and over one never compressed that kept a `.gz`, reading the
+//   page's own rows; over one padded with zeros, refused by DuckDB, as the
+//   line above it says.
 //
 // And the guard against `read_csv` itself: for each of the numbers'
 // settings and each family of number, a file a value read by `read_csv`
@@ -38,7 +42,7 @@
 // Run: just tycho read-check (needs `just tycho data-deps`).
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
@@ -47,6 +51,8 @@ const READ = join(import.meta.dirname, 'fixtures-src/read');
 const dir = mkdtempSync(join(tmpdir(), 'tycho-read-'));
 process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
 const answersFile = join(dir, 'answers.json');
+const work = join(dir, 'work');
+mkdirSync(work);
 
 type Line = Record<string, unknown>;
 type Answer = { columns: string[]; rows: unknown[][] } | { error: string };
@@ -57,7 +63,7 @@ function pass(): Line[] {
   writeFileSync(answersFile, JSON.stringify(answers));
   const output = execFileSync('cargo', ['test', '-q', '-p', 'tycho', 'print_read_checks', '--', '--ignored', '--nocapture'], {
     encoding: 'utf8',
-    env: { ...process.env, TYCHO_READ_DIR: READ, TYCHO_READ_ANSWERS: answersFile },
+    env: { ...process.env, TYCHO_READ_DIR: READ, TYCHO_READ_ANSWERS: answersFile, TYCHO_READ_WORK: work },
     maxBuffer: 1 << 28,
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -103,6 +109,8 @@ interface Done {
   columns: [string, string][];
   rows: number;
   widened: { column: string; chunk: number; why: string }[];
+  /** The copied SQL over the file compressed, and whether DuckDB refuses it. */
+  compressed: { sql: string; refused: boolean }[];
   zeros: [string, string][];
   bothWays: [string, string, string][];
   firstDate: string;
@@ -328,6 +336,7 @@ const EXPECTED: Record<string, Expected> = {
   },
 };
 
+let copies = 0;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 for (const [name, read] of done) {
   const expected = EXPECTED[name];
@@ -357,6 +366,13 @@ for (const [name, read] of done) {
   }
   check(name, page.rows.length === read.rows, `its page holds ${page.rows.length} rows of ${read.rows}`);
   check(name, same(page.columns, names), `its page's columns are ${page.columns.join(', ')}, the reading's ${names.join(', ')}`);
+  for (const { sql, refused } of read.compressed) {
+    const copied = await ask(sql);
+    copies++;
+    if (refused) check(name, 'error' in copied && copied.error.includes('not a GZIP stream'), `DuckDB doesn't refuse a file padded with zeros, as its comment line says: ${JSON.stringify(copied).slice(0, 200)} (${sql})`);
+    else if ('error' in copied) check(name, false, `the copied SQL failed: ${copied.error.split('\n')[0]} (${sql})`);
+    else check(name, same(copied.columns, names) && same(copied.rows, page.rows), `the copied SQL reads ${JSON.stringify(copied.rows.slice(0, 2))}…, the page ${JSON.stringify(page.rows.slice(0, 2))}… (${sql})`);
+  }
   for (const [cell, value] of Object.entries(expected.cells ?? {})) {
     const [row, column] = [Number(cell.slice(0, cell.indexOf('.'))), cell.slice(cell.indexOf('.') + 1)];
     const found = page.rows[row]?.[page.columns.indexOf(column)];
@@ -380,6 +396,8 @@ for (const [name, read] of done) {
 for (const name of Object.keys(EXPECTED)) {
   if (!done.has(name)) check(name, false, 'the crate has no such case');
 }
+
+check('the compressed copies', copies > 40, `the crate printed ${copies}`);
 
 // ------------------------------------------------ the guard against read_csv
 

@@ -2,6 +2,7 @@
 //! DuckDB's answers by the statement sent, every one ready at once.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
@@ -10,11 +11,15 @@ use arrow::array::{ArrayRef, Int64Array};
 use seiza_duckdb::EngineError;
 use seiza_duckdb::arrow::QueryResult;
 
-use super::Host;
+use super::{Holder, Host};
 use crate::read::testing::{result, strings};
 
 /// What DuckDB answers to a statement: the test's own.
 pub type Answers = Box<dyn FnMut(&str) -> Result<QueryResult, EngineError>>;
+
+/// What DuckDB answers to a statement over the bytes registered under the
+/// name it reads (none, where it reads no file).
+pub type Oracle = fn(&str, &[u8]) -> Result<QueryResult, EngineError>;
 
 /// A file of `bytes` and an engine answering as `answers` says, each
 /// statement taking 10 ms of the clock.
@@ -23,8 +28,12 @@ pub struct Fake {
     answers: RefCell<Answers>,
     /// Every statement sent, in order.
     pub sent: RefCell<Vec<String>>,
-    /// Every registration: its name and its bytes.
+    /// Every registration of a part of the file: its name and its bytes.
     pub registered: RefCell<Vec<(String, f64, f64)>>,
+    /// The bytes DuckDB was given, a name at a time, in order.
+    pub given: RefCell<Vec<(String, Vec<u8>)>>,
+    /// The names it still has.
+    pub names: RefCell<BTreeMap<String, Vec<u8>>>,
     clock: Cell<f64>,
     pub stopped: Cell<bool>,
 }
@@ -36,9 +45,38 @@ impl Fake {
             answers: RefCell::new(answers),
             sent: RefCell::default(),
             registered: RefCell::default(),
+            given: RefCell::default(),
+            names: RefCell::default(),
             clock: Cell::new(0.0),
             stopped: Cell::new(false),
         }
+    }
+
+    /// The same, each answer read from the bytes the statement names. One
+    /// that names bytes DuckDB no longer has is the test's failure.
+    pub fn reading(bytes: impl Into<Vec<u8>>, oracle: Oracle) -> std::rc::Rc<Self> {
+        std::rc::Rc::new_cyclic(|fake: &std::rc::Weak<Self>| {
+            let fake = fake.clone();
+            Self::new(
+                bytes,
+                Box::new(move |sql| {
+                    let fake = fake.upgrade().unwrap();
+                    let names = fake.names.borrow();
+                    let read = sql
+                        .split('\'')
+                        .find(|word| word.starts_with("tycho/file-"))
+                        .map(|name| &names.get(name).expect("a name DuckDB has")[..]);
+                    oracle(sql, read.unwrap_or_default())
+                }),
+            )
+        })
+    }
+
+    fn give(&self, name: &str, bytes: Vec<u8>) {
+        self.given
+            .borrow_mut()
+            .push((name.to_owned(), bytes.clone()));
+        self.names.borrow_mut().insert(name.to_owned(), bytes);
     }
 
     /// The statements sent that start with `start`.
@@ -79,6 +117,7 @@ impl Host for Fake {
         self.registered
             .borrow_mut()
             .push((name.to_owned(), start, end));
+        self.give(name, self.bytes[start as usize..end as usize].to_vec());
         Ok(())
     }
 
@@ -115,6 +154,27 @@ impl Host for &Fake {
 
     async fn query(&self, sql: &str) -> Result<QueryResult, EngineError> {
         (*self).query(sql).await
+    }
+}
+
+impl Holder for &Fake {
+    type Piece = Vec<u8>;
+
+    fn piece(&self, _name: &str, bytes: &[u8]) -> Result<Vec<u8>, EngineError> {
+        Ok(bytes.to_vec())
+    }
+
+    async fn register_piece(&self, name: &str, piece: Vec<u8>) -> Result<(), EngineError> {
+        if self.stopped.get() {
+            return Err(EngineError::Cancelled);
+        }
+        self.give(name, piece);
+        Ok(())
+    }
+
+    fn drop_name(&self, name: &str) -> impl Future<Output = ()> {
+        self.names.borrow_mut().remove(name);
+        async {}
     }
 }
 
