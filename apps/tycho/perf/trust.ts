@@ -266,6 +266,12 @@ function startGate(): Promise<Server> {
   server.on('connection', (socket) => {
     gate.sockets.add(socket);
     socket.on('close', () => gate.sockets.delete(socket));
+    // A cut network opens no connection. WebKit opens one more after a reset
+    // and may send nothing on it, and what it was for then waits on it for
+    // good. Closed once it has had time for its request, whose path is
+    // recorded as refused.
+    // wait: fixed, a request comes with its connection or not at all
+    if (gate.cut) setTimeout(() => socket.bytesRead === 0 && socket.destroy(), 200);
   });
   return new Promise((resolve) => server.listen(PORT + 1, 'localhost', () => resolve(server)));
 }
@@ -1357,6 +1363,8 @@ async function stored(browser: string): Promise<void> {
       const session = (await page.evaluate(storedRead)).session;
       const t = await until("the tab's note listed", () => trust(page), (x) => (x?.kept ?? []).some((row) => row.label === "This tab's note"), STEP).catch(() => trust(page));
       check(browser, "the tab's note held, and listed", session.length === 1 && t!.kept.some((row) => row.label === "This tab's note"), `${session.join(', ')}; ${t!.kept.map((r) => r.label).join(', ')}`);
+      // The switch off is a new page, and DuckDB may still be reading.
+      run.during = 'leaving: the switch off';
       await turnOff(page);
       check(browser, "the switch off: its cookie gone", !(await context.cookies()).some((c) => c.name === LOCAL_COOKIE));
     });

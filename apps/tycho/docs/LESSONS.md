@@ -2359,6 +2359,15 @@ Results: no results note (Tycho records no measurements); the evidence is C2's a
 
 Results: no results note (Tycho records no measurements); the evidence is D1's line in `PLAN.md`.
 
+## M41, part D, second session: the last checks, and the close (2026-12-23)
+
+- **A cut network that accepts a connection isn't cut.** `trust`'s gate refused each request as it came. WebKit asks again after a reset, and at times opened a connection and sent nothing on it: the gate had nothing to refuse, and the import of React's chunk or the engine waited on it for good. It looked like a page with no words for its failure, one run in eight, and the traced scratch copy settled it: no byte had come on any connection left open. The gate closes a silent one now.
+- **Two checks side by side were one browser's two tabs, half joined.** Playwright's WebKit keeps one private file storage for an origin whatever the profile, and doesn't share its locks: beside `kept`, `export` had its kept copy swept by the other's start, and beside another `export` it counted both's files, a different failure each run. A probe that printed the folder's names settled it: half weren't that page's. (`.claude/rules/perf-harness.md`.)
+- **One scenario knew the footer comes late, and another didn't.** `context`'s `copy` copies until the ranges are in; `phone` copied once, and passed for as long as WebKit was quick. A wait a check has learned belongs in the helper every scenario calls.
+- **A built note goes stale by a change elsewhere.** The canvas said a refusal moves the first screen's group down 40 px; a bug session had fixed the heading in place the same day, and nothing pointed from one to the other.
+
+Results: no results note (Tycho records no measurements); the evidence is D2's and D3's lines in `docs/milestones.md`.
+
 ## Bugs: DuckDB's memory (2026-12-22)
 
 The first group of "Bugs": a Parquet export's reserve, wrong both ways, and a check's control that failed now and then.

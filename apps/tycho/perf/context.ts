@@ -682,20 +682,29 @@ function sameEnd(got: unknown, want: unknown, type: string): boolean {
 
 // ------------------------------------------------------------- scenarios
 
+const hasRanges = (text: string) => parse(text).json?.columns.some((c) => c.min !== undefined) ?? false;
+
+/**
+ * The plain context from Share, with the footer's ranges in it. It is
+ * written from what's read at the press: a copy before the footer is in has
+ * no range, and says so. So it is copied again until they are; `early` is
+ * the first copy.
+ */
+async function copyWithRanges(page: Page) {
+  const early = await copyFromShare(page, false);
+  let plain = early;
+  const end = Date.now() + STEP;
+  while (!hasRanges(plain.text) && Date.now() < end) plain = await copyFromShare(page, false);
+  return { early, plain };
+}
+
 const scenarios: Record<string, (run: Run) => Promise<void>> = {
   async copy(run) {
     const { page, check } = run;
     await load(run);
     await openSample(page);
     const origin = new URL(page.url()).origin;
-    // The context is written from what's read at the press: a copy before
-    // the footer is in has no range, and says so. Copied again until the
-    // footer's ranges are in it.
-    const hasRanges = (text: string) => parse(text).json?.columns.some((c) => c.min !== undefined) ?? false;
-    let plain = await copyFromShare(page, false);
-    const early = plain;
-    const end = Date.now() + STEP;
-    while (!hasRanges(plain.text) && Date.now() < end) plain = await copyFromShare(page, false);
+    const { early, plain } = await copyWithRanges(page);
     if (!hasRanges(early.text))
       check('a copy before the footer is read: no range, and its line says so', early.line === "Context copied: 36 columns, no cell text. No ranges are in it yet: open a column's profile to add its range.", early.line);
     const p = parse(plain.text);
@@ -1444,7 +1453,7 @@ const scenarios: Record<string, (run: Run) => Promise<void>> = {
     const { page, check } = run;
     await load(run);
     await openSample(page);
-    const plain = await copyFromShare(page, false);
+    const { plain } = await copyWithRanges(page);
     check("at a phone, Share's drawer: the plain context", parse(plain.text).json !== null && plain.line === `Context copied: ${GCAT_EXPECTED.length} columns, no cell text.`, plain.line);
     const rowsCopy = await copyFromShare(page, true);
     check('…and with sample rows', parse(rowsCopy.text).json?.sample?.rows.length === 5 && /Cell text is in it\.$/.test(rowsCopy.line ?? ''), rowsCopy.line);

@@ -11,7 +11,7 @@ paths:
 
 # How a CSV is read, and read again (Tycho)
 
-What the sniffer chose for a CSV, the visitor's corrections to it, the opening's lines, the guard against zeros, the refusals, and their checks. A JSON Lines file's reading, which has no correction, is `.claude/rules/tycho/jsonl.md`'s. A read again is the recovery's machine's (`.claude/rules/tycho/recovery.md`); its verb, `read`, the command bar's (`.claude/rules/tycho/command.md`). Tycho's rules and map: `apps/tycho/CLAUDE.md`. Paths are relative to `apps/tycho/`.
+What the sniffer chose for a CSV, the visitor's corrections to it, the opening's lines, the guard against zeros, the refusals, and their checks. A JSON Lines file's reading, which has no correction, is `.claude/rules/tycho/jsonl.md`'s, and so is how a compressed file of either format is told, loaded, and cut. A read again is the recovery's machine's (`.claude/rules/tycho/recovery.md`); its verb, `read`, the command bar's (`.claude/rules/tycho/command.md`). Tycho's rules and map: `apps/tycho/CLAUDE.md`. Paths are relative to `apps/tycho/`.
 
 ## In the crate
 
@@ -20,6 +20,7 @@ What the sniffer chose for a CSV, the visitor's corrections to it, the opening's
 - **The editor's words, and its line,** are the crate's (`read::Editor`; `command::read_editor_line`, what changed between two readings): the page writes no word and no command.
 - **A correction under an export asks "Stop it?" first** (`docs/DECISIONS.md`, "Scope", 2026-12-13), in the notice, the bar under its command saying so; kept, the bar says "Not read again: the export goes on."; the rest is `.claude/rules/tycho/export.md`'s ("Closing an exporting view…").
 - **What a screen reader hears of a read again is the crate's news** (`frame::ReadNews`, set by `workbench/recovering.rs` as the read begins and as it ends, `undo`'s read's too), never inferred on the page from the state's changes: a read of a small file begins and ends between two renders (`docs/DECISIONS.md`, "Scope", 2026-12-08, "A read again's news is the crate's").
+- **A `.csv.gz` is read and corrected as the CSV inside it,** the whole file unzipped again for each read. Its first scan, before the dialect is known, refuses nothing at the 64 MiB bound: what was read is sniffed, its first 4 MiB of whole lines (`csv::SNIFFED_MOST`, a file read as it is too), and only the cut with the dialect found can say a quote never closes.
 - **The refusals:** `files::kind_of` (a UTF-16 or UTF-32 mark, a spreadsheet's file by its name or first bytes) before the engine is asked; DuckDB's own words (`csv::not_utf8`) or sniffed names holding NUL bytes at the first chunk, and a first chunk of lines that became no rows (`csv::first_chunk_rows`: a quote that never closes); past it, the read stops there with the rows before it kept (`csv::stopped_words`).
 
 ## On the page (`web/src/frame/read.tsx`)
