@@ -101,6 +101,8 @@
 // - `small`: on gcat (under the 32 MB line), each step runs with nothing
 //   asked: a filter, a sort, a grouping, a pivot and its totals, find, a
 //   profile, a whole column's summary, and an export saved (a download).
+// - `tiny`: a file of 376 bytes: the status bar and the file's menu say
+//   what's read and its size in kB, and no more read than its size.
 // - `big`: on x27 (past it): a filter on a small column asks (every
 //   step does on its 1,378 row groups), one on a larger column asks in the
 //   notice with nothing fetched until its press, its task's
@@ -209,8 +211,10 @@ const BUILD: Record<string, string> = {
   'rg.parquet': 'x27-rg1048576.parquet',
   'footer.parquet': 'footer',
 };
-/** A CSV and an encrypted Parquet file's ends, written here. */
+/** A CSV, an encrypted Parquet file's ends, and a Parquet file of 8 rows
+ *  (`id`, `answer`; native DuckDB's), written here. */
 const BODIES: Record<string, Buffer> = {
+  'tiny.parquet': Buffer.from('UEFSMRUAFUwVSiwVEBUAFQYVBgAAJiQCAAAAEAEAAAAAAQUBDkwDAAAABAAAAAUAAAAGAAAABwAAABUAFbwBFWwsFRAVABUGFQYAAF5AAgAAABABBwAAAHJlcGx5IDAZCwAxGQsAMhkLADMZCwA0GQsANRkLLDYHAAAAcmVwbHkgNxUCGTw1ABgNZHVja2RiX3NjaGVtYRUEABUCJQIYAmlkJSIAFQwlAhgGYW5zd2VyJQAAFhAZHBksJgAcFQIZFQAZGAJpZBUCFhAWbhZsJgg8GAQHAAAAGAQAAAAAFgAoBAcAAAAYBAAAAAAREQAAACYAHBUMGRUAGRgGYW5zd2VyFQIWEBbgARaQASZ0PBgHcmVwbHkgNxgHcmVwbHkgMBYAKAdyZXBseSA3GAdyZXBseSAwEREAAAAWzgIWECYIFvwBACgoRHVja0RCIHZlcnNpb24gdjEuNC41IChidWlsZCBmMzFiZTU3YzE4KQDuAAAAUEFSMQ==', 'base64'),
   'rows.csv': Buffer.from('a,b\n1,2\n3,4\n'),
   'sealed.parquet': Buffer.concat([Buffer.from('PARE'), Buffer.alloc(4088), Buffer.from('PARE')]),
 };
@@ -1403,6 +1407,21 @@ const SCENARIOS: Record<string, { phone?: true; strict?: true; run: (r: Run) => 
       const file = await download.catch(() => null);
       say('an export: saved, nothing asked', !!file && /\.csv$/.test(file.suggestedFilename()), file?.suggestedFilename());
       await bound.settled(page);
+    },
+  },
+
+  tiny: {
+    async run({ page, say }) {
+      await turnOn(page);
+      const w = await openRemote(page, 'tiny.parquet');
+      say('its rows', w.rows === 8, w.rows);
+      const status = await whereFrom(page);
+      const said = /^Read from (\S+) · ([\d.]+) of 0\.4 kB$/.exec(status ?? '');
+      say('the status bar: kB, never "0 of 0 MB"', said?.[1] === HOST && Number(said[2]) > 0, status);
+      say('…no more read than its size', !!said && Number(said[2]) <= 0.4, { status, served: bytesAsked() });
+      await page.getByRole('button', { name: /tiny\.parquet/ }).first().click();
+      const soFar = await page.waitForSelector('[data-remote-read]', { timeout: 5000 }).then((e) => e.innerText()).catch(() => null);
+      say("the file's menu: the same", /[\d.]+ of 0\.4 kB so far$/.test(soFar ?? ''), soFar);
     },
   },
 

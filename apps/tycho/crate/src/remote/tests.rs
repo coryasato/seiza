@@ -775,6 +775,15 @@ fn a_step_says_its_cost() {
         read_from(host, 0, 1_017_000_000),
         "Read from huggingface.co · 0 of 1 GB"
     );
+    // A small file, never "0 of 0 MB".
+    assert_eq!(
+        read_from(host, 4_231, 4_231),
+        "Read from huggingface.co · 4.2 of 4.2 kB"
+    );
+    assert_eq!(
+        read_so_far(host, 1_850, 45_000),
+        "Read from huggingface.co · 1.9 of 45 kB so far"
+    );
     // URL 11: find, by the file's size.
     assert_eq!(
         find_refusal(412_000_000, host).as_deref(),
@@ -851,9 +860,12 @@ fn a_read_that_fails_later() {
 #[test]
 fn sizes() {
     for (bytes, text) in [
-        (0, "0 MB"),
-        (12_000, "0 MB"),
-        (60_000, "0.1 MB"),
+        (0, "0 kB"),
+        (989, "1 kB"),
+        (4_231, "4.2 kB"),
+        (12_000, "12 kB"),
+        (999_400, "999 kB"),
+        (999_600, "1 MB"),
         (1_780_000, "1.8 MB"),
         (9_960_000, "10 MB"),
         (32_000_000, "32 MB"),

@@ -694,9 +694,9 @@ pub const WAIT_MS: u32 = 20_000;
 
 /// What a footer adds to the open's [`Deadline`]: 5 s a MB, its fetch on a
 /// slow link (a quarter of a MB a second, about 2 Mbps) and DuckDB's parse
-/// beside it (about a second a MB: the 44.9 MB test footer opened in 46 s
-/// on the local origin, `docs/DECISIONS.md`, "Scope", 2026-12-12, "The
-/// footer's ceiling is 128 MB…"). DuckDB fetches the footer in one
+/// beside it (a second a MB allowed: the 44.9 MB test footer was fetched and
+/// read in 4 s on the local origin; `docs/DECISIONS.md`, "Scope",
+/// 2026-12-12, "The footer's ceiling is 128 MB…"). DuckDB fetches the footer in one
 /// request, so no count of bytes moves until it lands, and the time is
 /// the footer's length's: 30 s for 2 MB, 4 min for the test footer, 11 at
 /// the ceiling. Cancel gives an open up sooner.
@@ -1517,7 +1517,7 @@ fn listed(columns: &[&str]) -> String {
 }
 
 /// A remote file's sizes, in decimal units: three figures at most, one
-/// decimal under ten ("6.2 MB", "318 MB", "1.4 GB").
+/// decimal under ten ("4.2 kB", "6.2 MB", "318 MB", "1.4 GB").
 pub fn mb(bytes: u64) -> String {
     let (value, unit) = in_unit(bytes, unit_of(bytes));
     format!("{value} {unit}")
@@ -1531,7 +1531,8 @@ fn of(done: u64, whole: u64) -> String {
     format!("{done} of {whole} {name}")
 }
 
-const UNITS: [(u64, &str); 3] = [
+const UNITS: [(u64, &str); 4] = [
+    (1_000, "kB"),
     (1_000_000, "MB"),
     (1_000_000_000, "GB"),
     (1_000_000_000_000, "TB"),

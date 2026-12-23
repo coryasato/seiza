@@ -2386,3 +2386,12 @@ The last of "DuckDB's memory": a sort of rows that compress started with far too
 - **A check that keeps the first 240 characters of a query judged it by what it had cut.** The footer's query grew past that in the change before this one, and `perf/remote.ts` took it for a read of the rows. It tells a footer's by the whole query now.
 
 Results: no results note (Tycho records no measurements).
+
+## Bugs: remote files (2026-12-23)
+
+- **The large footer was not what was slow.** The bug named the two longest queries, 150 s each; alone, the footer's takes 2.4 s. DuckDB runs its queries in turns, so each was as long as the reads of rows beside it, and one page of 1,024 rows takes 38.7 s by itself. Timed alone, each query says what it costs; timed together, only that they shared.
+- **DuckDB sets up a row group's columns once for each column.** A profile of native DuckDB showed it in one run (`PrepareRowGroupBuffer`), and its source confirmed it; five columns of the same file take 49 ms where 600 take 6 s.
+- **A probe's `count(*)` around a query measures another query.** DuckDB drops the columns nothing reads: 0.6 s for the page that takes 38.7.
+- **A check passed by looking early.** The wait for a notice to go was met in the moment between the press and the next frame, and the notice it waited out came back each time ("Bugs").
+
+Results: no results note (Tycho records no measurements).
